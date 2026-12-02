@@ -1,4 +1,4 @@
-<!-- translated-from: references/json.md sha256:03552e57180aed728dd36196e302087d01eaa0becd33d0ad3c6d679d3142f158 -->
+<!-- translated-from: references/json.md sha256:1b924a4b0620c355a8796c1f6886945b4b48f12c7cf91d562f4ae181bf939553 -->
 
 > この文書は [references/json.md](../../../references/json.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -491,7 +491,7 @@ Object.
 | `stalls` | list | 止まっているか死んでいるように見える実行中の工程。`token`、`stage`、`started_at`、`elapsed_seconds`、`deadline_seconds`、`pid`、`process_alive`、`reason`。 |
 | `abandoned_stages` | list of strings | この呼び出しが死んでいると見て `abandoned` にした工程。 |
 | `in_flight` | object | いま動いているもの。トークンをキーにします。 |
-| `review` | object | `iteration`、`max_iterations`、`max_review_iterations`（同じ値）、`blocking`、`wanted`、`accepted`、`refused_for_size`、`identical_rounds`、`final_fix`、`final_fix_pending`、`next_review`、`round_tests`（値は `review status` と同じ。`round_tests` はそちらで省かれるときは `null`）。 |
+| `review` | object | `iteration`、`max_iterations`、`max_review_iterations`（同じ値）、`blocking`、`wanted`、`accepted`、`refused_for_size`、`identical_rounds`、`final_fix`、`final_fix_pending`、`next_review`、`round_tests`（値は `review status` と同じ。`round_tests` はそちらで省かれるときは `null`）、`start_before_tests`（常に入る bool。`review.start_before_tests` がオンか）。 |
 | `design_review` | object | `enabled`、`mode`、`reason`、`iteration`、`max_iterations`、`blocking`、`wanted`、`accepted`、`refused_for_size`、`identical_rounds`、`final_revision`、`final_revision_pending`、`optimization`（値は `review status --design` と同じ）。 |
 | `design_approval` | object | `required`、`state`（`pending`、`stale`、`approved`、`no-plan`、`not-required`、`implemented-unapproved`）、`pending`、`stale_reason`（`plan-changed`、`reviewed-since`、`decisions-changed`、`null`）など。[承認](workflow.md#approval) を参照。 |
 | `design_questions` | object | `mode`（`off`、`auto`、`on`、`grill`）、`state`（`off`、`none`、`open`、`round-required`、`answered`）、`pending`、`open`、`answered`、`total`、`architect_rounds`、`max_rounds`、`decisions_file`。[Design の質問](workflow.md#design-questions) を参照。 |

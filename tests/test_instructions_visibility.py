@@ -89,6 +89,18 @@ class TestStatus(VisibilityCase):
         self.assertIn("Unit tests: after_merge", run_cli("status")[1])
         self.assertEqual(self.json_of("status")["implementation"], {"unit_tests": "after_merge"})
 
+    def test_status_start_before_tests(self):
+        self.assertNotIn("Review order:", run_cli("status")[1])
+        self.assertIs(self.json_of("status")["review"]["start_before_tests"], False)
+        self.configure("review:\n  start_before_tests: true\n")
+        out = run_cli("status")[1]
+        self.assertIn("Review order: before the tests", out)
+        self.assertIs(self.json_of("status")["review"]["start_before_tests"], True)
+        # The label is not `Review: `, which is the round's line alone.
+        review_lines = [line for line in out.splitlines() if line.startswith("Review: ")]
+        self.assertEqual(len(review_lines), 1, out)
+        self.assertTrue(review_lines[0].startswith("Review: round"), out)
+
 
 class TestUnitsStatus(VisibilityCase):
     def test_units_status(self):

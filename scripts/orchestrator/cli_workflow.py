@@ -663,6 +663,9 @@ def _status_payload(
             "next_review": next_review,
             # None unless review.start_before_tests is on.
             "round_tests": round_tests,
+            # Always present, as `implementation.unit_tests`: whether
+            # `round_tests` can be set at all.
+            "start_before_tests": loaded.start_before_tests(),
         },
         "design_review": _design_review_payload(
             decision, design_round, len(design_accepted), design_refused_for_size, design_plan
@@ -918,7 +921,7 @@ def _status_lines(status: _Status, plan_relative: str, warning: List[str]) -> Li
 
 
 def _instruction_status_lines(payload: Dict[str, Any]) -> List[str]:
-    """`Instructions:`, the orchestrator's text and `Unit tests:`, each only when it is set."""
+    """`Instructions:`, the orchestrator's text, `Unit tests:` and `Review order:`, each only when set."""
     lines: List[str] = []
     found = payload["instructions"]
     if found["in_force"]:
@@ -929,6 +932,11 @@ def _instruction_status_lines(payload: Dict[str, Any]) -> List[str]:
     unit_tests = describe_unit_tests(payload["implementation"]["unit_tests"])
     if unit_tests:
         lines.append(unit_tests + " (implementation.unit_tests)")
+    if payload["review"].get("start_before_tests"):
+        lines.append(
+            "Review order: before the tests (snapshot and review run first, tests alongside) "
+            "(review.start_before_tests)"
+        )
     return lines
 
 

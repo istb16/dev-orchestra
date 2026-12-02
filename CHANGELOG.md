@@ -13,6 +13,14 @@ authors can find it.
 
 ## [Unreleased]
 
+### Added
+
+- **`status` says when the code review starts before the tests** (#427).
+  With `review.start_before_tests` on, a `Review order: before the tests (…)`
+  line follows the settings lines, and `status --json` has
+  `review.start_before_tests` whatever its value; with it off the text is
+  unchanged.
+
 ### Fixed
 
 - **A fix-only round no longer reviews a nested repository or worktree that

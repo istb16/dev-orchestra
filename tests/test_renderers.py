@@ -1276,6 +1276,7 @@ class TestStatusRounds(IsolatedCase):
                 "next_review": "fix",
                 # review.start_before_tests is off by default.
                 "round_tests": None,
+                "start_before_tests": False,
             },
         )
         design = payload["design_review"]
