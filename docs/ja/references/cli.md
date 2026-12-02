@@ -1,4 +1,4 @@
-<!-- translated-from: references/cli.md sha256:c84d360825dfc9b7a7161b0e839695baa7abd9a75a6c265c6e6c00264c7d2fb2 -->
+<!-- translated-from: references/cli.md sha256:04d7611298afbc9307e18f4636a4f3748f225197ebb4f7a6a1b9ded1fe80a6a4 -->
 
 > この文書は [references/cli.md](../../../references/cli.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -699,10 +699,11 @@ stuck notice after 600s (progress.*)` のようになり、`progress.quiet_notic
 どちらも出ません。指示がひとつでも効いている間は、pending の `Plan approval:` 行が `pending -- present
 <plan> and the instructions in force to the user and ask; …` となり、ユーザーが plan と一緒に
 `Instructions:` 行を見られるようにします。指示がなければこの行は変わりません。`Unit tests:
-after_merge (…)` 行は `implementation.unit_tests` が `after_merge` のときだけ出ます。`--json`
+after_merge (…)` 行は `implementation.unit_tests` が `after_merge` のときだけ出ます。
+`Review order: before the tests (…)` 行は `review.start_before_tests` がオンのときだけ出ます。`--json`
 には `instructions` が常に入ります。中身は `in_force`（ソースごとに 1 行で、`role`、`layer`、
 `kind`、`path`、`chars`、`problem` を持つ）と `orchestrator`（つないだ本文。なければ `""`）です。
-`implementation.unit_tests` も常に入ります。どちらも理由にはなりません。
+`implementation.unit_tests` と `review.start_before_tests` も常に入ります。どれも理由にはなりません。
 
 使い切ったラウンドの予算は、上限に達したラウンドが最後のパスを終えるまでは理由になりません。
 Design（`design_review.final_revision`）: `pending`（指摘をもう一度 plan に反映する。再レビューは

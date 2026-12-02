@@ -784,10 +784,11 @@ approval:` line reads `pending -- present <plan> and the instructions in force
 to the user and ask; …`, so the user sees the `Instructions:` line with the
 plan; with none it is unchanged. A `Unit tests:
 after_merge (…)` line appears only when `implementation.unit_tests` is
-`after_merge`. In `--json`, `instructions` is always present: `in_force` (one
+`after_merge`. A `Review order: before the tests (…)` line appears only when
+`review.start_before_tests` is on. In `--json`, `instructions` is always present: `in_force` (one
 row per source, with `role`, `layer`, `kind`, `path`, `chars` and `problem`)
 and `orchestrator` (the joined text, `""` when none); `implementation.unit_tests`
-is always present too. Neither is a reason.
+and `review.start_before_tests` are always present too. None of these is a reason.
 
 A spent round budget is not a reason until the round that reached it has had
 its last pass. Design (`design_review.final_revision`): `pending` — fold the
