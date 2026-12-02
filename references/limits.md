@@ -857,8 +857,9 @@ Honest limits of the above:
   and never on Windows. A cancel that leaves such a pid running, or that
   cannot confirm the worker itself stopped, leaves the job unfinished, so
   `workflow remove` still waits for it, and exits 1.
-* **Budgets are per project workspace**, keyed on `.ai/state.json`. Two
-  concurrent workflows in one checkout share them.
+* **Budgets are per workflow**, kept in its `.ai/workflows/<id>/state.json`.
+  Two concurrent workflows in one checkout each have their own, and nothing
+  caps what a checkout spends across workflows.
 * **Nothing here bounds a single reviewer's token spend**, only its wall clock.
   `review.context.max_chars` bounds what is *sent*, in characters, which is a
   different thing from tokens and a different thing again from what the
