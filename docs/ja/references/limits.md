@@ -1,4 +1,4 @@
-<!-- translated-from: references/limits.md sha256:ab413e5a2a789c9132e3a374e451ddeecd2b5460a687f8a436868cf5a03f6bb6 -->
+<!-- translated-from: references/limits.md sha256:982823dc4b357c91a006f9823b9bae9e8a9eba3704dcd87b0bfaa5b1f5b8d0e4 -->
 
 > この文書は [references/limits.md](../../../references/limits.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -879,8 +879,9 @@ dev-orchestra optimization report
   またはワーカーそのものを止めたと確かめられなかったときは、ジョブを
   終わっていない状態のままにし（`workflow remove` は引き続きそれを待ちます）、
   exit 1 で終わります。
-* **予算はプロジェクトのワークスペースごと**で、`.ai/state.json` をキーにして
-  います。1 つのチェックアウト内で並行する 2 つのワークフローは予算を共有します。
+* **予算はワークフローごと**で、`.ai/workflows/<id>/state.json` に記録します。
+  1 つのチェックアウト内で並行する 2 つのワークフローは、それぞれ自分の予算を
+  持ちます。チェックアウト全体で使う量を制限するものはありません。
 * **ここには 1 人のレビュアーのトークン消費を制限するものはなく**、制限するのは
   実時間だけです。`review.context.max_chars` は*送る*ものを文字数で制限しますが、
   これはトークンとは別物であり、さらにレビュアーがその後自分で読みに行くものとも
