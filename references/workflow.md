@@ -475,6 +475,39 @@ Read the plan before passing it on. Send it back once if it is vague,
 contradicts the codebase, or skips the risky part. If the second attempt is
 still weak, say so in the report rather than quietly improvising.
 
+**The units judge (optional).** With a `units_judge` role assigned
+([configuration](configuration.md#a-judge-for-the-split-units_judge)), every
+`run architect` whose `--output` is this workflow's plan -- `--resume`
+revisions included, `--questions` and `--unit` runs not -- has a cheap
+read-only model look at the plan before it is written. It proposes one run or a
+`## Units` split by the rules above. The CLI writes that proposal into the plan
+only when it passes `units check`, names only files the plan's Files to Modify
+lists (or the architect's own units did), keeps every `### Unit:` section the
+plan has, gives every numbered Implementation Step to a unit when it writes
+each unit's section from those steps, and leaves the text outside `## Units`
+byte for byte as the architect wrote it. There is nothing to run: it happens inside `run architect`, before
+the design review takes its snapshot and before a detached job turns
+`succeeded`, so the review and the approval see the judged plan, and the user
+approves the split it holds. A judge that fails in any way -- no answer, a
+timeout, a spent `budgets.units_judge`, a proposal that fails a check, a
+provider that cannot be held to read-only -- never blocks and never changes the
+exit code: the plan is written exactly as the architect wrote it. One `note:
+units judge ...` line on stderr says what happened, and `status` shows the
+latest record (`Units judge: <status>, <outcome>`). With no `units_judge` role,
+nothing of this runs and the plan is written as before.
+
+When the judge's answer is "one run" and the plan has `## Units`, the yaml
+block is dropped and the heading becomes `## Parts (one run)`, the prose under
+it kept. That section is prose only: `units` commands ignore it, the plan runs
+as one implementer run, and a reviewer reads it as notes on the parts of that
+single run.
+
+Beside the plan, `<Artifacts>/execution/units-judge/architect-plan.md` holds
+the architect's own text from the latest judged run, overwritten each time:
+diff it with `.ai/plan.md` to see what the judge changed. Nothing reads it.
+`units-span.md` in the same directory is internal: the restore source
+described under [Design review](#design-review).
+
 **Designing per unit (optional).** By default one architect writes one plan,
 with a section per unit. When the units are clear before the design, an
 architect can design each one instead: `run architect --unit <name> --output
@@ -628,6 +661,25 @@ architect session` saying the version `is trusted to resume as newer than`
 another means it continued on trust: mention it to the user once, with the
 same command.
 
+With a units judge, the plan on disk after a judged run may carry the judge's
+split rather than the architect's. A continued session remembers its own
+answer, not the rewrite, so a revision may come back with the architect's
+original `## Units`, or none. Each revision is judged again, and the judge is
+given the previous split with the instruction to keep it unless the revision
+makes it wrong. When it proposes that split again and the revised plan does not
+already hold it, the CLI writes back the previous `## Units` section verbatim
+from `<Artifacts>/execution/units-judge/units-span.md` -- so the revision diff
+shows nothing changed inside it -- but only after the restored plan passes
+every check a new split does; otherwise the revision stays as the architect
+wrote it. It is not written back when the revision's own `## Units` holds
+`### Unit:` sections other than the saved ones, or the same ones reworded, or
+when a section the judge generated names a step the revision no longer has:
+the judge's proposal is then written into the revision as a new split would
+be, keeping the architect's text. The previous split is the latest judge record's, and only when that
+record's split is what was written. A plan written by `units join` or edited
+by hand is not judged: `status` then says the judge's record is for an older
+plan.
+
 A revision that stalls, times out or fails leaves `.ai/plan.md` as it was --
 the run is being asked to rewrite its own input, so a bad one must not consume
 it. Whatever it did print goes to `.ai/plan.md.rejected`; read that before
@@ -692,6 +744,17 @@ approve` -- never on your own judgement, and never to get past a refusal. If
 they ask for changes, revise the plan (and re-review it if the design review is
 on), then ask again: the revision hashes differently, so the old approval no
 longer counts.
+
+`design approve` reads the plan's `## Units` as `units check` does, before it
+records anything, even over a plan already approved. A section it cannot read
+-- `## Units` with no yaml block, a bad entry, units that overlap or break
+`implementation.hub_paths` -- is refused with exit 2 and nothing is recorded:
+send the plan back to the architect to fix `## Units`, or to remove it for a
+single run; `units check` shows the same problems. Its warnings, such as a unit
+file the Files to Modify does not list, are printed and do not refuse. When git
+could not list the repository's files, it also warns that the overlap check was
+text-only (overlaps through the filesystem and hub paths through globs were not
+checked). A plan without `## Units` is not affected.
 
 A change to a recorded decision goes the same way. Record the user's new words
 first, with `design questions answer Q2 --revise --text "..."`, which rewrites
@@ -869,8 +932,14 @@ with no worktree and no merge. The whole pass takes one attempt from
 `total_delegated_runs` still counts every run.
 
 **Work units.** When the approved plan has `## Units`, run `units check`
-first; it refuses (exit 2) units that cannot run and prints the waves. Then,
-until every unit is merged:
+first; it refuses (exit 2) units that cannot run and prints the waves
+(`design approve`, when the plan went through it, has already refused units
+it cannot read; when approval was not required, `status` prints `Units:
+unreadable` for them).
+With a units judge assigned, the split may be the judge's rather than the
+architect's (see [Design](#design)); it runs the same way. A `## Parts (one
+run)` section is not units: the plan is one implementer run. Then, until every
+unit is merged:
 
 1. Start each unit `units status` lists as ready, up to
    `implementation.max_parallel`, with `run implementer --unit <name>

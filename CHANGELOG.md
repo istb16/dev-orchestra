@@ -21,6 +21,33 @@ authors can find it.
   `review.start_before_tests` whatever its value; with it off the text is
   unchanged.
 
+- **A `units_judge` role: a cheap read-only model splits each architect plan
+  into work units, or says it is one run** (#428). With the role set, `run
+  architect` hands every plan it writes to `.ai/plan.md` (revisions with
+  `--resume` too) to the judge before design review. A proposal that passes
+  the path, string, step, integrity and `units check` rules is written into
+  the plan as `## Units`; a single run turns a former `## Units` into
+  `## Parts (one run)`. A judge that fails in any way leaves the plan as
+  written. The architect's own text is kept in
+  `execution/units-judge/architect-plan.md`, and a revision gets the
+  previous split back verbatim. The role has its own budget
+  (`budgets.units_judge`, 4) and deadline
+  (`run.timeout_seconds.units_judge`, 300), is refused for providers whose
+  read-only enforcement is only warned, and is unset by default.
+  `status --json` has `units_judge`, `units status --json` has `judge`
+  (`null` with no record), `optimization report` has a `units` section, and
+  an implementer unit's end event carries `in_place`.
+
+### Changed
+
+- **`design approve` refuses a `## Units` section that can't be read or run**
+  (exit 2), reading it as `units check` does, even when the plan was already
+  approved; it warns when the overlap check was text-only because git could
+  not list the files. `status` shows `Units: unreadable -- …` for such a plan.
+- With a `units_judge` role, a detached `run architect` job turns `succeeded`
+  only after `.ai/plan.md` is written; a failed plan write now fails the run
+  with exit 1 and `output_written: false` instead of raising.
+
 ### Fixed
 
 - **A fix-only round no longer reviews a nested repository or worktree that

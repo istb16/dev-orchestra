@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import argparse
 import os
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from . import approval as approval_mod
-from . import atomic_file, units_merge, units_run
+from . import atomic_file, units_judge, units_merge, units_run
 from . import units as units_mod
 from . import workspace as ws
 from . import worktrees as worktrees_mod
@@ -20,6 +20,33 @@ def _read_units(workspace: ws.Workspace) -> "tuple[str, List[units_mod.Unit]]":
     """(plan_text, units); raises ``UnitsError`` for a block that cannot be read."""
     plan_text = ws.read_text(workspace.plan_path)
     return plan_text, units_mod.parse(plan_text)
+
+
+def judge_payload(state: Dict[str, Any], plan_sha256: str) -> Optional[Dict[str, Any]]:
+    """The latest units judge record with ``for_current_plan``; None when no judge run was recorded.
+
+    ``for_current_plan`` compares the record's ``plan_sha256`` -- the hash of
+    what was written -- with the plan on disk now, so a hand edit or a
+    ``units join --output`` since makes it false.
+    """
+    record = units_judge.latest(state)
+    if record is None:
+        return None
+    payload = dict(record)
+    payload["for_current_plan"] = bool(plan_sha256) and record.get("plan_sha256") == plan_sha256
+    return payload
+
+
+def judge_line(payload: Optional[Dict[str, Any]]) -> str:
+    """``Units judge: <status>, <outcome>[, restored][ (for an older plan)]``; "" with no record."""
+    if payload is None:
+        return ""
+    line = "Units judge: %s, %s" % (payload.get("status"), payload.get("outcome"))
+    if payload.get("restored"):
+        line += ", restored"
+    if not payload.get("for_current_plan"):
+        line += " (for an older plan)"
+    return line
 
 
 def cmd_units_check(args: argparse.Namespace) -> int:
@@ -88,7 +115,15 @@ def cmd_units_status(args: argparse.Namespace) -> int:
     failed = any(row["status"] == units_mod.FAILED for row in rows)
     if args.json:
         _emit_json(
-            {"plan_sha256": digest, "units": rows, "ready": ready, "failed": failed, "unit_tests": unit_tests}
+            {
+                "plan_sha256": digest,
+                "units": rows,
+                "ready": ready,
+                "failed": failed,
+                "unit_tests": unit_tests,
+                # As `status --json` has it; null when no judge run was recorded.
+                "judge": judge_payload(workspace.read_state(), digest),
+            }
         )
         return 0
     if not found:

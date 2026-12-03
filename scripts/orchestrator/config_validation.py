@@ -27,6 +27,7 @@ from .config_common import (
     ROLE_BLOCKS,
     STALE_NOTICE_MAX_DAYS,
     UNIT_TESTS_MODES,
+    UNITS_JUDGE_ROLE,
     default_config,
     is_valid_reviewer_id,
     normalise_language_tag,
@@ -235,6 +236,7 @@ def validate(
     problems = _validate_version_and_preset(data, project_layer, presets.NAMES)
     problems.extend(_validate_roles(data, providers))
     problems.extend(_validate_risk_judge_role(data, providers))
+    problems.extend(_validate_units_judge_role(data, providers))
     problems.extend(_validate_reviewers(data, providers, origins, global_layer, project_layer))
     problems.extend(_validate_design_panel(data, providers, design_origins, global_layer, project_layer))
     for key, check in (
@@ -291,6 +293,7 @@ def _key_schema() -> Dict[str, Any]:
     schema = shape(default_config())
     schema.update(dict.fromkeys(KNOWN_ROLES, role))
     schema[RISK_JUDGE_ROLE] = role
+    schema[UNITS_JUDGE_ROLE] = role
     schema.update({"preset": None, "reviewers": [reviewer], "reviewers_extra": [reviewer], "budgets": _FREE})
     schema["run"]["timeout_seconds"] = _FREE
     schema["review"]["design"].update({"reviewers": [reviewer], "reviewers_extra": [reviewer]})
@@ -962,6 +965,26 @@ def _validate_risk_judge_role(data: Dict[str, Any], providers: List[str]) -> Lis
     problems = ["%s: %s" % (RISK_JUDGE_ROLE, msg) for msg in _validate_role(spec, providers)]
     if spec.get("model_tiers") is not None:
         problems.append("%s.model_tiers: not supported; the judge runs one model" % RISK_JUDGE_ROLE)
+    return problems
+
+
+def _validate_units_judge_role(data: Dict[str, Any], providers: List[str]) -> List[str]:
+    """The top-level ``units_judge`` role block, optional.
+
+    Checked as the risk judge's is, with no ``model_tiers``: the judge runs
+    one model. It has no mode either: the block alone turns the judge on, so
+    a ``mode`` in it is refused rather than read as a switch it is not.
+    """
+    spec = data.get(UNITS_JUDGE_ROLE)
+    if spec is None:
+        return []
+    if not isinstance(spec, dict):
+        return ["%s: must be a mapping with provider and model" % UNITS_JUDGE_ROLE]
+    problems = ["%s: %s" % (UNITS_JUDGE_ROLE, msg) for msg in _validate_role(spec, providers)]
+    if spec.get("model_tiers") is not None:
+        problems.append("%s.model_tiers: not supported; the judge runs one model" % UNITS_JUDGE_ROLE)
+    if "mode" in spec:
+        problems.append("%s.mode: not supported; the role block alone turns the judge on" % UNITS_JUDGE_ROLE)
     return problems
 
 

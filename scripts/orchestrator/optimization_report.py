@@ -7,6 +7,7 @@ it was paid and how its findings were triaged, and ``architect_revisions``
 prices the plan revisions an architect made, completed and failed alike.
 ``tier_choices`` counts the model tiers the implementer and review fixer ran on.
 ``risk_judge_summary`` sets the risk judge's recorded answers beside the rules'.
+``units_summary`` counts the work units' runs and the units judge's records.
 """
 
 from __future__ import annotations
@@ -878,6 +879,120 @@ def risk_judge_summary(inputs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         "kinds": kinds,
         "usage": usage,
         "workflows": workflows,
+    }
+
+
+#: Where a unit's implementer run ran, from its end event's ``in_place``; ``unknown``
+#: for an event from before the key was recorded.
+UNIT_RUN_PLACES = ("parallel", "in_place", "unknown")
+
+
+def _unit_run_place(event: Dict[str, Any]) -> str:
+    in_place = event.get("in_place")
+    if in_place is True:
+        return "in_place"
+    if in_place is False:
+        return "parallel"
+    return "unknown"
+
+
+def _units_judge_records(value: Any) -> List[Dict[str, Any]]:
+    """The records kept in ``state["units_judge"]``; anything else reads as none."""
+    if not isinstance(value, list):
+        return []
+    return [record for record in value if isinstance(record, dict)]
+
+
+def units_summary(inputs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Work units and the units judge, over every workflow; ``{}`` when nothing was recorded.
+
+    Each input is ``{"workflow", "events", "units_judge"}``: the workflow's run
+    log and its ``state["units_judge"]`` records. The judge is read from those
+    records only, never from the ledger's ``units_judge`` end events, which
+    describe the same runs: reading both would count each run twice.
+
+    * ``workflows`` and ``split``: the workflows with an implementer run, and
+      those of them where one of the runs was a unit's;
+    * ``unit_runs``: the units' implementer runs by ``UNIT_RUN_PLACES``;
+    * ``conflicts``: ``units merge`` stopping on a conflict;
+    * ``judge``: the records by status, answer and outcome, how many were
+      used and restored, the architect's split beside the judge's answer for
+      the ones it answered (``ok``), and usage.
+    """
+    places: Dict[str, int] = dict.fromkeys(UNIT_RUN_PLACES, 0)
+    with_runs = 0
+    split = 0
+    conflicts = 0
+    records: List[Dict[str, Any]] = []
+    for item in inputs:
+        events = [event for event in item.get("events") or [] if isinstance(event, dict)]
+        runs = [
+            event for event in events if event.get("stage") == "implementer" and tier_record.is_run_end(event)
+        ]
+        unit_runs = [event for event in runs if event.get("unit")]
+        with_runs += int(bool(runs))
+        split += int(bool(unit_runs))
+        for event in unit_runs:
+            places[_unit_run_place(event)] += 1
+        conflicts += sum(
+            1 for event in events if event.get("stage") == "units" and event.get("status") == "conflicted"
+        )
+        records.extend(_units_judge_records(item.get("units_judge")))
+    if not (sum(places.values()) or conflicts or records):
+        return {}
+    return {
+        "workflows": with_runs,
+        "split": split,
+        "unit_runs": places,
+        "conflicts": conflicts,
+        "judge": _units_judge_figures(records),
+    }
+
+
+def _units_judge_figures(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    statuses: Dict[str, int] = {}
+    answers: Dict[str, int] = {}
+    outcomes: Dict[str, int] = {}
+    transitions: Dict[str, int] = {}
+    used = 0
+    restored = 0
+    usage = {"runs": 0, "measured_runs": 0, "billed_tokens": 0, "seconds": 0.0}
+    for record in records:
+        status = str(record.get("status") or "?")
+        _bump(statuses, status)
+        if record.get("outcome"):
+            _bump(outcomes, str(record["outcome"]))
+        used += int(record.get("used") is True)
+        restored += int(record.get("restored") is True)
+        # As the risk judge's: a run that raised has neither, but its attempt was spent.
+        if (
+            record.get("attempted") is True
+            or record.get("duration") is not None
+            or record.get("usage") is not None
+        ):
+            usage["runs"] += 1
+            usage["seconds"] += float(_money(record.get("duration")) or 0.0)
+        spent = record.get("usage")
+        if isinstance(spent, dict):
+            usage["measured_runs"] += int(bool(spent.get("measured")))
+            usage["billed_tokens"] += _int(spent.get("billed_tokens"))
+        if status != "ok":
+            continue
+        answer = str(record.get("answer") or "?")
+        _bump(answers, answer)
+        architect = record.get("architect")
+        before = str((architect.get("split") if isinstance(architect, dict) else None) or "?")
+        _bump(transitions, "%s->%s" % (before, answer))
+    usage["seconds"] = round(usage["seconds"], 2)
+    return {
+        "records": len(records),
+        "statuses": statuses,
+        "answers": answers,
+        "outcomes": outcomes,
+        "used": used,
+        "restored": restored,
+        "transitions": transitions,
+        "usage": usage,
     }
 
 

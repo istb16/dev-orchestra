@@ -219,6 +219,7 @@ as text. The exit code is the same as without `--json`.
 | `output_written` | boolean | Only when an `--output` write was refused: `false`. |
 | `output_target` | string | Only when an `--output` write was refused: the file left as it was. |
 | `rejected_file` | string or null | Only when an `--output` write was refused: where what the run printed was kept, `null` when nothing was. |
+| `units_judge` | object | Only when the units judge looked at the plan (`run architect` with a `units_judge` role, see [workflow](workflow.md#design)): `status`, `used`, `outcome` and `plan_written`, as in its record under `status`. |
 
 ### `jobs list`
 
@@ -250,7 +251,10 @@ The record also carries what the job recorded as it went: `command`,
 `timeout_seconds`, `prompt_file`, `force`, `pid`, `claimed_at`,
 `finished_at`, and, once finished, the outcome keys `run --json` has (less
 `output` and `answered`). A work unit's job also carries `unit` and
-`worktree` (`null` when the unit runs in place).
+`worktree` (`null` when the unit runs in place). A judged `run architect` job
+carries `units_judge` among its outcome keys (its `detail`), as `run --json`
+does; a job whose plan write failed carries `output_written: false`,
+`output_target` and `rejected_file`.
 
 ### `jobs wait`
 
@@ -281,6 +285,7 @@ Object: the plan's work units.
 | `ready` | list of strings | The units that can start now: pending, every dependency merged. |
 | `failed` | boolean | Whether a unit failed, and with it the implement stage. |
 | `unit_tests` | string | `implementation.unit_tests`: `worktree` or `after_merge`. |
+| `judge` | object or null | The units judge's latest record with `for_current_plan`, as `units_judge` in `status`; `null` when no record exists. |
 
 A unit's record in `.ai/execution/units.json` may also carry `copies_skipped`:
 one `{"path", "reason"}` per `implementation.worktree_files` entry its
@@ -488,6 +493,7 @@ Object.
 | `progress` | object | `updates` (`on`, `off` or `auto`), `interval_seconds`, `quiet_notice_seconds`, `wait_seconds` (the default wait of `jobs wait`, null already resolved) -- see [Progress reports](workflow.md#progress-reports). |
 | `instructions` | object | `in_force`: one entry per instruction source, `role` (a role, or `reviewers.<id>` / `design_reviewers.<id>` for a seat), `layer` (`global` or `project`; a seat's is the layer its panel came from), `kind` (`inline` or `file`), `path` (relative; `""` for `inline`), `chars`, `problem` (why a file gave nothing; `""` when read); `orchestrator`: the orchestrator's joined text, `""` when none -- see [Standing instructions](configuration.md#standing-instructions-instructions). |
 | `implementation` | object | `unit_tests` (`worktree` or `after_merge`). |
+| `units_judge` | object or null | The units judge's latest record, as `state.json` keeps it under `units_judge` (see `state show`), plus `for_current_plan`: whether its `plan_sha256` -- the plan as the run wrote it -- is the plan's sha256 now (`false` after a hand edit or `units join`). `null` when no record exists, as with no `units_judge` role. |
 | `budgets` | object | Per stage: `used`, `limit`, `remaining`. |
 | `total_delegated_runs` | object | `used` and `limit`. |
 | `runtime_remaining_seconds` | integer or null | The delegated runtime left, rounded up; `null` without a limit. |
@@ -508,9 +514,10 @@ Object: `state.json` as it is.
 | `runs` | list | Kept for the file's format; nothing writes to it. |
 | `ledger` | object | The budget ledger: `epoch`, `started_at`, `attempts`, `in_flight`, `signatures`, `total_delegated_runs`, `runtime_seconds`, `tokens` and the rest. |
 | `updated_at` | string | When the file was last written. |
-| `events` | list | Every recorded stage event, oldest first: `stage`, `status`, `at`, and what the stage recorded besides. |
+| `events` | list | Every recorded stage event, oldest first: `stage`, `status`, `at`, and what the stage recorded besides. A work unit's implementer end event carries `unit` and `in_place` (whether it ran in your tree rather than a worktree; events written before the key existed have none). |
 | `design_approval` | object | Only once a plan was approved: as `design approve --json` prints it, less `already_approved` and `workflow`. |
 | `design_questions` | object | Only once a design question or round was recorded: `questions` and `rounds`, as `design questions show --json` prints them. |
+| `units_judge` | list | Only once the units judge ran: its records, oldest first, the last 20 kept. Each has `status` (`ok`, `unparsed`, `invalid`, `failed`, `timed_out`, `stalled`, `budget_spent` or `refused`), `attempted`, `answer` (`single`, `units` or `null`), `proposed` (the proposed units' `name`, `kind`, `files`, `depends_on`, `steps`, or `null`), `reason`, `architect` (`split` -- `single`, `units` or `unreadable` --, `units`, `error`), `used` (whether the plan as written reflects the answer), `outcome` (`applied`, `same`, `kept`, `not_applied` or `not_written`), `restored`, `plan_written`, `units_span_sha256`, `problems`, `plan_sha256_before`, `plan_sha256`, `resumed`, `provider`, `model`, `usage`, `duration`, `warnings`, `at`. Free text is redacted and capped; the judge's raw answer is never kept. These are not run-log events: the run's own `units_judge` event is the ledger's. |
 
 ### `budget show`
 
@@ -590,6 +597,7 @@ Object. The keys below `by_context` are described in [optimization](cli.md#optim
 | `paired` | object | Runs of one snapshot with and without it: `pairs`, `pairs_total`, `pairs_listed`, `with`, `without`, `delta`, `note`. |
 | `scorecard` | object | `code`, `design` and `total`: what each reviewer reported, what was decided, what it cost. |
 | `architect_revisions` | object | `attempts`, `resumed`, `fresh`, `fallbacks`. |
+| `units` | object | Only when work units or the units judge left anything on record: the plans split out of the workflows with implementer runs, unit runs in parallel, in place or `unknown` (events from before `in_place`), merge conflicts, and the units judge's records by status, answer, outcome, `used` and `restored`, its architect-to-judge transitions and its usage. |
 
 ### `progress record`
 

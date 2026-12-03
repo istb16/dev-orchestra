@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import ast
+import json
 import unittest
 from typing import Any, Dict, List, Optional
 
-import helpers  # noqa: F401  (puts scripts/ on the path)
+import helpers  # puts scripts/ on the path
 
 from orchestrator import auto_tier, cli_workflow, tier_record
 from orchestrator import optimization as opt
@@ -358,6 +359,156 @@ class RiskJudgeSummary(unittest.TestCase):
         self.assertIn("no rule x2 (none x2)", backend)
         self.assertEqual(opt_render._risk_judge_lines({}), [])
         self.assertEqual(opt_render._risk_judge_lines({"rounds": 0}), [])
+
+
+def unit_run(unit: Optional[str], in_place: Optional[bool] = None, status: str = "ok") -> Dict[str, Any]:
+    """An implementer run's end event; ``in_place`` None leaves the key out, as an old event does."""
+    event = run_event("implementer", None, None, status=status)
+    if unit is not None:
+        event["unit"] = unit
+    if in_place is not None:
+        event["in_place"] = in_place
+    return event
+
+
+def units_judge_record(
+    status: str = "ok",
+    answer: Optional[str] = "units",
+    outcome: Optional[str] = "applied",
+    architect: str = "single",
+    used: bool = True,
+    restored: bool = False,
+    billed: Optional[int] = 100,
+    duration: Optional[float] = 1.5,
+) -> Dict[str, Any]:
+    """A ``state["units_judge"]`` record, with only the fields the report reads."""
+    return {
+        "status": status,
+        "attempted": duration is not None,
+        "answer": answer,
+        "architect": {"split": architect, "units": [], "error": None},
+        "used": used,
+        "outcome": outcome,
+        "restored": restored,
+        "usage": None if billed is None else {"measured": True, "billed_tokens": billed},
+        "duration": duration,
+    }
+
+
+def units_input(events: List[Dict[str, Any]], records: Any = None, workflow: str = "w") -> Dict[str, Any]:
+    return {"workflow": workflow, "events": events, "units_judge": records}
+
+
+class UnitsSummary(unittest.TestCase):
+    def test_units_no_events_no_key(self):
+        self.assertEqual(opt_report.units_summary([]), {})
+        # Implementer runs that were no unit's, and no records: still nothing.
+        plain = [units_input([unit_run(None), run_event("architect", None, None)], records=[])]
+        self.assertEqual(opt_report.units_summary(plain), {})
+        self.assertEqual(opt_render._units_lines({}), [])
+
+    def test_units_old_end_event_counts_unknown(self):
+        summary = opt_report.units_summary([units_input([unit_run("core")])])
+        self.assertEqual(summary["unit_runs"], {"parallel": 0, "in_place": 0, "unknown": 1})
+        self.assertEqual((summary["workflows"], summary["split"]), (1, 1))
+
+    def test_units_conflicted_event_counts_conflict(self):
+        events = [{"stage": "units", "status": "conflicted", "unit": "core", "conflicts": ["a.py"]}]
+        summary = opt_report.units_summary([units_input(events)])
+        self.assertEqual(summary["conflicts"], 1)
+        self.assertEqual(summary["unit_runs"], {"parallel": 0, "in_place": 0, "unknown": 0})
+        self.assertEqual(summary["judge"]["records"], 0)
+
+    def test_units_summary_counts(self):
+        split = units_input(
+            [
+                unit_run("core", in_place=False),
+                unit_run("docs", in_place=True),
+                unit_run("api", in_place=False),
+            ],
+            records=[
+                units_judge_record(),
+                units_judge_record(answer="units", outcome="applied", architect="units", restored=True),
+                units_judge_record(answer="single", outcome="same", architect="single"),
+                units_judge_record(status="invalid", answer="units", outcome="not_applied", used=False),
+                units_judge_record(
+                    status="budget_spent", answer=None, outcome=None, used=False, billed=None, duration=None
+                ),
+            ],
+            workflow="a",
+        )
+        single = units_input([unit_run(None)], records="not a list", workflow="b")
+        summary = opt_report.units_summary([split, single])
+        self.assertEqual((summary["workflows"], summary["split"]), (2, 1))
+        self.assertEqual(summary["unit_runs"], {"parallel": 2, "in_place": 1, "unknown": 0})
+        judge = summary["judge"]
+        self.assertEqual(judge["records"], 5)
+        self.assertEqual(judge["statuses"], {"ok": 3, "invalid": 1, "budget_spent": 1})
+        # Answers and transitions are the ones the judge gave (`ok`) only.
+        self.assertEqual(judge["answers"], {"units": 2, "single": 1})
+        self.assertEqual(judge["outcomes"], {"applied": 2, "same": 1, "not_applied": 1})
+        self.assertEqual((judge["used"], judge["restored"]), (3, 1))
+        self.assertEqual(judge["transitions"], {"single->units": 1, "units->units": 1, "single->single": 1})
+        self.assertEqual(
+            judge["usage"], {"runs": 4, "measured_runs": 4, "billed_tokens": 400, "seconds": 6.0}
+        )
+
+        lines = opt_render._units_lines(summary)
+        self.assertEqual(lines[0], "Work units:")
+        self.assertIn("1 of 2 workflow(s) with implementer runs", lines[1])
+        self.assertIn("parallel x2, in place x1, unknown x0", lines[2])
+        self.assertIn("Units judge, plans judged: 5", lines)
+        restored = next(line for line in lines if line.split()[:1] == ["used"])
+        self.assertIn("3 (restored x1)", restored)
+
+    def test_units_ledger_end_event_not_counted_as_record(self):
+        # `Ledger.end` logs the judge's run with its stage; the record is in state.
+        ledger_event = {
+            "stage": "units_judge",
+            "status": "ok",
+            "judge_status": "ok",
+            "duration_seconds": 1.5,
+            "billed_tokens": 100,
+        }
+        only_event = opt_report.units_summary([units_input([ledger_event])])
+        self.assertEqual(only_event, {})
+        both = opt_report.units_summary([units_input([ledger_event], records=[units_judge_record()])])
+        self.assertEqual(both["judge"]["records"], 1)
+        self.assertEqual(both["judge"]["usage"]["runs"], 1)
+        self.assertEqual(both["judge"]["usage"]["billed_tokens"], 100)
+
+    def test_report_renders_units_section_without_review_rounds(self):
+        report = opt_report.summarise_rounds([])
+        report["scorecard"] = opt_report.reviewer_scorecard([])
+        report["architect_revisions"] = opt_report.architect_revisions([])
+        report["tiers"] = {}
+        self.assertNotIn("Work units:", opt_render.report_lines(report, "here"))
+        report["units"] = opt_report.units_summary([units_input([unit_run("core", in_place=True)])])
+        self.assertIn("Work units:", opt_render.report_lines(report, "here"))
+
+
+class UnitsReportCommand(helpers.IsolatedCase):
+    def report(self) -> Dict[str, Any]:
+        code, out, err = helpers.run_cli("optimization", "report", "--json")
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def test_no_units_recorded_no_key(self):
+        self.cli_workspace()
+        self.assertNotIn("units", self.report())
+
+    def test_records_read_from_state(self):
+        workspace = self.cli_workspace()
+        state = workspace.read_state()
+        state["events"] = [
+            unit_run("core", in_place=False),
+            {"stage": "units_judge", "status": "ok", "billed_tokens": 100},
+        ]
+        state["units_judge"] = [units_judge_record()]
+        workspace.write_state(state)
+        units = self.report()["units"]
+        self.assertEqual(units["unit_runs"]["parallel"], 1)
+        self.assertEqual(units["judge"]["records"], 1)
 
 
 CARD_SHA = "c" * 64

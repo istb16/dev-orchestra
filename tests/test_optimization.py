@@ -4329,6 +4329,12 @@ REPORT_NAMES = {
     "_revision_group",
     "_add_revision",
     "_finish_revision_group",
+    # Work units and the units judge.
+    "UNIT_RUN_PLACES",
+    "units_summary",
+    "_unit_run_place",
+    "_units_judge_records",
+    "_units_judge_figures",
 }
 
 
@@ -4368,7 +4374,7 @@ class TestTheSplit(unittest.TestCase):
     must never need either of the others, nor the design half the report."""
 
     def test_the_split_partitions_the_old_module(self):
-        self.assertEqual((len(DECISION_NAMES), len(REPORT_NAMES), len(DESIGN_NAMES)), (90, 81, 4))
+        self.assertEqual((len(DECISION_NAMES), len(REPORT_NAMES), len(DESIGN_NAMES)), (90, 86, 4))
         self.assertEqual(_top_level_names(opt), DECISION_NAMES)
         self.assertEqual(_top_level_names(opt_report), REPORT_NAMES)
         self.assertEqual(_top_level_names(opt_design), DESIGN_NAMES)

@@ -18,6 +18,9 @@ ROLE_TITLES = (
 #: The risk judge's block and title, listed only when a file sets the block.
 RISK_JUDGE_TITLE = (config_mod.RISK_JUDGE_ROLE, "Risk judge")
 
+#: The units judge's block and title, listed only when a file sets the block.
+UNITS_JUDGE_TITLE = (config_mod.UNITS_JUDGE_ROLE, "Units judge")
+
 
 #: How a listing says where the design panel's base comes from, by
 #: ``LoadedConfig.design_panel_source``.
@@ -105,6 +108,12 @@ def render_summary(
     if isinstance(judge, dict):
         lines.append("  %s" % RISK_JUDGE_TITLE[1])
         lines.append("    %s" % describe_spec(judge))
+    # The units judge likewise: its block alone turns it on, so there is no
+    # mode line for it below.
+    units_judge = data.get(config_mod.UNITS_JUDGE_ROLE)
+    if isinstance(units_judge, dict):
+        lines.append("  %s" % UNITS_JUDGE_TITLE[1])
+        lines.append("    %s" % describe_spec(units_judge))
     lines.append("  Reviews")
     lines.extend(_panel_lines(data.get("reviewers"), origins))
     # Shown rather than asked: the wizard settles who does which job, and this
@@ -184,8 +193,9 @@ def _deadline_lines(data: Dict[str, Any], loaded: Optional[config_mod.LoadedConf
     known = loaded if loaded is not None else config_mod.LoadedConfig(data, None, None, False)
     lines = ["  Deadlines"]
     titles = list(ROLE_TITLES)
-    if isinstance(data.get(config_mod.RISK_JUDGE_ROLE), dict):
-        titles.append(RISK_JUDGE_TITLE)
+    for judge_title in (RISK_JUDGE_TITLE, UNITS_JUDGE_TITLE):
+        if isinstance(data.get(judge_title[0]), dict):
+            titles.append(judge_title)
     for key, title in titles:
         deadline = config_mod.run_timeout(known, key)
         source = " (%s)" % deadline.source if loaded is not None else ""

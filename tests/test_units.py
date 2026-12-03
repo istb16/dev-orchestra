@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import unittest
-from typing import Any, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 from unittest import mock
 
 from helpers import IsolatedCase, has_git, run_cli
@@ -527,6 +527,356 @@ class TestJoin(UnitsCase):
             units_run.clean(self.workspace, "ghost")
         self.assertNotIsInstance(raised.exception, KeyError)
         self.assertEqual(str(raised.exception), "no unit named ghost has a record")
+
+
+NORYTHIA = """# Plan
+
+## Goal
+Something.
+
+## Files to Modify
+- `a.py`, `b.py`
+
+## Units
+Two parts, described below.
+
+### Unit: first
+Do the first part.
+
+### Unit: second
+Do the second part.
+
+## Implementation Steps
+1. One.
+2. Two.
+"""
+
+U = units_mod.Unit
+
+
+class TestRewrite(unittest.TestCase):
+    def two(self):
+        return [U("first", "feature", ["a.py"], []), U("second", "feature", ["b.py"], ["first"])]
+
+    def test_units_span_and_none(self):
+        text = plan([{"name": "a", "files": ["x.py"]}])
+        span = units_mod.units_span(text)
+        assert span is not None and span.yaml_start is not None and span.yaml_end is not None
+        lines = text.splitlines()
+        self.assertEqual(lines[span.start], "## Units")
+        self.assertEqual(lines[span.yaml_start], "```yaml")
+        self.assertEqual(lines[span.yaml_end - 1], "```")
+        self.assertEqual(lines[span.end], "## Implementation Steps")
+        self.assertIsNone(units_mod.units_span("# Plan\n\n## Goal\nx\n"))
+        bare = units_mod.units_span(NORYTHIA)
+        assert bare is not None
+        self.assertIsNone(bare.yaml_start)
+
+    def test_with_units_keeps_prose(self):
+        text = plan([{"name": "a", "files": ["scripts/a.py"]}]).replace(
+            "```\n\n## Impl", "```\n\nSome prose.\n\n## Impl"
+        )
+        new = units_mod.with_units(text, self.two(), {})
+        self.assertIn("Some prose.", new)
+        self.assertEqual([u.name for u in units_mod.parse(new)], ["first", "second"])
+        self.assertTrue(units_mod.only_units_changed(text, new))
+
+    def test_with_units_norythia_shape(self):
+        new = units_mod.with_units(NORYTHIA, self.two(), {})
+        lines = new.splitlines()
+        self.assertEqual(lines[lines.index("## Units") + 1], "```yaml")
+        old_prose = "".join((units_mod.units_text(NORYTHIA) or "").splitlines(keepends=True)[1:])
+        self.assertIn("```\n\n" + old_prose, new)
+        self.assertTrue(units_mod.same_split(units_mod.parse(new), self.two()))
+        self.assertTrue(units_mod.only_units_changed(NORYTHIA, new))
+        self.assertEqual(units_mod.section(new, "first"), units_mod.section(NORYTHIA, "first"))
+
+    def test_with_units_new_section_before_steps_and_at_end(self):
+        base = "# Plan\n\n## Goal\nx\n\n## Implementation Steps\n1. One.\n"
+        new = units_mod.with_units(base, self.two(), {"first": "1", "second": "2"})
+        self.assertLess(new.index("## Units"), new.index("## Implementation Steps"))
+        self.assertTrue(units_mod.only_units_changed(base, new))
+        tail = "# Plan\n\n## Goal\nx"
+        new = units_mod.with_units(tail, self.two(), {"first": "1", "second": "2"})
+        self.assertTrue(units_mod.only_units_changed(tail, new))
+        self.assertEqual(len(units_mod.parse(new)), 2)
+
+    def test_new_unit_section_generated_and_parses(self):
+        base = "# Plan\n\n## Goal\nx\n\n## Implementation Steps\n1. One.\n2. Two.\n"
+        units = [U("a", "feature", ["a.py", "b.py"], [])]
+        new = units_mod.with_units(base, units, {"a": "1-2"})
+        self.assertEqual(units_mod.parse(new), units)
+        self.assertEqual(
+            units_mod.section(new, "a"), "### Unit: a\nImplementation Steps 1-2; files: a.py, b.py\n"
+        )
+        span = units_mod.units_text(new)
+        assert span is not None
+        self.assertIn("Implementation Steps 1-2; files: a.py, b.py", span)
+        self.assertEqual(units_mod.section_names(new, outside_units=True), [])
+        self.assertEqual(units_mod.section_names(new, outside_units=False), ["a"])
+
+    def test_generated_section_appended_to_norythia_span(self):
+        units = [*self.two(), U("third", "docs", ["c.md"], ["second"])]
+        new = units_mod.with_units(NORYTHIA, units, {"third": "2"})
+        self.assertEqual(units_mod.parse(new), units)
+        self.assertTrue(units_mod.only_units_changed(NORYTHIA, new))
+        self.assertEqual(units_mod.section(new, "first"), units_mod.section(NORYTHIA, "first"))
+        self.assertIn("Implementation Steps 2; files: c.md", units_mod.section(new, "third"))
+
+    def test_without_units_renames_and_keeps_prose(self):
+        text = plan([{"name": "a", "files": ["x.py"]}])
+        new = units_mod.without_units(text)
+        self.assertIn("## Parts (one run)", new)
+        self.assertNotIn("```yaml", new)
+        self.assertEqual(units_mod.parse(new), [])
+        self.assertIn("### Unit: a", new)
+        self.assertTrue(units_mod.only_units_changed(text, new))
+        self.assertEqual(units_mod.without_units("# Plan\n"), "# Plan\n")
+        renamed = units_mod.without_units(NORYTHIA)
+        self.assertEqual(units_mod.parse(renamed), [])
+        self.assertTrue(units_mod.only_units_changed(NORYTHIA, renamed))
+
+    def test_restore_span_verbatim(self):
+        old = plan([{"name": "a", "files": ["x.py"]}])
+        span = units_mod.units_text(old)
+        assert span is not None
+        revised = plan([{"name": "b", "files": ["y.py"]}])
+        restored = units_mod.restore_span(revised, span)
+        self.assertEqual(units_mod.units_text(restored), span)
+        self.assertTrue(units_mod.only_units_changed(revised, restored))
+        bare = "# Plan\n\n## Goal\nx\n\n## Implementation Steps\n1. One.\n"
+        restored = units_mod.restore_span(bare, span)
+        self.assertEqual(units_mod.units_text(restored), span)
+        self.assertLess(restored.index("## Units"), restored.index("## Implementation Steps"))
+        self.assertTrue(units_mod.only_units_changed(bare, restored))
+        at_end = units_mod.restore_span("# Plan\n\n## Goal\nx\n", span)
+        self.assertEqual(units_mod.units_text(at_end), span)
+
+    def test_same_split_ignores_order(self):
+        units = self.two()
+        self.assertTrue(units_mod.same_split(units, list(reversed(units))))
+        self.assertTrue(units_mod.same_split(units, [U("first", "feature", ["./a.py"], []), units[1]]))
+
+    def test_same_split_differs_on_depends_on(self):
+        units = self.two()
+        other = [units[0], U("second", "feature", ["b.py"], [])]
+        self.assertFalse(units_mod.same_split(units, other))
+        self.assertFalse(units_mod.same_split(units, units[:1]))
+        self.assertFalse(units_mod.same_split(units, [units[0], U("second", "fix", ["b.py"], ["first"])]))
+
+
+class TestScope(unittest.TestCase):
+    TEXT = (
+        "# Plan\n\n## Files to Modify\n"
+        "- `scripts/orchestrator/config_common.py`, `config.py`\n- `src/`, `lib/**`\n"
+    )
+    KNOWN = ("scripts/orchestrator/config_common.py", "scripts/orchestrator/config.py", "src/new.py")
+
+    def test_safe_path_rejects_absolute_drive_parent_home(self):
+        for bad in (
+            "",
+            "  ",
+            "/etc/passwd",
+            "\\x",
+            "C:\\x",
+            "c:/x",
+            "../x",
+            "a/../b",
+            "a\\..\\b",
+            "~/x",
+            "a/~b",
+        ):
+            with self.subTest(path=bad):
+                self.assertFalse(units_mod.safe_path(bad))
+        for good in ("a.py", "./a.py", "scripts/a.py", "src/**", "a\\b.py"):
+            with self.subTest(path=good):
+                self.assertTrue(units_mod.safe_path(good))
+
+    def test_in_scope_files_to_modify_or_architect_units(self):
+        mine = [U("a", "feature", ["tests/*.py", "extra.py"], [])]
+        self.assertTrue(units_mod.in_scope("scripts/orchestrator/config_common.py", self.TEXT, [], None))
+        self.assertTrue(units_mod.in_scope("extra.py", self.TEXT, mine, None))
+        self.assertTrue(units_mod.in_scope("tests/*.py", self.TEXT, mine, None))
+        self.assertFalse(units_mod.in_scope(".github/workflows/ci.yml", self.TEXT, mine, self.KNOWN))
+        self.assertFalse(units_mod.in_scope("/extra.py", self.TEXT, mine, None))
+
+    def test_in_scope_abbreviated_list(self):
+        path = "scripts/orchestrator/config.py"
+        self.assertTrue(units_mod.in_scope(path, self.TEXT, [], self.KNOWN))
+        self.assertFalse(units_mod.in_scope(path, self.TEXT, [], None))
+        self.assertFalse(units_mod.in_scope(path, self.TEXT, [], ["other.py"]))
+        self.assertFalse(units_mod.in_scope("scripts/orchestrator/other.py", self.TEXT, [], self.KNOWN))
+
+    def test_in_scope_short_entry_only_when_one_file_has_the_name(self):
+        path = "scripts/orchestrator/config.py"
+        for other in ("secrets/config.py", ".github/config.py", "config.py"):
+            with self.subTest(other=other):
+                known = (*self.KNOWN, other)
+                self.assertFalse(units_mod.in_scope(path, self.TEXT, [], known))
+                # The listed entry itself is authorised as it is written, and only it.
+                self.assertEqual(units_mod.in_scope(other, self.TEXT, [], known), other == "config.py")
+        # A full entry is still authorised, however many files share its name.
+        known = (*self.KNOWN, "secrets/config.py")
+        self.assertTrue(units_mod.in_scope("scripts/orchestrator/config_common.py", self.TEXT, [], known))
+
+    def test_in_scope_glob_or_directory_authorises_nothing(self):
+        for path in ("src/new.py", "lib/x.py", "src/", "src/**"):
+            with self.subTest(path=path):
+                self.assertFalse(units_mod.in_scope(path, self.TEXT, [], self.KNOWN))
+
+    def test_clean_string_rejects_newline_backtick_heading(self):
+        bad_values = (
+            "a\nb",
+            "a\rb",
+            "a`b",
+            "## Steps",
+            "  # x",
+            "x" * 201,
+            5,
+            None,
+            "u-a\n",
+            "1\r\n",
+            "a\tb",
+            "a\x00b",
+            "a\x1bb",
+            "a\x85b",
+            "a" + chr(0x2028) + "b",
+        )
+        for bad in bad_values:
+            with self.subTest(value=bad):
+                self.assertFalse(units_mod.clean_string(bad))
+        for good in ("scripts/a.py", "1-3, 5", "x" * 200, "a # b"):
+            with self.subTest(value=good):
+                self.assertTrue(units_mod.clean_string(good))
+
+    def test_valid_name_refuses_a_trailing_newline(self):
+        self.assertTrue(units_mod.valid_name("u-a"))
+        for bad in ("u-a\n", "u-a\r\n", "\nu-a", "U-a", "-a", ""):
+            with self.subTest(name=bad):
+                self.assertFalse(units_mod.valid_name(bad))
+        text = plan([{"name": "a", "files": ["x.py"]}]).replace("name: a", 'name: "a\\n"')
+        with self.assertRaises(units_mod.UnitsError):
+            units_mod.parse(text)
+
+    def test_generated_steps(self):
+        self.assertEqual(
+            units_mod.generated_steps("### Unit: a\nImplementation Steps 1-2, 4; files: a.py\n"), "1-2, 4"
+        )
+        for text in (
+            "### Unit: a\nDo it.\n",
+            "### Unit: a\n",
+            "",
+            "### Unit: a\n\nImplementation Steps 1; files: a\n",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(units_mod.generated_steps(text))
+
+    def test_parse_steps_and_plan_step_numbers(self):
+        self.assertEqual(units_mod.parse_steps("1-3, 5"), [1, 2, 3, 5])
+        self.assertEqual(units_mod.parse_steps("2,2, 1"), [2, 1])
+        for bad in ("", "a", "3-1", "1;2", "1-", "1-99999", "1,,2"):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError):
+                    units_mod.parse_steps(bad)
+        text = (
+            "# Plan\n\n## Implementation Steps\n1. One.\n   2. nested\n```\n7. in a fence\n```\n"
+            "2. Two.\n10. Ten.\n\n### Unit: a\n3. Three.\n\n## Risks\n4. Four.\n"
+        )
+        self.assertEqual(units_mod.plan_step_numbers(text), {1, 2, 10})
+        self.assertEqual(units_mod.plan_step_numbers("# Plan\n"), set())
+        grouped = "# Plan\n\n## Implementation Steps\n### Unit: a\n1. One.\n"
+        self.assertEqual(units_mod.plan_step_numbers(grouped), set())
+
+    def test_only_units_changed_detects_outside_edit(self):
+        # replace
+        text = plan([{"name": "a", "files": ["x.py"]}])
+        good = units_mod.with_units(text, [U("a", "feature", ["y.py"], [])], {})
+        self.assertTrue(units_mod.only_units_changed(text, good))
+        self.assertFalse(units_mod.only_units_changed(text, good.replace("Something.", "Other.")))
+        self.assertFalse(units_mod.only_units_changed(text, good.replace("1. Do a.", "1. Do b.")))
+        self.assertFalse(units_mod.only_units_changed(text, text.replace("```yaml", "```text")))
+        # insertion into a yaml-less span
+        added = units_mod.with_units(NORYTHIA, [U("first", "feature", ["a.py"], [])], {})
+        self.assertFalse(units_mod.only_units_changed(NORYTHIA, added.replace("Something.", "Other.")))
+        self.assertFalse(units_mod.only_units_changed(NORYTHIA, added.replace("1. One.", "1. Uno.")))
+        # new section
+        base = "# Plan\n\n## Goal\nx\n\n## Implementation Steps\n1. One.\n"
+        made = units_mod.with_units(base, [U("a", "feature", ["a.py"], [])], {"a": "1"})
+        self.assertTrue(units_mod.only_units_changed(base, made))
+        self.assertFalse(units_mod.only_units_changed(base, made.replace("1. One.", "1. Uno.")))
+        self.assertFalse(units_mod.only_units_changed(base, base + "extra\n"))
+        # single
+        single = units_mod.without_units(text)
+        self.assertTrue(units_mod.only_units_changed(text, single))
+        self.assertFalse(units_mod.only_units_changed(text, single.replace("Something.", "Other.")))
+        self.assertFalse(units_mod.only_units_changed(text, single.replace("Parts (one run)", "Parts")))
+        self.assertFalse(units_mod.only_units_changed(text, single.replace("1. Do a.", "1. Do b.")))
+        # no units either way
+        self.assertTrue(units_mod.only_units_changed(base, base))
+        self.assertFalse(units_mod.only_units_changed(base, base + "x\n"))
+
+
+class TestLineEndings(unittest.TestCase):
+    """The rewrites on a plan written with ``\\r\\n``, as an architect's stdout on Windows may be."""
+
+    BARE = "# Plan\n\n## Goal\nx\n\n## Implementation Steps\n1. One.\n2. Two.\n"
+    BASES: ClassVar[Dict[str, str]] = {
+        "yaml": plan([{"name": "a", "files": ["x.py"]}]),
+        "norythia": NORYTHIA,
+        "none": BARE,
+        "none at the end": "# Plan\n\n## Goal\nx",
+    }
+
+    def endings(self, text: str) -> Dict[str, str]:
+        return {"lf": text, "crlf": text.replace("\n", "\r\n")}
+
+    def two(self) -> List[units_mod.Unit]:
+        return [U("first", "feature", ["a.py"], []), U("second", "feature", ["b.py"], ["first"])]
+
+    def test_with_units_any_line_ending(self):
+        for label, base in self.BASES.items():
+            for ending, text in self.endings(base).items():
+                with self.subTest(label, ending=ending):
+                    new = units_mod.with_units(text, self.two(), {"first": "1", "second": "2"})
+                    self.assertTrue(units_mod.same_split(units_mod.parse(new), self.two()))
+                    self.assertTrue(units_mod.only_units_changed(text, new))
+                    self.assertIn("Implementation Steps", new)
+
+    def test_without_units_any_line_ending(self):
+        for label in ("yaml", "norythia"):
+            for ending, text in self.endings(self.BASES[label]).items():
+                with self.subTest(label, ending=ending):
+                    new = units_mod.without_units(text)
+                    self.assertEqual(units_mod.parse(new), [])
+                    self.assertTrue(units_mod.only_units_changed(text, new))
+                    newline = "\r\n" if ending == "crlf" else "\n"
+                    self.assertIn("## Parts (one run)" + newline, new)
+
+    def test_restore_span_any_line_ending(self):
+        for ending, old in self.endings(plan([{"name": "a", "files": ["x.py"]}])).items():
+            span = units_mod.units_text(old)
+            assert span is not None
+            revisions = {
+                "other units": self.endings(plan([{"name": "b", "files": ["y.py"]}]))[ending],
+                "none": self.endings(self.BARE)[ending],
+                "none at the end": self.endings("# Plan\n\n## Goal\nx")[ending],
+            }
+            for label, revised in revisions.items():
+                with self.subTest(label, ending=ending):
+                    restored = units_mod.restore_span(revised, span)
+                    self.assertEqual(units_mod.units_text(restored), span)
+                    self.assertEqual([u.name for u in units_mod.parse(restored)], ["a"])
+                    self.assertTrue(units_mod.only_units_changed(revised, restored))
+
+    def test_only_units_changed_any_line_ending_still_sees_an_outside_edit(self):
+        for ending, text in self.endings(self.BASES["yaml"]).items():
+            with self.subTest(ending=ending):
+                good = units_mod.with_units(text, [U("a", "feature", ["y.py"], [])], {})
+                self.assertTrue(units_mod.only_units_changed(text, good))
+                self.assertFalse(units_mod.only_units_changed(text, good.replace("Something.", "Other.")))
+                single = units_mod.without_units(text)
+                self.assertTrue(units_mod.only_units_changed(text, single))
+                self.assertFalse(units_mod.only_units_changed(text, single.replace("1. Do a.", "1. Do b.")))
 
 
 if __name__ == "__main__":

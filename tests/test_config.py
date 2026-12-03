@@ -2076,7 +2076,7 @@ class TestRunTimeout(IsolatedCase):
                 self.assertEqual(self.problems({"timeout_seconds": {"architect": value}}), [message])
         unknown = (
             "run.timeout_seconds.reviewer: unknown role "
-            "(known: orchestrator, architect, implementer, review_fixer, risk_judge)"
+            "(known: orchestrator, architect, implementer, review_fixer, risk_judge, units_judge)"
         )
         self.assertEqual(self.problems({"timeout_seconds": {"reviewer": 900}}), [unknown])
         self.assertEqual(self.problems(3), ["run: must be a mapping"])
@@ -2243,7 +2243,7 @@ class TestRiskJudgeConfig(IsolatedCase):
         self.assertEqual(config_mod.referenced_providers(data), ["judge-cli"])
 
     def test_role_blocks_are_the_run_roles_then_the_judge(self):
-        self.assertEqual(config_mod.ROLE_BLOCKS, (*config_mod.KNOWN_ROLES, "risk_judge"))
+        self.assertEqual(config_mod.ROLE_BLOCKS, (*config_mod.KNOWN_ROLES, "risk_judge", "units_judge"))
         self.assertEqual(sorted(config_mod.ROLE_TIMEOUT_DEFAULTS), sorted(config_mod.ROLE_BLOCKS))
         # The default configuration's deadlines stay the run roles' alone.
         self.assertNotIn("risk_judge", config_mod.default_config()["run"]["timeout_seconds"])
