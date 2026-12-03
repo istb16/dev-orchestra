@@ -7,7 +7,6 @@ than ``applied`` must hand back the architect's text byte for byte.
 from __future__ import annotations
 
 import json
-import os
 import unittest
 from unittest import mock
 
@@ -154,7 +153,7 @@ class TestApplied(_Case):
         self.assertEqual(len(self.events()), 1)
 
     def test_ok_units_into_norythia_plan(self):
-        proposal = answer(entry("u-a", ["src/a.py"]), entry("u-b", ["src/b.py"]))
+        proposal = answer(entry("u-a", ["src/a.py", "src/c.py"]), entry("u-b", ["src/b.py"]))
         text, record = self.judge(PLAN_PROSE, proposal)
         self.expect(text, record, PLAN_PROSE, "ok", "applied", True, applied=True)
         self.assertEqual(record.architect["split"], "unreadable")
@@ -183,7 +182,7 @@ class TestApplied(_Case):
         self.expect(text, record, PLAN_AB, "ok", "same", True)
 
     def test_depends_on_differs_not_same(self):
-        proposal = answer(entry("u-a", ["src/a.py"]), entry("u-b", ["src/b.py"], depends=["u-a"]))
+        proposal = answer(entry("u-a", ["src/a.py", "src/c.py"]), entry("u-b", ["src/b.py"], depends=["u-a"]))
         text, record = self.judge(PLAN_AB, proposal)
         self.expect(text, record, PLAN_AB, "ok", "applied", True, applied=True)
         self.assertEqual(units_mod.parse(text)[1].depends_on, ["u-a"])
@@ -192,13 +191,15 @@ class TestApplied(_Case):
 
 class TestRefused(_Case):
     def test_invalid_proposal_left_unapplied(self):
-        overlap = answer(entry("u-a", ["src/a.py"], "1-2"), entry("u-b", ["src/a.py"], "3-5"))
+        overlap = answer(
+            entry("u-a", ["src/a.py", "src/b.py", "src/c.py"], "1-2"), entry("u-b", ["src/a.py"], "3-5")
+        )
         text, record = self.judge(PLAN_NONE, overlap)
         self.expect(text, record, PLAN_NONE, "invalid", "not_applied", False)
         self.assertTrue(any("src/a.py" in problem for problem in record.problems))
 
     def test_kept_orphaned_unit_section(self):
-        text, record = self.judge(PLAN_AB, answer(entry("u-a", ["src/a.py", "src/b.py"])))
+        text, record = self.judge(PLAN_AB, answer(entry("u-a", ["src/a.py", "src/b.py", "src/c.py"])))
         self.expect(text, record, PLAN_AB, "ok", "kept", False)
         self.assertTrue(any("u-b" in problem for problem in record.problems))
 
@@ -206,6 +207,29 @@ class TestRefused(_Case):
         proposal = answer(entry("u-a", [".github/workflows/ci.yml"]), entry("u-b", ["src/b.py"]))
         text, record = self.judge(PLAN_AB, proposal)
         self.expect(text, record, PLAN_AB, "ok", "kept", False)
+
+    def test_kept_when_a_planned_file_is_left_in_no_unit(self):
+        # The plan lists a, b and c; the proposal covers a and b only.
+        proposal = answer(entry("u-a", ["src/a.py"], "1-2"), entry("u-b", ["src/b.py"], "3-5"))
+        text, record = self.judge(PLAN_NONE, proposal)
+        self.expect(text, record, PLAN_NONE, "ok", "kept", False)
+        self.assertTrue(any("src/c.py" in problem for problem in record.problems), record.problems)
+
+    def test_kept_when_a_proposal_narrows_an_architect_directory(self):
+        # The architect's unit holds src/, which holds a, b, c and config;
+        # naming one file under it is not covering it.
+        plan = (
+            HEAD.replace("`src/a.py`, `src/b.py`, `src/c.py`", "`src/`, `src/a.py`")
+            + "## Units\n\nOne.\n\n"
+            + yaml_block(("u-a", ["src/"], []))
+            + "\n"
+            + STEPS
+            + sections("u-a")
+        )
+        proposal = answer(entry("u-a", ["src/a.py"], "1-5"))
+        text, record = self.judge(plan, proposal)
+        self.expect(text, record, plan, "ok", "kept", False)
+        self.assertEqual(record.problems, ["src/ is planned but no proposed unit lists it"])
 
     def test_invalid_absolute_or_parent_path(self):
         for bad in ("/etc/passwd", "C:\\x", "../x"):
@@ -248,7 +272,7 @@ class TestRefused(_Case):
     def test_steps_left_out_allowed_beside_a_unit_with_its_own_section(self):
         # u-a's own section may hold any step, so the rest need not cover them all.
         plan = PLAN_PROSE.replace("### Unit: u-b\nDo the b part.\n\n", "")
-        proposal = answer(entry("u-a", ["src/a.py"]), entry("u-b", ["src/b.py"], "5"))
+        proposal = answer(entry("u-a", ["src/a.py", "src/c.py"]), entry("u-b", ["src/b.py"], "5"))
         text, record = self.judge(plan, proposal)
         self.expect(text, record, plan, "ok", "applied", True, applied=True)
         self.assertIn("Implementation Steps 5; files: src/b.py", units_mod.section(text, "u-b"))
@@ -274,6 +298,87 @@ class TestRefused(_Case):
             text, record = self.judge(PLAN_NONE, answer(*ABC))
         self.expect(text, record, PLAN_NONE, "invalid", "not_applied", False)
         self.assertIn(units_judge.OUTSIDE_PROBLEM, record.problems)
+
+
+def _unit(name, files):
+    return units_mod.Unit(name, "feature", list(files), [])
+
+
+class TestDroppedFiles(unittest.TestCase):
+    """``_dropped_files``: which planned entries a proposal leaves out."""
+
+    PLAN = "# Plan\n\n## Files to Modify\n\n- `src/a.py`, `config.py`, `docs/`, `src/*.md`\n\n"
+
+    def dropped(self, architect, proposed, known=KNOWN, plan=PLAN):
+        return units_judge._dropped_files(
+            plan,
+            [_unit("arch-%d" % i, files) for i, files in enumerate(architect)],
+            [_unit("p", proposed)],
+            known,
+        )
+
+    def test_listed_literal_files_are_required(self):
+        self.assertEqual(self.dropped([], ["src/config.py"]), ["src/a.py"])
+
+    def test_a_short_name_is_covered_by_a_path_ending_with_it(self):
+        self.assertEqual(self.dropped([], ["src/a.py", "src/config.py"]), [])
+
+    def test_a_short_name_is_not_covered_by_a_lookalike(self):
+        self.assertEqual(self.dropped([], ["src/a.py", "src/xconfig.py"]), ["config.py"])
+        self.assertFalse(units_mod.ends_with_short_name("src/xconfig.py", "config.py"))
+        self.assertTrue(units_mod.ends_with_short_name("src/config.py", "config.py"))
+        self.assertFalse(units_mod.ends_with_short_name("src/config.py", "src/config.py"))
+
+    def test_listed_directories_and_globs_are_not_required(self):
+        # docs/ and src/*.md are listed, but no one file of theirs is asked for.
+        self.assertEqual(self.dropped([], ["src/a.py", "src/config.py"]), [])
+
+    def test_an_architect_unit_file_left_out_is_dropped(self):
+        self.assertEqual(self.dropped([["src/b.py"]], ["src/a.py", "src/config.py"]), ["src/b.py"])
+
+    def test_an_architect_glob_is_covered_only_by_every_known_file_it_matches(self):
+        architect = [["src/*.py"]]
+        self.assertEqual(self.dropped(architect, ["src/a.py", "src/config.py"]), ["src/*.py"])
+        covered = ["src/a.py", "src/b.py", "src/c.py", "src/config.py"]
+        self.assertEqual(self.dropped(architect, covered), [])
+        # The same glob covers it outright.
+        self.assertEqual(self.dropped(architect, ["src/a.py", "config.py", "src/*.py"]), [])
+
+    def test_an_architect_directory_is_covered_only_by_every_known_file_under_it(self):
+        architect = [["src/"]]
+        self.assertEqual(self.dropped(architect, ["src/a.py", "src/config.py"]), ["src/"])
+        self.assertEqual(self.dropped(architect, ["src/a.py", "src/b.py", "src/c.py", "src/config.py"]), [])
+        self.assertEqual(self.dropped(architect, ["src/a.py", "src/config.py", "src/"]), [])
+
+    def test_a_proposed_glob_or_directory_covers_the_literal_files_it_names(self):
+        self.assertEqual(self.dropped([], ["src/*.py", "config.py"]), [])
+        self.assertEqual(self.dropped([], ["src/", "config.py"]), [])
+        # A literal under a proposed directory is covered even if no such file exists yet.
+        self.assertEqual(self.dropped([["src/new.py"]], ["src/", "config.py"]), [])
+        self.assertEqual(self.dropped([], ["docs/*.py", "config.py"]), ["src/a.py"])
+        self.assertEqual(self.dropped([], ["other/", "config.py"]), ["src/a.py"])
+
+    def test_dot_names_the_whole_tree(self):
+        self.assertEqual(self.dropped([], ["."]), [])
+        self.assertEqual(self.dropped([["src/"], ["."]], ["."]), [])
+        # An architect unit of "." is covered only by every known file.
+        self.assertEqual(self.dropped([["."]], ["src/a.py", "config.py"]), ["."])
+        self.assertEqual(self.dropped([["."]], ["src/", "docs/", ".github/", "config.py"]), [])
+
+    def test_a_short_glob_is_not_read_as_a_short_name(self):
+        self.assertFalse(units_judge._covers("src/*", "*"))
+        self.assertFalse(units_judge._covers("src/*.py", "*.py"))
+        # "*" matches files outside src/: src/* alone does not cover it.
+        self.assertEqual(self.dropped([["*", "src/*"]], ["src/*", "src/a.py", "config.py"]), ["*"])
+        self.assertEqual(self.dropped([["*.py"]], ["src/*.py", "config.py", "src/a.py"]), [])
+
+    def test_without_known_files_a_directory_or_glob_counts_as_dropped(self):
+        covered = ["src/a.py", "src/b.py", "src/c.py", "src/config.py"]
+        for broad in ("src/", "src/*.py"):
+            with self.subTest(broad=broad):
+                self.assertEqual(self.dropped([[broad]], covered, known=None), [broad])
+        # Nor does a directory that holds no known file count as covered.
+        self.assertEqual(self.dropped([["new/"]], covered), ["new/"])
 
 
 class TestRunStatuses(_Case):
@@ -340,8 +445,31 @@ class TestRunStatuses(_Case):
             with mock.patch.object(book, "begin", wraps=book.begin) as begin:
                 text, record = self.judge(PLAN_NONE, answer(*ABC), loaded=loaded, book=book)
         self.expect(text, record, PLAN_NONE, "refused", "not_applied", False)
-        self.assertTrue(record.warnings)
+        # The seat comes with the project file, so the refusal is the project
+        # file's, and it is still the record's warning.
+        self.assertEqual(len(record.warnings), 1, record.warnings)
+        self.assertIn("units_judge: provider mock is set in the project config", record.warnings[0])
+        self.assertIn(record.warnings[0], record.note)
         self.assertIn("refused", record.note)
+        self.assertIn("the plan is as the architect wrote it", record.note)
+        begin.assert_not_called()
+
+    def test_warned_enforcement_from_the_global_file_refused_for_this_seat(self):
+        path = config_mod.global_config_path()
+        ws.write_text(path, "version: 1\n" + ROLE)
+        loaded = self.load(role="")
+        self.assertIsNotNone(loaded.units_judge_spec())
+        book = self.book(loaded)
+        warned = {"status": "unenforced", "detail": "no sandbox"}
+        with mock.patch.object(MockProvider, "read_only_enforcement", lambda self: warned):
+            with mock.patch.object(book, "begin", wraps=book.begin) as begin:
+                text, record = self.judge(PLAN_NONE, answer(*ABC), loaded=loaded, book=book)
+        self.expect(text, record, PLAN_NONE, "refused", "not_applied", False)
+        reason = "read-only is NOT enforced by mock -- no sandbox (refused for this seat)"
+        self.assertEqual(record.warnings, [reason])
+        self.assertEqual(
+            record.note, "note: units judge refused: %s; the plan is as the architect wrote it" % reason
+        )
         begin.assert_not_called()
 
     def test_unassigned_returns_no_record(self):
@@ -400,6 +528,22 @@ class TestRunStatuses(_Case):
                 self.assertEqual(book.in_flight(), {})
                 if label == "budget_spent":
                     self.assertEqual(int((book.load().get("attempts") or {}).get("units_judge", 0)), 0)
+
+    def test_ledger_failures_after_the_attempt_is_spent(self):
+        def boom(*args, **kwargs):
+            raise RuntimeError("ledger fell over")
+
+        for name in ("begin", "record_usage"):
+            with self.subTest(name):
+                loaded = self.load()
+                book = self.book(loaded)
+                book.reset()
+                with mock.patch.object(book, name, boom):
+                    text, record = self.judge(PLAN_NONE, answer(*ABC), loaded=loaded, book=book)
+                self.expect(text, record, PLAN_NONE, "failed", "not_applied", False)
+                self.assertTrue(record.attempted)
+                self.assertIn("ledger fell over", record.note)
+                self.assertEqual(book.in_flight(), {})
 
     def test_interrupt_closes_the_entry_once_and_is_raised(self):
         loaded = self.load()
@@ -741,7 +885,6 @@ class TestRecord(_Case):
         )
         for wanted in ("u-a", "vendor/**", "src/a.py", "hub", "max_parallel", "integration", "```markdown"):
             self.assertIn(wanted, prompt)
-        self.assertTrue(os.path.basename(units_judge.span_path(self.workspace)) == "units-span.md")
 
 
 if __name__ == "__main__":

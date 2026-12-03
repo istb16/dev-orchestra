@@ -15,7 +15,6 @@ cap, model slots or exit code, and ``run_judge`` never raises.
 
 from __future__ import annotations
 
-import json
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import config as config_mod
@@ -25,6 +24,7 @@ from . import optimization as opt_mod
 from . import round_progress
 from . import workspace as ws
 from .config_common import RISK_JUDGE_ROLE, SPECIALIST_KINDS, risk_judge_ran
+from .judge_common import json_object
 from .providers import MODE_REVIEW, get_provider
 from .review_fanout import fenced
 from .workspace import redact
@@ -259,28 +259,6 @@ class Verdict(NamedTuple):
     reason: str
 
 
-def _json_object(text: str) -> Optional[Dict[str, Any]]:
-    """The last top-level JSON object in ``text``; None when there is none.
-
-    Each ``{`` outside an object already read is tried as the start of one,
-    so prose before or after the object, or a code fence around it, does not
-    hide it; when the text holds several, the last one wins.
-    """
-    decoder = json.JSONDecoder()
-    found: Optional[Dict[str, Any]] = None
-    start = text.find("{")
-    while start != -1:
-        try:
-            value, end = decoder.raw_decode(text, start)
-        except ValueError:
-            start = text.find("{", start + 1)
-            continue
-        if isinstance(value, dict):
-            found = value
-        start = text.find("{", end)
-    return found
-
-
 def parse_verdict(text: str) -> Optional[Verdict]:
     """The judge's answer, or None when it is not the object asked for.
 
@@ -291,7 +269,7 @@ def parse_verdict(text: str) -> Optional[Verdict]:
     which a record calls ``unparsed``. Extra keys are ignored. ``reason`` is
     optional and kept redacted, on one line.
     """
-    data = _json_object(text or "")
+    data = json_object(text or "")
     if data is None:
         return None
     risk = data.get("risk")

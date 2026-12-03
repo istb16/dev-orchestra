@@ -1,4 +1,4 @@
-<!-- translated-from: references/json.md sha256:a3611258922e4eaa7400251744f0af5028fd04677de91b0f3cdb8209e1ab79ea -->
+<!-- translated-from: references/json.md sha256:858424b00638aae50feefc21ba578ed65bb366f6460b94a5e3006bbe46de018f -->
 
 > この文書は [references/json.md](../../../references/json.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -214,9 +214,9 @@ Object. 実行のあとの結果で、キーとそれが入る条件は終わっ
 | `resume` | object | Only: `--resume` のときだけ。`requested`、`mode`（`resumed` か `fresh`）、`resumed_from`、`reason`（[cli](cli.md#revising-the-plan-in-the-architects-own-session---resume) にある決まった文のどれか）、`outcome`、信頼して再開した実行では `trust: "newer"`。 |
 | `warnings` | list of strings | Only: adapter に実行の警告があったときだけ。 |
 | `suspended_seconds` | number | Only: 実行中にマシンがスリープしたときだけ。 |
-| `output_written` | boolean | Only: `--output` への書き込みを断ったときだけ。`false`。 |
-| `output_target` | string | Only: `--output` への書き込みを断ったときだけ。そのまま残したファイル。 |
-| `rejected_file` | string or null | Only: `--output` への書き込みを断ったときだけ。実行が出したものを残した場所。何も残さなかったときは `null`。 |
+| `output_written` | boolean | Only: `--output` への書き込みを断ったか、失敗したときだけ。`false`。 |
+| `output_target` | string | Only: `--output` への書き込みを断ったか、失敗したときだけ。そのまま残したファイル。 |
+| `rejected_file` | string or null | Only: `--output` への書き込みを断ったか、失敗したときだけ。書くはずだったもの（実行が出したもの、判定役が走ったときは判定後の plan）を残した場所。何も残さなかったときは `null`。 |
 | `units_judge` | object | Only: 分け方の判定役が plan を見たときだけ（`units_judge` ロールがある `run architect`。[workflow](workflow.md#design) を参照）。`status`、`used`、`outcome`、`plan_written`。意味は `status` の記録と同じ。 |
 
 <a id="jobs-list"></a>
@@ -248,7 +248,7 @@ Object. ジョブの記録です。
 | `output_file` | string | 実行の答えを書く場所。 |
 | `activity` | object | Only: ジョブに activity のファイルができてからだけ。`count`、`context_tokens`、`elapsed_seconds`、`lines`（`n`、`s`、`line`）、`dropped`、`omitted`、`quiet_seconds`（新しいツール行が出ていない秒数。ジョブが終わった後は `null`）、`may_be_stuck`（`quiet_seconds` が `progress.quiet_notice_seconds` に達したか。`0` で止まります）。[jobs](cli.md#jobs) を参照。 |
 
-記録には、ジョブが進むにつれて書いたもの（`command`、`timeout_seconds`、`prompt_file`、`force`、`pid`、`claimed_at`、`finished_at`）と、終わったあとは `run --json` が持つ結果のキー（`output` と `answered` を除く）も入ります。作業単位のジョブには `unit` と `worktree`（作業単位がその場で走るときは `null`）も入ります。判定役が見た `run architect` のジョブには、`run --json` と同じく結果のキー（その `detail`）として `units_judge` が入ります。plan の書き込みに失敗したジョブには `output_written: false`、`output_target`、`rejected_file` が入ります。
+記録には、ジョブが進むにつれて書いたもの（`command`、`timeout_seconds`、`prompt_file`、`force`、`pid`、`claimed_at`、`finished_at`）と、終わったあとは `run --json` が持つ結果のキー（`output` と `answered` を除く）も入ります。作業単位のジョブには `unit` と `worktree`（作業単位がその場で走るときは `null`）も入ります。判定役が見た `run architect` のジョブには、`run --json` と同じく結果のキー（その `detail`）として `units_judge` が入ります。`--output` への書き込みを断ったか失敗したジョブには `output_written: false`、`output_target`、`rejected_file` が入ります。
 
 <a id="jobs-wait"></a>
 
@@ -281,7 +281,7 @@ Object. plan の作業単位です。
 | `ready` | list of strings | いま始められる作業単位。`pending` で、依存がすべてマージ済みのもの。 |
 | `failed` | boolean | どれかの作業単位が失敗し、それとともに実装のステージが失敗したか。 |
 | `unit_tests` | string | `implementation.unit_tests`。`worktree` か `after_merge`。 |
-| `judge` | object or null | 分け方の判定役の最新の記録と `for_current_plan`。`status` の `units_judge` と同じ。記録がないときは `null`。 |
+| `units_judge` | object or null | 分け方の判定役の最新の記録と `for_current_plan`。`status` の `units_judge` と同じ。記録がないときは `null`。 |
 
 `.ai/execution/units.json` の作業単位の記録には `copies_skipped` が入ることもあります。
 worktree に入らなかった `implementation.worktree_files` のエントリごと、および CLI 自身がコピーするファイル
@@ -510,7 +510,7 @@ Object.
 | `tokens` | object | `tokens show --json` が出すもの。 |
 | `optimization` | object | 次の `review run` が決めること。`review run` と同じ。修正だけの再レビューのラウンドでは、`conditional` に `when: re-review` の記録が入ります。[ラウンドが必要としないロール](reviews.md#roles-a-round-does-not-need) を参照。 |
 | `tiers` | object | `implementer` と `review_fixer`: その工程の直前の実行が記録した `tier_choice` -- `tier`（ティア名。role 本来のモデルなら `null`）、`source`（`auto`、`explicit`、`off`）、`reason`（表示用）、`cause`（`light`、`retry`、`size`、`risk`、`doubt`、`caller`。数えるときはこちら） -- 。その実行が記録しなかったときは（`light` tier も `--tier` もない、または `optimization.auto_tier: false`）`null`。 |
-| `acceptance` | object | Only: 受け入れが記録されているとき（`workflow accept`）だけ。記録 -- `tree`、`head`、`accepted_at`、`note`、`reviewed`、`tested`。[`workflow accept`](#workflow-accept) と同じ -- に、`matches_working_tree`（`true`、`false`、git が比べられないかサブモジュールの中に編集があれば `null`）と `changed_since`（そのあと変わったファイル。一致すれば `[]`、比べられなければ `null`）に加え、`dirty_submodules`（中に未コミットまたは未追跡の変更があるサブモジュール。なければ `[]`、git が調べられなければ `null`）を加えたもの。サブモジュールの中の編集はどの tree にも入らないので、そのとき一致は不明（`null`）になります。差があると確かなときは `false` のままです。 |
+| `acceptance` | object or null | 受け入れが記録されていなければ `null`。記録されていれば（`workflow accept`）記録 -- `tree`、`head`、`accepted_at`、`note`、`reviewed`、`tested`。[`workflow accept`](#workflow-accept) と同じ -- に、`matches_working_tree`（`true`、`false`、git が比べられないかサブモジュールの中に編集があれば `null`）と `changed_since`（そのあと変わったファイル。一致すれば `[]`、比べられなければ `null`）に加え、`dirty_submodules`（中に未コミットまたは未追跡の変更があるサブモジュール。なければ `[]`、git が調べられなければ `null`）を加えたもの。サブモジュールの中の編集はどの tree にも入らないので、そのとき一致は不明（`null`）になります。差があると確かなときは `false` のままです。 |
 | `workflow` | string | ワークフロー。 |
 | `also_active` | list of strings | この作業ツリーで動いているように見えるほかのワークフロー。 |
 
@@ -711,4 +711,4 @@ Object.
 | `instructions` | list | 効いている指示のソース。各エントリは `status` の `instructions.in_force` と同じ形です。なければ `[]`。 |
 | `skipped` | object | `refused`、`refused_by`、`design_refused`、`panel_reduced`。名前は `optimization report --json` と同じ。 |
 | `resume` | object | 新しいセッションでこのワークフローを続ける方法。`workflow`（id）、`argument`（`--workflow <id>`）、`env`（`{"DEV_ORCHESTRA_WORKFLOW": "<id>"}`）。ワークフローの id がないときは `null`。[新しいセッションで続ける](workflow.md#continuing-in-a-new-session) を参照。 |
-| `acceptance` | object | Only: 受け入れが記録されているときだけ。`status` と同じ。 |
+| `acceptance` | object or null | `status` と同じ。受け入れが記録されていなければ `null`。 |

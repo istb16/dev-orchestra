@@ -526,9 +526,14 @@ def _files_body(plan_text: str) -> List[str]:
     return _body(plan_text, 2, lambda title: title.strip() == _FILES_HEADING) or []
 
 
-def _listed_files(plan_text: str) -> List[str]:
+def listed_files(plan_text: str) -> List[str]:
     """The backticked paths under ``## Files to Modify``."""
     return [normalise(path) for line in _files_body(plan_text) for path in re.findall(r"`([^`\s]+)`", line)]
+
+
+def literal_listed_files(plan_text: str) -> List[str]:
+    """``listed_files`` without the globs and directories: the entries that each name one file."""
+    return [entry for entry in listed_files(plan_text) if not is_glob(entry) and not entry.endswith("/")]
 
 
 def plan_step_numbers(plan_text: str) -> Set[int]:
@@ -623,17 +628,27 @@ def in_scope(
     wanted = normalise(path)
     if any(normalise(entry) == wanted for unit in architect_units for entry in unit.files):
         return True
-    listed = [entry for entry in _listed_files(plan_text) if not _is_glob(entry) and not entry.endswith("/")]
+    listed = literal_listed_files(plan_text)
     if wanted in listed:
         return True
     if known_files is None or wanted not in known_files:
         return False
     for entry in listed:
-        if "/" in entry or not wanted.endswith("/" + entry):
+        if not ends_with_short_name(wanted, entry):
             continue
-        if [known for known in known_files if known == entry or known.endswith("/" + entry)] == [wanted]:
+        if [known for known in known_files if known == entry or ends_with_short_name(known, entry)] == [
+            wanted
+        ]:
             return True
     return False
+
+
+def ends_with_short_name(path: str, entry: str) -> bool:
+    """Whether ``entry`` is a short name (no ``/``: ``config.py``) that ``path`` ends with after a ``/``.
+
+    ``src/config.py`` ends with ``config.py``; ``src/xconfig.py`` does not.
+    """
+    return "/" not in entry and path.endswith("/" + entry)
 
 
 def normalise(path: str) -> str:
@@ -642,7 +657,7 @@ def normalise(path: str) -> str:
     return text[2:] if text.startswith("./") else text
 
 
-def _is_glob(pattern: str) -> bool:
+def is_glob(pattern: str) -> bool:
     return any(char in pattern for char in _GLOB_CHARS)
 
 
@@ -663,7 +678,7 @@ def overlaps(first: str, second: str) -> bool:
     """
     if first == second:
         return True
-    first_glob, second_glob = _is_glob(first), _is_glob(second)
+    first_glob, second_glob = is_glob(first), is_glob(second)
     if first_glob and fnmatch.fnmatchcase(second, first):
         return True
     if second_glob and fnmatch.fnmatchcase(first, second):
@@ -690,13 +705,13 @@ def known_files(root: str) -> Optional[List[str]]:
     return sorted({os.fsdecode(raw) for raw in out.split(b"\0") if raw and not raw.endswith(b"/")})
 
 
-def _named_files(entry: str, files: Sequence[str]) -> Set[str]:
+def named_files(entry: str, files: Sequence[str]) -> Set[str]:
     """The ``files`` an entry of ``files`` names: those a glob matches, or a path and the files under it.
 
     Text alone cannot tell a directory from a file; the files that exist can.
     ``.`` names the whole tree.
     """
-    if _is_glob(entry):
+    if is_glob(entry):
         return {path for path in files if fnmatch.fnmatchcase(path, entry)}
     directory = entry.rstrip("/")
     prefix = "" if directory in ("", ".") else directory + "/"
@@ -760,7 +775,7 @@ def validate(
 
     With ``plan_text``, each unit also needs its ``### Unit:`` section. With
     ``known_files``, the repository's files, an entry also stands for the
-    files it names (``_named_files``): two entries naming a common file
+    files it names (``named_files``): two entries naming a common file
     overlap, and so does an entry naming a hub file. The text rules still
     apply, for files that do not exist yet.
     """
@@ -787,7 +802,7 @@ def validate(
 
     named: Dict["tuple[str, str]", Set[str]] = {}
     if known_files is not None:
-        named = {(unit.name, path): _named_files(path, known_files) for unit in units for path in unit.files}
+        named = {(unit.name, path): named_files(path, known_files) for unit in units for path in unit.files}
 
     def clashes(first: Unit, a: str, second: Unit, b: str) -> bool:
         if overlaps(a, b):
@@ -846,7 +861,7 @@ def validate(
 
 def warnings(units: Sequence[Unit], plan_text: str) -> List[str]:
     """Unit files the plan's Files to Modify does not list. Only said, never refused."""
-    listed = _listed_files(plan_text)
+    listed = listed_files(plan_text)
     found: List[str] = []
     for unit in units:
         for path in unit.files:

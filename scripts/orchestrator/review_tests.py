@@ -24,7 +24,7 @@ every round ``changed``: its outputs have to be in ``.gitignore``.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import review_snapshot
 from . import workspace as ws
@@ -67,19 +67,31 @@ def same_tree(workspace: ws.Workspace, reviewed: str, tested: str) -> bool:
     """
     if not reviewed or not tested:
         return False
-    if reviewed == tested:
-        return True
-    code, out, _ = ws.git(
-        ["diff-tree", "-r", "--no-renames", "--name-status", "-z", reviewed, tested], workspace.root
-    )
+    paths = tree_diff_paths(workspace.root, reviewed, tested)
+    return paths is not None and not split_artifacts(workspace, paths)[0]
+
+
+def tree_diff_paths(root: str, a: str, b: str) -> Optional[List[str]]:
+    """Every path that differs between trees ``a`` and ``b``, as on disk.
+
+    ``[]`` when the ids are equal. None when git fails, a missing object (a
+    tree pruned by ``gc``) included: callers never read None as "no difference".
+    """
+    if a == b:
+        return []
+    code, out, _ = ws.git_bytes(["diff-tree", "-r", "--no-renames", "--name-only", "-z", a, b], root)
     if code != 0:
-        return False
-    # ``-z`` gives "status NUL path NUL" for each entry.
-    entries = out.strip("\0")
-    fields = entries.split("\0") if entries else []
-    if len(fields) % 2:
-        return False
-    return all(review_snapshot.is_orchestrator_artifact(path, workspace) for path in fields[1::2])
+        return None
+    return [raw.decode("utf-8", errors="surrogateescape") for raw in out.split(b"\0") if raw]
+
+
+def split_artifacts(workspace: ws.Workspace, paths: Sequence[str]) -> Tuple[List[str], List[str]]:
+    """(files, orchestrator_files): the workspace and project config files apart."""
+    files: List[str] = []
+    orchestrator: List[str] = []
+    for path in paths:
+        (orchestrator if review_snapshot.is_orchestrator_artifact(path, workspace) else files).append(path)
+    return files, orchestrator
 
 
 def _last_on(

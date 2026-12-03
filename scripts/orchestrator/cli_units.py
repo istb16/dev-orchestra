@@ -122,7 +122,7 @@ def cmd_units_status(args: argparse.Namespace) -> int:
                 "failed": failed,
                 "unit_tests": unit_tests,
                 # As `status --json` has it; null when no judge run was recorded.
-                "judge": judge_payload(workspace.read_state(), digest),
+                "units_judge": judge_payload(workspace.read_state(), digest),
             }
         )
         return 0

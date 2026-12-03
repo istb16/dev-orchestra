@@ -117,6 +117,13 @@ ROLE_BLOCKS = (*KNOWN_ROLES, RISK_JUDGE_ROLE, UNITS_JUDGE_ROLE)
 #: The ``ROLE_BLOCKS`` whose runs are read-only: the judges are.
 READ_ONLY_BLOCKS = tuple(role for role in ROLE_BLOCKS if role not in WRITE_ROLES)
 
+#: The ``READ_ONLY_BLOCKS`` that refuse a provider whose read-only runs are
+#: only warned about, instead of running with the warning: the units judge
+#: runs unattended on every plan. Read by ``config_policy`` (the run gate and
+#: ``config validate``/``show``) and ``doctor``, both worded with
+#: ``config_policy.STRICT_SEAT_SUFFIX``.
+STRICT_READ_ONLY_BLOCKS = (UNITS_JUDGE_ROLE,)
+
 #: The default ``run.timeout_seconds`` of each of ``ROLE_BLOCKS``. Apart from
 #: ``RUN_TIMEOUT_DEFAULTS``, which is what the default configuration writes.
 ROLE_TIMEOUT_DEFAULTS = {

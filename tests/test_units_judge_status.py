@@ -90,7 +90,7 @@ class TestPayload(JudgeStatusCase):
 
     def test_units_status_judge_null_without_record(self):
         self.write_plan(JUDGED_PLAN)
-        self.assertIsNone(self.units_status()["judge"])
+        self.assertIsNone(self.units_status()["units_judge"])
 
     def test_status_for_current_plan_true_then_false_after_hand_edit(self):
         self.judged()
@@ -101,11 +101,11 @@ class TestPayload(JudgeStatusCase):
         self.assertTrue(found["for_current_plan"])
         self.assertEqual(found["status"], "ok")
         self.assertEqual(found["outcome"], "applied")
-        self.assertTrue(self.units_status()["judge"]["for_current_plan"])
+        self.assertTrue(self.units_status()["units_judge"]["for_current_plan"])
 
         self.write_plan(JUDGED_PLAN + "\nA note added by hand.\n")
         self.assertFalse(self.status()["units_judge"]["for_current_plan"])
-        self.assertFalse(self.units_status()["judge"]["for_current_plan"])
+        self.assertFalse(self.units_status()["units_judge"]["for_current_plan"])
 
     def test_for_current_plan_false_after_units_join(self):
         self.judged()
@@ -119,7 +119,7 @@ class TestPayload(JudgeStatusCase):
         )
         self.assertEqual(code, 0, err)
         self.assertFalse(self.status()["units_judge"]["for_current_plan"])
-        self.assertFalse(self.units_status()["judge"]["for_current_plan"])
+        self.assertFalse(self.units_status()["units_judge"]["for_current_plan"])
 
     def test_the_latest_record_is_the_one_shown(self):
         self.judged()

@@ -889,11 +889,9 @@ def _status_payload(
         if workspace.workflow
         else [],
     }
-    # Only with an acceptance recorded: without one the key is left out and no
-    # tree is written, so the output stays exactly as it was.
-    accepted = acceptance_mod.current(workspace, state)
-    if accepted is not None:
-        payload["acceptance"] = accepted
+    # Always present, null without an acceptance recorded (and then no tree is
+    # written), as `units_judge` is.
+    payload["acceptance"] = acceptance_mod.current(workspace, state)
     return _Status(
         payload, plan, decision, design_round.final_pass, architect_left, progress, _units_error(plan_text)
     )
@@ -1472,10 +1470,9 @@ def _summary_payload(
             "panel_reduced": decided["panel_reduced"],
         },
         "resume": _resume(workspace.workflow),
+        # Always present, null without an acceptance recorded, as in `status`.
+        "acceptance": accepted,
     }
-    # Only with an acceptance recorded, as in `status`.
-    if accepted is not None:
-        payload["acceptance"] = accepted
     return payload
 
 

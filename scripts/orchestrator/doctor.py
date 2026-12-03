@@ -33,6 +33,7 @@ from .providers import (
     origin_payload,
     provider_origin,
     redact,
+    unenforced_warning,
     user_provider_report,
     user_providers_disabled,
 )
@@ -358,7 +359,7 @@ def _roles_report(
             read_only=key in config_mod.READ_ONLY_ROLES,
         )
         if key in config_mod.READ_ONLY_ROLES:
-            _enforcement_report(label, spec, report, report["roles"][key], key in refused)
+            _enforcement_report(label, spec, report, report["roles"][key], key in refused, key=key)
             # A tier can switch provider, and its runs are refused by that
             # provider's enforcement, not the base role's. One that keeps the
             # provider is refused for the same reason the role already was, so
@@ -372,7 +373,9 @@ def _roles_report(
                 if isinstance(tier_options, dict):
                     _ignored_options(tier_label, tier_options, report["problems"])
                 if not seat.same_provider:
-                    _enforcement_report(tier_label, seat.spec, report, None, seat.label in refused)
+                    _enforcement_report(
+                        tier_label, seat.spec, report, None, seat.label in refused, key=seat.label
+                    )
     # The risk judge, only when a file sets its block: it is optional, and
     # read-only like the seats above.
     judge = loaded.risk_judge_spec()
@@ -383,9 +386,9 @@ def _roles_report(
         )
         entry["mode"] = loaded.risk_judge_mode()
         report["roles"][key] = entry
-        _enforcement_report(label, judge, report, entry, key in refused)
-    # The units judge, the same way. It runs unattended on every plan, so a
-    # provider whose read-only runs are only warned about is refused for it.
+        _enforcement_report(label, judge, report, entry, key in refused, key=key)
+    # The units judge, the same way; ``_enforcement_report`` refuses a warned
+    # provider for it by its key (``config_policy.STRICT_READ_ONLY_BLOCKS``).
     units_judge = loaded.units_judge_spec()
     if units_judge is not None:
         key, label = UNITS_JUDGE_LABEL
@@ -393,7 +396,7 @@ def _roles_report(
             label, units_judge, detections, report["problems"], adapter_errors, load_errors, read_only=True
         )
         report["roles"][key] = entry
-        _enforcement_report(label, units_judge, report, entry, key in refused, warned_is_refused=True)
+        _enforcement_report(label, units_judge, report, entry, key in refused, key=key)
 
 
 def _reviewers_report(
@@ -818,16 +821,17 @@ def _enforcement_report(
     report: Dict[str, Any],
     seat: Optional[Dict[str, Any]] = None,
     refused: bool = False,
-    warned_is_refused: bool = False,
+    key: str = "",
 ) -> None:
     """A read-only seat on a provider whose read-only runs are refused, or warned about.
 
     Refused is a problem. Warned is a note -- the run goes ahead, from the
     global file or the global preset's fit -- unless the seat came with the
     project file, which ``read_only_arg_warnings`` has already made a problem
-    of. Any other status, ``error`` included, is neither. A seat that refuses
-    warned providers (``warned_is_refused``: the units judge) reports warned
-    as a problem too, saying its runs are refused for that seat.
+    of. Any other status, ``error`` included, is neither. A seat whose block
+    ``key`` is in ``config_policy.STRICT_READ_ONLY_BLOCKS`` refuses warned
+    providers, so for it warned is a problem too, worded as ``config_policy``
+    words it.
     """
     if not isinstance(spec, dict):
         return
@@ -840,11 +844,9 @@ def _enforcement_report(
     elif status in WARNED_ENFORCEMENT:
         if seat is not None:
             seat["read_only"] = status
-        if warned_is_refused and not refused:
+        if key in policy_mod.STRICT_READ_ONLY_BLOCKS and not refused:
             report["problems"].append(
-                "%s: read-only runs are NOT enforced by %s, so they are refused for this seat "
-                "(the judge does not run; the plan stays as the architect wrote it) -- %s"
-                % (label, name, enforcement.get("detail"))
+                "%s: %s%s" % (label, unenforced_warning(name, enforcement), policy_mod.STRICT_SEAT_SUFFIX)
             )
         elif not refused:
             report["notes"].append(

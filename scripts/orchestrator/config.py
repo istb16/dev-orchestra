@@ -41,6 +41,7 @@ from .config_common import (  # noqa: F401 - re-exported
     ROUND_REQUIRED_MODES,
     RUN_TIMEOUT_DEFAULTS,
     STALE_NOTICE_MAX_DAYS,
+    STRICT_READ_ONLY_BLOCKS,
     UNITS_JUDGE_ROLE,
     UNITS_JUDGE_TIMEOUT,
     WRITE_ROLES,
