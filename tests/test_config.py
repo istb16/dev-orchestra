@@ -2863,5 +2863,97 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
                 self.assertIn("blocking (critical/high): 1 F1", out)
 
 
+#: Set to regenerate ``tests/fixtures/project_storage/`` from the code as it is.
+REGEN_GOLDEN = "DEV_ORCHESTRA_REGEN_GOLDEN"
+
+
+class TestOutputWithoutProjects(IsolatedCase):
+    """``config show``, ``doctor --json`` and ``status`` print what they printed before
+    Projects existed (#434): with no Project and no ``projects.dir``, nothing changes.
+
+    The fixtures were generated from the code before the storage layer was
+    added. What varies by machine or run is masked, each field by name below;
+    a field that newly varies fails the comparison rather than passing it.
+    """
+
+    #: The commands captured, and the fixture each is compared with.
+    COMMANDS = (
+        (("config", "show"), "config-show.txt"),
+        (("doctor", "--json"), "doctor.json"),
+        (("status",), "status.txt"),
+    )
+
+    def setUp(self):
+        super().setUp()
+        role = {"provider": "mock", "model": {"family": "small", "version": "latest"}}
+        data = config_mod.default_config()
+        data.update(orchestrator=role, architect=role, implementer=role, review_fixer=role)
+        data["reviewers"] = [config_mod.make_reviewer("mock-general", "mock", "small")]
+        config_mod.write_config_file(config_mod.global_config_path(), data)
+
+    def masked(self, text: str) -> str:
+        """``text`` with what varies between machines and runs replaced by a name.
+
+        - ``<ROOT>``: the fixture repository (``self.project``), as written and JSON-escaped
+        - ``<HOME>``: the config home (``DEV_ORCHESTRA_HOME``)
+        - ``<OSHOME>``: the home directory ``doctor`` looks in
+        - ``<TMP>``: the test's temporary directory, anything else under it
+        - ``<CHECKOUT>``: this checkout, ``doctor``'s ``antigravity.root``
+        - ``<PYTHON>``: the interpreter's path; ``<PYVERSION>`` its version
+        - ``<TIME>``: an ISO 8601 timestamp
+        - ``<VERSION>``: the tool's version
+        - ``doctor``'s ``platform.system`` and ``platform.release``
+        - the separators in a path under any of the above, written ``/``
+        """
+        import json
+        import platform
+        import re
+
+        from helpers import REPO_ROOT
+
+        from orchestrator import __version__
+
+        replacements = (
+            (self.project, "<ROOT>"),
+            (self.config_home, "<HOME>"),
+            (self.os_home, "<OSHOME>"),
+            (self.tmp, "<TMP>"),
+            (REPO_ROOT, "<CHECKOUT>"),
+            (sys.executable, "<PYTHON>"),
+        )
+        for path, name in replacements:
+            for form in (json.dumps(path)[1:-1], path, path.replace("\\", "/")):
+                text = text.replace(form, name)
+        text = re.sub(
+            r"<(?:ROOT|HOME|OSHOME|TMP|CHECKOUT)>(?:(?:\\\\|\\|/)[\w.\-]+)*",
+            lambda match: re.sub(r"\\\\|\\", "/", match.group(0)),
+            text,
+        )
+        text = re.sub(r'("(?:system|release)": )"[^"]*"', r'\1"<PLATFORM>"', text)
+        text = re.sub(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?", "<TIME>", text)
+        text = text.replace(platform.python_version(), "<PYVERSION>")
+        return text.replace(__version__, "<VERSION>")
+
+    def test_output_is_unchanged(self):
+        from helpers import fixture_path, run_cli
+
+        regen = bool(os.environ.get(REGEN_GOLDEN))
+        for argv, name in self.COMMANDS:
+            with self.subTest(command=" ".join(argv)):
+                code, out, err = run_cli(*argv)
+                got = "exit %d\n--- stdout\n%s--- stderr\n%s" % (code, self.masked(out), self.masked(err))
+                path = fixture_path("project_storage", name)
+                # A missing or empty fixture is written and the test fails: it has compared nothing.
+                if regen or not os.path.exists(path) or not os.path.getsize(path):
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                        handle.write(got)
+                    if not regen:
+                        self.fail("%s was missing and has been written; check it and run again" % name)
+                    continue
+                with open(path, encoding="utf-8") as handle:
+                    self.assertEqual(got, handle.read())
+
+
 if __name__ == "__main__":
     unittest.main()

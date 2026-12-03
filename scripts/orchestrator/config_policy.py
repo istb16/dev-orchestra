@@ -25,6 +25,7 @@ from .config import (
     ask_questions_mode,
     design_review_mode,
     get_path,
+    projects_dir_in,
     read_only_seats,
     reviewer_seats,
     role_seats,
@@ -507,11 +508,14 @@ def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
         return []  # nothing to leave out, and no repository to ask git for
     name = os.path.basename(loaded.project_path or "") or "the project file"
     used = workspace_dir_in(loaded.root, loaded.data, loaded.global_layer, loaded.project_layer)
+    layers = (loaded.root, loaded.data, loaded.global_layer, loaded.project_layer)
+    projects_used, _origin = projects_dir_in(*layers)
     entries: List[Ignored] = []
     for key, value in config_trust.ignored(loaded.project_layer, loaded.root):
         how = ""
-        if key == config_trust.WORKSPACE_DIR and not config_trust.outside_repository(value):
-            if value == used:
+        in_use = projects_used if key == config_trust.PROJECTS_DIR else used
+        if key != config_trust.APPROVAL and not config_trust.outside_repository(value):
+            if value == in_use:
                 continue  # the global file names the same directory, so nothing moved
             how = ", where a link takes it outside the repository,"
         if key == config_trust.APPROVAL:
@@ -520,6 +524,12 @@ def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
                 approval_mode_shown(in_force)
             )
             loosens = _approval_looser(value, in_force)
+        elif key == config_trust.PROJECTS_DIR:
+            kept = "the definitions stay in the workspace"
+            if projects_used is not None:
+                kept = "%s is used" % projects_used
+            why = "a projects.dir outside the repository is taken only from the global config, so %s" % kept
+            loosens = value != projects_used
         else:
             why = "a workspace outside the repository is taken only from the global config, so %s is used" % (
                 used
@@ -551,7 +561,7 @@ def global_only_write(dotted: str, value: Any, file_name: str = "the project fil
     if not found:
         return ""
     key, ignored_value = found[0]
-    what = key if key == config_trust.APPROVAL else "a workspace.dir outside the repository"
+    what = key if key == config_trust.APPROVAL else "a %s outside the repository" % key
     return (
         "%s is taken only from the global config: the project config (%s) can come with the branch "
         "under review -- run `dev-orchestra config set --scope global %s %s` instead"

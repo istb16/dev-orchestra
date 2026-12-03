@@ -1,0 +1,10 @@
+exit 0
+--- stdout
+Verdict: CONTINUE
+
+Review: round 0/2, 0 accepted, 0 blocking
+Design review: auto -> run (once a plan is written), round 0/2, 0 accepted, 0 blocking
+Plan approval: no plan
+Progress: auto, every 180s, stuck notice after 600s (progress.*)
+Optimization: balanced, tests not recorded
+--- stderr

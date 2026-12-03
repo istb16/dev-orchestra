@@ -366,16 +366,7 @@ class Workspace:
     def ensure(self) -> "Workspace":
         for directory in (self.container, self.dir, self.execution_dir, self.reviews_dir):
             os.makedirs(directory, exist_ok=True)
-        # One ignore file for the container, so every workflow under it is
-        # covered by the file the project has already seen.
-        gitignore = os.path.join(self.container, ".gitignore")
-        if not os.path.exists(gitignore):
-            with open(gitignore, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(
-                    "# Working artifacts produced by dev-orchestra.\n"
-                    "# Delete this file if you would rather commit them for team visibility.\n"
-                    "*\n"
-                )
+        ensure_ignore(self.container)
         return self
 
     # -- state -------------------------------------------------------------
@@ -424,6 +415,24 @@ class Workspace:
             append_event(state, event)
             self.write_state(state)
         return event
+
+
+def ensure_ignore(container: str) -> None:
+    """Make the workspace ``container`` with its ``*`` ``.gitignore``, if either is missing.
+
+    One ignore file for the container, so every workflow under it -- and
+    every Project's local state -- is covered by the file the project has
+    already seen.
+    """
+    os.makedirs(container, exist_ok=True)
+    gitignore = os.path.join(container, ".gitignore")
+    if not os.path.exists(gitignore):
+        with open(gitignore, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(
+                "# Working artifacts produced by dev-orchestra.\n"
+                "# Delete this file if you would rather commit them for team visibility.\n"
+                "*\n"
+            )
 
 
 #: The run-log entry's own fields, which no ``detail`` may set.

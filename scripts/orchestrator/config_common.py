@@ -6,6 +6,7 @@ The lowest of the ``config_*`` modules; ``config`` re-exports its public names.
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, TypeGuard
 
@@ -389,6 +390,70 @@ def workspace_dir_in(
     if (config_trust.WORKSPACE_DIR, directory) in config_trust.ignored(project_layer, root):
         return workspace_dir_of(global_layer)
     return directory
+
+
+def _dir_setting(data: Dict[str, Any], block_name: str) -> Optional[str]:
+    """``<block_name>.dir`` as written when it is a non-empty string, else None."""
+    block = data.get(block_name)
+    directory = block.get("dir") if isinstance(block, dict) else None
+    return directory if isinstance(directory, str) and directory.strip() else None
+
+
+def workspace_dir_origin(
+    root: str, data: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any]
+) -> str:
+    """Which file the ``workspace_dir_in`` value came from: ``project``, ``global`` or ``default``.
+
+    A project value ``trusted_project_layer`` drops in ``root`` is not the
+    project's: the global file's value, or the default, is used instead.
+    """
+    directory = workspace_dir_in(root, data, global_layer, project_layer)
+    if _dir_setting(project_layer, "workspace") == directory and (
+        (config_trust.WORKSPACE_DIR, directory) not in config_trust.ignored(project_layer, root)
+    ):
+        return "project"
+    if _dir_setting(global_layer, "workspace") == directory:
+        return "global"
+    return "default"
+
+
+def projects_dir_of(data: Dict[str, Any]) -> Optional[str]:
+    """``projects.dir`` as written, or None for anything but a non-empty string (experimental).
+
+    Unset is the default: a Project's definition is kept in the workspace.
+    """
+    return _dir_setting(data, "projects")
+
+
+def projects_dir_in(
+    root: str, data: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any]
+) -> Tuple[Optional[str], str]:
+    """``projects.dir`` as the commands use it in ``root``, before it is joined to it, and its origin.
+
+    ``(value, "project" | "global")``, or ``(None, "")`` when none is in
+    force. The same rules as ``workspace_dir_in``: a project value
+    ``trusted_project_layer`` drops in ``root`` gives way to the global
+    file's, and to none when the global file sets none.
+    """
+    directory = projects_dir_of(data)
+    if directory is None:
+        return None, ""
+    if (config_trust.PROJECTS_DIR, directory) in config_trust.ignored(project_layer, root):
+        fallback = projects_dir_of(global_layer)
+        return (fallback, "global") if fallback is not None else (None, "")
+    if projects_dir_of(project_layer) == directory:
+        return directory, "project"
+    return directory, "global"
+
+
+def join_workspace_dir(root: str, value: str) -> str:
+    """``workspace.dir`` joined to ``root`` unless it is absolute."""
+    return value if os.path.isabs(value) else os.path.join(root, value)
+
+
+def join_projects_dir(root: str, value: str) -> str:
+    """``projects.dir`` joined to ``root`` (never to the workspace), normalised."""
+    return os.path.normpath(value if os.path.isabs(value) else os.path.join(root, value))
 
 
 def default_config() -> Dict[str, Any]:

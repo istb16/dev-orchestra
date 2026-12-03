@@ -24,6 +24,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 APPROVAL = "design.require_approval"
 WORKSPACE_DIR = "workspace.dir"
+#: Where a Project's definition is kept (experimental); trusted as ``workspace.dir`` is.
+PROJECTS_DIR = "projects.dir"
 
 
 def outside_repository(directory: Any) -> bool:
@@ -56,12 +58,22 @@ def linked_outside(root: str, directory: Any) -> bool:
     """
     if not isinstance(directory, str) or not directory.strip() or outside_repository(directory):
         return False
-    real_root = os.path.normcase(os.path.realpath(root))
-    real = os.path.normcase(os.path.realpath(os.path.join(root, directory)))
+    return not within(os.path.realpath(root), os.path.realpath(os.path.join(root, directory)))
+
+
+def within(base: str, path: str) -> bool:
+    """Whether ``path`` is ``base`` or under it, both compared as given.
+
+    By path steps, not by text: ``repo-evil`` is not under ``repo``. A path
+    on another drive is outside. The caller resolves links first if it
+    means to follow them.
+    """
+    real_base = os.path.normcase(base)
+    real = os.path.normcase(path)
     try:
-        return os.path.commonpath([real_root, real]) != real_root
+        return os.path.commonpath([real_base, real]) == real_base
     except ValueError:  # another drive
-        return True
+        return False
 
 
 def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[Tuple[str, Any]]:
@@ -71,16 +83,19 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
     cannot loosen the gate. A ``workspace.dir`` inside the repository
     stays the project's to choose. With ``root``, the repository a command
     runs in, a ``workspace.dir`` a link takes out of it is one too
-    (``linked_outside``); without, only the text is read.
+    (``linked_outside``); without, only the text is read. ``projects.dir``,
+    where a Project's definition is kept, follows the same rules.
     """
     found: List[Tuple[str, Any]] = []
     design = project_layer.get("design")
     if isinstance(design, dict) and design.get("require_approval") is not None:
         found.append((APPROVAL, design["require_approval"]))
-    workspace = project_layer.get("workspace")
-    directory = workspace.get("dir") if isinstance(workspace, dict) else None
-    if outside_repository(directory) or (root is not None and linked_outside(root, directory)):
-        found.append((WORKSPACE_DIR, directory))
+    for key in (WORKSPACE_DIR, PROJECTS_DIR):
+        block_name, _, name = key.partition(".")
+        block = project_layer.get(block_name)
+        directory = block.get(name) if isinstance(block, dict) else None
+        if outside_repository(directory) or (root is not None and linked_outside(root, directory)):
+            found.append((key, directory))
     return found
 
 
