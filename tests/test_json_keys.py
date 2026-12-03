@@ -17,10 +17,12 @@ import pathlib
 import re
 import unittest
 from typing import Any, Dict, List, Tuple
+from unittest import mock
 
 from helpers import REPO_ROOT, IsolatedCase, has_git, run_cli
 from test_units import plan
 
+from orchestrator import acceptance as acceptance_mod
 from orchestrator import approval as approval_mod
 from orchestrator import jobs as jobs_mod
 from orchestrator import review as review_mod
@@ -276,6 +278,15 @@ KEYS: Dict[str, Tuple[List[str], List[str]]] = {
     "progress record": (["test", "--signature", "1 failed"], ["repeats", "stage", "stop"]),
     "workflow list": ([], ["current", "workflows"]),
     "workflow show": ([], ["also_active", "container", "dir", "origin", "root", "workflow"]),
+    "workflow accept": (
+        [],
+        ["accepted_at", "head", "note", "replaced", "reviewed", "tested", "tree", "workflow"],
+    ),
+    # The loop passes the accepted tree as the revision, so it matches.
+    "workflow check-accepted": (
+        [],
+        ["accepted_at", "accepted_tree", "files", "matches", "rev", "rev_tree", "workflow"],
+    ),
     "status": (
         [],
         [
@@ -469,6 +480,10 @@ class TestJsonTopLevelKeys(IsolatedCase):
                 ws.write_text(self.plan_path, "# Plan\n")
             if name == "units status":
                 self.add_finished_unit()
+            if name == "workflow check-accepted":
+                entry = acceptance_mod.entry_of(self.cli_workspace().read_state())
+                self.assertIsNotNone(entry, "workflow accept recorded nothing")
+                arguments = [str((entry or {}).get("tree"))]
             with self.subTest(command=name):
                 code, out, err = run_cli(*name.split(), *arguments, "--json")
                 self.assertEqual(code, 0, err)
@@ -539,6 +554,59 @@ class TestJsonTopLevelKeys(IsolatedCase):
                     ["by_source", "by_tier", "light_failed", "retried_on_role_model", "runs"],
                 )
                 self.assertEqual(sorted(group["by_source"]), ["auto", "explicit", "off"])
+
+    def acceptance_of(self, command: str) -> Any:
+        code, out, err = run_cli(command, "--json")
+        self.assertEqual(code, 0, err)
+        return json.loads(out).get("acceptance", "absent")
+
+    def test_acceptance_keys_and_values(self):
+        for command in ("status", "summary"):
+            self.assertEqual(self.acceptance_of(command), "absent", command)
+
+        code, out, err = run_cli("workflow", "accept", "--json")
+        self.assertEqual(code, 0, err)
+        accepted = json.loads(out)
+        entry_keys = {"tree", "head", "accepted_at", "note", "reviewed", "tested"}
+        self.assertEqual(set(accepted), entry_keys | {"workflow", "replaced"})
+        relation_keys = {"state", "tree", "files", "orchestrator_files"}
+
+        code, out, err = run_cli("workflow", "check-accepted", accepted["tree"], "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            set(json.loads(out)),
+            {"matches", "rev", "rev_tree", "accepted_tree", "accepted_at", "files", "workflow"},
+        )
+
+        def values(command: str) -> Tuple[Any, Any]:
+            info = self.acceptance_of(command)
+            self.assertIsInstance(info, dict, command)
+            self.assertEqual(
+                set(info), entry_keys | {"matches_working_tree", "changed_since", "dirty_submodules"}
+            )
+            self.assertEqual(info["tree"], accepted["tree"], command)
+            self.assertEqual(info["dirty_submodules"], [], command)
+            for key in ("reviewed", "tested"):
+                self.assertEqual(set(info[key]), relation_keys, "%s %s" % (command, key))
+            return info["matches_working_tree"], info["changed_since"]
+
+        for command in ("status", "summary"):
+            with self.subTest(command=command, case="matching"):
+                self.assertEqual(values(command), (True, []))
+        code, out, err = run_cli("summary", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["stages"][acceptance_mod.STAGE], "accepted")
+        code, out, err = run_cli("summary")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"accepted\s+tree")
+        self.write("app.py", "def add(a, b):\n    return a * b\n")
+        for command in ("status", "summary"):
+            with self.subTest(command=command, case="changed"):
+                self.assertEqual(values(command), (False, ["app.py"]))
+        with mock.patch.object(acceptance_mod, "diff_paths", return_value=None):
+            for command in ("status", "summary"):
+                with self.subTest(command=command, case="git failure"):
+                    self.assertEqual(values(command), (None, None))
 
     def test_model_list_names_every_built_in_provider(self):
         payload = json.loads(run_cli("model", "list", "--json")[1])

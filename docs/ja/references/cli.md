@@ -1,4 +1,4 @@
-<!-- translated-from: references/cli.md sha256:3fdb9b18a6536339a46f9050f6cacf0ec93c421425c11c29df2e3395c175e8da -->
+<!-- translated-from: references/cli.md sha256:3c1228afdd8a9db1ea5941022a329ea16a5cfe47c1455288d06318a5bd609360 -->
 
 > この文書は [references/cli.md](../../../references/cli.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -53,7 +53,8 @@ Microsoft Store のエイリアスだからです。
 すべてのレビュアーが失敗、ロールの実行が失敗）、`2` 使い方または設定のエラー、`3` 予算が尽きて
 コマンドが実行を拒否した、`4` ジョブがまだ実行中のまま `jobs wait` が戻った、`5` plan が承認されて
 おらず `design.require_approval` が承認を求めている、`6` design の質問がまだ未回答（または質問のラウンドが上限に
-達している）、`7` `units merge` が解決すべき競合を残した、`130` 中断。
+達している）、`7` `units merge` が解決すべき競合を残した、`8` 受け入れが記録されていない
+（`workflow check-accepted`）、`130` 中断。
 
 `--json` は、文章の代わりに JSON の値を 1 つ標準出力に出します。オブジェクトで、`reviewer list` と
 `jobs list` ではリストです。プログラムが読むのはこちらです（README の「Compatibility」）。
@@ -65,7 +66,8 @@ Microsoft Store のエイリアスだからです。
 `design approve`, `design questions show`, `state show`, `jobs list`,
 `jobs show`, `jobs wait`, `units status`, `units merge`, `budget show`,
 `tokens show`, `optimization report`, `progress record`, `workflow list`,
-`workflow show`, `status`, `summary`.
+`workflow show`, `workflow accept`, `workflow check-accepted`, `status`,
+`summary`.
 <!-- json-commands: end -->
 ほかのコマンドは何かを変えて、うまくいったかどうかだけを伝えます。それは終了コードで分かります。
 結果は対応する確認用のコマンドで読んでください（`review triage` のあとは `review show`、
@@ -716,6 +718,13 @@ after_merge (…)` 行は `implementation.unit_tests` が `after_merge` のと�
 `kind`、`path`、`chars`、`problem` を持つ）と `orchestrator`（つないだ本文。なければ `""`）です。
 `implementation.unit_tests` と `review.start_before_tests` も常に入ります。どれも理由にはなりません。
 
+`Accepted:` 行は、`workflow accept` が受け入れを記録しているときだけ出ます:
+`Accepted: tree <id> at <time>; the working tree still matches`、
+`; the working tree has changed since (N file(s): …)` または `; could not compare
+(git)`、または `; could not compare: uncommitted changes inside submodule(s): <paths>`。そのとき `--json` には `acceptance` が入ります（[json](json.md#status)）。記録がなければ
+このキーは省かれ、作業ツリーのハッシュも計算しません。理由にはなりません。ゲートは
+`workflow check-accepted` です。
+
 使い切ったラウンドの予算は、上限に達したラウンドが最後のパスを終えるまでは理由になりません。
 Design（`design_review.final_revision`）: `pending`（指摘をもう一度 plan に反映する。再レビューは
 しない）は `continue` です。`done`（plan が固定されたものと異なる、または architect がそのラウンドの後に
@@ -1298,6 +1307,8 @@ stderr に一度だけ知らせます。実行中のステージがあるワー�
 | `workflow show [--json]` | このコマンドがどのワークフローにいるか、その成果物がどこにあるか、どのルールでそれが選ばれたかを表示します。 |
 | `workflow use <id>` | このディレクトリ用に id を記憶します（`current.json`）。セッション id をエクスポートしないホスト向けです。セッション id をエクスポートするホストでは、引き続きそちらが優先されます。 |
 | `workflow remove <id> --yes [--force]` | 1 つのワークフローの成果物を削除します。`--yes` がなければ拒否し、現在いるワークフローも拒否します。実行中のステージがあるワークフローや、`jobs/` に終わっていない detached のジョブがあるワークフローも拒否します（exit 2。ワーカーがもういないジョブは先に `abandoned` にされ、数えません。開始してから 5 分たってもワーカーの pid がなく starting のままのジョブも数えません）。削除のあとに終わったワーカーが、空になったワークフローへ状態を書き戻すためです。最近動いていたというだけでは拒否しません。1 分前に終わったワークフローも削除します。`--force` を付けると、それでも削除します。クラッシュしたステージが残した印を消すときに使います。Windows でほかのプロセスが開いているファイルなどのために削除が途中で止まったときは exit 1 で、残ったファイルの数を伝えます。 |
+| `workflow accept [--note "<the user's words>"] [--json]` | いまの作業ツリーをユーザーが受け入れたことを記録します。記録するのは git の tree id（追跡していないファイルは含み、無視されたファイルと `.ai/` は含まない）、HEAD（コミットがなければ `null`）、1 行で秘匿情報を伏せたメモです。会話でユーザーが「はい」と言ったあとにだけ実行してください。`accepted tree <id> for workflow <id>` と出力します。受け入れ直すと記録を置き換え、`replaces the acceptance of tree <id> at <time>` を加えます。`Reviewed:` と `Tested:` の行は、その tree が最後にレビューした snapshot、テストを最後に記録した tree とどう違うかを伝えます。同じ、オーケストレーター／設定ファイルだけが違う（並べる）、変わったファイル、または原因を添えた unknown です。違いは表示するだけで、拒否しません。テキストの一覧は 20 件までで、そのあとは `and N more` です。`--json` はすべて並べます（[json](json.md#workflow-accept)）。git リポジトリの外、git が tree を書けないとき、改行を含むメモでは、何も記録せず exit 2 です。 |
+| `workflow check-accepted <rev> [--json]` | マージの関門です。`<rev>` の tree id が受け入れたものとちょうど同じときだけ exit 0 です（`matches the accepted tree <id>`）。それ以外、つまり main を取り込んだ、rebase した、何かのファイルを変えたときは exit 1 で、`differs from the accepted tree in N file(s):` とパスを並べます（20 件まで、そのあとは `and N more`）。git が tree を比べられないとき（受け入れた tree が prune された場合など）は `could not list the files (git)` です。受け入れが記録されていなければ exit 8 で、標準エラーに `no acceptance recorded for workflow <id>: ask the user, then workflow accept` を出し、標準出力には `--json` の有無にかかわらず何も出しません。`-` で始まる `<rev>` や tree を指さない `<rev>` は exit 2 です。`--json`: [json](json.md#workflow-check-accepted)。 |
 
 <a id="state--summary"></a>
 
@@ -1306,8 +1317,8 @@ stderr に一度だけ知らせます。実行中のステージがあるワー�
 | コマンド | 説明 |
 | --- | --- |
 | `state show [--json]` | このプロジェクトで記録されたステージのイベントを表示します。 |
-| `state record <stage> <status> [--detail k=v …]` | ステージの結果を追記します（`run` を通して実行されないステージ用）。`state record test ok\|failed` はレビューゲートが読むものです。再テストも同じ方法で記録してください。`test` と `re-test` の status は `ok` か `failed` だけで、それ以外は拒否します（exit 2）。ゲートはほかの語を合格と読んでしまうためです。`--detail` でイベント自身の欄である `stage`、`status`、`at` は指定できません（exit 2）。`review.start_before_tests` がオンのとき、`test` と `re-test` の結果は作業ツリーを git の tree オブジェクトにした `tree` も記録し、これも `--detail` では指定できません（exit 2）。 |
-| `summary [--json]` | 実行終了時のステージとモデルのサマリーを表示します。plan が承認されていれば `design_approval` も含みます。`--json` は `stages`、`counts`、`tokens` に加えて、テキストに出る内容を持ちます（[json](json.md#summary)）。効いている常設の指示があるときだけ、それを 1 件ずつ字下げした行で並べる `Instructions:` のブロックを出します。`--json` には `instructions` が常に入ります。 |
+| `state record <stage> <status> [--detail k=v …]` | ステージの結果を追記します（`run` を通して実行されないステージ用）。`state record test ok\|failed` はレビューゲートが読むものです。再テストも同じ方法で記録してください。`test` と `re-test` の status は `ok` か `failed` だけで、それ以外は拒否します（exit 2）。ゲートはほかの語を合格と読んでしまうためです。`--detail` でイベント自身の欄である `stage`、`status`、`at` は指定できません（exit 2）。`review.start_before_tests` がオンのとき、`test` と `re-test` の結果は作業ツリーを git の tree オブジェクトにした `tree` も記録し、これも `--detail` では指定できません（exit 2）。ステージ `workflow_acceptance` は拒否します（exit 2）。受け入れを記録するのは `workflow accept` だけです。 |
+| `summary [--json]` | 実行終了時のステージとモデルのサマリーを表示します。plan が承認されていれば `design_approval` も含みます。`--json` は `stages`、`counts`、`tokens` に加えて、テキストに出る内容を持ちます（[json](json.md#summary)）。効いている常設の指示があるときだけ、それを 1 件ずつ字下げした行で並べる `Instructions:` のブロックを出します。`--json` には `instructions` が常に入ります。受け入れが記録されていれば、`Workflow:` の下に `accepted` 行が `tree <id>, working tree matches`、`changed (N file(s))` または `not comparable` と出て、`--json` には `acceptance` が入ります。コードレビューが 1 回終わっていて受け入れが未記録のワークフローでは、`Resume:` の直前に `Acceptance: not recorded -- on the user's yes, workflow accept --note "<their words>"; before a merge, workflow check-accepted <rev>` の 1 行が出ます。コードレビューのないワークフローのテキストは変わらず、`--json` もこの行では変わりません。 |
 
 <a id="environment-variables"></a>
 

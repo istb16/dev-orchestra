@@ -49,7 +49,8 @@ usage or configuration error, `3` a budget is exhausted and the command refused
 to run, `4` a `jobs wait` returned while the job was still running, `5` the
 plan is not approved and `design.require_approval` asks for it, `6` a design question
 is still open (or a question round is at its cap), `7` `units merge` left
-conflicts to resolve, `130` interrupted.
+conflicts to resolve, `8` no acceptance recorded (`workflow check-accepted`),
+`130` interrupted.
 
 `--json` prints one JSON value on stdout instead of the text -- an object, or a
 list for `reviewer list` and `jobs list` -- and is what a program should read
@@ -62,7 +63,8 @@ list for `reviewer list` and `jobs list` -- and is what a program should read
 `design approve`, `design questions show`, `state show`, `jobs list`,
 `jobs show`, `jobs wait`, `units status`, `units merge`, `budget show`,
 `tokens show`, `optimization report`, `progress record`, `workflow list`,
-`workflow show`, `status`, `summary`.
+`workflow show`, `workflow accept`, `workflow check-accepted`, `status`,
+`summary`.
 <!-- json-commands: end -->
 The others change something and report only whether it worked, which the exit
 code says; read the result with the matching query command (`review show`
@@ -803,6 +805,13 @@ row per source, with `role`, `layer`, `kind`, `path`, `chars` and `problem`)
 and `orchestrator` (the joined text, `""` when none); `implementation.unit_tests`
 and `review.start_before_tests` are always present too. None of these is a reason.
 
+An `Accepted:` line appears only when `workflow accept` has recorded an
+acceptance: `Accepted: tree <id> at <time>; the working tree still matches`,
+`; the working tree has changed since (N file(s): …)` or `; could not compare
+(git)` or `; could not compare: uncommitted changes inside submodule(s): <paths>`. `--json` then carries `acceptance` ([json](json.md#status)); without a
+record the key is left out and the working tree is not hashed. It is not a
+reason: `workflow check-accepted` is the gate.
+
 A spent round budget is not a reason until the round that reached it has had
 its last pass. Design (`design_review.final_revision`): `pending` — fold the
 findings into the plan once more, no re-review — is `continue`; `done` (the
@@ -1461,14 +1470,16 @@ still the only thing that deletes a workflow.
 | `workflow show [--json]` | Which workflow this command is in, where its artifacts are, and which rule chose it. |
 | `workflow use <id>` | Remember an id for this directory (`current.json`). For hosts that export no session id; a host that does export one still wins. |
 | `workflow remove <id> --yes [--force]` | Delete one workflow's artifacts. Refuses without `--yes`, and refuses the workflow you are in. Also refuses (exit 2) a workflow with a stage in flight, or with a detached job under its `jobs/` that has not finished (one whose worker is gone is marked `abandoned` first and does not count, nor does one still recorded as starting, with no worker pid, five minutes after it was started), since a worker that finishes after the delete writes its state back into an otherwise empty workflow. Recent activity alone is no reason: a workflow finished a minute ago is deleted. `--force` deletes it anyway, for a mark a crashed stage left behind. A delete stopped part way, e.g. by a file another process holds open on Windows, exits 1 and says how many files are left. |
+| `workflow accept [--note "<the user's words>"] [--json]` | Record the user's acceptance of the working tree as it is now: its git tree id (untracked files included, ignored ones and `.ai/` left out), HEAD (`null` with no commits) and the note, one line, redacted. Run it only after the user said yes in conversation. Prints `accepted tree <id> for workflow <id>`; a re-accept replaces the record and adds `replaces the acceptance of tree <id> at <time>`. A `Reviewed:` and a `Tested:` line say how the tree compares with the last reviewed snapshot and with the tree the tests were last recorded on: the same, the same except orchestrator/config files (listed), the files changed, or unknown with the cause. A difference is printed, never refused. Text lists stop at 20 paths, then `and N more`; `--json` lists them all -- [json](json.md#workflow-accept). Exit 2, with nothing recorded, outside a git repository, when git cannot write the tree, or for a note with a line break. |
+| `workflow check-accepted <rev> [--json]` | The merge gate: exit 0 only when `<rev>`'s tree id is exactly the accepted one (`matches the accepted tree <id>`). Anything else -- the branch updated with main, rebased, or any file changed -- exits 1 with `differs from the accepted tree in N file(s):` and the paths (20 at most, then `and N more`), or `could not list the files (git)` when git cannot diff the trees (e.g. the accepted tree was pruned). With no acceptance recorded it exits 8, `no acceptance recorded for workflow <id>: ask the user, then workflow accept` on stderr and nothing on stdout, with or without `--json`. A `<rev>` that starts with `-` or names no tree exits 2. `--json`: [json](json.md#workflow-check-accepted). |
 
 ## state / summary
 
 | Command | Description |
 | --- | --- |
 | `state show [--json]` | The recorded stage events for this project. |
-| `state record <stage> <status> [--detail k=v …]` | Append a stage outcome (for stages not run through `run`). `state record test ok\|failed` is what the review gate reads; record a re-test the same way. For `test` and `re-test` the status is `ok` or `failed` and nothing else (exit 2), since the gate would read any other word as a pass. `--detail` cannot set `stage`, `status` or `at`, the event's own fields (exit 2). With `review.start_before_tests` on, a `test` or `re-test` result also records `tree`, the working tree as a git tree object, which `--detail` cannot set (exit 2). |
-| `summary [--json]` | The end-of-run stage + model summary, including `design_approval` once a plan was approved. `--json` holds `stages`, `counts` and `tokens`, and what the text shows besides ([json](json.md#summary)). An `Instructions:` block lists the standing instructions in force, one indented line each, only when there are some; `--json` always holds `instructions`. |
+| `state record <stage> <status> [--detail k=v …]` | Append a stage outcome (for stages not run through `run`). `state record test ok\|failed` is what the review gate reads; record a re-test the same way. For `test` and `re-test` the status is `ok` or `failed` and nothing else (exit 2), since the gate would read any other word as a pass. `--detail` cannot set `stage`, `status` or `at`, the event's own fields (exit 2). With `review.start_before_tests` on, a `test` or `re-test` result also records `tree`, the working tree as a git tree object, which `--detail` cannot set (exit 2). The stage `workflow_acceptance` is refused (exit 2): the acceptance is recorded by `workflow accept` only. |
+| `summary [--json]` | The end-of-run stage + model summary, including `design_approval` once a plan was approved. `--json` holds `stages`, `counts` and `tokens`, and what the text shows besides ([json](json.md#summary)). An `Instructions:` block lists the standing instructions in force, one indented line each, only when there are some; `--json` always holds `instructions`. With an acceptance recorded, an `accepted` line under `Workflow:` reads `tree <id>, working tree matches`, `changed (N file(s))` or `not comparable`, and `--json` carries `acceptance`. When the workflow has a completed code review and no acceptance is recorded, one line `Acceptance: not recorded -- on the user's yes, workflow accept --note "<their words>"; before a merge, workflow check-accepted <rev>` stands just before `Resume:`; workflows without a code review keep their text unchanged, and `--json` is not changed by it. |
 
 ## Environment variables
 

@@ -128,6 +128,20 @@ class TestSkillDocument(IsolatedCase):
         ):
             self.assertIn(command, self.body, command)
 
+    def test_unrelated_guidance_is_not_dropped_to_make_room(self):
+        flat = " ".join(self.body.split())  # not tied to where the lines wrap
+        for sentence in (
+            "never echo tokens into `.ai/`, reports or logs",
+            "one obvious line, config value, version bump",
+            "Artifacts go in `.ai/`",
+            "implementer + fixer",
+            "never paper over it",
+            "Read one only when needed.",
+            "Two reviewers agreeing is evidence, not proof",
+            "Always name what failed",
+        ):
+            self.assertIn(sentence, flat, sentence)
+
     def test_the_helper_invocation_is_spelled_out_once(self):
         """Commands are written bare to avoid repeating a 46-character prefix
         fourteen times, which only works if the expansion is stated."""

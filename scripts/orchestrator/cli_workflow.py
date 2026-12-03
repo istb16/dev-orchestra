@@ -7,6 +7,7 @@ import os
 import shutil
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
+from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import approval_auto, review_tests, tier_record
 from . import config as config_mod
@@ -177,6 +178,169 @@ def cmd_workflow_remove(args: argparse.Namespace) -> int:
         return 1
     _out("Removed %s" % directory)
     return 0
+
+
+def _tree_shown(tree: Any) -> str:
+    """A tree id as the text prints it: its first 12 characters."""
+    return str(tree or "")[:12]
+
+
+def cmd_workflow_accept(args: argparse.Namespace) -> int:
+    """Record the user's yes to the working tree as it is now (only after their yes).
+
+    Attribution, not authentication: like `design approve`, this is only ever
+    the record of the user's yes, with their words. How the tree compares
+    with the reviewed and the tested ones is printed, never refused.
+    """
+    workspace = _workspace(args)
+    root = workspace.root
+    if not ws.is_git_repo(root):
+        _err("not recording an acceptance: %s is not a git repository" % root)
+        return 2
+    try:
+        acceptance_mod.check_note(args.note)
+    except acceptance_mod.AcceptanceError as exc:
+        _err("not recording an acceptance: %s" % exc)
+        return 2
+    dirty = acceptance_mod.dirty_submodules(root)
+    if dirty is None:
+        _err("not recording an acceptance: git could not check the submodules")
+        return 2
+    if dirty:
+        _err(
+            "not recording an acceptance: uncommitted changes inside submodule(s): %s; "
+            "commit them first" % ", ".join(dirty)
+        )
+        return 2
+    tree = acceptance_mod.working_tree(root)
+    if not tree:
+        _err("not recording an acceptance: git could not write the working tree")
+        return 2
+    head = acceptance_mod.head_commit(root)
+    reviewed = acceptance_mod.reviewed_relation(workspace, tree)
+    tested = acceptance_mod.tested_relation(workspace, tree)
+    try:
+        entry, previous = acceptance_mod.record(workspace, tree, head, args.note, reviewed, tested)
+    except acceptance_mod.AcceptanceError as exc:
+        _err("not recording an acceptance: %s" % exc)
+        return 2
+    replaced = (
+        {"tree": previous.get("tree"), "accepted_at": previous.get("accepted_at")} if previous else None
+    )
+    if args.json:
+        payload = dict(entry)
+        payload.update({"workflow": workspace.workflow, "replaced": replaced})
+        _emit_json(payload)
+        return 0
+    _out("accepted tree %s for workflow %s" % (_tree_shown(tree), workspace.workflow))
+    if replaced:
+        _out(
+            "replaces the acceptance of tree %s at %s"
+            % (_tree_shown(replaced["tree"]), replaced["accepted_at"] or "an unrecorded time")
+        )
+    _out(
+        "Reviewed: %s"
+        % acceptance_mod.relation_text(
+            reviewed, acceptance_mod.REVIEWED_SUBJECT, acceptance_mod.REVIEWED_UNKNOWN
+        )
+    )
+    _out(
+        "Tested: %s"
+        % acceptance_mod.relation_text(tested, acceptance_mod.TESTED_SUBJECT, acceptance_mod.TESTED_UNKNOWN)
+    )
+    return 0
+
+
+def cmd_workflow_check_accepted(args: argparse.Namespace) -> int:
+    """Exit 0 only when ``<rev>``'s tree is exactly the accepted one.
+
+    1 when it differs (the files listed), 2 for a revision that names no
+    tree, 8 with no acceptance recorded -- stdout then empty, with or
+    without ``--json``.
+    """
+    workspace = _workspace(args)
+    root = workspace.root
+    try:
+        rev_tree = acceptance_mod.resolve_tree(root, args.rev)
+    except acceptance_mod.AcceptanceError as exc:
+        _err(str(exc))
+        return 2
+    if not rev_tree:
+        _err("not a revision with a tree: %s" % args.rev)
+        return 2
+    entry = acceptance_mod.entry_of(workspace.read_state())
+    if entry is None:
+        _err(
+            "no acceptance recorded for workflow %s: ask the user, then workflow accept" % workspace.workflow
+        )
+        return acceptance_mod.EXIT_NOT_ACCEPTED
+    result = acceptance_mod.check(root, entry, rev_tree)
+    files = result["files"]
+    code = 0 if result["matches"] else 1
+    if args.json:
+        _emit_json(
+            {
+                "matches": result["matches"],
+                "rev": args.rev,
+                "rev_tree": rev_tree,
+                "accepted_tree": entry["tree"],
+                "accepted_at": entry.get("accepted_at"),
+                "files": files,
+                "workflow": workspace.workflow,
+            }
+        )
+        return code
+    if result["matches"]:
+        _out("matches the accepted tree %s" % _tree_shown(entry["tree"]))
+    elif files is None:
+        _out("differs from the accepted tree; could not list the files (git)")
+    else:
+        _out("differs from the accepted tree in %d file(s):" % len(files))
+        for path in acceptance_mod.capped(files):
+            _out("  %s" % path)
+    return code
+
+
+def _acceptance_status_line(info: Dict[str, Any]) -> str:
+    """The `Accepted:` line of `status`."""
+    line = "Accepted: tree %s at %s" % (_tree_shown(info.get("tree")), info.get("accepted_at"))
+    matches = info.get("matches_working_tree")
+    changed = info.get("changed_since") or []
+    if matches is True:
+        return line + "; the working tree still matches"
+    if matches is False:
+        return line + "; the working tree has changed since (%d file(s): %s)" % (
+            len(changed),
+            ", ".join(acceptance_mod.capped(changed)),
+        )
+    dirty = info.get("dirty_submodules")
+    if dirty:
+        return line + "; could not compare: uncommitted changes inside submodule(s): %s" % ", ".join(
+            acceptance_mod.capped(dirty)
+        )
+    return line + "; could not compare (git)"
+
+
+ACCEPTANCE_HINT = (
+    'Acceptance: not recorded -- on the user\'s yes, workflow accept --note "<their words>"; '
+    "before a merge, workflow check-accepted <rev>"
+)
+
+
+def _acceptance_summary_line(info: Dict[str, Any]) -> str:
+    """The `accepted` line under `Workflow:` in `summary`."""
+    matches = info.get("matches_working_tree")
+    if matches is True:
+        how = "matches"
+    elif matches is False:
+        how = "changed (%d file(s))" % len(info.get("changed_since") or [])
+    elif info.get("dirty_submodules"):
+        how = "not comparable (uncommitted changes inside submodule(s): %s)" % ", ".join(
+            acceptance_mod.capped(info["dirty_submodules"])
+        )
+    else:
+        how = "not comparable"
+    return "  %-14s tree %s, working tree %s" % ("accepted", _tree_shown(info.get("tree")), how)
 
 
 def _busy_reason(root: str, container: str, workflow: str) -> str:
@@ -725,6 +889,11 @@ def _status_payload(
         if workspace.workflow
         else [],
     }
+    # Only with an acceptance recorded: without one the key is left out and no
+    # tree is written, so the output stays exactly as it was.
+    accepted = acceptance_mod.current(workspace, state)
+    if accepted is not None:
+        payload["acceptance"] = accepted
     return _Status(
         payload, plan, decision, design_round.final_pass, architect_left, progress, _units_error(plan_text)
     )
@@ -917,6 +1086,8 @@ def _status_lines(status: _Status, plan_relative: str, warning: List[str]) -> Li
     judged = judge_line(payload.get("units_judge"))
     if judged:
         lines.append(judged)
+    if payload.get("acceptance"):
+        lines.append(_acceptance_status_line(payload["acceptance"]))
     lines.append("Progress: %s (progress.*)" % describe_progress(status.progress))
     lines.extend(_instruction_status_lines(payload))
     line = "Optimization: %s" % plan.level
@@ -1178,6 +1349,11 @@ _TEST_STAGES = review_tests.TEST_STAGES
 
 
 def cmd_state_record(args: argparse.Namespace) -> int:
+    if args.stage == acceptance_mod.STAGE:
+        # Only the state key `workflow accept` writes is an acceptance; an
+        # event recorded here would look like one in the run log.
+        _err("Refusing to record %s: the acceptance is recorded by workflow accept only" % args.stage)
+        return 2
     if args.stage in _TEST_STAGES and args.status not in opt_mod.TEST_STATUSES:
         _err(
             "Refusing to record %s=%s: a test result is %s"
@@ -1230,6 +1406,11 @@ def _summary_payload(
     seen: Dict[str, str] = {}
     for event in state.get("events", []):
         seen[str(event.get("stage"))] = str(event.get("status"))
+    # An event under the acceptance's stage counts only beside the record
+    # `workflow accept` writes: one appended by hand is no acceptance.
+    if acceptance_mod.entry_of(state) is None:
+        seen.pop(acceptance_mod.STAGE, None)
+    accepted = acceptance_mod.current(workspace, state)
     design_counts = (ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}).get("counts")
     design_tallies: Dict[str, Any] = {}
     if design_counts:
@@ -1275,7 +1456,7 @@ def _summary_payload(
     decided = opt_report.summarise_rounds(state.get("events") or [])
 
     book = _ledger(args, workspace)
-    return {
+    payload: Dict[str, Any] = {
         "stages": seen,
         "counts": counts,
         "tokens": book.token_report(),
@@ -1292,6 +1473,10 @@ def _summary_payload(
         },
         "resume": _resume(workspace.workflow),
     }
+    # Only with an acceptance recorded, as in `status`.
+    if accepted is not None:
+        payload["acceptance"] = accepted
+    return payload
 
 
 def _resume(workflow: str) -> Optional[Dict[str, Any]]:
@@ -1336,6 +1521,8 @@ def _summary_lines(payload: Dict[str, Any]) -> List[str]:
         lines.append(
             "  %-14s %s/%s ok" % ("reviews", counts.get("reviewers_ok"), counts.get("reviewers_total"))
         )
+    if payload.get("acceptance"):
+        lines.append(_acceptance_summary_line(payload["acceptance"]))
     lines.append("")
     lines.append("Models:")
     for key, title in ROLE_TITLES:
@@ -1395,10 +1582,15 @@ def _summary_lines(payload: Dict[str, Any]) -> List[str]:
                 "" if report["complete"] else " (partially reported: a floor)",
             )
         )
+    # Only with a completed code review and no acceptance: the orchestrator is
+    # told, as `status` tells it the `Review order:`.
+    hint = bool(payload["counts"]) and not payload.get("acceptance")
     resume = payload["resume"]
+    if hint:
+        lines.extend(["", ACCEPTANCE_HINT])
     if resume:
-        workflow = resume["workflow"]
         lines.append("")
+        workflow = resume["workflow"]
         lines.append(
             "Resume:  in a new session, continue workflow %s: pass %s to every command"
             " (or set DEV_ORCHESTRA_WORKFLOW=%s)" % (workflow, resume["argument"], workflow)
@@ -1477,6 +1669,18 @@ def _add_workflow_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
         "--force", action="store_true", help="delete it even with a stage in flight or a job unfinished"
     )
     workflow_remove.set_defaults(func=cmd_workflow_remove)
+    workflow_accept = workflow_sub.add_parser(
+        "accept", help="record the user's acceptance of the working tree (only after their yes)"
+    )
+    workflow_accept.add_argument("--note", default=None, help="the user's words, one line")
+    _add_json_flag(workflow_accept)
+    workflow_accept.set_defaults(func=cmd_workflow_accept)
+    workflow_check = workflow_sub.add_parser(
+        "check-accepted", help="exit 0 only when a revision's tree is exactly the accepted one"
+    )
+    workflow_check.add_argument("rev", help="the revision to check, e.g. the PR head")
+    _add_json_flag(workflow_check)
+    workflow_check.set_defaults(func=cmd_workflow_check_accepted)
 
 
 def _add_status_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:

@@ -46,11 +46,15 @@ def tree_detail(root: str) -> Dict[str, Any]:
     return {"tree": tree} if tree else {}
 
 
-def _test_events(workspace: ws.Workspace) -> List[Dict[str, Any]]:
+def test_events(workspace: ws.Workspace) -> List[Dict[str, Any]]:
+    """Every test result in the run log, oldest first."""
     events = workspace.read_state().get("events") or []
     if not isinstance(events, list):
         return []
     return [event for event in events if isinstance(event, dict) and event.get("stage") in TEST_STAGES]
+
+
+_test_events = test_events
 
 
 def same_tree(workspace: ws.Workspace, reviewed: str, tested: str) -> bool:

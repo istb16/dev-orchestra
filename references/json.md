@@ -37,6 +37,8 @@
   - [`progress record`](#progress-record)
   - [`workflow list`](#workflow-list)
   - [`workflow show`](#workflow-show)
+  - [`workflow accept`](#workflow-accept)
+  - [`workflow check-accepted`](#workflow-check-accepted)
   - [`summary`](#summary)
 
 <!-- contents: end -->
@@ -501,6 +503,7 @@ Object.
 | `tokens` | object | What `tokens show --json` prints. |
 | `optimization` | object | What the next `review run` would decide, as in `review run`. A fix-only re-review round's `conditional` has records with `when: re-review` -- see [Roles a round does not need](reviews.md#roles-a-round-does-not-need). |
 | `tiers` | object | `implementer` and `review_fixer`: the `tier_choice` the stage's last run recorded -- `tier` (a tier name, or `null` for the role's own model), `source` (`auto`, `explicit` or `off`), `reason` (display text), `cause` (`light`, `retry`, `size`, `risk`, `doubt` or `caller`; what to count on) -- or `null` when that run recorded none (no `light` tier and no `--tier`, or `optimization.auto_tier: false`). |
+| `acceptance` | object | Only when an acceptance is recorded (`workflow accept`): the entry -- `tree`, `head`, `accepted_at`, `note`, `reviewed`, `tested`, as in [`workflow accept`](#workflow-accept) -- plus `matches_working_tree` (`true`, `false`, or `null` when git could not compare, or when a submodule has edits inside it, which are in no tree and so leave a match unknown), `changed_since` (the files changed since, `[]` when it matches, `null` when unknown) and `dirty_submodules` (the submodules with uncommitted or untracked changes inside, `[]` for none, `null` when git could not check them). |
 | `workflow` | string | The workflow. |
 | `also_active` | list of strings | Other workflows that look live in this working tree. |
 
@@ -631,13 +634,49 @@ Object.
 | `root` | string | The repository root. |
 | `also_active` | list of strings | Other workflows that look live in this working tree. |
 
+### `workflow accept`
+
+Object: the acceptance, as `state.json` holds it under `workflow_acceptance`,
+plus the workflow and what it replaced. `reviewed` and `tested` are relations:
+`state` -- `same` (identical trees), `orchestrator-only` (only workspace or
+project config files differ), `changed` (another file differs) or `unknown` (no
+tree to compare with, or git failed) --, `tree` (the tree compared with, or
+`null`), `files` (the differing files other than orchestrator/config ones) and
+`orchestrator_files` (those ones); both lists are `null` when `unknown`. Paths
+are escaped (`\xNN` for control characters) and listed in full.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `tree` | string | The accepted git tree id of the working tree. |
+| `head` | string or null | HEAD when it was accepted; `null` with no commits. |
+| `accepted_at` | string | When it was accepted. |
+| `note` | string or null | The user's words as passed with `--note`, redacted; `null` without one. |
+| `reviewed` | object | How the tree compares with the last reviewed snapshot (`tree`, else `tested_tree`, of `review-target.json`). |
+| `tested` | object | How the tree compares with the tree of the newest test result; `unknown` when that result has none, as without `review.start_before_tests`. |
+| `replaced` | object or null | The acceptance this one replaced, `tree` and `accepted_at`; `null` for the first. |
+| `workflow` | string | The workflow. |
+
+### `workflow check-accepted`
+
+Object. Nothing is printed when no acceptance is recorded (exit 8).
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `matches` | boolean | Whether `<rev>`'s tree id is exactly the accepted one (exit 0; otherwise exit 1). |
+| `rev` | string | The revision as given. |
+| `rev_tree` | string | Its tree id. |
+| `accepted_tree` | string | The accepted tree id. |
+| `accepted_at` | string | When it was accepted. |
+| `files` | list of strings or null | The files that differ, in full and escaped; `[]` on a match; `null` when git could not list them. |
+| `workflow` | string | The workflow. |
+
 ### `summary`
 
 Object.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `stages` | object | The last status recorded for each stage. |
+| `stages` | object | The last status recorded for each stage; `workflow_acceptance` only beside a recorded acceptance. |
 | `counts` | object | The code review's counts, as in `review consolidate`; `{}` without a report. |
 | `design_counts` | object | `reviewers_ok` and `reviewers_total` of the design review; `{}` without a design report. |
 | `tokens` | object | What `tokens show --json` prints. |
@@ -646,3 +685,4 @@ Object.
 | `instructions` | list | The instruction sources in force, each as in `status`'s `instructions.in_force`; `[]` without any. |
 | `skipped` | object | `refused`, `refused_by`, `design_refused`, `panel_reduced`, named as `optimization report --json` names them. |
 | `resume` | object | How a new session continues this workflow: `workflow` (the id), `argument` (`--workflow <id>`), `env` (`{"DEV_ORCHESTRA_WORKFLOW": "<id>"}`); `null` without a workflow id -- see [Continuing in a new session](workflow.md#continuing-in-a-new-session). |
+| `acceptance` | object | Only when an acceptance is recorded: as in `status`. |
