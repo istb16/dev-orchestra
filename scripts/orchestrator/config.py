@@ -41,6 +41,8 @@ from .config_common import (  # noqa: F401 - re-exported
     ROUND_REQUIRED_MODES,
     RUN_TIMEOUT_DEFAULTS,
     STALE_NOTICE_MAX_DAYS,
+    UNITS_JUDGE_ROLE,
+    UNITS_JUDGE_TIMEOUT,
     WRITE_ROLES,
     WRITE_RUN_IDLE_TIMEOUT_SECONDS,
     ConfigError,
@@ -743,6 +745,14 @@ class LoadedConfig:
         spec = self.data.get(RISK_JUDGE_ROLE)
         return spec if isinstance(spec, dict) else None
 
+    def units_judge_spec(self) -> Optional[Dict[str, Any]]:
+        """The top-level ``units_judge`` role block, or None when none is configured.
+
+        The block alone turns the judge on: there is no mode to read.
+        """
+        spec = self.data.get(UNITS_JUDGE_ROLE)
+        return spec if isinstance(spec, dict) else None
+
     def workspace_dir(self, root: Optional[str] = None) -> str:
         """The workspace container in ``root``, by default the commands' own (``root``)."""
         root = self.root if root is None else root
@@ -812,7 +822,7 @@ def run_timeout(loaded: LoadedConfig, role: str) -> RunTimeout:
     A value ``validate`` would refuse reads as the default: ``config show``
     loads unvalidated, and must not report a deadline no run would get. A
     null in a file merges to the default, and reads as one. ``role`` is any
-    of ``ROLE_BLOCKS``, ``risk_judge`` included.
+    of ``ROLE_BLOCKS``, the judges included.
     """
     return _timeout_at(loaded, ["run", "timeout_seconds", role], ROLE_TIMEOUT_DEFAULTS[role])
 

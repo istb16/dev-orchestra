@@ -13,15 +13,26 @@ import json
 import os
 import time
 import unittest
+from unittest import mock
 
 from helpers import IsolatedCase
 from test_design_review import PLAN, REVISED_PLAN, DesignReviewCase, run_cli
+from test_units import plan as units_plan
 
 from orchestrator import approval, approval_auto
 from orchestrator import jobs as jobs_mod
 from orchestrator import ledger as ledger_mod
 from orchestrator import review as review_mod
+from orchestrator import units as units_mod
 from orchestrator import workspace as ws
+
+#: What `design approve` says when git could not list the files.
+TEXT_ONLY = "the units overlap check was text-only"
+
+
+def two_units(first: str, second: str) -> str:
+    """A plan with units ``a`` and ``b``, one file each, nothing between them."""
+    return units_plan([{"name": "a", "files": [first]}, {"name": "b", "files": [second]}])
 
 
 class ApprovalCase(DesignReviewCase):
@@ -560,6 +571,133 @@ class TestWorkflowsFromBeforeTheGate(ApprovalCase):
         self.date_plan(-60)
         self.workspace.record_event("implementer", "failed", {"provider": "mock"})
         self.assertEqual(self.approval()["state"], "pending")
+
+
+class TestTheUnitsCheck(ApprovalCase):
+    """`design approve` reads ``## Units`` as `units check` does, and refuses units that cannot run."""
+
+    def setUp(self):
+        super().setUp()
+        known = mock.patch.object(units_mod, "known_files", return_value=["scripts/a.py"])
+        known.start()
+        self.addCleanup(known.stop)
+
+    def approve(self):
+        return run_cli("design", "approve")
+
+    def recorded(self):
+        return self.workspace.read_state().get(approval.STAGE)
+
+    def assert_refused(self, text, *expected):
+        self.write_plan(text)
+        code, out, err = self.approve()
+        self.assertEqual(code, 2, err)
+        self.assertEqual(out, "")
+        self.assertIn("not recording an approval: .ai/", err)
+        self.assertIn("send the plan back to the architect to fix ## Units", err)
+        self.assertIn("`units check` shows the same", err)
+        for line in expected:
+            self.assertIn(line, err)
+        self.assertIsNone(self.recorded())
+        return err
+
+    def test_refuses_units_without_yaml(self):
+        text = PLAN + "\n## Units\n\n### Unit: a\nThe first part.\n\n### Unit: b\nThe second part.\n"
+        self.assert_refused(text, "## Units has no fenced yaml block")
+
+    def test_refuses_bad_yaml(self):
+        text = PLAN + "\n## Units\n\n```yaml\nunits: [\n```\n"
+        self.assert_refused(text, "## Units:")
+
+    def test_refuses_invalid_entry(self):
+        self.assert_refused(
+            units_plan([{"name": "a", "kind": "chore", "files": ["scripts/a.py"]}]), "kind must be one of"
+        )
+
+    def test_refuses_parallel_overlap(self):
+        text = two_units("scripts/a.py", "scripts/a.py")
+        self.assert_refused(text, "the units cannot be run:", "a and b may run in parallel")
+
+    def test_refuses_hub_path_violation(self):
+        run_cli("config", "set", "implementation.hub_paths", "[shared/**]")
+        text = two_units("shared/x.py", "scripts/a.py")
+        err = self.assert_refused(text, "hub file")
+        # The same problem `units check` names, from the same setting.
+        code, _, check_err = run_cli("units", "check")
+        self.assertEqual(code, 2)
+        problem = next(line for line in check_err.splitlines() if "hub file" in line)
+        self.assertIn(problem, err)
+
+    def test_reapprove_approved_plan_with_broken_units_refused(self):
+        good = units_plan([{"name": "a", "files": ["scripts/a.py"]}])
+        self.write_plan(good)
+        self.assertEqual(self.approve()[0], 0)
+        before = self.recorded()
+        events = len(self.workspace.read_state()["events"])
+        # Broken by hand; no design round runs in between, so the round is the same.
+        self.write_plan(good.replace("```yaml", "```text"))
+        code, _, err = self.approve()
+        self.assertEqual(code, 2, err)
+        self.assertIn("## Units has no fenced yaml block", err)
+        self.assertEqual(self.recorded(), before)
+        self.assertEqual(len(self.workspace.read_state()["events"]), events)
+
+    def test_a_plan_approved_already_is_checked_again(self):
+        """The check comes before the `already` comparison, so a changed setting is refused too."""
+        self.write_plan(two_units("shared/x.py", "scripts/a.py"))
+        self.assertEqual(self.approve()[0], 0)
+        before = self.recorded()
+        run_cli("config", "set", "implementation.hub_paths", "[shared/**]")
+        code, out, err = self.approve()
+        self.assertEqual(code, 2, err)
+        self.assertNotIn("already approved", out)
+        self.assertEqual(self.recorded(), before)
+
+    def test_warnings_only_approves(self):
+        self.write_plan(units_plan([{"name": "a", "files": ["scripts/b.py"]}]))
+        code, out, err = self.approve()
+        self.assertEqual(code, 0, err)
+        self.assertIn("approved", out)
+        self.assertIn("warning: a: scripts/b.py is not in Files to Modify", err)
+        self.assertNotIn(TEXT_ONLY, err)
+        self.assertIsNotNone(self.recorded())
+
+    def test_known_files_none_warns_text_only(self):
+        with mock.patch.object(units_mod, "known_files", return_value=None) as known:
+            self.write_plan(units_plan([{"name": "a", "files": ["scripts/a.py"]}]))
+            code, _, err = self.approve()
+            self.assertEqual(code, 0, err)
+            self.assertIn("warning: git could not list the repository's files; " + TEXT_ONLY, err)
+            self.assertTrue(known.called)
+
+            # The check still runs on the text, and the warning goes with a refusal too.
+            self.write_plan(two_units("scripts/a.py", "scripts/a.py"))
+            before = self.recorded()
+            code, _, err = self.approve()
+            self.assertEqual(code, 2, err)
+            self.assertIn("a and b may run in parallel", err)
+            self.assertIn(TEXT_ONLY, err)
+            self.assertEqual(self.recorded(), before)
+
+    def test_known_files_none_no_units_no_warning(self):
+        with mock.patch.object(units_mod, "known_files", return_value=None):
+            self.write_plan()
+            code, _, err = self.approve()
+        self.assertEqual(code, 0, err)
+        self.assertNotIn(TEXT_ONLY, err)
+        self.assertIsNotNone(self.recorded())
+
+    def test_no_units_and_valid_units_approve(self):
+        self.write_plan()
+        code, _, err = self.approve()
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("warning:", err)
+        text = two_units("scripts/a.py", "scripts/c.py")
+        self.write_plan(text)
+        code, out, err = self.approve()
+        self.assertEqual(code, 0, err)
+        self.assertIn("approved", out)
+        self.assertEqual((self.recorded() or {}).get("sha256"), approval.plan_digest(text))
 
 
 class TestTheModule(IsolatedCase):

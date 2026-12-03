@@ -48,6 +48,9 @@ ROLE_LABELS = (
 #: The optional risk judge role, listed after the others when a file sets it.
 RISK_JUDGE_LABEL = (config_mod.RISK_JUDGE_ROLE, "Risk judge")
 
+#: The optional units judge role, listed after the risk judge when a file sets it.
+UNITS_JUDGE_LABEL = (config_mod.UNITS_JUDGE_ROLE, "Units judge")
+
 #: The live check, next to this package: the same file from a plugin install.
 SMOKE_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "smoke_live.py")
 
@@ -381,6 +384,16 @@ def _roles_report(
         entry["mode"] = loaded.risk_judge_mode()
         report["roles"][key] = entry
         _enforcement_report(label, judge, report, entry, key in refused)
+    # The units judge, the same way. It runs unattended on every plan, so a
+    # provider whose read-only runs are only warned about is refused for it.
+    units_judge = loaded.units_judge_spec()
+    if units_judge is not None:
+        key, label = UNITS_JUDGE_LABEL
+        entry = _describe_role(
+            label, units_judge, detections, report["problems"], adapter_errors, load_errors, read_only=True
+        )
+        report["roles"][key] = entry
+        _enforcement_report(label, units_judge, report, entry, key in refused, warned_is_refused=True)
 
 
 def _reviewers_report(
@@ -805,13 +818,16 @@ def _enforcement_report(
     report: Dict[str, Any],
     seat: Optional[Dict[str, Any]] = None,
     refused: bool = False,
+    warned_is_refused: bool = False,
 ) -> None:
     """A read-only seat on a provider whose read-only runs are refused, or warned about.
 
     Refused is a problem. Warned is a note -- the run goes ahead, from the
     global file or the global preset's fit -- unless the seat came with the
     project file, which ``read_only_arg_warnings`` has already made a problem
-    of. Any other status, ``error`` included, is neither.
+    of. Any other status, ``error`` included, is neither. A seat that refuses
+    warned providers (``warned_is_refused``: the units judge) reports warned
+    as a problem too, saying its runs are refused for that seat.
     """
     if not isinstance(spec, dict):
         return
@@ -824,7 +840,13 @@ def _enforcement_report(
     elif status in WARNED_ENFORCEMENT:
         if seat is not None:
             seat["read_only"] = status
-        if not refused:
+        if warned_is_refused and not refused:
+            report["problems"].append(
+                "%s: read-only runs are NOT enforced by %s, so they are refused for this seat "
+                "(the judge does not run; the plan stays as the architect wrote it) -- %s"
+                % (label, name, enforcement.get("detail"))
+            )
+        elif not refused:
             report["notes"].append(
                 "%s: read-only runs are NOT enforced by %s (allowed, warned) -- %s"
                 % (label, name, enforcement.get("detail"))
@@ -1051,8 +1073,9 @@ def _roles_lines(report: Dict[str, Any]) -> List[str]:
     """Each role, its options, and the reviewer panel."""
     lines = ["Roles"]
     shown = ROLE_LABELS
-    if RISK_JUDGE_LABEL[0] in report["roles"]:
-        shown = (*ROLE_LABELS, RISK_JUDGE_LABEL)
+    for judge_label in (RISK_JUDGE_LABEL, UNITS_JUDGE_LABEL):
+        if judge_label[0] in report["roles"]:
+            shown = (*shown, judge_label)
     for key, _label in shown:
         entry = report["roles"].get(key, {})
         mode = " (mode: %s)" % entry["mode"] if "mode" in entry else ""

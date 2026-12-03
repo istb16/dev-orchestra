@@ -12,7 +12,17 @@ import sys
 import time
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union, cast
 
-from . import activity, approval_auto, auto_tier, clocks, execution_tree, instructions, tier_record, units_run
+from . import (
+    activity,
+    approval_auto,
+    auto_tier,
+    clocks,
+    execution_tree,
+    instructions,
+    tier_record,
+    units_judge,
+    units_run,
+)
 from . import approval as approval_mod
 from . import config as config_mod
 from . import config_policy as policy_mod
@@ -163,8 +173,27 @@ def _answered(result: Any) -> bool:
     return bool(result.ok and result.stdout.strip())
 
 
-def _save_output(role: str, path: str, result: Any) -> Optional[_Refused]:
+class _Saved(NamedTuple):
+    """What the units judge's hook did with the plan, for ``_report_outcome`` to report."""
+
+    refused: Optional[_Refused]
+    #: False only when writing the plan raised ``OSError``.
+    written: bool
+    write_error: str
+    #: The record's ``summary()``: ``status``, ``used``, ``outcome``, ``plan_written``.
+    summary: Dict[str, Any]
+    target: str = ""
+    #: Where the architect's stdout was kept after a failed write; None when that failed too.
+    rejected_file: Optional[str] = None
+
+
+def _save_output(role: str, path: str, result: Any, text: Optional[str] = None) -> Optional[_Refused]:
     """Save a run's stdout to ``path``; return the complaint if it was refused.
+
+    ``text``, when given, is written instead of ``result.stdout``, and only
+    inside the ``_answered`` branch: whether to write at all stays decided by
+    ``result``, so a text the units judge produced never reaches a run that
+    would be refused.
 
     The file named by ``--output`` is usually the one the run was asked to
     revise, so writing a bad result destroys the input: a stalled Architect
@@ -187,7 +216,7 @@ def _save_output(role: str, path: str, result: Any) -> Optional[_Refused]:
     # first so no branch below can leave one behind by forgetting to.
     _remove_if_present(sidecar)
     if _answered(result):
-        ws.write_text(path, result.stdout)
+        ws.write_text(path, result.stdout if text is None else text)
         return None
     message = "%s produced nothing usable; %s is unchanged." % (role, path)
     kept = result.stdout if result.stdout.strip() else result.partial_output
@@ -447,7 +476,7 @@ def _run_in_process(
             # and its worktree gone.
             unit_open = False
             _finish_unit(workspace, unit.name, bool(attempt.result.ok))
-        _record_outcome(run, attempt)
+        saved = _record_outcome(run, attempt, loaded)
     finally:
         if unit_open and unit is not None:
             _finish_unit(workspace, unit.name, False)
@@ -456,7 +485,7 @@ def _run_in_process(
     # the accounting and the in-flight entry down with it: the tokens went
     # unrecorded and the next command reported this finished run as abandoned.
     # Nothing below this line is allowed to decide whether the run happened.
-    return _report_outcome(run, attempt, warned_before)
+    return _report_outcome(run, attempt, warned_before, saved)
 
 
 def _tier_choice(
@@ -871,6 +900,7 @@ def _tier_detail(run: _Run) -> Dict[str, Any]:
         detail["tier_choice"] = run.seat.tier_choice.to_dict()
     if run.unit is not None:
         detail["unit"] = run.unit.name
+        detail["in_place"] = run.unit.in_place
     return detail
 
 
@@ -1040,8 +1070,23 @@ def _is_cost(value: Any) -> bool:
     return math.isfinite(figure) and figure >= 0
 
 
-def _record_outcome(run: _Run, attempt: _Attempt) -> None:
-    """Close the books on the run, then say in the job how it finished."""
+def _record_outcome(run: _Run, attempt: _Attempt, loaded: config_mod.LoadedConfig) -> Optional[_Saved]:
+    """Close the books on the run, judge and write the plan if asked, then say in the job how it finished.
+
+    Returns what the units judge's hook saved, or None when it did not run
+    and ``_report_outcome`` writes ``--output`` as it always has.
+    """
+    finished = _finished_fields(attempt)
+    _close_books(run, attempt, finished)
+    saved = None
+    if _judge_applies(run, loaded, attempt):
+        saved = _judge_and_save(run, attempt, loaded)
+    _finish_job(run, attempt, finished, saved)
+    return saved
+
+
+def _close_books(run: _Run, attempt: _Attempt, finished: Dict[str, Any]) -> None:
+    """Record the run's usage and end its ledger entry."""
     # The books are closed before the job says it finished. `jobs wait`
     # returns on that status, and a caller that reads `tokens show` next used
     # to find the run's usage not yet written: the worker recorded "succeeded"
@@ -1050,7 +1095,6 @@ def _record_outcome(run: _Run, attempt: _Attempt) -> None:
     # that vanished, or a success whose usage is nowhere.
     args, seat, book = run.args, run.seat, run.book
     result = attempt.result
-    finished = _finished_fields(attempt)
 
     try:
         # Recorded whatever the outcome -- a failed run still spent what it spent.
@@ -1094,14 +1138,114 @@ def _record_outcome(run: _Run, attempt: _Attempt) -> None:
             except Exception as finish_exc:
                 _err("error: could not record the job's outcome: %s" % redact(str(finish_exc)))
         raise
-    if args.job_file:
-        jobs_mod.finish(
-            args.job_file,
-            "succeeded" if result.ok else "failed",
-            output=result.stdout,
-            error="" if result.ok else (result.stderr or "").strip()[:2000],
-            detail=finished,
+
+
+def _finish_job(run: _Run, attempt: _Attempt, finished: Dict[str, Any], saved: Optional[_Saved]) -> None:
+    """Say in the job how the run finished; a plan that could not be written fails it."""
+    args, result = run.args, attempt.result
+    if not args.job_file:
+        return
+    detail = dict(finished)
+    if saved is not None:
+        detail["units_judge"] = saved.summary
+        if not saved.written:
+            detail.update(output_written=False, output_target=saved.target, rejected_file=saved.rejected_file)
+            jobs_mod.finish(
+                args.job_file,
+                "failed",
+                output=result.stdout,
+                error=redact(
+                    "the architect run succeeded but writing %s failed: %s"
+                    % (saved.target, saved.write_error)
+                )[:2000],
+                detail=detail,
+            )
+            return
+    jobs_mod.finish(
+        args.job_file,
+        "succeeded" if result.ok else "failed",
+        output=result.stdout,
+        error="" if result.ok else (result.stderr or "").strip()[:2000],
+        detail=detail,
+    )
+
+
+def _judge_applies(run: _Run, loaded: config_mod.LoadedConfig, attempt: _Attempt) -> bool:
+    """Whether the units judge sees this run: an answered architect plan written to the workflow's plan."""
+    args = run.args
+    return bool(
+        run.seat.role == "architect"
+        and run.seat.stage == "architect"
+        # ``run.unit`` is set for an implementer's unit only: an architect's
+        # ``--unit`` run designs one unit, and is read from ``args``.
+        and run.unit is None
+        and not getattr(args, "unit", None)
+        and args.output
+        and loaded.units_judge_spec() is not None
+        and _answered(attempt.result)
+        and _wrote_plan(run.workspace)({"output": str(args.output)})
+    )
+
+
+def _judge_and_save(run: _Run, attempt: _Attempt, loaded: config_mod.LoadedConfig) -> Optional[_Saved]:
+    """Judge the architect's plan and write it, so the plan on disk is the judged one before the job finishes.
+
+    Never changes the run's outcome: a judge that fails or is interrupted
+    leaves the architect's text. A plan that cannot be written is the one
+    failure here, and it is the write's, not the judge's. None when no judge
+    ran (no role after all), and then nothing was written.
+    """
+    args, role, workspace, result = run.args, run.seat.role, run.workspace, attempt.result
+    original = result.stdout
+    target = _in_workflow(workspace, str(args.output))
+    resumed = bool(args.resume)
+    text = original
+    try:
+        text, record = units_judge.judge_plan(loaded, workspace, run.book, original, resumed)
+    except BaseException:
+        # Ctrl+C or anything else past judge_plan's own guard: its ledger entry
+        # is closed already, and the architect's plan still has to be written.
+        text = original
+        spec = loaded.units_judge_spec() or {}
+        record = units_judge.Record(
+            "failed",
+            note="",
+            plan_before=original,
+            resumed=resumed,
+            provider=str(spec.get("provider") or ""),
+            attempted=True,
         )
+        record.interrupted(original)
+    if record is None:
+        return None
+    try:
+        ws.write_text(units_judge.architect_copy_path(workspace), original)
+    except OSError as exc:
+        _err("warning: could not keep the architect's own plan: %s" % redact(str(exc)))
+    refused: Optional[_Refused] = None
+    error = ""
+    rejected: Optional[str] = None
+    written = True
+    try:
+        refused = _save_output(role, target, result, text=text)
+    except OSError as exc:
+        written = False
+        error = redact(str(exc))
+        rejected = target + ".rejected"
+        try:
+            ws.write_text(rejected, original)
+        except OSError:
+            rejected = None
+    written = written and refused is None
+    on_disk = text if written else original
+    record.written(written, on_disk)
+    try:
+        units_judge.store(workspace, record, on_disk)
+    except Exception as exc:
+        _err("warning: could not store the units judge's record: %s" % redact(str(exc)))
+    if record.note:
+        _err(record.note)
+    return _Saved(refused, written, error, record.summary(), target, rejected)
 
 
 def _finished_fields(attempt: _Attempt) -> Dict[str, Any]:
@@ -1129,7 +1273,11 @@ def _finished_fields(attempt: _Attempt) -> Dict[str, Any]:
 
 
 def _foreground_json(
-    run: _Run, attempt: _Attempt, target: str, refused: Optional[_Refused]
+    run: _Run,
+    attempt: _Attempt,
+    target: str,
+    refused: Optional[_Refused],
+    saved: Optional[_Saved] = None,
 ) -> Dict[str, Any]:
     """``run --json`` without ``--detach``: the outcome as one object (#286).
 
@@ -1154,14 +1302,23 @@ def _foreground_json(
         payload["error"] = error
     if refused is not None:
         payload.update(output_written=False, output_target=target, rejected_file=refused.rejected_file)
+    if saved is not None:
+        payload["units_judge"] = saved.summary
+        if not saved.written:
+            payload.update(output_written=False, output_target=target, rejected_file=saved.rejected_file)
+            payload["status"] = "failed"
     if not target:
         payload["output"] = result.stdout
     payload["answered"] = _answered(result)
     return payload
 
 
-def _report_outcome(run: _Run, attempt: _Attempt, warned_before: str) -> int:
-    """Save or print the run's output, say how it went, and return the exit code."""
+def _report_outcome(run: _Run, attempt: _Attempt, warned_before: str, saved: Optional[_Saved] = None) -> int:
+    """Save or print the run's output, say how it went, and return the exit code.
+
+    With ``saved`` the units judge's hook has already written the plan, and
+    this only reports it.
+    """
     args, role = run.args, run.seat.role
     result = attempt.result
     refused = None
@@ -1169,7 +1326,8 @@ def _report_outcome(run: _Run, attempt: _Attempt, warned_before: str) -> int:
     target = ""
     if args.output:
         target = _in_workflow(run.workspace, str(args.output))
-        refused = _save_output(role, target, result)
+        if saved is None:
+            refused = _save_output(role, target, result)
     elif not args.job_file:
         if not args.json:
             _out(result.stdout)
@@ -1224,18 +1382,27 @@ def _report_outcome(run: _Run, attempt: _Attempt, warned_before: str) -> int:
                     "rejected_file": refused.rejected_file,
                 },
             )
+    write_failed = saved is not None and not saved.written
+    if saved is not None and write_failed:
+        # The job already says so (``_finish_job``); this is for the terminal.
+        where = (
+            "the architect's answer is in %s" % saved.rejected_file
+            if saved.rejected_file
+            else "the architect's answer could not be kept"
+        )
+        _err("error: could not write %s: %s; %s" % (saved.target, saved.write_error, where))
     if result.orphans_possible:
         _err("warning: %s's process group may have left orphans; check for stray processes." % role)
     if args.json and not args.job_file:
         # Last, after every diagnostic has gone to stderr: stdout carries the
         # one object and nothing else.
-        _emit_json(_foreground_json(run, attempt, target, refused))
+        _emit_json(_foreground_json(run, attempt, target, refused, saved))
     # A refused write exits non-zero even when the run itself was fine: the
     # promise `--output` makes is that the named file holds this run's result,
     # and exiting 0 over an untouched one lets the next command in a chain read
     # the stale file as if it were new. A run with nothing to show exits the
     # same way for the same reason -- an empty answer is not a result.
-    return 0 if result.ok and not refused and not answered_nothing else 1
+    return 0 if result.ok and not refused and not write_failed and not answered_nothing else 1
 
 
 def _role_gates(

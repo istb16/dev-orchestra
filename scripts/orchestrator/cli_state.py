@@ -493,6 +493,11 @@ def cmd_optimization_report(args: argparse.Namespace) -> int:
         [(item["events"], _wrote_plan(item["workspace"])) for item in workflows]
     )
     report["tiers"] = opt_report.tier_choices([item["events"] for item in workflows])
+    # Only once a unit ran, merged with a conflict or was judged: without units
+    # the report stays as it was.
+    units = opt_report.units_summary(_units_inputs(workflows))
+    if units:
+        report["units"] = units
     if args.json:
         _emit_json(report)
         return 0
@@ -500,6 +505,22 @@ def cmd_optimization_report(args: argparse.Namespace) -> int:
     for line in opt_render.report_lines(report, source):
         _out(line)
     return 0
+
+
+def _units_inputs(workflows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One entry per workflow for ``opt_report.units_summary``: its run log and judge records.
+
+    The records are in the workflow's state rather than its run log, so they
+    are read from there.
+    """
+    return [
+        {
+            "workflow": item["workflow"],
+            "events": item["events"],
+            "units_judge": item["workspace"].read_state().get("units_judge"),
+        }
+        for item in workflows
+    ]
 
 
 def _scorecard_inputs(workflows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

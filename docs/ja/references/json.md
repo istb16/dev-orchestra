@@ -1,4 +1,4 @@
-<!-- translated-from: references/json.md sha256:1b924a4b0620c355a8796c1f6886945b4b48f12c7cf91d562f4ae181bf939553 -->
+<!-- translated-from: references/json.md sha256:2ca4dde29f53dd6ff4106fe2b5231340ad6bcd10fda3e876d52a24dc4ca524c4 -->
 
 > この文書は [references/json.md](../../../references/json.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -215,6 +215,7 @@ Object. 実行のあとの結果で、キーとそれが入る条件は終わっ
 | `output_written` | boolean | Only: `--output` への書き込みを断ったときだけ。`false`。 |
 | `output_target` | string | Only: `--output` への書き込みを断ったときだけ。そのまま残したファイル。 |
 | `rejected_file` | string or null | Only: `--output` への書き込みを断ったときだけ。実行が出したものを残した場所。何も残さなかったときは `null`。 |
+| `units_judge` | object | Only: 分け方の判定役が plan を見たときだけ（`units_judge` ロールがある `run architect`。[workflow](workflow.md#design) を参照）。`status`、`used`、`outcome`、`plan_written`。意味は `status` の記録と同じ。 |
 
 <a id="jobs-list"></a>
 
@@ -245,7 +246,7 @@ Object. ジョブの記録です。
 | `output_file` | string | 実行の答えを書く場所。 |
 | `activity` | object | Only: ジョブに activity のファイルができてからだけ。`count`、`context_tokens`、`elapsed_seconds`、`lines`（`n`、`s`、`line`）、`dropped`、`omitted`、`quiet_seconds`（新しいツール行が出ていない秒数。ジョブが終わった後は `null`）、`may_be_stuck`（`quiet_seconds` が `progress.quiet_notice_seconds` に達したか。`0` で止まります）。[jobs](cli.md#jobs) を参照。 |
 
-記録には、ジョブが進むにつれて書いたもの（`command`、`timeout_seconds`、`prompt_file`、`force`、`pid`、`claimed_at`、`finished_at`）と、終わったあとは `run --json` が持つ結果のキー（`output` と `answered` を除く）も入ります。作業単位のジョブには `unit` と `worktree`（作業単位がその場で走るときは `null`）も入ります。
+記録には、ジョブが進むにつれて書いたもの（`command`、`timeout_seconds`、`prompt_file`、`force`、`pid`、`claimed_at`、`finished_at`）と、終わったあとは `run --json` が持つ結果のキー（`output` と `answered` を除く）も入ります。作業単位のジョブには `unit` と `worktree`（作業単位がその場で走るときは `null`）も入ります。判定役が見た `run architect` のジョブには、`run --json` と同じく結果のキー（その `detail`）として `units_judge` が入ります。plan の書き込みに失敗したジョブには `output_written: false`、`output_target`、`rejected_file` が入ります。
 
 <a id="jobs-wait"></a>
 
@@ -278,6 +279,7 @@ Object. plan の作業単位です。
 | `ready` | list of strings | いま始められる作業単位。`pending` で、依存がすべてマージ済みのもの。 |
 | `failed` | boolean | どれかの作業単位が失敗し、それとともに実装のステージが失敗したか。 |
 | `unit_tests` | string | `implementation.unit_tests`。`worktree` か `after_merge`。 |
+| `judge` | object or null | 分け方の判定役の最新の記録と `for_current_plan`。`status` の `units_judge` と同じ。記録がないときは `null`。 |
 
 `.ai/execution/units.json` の作業単位の記録には `copies_skipped` が入ることもあります。
 worktree に入らなかった `implementation.worktree_files` のエントリごと、および CLI 自身がコピーするファイル
@@ -498,6 +500,7 @@ Object.
 | `progress` | object | `updates`（`on`、`off`、`auto` のいずれか）、`interval_seconds`、`quiet_notice_seconds`、`wait_seconds`（`jobs wait` の既定の待ち時間。null は解決済み）。[進み具合の報告](workflow.md#progress-reports) を参照。 |
 | `instructions` | object | `in_force`: 指示のソースごとに 1 つのエントリで、`role`（ロール。席なら `reviewers.<id>` か `design_reviewers.<id>`）、`layer`（`global` か `project`。席はそのパネルが来た層）、`kind`（`inline` か `file`）、`path`（相対パス。`inline` なら `""`）、`chars`、`problem`（ファイルから何も得られなかった理由。読めたら `""`）。`orchestrator`: orchestrator の本文をつないだもの。なければ `""`。[常設の指示](configuration.md#standing-instructions-instructions) を参照。 |
 | `implementation` | object | `unit_tests`（`worktree` か `after_merge`）。 |
+| `units_judge` | object or null | 分け方の判定役の最新の記録（`state.json` の `units_judge` にあるとおり。`state show` を参照）に `for_current_plan` を加えたもの。`for_current_plan` は、その `plan_sha256`（実行が書いたときの plan）が今の plan の sha256 と同じかどうかで、手で編集したあとや `units join` のあとは `false`。記録がないとき（`units_judge` ロールがないときも）は `null`。 |
 | `budgets` | object | 工程ごとの `used`、`limit`、`remaining`。 |
 | `total_delegated_runs` | object | `used` と `limit`。 |
 | `runtime_remaining_seconds` | integer or null | 委任した実行時間の残り（切り上げ）。上限がなければ `null`。 |
@@ -520,9 +523,10 @@ Object. `state.json` そのままです。
 | `runs` | list | ファイルの形式のために残しているもので、何も書き込みません。 |
 | `ledger` | object | 予算の台帳。`epoch`、`started_at`、`attempts`、`in_flight`、`signatures`、`total_delegated_runs`、`runtime_seconds`、`tokens` など。 |
 | `updated_at` | string | ファイルを最後に書いた時刻。 |
-| `events` | list | 記録された工程のイベントすべて、古い順。`stage`、`status`、`at`、そして工程がほかに記録したもの。 |
+| `events` | list | 記録された工程のイベントすべて、古い順。`stage`、`status`、`at`、そして工程がほかに記録したもの。作業単位の implementer の終了イベントには `unit` と `in_place`（worktree ではなく手元のツリーで走ったかどうか。このキーができる前のイベントにはありません）が入ります。 |
 | `design_approval` | object | Only: plan を承認したあとだけ。`design approve --json` が出すものから `already_approved` と `workflow` を除いたもの。 |
 | `design_questions` | object | Only: design の質問かラウンドを記録したあとだけ。`design questions show --json` が出すとおりの `questions` と `rounds`。 |
+| `units_judge` | list | Only: 分け方の判定役が走ったあとだけ。その記録で、古い順、最後の 20 件を残します。各記録は `status`（`ok`、`unparsed`、`invalid`、`failed`、`timed_out`、`stalled`、`budget_spent`、`refused`）、`attempted`、`answer`（`single`、`units`、`null`）、`proposed`（提案された作業単位の `name`、`kind`、`files`、`depends_on`、`steps`、または `null`）、`reason`、`architect`（`split`（`single`、`units`、`unreadable`）、`units`、`error`）、`used`（書かれた plan が答えを反映しているか）、`outcome`（`applied`、`same`、`kept`、`not_applied`、`not_written`）、`restored`、`plan_written`、`units_span_sha256`、`problems`、`plan_sha256_before`、`plan_sha256`、`resumed`、`provider`、`model`、`usage`、`duration`、`warnings`、`at` を持ちます。自由記述は伏せ字にして長さを切り、判定役の生の答えは残しません。これは run log のイベントではありません。実行そのものの `units_judge` イベントは台帳が書くものです。 |
 
 <a id="budget-show"></a>
 
@@ -608,6 +612,7 @@ Object. `by_context` から下のキーは [optimization](cli.md#optimization) �
 | `paired` | object | 1 つのスナップショットを文脈ありとなしで実行した組。`pairs`、`pairs_total`、`pairs_listed`、`with`、`without`、`delta`、`note`。 |
 | `scorecard` | object | `code`、`design`、`total`。各レビュアーが報告したもの、決めたこと、かかった費用。 |
 | `architect_revisions` | object | `attempts`、`resumed`、`fresh`、`fallbacks`。 |
+| `units` | object | Only: 作業単位か分け方の判定役が何かを記録に残したときだけ。implementer の実行があるワークフローのうち分けられた plan、並行・その場・`unknown`（`in_place` ができる前のイベント）の作業単位の実行、マージの衝突、そして分け方の判定役の記録の状態・答え・結果・`used`・`restored` ごとの数、architect から判定役への移り変わり、その使用量。 |
 
 <a id="progress-record"></a>
 

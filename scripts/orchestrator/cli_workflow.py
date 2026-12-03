@@ -18,11 +18,13 @@ from . import optimization_design as opt_design
 from . import optimization_report as opt_report
 from . import questions as questions_mod
 from . import review as review_mod
+from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .cli_args import _add_command_group, _add_json_flag
 from .cli_common import _container, _emit_json, _err, _ledger, _load_lenient, _out, _workspace, _wrote_plan
 from .cli_questions import cmd_design_questions_answer, cmd_design_questions_record, cmd_design_questions_show
+from .cli_units import judge_line, judge_payload
 from .round_progress import (
     approved_as_recorded,
     code_final_pass_from,
@@ -403,6 +405,17 @@ class _Status(NamedTuple):
     design_pass: Dict[str, Any]
     architect_left: Optional[int]
     progress: config_mod.Progress
+    #: Why the current plan's ``## Units`` cannot be read; "" when it can or there is none.
+    units_error: str = ""
+
+
+def _units_error(plan_text: str) -> str:
+    """Why ``## Units`` cannot be read (``units.parse``'s error); "" when it can or there is none."""
+    try:
+        units_mod.parse(plan_text)
+    except units_mod.UnitsError as exc:
+        return str(exc)
+    return ""
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -553,7 +566,11 @@ def _status_payload(
     )
     questions_info = questions_mod.current_for(loaded, workspace)
 
-    events = [event for event in (workspace.read_state().get("events") or []) if isinstance(event, dict)]
+    state = workspace.read_state()
+    events = [event for event in (state.get("events") or []) if isinstance(event, dict)]
+    # The judge's record and the units are both about the plan as it is now:
+    # one read of it serves both.
+    plan_text, current_digest = approval_mod.read_plan(workspace)
     refused_for_size = _context_refusal(events, "review")
     design_refused_for_size = _context_refusal(events, "design_review")
 
@@ -686,6 +703,9 @@ def _status_payload(
             "orchestrator": instructions_mod.resolve(loaded, "orchestrator").text,
         },
         "implementation": {"unit_tests": loaded.implementation_settings().unit_tests},
+        # The latest units judge record and whether it is about this plan;
+        # null when no judge run was recorded.
+        "units_judge": judge_payload(state, current_digest),
         "budgets": summary["budgets"],
         "total_delegated_runs": total,
         "runtime_remaining_seconds": summary["runtime_remaining_seconds"],
@@ -705,7 +725,9 @@ def _status_payload(
         if workspace.workflow
         else [],
     }
-    return _Status(payload, plan, decision, design_round.final_pass, architect_left, progress)
+    return _Status(
+        payload, plan, decision, design_round.final_pass, architect_left, progress, _units_error(plan_text)
+    )
 
 
 def _last_tier_choices(events: List[Dict[str, Any]]) -> Dict[str, Optional[Dict[str, Any]]]:
@@ -888,6 +910,13 @@ def _status_lines(status: _Status, plan_relative: str, warning: List[str]) -> Li
     questions_line = _questions_line(payload["design_questions"])
     if questions_line:
         lines.append(questions_line)
+    if status.units_error:
+        # Said whether or not a judge is assigned: under require_approval auto
+        # `design approve` may never run, so this is where it shows.
+        lines.append("Units: unreadable -- %s; design approve will refuse" % status.units_error)
+    judged = judge_line(payload.get("units_judge"))
+    if judged:
+        lines.append(judged)
     lines.append("Progress: %s (progress.*)" % describe_progress(status.progress))
     lines.extend(_instruction_status_lines(payload))
     line = "Optimization: %s" % plan.level
@@ -956,6 +985,11 @@ def cmd_design_approve(args: argparse.Namespace) -> int:
         _err("no plan to approve at %s -- run the architect first" % plan_relative)
         return 2
 
+    # Before anything is read or compared, so a plan approved already is
+    # refused too once its units cannot run: nothing is recorded again.
+    if _units_refused(loaded, workspace, plan_text, plan_relative):
+        return 2
+
     # The findings and the round they belong to come out of one read of one
     # report, so they cannot describe two different rounds. A round that has
     # started but has no report yet -- still running, or it failed -- is
@@ -1017,6 +1051,46 @@ def cmd_design_approve(args: argparse.Namespace) -> int:
     for note in _approval_notes(need, unreviewed, open_findings, of_current_plan):
         _err(note)
     return 0
+
+
+_UNITS_HINT = (
+    "send the plan back to the architect to fix ## Units (or remove the section for a single run); "
+    "`units check` shows the same"
+)
+_TEXT_ONLY_WARNING = (
+    "warning: git could not list the repository's files; the units overlap check was text-only "
+    "(filesystem overlaps and hub paths via globs were not checked)"
+)
+
+
+def _units_refused(
+    loaded: config_mod.LoadedConfig, workspace: ws.Workspace, plan_text: str, plan_relative: str
+) -> bool:
+    """Check ``## Units`` as `units check` does; True when the approval is refused.
+
+    The refusal and the warnings are printed here. A plan with no ``## Units``
+    is a single run: nothing is checked or printed.
+    """
+    if units_mod.units_span(plan_text) is None:
+        return False
+    known = units_mod.known_files(workspace.root)
+    try:
+        _, problems, warnings = units_mod.check(plan_text, loaded.implementation_settings(), known)
+    except units_mod.UnitsError as exc:
+        _err("not recording an approval: %s: %s" % (plan_relative, exc))
+        problems, warnings = [str(exc)], []
+    else:
+        if problems:
+            _err("not recording an approval: %s: the units cannot be run:" % plan_relative)
+            for problem in problems:
+                _err("  - %s" % problem)
+    if problems:
+        _err(_UNITS_HINT)
+    for warning in warnings:
+        _err("warning: %s" % warning)
+    if known is None:
+        _err(_TEXT_ONLY_WARNING)
+    return bool(problems)
 
 
 class _ApprovalRound(NamedTuple):

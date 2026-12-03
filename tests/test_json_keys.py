@@ -298,6 +298,7 @@ KEYS: Dict[str, Tuple[List[str], List[str]]] = {
             "tiers",
             "tokens",
             "total_delegated_runs",
+            "units_judge",
             "verdict",
             "workflow",
         ],
@@ -317,7 +318,7 @@ KEYS: Dict[str, Tuple[List[str], List[str]]] = {
         ],
     ),
     # Last: the plan with units they need replaces the approved one.
-    "units status": ([], ["failed", "plan_sha256", "ready", "unit_tests", "units"]),
+    "units status": ([], ["failed", "judge", "plan_sha256", "ready", "unit_tests", "units"]),
     "units merge": (["one"], ["files", "outside_files", "status", "unit"]),
 }
 

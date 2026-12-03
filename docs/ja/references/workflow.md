@@ -1,4 +1,4 @@
-<!-- translated-from: references/workflow.md sha256:dce45c0f5b9e62418da51e8c73120848cab71b2d7e754bf42de9cd37c9ecf7bf -->
+<!-- translated-from: references/workflow.md sha256:97223f38c5e22cebfa0b8adb32936525138430cbb2613f379f6644669ea0d376 -->
 
 > この文書は [references/workflow.md](../../../references/workflow.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -462,6 +462,34 @@ plan は先に渡す前に読んでください。曖昧である、コードベ
 リスクの高い部分を飛ばしている場合は、一度だけ差し戻します。2 回目もまだ不十分なら、
 黙って即興で補うのではなく、レポートでその旨を伝えてください。
 
+**units judge（任意）。** `units_judge` ロールを割り当てると
+（[configuration](configuration.md#a-judge-for-the-split-units_judge)）、`--output` がこの
+ワークフローの plan である `run architect` のたびに（`--resume` による改訂も含み、`--questions`
+と `--unit` の実行は除きます）、plan が書かれる前に安価な読み取り専用のモデルがそれを見ます。
+上の決まりに沿って、1 回の実行か `## Units` の分け方を提案します。CLI がその提案を plan に
+書き込むのは、提案が `units check` を通り、plan の Files to Modify が挙げている（または
+architect 自身の作業単位が挙げていた）ファイルだけを挙げ、plan にある `### Unit:` セクションを
+すべて残し、各作業単位のセクションを番号付きの Implementation Steps から作るときはどのステップも
+いずれかの作業単位に割り当て、`## Units` の外の本文を architect が書いたとおり 1 バイトも変えないときだけです。
+実行するコマンドはありません。`run architect` の中で、design レビューがスナップショットを取る前、
+かつ detach したジョブが `succeeded` になる前に行われるので、レビューも承認も judge を通った
+plan を見て、ユーザーはそこにある分け方を承認します。judge がどう失敗しても（応答がない、
+タイムアウト、`budgets.units_judge` を使い切った、提案がチェックを通らない、読み取り専用を
+保証できないプロバイダー）止まることはなく、終了コードも変わりません。plan は architect が
+書いたとおりに書かれます。stderr の `note: units judge ...` の 1 行が何が起きたかを伝え、
+`status` が最新の記録を示します（`Units judge: <status>, <outcome>`）。`units_judge` ロールが
+なければ、このどれも動かず、plan はこれまでどおりに書かれます。
+
+judge の答えが「1 回の実行」で plan に `## Units` があるときは、yaml ブロックを取り除き、
+見出しを `## Parts (one run)` に変え、その下の文章は残します。このセクションは文章だけです。
+`units` コマンドはこれを無視し、plan は 1 回の implementer の実行として進み、レビュアーは
+その 1 回の実行の各部分についての覚え書きとして読みます。
+
+plan の横の `<Artifacts>/execution/units-judge/architect-plan.md` には、最新の judge 付きの
+実行での architect 自身の本文が入ります（毎回上書きされます）。judge が何を変えたかは
+`.ai/plan.md` と diff を取れば分かります。これを読むものはありません。同じディレクトリの
+`units-span.md` は内部用で、[Design レビュー](#design-review) で説明する復元の元です。
+
 **作業単位ごとの設計（任意）。** 既定では 1 人の architect が、作業単位ごとのセクションを持つ
 1 つの plan を書きます。設計の前から作業単位がはっきりしているときは、代わりに作業単位ごとに
 architect に設計させることもできます。`run architect --unit <name> --output
@@ -608,6 +636,22 @@ dev-orchestra run architect --resume \
 2 行目の note が、その版は別の版より新しいとして `is trusted to resume as newer than` と言っていれば、
 信頼に基づいて継続しています。同じコマンドを添えて、ユーザーに一度伝えてください。
 
+units judge があるときは、judge 付きの実行の後でディスク上の plan が architect の分け方ではなく
+judge の分け方を持っていることがあります。継続したセッションが覚えているのは自分の答えで、
+書き換え後のものではないため、改訂では architect の元の `## Units` が戻ってくる（あるいは
+なくなる）ことがあります。改訂のたびに judge がもう一度見ます。judge には前回の分け方が渡され、
+改訂でそれが成り立たなくならない限り保つよう指示されます。judge がその分け方を再び提案し、
+改訂後の plan がまだそれを持っていないとき、CLI は前回の `## Units` セクションを
+`<Artifacts>/execution/units-judge/units-span.md` からそのまま書き戻します。これで改訂の diff
+ではその中に変更が出ません。ただしそれは、復元した plan が新しい分け方と同じチェックをすべて
+通ったときだけです。通らなければ、改訂は architect が書いたとおりに残ります。改訂自身の
+`## Units` が保存したものと違う `### Unit:` セクションを持つとき（同じ名前で書き直したものも含む）や、
+judge が作ったセクションが改訂にもうないステップを挙げているときは書き戻しません。そのときは
+judge の提案を新しい分け方と同じように改訂へ書き込み、architect の本文は残します。前回の分け方とは
+最新の judge の記録のもので、その記録の分け方が実際に書かれたときに限ります。`units join` で
+書かれた plan や手で編集した plan は judge を通りません。そのとき `status` は、judge の記録が
+古い plan のものだと示します。
+
 修正の実行が stall した場合、タイムアウトした場合、または失敗した場合、`.ai/plan.md` は
 元のまま残ります。この実行は自身の入力を書き換えるよう求められているので、失敗した実行が
 その入力を消費してはならないからです。実行が出力した内容は `.ai/plan.md.rejected` に
@@ -670,6 +714,16 @@ approve` で記録します。自分の判断で記録したり、拒否を回�
 いけません。変更を求められた場合は、plan を修正し（design レビューが有効なら再レビューも
 行い）、改めて尋ねてください。修正版はハッシュが変わるので、以前の承認はもう有効では
 ありません。
+
+`design approve` は何かを記録する前に、すでに承認済みの plan に対しても、plan の `## Units` を
+`units check` と同じように読みます。読めないセクション（yaml ブロックのない `## Units`、
+不正な項目、重なり合う作業単位や `implementation.hub_paths` に反する作業単位）は exit 2 で
+拒否され、何も記録されません。plan を architect に戻して `## Units` を直してもらうか、1 回の
+実行にするならそのセクションを取り除いてもらってください。`units check` も同じ問題を示します。
+その警告（作業単位のファイルが Files to Modify にないなど）は表示されるだけで、拒否には
+なりません。git がリポジトリのファイルを列挙できなかったときは、重なりのチェックが本文だけで
+行われた（ファイルシステムを通じた重なりと、glob を通じたハブパスは確かめていない）という
+警告も出ます。`## Units` のない plan には影響しません。
 
 記録された決定を変えるときも同じです。まず `design questions answer Q2 --revise --text "..."` で
 ユーザーの新しい言葉を記録します。これで `decisions.md` が書き直されます。そのうえで下のとおり plan を
@@ -845,8 +899,12 @@ dev-orchestra run implementer --prompt-file .ai/execution/implement-request.md
 `total_delegated_runs` は、それでもすべての実行を数えます。
 
 **作業単位。** 承認された計画に `## Units` があるときは、まず `units check` を走らせます。
-走らせられない作業単位を拒否し（終了コード 2）、波を表示します。そのあと、すべての作業単位が
-マージされるまで次を繰り返します。
+走らせられない作業単位を拒否し（終了コード 2）、波を表示します（plan が `design approve` を
+通っていれば、読めない作業単位はそこですでに拒否されています。承認が要らなかったときは、
+`status` がそれを `Units: unreadable` と示します）。units judge が割り当てられていれば、分け方は
+architect ではなく judge のものかもしれません（[Design](#design) を参照）。走らせ方は同じです。
+`## Parts (one run)` セクションは作業単位ではなく、plan は 1 回の implementer の実行です。
+そのあと、すべての作業単位がマージされるまで次を繰り返します。
 
 1. `units status` が始められると示す作業単位を、`implementation.max_parallel` まで
    `run implementer --unit <name> --prompt-file .ai/execution/implement-request.md --detach --json`

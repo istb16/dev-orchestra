@@ -15,6 +15,7 @@
   - [What the project file may not loosen](#what-the-project-file-may-not-loosen)
 - [Standing instructions (`instructions`)](#standing-instructions-instructions)
 - [Work units: tests and ignored files](#work-units-tests-and-ignored-files)
+  - [A judge for the split (`units_judge`)](#a-judge-for-the-split-units_judge)
 - [Optimization level](#optimization-level)
   - [A second opinion on risk (`optimization.risk_judge`)](#a-second-opinion-on-risk-optimizationrisk_judge)
   - [Reviewers that run only on high-risk changes](#reviewers-that-run-only-on-high-risk-changes)
@@ -686,7 +687,7 @@ implementation:
 | `review.code.max_iterations` | int ≥ 0 | Code review rounds (default 2). Rounds per review, not per project: the count restarts on a new branch, a new `--base`, or `budget reset`. `0` disables re-review entirely. The old name `review.max_review_iterations` is still read from either file, unless the same file sets the new one (even to `null`); `doctor` and `config validate` note it, and `config set` of either name writes the new one and drops the old one from that file. |
 | `review.parallel` | bool | `false` runs reviewers one at a time (easier to debug). |
 | `review.re_review_severities` | list | Severities that count as blocking: a non-empty list drawn from `critical`, `high`, `medium` and `low`, in any case (default `[critical, high]`). A single name not in a list, an unknown name and `[]` are refused; a command that reads the file without validating it blocks on the default instead. |
-| `run.timeout_seconds.<role>` | int, 1 to 1,000,000,000 | The total deadline of one `run` of `orchestrator`, `architect`, `implementer` or `review_fixer` (default 3600 for the implementer, 1800 for the others), and of one risk judge run, `risk_judge` (default 180). `--timeout` overrides it for one run. Any other key is refused. Not part of a role's block, so setting it never takes the role out of the preset's fit, and `config setup --preset` keeps it. A run killed at it says so, naming the key. |
+| `run.timeout_seconds.<role>` | int, 1 to 1,000,000,000 | The total deadline of one `run` of `orchestrator`, `architect`, `implementer` or `review_fixer` (default 3600 for the implementer, 1800 for the others), of one risk judge run, `risk_judge` (default 180), and of one units judge run, `units_judge` (default 300). `--timeout` overrides it for one run. Any other key is refused. Not part of a role's block, so setting it never takes the role out of the preset's fit, and `config setup --preset` keeps it. A run killed at it says so, naming the key. |
 | `review.timeout_seconds` | int, 1 to 1,000,000,000 | The total deadline of each reviewer: of a `review run` round's reviewers and of `run <reviewer-id>` (default 1800). It no longer bounds `run` of a role; that is `run.timeout_seconds.<role>`. A timeout is reported, not raised. |
 | `review.idle_timeout_seconds` | int, 1 to 1,000,000,000 \| null | No output for this long, and the run is treated as wedged (default 300; streaming providers only). Shared by reviewers and every `run` that cannot change files: silence does not grow with the task. A run that may change files (implementer, review fixer, `--mode implement`) gets 1200s instead, or this value if larger, since the tests or a build it runs can be silent for longer, while no deadline at all would leave a wedged run going until its total deadline. A role can set or override it with `options.idle_timeout`. |
 | `review.exclude` | list | Glob patterns whose diff body is withheld from reviewers. Replaces the default list wholesale; `[]` reviews everything. |
@@ -715,6 +716,7 @@ implementation:
 | `optimization.narrow_re_reviews` | bool | `true` (default): a fix-only re-review round (a snapshot with `incremental_from`) runs the seats the role relevance rules would not judge (the `general` seats, `relevance: always`, a security seat that has not opted in) plus the always-on seats that reported an accepted finding still open, and an opted-in security seat when the fix touches `optimization.security_paths`; the others sit it out. A high-risk hit, `--high-risk` or `--only` keeps the usual panel, and with `optimization.skip_unneeded_roles: false` no seat sits it out. `false` runs the usual panel on every round, as before. See `references/reviews.md` ("Roles a round does not need"). |
 | `optimization.risk_judge` | `rules` \| `record` \| null | `rules` (default; `null` too): risk and the specialist seats are decided by the path patterns and the seats' conditions alone, as before. `record` also asks the `risk_judge` role once per code review round for its own verdict on the diff -- a risk level, and whether each specialist kind is needed -- and records it beside what the rules decide; it never changes the round. `record` needs a `risk_judge` role. `ai-escalate` and `ai` are refused as not available yet, and an unquoted `off` (read as `false`) is refused with a hint to write `rules`; a command that reads the file without validating it reads any such value as `rules`. See [A second opinion on risk](#a-second-opinion-on-risk-optimizationrisk_judge). |
 | `risk_judge` | mapping \| null | The risk judge's role block, top-level like `architect`: `provider`, `model` and `options`, checked as a role's are, read-only like a reviewer's, and with no `model_tiers` (the judge runs one model). Optional: no preset, `config setup` or the wizard writes it, and `run` does not take it. `doctor` lists it as *Risk judge* with its mode when a file sets it, and `config show` as *Risk judge* with its deadline, beside a `risk judge: <mode>  (optimization.risk_judge)` line that is also shown under `record` with no block. |
+| `units_judge` | mapping \| null | The units judge's role block, top-level like `risk_judge`: `provider`, `model` and `options`, checked as a role's are, read-only like a reviewer's, with no `mode` and no `model_tiers`. Optional and unset by default; set, every plan `run architect` writes to `.ai/plan.md` is sent to it, and a provider whose read-only enforcement is only warned is refused for it. No preset, `config setup` or the wizard writes it, and `run` does not take it. See [A judge for the split](#a-judge-for-the-split-units_judge). |
 | `optimization.security_paths` | list | What the `security` rule looks for, for a seat with `relevance: security`, beside the high-risk patterns: request handling and input, file, URL, client, query and database access, execution and deserialisation, configuration and dependency manifests, plus every default high-risk pattern. Replaces the default list wholesale; `[]` leaves only the high-risk patterns (`doctor` reports that). |
 | `optimization.extra_security_paths` | list | Globs added to `security_paths` (default `[]`). |
 | `optimization.architecture_paths` | list | What the `architecture` rule looks for: contracts and schemas, module surface, configuration and record formats, the CLI, the build. Replaces the default list wholesale; `[]` leaves only the size and directory tests (`doctor` reports that). |
@@ -736,6 +738,7 @@ implementation:
 | `budgets.implementer` | int | Implementer attempts (default 5). A plain `run implementer` spends one per run. The work units of one plan spend one between them, a **pass**: the first unit run on a plan hash spends it, the others join it free, and only a rerun of a unit in the same pass spends another. A new plan hash (under `design.require_approval`, a new approval) or `budget reset` begins a new pass. `budgets.total_delegated_runs` and `budgets.max_runtime_seconds` still count every run; with this budget spent, a unit not yet run in the open pass still runs. |
 | `budgets.architect` | int | Architect attempts (default 3). `run architect --unit` is charged by the same pass rule, keyed on the last approved plan's hash (none before the first approval): the per-unit designs of one round take one attempt, and a redesign after an approval is a new pass. |
 | `budgets.risk_judge` | int | Risk judge attempts (default 4). Each run spends one, and counts toward `budgets.total_delegated_runs` and `budgets.max_runtime_seconds` like any run; spent, the round records `budget_spent` and runs as it would have. The budget summary lists it only once the judge has run. |
+| `budgets.units_judge` | int | Units judge attempts (default 4). Each judged `run architect` spends one, counted toward `budgets.total_delegated_runs` and `budgets.max_runtime_seconds` like any run; spent, the judge records `budget_spent` and the plan is written as the architect wrote it. The budget summary lists it only once the judge has run. |
 | `<role>.options` | mapping | Provider-specific knobs; see below. |
 | `<role>.model_tiers` | mapping | Named alternatives for this role's model; see below. Optional. |
 
@@ -1032,6 +1035,63 @@ implementation:
 instructions:
   implementer: "Run tests with bundle exec rspec <files>; never run db:reset."
 ```
+
+### A judge for the split (`units_judge`)
+
+An architect does not always split a plan the way the rules for `## Units`
+ask. A `units_judge` role has a cheap model look at every plan `run architect`
+writes to `.ai/plan.md`, `--resume` revisions included, and propose one run or
+a split; the CLI writes the proposal into the plan before the design review
+and the approval only when it passes every check, and otherwise leaves the plan
+as the architect wrote it. What it does to the plan, and what it leaves beside
+it: [workflow](workflow.md#design).
+
+The role is top-level, like `risk_judge`, with no default: unset, nothing runs
+and the plan is written as before. Setting the block alone turns it on; there
+is no `optimization` switch. Put it on the cheapest model:
+
+```bash
+dev-orchestra config set units_judge.provider claude
+dev-orchestra config set units_judge.model.family haiku
+dev-orchestra config set units_judge.model.version latest
+```
+
+```yaml
+units_judge:
+  provider: claude
+  model:
+    family: haiku
+    version: latest
+run:
+  timeout_seconds:
+    units_judge: 300                  # the default
+budgets:
+  units_judge: 4                      # the default
+```
+
+It takes `provider`, `model` and `options`, checked as a role's are, and no
+`mode` or `model_tiers`. Each run spends one of `budgets.units_judge` (default
+4), counts toward `budgets.total_delegated_runs` and
+`budgets.max_runtime_seconds` like any run, is deadlined by
+`run.timeout_seconds.units_judge` (default 300) and
+`review.idle_timeout_seconds`, and is counted in the tokens as the stage
+`units_judge`. It runs after the architect's run has been timed, so the
+architect's own duration does not include it. Whatever goes wrong is a status
+in its record and one `note:` line, never a failed `run architect`. `doctor`
+and `config show` list it beside the risk judge.
+
+**What it sends where.** Assigning `units_judge` sends every architect plan to
+that provider -- which may be another vendor's than the architect's -- and lets
+it read the repository, from its root, read-only. It runs under the same
+read-only gating as a reviewer: a project file's `options.args` refuses its
+runs, and so does a provider that cannot run it read-only. Unlike a reviewer or
+the risk judge, a provider whose read-only enforcement is only *warned* is
+refused for this seat too (`status: refused`, the warning in the record), since
+it runs on every plan with nobody watching; `doctor` says so on the seat's
+line. Its prompt holds the plan text and no file contents, and names
+`review.exclude` and the high-risk patterns (`optimization.high_risk_paths`,
+`extra_high_risk_paths`) as paths not to open, but nothing blocks a read path
+by path: what a reviewer could read, it can.
 
 ## Optimization level
 

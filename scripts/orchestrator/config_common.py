@@ -100,17 +100,30 @@ def risk_judge_ran(record: Dict[str, Any]) -> bool:
 #: ``run.timeout_seconds.risk_judge`` says otherwise.
 RISK_JUDGE_TIMEOUT = 180
 
-#: Every top-level role block that names a provider: the run roles, then the
-#: risk judge. What reads role blocks reads them through this, so the judge
-#: is never left out of one by hand.
-ROLE_BLOCKS = (*KNOWN_ROLES, RISK_JUDGE_ROLE)
+#: The units judge's role block: top-level and opt-in like the risk judge's.
+#: When it is set, every plan ``run architect`` writes is judged for a
+#: ``## Units`` split before design review. The block alone turns it on.
+UNITS_JUDGE_ROLE = "units_judge"
 
-#: The ``ROLE_BLOCKS`` whose runs are read-only: the judge is one.
+#: The total deadline of one units judge run, in seconds, unless
+#: ``run.timeout_seconds.units_judge`` says otherwise.
+UNITS_JUDGE_TIMEOUT = 300
+
+#: Every top-level role block that names a provider: the run roles, then the
+#: judges. What reads role blocks reads them through this, so a judge is
+#: never left out of one by hand.
+ROLE_BLOCKS = (*KNOWN_ROLES, RISK_JUDGE_ROLE, UNITS_JUDGE_ROLE)
+
+#: The ``ROLE_BLOCKS`` whose runs are read-only: the judges are.
 READ_ONLY_BLOCKS = tuple(role for role in ROLE_BLOCKS if role not in WRITE_ROLES)
 
 #: The default ``run.timeout_seconds`` of each of ``ROLE_BLOCKS``. Apart from
 #: ``RUN_TIMEOUT_DEFAULTS``, which is what the default configuration writes.
-ROLE_TIMEOUT_DEFAULTS = {**RUN_TIMEOUT_DEFAULTS, RISK_JUDGE_ROLE: RISK_JUDGE_TIMEOUT}
+ROLE_TIMEOUT_DEFAULTS = {
+    **RUN_TIMEOUT_DEFAULTS,
+    RISK_JUDGE_ROLE: RISK_JUDGE_TIMEOUT,
+    UNITS_JUDGE_ROLE: UNITS_JUDGE_TIMEOUT,
+}
 
 #: The no-output deadline of a ``run`` that may change files, unless
 #: ``review.idle_timeout_seconds`` is larger. Such a run runs the tests or a

@@ -20,11 +20,13 @@ def report_lines(report: Dict[str, Any], source: str) -> List[str]:
     """The whole report, as ``cmd_optimization_report`` prints it line by line.
 
     ``report`` is ``summarise_rounds`` with ``scorecard``,
-    ``architect_revisions`` and, where recorded, ``tiers`` and ``risk_judge`` attached;
+    ``architect_revisions`` and, where recorded, ``tiers``, ``risk_judge`` and ``units`` attached;
     ``source`` names what was read.
     """
     revisions = report["architect_revisions"]
     tiers = _tier_lines(report.get("tiers") or {})
+    units = _units_lines(report.get("units") or {})
+    trailing = (["", *tiers] if tiers else []) + (["", *units] if units else [])
     if (
         not report["rounds"]
         and not report["design_rounds"]
@@ -35,10 +37,10 @@ def report_lines(report: Dict[str, Any], source: str) -> List[str]:
             "No review rounds recorded in %s." % source,
             "Run a review, then ask again -- this reads what happened, not what would.",
         ]
-        return nothing + (["", *tiers] if tiers else [])
+        return nothing + trailing
     if not report["rounds"] and not report["design_rounds"] and not report["design_refused"]:
         # Revisions alone: the review blocks below would all be zeroes.
-        return _revision_rows(revisions) + (["", *tiers] if tiers else [])
+        return _revision_rows(revisions) + trailing
 
     lines = _level_lines(report) + _spend_lines(report) + _tool_lines(report) + _context_lines(report)
     paired = report.get("paired") or {}
@@ -53,6 +55,9 @@ def report_lines(report: Dict[str, Any], source: str) -> List[str]:
     if tiers:
         lines.append("")
         lines.extend(tiers)
+    if units:
+        lines.append("")
+        lines.extend(units)
     if revisions["attempts"]:
         lines.append("")
         lines.extend(_revision_rows(revisions))
@@ -371,6 +376,63 @@ def _risk_judge_lines(summary: Dict[str, Any]) -> List[str]:
         [
             "  Rows count the rounds the judge answered for. Rules are each kind's bare rule answer on",
             "  the change, not whether its seat ran; `no rule` is a kind no rule decided.",
+        ]
+    )
+    return lines
+
+
+def _units_lines(summary: Dict[str, Any]) -> List[str]:
+    """``Work units``: the split share, where unit runs ran, conflicts and the judge; none when empty."""
+    if not summary:
+        return []
+    places = summary.get("unit_runs") or {}
+    lines = [
+        "Work units:",
+        _OPT_ROW
+        % (
+            "plans split",
+            "%d of %d workflow(s) with implementer runs"
+            % (int(summary.get("split") or 0), int(summary.get("workflows") or 0)),
+        ),
+        _OPT_ROW
+        % (
+            "unit runs",
+            "parallel x%d, in place x%d, unknown x%d"
+            % (
+                int(places.get("parallel") or 0),
+                int(places.get("in_place") or 0),
+                int(places.get("unknown") or 0),
+            ),
+        ),
+        _OPT_ROW % ("merge conflicts", "%d" % int(summary.get("conflicts") or 0)),
+    ]
+    judge = summary.get("judge") or {}
+    if not judge.get("records"):
+        return lines
+    usage = judge.get("usage") or {}
+    lines.extend(
+        [
+            "Units judge, plans judged: %d" % int(judge["records"]),
+            _OPT_ROW % ("statuses", _counter_text(judge.get("statuses") or {})),
+            _OPT_ROW % ("answers", _counter_text(judge.get("answers") or {})),
+            _OPT_ROW % ("outcomes", _counter_text(judge.get("outcomes") or {})),
+            _OPT_ROW
+            % (
+                "used",
+                "%d (restored x%d)" % (int(judge.get("used") or 0), int(judge.get("restored") or 0)),
+            ),
+            _OPT_ROW % ("architect -> judge", _counter_text(judge.get("transitions") or {})),
+            _OPT_ROW
+            % (
+                "judge runs",
+                "%d (%d reported usage), %s billed, %.1fs"
+                % (
+                    int(usage.get("runs") or 0),
+                    int(usage.get("measured_runs") or 0),
+                    ws.fmt_int(int(usage.get("billed_tokens") or 0)),
+                    float(usage.get("seconds") or 0.0),
+                ),
+            ),
         ]
     )
     return lines

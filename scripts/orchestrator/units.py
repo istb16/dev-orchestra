@@ -26,6 +26,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import unicodedata
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set
 
 from . import approval as approval_mod
@@ -39,10 +40,19 @@ KINDS = ("feature", "fix", "refactor", "docs", "test", "ci", "integration")
 INTEGRATION = "integration"
 
 #: A unit's name goes into a directory and file names, so it is kept to a slug.
-_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+#: Always ``fullmatch``: ``$`` would also match before a trailing newline.
+_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _UNITS_HEADING = "Units"
 _UNIT_HEADING_RE = re.compile(r"^Unit:\s*(\S+)\s*$")
 _FILES_HEADING = "Files to Modify"
+_STEPS_HEADING = "Implementation Steps"
+#: What ``without_units`` renames ``## Units`` to: prose only, no ``units`` command reads it.
+PARTS_HEADING = "Parts (one run)"
+_STEP_RE = re.compile(r"^(\d+)\.")
+#: The second line of a section ``with_units`` generates.
+_GENERATED_RE = re.compile(r"Implementation Steps ([0-9, \-]+); files: ")
+_STEP_RANGE_LIMIT = 1000
+_STRING_LIMIT = 200
 _GOAL_HEADING = "Goal"
 _GLOB_CHARS = "*?["
 
@@ -128,9 +138,227 @@ def _yaml_block(lines: List[str]) -> Optional[str]:
     return None
 
 
+class Span(NamedTuple):
+    """Where ``## Units`` stands in a plan, as 0-based line indexes (end exclusive)."""
+
+    #: The heading line, and one past the span's last line (the next ``##`` or the end).
+    start: int
+    end: int
+    #: The first yaml block's opening fence, and one past its closing fence; None with no block.
+    yaml_start: Optional[int]
+    yaml_end: Optional[int]
+
+
+def _yaml_range(lines: List[str], offset: int) -> Optional["tuple[int, int]"]:
+    """The line range of the first fenced ``yaml`` block in ``lines``, fences included."""
+    opened: Optional[int] = None
+    for fenced in plan_text_mod.fenced_lines(lines):
+        if opened is None:
+            if fenced.part == plan_text_mod.OPEN and fenced.info.lower().split()[:1] in (["yaml"], ["yml"]):
+                opened = fenced.number
+            continue
+        if fenced.part == plan_text_mod.CLOSE:
+            return offset + opened, offset + fenced.number + 1
+    return None
+
+
+def units_span(plan_text: str) -> Optional[Span]:
+    """The lines of the plan's ``## Units`` and of its yaml block; None when it has no ``## Units``."""
+    lines = plan_text.splitlines()
+    for level, title, start, end in _sections(plan_text):
+        if level == 2 and title.strip() == _UNITS_HEADING:
+            found = _yaml_range(lines[start + 1 : end], start + 1)
+            return Span(start, end, found[0] if found else None, found[1] if found else None)
+    return None
+
+
+def units_text(plan_text: str) -> Optional[str]:
+    """The exact text of ``## Units``, heading to the line before the next ``##``; None when there is none."""
+    span = units_span(plan_text)
+    if span is None:
+        return None
+    return "".join(plan_text.splitlines(keepends=True)[span.start : span.end])
+
+
+def section_names(plan_text: str, outside_units: bool = True) -> List[str]:
+    """The names of the plan's ``### Unit:`` sections, in order.
+
+    With ``outside_units`` those inside the ``## Units`` span are left out.
+    """
+    span = units_span(plan_text) if outside_units else None
+    names: List[str] = []
+    for level, title, start, _ in _sections(plan_text):
+        match = _UNIT_HEADING_RE.match(title.strip()) if level == 3 else None
+        if match and not (span is not None and span.start <= start < span.end):
+            names.append(match.group(1))
+    return names
+
+
+def _terminated(line: str) -> str:
+    return line if line.endswith(("\n", "\r")) else line + "\n"
+
+
+def _block(units: Sequence[Unit]) -> str:
+    """The fenced yaml block for ``units``, ending in a newline."""
+    entries = [
+        {"name": unit.name, "kind": unit.kind, "files": list(unit.files), "depends_on": list(unit.depends_on)}
+        for unit in units
+    ]
+    dumped = miniyaml.dumps({"units": entries})
+    return "```yaml\n%s%s```\n" % (dumped, "" if dumped.endswith("\n") else "\n")
+
+
+def _insert_span(plan_text: str, text: str) -> str:
+    """``text`` as a new ``## Units``: before ``## Implementation Steps``, else at the end."""
+    lines = plan_text.splitlines(keepends=True)
+    at = len(lines)
+    for level, title, start, _ in _sections(plan_text):
+        if level == 2 and title.strip() == _STEPS_HEADING:
+            at = start
+            break
+    before, after = lines[:at], lines[at:]
+    if after:
+        text = _terminated(text)
+    elif before:
+        before[-1] = _terminated(before[-1])
+        if before[-1].strip():
+            before.append("\n")
+    return "".join(before) + text + "".join(after)
+
+
+def with_units(plan_text: str, units: Sequence[Unit], steps_by_name: Dict[str, str]) -> str:
+    """The plan with ``units`` as its ``## Units`` block; nothing outside that section changes.
+
+    An existing yaml block is replaced and its prose and ``### Unit:`` sections
+    stay. A ``## Units`` with no block gets the block right after its heading.
+    A plan with none gets a new section before ``## Implementation Steps``, or
+    at the end. A unit with no ``### Unit:`` section in the plan gets one at
+    the end of the span: "Implementation Steps <steps>; files: <files>".
+    """
+    block = _block(units)
+    have = set(section_names(plan_text, outside_units=False))
+    generated = [
+        "### Unit: %s\nImplementation Steps %s; files: %s\n\n"
+        % (unit.name, steps_by_name.get(unit.name, ""), ", ".join(unit.files))
+        for unit in units
+        if unit.name not in have
+    ]
+    span = units_span(plan_text)
+    if span is None:
+        return _insert_span(plan_text, "## %s\n\n%s\n%s" % (_UNITS_HEADING, block, "".join(generated)))
+    lines = plan_text.splitlines(keepends=True)
+    if span.yaml_start is not None and span.yaml_end is not None:
+        inner = [*lines[span.start : span.yaml_start], block, *lines[span.yaml_end : span.end]]
+    else:
+        inner = [_terminated(lines[span.start]), block, "\n", *lines[span.start + 1 : span.end]]
+    if generated:
+        if inner[-1].strip():
+            inner[-1] = _terminated(inner[-1])
+            inner.append("\n")
+        inner += generated
+    return "".join(lines[: span.start] + inner + lines[span.end :])
+
+
+def without_units(plan_text: str) -> str:
+    """The plan as a single run: ``## Units`` loses its yaml block and becomes ``## Parts (one run)``.
+
+    Its prose and ``### Unit:`` sections stay. A plan with no ``## Units`` is returned as it is.
+    """
+    span = units_span(plan_text)
+    if span is None:
+        return plan_text
+    lines = plan_text.splitlines(keepends=True)
+    head = lines[span.start]
+    renamed = "## %s%s" % (PARTS_HEADING, head[len(head.rstrip("\r\n")) :])
+    rest = lines[span.start + 1 :]
+    if span.yaml_start is not None and span.yaml_end is not None:
+        base = span.start + 1
+        rest = lines[base : span.yaml_start] + lines[span.yaml_end :]
+    return "".join([*lines[: span.start], renamed, *rest])
+
+
+def restore_span(plan_text: str, span_text: str) -> str:
+    """The plan with ``span_text``, a ``## Units`` section kept earlier, in place of its own, verbatim.
+
+    A plan with no ``## Units`` gets it where a new one goes.
+    """
+    span = units_span(plan_text)
+    if span is None:
+        return _insert_span(plan_text, span_text)
+    lines = plan_text.splitlines(keepends=True)
+    after = lines[span.end :]
+    if after:
+        span_text = _terminated(span_text)
+    return "".join(lines[: span.start]) + span_text + "".join(after)
+
+
+def same_split(first: Sequence[Unit], second: Sequence[Unit]) -> bool:
+    """Whether two lists of units are one split: same names, kinds, files and dependencies, in any order."""
+
+    def key(units: Sequence[Unit]) -> List["tuple[str, str, tuple[str, ...], tuple[str, ...]]"]:
+        return sorted(
+            (
+                unit.name,
+                unit.kind,
+                tuple(sorted({normalise(path) for path in unit.files})),
+                tuple(sorted(set(unit.depends_on))),
+            )
+            for unit in units
+        )
+
+    return key(first) == key(second)
+
+
+def only_units_changed(original: str, new: str) -> bool:
+    """Whether ``new`` differs from ``original`` only inside ``## Units``.
+
+    - no ``## Units`` before, one after: removing it gives back the original
+      (trailing newlines aside, which a new section at the end may add);
+    - one before and after: the lines before and after it are the same;
+    - one before, none after (a single run): the heading is renamed to
+      ``## Parts (one run)`` and the yaml block is gone, nothing else changed;
+    - none either way: the text is the same.
+    """
+    old_lines = original.splitlines(keepends=True)
+    new_lines = new.splitlines(keepends=True)
+    before, after = units_span(original), units_span(new)
+    if before is None:
+        if after is None:
+            return new == original
+        if after.yaml_start is None:
+            return False
+        rest = new_lines[: after.start] + new_lines[after.end :]
+        return "".join(rest).rstrip("\r\n") == original.rstrip("\r\n")
+    if after is None:
+        removed = 0
+        rest = old_lines[before.start + 1 :]
+        if before.yaml_start is not None and before.yaml_end is not None:
+            removed = before.yaml_end - before.yaml_start
+            rest = old_lines[before.start + 1 : before.yaml_start] + old_lines[before.yaml_end :]
+        if (
+            len(new_lines) != len(old_lines) - removed
+            or new_lines[: before.start] != old_lines[: before.start]
+        ):
+            return False
+        match = plan_text_mod.HEADING_TEXT_RE.match(new_lines[before.start].rstrip("\r\n"))
+        titled = (
+            bool(match)
+            and len(match.group(1)) == 2
+            and plan_text_mod.heading_title(match.group(2)) == PARTS_HEADING
+        )
+        return titled and new_lines[before.start + 1 :] == rest
+    if after.yaml_start is None:
+        return False
+    return (
+        new_lines[: after.start] == old_lines[: before.start]
+        and new_lines[after.end :] == old_lines[before.end :]
+        and all(section(new, name) == section(original, name) for name in section_names(original))
+    )
+
+
 def valid_name(name: str) -> bool:
-    """Whether ``name`` is a unit name: a slug, ``[a-z0-9][a-z0-9_-]*``."""
-    return bool(_NAME_RE.match(name))
+    """Whether ``name`` is a unit name: a slug, ``[a-z0-9][a-z0-9_-]*``, and nothing after it."""
+    return bool(_NAME_RE.fullmatch(name))
 
 
 def parse(plan_text: str) -> List[Unit]:
@@ -147,8 +375,8 @@ def parse(plan_text: str) -> List[Unit]:
         raise UnitsError("## Units has no fenced yaml block")
     try:
         data = miniyaml.loads(block)
-    except ValueError as exc:
-        raise UnitsError("## Units: %s" % exc) from None
+    except Exception as exc:  # the subset's YamlError, JSON's or PyYAML's own
+        raise UnitsError("## Units: %s" % " ".join(str(exc).split())) from None
     entries = data.get("units") if isinstance(data, dict) else None
     if not isinstance(entries, list) or not entries:
         raise UnitsError("## Units: the block must hold units: with at least one entry")
@@ -158,7 +386,7 @@ def parse(plan_text: str) -> List[Unit]:
         if not isinstance(entry, dict):
             raise UnitsError("%s: must be a mapping" % label)
         name = entry.get("name")
-        if not isinstance(name, str) or not _NAME_RE.match(name):
+        if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
             raise UnitsError("%s: name must match [a-z0-9][a-z0-9_-]* (got %r)" % (label, name))
         kind = entry.get("kind")
         if kind not in KINDS:
@@ -303,7 +531,109 @@ def _listed_files(plan_text: str) -> List[str]:
     return [normalise(path) for line in _files_body(plan_text) for path in re.findall(r"`([^`\s]+)`", line)]
 
 
+def plan_step_numbers(plan_text: str) -> Set[int]:
+    """The numbers of the top-level numbered items directly under ``## Implementation Steps``.
+
+    Items under a ``###`` subsection, and lines in a code fence, are not counted.
+    """
+    lines = plan_text.splitlines()
+    body: List[str] = []
+    for level, title, start, end in _sections(plan_text):
+        if level == 2 and title.strip() == _STEPS_HEADING:
+            body = lines[start + 1 : end]
+            break
+    numbers: Set[int] = set()
+    for fenced in plan_text_mod.fenced_lines(body):
+        if fenced.part:
+            continue
+        if plan_text_mod.HEADING_TEXT_RE.match(fenced.text):
+            break
+        match = _STEP_RE.match(fenced.text)
+        if match:
+            numbers.add(int(match.group(1)))
+    return numbers
+
+
+def parse_steps(value: str) -> List[int]:
+    """The step numbers in "1-3, 5": each item is ``n`` or ``a-b`` with ``a <= b``; no repeats.
+
+    Raises ``ValueError`` for anything else, and for a range of over 1000 numbers.
+    """
+    found: List[int] = []
+    for item in value.split(","):
+        item = item.strip()
+        match = re.fullmatch(r"(\d+)(?:\s*-\s*(\d+))?", item)
+        if not match:
+            raise ValueError("steps: cannot read %r" % item)
+        low = int(match.group(1))
+        high = int(match.group(2)) if match.group(2) is not None else low
+        if high < low or high - low >= _STEP_RANGE_LIMIT:
+            raise ValueError("steps: bad range %r" % item)
+        found.extend(number for number in range(low, high + 1) if number not in found)
+    return found
+
+
 # --------------------------------------------------------------------------- checks
+
+
+def clean_string(value: Any) -> bool:
+    """Whether ``value`` is safe in a plan: one line, no backtick, no leading ``#``, <= 200 chars.
+
+    One line means no control character and no line or paragraph separator
+    anywhere, a trailing newline included.
+    """
+    if not isinstance(value, str) or len(value) > _STRING_LIMIT:
+        return False
+    if any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in value):
+        return False
+    return len(value.splitlines()) <= 1 and "`" not in value and not value.lstrip().startswith("#")
+
+
+def generated_steps(section_text: str) -> Optional[str]:
+    """The steps a generated section names ("Implementation Steps 1-2; files: ..."); None otherwise."""
+    lines = section_text.splitlines()
+    match = _GENERATED_RE.match(lines[1]) if len(lines) > 1 else None
+    return match.group(1) if match else None
+
+
+def safe_path(path: str) -> bool:
+    """Whether ``path`` is repo-relative: no absolute or drive prefix, no ``~``, no ``..`` segment."""
+    if not isinstance(path, str) or not path.strip() or "~" in path:
+        return False
+    text = normalise(path)
+    if not text or text.startswith("/") or re.match(r"^[A-Za-z]:", text):
+        return False
+    return ".." not in text.split("/")
+
+
+def in_scope(
+    path: str, plan_text: str, architect_units: Sequence[Unit], known_files: Optional[Sequence[str]]
+) -> bool:
+    """Whether a judge may name ``path``: it is repo-relative and the plan already authorises it.
+
+    Authorised is one of: (a) a literal entry of Files to Modify, equal after
+    ``normalise``; (b) a literal short entry there (``config.py``) that the
+    path ends with after a ``/``, the path is one of ``known_files``, and it
+    is the only one of them that so ends; (c) an entry of the architect's own
+    units, equal, globs included. A listed glob or directory authorises no new
+    path, and a short entry that several known files end with authorises none.
+    """
+    if not safe_path(path):
+        return False
+    wanted = normalise(path)
+    if any(normalise(entry) == wanted for unit in architect_units for entry in unit.files):
+        return True
+    listed = [entry for entry in _listed_files(plan_text) if not _is_glob(entry) and not entry.endswith("/")]
+    if wanted in listed:
+        return True
+    if known_files is None or wanted not in known_files:
+        return False
+    for entry in listed:
+        if "/" in entry or not wanted.endswith("/" + entry):
+            continue
+        if [known for known in known_files if known == entry or known.endswith("/" + entry)] == [wanted]:
+            return True
+    return False
 
 
 def normalise(path: str) -> str:
