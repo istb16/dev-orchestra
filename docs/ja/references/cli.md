@@ -1,4 +1,4 @@
-<!-- translated-from: references/cli.md sha256:3c1228afdd8a9db1ea5941022a329ea16a5cfe47c1455288d06318a5bd609360 -->
+<!-- translated-from: references/cli.md sha256:74e425d7e7672251f12868d7e1e074fffa2cab9e7e2928a8694e47487d26f0cc -->
 
 > この文書は [references/cli.md](../../../references/cli.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -377,10 +377,10 @@ review fixer、`--mode implement` では 1200 秒で、その設定の方が大�
 ディスクに書かれる前に戻ることはありません（[workflow](workflow.md#design)）。stderr に
 `note: units judge ...` が 1 行出て、`run --json` とジョブの `detail` に `units_judge` の要約が
 入ります。判定役が終了コードを変えることはありません。そのあと plan の書き込みに失敗した場合は、
-architect が成功していても終了コード 1 になります。エラーは plan と、architect の答えを残した
-`<output>.rejected` を示し、ジョブは `failed` になり、その記録と `run --json` には、書き込みを
-拒否したときと同じく `output_written: false` と `output_target`、`rejected_file` が入ります。
-このロールがなければ、plan はこれまでどおりジョブを終えた後に書かれます。
+architect が成功していても終了コード 1 になります。エラーは plan と、書くはずだった plan（判定を
+経たもの）を残した `<output>.rejected` を示し、ジョブは `failed` になり、その記録と `run --json`
+には、書き込みを拒否したときと同じく `output_written: false` と `output_target`、`rejected_file`
+が入ります。このロールがなければ、plan は判定を経ずに同じように、やはりジョブを終える前に書かれます。
 
 `--detach` は実行を独自のプロセスで開始し、すぐにジョブ id を返すので、呼び出しがブロックすることは
 ありません。後述の `jobs` を参照してください。
@@ -722,7 +722,7 @@ after_merge (…)` 行は `implementation.unit_tests` が `after_merge` のと�
 `Accepted: tree <id> at <time>; the working tree still matches`、
 `; the working tree has changed since (N file(s): …)` または `; could not compare
 (git)`、または `; could not compare: uncommitted changes inside submodule(s): <paths>`。そのとき `--json` には `acceptance` が入ります（[json](json.md#status)）。記録がなければ
-このキーは省かれ、作業ツリーのハッシュも計算しません。理由にはなりません。ゲートは
+このキーは `null` になり、作業ツリーのハッシュも計算しません。理由にはなりません。ゲートは
 `workflow check-accepted` です。
 
 使い切ったラウンドの予算は、上限に達したラウンドが最後のパスを終えるまでは理由になりません。

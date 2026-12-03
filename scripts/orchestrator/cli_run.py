@@ -174,17 +174,19 @@ def _answered(result: Any) -> bool:
 
 
 class _Saved(NamedTuple):
-    """What the units judge's hook did with the plan, for ``_report_outcome`` to report."""
+    """What writing ``--output`` came to, for the job record and ``_report_outcome`` to report."""
 
+    #: Why ``_save_output`` declined to write; None when it wrote.
     refused: Optional[_Refused]
-    #: False only when writing the plan raised ``OSError``.
+    #: False only when writing ``--output`` raised ``OSError``.
     written: bool
     write_error: str
-    #: The record's ``summary()``: ``status``, ``used``, ``outcome``, ``plan_written``.
-    summary: Dict[str, Any]
     target: str = ""
-    #: Where the architect's stdout was kept after a failed write; None when that failed too.
+    #: Where the text meant for ``--output`` was kept after a failed write; None when that failed too.
     rejected_file: Optional[str] = None
+    #: The units judge record's ``summary()``: ``status``, ``used``, ``outcome``,
+    #: ``plan_written``. None when no judge ran.
+    summary: Optional[Dict[str, Any]] = None
 
 
 def _save_output(role: str, path: str, result: Any, text: Optional[str] = None) -> Optional[_Refused]:
@@ -1071,17 +1073,28 @@ def _is_cost(value: Any) -> bool:
 
 
 def _record_outcome(run: _Run, attempt: _Attempt, loaded: config_mod.LoadedConfig) -> Optional[_Saved]:
-    """Close the books on the run, judge and write the plan if asked, then say in the job how it finished.
+    """Close the books, write ``--output`` (judged first if asked), then say in the job how it finished.
 
-    Returns what the units judge's hook saved, or None when it did not run
-    and ``_report_outcome`` writes ``--output`` as it always has.
+    Returns what the write came to, or None without ``--output``. The units
+    judge only supplies the text; ``_write_output`` is the one place that writes.
     """
     finished = _finished_fields(attempt)
     _close_books(run, attempt, finished)
-    saved = None
+    judged: Optional[Tuple[str, units_judge.Record]] = None
+    interrupt: Optional[BaseException] = None
     if _judge_applies(run, loaded, attempt):
-        saved = _judge_and_save(run, attempt, loaded)
+        judged, interrupt = _judge(run, attempt, loaded)
+    saved = _write_output(run, attempt, judged[0] if judged else None)
+    if judged is not None and saved is not None:
+        summary = _keep_judged(run, judged[0], judged[1], saved, attempt.result.stdout)
+        saved = saved._replace(summary=summary)
     _finish_job(run, attempt, finished, saved)
+    if interrupt is not None:
+        # The plan, the record and the job are written; a cancel still cancels
+        # (Ctrl+C exits 130), but not before saying the plan was not written:
+        # ``_report_outcome`` is not reached.
+        _say_unwritten(saved)
+        raise interrupt
     return saved
 
 
@@ -1147,7 +1160,12 @@ def _finish_job(run: _Run, attempt: _Attempt, finished: Dict[str, Any], saved: O
         return
     detail = dict(finished)
     if saved is not None:
-        detail["units_judge"] = saved.summary
+        if saved.summary is not None:
+            detail["units_judge"] = saved.summary
+        if saved.refused is not None:
+            detail.update(
+                output_written=False, output_target=saved.target, rejected_file=saved.refused.rejected_file
+            )
         if not saved.written:
             detail.update(output_written=False, output_target=saved.target, rejected_file=saved.rejected_file)
             jobs_mod.finish(
@@ -1155,8 +1173,8 @@ def _finish_job(run: _Run, attempt: _Attempt, finished: Dict[str, Any], saved: O
                 "failed",
                 output=result.stdout,
                 error=redact(
-                    "the architect run succeeded but writing %s failed: %s"
-                    % (saved.target, saved.write_error)
+                    "the %s run succeeded but writing %s failed: %s"
+                    % (run.seat.role, saved.target, saved.write_error)
                 )[:2000],
                 detail=detail,
             )
@@ -1187,25 +1205,25 @@ def _judge_applies(run: _Run, loaded: config_mod.LoadedConfig, attempt: _Attempt
     )
 
 
-def _judge_and_save(run: _Run, attempt: _Attempt, loaded: config_mod.LoadedConfig) -> Optional[_Saved]:
-    """Judge the architect's plan and write it, so the plan on disk is the judged one before the job finishes.
+def _judge(
+    run: _Run, attempt: _Attempt, loaded: config_mod.LoadedConfig
+) -> Tuple[Optional[Tuple[str, units_judge.Record]], Optional[BaseException]]:
+    """Judge the architect's plan: (the text to write and its record, an interrupt to re-raise).
 
     Never changes the run's outcome: a judge that fails or is interrupted
-    leaves the architect's text. A plan that cannot be written is the one
-    failure here, and it is the write's, not the judge's. None when no judge
-    ran (no role after all), and then nothing was written.
+    leaves the architect's text. An interrupt (Ctrl+C: any ``BaseException``
+    that is not an ``Exception``) is handed back, not swallowed, for the
+    caller to raise once the plan and the job are written; an ordinary
+    failure is not handed back. The first is None when no judge ran (no role
+    after all).
     """
-    args, role, workspace, result = run.args, run.seat.role, run.workspace, attempt.result
-    original = result.stdout
-    target = _in_workflow(workspace, str(args.output))
-    resumed = bool(args.resume)
-    text = original
+    original = attempt.result.stdout
+    resumed = bool(run.args.resume)
     try:
-        text, record = units_judge.judge_plan(loaded, workspace, run.book, original, resumed)
-    except BaseException:
+        text, record = units_judge.judge_plan(loaded, run.workspace, run.book, original, resumed)
+    except BaseException as exc:
         # Ctrl+C or anything else past judge_plan's own guard: its ledger entry
         # is closed already, and the architect's plan still has to be written.
-        text = original
         spec = loaded.units_judge_spec() or {}
         record = units_judge.Record(
             "failed",
@@ -1215,37 +1233,57 @@ def _judge_and_save(run: _Run, attempt: _Attempt, loaded: config_mod.LoadedConfi
             provider=str(spec.get("provider") or ""),
             attempted=True,
         )
+        if isinstance(exc, Exception):
+            record.interrupted(original, redact("%s: %s" % (type(exc).__name__, exc)))
+            return (original, record), None
         record.interrupted(original)
+        return (original, record), exc
     if record is None:
-        return None
+        return None, None
+    return (text, record), None
+
+
+def _keep_judged(
+    run: _Run, text: str, record: units_judge.Record, saved: _Saved, original: str
+) -> Dict[str, Any]:
+    """Keep the architect's own plan, record what was written, store the record; its summary."""
     try:
-        ws.write_text(units_judge.architect_copy_path(workspace), original)
+        ws.write_text(units_judge.architect_copy_path(run.workspace), original)
     except OSError as exc:
         _err("warning: could not keep the architect's own plan: %s" % redact(str(exc)))
-    refused: Optional[_Refused] = None
-    error = ""
-    rejected: Optional[str] = None
-    written = True
-    try:
-        refused = _save_output(role, target, result, text=text)
-    except OSError as exc:
-        written = False
-        error = redact(str(exc))
-        rejected = target + ".rejected"
-        try:
-            ws.write_text(rejected, original)
-        except OSError:
-            rejected = None
-    written = written and refused is None
+    written = saved.written and saved.refused is None
     on_disk = text if written else original
     record.written(written, on_disk)
     try:
-        units_judge.store(workspace, record, on_disk)
+        units_judge.store(run.workspace, record, on_disk)
     except Exception as exc:
         _err("warning: could not store the units judge's record: %s" % redact(str(exc)))
     if record.note:
         _err(record.note)
-    return _Saved(refused, written, error, record.summary(), target, rejected)
+    return record.summary()
+
+
+def _write_output(run: _Run, attempt: _Attempt, text: Optional[str] = None) -> Optional[_Saved]:
+    """Write ``--output`` (``text`` in place of the stdout when the judge made one); None without it.
+
+    The one place the run's output is written. A write that raises ``OSError``
+    is reported in the result, with the text it would have written (the
+    judged plan, when there is one) kept in a sidecar.
+    """
+    if not run.args.output:
+        return None
+    result = attempt.result
+    target = _in_workflow(run.workspace, str(run.args.output))
+    try:
+        refused = _save_output(run.seat.role, target, result, text=text)
+    except OSError as exc:
+        rejected: Optional[str] = target + ".rejected"
+        try:
+            ws.write_text(target + ".rejected", result.stdout if text is None else text)
+        except OSError:
+            rejected = None
+        return _Saved(None, False, redact(str(exc)), target, rejected)
+    return _Saved(refused, True, "", target)
 
 
 def _finished_fields(attempt: _Attempt) -> Dict[str, Any]:
@@ -1275,9 +1313,7 @@ def _finished_fields(attempt: _Attempt) -> Dict[str, Any]:
 def _foreground_json(
     run: _Run,
     attempt: _Attempt,
-    target: str,
-    refused: Optional[_Refused],
-    saved: Optional[_Saved] = None,
+    saved: Optional[_Saved],
 ) -> Dict[str, Any]:
     """``run --json`` without ``--detach``: the outcome as one object (#286).
 
@@ -1300,35 +1336,54 @@ def _foreground_json(
     error = "" if result.ok else (result.stderr or "").strip()[:2000]
     if error:
         payload["error"] = error
-    if refused is not None:
-        payload.update(output_written=False, output_target=target, rejected_file=refused.rejected_file)
+    target = saved.target if saved is not None else ""
     if saved is not None:
-        payload["units_judge"] = saved.summary
+        if saved.refused is not None:
+            payload.update(
+                output_written=False, output_target=target, rejected_file=saved.refused.rejected_file
+            )
+        if saved.summary is not None:
+            payload["units_judge"] = saved.summary
         if not saved.written:
             payload.update(output_written=False, output_target=target, rejected_file=saved.rejected_file)
             payload["status"] = "failed"
-    if not target:
+    if saved is None:
         payload["output"] = result.stdout
     payload["answered"] = _answered(result)
     return payload
 
 
-def _report_outcome(run: _Run, attempt: _Attempt, warned_before: str, saved: Optional[_Saved] = None) -> int:
-    """Save or print the run's output, say how it went, and return the exit code.
+def _say_unwritten(saved: Optional[_Saved]) -> None:
+    """Tell the terminal that ``--output`` was refused or could not be written; nothing when it was.
 
-    With ``saved`` the units judge's hook has already written the plan, and
-    this only reports it.
+    A detached worker's stderr goes to DEVNULL; its job record already says
+    so (``_finish_job``), and this is for the terminal.
+    """
+    if saved is None:
+        return
+    if saved.refused is not None:
+        _err(saved.refused.message)
+        if saved.refused.unsaved_output:
+            _err(saved.refused.unsaved_output)
+    if not saved.written:
+        where = (
+            "the run's output is in %s" % saved.rejected_file
+            if saved.rejected_file
+            else "the run's output could not be kept"
+        )
+        _err("error: could not write %s: %s; %s" % (saved.target, saved.write_error, where))
+
+
+def _report_outcome(run: _Run, attempt: _Attempt, warned_before: str, saved: Optional[_Saved]) -> int:
+    """Print the run's output if nothing was saved, say how it went, and return the exit code.
+
+    ``saved`` is what ``_write_output`` did with ``--output``; this only reports it.
     """
     args, role = run.args, run.seat.role
     result = attempt.result
-    refused = None
+    refused = saved.refused if saved is not None else None
     answered_nothing = False
-    target = ""
-    if args.output:
-        target = _in_workflow(run.workspace, str(args.output))
-        if saved is None:
-            refused = _save_output(role, target, result)
-    elif not args.job_file:
+    if saved is None and not args.job_file:  # no --output
         if not args.json:
             _out(result.stdout)
         # The same judgement `--output` refuses a write on. A run with nowhere
@@ -1364,39 +1419,14 @@ def _report_outcome(run: _Run, attempt: _Attempt, warned_before: str, saved: Opt
         _err(complaint)
     # Said here rather than beside the write, so a refusal and the outcome that
     # caused it read as one report instead of two lines that look at odds.
-    if refused:
-        _err(refused.message)
-        if refused.unsaved_output:
-            _err(refused.unsaved_output)
-        if args.job_file:
-            # A detached worker's stderr goes to DEVNULL, so the job record is
-            # the only reader this refusal has. Written as a second update
-            # rather than folded into the first: the accounting above must not
-            # wait on the save to decide that the run happened.
-            jobs_mod.finish(
-                args.job_file,
-                "succeeded" if result.ok else "failed",
-                detail={
-                    "output_written": False,
-                    "output_target": target,
-                    "rejected_file": refused.rejected_file,
-                },
-            )
+    _say_unwritten(saved)
     write_failed = saved is not None and not saved.written
-    if saved is not None and write_failed:
-        # The job already says so (``_finish_job``); this is for the terminal.
-        where = (
-            "the architect's answer is in %s" % saved.rejected_file
-            if saved.rejected_file
-            else "the architect's answer could not be kept"
-        )
-        _err("error: could not write %s: %s; %s" % (saved.target, saved.write_error, where))
     if result.orphans_possible:
         _err("warning: %s's process group may have left orphans; check for stray processes." % role)
     if args.json and not args.job_file:
         # Last, after every diagnostic has gone to stderr: stdout carries the
         # one object and nothing else.
-        _emit_json(_foreground_json(run, attempt, target, refused, saved))
+        _emit_json(_foreground_json(run, attempt, saved))
     # A refused write exits non-zero even when the run itself was fine: the
     # promise `--output` makes is that the named file holds this run's result,
     # and exiting 0 over an untouched one lets the next command in a chain read

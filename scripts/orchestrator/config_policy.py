@@ -16,6 +16,7 @@ from . import config_trust, instructions
 from . import optimization as opt_mod
 from .config import (
     ASK_QUESTIONS_MODES,
+    STRICT_READ_ONLY_BLOCKS,
     WRITE_ROLES,
     LoadedConfig,
     ReviewerOrigin,
@@ -290,6 +291,11 @@ def read_only_arg_refusals(
     return [Refusal(problem, False) for problem in problems]
 
 
+#: Said after the warning of a seat in ``STRICT_READ_ONLY_BLOCKS``: for it the warning is a refusal.
+#: Seat-agnostic; what the refusal means for the seat is the seat's own note to say.
+STRICT_SEAT_SUFFIX = " (refused for this seat)"
+
+
 def read_only_enforcement_gate(
     loaded: LoadedConfig, label: str, provider: Any, provider_name: str
 ) -> Tuple[List[Refusal], str]:
@@ -311,7 +317,10 @@ def read_only_enforcement_gate(
         from_project = project_provider_refusals(loaded).get(label)
         if from_project:
             return [Refusal(from_project, True)], ""
-        return [], unenforced_warning(provider_name, enforcement)
+        warning = unenforced_warning(provider_name, enforcement)
+        if label in STRICT_READ_ONLY_BLOCKS:
+            return [Refusal(warning + STRICT_SEAT_SUFFIX, False)], ""
+        return [], warning
     return [], ""
 
 
@@ -372,6 +381,8 @@ def _enforcement_warned_seats(
         enforcement = warned_enforcement(name)
         if enforcement is not None:
             line = "%s: %s" % (seat.display, unenforced_warning(name, enforcement))
+            if seat.label in STRICT_READ_ONLY_BLOCKS:
+                line += STRICT_SEAT_SUFFIX
             found.append((seat.label, seat.reviewer_id, line))
     return found
 

@@ -218,9 +218,9 @@ as text. The exit code is the same as without `--json`.
 | `resume` | object | Only with `--resume`: `requested`, `mode` (`resumed` or `fresh`), `resumed_from`, `reason` (one of the phrases in [cli](cli.md#revising-the-plan-in-the-architects-own-session---resume)), `outcome`, and `trust: "newer"` on a run resumed on trust. |
 | `warnings` | list of strings | Only when the adapter had run warnings. |
 | `suspended_seconds` | number | Only when the machine slept during the run. |
-| `output_written` | boolean | Only when an `--output` write was refused: `false`. |
-| `output_target` | string | Only when an `--output` write was refused: the file left as it was. |
-| `rejected_file` | string or null | Only when an `--output` write was refused: where what the run printed was kept, `null` when nothing was. |
+| `output_written` | boolean | Only when an `--output` write was refused or failed: `false`. |
+| `output_target` | string | Only when an `--output` write was refused or failed: the file left as it was. |
+| `rejected_file` | string or null | Only when an `--output` write was refused or failed: where the text it would have written was kept (what the run printed, or the plan after the units judge when one ran), `null` when nothing was. |
 | `units_judge` | object | Only when the units judge looked at the plan (`run architect` with a `units_judge` role, see [workflow](workflow.md#design)): `status`, `used`, `outcome` and `plan_written`, as in its record under `status`. |
 
 ### `jobs list`
@@ -255,7 +255,7 @@ The record also carries what the job recorded as it went: `command`,
 `output` and `answered`). A work unit's job also carries `unit` and
 `worktree` (`null` when the unit runs in place). A judged `run architect` job
 carries `units_judge` among its outcome keys (its `detail`), as `run --json`
-does; a job whose plan write failed carries `output_written: false`,
+does; a job whose `--output` write was refused or failed carries `output_written: false`,
 `output_target` and `rejected_file`.
 
 ### `jobs wait`
@@ -287,7 +287,7 @@ Object: the plan's work units.
 | `ready` | list of strings | The units that can start now: pending, every dependency merged. |
 | `failed` | boolean | Whether a unit failed, and with it the implement stage. |
 | `unit_tests` | string | `implementation.unit_tests`: `worktree` or `after_merge`. |
-| `judge` | object or null | The units judge's latest record with `for_current_plan`, as `units_judge` in `status`; `null` when no record exists. |
+| `units_judge` | object or null | The units judge's latest record with `for_current_plan`, as `units_judge` in `status`; `null` when no record exists. |
 
 A unit's record in `.ai/execution/units.json` may also carry `copies_skipped`:
 one `{"path", "reason"}` per `implementation.worktree_files` entry its
@@ -503,7 +503,7 @@ Object.
 | `tokens` | object | What `tokens show --json` prints. |
 | `optimization` | object | What the next `review run` would decide, as in `review run`. A fix-only re-review round's `conditional` has records with `when: re-review` -- see [Roles a round does not need](reviews.md#roles-a-round-does-not-need). |
 | `tiers` | object | `implementer` and `review_fixer`: the `tier_choice` the stage's last run recorded -- `tier` (a tier name, or `null` for the role's own model), `source` (`auto`, `explicit` or `off`), `reason` (display text), `cause` (`light`, `retry`, `size`, `risk`, `doubt` or `caller`; what to count on) -- or `null` when that run recorded none (no `light` tier and no `--tier`, or `optimization.auto_tier: false`). |
-| `acceptance` | object | Only when an acceptance is recorded (`workflow accept`): the entry -- `tree`, `head`, `accepted_at`, `note`, `reviewed`, `tested`, as in [`workflow accept`](#workflow-accept) -- plus `matches_working_tree` (`true`, `false`, or `null` when git could not compare, or when a submodule has edits inside it, which are in no tree and so leave a match unknown), `changed_since` (the files changed since, `[]` when it matches, `null` when unknown) and `dirty_submodules` (the submodules with uncommitted or untracked changes inside, `[]` for none, `null` when git could not check them). |
+| `acceptance` | object or null | `null` when no acceptance is recorded; otherwise (`workflow accept`) the entry -- `tree`, `head`, `accepted_at`, `note`, `reviewed`, `tested`, as in [`workflow accept`](#workflow-accept) -- plus `matches_working_tree` (`true`, `false`, or `null` when git could not compare, or when a submodule has edits inside it, which are in no tree and so leave a match unknown), `changed_since` (the files changed since, `[]` when it matches, `null` when unknown) and `dirty_submodules` (the submodules with uncommitted or untracked changes inside, `[]` for none, `null` when git could not check them). |
 | `workflow` | string | The workflow. |
 | `also_active` | list of strings | Other workflows that look live in this working tree. |
 
@@ -685,4 +685,4 @@ Object.
 | `instructions` | list | The instruction sources in force, each as in `status`'s `instructions.in_force`; `[]` without any. |
 | `skipped` | object | `refused`, `refused_by`, `design_refused`, `panel_reduced`, named as `optimization report --json` names them. |
 | `resume` | object | How a new session continues this workflow: `workflow` (the id), `argument` (`--workflow <id>`), `env` (`{"DEV_ORCHESTRA_WORKFLOW": "<id>"}`); `null` without a workflow id -- see [Continuing in a new session](workflow.md#continuing-in-a-new-session). |
-| `acceptance` | object | Only when an acceptance is recorded: as in `status`. |
+| `acceptance` | object or null | As in `status`; `null` when no acceptance is recorded. |

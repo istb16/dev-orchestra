@@ -414,10 +414,11 @@ the plan judged and writes it before a detached job is marked `succeeded`, so
 stderr, and `run --json` and the job's `detail` carry a `units_judge` summary.
 The judge never changes the exit code. If writing the plan then fails, the run
 exits 1 although the architect succeeded: the error names the plan and the
-`<output>.rejected` file holding the architect's answer, the job is `failed`,
-and its record and `run --json` carry `output_written: false` with
-`output_target` and `rejected_file`, as for a refused write. Without the role
-the plan is written as before, after the job is finished.
+`<output>.rejected` file holding the plan it would have written (the judged
+one), the job is `failed`, and its record and `run --json` carry
+`output_written: false` with `output_target` and `rejected_file`, as for a
+refused write. Without the role the plan is written the same way, unjudged,
+also before the job is finished.
 
 `--detach` starts the run in its own process and returns a job id immediately,
 so the call cannot block. See `jobs` below.
@@ -809,7 +810,7 @@ An `Accepted:` line appears only when `workflow accept` has recorded an
 acceptance: `Accepted: tree <id> at <time>; the working tree still matches`,
 `; the working tree has changed since (N file(s): …)` or `; could not compare
 (git)` or `; could not compare: uncommitted changes inside submodule(s): <paths>`. `--json` then carries `acceptance` ([json](json.md#status)); without a
-record the key is left out and the working tree is not hashed. It is not a
+record the key is `null` and the working tree is not hashed. It is not a
 reason: `workflow check-accepted` is the gate.
 
 A spent round budget is not a reason until the round that reached it has had

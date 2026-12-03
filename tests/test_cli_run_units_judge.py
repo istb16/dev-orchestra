@@ -14,6 +14,7 @@ from test_units_judge import ABC, KNOWN, PLAN_NONE, answer
 
 from orchestrator import cli_run, units_judge
 from orchestrator import jobs as jobs_mod
+from orchestrator import ledger as ledger_mod
 from orchestrator import units as units_mod
 from orchestrator import workspace as ws
 from orchestrator.providers.mock import MockProvider
@@ -49,6 +50,8 @@ class JudgeCase(IsolatedCase):
         self.judge_text = answer(*ABC)
         #: Raised from the judge's provider run, when set.
         self.judge_error: Optional[BaseException] = None
+        #: Added to the environment of the architect's runs only.
+        self.architect_env: Dict[str, str] = {}
         self.judge_prompts: List[str] = []
         self.architect_prompts: List[str] = []
         original = MockProvider.run
@@ -62,7 +65,8 @@ class JudgeCase(IsolatedCase):
             else:
                 self.architect_prompts.append(prompt)
             reply = self.judge_text if judge else self.architect_text
-            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_RESPONSE": reply}):
+            extra = {} if judge else self.architect_env
+            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_RESPONSE": reply, **extra}):
                 return original(provider, prompt, *args, **kwargs)
 
         self.enterContext(mock.patch.object(MockProvider, "run", routed))
@@ -228,6 +232,26 @@ class TestNotJudged(JudgeCase):
         self.assert_not_judged("run", "architect", "--unit", "u-a", *PLAN_ARGV[2:])
         self.assertEqual(self.plan(), PLAN_NONE)
 
+    def assert_refused_unjudged(self, old: str) -> None:
+        """The usual refusal (exit 1), the plan as it was, and nothing of the judge's."""
+        ws.write_text(self.workspace.plan_path, old)
+        code, _, err = self.run_architect()
+        self.assertEqual(code, 1, err)
+        self.assertEqual(self.plan(), old)
+        self.assertEqual(self.judge_prompts, [], err)
+        self.assertEqual(self.records(), [])
+        self.assertEqual(self.events("units_judge"), [])
+        self.assertFalse(os.path.exists(units_judge.architect_copy_path(self.workspace)))
+        self.assertFalse(os.path.exists(self.workspace.plan_path + ".rejected"))
+
+    def test_failed_architect_not_judged(self):
+        self.architect_env = {"DEV_ORCHESTRA_MOCK_FAIL": "1"}
+        self.assert_refused_unjudged("# Old plan\n")
+
+    def test_architect_with_empty_stdout_not_judged(self):
+        self.architect_text = "\n"
+        self.assert_refused_unjudged("# Old plan\n")
+
     def test_unassigned_no_event(self):
         self.write(".dev-orchestra.yaml", PROJECT % "")
         order: List[str] = []
@@ -253,8 +277,8 @@ class TestNotJudged(JudgeCase):
         self.assertEqual(self.records(), [])
         self.assertEqual(self.events("units_judge"), [])
         self.assertEqual(self.judge_prompts, [])
-        # Today's point: the job finishes, and the plan is written after.
-        self.assertEqual(order, ["finish", "save"])
+        # One write for every run, judged or not, and before the job finishes.
+        self.assertEqual(order, ["save", "finish"])
         self.assertFalse(os.path.exists(units_judge.architect_copy_path(self.workspace)))
         job = jobs_mod.read_job(self.workspace, "w-1")
         assert job is not None
@@ -269,11 +293,13 @@ class TestJudgeBreaks(JudgeCase):
         self.assertEqual(self.plan(), PLAN_NONE)
         self.assertEqual(self.records()[-1]["status"], "failed")
 
-    def test_keyboard_interrupt_in_judge_keeps_architect_text(self):
+    def test_keyboard_interrupt_in_judge_keeps_architect_text_and_still_cancels(self):
+        # The architect's plan, the record and the job are written first; then
+        # the interrupt goes on, so the command exits 130 as Ctrl+C always does.
         self.judge_error = KeyboardInterrupt()
         job_file = self.start_job()
         code, _, err = self.run_architect("--job-file", job_file)
-        self.assertEqual(code, 0, err)
+        self.assertEqual(code, 130, err)
         self.assertEqual(self.plan(), PLAN_NONE)
         record = self.records()[-1]
         self.assertEqual(record["status"], "failed")
@@ -283,6 +309,84 @@ class TestJudgeBreaks(JudgeCase):
         assert job is not None
         self.assertEqual(job["status"], "succeeded")
         self.assertEqual(job["units_judge"]["status"], "failed")
+
+    def test_keyboard_interrupt_with_a_failed_write_still_reports_the_write(self):
+        # The interrupt does not hide the failed write: the job fails naming
+        # it, the sidecar holds the plan, the record is stored, then 130.
+        self.judge_error = KeyboardInterrupt()
+        job_file = self.start_job()
+        with self.failing_writes(self.workspace.plan_path):
+            code, _, err = self.run_architect("--job-file", job_file)
+        self.assertEqual(code, 130, err)
+        self.assertIn("error: could not write", err)
+        job = jobs_mod.read_job(self.workspace, "w-1")
+        assert job is not None
+        self.assertEqual(job["status"], "failed")
+        self.assertIs(job["output_written"], False)
+        self.assertIn("the architect run succeeded but writing", job["error"])
+        self.assertEqual(read_file(job["rejected_file"]), PLAN_NONE)
+        self.assertEqual(job["units_judge"]["outcome"], "not_written")
+        record = self.records()[-1]
+        self.assertEqual((record["status"], record["outcome"]), ("failed", "not_written"))
+        self.assertIn("interrupted", record["problems"])
+        self.assertEqual(ledger_mod.Ledger(self.workspace).in_flight(), {})
+
+    def test_keyboard_interrupt_with_a_refused_write_still_reports_the_refusal(self):
+        self.judge_error = KeyboardInterrupt()
+        job_file = self.start_job()
+        refusal = cli_run._Refused("error: refused for the test", rejected_file="kept.rejected")
+        with mock.patch.object(cli_run, "_save_output", return_value=refusal):
+            code, _, err = self.run_architect("--job-file", job_file)
+        self.assertEqual(code, 130, err)
+        self.assertIn("error: refused for the test", err)
+        job = jobs_mod.read_job(self.workspace, "w-1")
+        assert job is not None
+        # The run itself succeeded; the job says the write was refused.
+        self.assertEqual(job["status"], "succeeded")
+        self.assertIs(job["output_written"], False)
+        self.assertEqual(job["rejected_file"], "kept.rejected")
+        self.assertEqual(job["units_judge"]["outcome"], "not_written")
+        record = self.records()[-1]
+        self.assertEqual((record["status"], record["outcome"]), ("failed", "not_written"))
+        self.assertFalse(record["plan_written"])
+
+    def test_keyboard_interrupt_without_output_finishes_the_job_and_cancels(self):
+        # No --output, so nothing is written and no record kept; the job is
+        # still finished before the interrupt goes on.
+        self.judge_error = KeyboardInterrupt()
+        job_file = self.start_job()
+        with mock.patch.object(cli_run, "_judge_applies", return_value=True):
+            code, _, err = run_cli("run", "architect", "--prompt", "x", "--job-file", job_file)
+        self.assertEqual(code, 130, err)
+        self.assertEqual(len(self.judge_prompts), 1)
+        self.assertEqual(self.records(), [])
+        job = jobs_mod.read_job(self.workspace, "w-1")
+        assert job is not None
+        self.assertEqual(job["status"], "succeeded")
+        self.assertNotIn("units_judge", job)
+        self.assertNotIn("output_written", job)
+        self.assertEqual(ledger_mod.Ledger(self.workspace).in_flight(), {})
+
+    def test_an_ordinary_judge_failure_is_not_handed_back_as_an_interrupt(self):
+        loaded = mock.Mock()
+        loaded.units_judge_spec.return_value = {"provider": "mock"}
+        run = mock.Mock()
+        run.args.resume = False
+        attempt = mock.Mock()
+        attempt.result.stdout = PLAN_NONE
+        for raised, handed_back in ((RuntimeError("boom"), False), (KeyboardInterrupt(), True)):
+            with self.subTest(raised=type(raised).__name__):
+                with mock.patch.object(units_judge, "judge_plan", side_effect=raised):
+                    judged, interrupt = cli_run._judge(run, attempt, loaded)
+                assert judged is not None
+                self.assertEqual(judged[0], PLAN_NONE)
+                self.assertIs(interrupt, raised if handed_back else None)
+                record = judged[1]
+                self.assertEqual(record.status, "failed")
+                # A crash says what failed; only Ctrl+C reads "interrupted".
+                expected = "interrupted" if handed_back else "RuntimeError: boom"
+                self.assertEqual(record.problems, [expected])
+                self.assertIn("units judge failed: %s;" % expected, record.note)
 
     def test_failed_judge_leaves_plan_as_written(self):
         self.judge_text = "not json at all"
@@ -315,9 +419,11 @@ class TestJudgeBreaks(JudgeCase):
         self.assertEqual(job["status"], "failed")
         self.assertIs(job["output_written"], False)
         self.assertEqual(os.path.normcase(os.path.realpath(job["output_target"])), plan_path)
-        sidecar = job["rejected_file"]
-        self.assertEqual(read_file(sidecar), PLAN_NONE)
-        self.assertIn("writing", job["error"])
+        # The sidecar holds what would have been written: the judged plan.
+        sidecar = read_file(job["rejected_file"])
+        self.assertNotEqual(sidecar, PLAN_NONE)
+        self.assertEqual([u.name for u in units_mod.parse(sidecar)], ["u-a", "u-b", "u-c"])
+        self.assertIn("the architect run succeeded but writing", job["error"])
 
     def test_write_failure_foreground_json(self):
         plan_path = os.path.normcase(os.path.realpath(self.workspace.plan_path))
@@ -339,7 +445,8 @@ class TestJudgeBreaks(JudgeCase):
         self.assertEqual(
             os.path.normcase(os.path.realpath(payload["rejected_file"])), plan_path + ".rejected"
         )
-        self.assertEqual(read_file(payload["rejected_file"]), PLAN_NONE)
+        sidecar = read_file(payload["rejected_file"])
+        self.assertEqual([u.name for u in units_mod.parse(sidecar)], ["u-a", "u-b", "u-c"])
 
     def failing_writes(self, *paths: str):
         """``ws.write_text`` raising for each of ``paths``, and writing everything else."""

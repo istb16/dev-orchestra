@@ -930,7 +930,7 @@ class TestOutputGuard(IsolatedCase):
         self.assertIn("half a plan", err)
 
     def test_a_refused_write_in_a_worker_is_reported_in_order(self):
-        """The outcome first, then the refusal, then the second job update."""
+        """One job update, with the refusal in it; the terminal gets the outcome, then the refusal."""
         from orchestrator import jobs as jobs_mod
 
         os.makedirs(self.rejected)
@@ -950,14 +950,18 @@ class TestOutputGuard(IsolatedCase):
         with mock.patch.object(jobs_mod, "finish", recording), redirect_stdout(out), redirect_stderr(err):
             code = cli.main(argv)
         self.assertEqual(code, 1)
-        self.assertEqual(len(finished), 2, finished)
-        (first_args, first, _), (second_args, second, printed) = finished
-        self.assertEqual(first_args[1], "failed")
+        # The write is decided before the job finishes, so the refusal is in
+        # the one update, which comes before anything is printed.
+        self.assertEqual(len(finished), 1, finished)
+        ((args, first, printed),) = finished
+        self.assertEqual(args[1], "failed")
         self.assertEqual(first["output"], "half a plan\n")
         self.assertEqual(first["error"], "boom")
-        self.assertEqual(second_args[1], "failed")
-        detail = {"output_written": False, "output_target": self.target, "rejected_file": None}
-        self.assertEqual(second, {"detail": detail})
+        detail = first["detail"]
+        self.assertEqual(
+            (detail["output_written"], detail["output_target"], detail["rejected_file"]),
+            (False, self.target, None),
+        )
         text = err.getvalue()
         failed = text.index("implementer failed (exit 1): boom")
         refused = text.index("produced nothing usable")
@@ -966,8 +970,7 @@ class TestOutputGuard(IsolatedCase):
         self.assertLess(failed, refused)
         self.assertLess(refused, unsaved)
         self.assertLess(unsaved, orphans)
-        self.assertLess(unsaved, printed)
-        self.assertLessEqual(printed, orphans)
+        self.assertEqual(printed, 0)
 
     def test_a_run_without_output_still_prints_what_it_produced(self):
         """The guard protects a file from a bad result; a bare run has none."""
@@ -1106,9 +1109,39 @@ class TestRunJsonInTheForeground(IsolatedCase):
         code, out, _ = run_cli("run", "architect", "--prompt", "hi", "--output", ".ai/plan.md", "--json")
         self.assertEqual(code, 1)
         payload = json.loads(out)
+        self.assertEqual(payload["status"], "failed")
+        self.assertIs(payload["output_written"], False)
         self.assertEqual(payload["rejected_file"], payload["output_target"] + ".rejected")
+        self.assertNotIn("output", payload)
         with open(payload["rejected_file"], encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "half a plan\n")
+
+    def test_a_write_that_raises_fails_the_run_and_keeps_the_output_beside_it(self):
+        target = os.path.join(self.project, "out.md")
+        real = ws.write_text
+
+        def failing(path, text):
+            if os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(target)):
+                raise OSError("disk full")
+            return real(path, text)
+
+        with mock.patch.object(ws, "write_text", failing):
+            code, out, err = run_cli("run", "implementer", "--prompt", "hi", "--output", target, "--json")
+        self.assertEqual(code, 1)
+        payload = json.loads(out)
+        # The run succeeded; the command failed on the write.
+        self.assertEqual(payload["status"], "failed")
+        self.assertIs(payload["output_written"], False)
+        self.assertEqual(payload["output_target"], target)
+        self.assertEqual(payload["rejected_file"], target + ".rejected")
+        self.assertNotIn("output", payload)
+        self.assertNotIn("units_judge", payload)
+        with open(target + ".rejected", encoding="utf-8") as handle:
+            self.assertEqual(handle.read().strip(), "the answer")
+        self.assertFalse(os.path.exists(target))
+        self.assertIn(
+            "error: could not write %s: disk full; the run's output is in %s.rejected" % (target, target), err
+        )
 
     def test_an_ok_run_that_printed_nothing_has_not_answered(self):
         self.set_env("DEV_ORCHESTRA_MOCK_RESPONSE", " \n")

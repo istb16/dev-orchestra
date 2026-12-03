@@ -291,6 +291,7 @@ KEYS: Dict[str, Tuple[List[str], List[str]]] = {
         [],
         [
             "abandoned_stages",
+            "acceptance",
             "also_active",
             "budgets",
             "design_approval",
@@ -317,6 +318,7 @@ KEYS: Dict[str, Tuple[List[str], List[str]]] = {
     "summary": (
         [],
         [
+            "acceptance",
             "counts",
             "design_counts",
             "instructions",
@@ -329,7 +331,7 @@ KEYS: Dict[str, Tuple[List[str], List[str]]] = {
         ],
     ),
     # Last: the plan with units they need replaces the approved one.
-    "units status": ([], ["failed", "judge", "plan_sha256", "ready", "unit_tests", "units"]),
+    "units status": ([], ["failed", "plan_sha256", "ready", "unit_tests", "units", "units_judge"]),
     "units merge": (["one"], ["files", "outside_files", "status", "unit"]),
 }
 
@@ -558,11 +560,11 @@ class TestJsonTopLevelKeys(IsolatedCase):
     def acceptance_of(self, command: str) -> Any:
         code, out, err = run_cli(command, "--json")
         self.assertEqual(code, 0, err)
-        return json.loads(out).get("acceptance", "absent")
+        return json.loads(out)["acceptance"]
 
     def test_acceptance_keys_and_values(self):
         for command in ("status", "summary"):
-            self.assertEqual(self.acceptance_of(command), "absent", command)
+            self.assertIsNone(self.acceptance_of(command), command)
 
         code, out, err = run_cli("workflow", "accept", "--json")
         self.assertEqual(code, 0, err)

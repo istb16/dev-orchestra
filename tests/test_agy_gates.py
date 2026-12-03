@@ -730,6 +730,53 @@ class TestDoctor(_GateCase):
         self.assertNotIn("Architect: read-only runs are NOT enforced", notes)
 
 
+class TestStrictUnitsJudgeSeat(_GateCase):
+    """A warned provider is refused for the units judge, and only warned for the risk judge."""
+
+    JUDGES = "risk_judge:\n" + AGY_ROLE + "units_judge:\n" + AGY_ROLE
+
+    def setUp(self):
+        super().setUp()
+        self.write_global(self.JUDGES)
+        report = get_provider("agy").read_only_enforcement()
+        self.unenforced = unenforced_warning("agy", report)
+
+    def test_the_gate_refuses_the_units_judge_and_warns_the_risk_judge(self):
+        loaded = config_mod.load(self.project)
+        provider = get_provider("agy")
+        refusals, warning = policy_mod.read_only_enforcement_gate(loaded, "units_judge", provider, "agy")
+        self.assertEqual(
+            [(r.reason, r.from_project) for r in refusals],
+            [(self.unenforced + policy_mod.STRICT_SEAT_SUFFIX, False)],
+        )
+        self.assertEqual(warning, "")
+        refusals, warning = policy_mod.read_only_enforcement_gate(loaded, "risk_judge", provider, "agy")
+        self.assertEqual(refusals, [])
+        self.assertEqual(warning, self.unenforced)
+
+    def test_config_validate_and_show_carry_the_suffix_for_the_units_judge_only(self):
+        lines = policy_mod.read_only_enforcement_warnings(config_mod.load(self.project).data)
+        strict = [line for line in lines if line.endswith(policy_mod.STRICT_SEAT_SUFFIX)]
+        self.assertEqual(len(strict), 1, lines)
+        self.assertIn("units", strict[0].lower())
+        self.assertTrue(
+            any("risk" in line.lower() and line.endswith(self.unenforced) for line in lines), lines
+        )
+        code, out, err = run_cli("config", "show")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((out + err).count(policy_mod.STRICT_SEAT_SUFFIX), 1, out + err)
+
+    def test_doctor_makes_a_problem_of_the_units_judge_and_a_note_of_the_risk_judge(self):
+        report = doctor.collect(self.project, probe_models=False)
+        self.assertIn(
+            "Units judge: %s%s" % (self.unenforced, policy_mod.STRICT_SEAT_SUFFIX), report["problems"]
+        )
+        notes = " ".join(report["notes"])
+        self.assertIn("Risk judge: read-only runs are NOT enforced by agy (allowed, warned)", notes)
+        self.assertNotIn("Units judge", notes)
+        self.assertFalse(any("Risk judge" in problem for problem in report["problems"]), report["problems"])
+
+
 class TestTheFitOnAgyAlone(_GateCase):
     """No file at all: the read-only seats are fitted to agy, and warned
     wherever a global-file agy seat is."""

@@ -385,15 +385,21 @@ class TestTheBooksAreClosedBeforeAnythingIsPrinted(IsolatedCase):
         job_file = jobs_mod.job_path(workspace, "w-1")
         target = os.path.join(self.project, "plan.md")
         with mock.patch.object(cli_run, "_save_output", side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
-                run_cli("run", "implementer", "--prompt", "go", "--output", target, "--job-file", job_file)
+            code, _, _ = run_cli(
+                "run", "implementer", "--prompt", "go", "--output", target, "--job-file", job_file
+            )
+        # Reported as a failed write, not raised; the books were closed first.
+        self.assertEqual(code, 1)
         events = self.cli_workspace().read_state().get("events") or []
         self.assertEqual([event["status"] for event in events], ["ok"])
         self.assertFalse(self.ledger().summary()["in_flight"])
         self.assertEqual(self.ledger().token_report()["totals"]["runs"], 1)
         job = jobs_mod.read_job(workspace, "w-1")
         assert job is not None
-        self.assertEqual(job["status"], "succeeded")
+        self.assertEqual(job["status"], "failed")
+        self.assertIs(job["output_written"], False)
+        # Worded for the role that ran, not the architect.
+        self.assertIn("the implementer run succeeded but writing", job["error"])
 
     def test_and_with_the_console_relaxed_it_simply_works(self):
         """The two halves together, which is what the user sees."""

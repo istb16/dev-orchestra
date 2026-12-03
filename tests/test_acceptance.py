@@ -697,12 +697,12 @@ class TestForgedEvent(CommandCase):
         self.assertIsNone(acceptance.current(self.workspace))
         code, out, err = run_cli("status", "--json")
         self.assertEqual(code, 0, err)
-        self.assertNotIn("acceptance", json.loads(out))
+        self.assertIsNone(json.loads(out)["acceptance"])
         code, out, err = run_cli("summary", "--json")
         self.assertEqual(code, 0, err)
         summary = json.loads(out)
         self.assertNotIn(acceptance.STAGE, summary["stages"])
-        self.assertNotIn("acceptance", summary)
+        self.assertIsNone(summary["acceptance"])
         self.assertEqual(self.check()[0], acceptance.EXIT_NOT_ACCEPTED)
 
 
@@ -804,6 +804,60 @@ class TestDirtySubmodule(AcceptanceCase):
         self.make_submodule()
         self.write("vendor/new.py", "y = 1\n")
         self.assertEqual(acceptance.dirty_submodules(self.root), ["vendor"])
+
+    def test_without_a_gitlink_in_the_index_no_status_is_run(self):
+        # No submodule: the index answers, and the whole-tree status is skipped.
+        self.write("untracked.py", "z = 1\n")
+        calls = []
+        real = ws.git_bytes
+
+        def recording(args, root, *rest, **kwargs):
+            calls.append(args[0])
+            return real(args, root, *rest, **kwargs)
+
+        with mock.patch.object(ws, "git_bytes", recording):
+            self.assertEqual(acceptance.dirty_submodules(self.root), [])
+        self.assertEqual(calls, ["ls-files"])
+
+    def test_an_index_git_cannot_read_is_not_clean(self):
+        with mock.patch.object(ws, "git_bytes", return_value=(128, b"", b"fatal")):
+            self.assertIsNone(acceptance.dirty_submodules(self.root))
+
+    def test_a_deleted_gitmodules_does_not_hide_the_edits(self):
+        self.make_submodule()
+        os.remove(os.path.join(self.project, ".gitmodules"))
+        self.write("vendor/lib.py", "x = 2\n")
+        self.assertEqual(acceptance.dirty_submodules(self.root), ["vendor"])
+
+    def test_current_does_not_say_the_tree_matches_over_submodule_edits(self):
+        self.make_submodule()
+        self.accept()
+        before = acceptance.current(self.workspace)
+        assert before is not None
+        self.assertIs(before["matches_working_tree"], True)
+        self.assertEqual(before["dirty_submodules"], [])
+        self.write("vendor/lib.py", "x = 2\n")
+        after = acceptance.current(self.workspace)
+        assert after is not None
+        self.assertIsNone(after["matches_working_tree"])
+        self.assertIsNone(after["changed_since"])
+        self.assertEqual(after["dirty_submodules"], ["vendor"])
+
+    def test_current_with_submodules_git_cannot_check_is_not_a_match(self):
+        self.accept()
+        with mock.patch.object(acceptance, "dirty_submodules", return_value=None):
+            info = acceptance.current(self.workspace)
+        assert info is not None
+        self.assertIsNone(info["matches_working_tree"])
+        self.assertIsNone(info["changed_since"])
+        self.assertIsNone(info["dirty_submodules"])
+
+    def test_accept_refuses_when_git_cannot_check_the_submodules(self):
+        with mock.patch.object(acceptance, "dirty_submodules", return_value=None):
+            code, out, err = run_cli("workflow", "accept")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("could not check the submodules", err)
+        self.assertIsNone(acceptance.entry_of(self.state()))
 
 
 if __name__ == "__main__":

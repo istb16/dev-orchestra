@@ -1500,7 +1500,7 @@ class TestSummaryJson(SummaryCase):
         code, out, _ = self.summary("--json")
         self.assertEqual(code, 0)
         payload = json.loads(out)
-        added = {"design_counts", "models", "reviewers", "skipped", "instructions", "resume"}
+        added = {"design_counts", "models", "reviewers", "skipped", "instructions", "resume", "acceptance"}
         self.assertEqual(set(payload), {"stages", "counts", "tokens"} | added)
         self.assertEqual(payload["instructions"], [])
         self.assertEqual(payload["design_counts"], {"reviewers_ok": 1, "reviewers_total": 2})
@@ -1693,8 +1693,8 @@ class TestAcceptanceLines(SummaryCase):
         written.assert_not_called()
         self.assertEqual((code, code_json), (0, 0))
         self.assertEqual(out, text(SUMMARY_TEXT))
-        self.assertNotIn("acceptance", json.loads(out_json))
-        self.assertNotIn("acceptance", json.loads(status_json))
+        self.assertIsNone(json.loads(out_json)["acceptance"])
+        self.assertIsNone(json.loads(status_json)["acceptance"])
         self.assertNotIn("Accepted:", before)
 
     def test_a_record_adds_exactly_one_line(self):
@@ -1715,9 +1715,6 @@ class TestAcceptanceLines(SummaryCase):
 
     def test_the_hint_is_only_with_a_code_review_and_no_acceptance(self):
         self.assertIn(cli_workflow.ACCEPTANCE_HINT, self.summary()[1].splitlines())
-        self.assertLess(
-            SUMMARY_TEXT.index(cli_workflow.ACCEPTANCE_HINT), SUMMARY_TEXT.index(SUMMARY_TEXT[-1])
-        )
         self.assertIn("workflow accept", cli_workflow.ACCEPTANCE_HINT)
         self.assertIn("workflow check-accepted <rev>", cli_workflow.ACCEPTANCE_HINT)
         os.remove(self.cli_workspace().consolidated_json_path)

@@ -609,6 +609,19 @@ def _write_tree(root: str) -> str:
     return ws.write_tree(root)
 
 
+def snapshot_tree(workspace: ws.Workspace) -> str:
+    """The tree of the last review snapshot, or "" when it kept none.
+
+    ``tree`` is "" only after ``review snapshot --full`` or with
+    ``review.incremental_rounds`` off; ``tested_tree`` covers
+    ``review.start_before_tests`` then.
+    """
+    meta = workspace.read_snapshot_meta()
+    if not isinstance(meta, dict):
+        return ""
+    return str(meta.get("tree") or meta.get("tested_tree") or "")
+
+
 def _reviewed_tree(workspace: ws.Workspace, base: Optional[str] = None) -> str:
     """The tree of the previous round, if narrowing to it is safe.
 

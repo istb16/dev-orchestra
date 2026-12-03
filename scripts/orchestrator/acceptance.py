@@ -21,7 +21,6 @@ a subdirectory work.
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -87,8 +86,15 @@ def dirty_submodules(root: str) -> Optional[List[str]]:
     edit would be accepted without being part of any revision. git reports a
     nested submodule's changes on its parent, so this covers every depth.
     """
-    if not os.path.exists(os.path.join(root, ".gitmodules")):
-        return []  # no submodule to look inside: skip a walk of the whole tree
+    # The index decides whether there is a submodule to look inside, not
+    # .gitmodules: deleting that file leaves an initialized submodule (a
+    # gitlink, mode 160000) in the index and on disk. Without one, the status
+    # below -- a walk of the whole tree listing every untracked file -- is skipped.
+    gitlinks = _has_gitlinks(root)
+    if gitlinks is None:
+        return None
+    if not gitlinks:
+        return []
     # Untracked files are asked for outright: status.showUntrackedFiles=no
     # would otherwise hide a submodule's untracked content.
     code, out, _ = ws.git_bytes(
@@ -115,6 +121,14 @@ def dirty_submodules(root: str) -> Optional[List[str]]:
     return shown(dirty)
 
 
+def _has_gitlinks(root: str) -> Optional[bool]:
+    """Whether the index holds a submodule (an entry of mode 160000); None if git fails."""
+    code, out, _ = ws.git_bytes(["ls-files", "-s", "-z"], root)
+    if code != 0:
+        return None
+    return any(entry.startswith(b"160000 ") for entry in out.split(b"\0"))
+
+
 def _rev_parse(root: str, spec: str) -> str:
     code, out, _ = ws.git(["rev-parse", "--verify", "--quiet", spec], root)
     found = out.strip() if code == 0 else ""
@@ -137,18 +151,10 @@ def head_commit(root: str) -> Optional[str]:
     return _rev_parse(root, "HEAD^{commit}") or None
 
 
-def diff_paths(root: str, a: str, b: str) -> Optional[List[str]]:
-    """Every path that differs between trees ``a`` and ``b``, as on disk.
-
-    ``[]`` when the ids are equal. None when git fails, a missing object (a
-    tree pruned by ``gc``) included: callers never read None as "no difference".
-    """
-    if a == b:
-        return []
-    code, out, _ = ws.git_bytes(["diff-tree", "-r", "--no-renames", "--name-only", "-z", a, b], root)
-    if code != 0:
-        return None
-    return [raw.decode("utf-8", errors="surrogateescape") for raw in out.split(b"\0") if raw]
+#: One definition of the tree diff and of "orchestrator file", shared with the
+#: review gate (``review_tests.same_tree``).
+diff_paths = review_tests.tree_diff_paths
+split_artifacts = review_tests.split_artifacts
 
 
 def shown(paths: Sequence[str]) -> List[str]:
@@ -156,26 +162,9 @@ def shown(paths: Sequence[str]) -> List[str]:
     return [review_snapshot.shown_name(path) for path in paths]
 
 
-def split_artifacts(workspace: ws.Workspace, paths: Sequence[str]) -> Tuple[List[str], List[str]]:
-    """(files, orchestrator_files): the workspace and project config files apart."""
-    files: List[str] = []
-    orchestrator: List[str] = []
-    for path in paths:
-        (orchestrator if review_snapshot.is_orchestrator_artifact(path, workspace) else files).append(path)
-    return files, orchestrator
-
-
 def reviewed_tree(workspace: ws.Workspace) -> str:
-    """The tree of the last review snapshot, or "" when it kept none.
-
-    ``tree`` is "" only after ``review snapshot --full`` or with
-    ``review.incremental_rounds`` off; ``tested_tree`` covers
-    ``review.start_before_tests`` then.
-    """
-    meta = workspace.read_snapshot_meta()
-    if not isinstance(meta, dict):
-        return ""
-    return str(meta.get("tree") or meta.get("tested_tree") or "")
+    """The tree of the last review snapshot, or "" when it kept none (``review_snapshot.snapshot_tree``)."""
+    return review_snapshot.snapshot_tree(workspace)
 
 
 def tested_tree(workspace: ws.Workspace) -> str:

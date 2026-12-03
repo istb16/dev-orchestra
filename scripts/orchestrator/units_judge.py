@@ -17,6 +17,7 @@ never stored, and every free-text field is redacted.
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import os
 import re
@@ -28,10 +29,9 @@ from . import ledger as ledger_mod
 from . import units as units_mod
 from . import workspace as ws
 from .config_common import UNITS_JUDGE_ROLE
+from .judge_common import json_object
 from .providers import MODE_REVIEW, get_provider
-from .providers.base import WARNED_ENFORCEMENT, unenforced_warning
 from .review_fanout import fenced
-from .risk_judge import _json_object
 from .units import Unit
 from .workspace import redact
 
@@ -215,7 +215,7 @@ def parse_answer(text: str) -> Optional[Dict[str, Any]]:
     list at least one mapping. What is inside each entry is ``sanitize``'s to
     judge.
     """
-    data = _json_object(text or "")
+    data = json_object(text or "")
     if data is None:
         return None
     split = data.get("split")
@@ -440,14 +440,15 @@ class Record:
             self.used = False
             self.restored = False
 
-    def interrupted(self, plan_text: str) -> None:
-        """The judge was cut short: the architect's text stands."""
+    def interrupted(self, plan_text: str, reason: str = "interrupted") -> None:
+        """The judge was cut short (Ctrl+C) or crashed (``reason``): the architect's text stands."""
+        reason = _line(reason, 500) or "interrupted"
         self.status = "failed"
         self.outcome = OUTCOME_NOT_APPLIED
         self.used = False
         self.restored = False
-        self.note = "note: units judge failed: interrupted; the plan is as the architect wrote it"
-        self.problems = ["interrupted"]
+        self.note = "note: units judge failed: %s; the plan is as the architect wrote it" % reason
+        self.problems = [reason]
         self.plan_sha256 = sha256(plan_text)
 
     def summary(self) -> Dict[str, Any]:
@@ -601,19 +602,6 @@ def _patterns(loaded: config_mod.LoadedConfig) -> List[str]:
     return list(dict.fromkeys(found))
 
 
-def _unenforced(provider: Any, name: str) -> str:
-    """The warning for a provider whose read-only enforcement is only warned of; "" otherwise."""
-    try:
-        if not provider.detect().installed:
-            return ""
-        enforcement = provider.read_only_enforcement()
-    except Exception:
-        return ""
-    if enforcement.get("status") in WARNED_ENFORCEMENT:
-        return unenforced_warning(name, enforcement)
-    return ""
-
-
 def judge_plan(
     loaded: config_mod.LoadedConfig,
     workspace: ws.Workspace,
@@ -677,19 +665,14 @@ def _judge(
         )
 
     provider = get_provider(name)
-    refused, warning = policy_mod.read_only_gate(
+    # The gate refuses a warned-only provider for this seat too
+    # (``STRICT_READ_ONLY_BLOCKS``), so there is no warning to go ahead with.
+    refused, _warning = policy_mod.read_only_gate(
         loaded, UNITS_JUDGE_ROLE, provider, name, MODE_REVIEW, (), spec.get("options")
     )
-    if refused or warning:
-        # Unlike the risk judge, a provider that is only warned of is refused too:
-        # this judge runs unattended on every plan.
-        if not warning:
-            # A project-file provider meets a refusal instead of the warning;
-            # the record still says the provider cannot be held to reading.
-            warning = _unenforced(provider, name)
-        reasons = "; ".join(refusal.reason for refusal in refused) if refused else warning
-        extra = [warning] if warning else []
-        return plan_text, record("refused", _note("refused", redact(reasons)), warnings=extra)
+    if refused:
+        reasons = redact("; ".join(refusal.reason for refusal in refused))
+        return plan_text, record("refused", _note("refused", reasons), warnings=[reasons])
 
     previous = previous_split(workspace.read_state(), workspace)
     prompt = build_prompt(
@@ -698,7 +681,7 @@ def _judge(
         previous,
         settings,
         _patterns(loaded),
-        units_mod._listed_files(plan_text),
+        units_mod.listed_files(plan_text),
         current_error,
     )
     spent = book.runtime_refusal()
@@ -858,6 +841,14 @@ def _apply(
         and units_mod.same_split(proposed, current)
     ):
         return _Verdict("ok", OUTCOME_SAME, plan_text, [])
+    dropped = _dropped_files(plan_text, architect_units, proposed, known)
+    if dropped:
+        return _refuse(
+            plan_text,
+            "ok",
+            OUTCOME_KEPT,
+            ["%s is planned but no proposed unit lists it" % path for path in dropped],
+        )
     names = {unit.name for unit in proposed}
     restoring = previous is not None and units_mod.same_split(proposed, previous[0])
     span_text = previous[1] if previous is not None and restoring else ""
@@ -885,6 +876,61 @@ def _apply(
         candidate = units_mod.with_units(plan_text, proposed, steps)
         expected = proposed
     return _verify(plan_text, candidate, expected, settings, known, restoring)
+
+
+def _dropped_files(
+    plan_text: str, architect_units: Sequence[Unit], proposed: Sequence[Unit], known: Optional[Sequence[str]]
+) -> List[str]:
+    """The planned entries no proposed unit fully covers: Files to Modify files, the architect's unit files.
+
+    A listed glob or directory is not asked for (it names no one file); the
+    architect's own entries are, globs and directories included. An entry is
+    covered when a proposed entry names it (``_covers``). Otherwise one that
+    may stand for several files (a glob, a directory, a path that is not a
+    known file) is covered only when ``known`` lists files it matches and
+    every one of them is named by a proposed entry; without ``known``, or
+    with no known file matched, coverage cannot be shown and the entry counts
+    as dropped, so the architect's split is kept rather than guessed at.
+    """
+    wanted = units_mod.literal_listed_files(plan_text)
+    wanted.extend(units_mod.normalise(entry) for unit in architect_units for entry in unit.files)
+    covering = [units_mod.normalise(path) for unit in proposed for path in unit.files]
+    missing: List[str] = []
+    for entry in wanted:
+        if entry in missing or any(_covers(path, entry) for path in covering):
+            continue
+        matched = [file for file in known or () if _matches(entry, file)]
+        if not matched or not all(any(_covers(path, file) for path in covering) for file in matched):
+            missing.append(entry)
+    return missing
+
+
+def _covers(path: str, entry: str) -> bool:
+    """Whether the proposed ``path`` names everything the planned ``entry`` does.
+
+    Equal; or, for a literal ``entry``: a short name ``path`` ends with
+    (``units.ends_with_short_name``), ``path`` a glob matching it, a directory
+    holding it, or ``.`` (the whole tree). A glob ``entry`` is covered only by
+    the same glob: whether another names all it does is left to the known
+    files.
+    """
+    if path == entry:
+        return True
+    if units_mod.is_glob(entry):
+        return False
+    if units_mod.ends_with_short_name(path, entry):
+        return True
+    if units_mod.is_glob(path):
+        return fnmatch.fnmatchcase(entry, path)
+    directory = path.rstrip("/")
+    return directory in ("", ".") or entry.startswith(directory + "/")
+
+
+def _matches(entry: str, file: str) -> bool:
+    """Whether the planned ``entry`` names the known ``file`` (``units.named_files``, or as a short name)."""
+    if file in units_mod.named_files(entry, [file]):
+        return True
+    return not units_mod.is_glob(entry) and units_mod.ends_with_short_name(file, entry)
 
 
 def _conflicting(plan_text: str, span_text: str) -> bool:

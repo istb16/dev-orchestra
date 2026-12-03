@@ -24,7 +24,8 @@ authors can find it.
   listed otherwise (a branch updated with main or rebased included), and the
   new exit code 8 when nothing was accepted. `status` (an `Accepted:` line) and
   `summary` (an `accepted` line) report it, with an `acceptance` key in
-  `--json`, only when there is a record;
+  `--json` (`null` when there is no record). The status check looks inside
+  submodules whether or not `.gitmodules` exists;
   `state record workflow_acceptance` is refused. Like `design approve`, the
   record is attribution, not authentication.
 
@@ -46,10 +47,14 @@ authors can find it.
   previous split back verbatim. The role has its own budget
   (`budgets.units_judge`, 4) and deadline
   (`run.timeout_seconds.units_judge`, 300), is refused for providers whose
-  read-only enforcement is only warned, and is unset by default.
-  `status --json` has `units_judge`, `units status --json` has `judge`
+  read-only enforcement is only warned (`config validate` and `config show`
+  say so too), and is unset by default. A proposal that leaves a planned file
+  (Files to Modify, or one of the architect's unit files) outside every unit
+  is kept out; an architect's directory or glob counts as kept only when every
+  known file it matches is in some unit. `status --json` and `units status --json` have `units_judge`
   (`null` with no record), `optimization report` has a `units` section, and
-  an implementer unit's end event carries `in_place`.
+  an implementer unit's end event carries `in_place`. A Ctrl+C during the
+  judge still exits 130, after the architect's plan and the job are written.
 
 ### Changed
 
@@ -57,9 +62,11 @@ authors can find it.
   (exit 2), reading it as `units check` does, even when the plan was already
   approved; it warns when the overlap check was text-only because git could
   not list the files. `status` shows `Units: unreadable -- …` for such a plan.
-- With a `units_judge` role, a detached `run architect` job turns `succeeded`
-  only after `.ai/plan.md` is written; a failed plan write now fails the run
-  with exit 1 and `output_written: false` instead of raising.
+- `run --output` is written once, before the job finishes, whether or not a
+  `units_judge` role is set: a detached job turns `succeeded` only after the
+  file is written, a refused write is folded into that one update, and a write
+  that fails now fails the run with exit 1 and `output_written: false` instead
+  of raising.
 
 ### Fixed
 

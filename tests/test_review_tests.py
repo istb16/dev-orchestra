@@ -58,7 +58,7 @@ class TestSameTree(unittest.TestCase):
         self.workspace.relative.return_value = ".ai"
 
     def same(self, out, code=0):
-        with mock.patch.object(ws, "git", return_value=(code, out, "")) as git:
+        with mock.patch.object(ws, "git_bytes", return_value=(code, out.encode(), b"")) as git:
             result = review_tests.same_tree(self.workspace, "a" * 40, "b" * 40)
         git.assert_called_once()
         return result
@@ -66,26 +66,69 @@ class TestSameTree(unittest.TestCase):
     def test_git_failing_is_not_the_same_tree(self):
         self.assertFalse(self.same("", code=1))
 
-    def test_an_odd_field_count_is_not_the_same_tree(self):
-        self.assertFalse(self.same("M\0app.py\0D\0"))
-
     def test_workspace_and_config_changes_are_the_same_tree(self):
-        self.assertTrue(self.same("M\0.ai/state.json\0D\0.ai/old.json\0M\0.dev-orchestra.yaml\0"))
+        self.assertTrue(self.same(".ai/state.json\0.ai/old.json\0.dev-orchestra.yaml\0"))
 
     def test_an_added_file_is_not(self):
-        self.assertFalse(self.same("A\0test-results.xml\0"))
+        self.assertFalse(self.same("test-results.xml\0"))
 
     def test_an_ordinary_change_is_not(self):
-        self.assertFalse(self.same("M\0.ai/state.json\0M\0app.py\0"))
+        self.assertFalse(self.same(".ai/state.json\0app.py\0"))
 
     def test_identical_trees_ask_no_git(self):
-        with mock.patch.object(ws, "git") as git:
+        with mock.patch.object(ws, "git_bytes") as git:
             self.assertTrue(review_tests.same_tree(self.workspace, "a" * 40, "a" * 40))
         git.assert_not_called()
+
+    def test_a_non_utf8_path_outside_the_workspace_is_not(self):
+        with mock.patch.object(ws, "git_bytes", return_value=(0, b".ai/state.json\0caf\xe9.py\0", b"")):
+            self.assertFalse(review_tests.same_tree(self.workspace, "a" * 40, "b" * 40))
 
     def test_no_tree_records_nothing_when_git_cannot_write_one(self):
         with mock.patch.object(ws, "write_tree", return_value=""):
             self.assertEqual(review_tests.tree_detail("repo"), {})
+
+
+class TestTreeDiffPaths(unittest.TestCase):
+    """``tree_diff_paths``: the one tree diff the review gate and acceptance share."""
+
+    def paths(self, out, code=0):
+        with mock.patch.object(ws, "git_bytes", return_value=(code, out, b"")) as git:
+            result = review_tests.tree_diff_paths("repo", "a" * 40, "b" * 40)
+        git.assert_called_once()
+        args = git.call_args[0][0]
+        self.assertEqual(args[:5], ["diff-tree", "-r", "--no-renames", "--name-only", "-z"])
+        return result
+
+    def test_paths_are_split_on_nul(self):
+        self.assertEqual(self.paths(b"app.py\0dir/b c.py\0"), ["app.py", "dir/b c.py"])
+
+    def test_a_non_utf8_path_survives_as_surrogates(self):
+        found = self.paths(b"caf\xe9.py\0")
+        assert found is not None
+        self.assertEqual(found, ["caf\udce9.py"])
+        # Back to the bytes on disk, unchanged.
+        self.assertEqual(found[0].encode("utf-8", errors="surrogateescape"), b"caf\xe9.py")
+
+    def test_empty_output_is_no_path(self):
+        self.assertEqual(self.paths(b""), [])
+
+    def test_git_failing_is_none_not_no_difference(self):
+        self.assertIsNone(self.paths(b"", code=128))
+
+    def test_equal_ids_ask_no_git(self):
+        with mock.patch.object(ws, "git_bytes") as git:
+            self.assertEqual(review_tests.tree_diff_paths("repo", "a" * 40, "a" * 40), [])
+        git.assert_not_called()
+
+    def test_split_artifacts_sets_the_workspace_and_config_apart(self):
+        workspace = mock.Mock(root="repo", dir=os.path.join("repo", ".ai"))
+        workspace.relative.return_value = ".ai"
+        files, orchestrator = review_tests.split_artifacts(
+            workspace, [".ai/state.json", "app.py", ".dev-orchestra.yaml", "caf\udce9.py"]
+        )
+        self.assertEqual(files, ["app.py", "caf\udce9.py"])
+        self.assertEqual(orchestrator, [".ai/state.json", ".dev-orchestra.yaml"])
 
 
 TAKEN = "2026-01-01T00:00:04Z"

@@ -8,6 +8,7 @@ from typing import Any, ClassVar, Dict
 from helpers import IsolatedCase
 
 from orchestrator import config as config_mod
+from orchestrator import config_policy as policy_mod
 from orchestrator import config_validation, doctor, summary
 from orchestrator import ledger as ledger_mod
 
@@ -105,32 +106,32 @@ class TestDoctorUnitsJudge(unittest.TestCase):
         return {"providers": {"mock": {"read_only_enforcement": enforcement}}, "problems": [], "notes": []}
 
     def test_doctor_units_judge_readonly_line(self):
-        label = doctor.UNITS_JUDGE_LABEL[1]
+        key, label = doctor.UNITS_JUDGE_LABEL
         report = self.report("unenforced")
         seat: Dict[str, Any] = {}
-        doctor._enforcement_report(label, {"provider": "mock"}, report, seat, False, warned_is_refused=True)
+        doctor._enforcement_report(label, {"provider": "mock"}, report, seat, False, key=key)
         self.assertEqual(
             report["problems"],
-            [
-                "Units judge: read-only runs are NOT enforced by mock, so they are refused for this seat "
-                "(the judge does not run; the plan stays as the architect wrote it) -- no sandbox"
-            ],
+            ["Units judge: read-only is NOT enforced by mock -- no sandbox (refused for this seat)"],
         )
+        self.assertTrue(report["problems"][0].endswith(policy_mod.STRICT_SEAT_SUFFIX))
         self.assertEqual(report["notes"], [])
         self.assertEqual(seat["read_only"], "unenforced")
         # Refused enforcement is a problem as for any read-only seat.
         report = self.report("unsupported")
-        doctor._enforcement_report(label, {"provider": "mock"}, report, {}, False, warned_is_refused=True)
+        doctor._enforcement_report(label, {"provider": "mock"}, report, {}, False, key=key)
         self.assertEqual(report["problems"], ["Units judge: read-only runs are refused -- no sandbox"])
         # A seat already refused for coming with the project file is not reported twice.
         report = self.report("unenforced")
-        doctor._enforcement_report(label, {"provider": "mock"}, report, {}, True, warned_is_refused=True)
+        doctor._enforcement_report(label, {"provider": "mock"}, report, {}, True, key=key)
         self.assertEqual(report["problems"], [])
-        # Other seats keep warned as a note.
+        # Other seats keep warned as a note, the risk judge included.
+        risk_key, risk_label = doctor.RISK_JUDGE_LABEL
         report = self.report("unenforced")
-        doctor._enforcement_report("Risk judge", {"provider": "mock"}, report, {}, False)
+        doctor._enforcement_report(risk_label, {"provider": "mock"}, report, {}, False, key=risk_key)
         self.assertEqual(report["problems"], [])
         self.assertEqual(len(report["notes"]), 1)
+        self.assertNotIn(policy_mod.STRICT_SEAT_SUFFIX, report["notes"][0])
 
     def test_doctor_roles_lines_list_the_seat_only_when_set(self):
         entry = {"label": "Units judge", "status": "ok", "provider": "claude", "family": "haiku"}
