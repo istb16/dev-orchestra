@@ -127,6 +127,8 @@ commands:
   - workflow show
   - workflow use
   - workflow remove
+  - workflow accept
+  - workflow check-accepted
   - status
   - summary
 

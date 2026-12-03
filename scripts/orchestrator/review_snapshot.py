@@ -409,6 +409,10 @@ def _shown_name(name: str) -> str:
     return _CONTROL_RE.sub(lambda match: "\\x%02x" % ord(match.group()), text)
 
 
+#: The public name, for the acceptance record and its output.
+shown_name = _shown_name
+
+
 def _shown_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
     """A withheld entry with its names as ``_shown_name`` records them."""
     shown = dict(entry, path=_shown_name(str(entry.get("path") or "")))

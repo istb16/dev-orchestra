@@ -1,4 +1,4 @@
-<!-- translated-from: references/json.md sha256:2ca4dde29f53dd6ff4106fe2b5231340ad6bcd10fda3e876d52a24dc4ca524c4 -->
+<!-- translated-from: references/json.md sha256:a3611258922e4eaa7400251744f0af5028fd04677de91b0f3cdb8209e1ab79ea -->
 
 > この文書は [references/json.md](../../../references/json.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -43,6 +43,8 @@
   - [`progress record`](#progress-record)
   - [`workflow list`](#workflow-list)
   - [`workflow show`](#workflow-show)
+  - [`workflow accept`](#workflow-accept)
+  - [`workflow check-accepted`](#workflow-check-accepted)
   - [`summary`](#summary)
 
 <!-- contents: end -->
@@ -508,6 +510,7 @@ Object.
 | `tokens` | object | `tokens show --json` が出すもの。 |
 | `optimization` | object | 次の `review run` が決めること。`review run` と同じ。修正だけの再レビューのラウンドでは、`conditional` に `when: re-review` の記録が入ります。[ラウンドが必要としないロール](reviews.md#roles-a-round-does-not-need) を参照。 |
 | `tiers` | object | `implementer` と `review_fixer`: その工程の直前の実行が記録した `tier_choice` -- `tier`（ティア名。role 本来のモデルなら `null`）、`source`（`auto`、`explicit`、`off`）、`reason`（表示用）、`cause`（`light`、`retry`、`size`、`risk`、`doubt`、`caller`。数えるときはこちら） -- 。その実行が記録しなかったときは（`light` tier も `--tier` もない、または `optimization.auto_tier: false`）`null`。 |
+| `acceptance` | object | Only: 受け入れが記録されているとき（`workflow accept`）だけ。記録 -- `tree`、`head`、`accepted_at`、`note`、`reviewed`、`tested`。[`workflow accept`](#workflow-accept) と同じ -- に、`matches_working_tree`（`true`、`false`、git が比べられないかサブモジュールの中に編集があれば `null`）と `changed_since`（そのあと変わったファイル。一致すれば `[]`、比べられなければ `null`）に加え、`dirty_submodules`（中に未コミットまたは未追跡の変更があるサブモジュール。なければ `[]`、git が調べられなければ `null`）を加えたもの。サブモジュールの中の編集はどの tree にも入らないので、そのとき一致は不明（`null`）になります。差があると確かなときは `false` のままです。 |
 | `workflow` | string | ワークフロー。 |
 | `also_active` | list of strings | この作業ツリーで動いているように見えるほかのワークフロー。 |
 
@@ -652,6 +655,45 @@ Object.
 | `root` | string | リポジトリのルート。 |
 | `also_active` | list of strings | この作業ツリーで動いているように見えるほかのワークフロー。 |
 
+<a id="workflow-accept"></a>
+
+### `workflow accept`
+
+Object. `state.json` が `workflow_acceptance` に持つ受け入れに、ワークフローと置き換えたものを
+加えたもの。`reviewed` と `tested` は関係を表します。`state` -- `same`（tree が同じ）、
+`orchestrator-only`（違うのはワークスペースとプロジェクトの設定ファイルだけ）、`changed`（ほかの
+ファイルが違う）、`unknown`（比べる tree がない、または git が失敗した） --、`tree`（比べた tree、
+または `null`）、`files`（オーケストレーター／設定ファイル以外の違うファイル）、`orchestrator_files`
+（そのファイル）です。`unknown` のときは 2 つの一覧とも `null` です。パスはエスケープし（制御文字は
+`\xNN`）、すべて並べます。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `tree` | string | 受け入れた作業ツリーの git tree id。 |
+| `head` | string or null | 受け入れたときの HEAD。コミットがなければ `null`。 |
+| `accepted_at` | string | 受け入れた時刻。 |
+| `note` | string or null | `--note` で渡したユーザーの言葉。秘匿情報は伏せます。なければ `null`。 |
+| `reviewed` | object | 最後にレビューした snapshot（`review-target.json` の `tree`、なければ `tested_tree`）との関係。 |
+| `tested` | object | いちばん新しいテスト結果の tree との関係。その結果が tree を持たなければ `unknown` で、`review.start_before_tests` がオフのときがそうです。 |
+| `replaced` | object or null | この受け入れが置き換えたもの。`tree` と `accepted_at`。最初の受け入れなら `null`。 |
+| `workflow` | string | ワークフロー。 |
+
+<a id="workflow-check-accepted"></a>
+
+### `workflow check-accepted`
+
+Object. 受け入れが記録されていなければ何も出しません（exit 8）。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `matches` | boolean | `<rev>` の tree id が受け入れたものとちょうど同じか（exit 0。違えば exit 1）。 |
+| `rev` | string | 渡したリビジョン。 |
+| `rev_tree` | string | その tree id。 |
+| `accepted_tree` | string | 受け入れた tree id。 |
+| `accepted_at` | string | 受け入れた時刻。 |
+| `files` | list of strings or null | 違うファイル。すべて、エスケープして並べます。一致すれば `[]`、git が並べられなければ `null`。 |
+| `workflow` | string | ワークフロー。 |
+
 <a id="summary"></a>
 
 ### `summary`
@@ -660,7 +702,7 @@ Object.
 
 | キー | 型 | 意味 |
 | --- | --- | --- |
-| `stages` | object | 工程ごとに最後に記録した状態。 |
+| `stages` | object | 工程ごとに最後に記録した状態。`workflow_acceptance` は受け入れの記録があるときだけ入ります。 |
 | `counts` | object | コードレビューの数。`review consolidate` と同じ。レポートがなければ `{}`。 |
 | `design_counts` | object | design レビューの `reviewers_ok` と `reviewers_total`。design のレポートがなければ `{}`。 |
 | `tokens` | object | `tokens show --json` が出すもの。 |
@@ -669,3 +711,4 @@ Object.
 | `instructions` | list | 効いている指示のソース。各エントリは `status` の `instructions.in_force` と同じ形です。なければ `[]`。 |
 | `skipped` | object | `refused`、`refused_by`、`design_refused`、`panel_reduced`。名前は `optimization report --json` と同じ。 |
 | `resume` | object | 新しいセッションでこのワークフローを続ける方法。`workflow`（id）、`argument`（`--workflow <id>`）、`env`（`{"DEV_ORCHESTRA_WORKFLOW": "<id>"}`）。ワークフローの id がないときは `null`。[新しいセッションで続ける](workflow.md#continuing-in-a-new-session) を参照。 |
+| `acceptance` | object | Only: 受け入れが記録されているときだけ。`status` と同じ。 |

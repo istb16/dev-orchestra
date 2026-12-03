@@ -20,6 +20,7 @@ from helpers import IsolatedCase, run_cli
 from test_design_approval import ApprovalCase
 from test_design_review import PLAN, REVISED_PLAN
 
+from orchestrator import acceptance as acceptance_mod
 from orchestrator import approval as approval_mod
 from orchestrator import cli_workflow, doctor, optimization_render
 from orchestrator import config as config_mod
@@ -1420,6 +1421,8 @@ SUMMARY_TEXT = [
     "  review         12,000 billed",
     "  total          15,000 billed over 3 run(s) -- $0.2500 (partially reported: a floor)",
     "",
+    cli_workflow.ACCEPTANCE_HINT,
+    "",
     "Resume:  in a new session, continue workflow test: pass --workflow test to every command"
     " (or set DEV_ORCHESTRA_WORKFLOW=test)",
 ]
@@ -1628,6 +1631,121 @@ class TestSummaryOddInputs(SummaryCase):
         _, out, _ = self.summary("--json")
         _, text_out, _ = self.summary()
         self.assertEqual(text(cli_workflow._summary_lines(json.loads(out))), text_out)
+
+
+ACCEPTED_AT = "2026-12-01T00:00:00Z"
+UNKNOWN_RELATION = {"state": "unknown", "tree": None, "files": None, "orchestrator_files": None}
+
+
+def _accepted(
+    matches: Optional[bool], changed: Optional[List[str]], dirty: Optional[List[str]] = None
+) -> Dict[str, Any]:
+    """What ``acceptance.current`` returns for a record, with the comparison given."""
+    return {
+        "tree": "a" * 40,
+        "head": None,
+        "accepted_at": ACCEPTED_AT,
+        "note": None,
+        "reviewed": dict(UNKNOWN_RELATION),
+        "tested": dict(UNKNOWN_RELATION),
+        "matches_working_tree": matches,
+        "changed_since": changed,
+        "dirty_submodules": dirty if dirty is not None else [],
+    }
+
+
+class TestAcceptanceLines(SummaryCase):
+    """The `Accepted:` line of `status` and the `accepted` line of `summary`: only with a record."""
+
+    CASES = (
+        (
+            True,
+            [],
+            "Accepted: tree aaaaaaaaaaaa at %s; the working tree still matches" % ACCEPTED_AT,
+            "  accepted       tree aaaaaaaaaaaa, working tree matches",
+        ),
+        (
+            False,
+            ["app.py", "b.py"],
+            "Accepted: tree aaaaaaaaaaaa at %s; the working tree has changed since (2 file(s): app.py, b.py)"
+            % ACCEPTED_AT,
+            "  accepted       tree aaaaaaaaaaaa, working tree changed (2 file(s))",
+        ),
+        (
+            None,
+            None,
+            "Accepted: tree aaaaaaaaaaaa at %s; could not compare (git)" % ACCEPTED_AT,
+            "  accepted       tree aaaaaaaaaaaa, working tree not comparable",
+        ),
+    )
+
+    def status_text(self) -> str:
+        code, out, _ = run_cli("status")
+        self.assertEqual(code, 0)
+        return out
+
+    def test_no_record_writes_no_tree_and_changes_nothing(self):
+        with mock.patch.object(acceptance_mod, "working_tree") as written:
+            before = self.status_text()
+            code, out, _ = self.summary()
+            code_json, out_json, _ = self.summary("--json")
+            _, status_json, _ = run_cli("status", "--json")
+        written.assert_not_called()
+        self.assertEqual((code, code_json), (0, 0))
+        self.assertEqual(out, text(SUMMARY_TEXT))
+        self.assertNotIn("acceptance", json.loads(out_json))
+        self.assertNotIn("acceptance", json.loads(status_json))
+        self.assertNotIn("Accepted:", before)
+
+    def test_a_record_adds_exactly_one_line(self):
+        before = self.status_text().splitlines()
+        at = next(index for index, line in enumerate(before) if line.startswith("Progress:"))
+        for matches, changed, status_line, summary_line in self.CASES:
+            with self.subTest(matches=matches):
+                with mock.patch.object(acceptance_mod, "current", return_value=_accepted(matches, changed)):
+                    after = self.status_text().splitlines()
+                    code, out, _ = self.summary()
+                self.assertEqual(code, 0)
+                self.assertEqual(after, [*before[:at], status_line, *before[at:]])
+                expected = [*SUMMARY_TEXT[:7], summary_line, *SUMMARY_TEXT[7:]]
+                # With an acceptance recorded the "not recorded" hint is gone.
+                at_hint = expected.index(cli_workflow.ACCEPTANCE_HINT)
+                del expected[at_hint - 1 : at_hint + 1]  # the hint and the blank line before it
+                self.assertEqual(out.splitlines(), expected)
+
+    def test_the_hint_is_only_with_a_code_review_and_no_acceptance(self):
+        self.assertIn(cli_workflow.ACCEPTANCE_HINT, self.summary()[1].splitlines())
+        self.assertLess(
+            SUMMARY_TEXT.index(cli_workflow.ACCEPTANCE_HINT), SUMMARY_TEXT.index(SUMMARY_TEXT[-1])
+        )
+        self.assertIn("workflow accept", cli_workflow.ACCEPTANCE_HINT)
+        self.assertIn("workflow check-accepted <rev>", cli_workflow.ACCEPTANCE_HINT)
+        os.remove(self.cli_workspace().consolidated_json_path)
+        code, out, _ = self.summary()
+        self.assertEqual(code, 0)
+        self.assertNotIn("Acceptance:", out)
+
+    def test_a_dirty_submodule_is_named_in_the_lines(self):
+        info = _accepted(None, None, ["vendor"])
+        self.assertIn("inside submodule(s): vendor", cli_workflow._acceptance_status_line(info))
+        self.assertIn(
+            "(uncommitted changes inside submodule(s): vendor)", cli_workflow._acceptance_summary_line(info)
+        )
+        info = _accepted(False, ["app.py"], ["vendor"])
+        self.assertIn("1 file(s): app.py", cli_workflow._acceptance_status_line(info))
+
+    def test_the_lines_read_from_the_payload(self):
+        for matches, changed, status_line, summary_line in self.CASES:
+            with self.subTest(matches=matches):
+                info = _accepted(matches, changed)
+                self.assertEqual(cli_workflow._acceptance_status_line(info), status_line)
+                self.assertEqual(cli_workflow._acceptance_summary_line(info), summary_line)
+
+    def test_a_long_change_is_capped_in_the_status_line(self):
+        changed = ["f%02d.py" % index for index in range(25)]
+        line = cli_workflow._acceptance_status_line(_accepted(False, changed))
+        self.assertIn("(25 file(s): f00.py, ", line)
+        self.assertTrue(line.endswith("f19.py, and 5 more)"), line)
 
 
 # --------------------------------------------------------------------------- doctor

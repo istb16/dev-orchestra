@@ -1,4 +1,4 @@
-<!-- translated-from: references/workflow.md sha256:97223f38c5e22cebfa0b8adb32936525138430cbb2613f379f6644669ea0d376 -->
+<!-- translated-from: references/workflow.md sha256:4bf0984d728ef3b8cdba8b1de2a289b495a97d0bba6a3be9574eab9a5fbb019e -->
 
 > この文書は [references/workflow.md](../../../references/workflow.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -23,6 +23,7 @@
 - [修正](#fix)
 - [再テストと再レビュー](#re-test-and-re-review)
 - [記録と報告](#recording-and-reporting)
+  - [受け入れ](#acceptance)
   - [進み具合の報告](#progress-reports)
   - [新しいセッションで続ける](#continuing-in-a-new-session)
 - [問題が起きたとき](#when-something-goes-wrong)
@@ -1210,6 +1211,39 @@ dev-orchestra summary
 テスト結果、失敗を含むレビューの結果、トリアージの件数、変更したファイル、そして
 未解決のまま残っているもの。
 
+<a id="acceptance"></a>
+
+### 受け入れ
+
+報告のあと、結果を受け入れるかどうかをユーザーに尋ねます。対象はいまの作業ツリー、つまり報告が
+挙げたファイルです。ユーザーがはっきり「はい」と言ったときだけ、`workflow accept --note "<their
+words>"` を実行します。記録するのは tree の git tree id で、ファイルの中身だけで決まるため、コミットの
+前後で変わりません。自分の判断や、先へ進むために受け入れてはいけません。この記録は帰属であって
+認証ではありません。CLI には誰が実行したかが分からないので、`design approve` と同じく、つねに
+ユーザーの「はい」の記録でしかありません。受け入れはすべて実行ログに残り、受け入れ直すと置き換えた
+ものを名指しします。
+tree が持つのはサブモジュールの commit で、その中の編集ではありません。そのため、サブモジュールに
+未 commit や未追跡の変更があるあいだは `workflow accept` が断り（終了コード 2）、該当のパスを示します。
+先に commit してください。
+
+`Reviewed:` と `Tested:` の行は情報で、拒否ではありません。受け入れた tree がレビュアーの判断した
+tree か、テストを実行した tree かを伝え、違うファイルを挙げます。違うときはユーザーに伝えてください。
+`Reviewed:` が unknown になるのは、最後の snapshot が tree を残さなかったとき（`review snapshot
+--full`、または `review.incremental_rounds` がオフ）だけです。`Tested:` は
+`review.start_before_tests` がオンでなければ unknown です。そのときだけテスト結果が tree を持つためで、
+これがふつうです。ワークスペースとプロジェクトの設定ファイル（`.dev-orchestra.yaml` など）は
+オーケストレーター／設定ファイルとして別に並べるので、レビュアーが見ていない設定の変更も見えます。
+
+マージの前に `workflow check-accepted <PR head>` を実行します。そのリビジョンの tree が受け入れた
+ものとちょうど同じときだけ通ります（exit 0）。main を取り込んだ、rebase した、そのほか何かが変わった
+ブランチは exit 1 で、違うファイルを並べます。それをユーザーに見せ、「はい」なら受け入れ直します。
+exit 8 は、このワークフローで何も受け入れられていないことを意味します。尋ねてください。
+
+`summary` が思い出させてくれます。ワークフローにコードレビューが 1 回終わっていて受け入れが未記録なら、
+`Resume:` の直前に `Acceptance: not recorded -- …` の行を出します。テキストだけのヒントで、`--json` には
+入りません。ユーザーが受け入れるかどうかを尋ねてください。この行自体は `workflow accept` を実行する理由に
+なりません。
+
 <a id="progress-reports"></a>
 
 ### 進み具合の報告
@@ -1289,6 +1323,7 @@ Resume:  in a new session, continue workflow 5942d94f5248: pass --workflow 5942d
 | デタッチされた implementer ジョブが "not approved" で `failed` になった | 原因は同じで、ワーカーが検出したものです。ユーザーが承認したら、もう一度開始します |
 | `run architect` が exit 6 で終了した | design の質問が未回答か、`design.ask_questions` が `true` か `grill` で architect のラウンドが記録されていないか、質問のラウンドが上限に達しています。ユーザーに尋ね、その言葉を `design questions answer` で記録します。再試行せず、ユーザーの代わりに答えてはいけません |
 | `run implementer` か `design approve` が exit 6 で終了した | 記録された design の質問が未回答です。ユーザーに尋ねて答えを記録し、答えで plan が変わるなら改訂してから、もう一度承認を求めます |
+| `workflow check-accepted` が exit 1 か 8 で終了した | 1: tree が受け入れたものと違います（main を取り込んだ、rebase した、編集した）。並んだファイルをユーザーに見せ、「はい」なら `workflow accept` をもう一度実行します。8: 何も受け入れられていません。尋ねてください。マージせず、ユーザーの代わりに受け入れてはいけません |
 | `status` が `stop-and-report` を示す | 停止します。予算、stall、未解決の指摘はすでに考慮済みです |
 
 <a id="example-workflows"></a>

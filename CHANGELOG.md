@@ -15,6 +15,19 @@ authors can find it.
 
 ### Added
 
+- **`workflow accept` records the user's acceptance of the result, and
+  `workflow check-accepted <rev>` gates a merge on it** (#431). The record
+  holds the working tree's git tree id, HEAD and the user's words
+  (`--note`), and prints how the tree compares with the last reviewed
+  snapshot and the last tested tree. `check-accepted` exits 0 only when
+  `<rev>`'s tree is exactly the accepted one, 1 with the differing files
+  listed otherwise (a branch updated with main or rebased included), and the
+  new exit code 8 when nothing was accepted. `status` (an `Accepted:` line) and
+  `summary` (an `accepted` line) report it, with an `acceptance` key in
+  `--json`, only when there is a record;
+  `state record workflow_acceptance` is refused. Like `design approve`, the
+  record is attribution, not authentication.
+
 - **`status` says when the code review starts before the tests** (#427).
   With `review.start_before_tests` on, a `Review order: before the tests (…)`
   line follows the settings lines, and `status --json` has

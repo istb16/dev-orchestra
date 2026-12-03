@@ -17,6 +17,7 @@
 - [Fix](#fix)
 - [Re-test and re-review](#re-test-and-re-review)
 - [Recording and reporting](#recording-and-reporting)
+  - [Acceptance](#acceptance)
   - [Progress reports](#progress-reports)
   - [Continuing in a new session](#continuing-in-a-new-session)
 - [When something goes wrong](#when-something-goes-wrong)
@@ -1258,6 +1259,42 @@ The final report names: which stages ran, which were skipped and why, test
 results, review outcome including failures, triage counts, files changed, and
 anything left unresolved.
 
+### Acceptance
+
+After the report, ask the user whether they accept the result: the working
+tree as it is now, the files the report names. Only on their explicit yes, run
+`workflow accept --note "<their words>"`. It records the tree's git tree id,
+which depends only on the files' contents, so it is the same before and after
+a commit. Never accept on your own judgement or to unblock yourself. The record
+is attribution, not authentication: the CLI cannot tell who ran it, so it is
+only ever the record of the user's yes, as with `design approve`. Every
+acceptance stays in the run log, and a re-accept names the one it replaces.
+A tree holds a submodule's commit, not edits inside it, so `workflow accept`
+refuses (exit 2) while a submodule has uncommitted or untracked changes and
+names them: commit them first.
+
+Its `Reviewed:` and `Tested:` lines are information, not a refusal: they say
+whether the accepted tree is the one the reviewers judged and the one the
+tests ran on, and name the files that differ. Tell the user when they differ.
+`Reviewed:` is unknown only when the last snapshot kept no tree (`review
+snapshot --full`, or `review.incremental_rounds` off). `Tested:` is unknown
+unless `review.start_before_tests` is on, since only then does a test result
+carry its tree; that is the normal case. Workspace and project config files
+(`.dev-orchestra.yaml` and the like) are listed separately as
+orchestrator/config files, so a config change the reviewers never saw is still
+visible.
+
+Before merging, run `workflow check-accepted <PR head>`. It passes (exit 0)
+only when that revision's tree is exactly the accepted one. A branch updated
+with main, rebased, or changed in any other way exits 1 and lists the files
+that differ: present them to the user and, on their yes, accept again. Exit 8
+means nothing was accepted in this workflow: ask.
+
+`summary` reminds you: once the workflow has a completed code review and no
+acceptance is recorded, it prints an `Acceptance: not recorded -- …` line just
+before `Resume:`. It is a text hint only, never part of `--json`. Ask the user
+whether they accept; the line is not a reason to run `workflow accept`.
+
 ### Progress reports
 
 A long run leaves the user looking at nothing unless the orchestrator says
@@ -1341,6 +1378,7 @@ open, and the plan (`.ai/plan.md`).
 | A detached implementer job is `failed` with "not approved" | Same cause, found by the worker; once the user approves, start it again |
 | `run architect` exits 6 | A design question is open, or `design.ask_questions` is `true` or `grill` and no architect round is recorded, or the question rounds are at their cap. Ask the user; record their words with `design questions answer`. Do not retry and do not answer for them |
 | `run implementer` or `design approve` exits 6 | A recorded design question is open. Ask the user and record their answer; revise the plan if it changes it, then ask for approval again |
+| `workflow check-accepted` exits 1 or 8 | 1: the tree differs from the accepted one (updated with main, rebased, or edited); show the user the listed files and, on their yes, `workflow accept` again. 8: nothing was accepted; ask. Do not merge, and do not accept for them |
 | `status` says `stop-and-report` | Stop. It has already weighed budgets, stalls and open findings |
 
 ## Example workflows

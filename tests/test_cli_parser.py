@@ -85,6 +85,8 @@ class TestParserShape(IsolatedCase):
         "tokens show",
         "units merge",
         "units status",
+        "workflow accept",
+        "workflow check-accepted",
         "workflow list",
         "workflow show",
     }
