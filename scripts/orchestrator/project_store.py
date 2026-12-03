@@ -412,9 +412,17 @@ def _read_capped(path: str, cap: int) -> Optional[bytes]:
         if os.path.isdir(path):
             raise ProjectError("not a regular file") from exc
         raise ProjectError("could not be read (%s)" % exc.strerror) from exc
+    # Checked on the descriptor before ``fdopen``: on POSIX a directory opens
+    # read-only, and ``fdopen`` then raises IsADirectoryError of its own.
+    try:
+        regular = stat.S_ISREG(os.fstat(descriptor).st_mode)
+    except OSError as exc:
+        os.close(descriptor)
+        raise ProjectError("could not be read (%s)" % exc.strerror) from exc
+    if not regular:
+        os.close(descriptor)
+        raise ProjectError("not a regular file")
     with os.fdopen(descriptor, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ProjectError("not a regular file")
         return stream.read(cap + 1)
 
 
