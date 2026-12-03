@@ -293,11 +293,11 @@ class TestJudgeBreaks(JudgeCase):
         self.assertEqual(read_file(units_judge.architect_copy_path(self.workspace)), PLAN_NONE)
 
     def test_write_failure_after_applied_not_recorded_applied(self):
-        plan_path = os.path.normcase(os.path.abspath(self.workspace.plan_path))
+        plan_path = os.path.normcase(os.path.realpath(self.workspace.plan_path))
         real = ws.write_text
 
         def failing(path, text):
-            if os.path.normcase(os.path.abspath(path)) == plan_path:
+            if os.path.normcase(os.path.realpath(path)) == plan_path:
                 raise OSError("disk full")
             return real(path, text)
 
@@ -314,17 +314,17 @@ class TestJudgeBreaks(JudgeCase):
         assert job is not None
         self.assertEqual(job["status"], "failed")
         self.assertIs(job["output_written"], False)
-        self.assertEqual(os.path.normcase(os.path.abspath(job["output_target"])), plan_path)
+        self.assertEqual(os.path.normcase(os.path.realpath(job["output_target"])), plan_path)
         sidecar = job["rejected_file"]
         self.assertEqual(read_file(sidecar), PLAN_NONE)
         self.assertIn("writing", job["error"])
 
     def test_write_failure_foreground_json(self):
-        plan_path = os.path.normcase(os.path.abspath(self.workspace.plan_path))
+        plan_path = os.path.normcase(os.path.realpath(self.workspace.plan_path))
         real = ws.write_text
 
         def failing(path, text):
-            if os.path.normcase(os.path.abspath(path)) == plan_path:
+            if os.path.normcase(os.path.realpath(path)) == plan_path:
                 raise OSError("disk full")
             return real(path, text)
 
@@ -335,17 +335,19 @@ class TestJudgeBreaks(JudgeCase):
         self.assertIs(payload["output_written"], False)
         self.assertEqual(payload["status"], "failed")
         self.assertEqual(payload["units_judge"]["outcome"], "not_written")
-        self.assertEqual(os.path.normcase(os.path.abspath(payload["output_target"])), plan_path)
-        self.assertEqual(os.path.normcase(os.path.abspath(payload["rejected_file"])), plan_path + ".rejected")
+        self.assertEqual(os.path.normcase(os.path.realpath(payload["output_target"])), plan_path)
+        self.assertEqual(
+            os.path.normcase(os.path.realpath(payload["rejected_file"])), plan_path + ".rejected"
+        )
         self.assertEqual(read_file(payload["rejected_file"]), PLAN_NONE)
 
     def failing_writes(self, *paths: str):
         """``ws.write_text`` raising for each of ``paths``, and writing everything else."""
-        refused = {os.path.normcase(os.path.abspath(path)) for path in paths}
+        refused = {os.path.normcase(os.path.realpath(path)) for path in paths}
         real = ws.write_text
 
         def failing(path, text):
-            if os.path.normcase(os.path.abspath(path)) in refused:
+            if os.path.normcase(os.path.realpath(path)) in refused:
                 raise OSError("disk full")
             return real(path, text)
 
