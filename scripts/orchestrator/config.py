@@ -57,14 +57,19 @@ from .config_common import (  # noqa: F401 - re-exported
     design_review_mode,
     implementation_settings_of,
     is_valid_reviewer_id,
+    join_projects_dir,
+    join_workspace_dir,
     language_settings_of,
     normalise_language_tag,
     progress_settings_of,
     progress_updates_mode,
+    projects_dir_in,
+    projects_dir_of,
     trusted_project_layer,
     whole_seconds,
     workspace_dir_in,
     workspace_dir_of,
+    workspace_dir_origin,
 )
 from .config_keys import (  # noqa: F401 - re-exported
     RENAMED_KEYS,
@@ -758,9 +763,38 @@ class LoadedConfig:
         """The workspace container in ``root``, by default the commands' own (``root``)."""
         root = self.root if root is None else root
         workspace = workspace_dir_in(root, self.data, self.global_layer, self.project_layer)
-        if os.path.isabs(workspace):
-            return workspace
-        return os.path.join(root, workspace)
+        return join_workspace_dir(root, workspace)
+
+    def workspace_origin(self, root: Optional[str] = None) -> str:
+        """Which file ``workspace_dir(root)`` came from: ``project``, ``global`` or ``default``."""
+        root = self.root if root is None else root
+        return workspace_dir_origin(root, self.data, self.global_layer, self.project_layer)
+
+    def workspace_setting(self, root: Optional[str] = None) -> Tuple[str, str]:
+        """``(workspace.dir as it is used in root, its origin)``, before it is joined to ``root``."""
+        root = self.root if root is None else root
+        return (
+            workspace_dir_in(root, self.data, self.global_layer, self.project_layer),
+            workspace_dir_origin(root, self.data, self.global_layer, self.project_layer),
+        )
+
+    def projects_setting(self, root: Optional[str] = None) -> Tuple[Optional[str], str]:
+        """``(projects.dir as written, its origin)``; ``(None, "")`` when none is in force (experimental)."""
+        root = self.root if root is None else root
+        return projects_dir_in(root, self.data, self.global_layer, self.project_layer)
+
+    def projects_dir(self, root: Optional[str] = None) -> Optional[Tuple[str, str]]:
+        """Where Project definitions are kept in ``root``, and which file said so (experimental).
+
+        ``(absolute path, "project" | "global")``, or None when ``projects.dir``
+        is not in force and the definitions stay in the workspace. A relative
+        value is joined to ``root``, the repository, never to the workspace.
+        """
+        root = self.root if root is None else root
+        directory, origin = projects_dir_in(root, self.data, self.global_layer, self.project_layer)
+        if directory is None:
+            return None
+        return join_projects_dir(root, directory), origin
 
     def stale_notice_days(self) -> int:
         """``workspace.stale_notice_days``, or the default for anything unusable.

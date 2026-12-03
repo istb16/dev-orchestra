@@ -1,0 +1,212 @@
+exit 0
+--- stdout
+{
+  "platform": {
+    "system": "<PLATFORM>",
+    "release": "<PLATFORM>",
+    "python": "<PYVERSION>"
+  },
+  "providers": {
+    "agy": {
+      "installed": false,
+      "path": null,
+      "version": null,
+      "error": "agy not found on PATH",
+      "authentication": "unknown",
+      "authentication_detail": "",
+      "display_name": "Antigravity CLI",
+      "model_selection": "supported",
+      "read_only_enforcement": {
+        "status": "unenforced",
+        "mechanism": "none (the CLI has no read-only mode; --mode plan was measured to write)",
+        "detail": "agy cannot be held to reading only: on agy 1.2.13, `--mode plan`, `--mode plan --sandbox` and `--agent research` each wrote a file and read outside the workspace. A plan or review run on agy can modify the working tree, `.ai/` (including the approval record), `.git/` and files outside the repository, and nothing checks afterwards. Allowed from the global config, or from the preset's fit when agy is the only CLI installed; set the role or list reviewers in the global config to keep it off agy."
+      },
+      "origin": {
+        "kind": "builtin",
+        "path": null
+      }
+    },
+    "claude": {
+      "installed": false,
+      "path": null,
+      "version": null,
+      "error": "claude not found on PATH",
+      "authentication": "unknown",
+      "authentication_detail": "",
+      "display_name": "Claude Code",
+      "model_selection": "supported",
+      "origin": {
+        "kind": "builtin",
+        "path": null
+      }
+    },
+    "codex": {
+      "installed": false,
+      "path": null,
+      "version": null,
+      "error": "codex not found on PATH",
+      "authentication": "unknown",
+      "authentication_detail": "",
+      "display_name": "Codex CLI",
+      "model_selection": "supported",
+      "origin": {
+        "kind": "builtin",
+        "path": null
+      }
+    },
+    "mock": {
+      "installed": true,
+      "path": "mock",
+      "version": "mock 0",
+      "error": null,
+      "authentication": "present",
+      "authentication_detail": "no credentials required",
+      "display_name": "Mock (offline)",
+      "model_selection": "supported",
+      "models": [
+        {
+          "value": "mock-small",
+          "family": "small",
+          "label": "mock-small",
+          "source": "builtin-fallback"
+        },
+        {
+          "value": "mock-large",
+          "family": "large",
+          "label": "mock-large",
+          "source": "builtin-fallback"
+        }
+      ],
+      "model_discovery": "builtin-fallback",
+      "read_only_enforcement": {
+        "status": "verified",
+        "mechanism": "runs nothing (offline mock)",
+        "detail": "no CLI is started"
+      },
+      "resume_support": {
+        "status": "verified",
+        "detail": "runs nothing (offline mock)"
+      },
+      "origin": {
+        "kind": "builtin",
+        "path": null
+      }
+    }
+  },
+  "config": {
+    "status": "ok",
+    "global": "<HOME>/config.yaml",
+    "project_override": "none",
+    "using_builtin_defaults": false,
+    "preset": {
+      "name": "standard",
+      "source": "implicit",
+      "fitted_to": [],
+      "notes": []
+    },
+    "problems": [],
+    "warnings": [],
+    "loosened": []
+  },
+  "roles": {
+    "orchestrator": {
+      "label": "Orchestrator",
+      "provider": "mock",
+      "family": "small",
+      "version_policy": "latest",
+      "status": "ok",
+      "resolved": "small",
+      "resolution_source": "builtin-fallback"
+    },
+    "architect": {
+      "label": "Architect",
+      "provider": "mock",
+      "family": "small",
+      "version_policy": "latest",
+      "status": "ok",
+      "resolved": "small",
+      "resolution_source": "builtin-fallback"
+    },
+    "implementer": {
+      "label": "Implementer",
+      "provider": "mock",
+      "family": "small",
+      "version_policy": "latest",
+      "status": "ok",
+      "resolved": "small",
+      "resolution_source": "builtin-fallback"
+    },
+    "review_fixer": {
+      "label": "Review fixer",
+      "provider": "mock",
+      "family": "small",
+      "version_policy": "latest",
+      "status": "ok",
+      "resolved": "small",
+      "resolution_source": "builtin-fallback"
+    }
+  },
+  "reviewers": [
+    {
+      "label": "Reviewer mock-general",
+      "provider": "mock",
+      "family": "small",
+      "version_policy": "latest",
+      "status": "ok",
+      "resolved": "small",
+      "resolution_source": "builtin-fallback",
+      "id": "mock-general",
+      "role": "general",
+      "origin": "global"
+    }
+  ],
+  "problems": [],
+  "notes": [],
+  "user_providers": {
+    "directory": "<HOME>/providers",
+    "enabled": true,
+    "present": false,
+    "loaded": [],
+    "errors": [],
+    "problems": []
+  },
+  "antigravity": {
+    "root": "<CHECKOUT>",
+    "live": [],
+    "autoload": []
+  },
+  "design_panel_source": "code",
+  "design_reviewers": [
+    {
+      "id": "mock-general",
+      "role": "general",
+      "origin": "global"
+    }
+  ],
+  "language": {
+    "reply": null,
+    "rewrite": true,
+    "layer": "global",
+    "check": "none",
+    "hosts": {
+      "claude": {
+        "settings_path": "<TMP>/claude/settings.json",
+        "status": "not-installed",
+        "reasons": [],
+        "python": null,
+        "relay": "<HOME>/hooks/dev_orchestra_hook.py",
+        "plugin_root": null,
+        "events": [],
+        "hooks_disabled": false,
+        "error": null
+      },
+      "codex": {
+        "status": "not-enforced"
+      },
+      "agy": {
+        "status": "not-enforced"
+      }
+    }
+  }
+}
+--- stderr

@@ -60,7 +60,9 @@ POINTER = "current.json"
 
 #: What a workflow may be called. Explicit ids are allowed to be readable
 #: (`--workflow auth-fix`); nothing that could escape the container is.
-_VALID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+#: The longest workflow id; ``project_store`` builds its ids to fit it.
+ID_MAX = 64
+_VALID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,%d}$" % (ID_MAX - 1))
 
 
 class WorkflowError(ValueError):

@@ -246,6 +246,7 @@ def validate(
         ("optimization", _validate_optimization),
         ("budgets", _validate_budgets),
         ("workspace", _validate_workspace),
+        ("projects", _validate_projects),
         ("language", _validate_language),
         ("progress", _validate_progress),
         ("implementation", _validate_implementation),
@@ -301,6 +302,8 @@ def _key_schema() -> Dict[str, Any]:
     for old, _new in RENAMED_KEYS:
         set_path(schema, old, None)
     schema["instructions"] = dict.fromkeys(INSTRUCTION_ROLES)
+    # Experimental, and kept out of the defaults so `config show` is unchanged.
+    schema["projects"] = {"dir": None}
     return schema
 
 
@@ -639,6 +642,16 @@ def _validate_workspace(workspace: Any) -> List[str]:
                 "workspace.stale_notice_days: must be %d or less (100 years)" % STALE_NOTICE_MAX_DAYS
             )
     return problems
+
+
+def _validate_projects(projects: Any) -> List[str]:
+    """``projects`` (experimental): where a Project's definition is kept."""
+    if not isinstance(projects, dict):
+        return ["projects: must be a mapping"]
+    directory = projects.get("dir")
+    if directory is not None and not (isinstance(directory, str) and directory.strip()):
+        return ["projects.dir: must be a non-empty string or null (got %r)" % (directory,)]
+    return []
 
 
 def _validate_language(language: Any) -> List[str]:

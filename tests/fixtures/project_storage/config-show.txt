@@ -1,0 +1,34 @@
+exit 0
+--- stdout
+Source: effective (project: none, global: <HOME>/config.yaml)
+Preset: standard (implicit; fitted to no installed CLI)
+
+Configuration
+
+  Orchestrator
+    mock / small / latest
+  Architect
+    mock / small / latest
+  Implementer
+    mock / small / latest
+  Review Fixer
+    mock / small / latest
+  Reviews
+    1. mock / small / latest / general / mock-general
+    design review: auto  (review.design.enabled)
+    optimization level: balanced  (optimization.level)
+    skip unneeded roles: on  (optimization.skip_unneeded_roles)
+    plan approval: auto (asks unless nobody is watching and the plan is low-risk)  (design.require_approval)
+    design questions: off  (design.ask_questions)
+  Design reviews
+    (the code panel; when conditions ignored)  (review.design.reviewers)
+  Deadlines
+    Orchestrator: 1800s (global)  (run.timeout_seconds.orchestrator)
+    Architect: 1800s (global)  (run.timeout_seconds.architect)
+    Implementer: 3600s (global)  (run.timeout_seconds.implementer)
+    Review Fixer: 1800s (global)  (run.timeout_seconds.review_fixer)
+    Reviewers: 1800s (global)  (review.timeout_seconds)
+  Reply language: not set  (language.reply)
+  Progress: auto, every 180s, stuck notice after 600s  (progress.*)
+Providers: mock (built-in)
+--- stderr

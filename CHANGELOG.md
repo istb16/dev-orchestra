@@ -56,6 +56,18 @@ authors can find it.
   an implementer unit's end event carries `in_place`. A Ctrl+C during the
   judge still exits 130, after the architect's plan and the job are written.
 
+### Added (experimental)
+
+- **Storage for Projects, and a `projects.dir` setting** (#434). A Project's
+  definition (`project.md` and `tasks/<task-id>.md`, Markdown with front
+  matter) is kept in the workspace under `projects/<id>/`, or with
+  `projects.dir` in `<projects.dir>/<id>/`, while its local `state.json` and
+  the `project-active.json` record stay in the workspace, git-ignored.
+  `projects.dir` follows the same trust rules as `workspace.dir`: a project
+  file's value outside the repository, or taken there by a link, is ignored
+  and reported. No command uses the storage yet; without a Project and
+  without `projects.dir`, nothing is created and every output is unchanged.
+
 ### Changed
 
 - **`design approve` refuses a `## Units` section that can't be read or run**
