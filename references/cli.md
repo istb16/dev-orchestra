@@ -23,6 +23,7 @@
 - [progress](#progress)
 - [workflow](#workflow)
 - [state / summary](#state--summary)
+- [project](#project)
 - [Environment variables](#environment-variables)
 - [Troubleshooting](#troubleshooting)
 
@@ -64,7 +65,8 @@ list for `reviewer list` and `jobs list` -- and is what a program should read
 `jobs show`, `jobs wait`, `units status`, `units merge`, `budget show`,
 `tokens show`, `optimization report`, `progress record`, `workflow list`,
 `workflow show`, `workflow accept`, `workflow check-accepted`, `status`,
-`summary`.
+`summary`, `project init`, `project task new`, `project list`,
+`project show`.
 <!-- json-commands: end -->
 The others change something and report only whether it worked, which the exit
 code says; read the result with the matching query command (`review show`
@@ -1481,6 +1483,49 @@ still the only thing that deletes a workflow.
 | `state show [--json]` | The recorded stage events for this project. |
 | `state record <stage> <status> [--detail k=v …]` | Append a stage outcome (for stages not run through `run`). `state record test ok\|failed` is what the review gate reads; record a re-test the same way. For `test` and `re-test` the status is `ok` or `failed` and nothing else (exit 2), since the gate would read any other word as a pass. `--detail` cannot set `stage`, `status` or `at`, the event's own fields (exit 2). With `review.start_before_tests` on, a `test` or `re-test` result also records `tree`, the working tree as a git tree object, which `--detail` cannot set (exit 2). The stage `workflow_acceptance` is refused (exit 2): the acceptance is recorded by `workflow accept` only. |
 | `summary [--json]` | The end-of-run stage + model summary, including `design_approval` once a plan was approved. `--json` holds `stages`, `counts` and `tokens`, and what the text shows besides ([json](json.md#summary)). An `Instructions:` block lists the standing instructions in force, one indented line each, only when there are some; `--json` always holds `instructions`. With an acceptance recorded, an `accepted` line under `Workflow:` reads `tree <id>, working tree matches`, `changed (N file(s))` or `not comparable`, and `--json` carries `acceptance`. When the workflow has a completed code review and no acceptance is recorded, one line `Acceptance: not recorded -- on the user's yes, workflow accept --note "<their words>"; before a merge, workflow check-accepted <rev>` stands just before `Resume:`; workflows without a code review keep their text unchanged, and `--json` is not changed by it. |
+
+## project
+
+Experimental: the commands, their output and the files they write may change
+in a later release. A Project is a goal broken into tasks. Its definition --
+`project.md` and one `tasks/<task-id>.md` per task -- is kept in
+`<workspace>/projects/<id>/`, or in `projects.dir` when that is set; the
+Project's local `state.json` always stays in the workspace. `project init` and
+`project task new` write the definition; `project list` and `project show`
+only read. None of them writes a workflow's files or `current.json`, and the
+global `--workflow` is not used: `--project` names the Project, and may be
+left out when there is exactly one.
+
+| Command | Description |
+| --- | --- |
+| `project init <id> [--title <text>] [--json]` | Create `project.md` for a new Project: the title (default: the id), `created_at`, and a body with `## Goal` and `## Roadmap`. Refuses (exit 2, nothing written) an invalid id, an id that already has a definition or local state, and a configuration `config validate` refuses. While the definitions are kept in the workspace (no `projects.dir`), one line goes to stderr, with or without `--json`: `note: the definition is in <dir>/; deleting the workspace (<workspace.dir>) deletes it. Set projects.dir to keep definitions elsewhere (config set projects.dir <dir>).` `--json`: [json](json.md#project-init). |
+| `project list [--json]` | Every Project here, with its status, its tasks counted by stored state, and how many drift and unreadable entries `project show` would list. Of the workflows it reads only their listing, as `workflow list` does. `--json`: [json](json.md#project-list). |
+| `project show [--project <id>] [--json]` | Each task's state, which tasks can start next (with `project task start <task-id> --project <id>`), which wait on you and for what, the files and records that could not be read, and the drift between the definition, the local state and the workspace. The linked workflows are read strictly read-only. `--json`: [json](json.md#project-show). |
+| `project task new <task-id> [--project <id>] [--title <text>] [--depends-on <task-id>]... [--json]` | Add `tasks/<task-id>.md`: the title (default: the id), `depends_on`, and a body with `## What and why` and `## Done when`. `--depends-on` takes one task per flag; repeat it, and a task named twice is kept once. A dependency not defined yet is accepted, with one `note:` on stderr, and shows as drift until it is. Refuses (exit 2, nothing written) an unknown Project, one whose `project.md` cannot be read or is of another format, an invalid id, a task that already exists (or whose file could not be read), a task that depends on itself, and a configuration `config validate` refuses. `--json`: [json](json.md#project-task-new). |
+
+Each task has a stored `state`, worked out from the definition and
+`state.json` alone: `draft` (not confirmed), `ready` (confirmed, no workflow
+started since), `running`, `awaiting-acceptance` (reported), `done`
+(accepted), `rejected` or `on-hold`. `shown` is what to read: the same, except
+that a `running` task shows `waiting-for-answer` while its workflow has a plan
+approval pending or design questions open, `awaiting-report` when `status`
+says to stop and report, or `no-activity` while a stage of it is in flight
+with its process gone or well past its deadline; and a `ready` task shows
+`blocked` while one of its dependencies is not `done` (not accepted, rejected,
+undefined, unreadable, or in a cycle). `awaiting-report` is not worked out
+yet: a running task carries a hint to check with `dev-orchestra --workflow
+<id> status` instead. A task whose older workflow still has a live stage
+running is not offered as next until that run ends. A record in `state.json`
+that cannot be used -- a decision of an unknown kind, or a time not written as
+`YYYY-MM-DDTHH:MM:SSZ` -- is not acted on: the task's notes say why, and it is
+listed as unreadable.
+
+Exit codes: `0`, also when `project list` or `project show` finds drift,
+unreadable files or a missing definition; `2` for a refusal, an unknown or
+invalid `--project`, no Project at all, or several when `--project` is left
+out (each listed). Text output shows every value read from a file with control
+characters as `?`, cut to 200 characters; paths are relative to the
+repository root, except a `projects.dir` outside it.
 
 ## Environment variables
 

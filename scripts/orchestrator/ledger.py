@@ -35,7 +35,7 @@ import math
 import os
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from . import execution_tree
 from . import workspace as ws
@@ -242,6 +242,40 @@ def _seconds(value: Any) -> float:
     if not math.isfinite(seconds):
         return 0.0
     return max(seconds, 0.0)
+
+
+def stalls_of(in_flight: Mapping[str, Any], now: float) -> List[Dict[str, Any]]:
+    """The entries of ``in_flight`` that look stuck, dead, or abandoned at ``now``.
+
+    Pure but for asking whether each pid is alive; ``Ledger.stalls`` is this
+    over its own in-flight entries and ``time.time()``.
+    """
+    found: List[Dict[str, Any]] = []
+    for token, entry in in_flight.items():
+        started = float(entry.get("started_monotonic") or now)
+        elapsed = now - started
+        deadline = entry.get("deadline_seconds")
+        pid = int(entry.get("pid") or 0)
+        alive = execution_tree.pid_alive(pid)
+        reason = ""
+        if not alive:
+            reason = "the process that started it (pid %d) is gone" % pid
+        elif deadline and elapsed > float(deadline) * 1.5:
+            reason = "running %.0fs, well past its %.0fs deadline" % (elapsed, float(deadline))
+        if reason:
+            found.append(
+                {
+                    "token": token,
+                    "stage": entry.get("stage"),
+                    "started_at": entry.get("started_at"),
+                    "elapsed_seconds": round(elapsed, 1),
+                    "deadline_seconds": deadline,
+                    "pid": pid,
+                    "process_alive": alive,
+                    "reason": reason,
+                }
+            )
+    return found
 
 
 class BudgetExhausted(RuntimeError):
@@ -721,33 +755,7 @@ class Ledger:
 
     def stalls(self) -> List[Dict[str, Any]]:
         """In-flight stages that look stuck, dead, or abandoned."""
-        found: List[Dict[str, Any]] = []
-        now = time.time()
-        for token, entry in self.in_flight().items():
-            started = float(entry.get("started_monotonic") or now)
-            elapsed = now - started
-            deadline = entry.get("deadline_seconds")
-            pid = int(entry.get("pid") or 0)
-            alive = execution_tree.pid_alive(pid)
-            reason = ""
-            if not alive:
-                reason = "the process that started it (pid %d) is gone" % pid
-            elif deadline and elapsed > float(deadline) * 1.5:
-                reason = "running %.0fs, well past its %.0fs deadline" % (elapsed, float(deadline))
-            if reason:
-                found.append(
-                    {
-                        "token": token,
-                        "stage": entry.get("stage"),
-                        "started_at": entry.get("started_at"),
-                        "elapsed_seconds": round(elapsed, 1),
-                        "deadline_seconds": deadline,
-                        "pid": pid,
-                        "process_alive": alive,
-                        "reason": reason,
-                    }
-                )
-        return found
+        return stalls_of(self.in_flight(), time.time())
 
     def clear_stalls(self) -> List[str]:
         """Drop in-flight entries whose process is gone, recording the outcome."""

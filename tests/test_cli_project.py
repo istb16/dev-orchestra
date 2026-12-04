@@ -1,0 +1,671 @@
+"""``project init / list / show`` and ``project task new`` (#435)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import unittest
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+from unittest import mock
+
+from helpers import IsolatedCase, run_cli
+from test_project_workflows import dead_pid, in_flight_entry, snapshot
+
+from orchestrator import atomic_file
+from orchestrator import config as config_mod
+from orchestrator import project_store as store
+
+T1 = "2026-12-01T00:00:00Z"
+T2 = "2026-12-02T00:00:00Z"
+T3 = "2026-12-03T00:00:00Z"
+
+#: Control characters other than the line ends the output itself writes.
+RAW_CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+
+
+def entry(project_id: str, task_id: str, n: int = 1, started: str = T2, **extra: Any) -> Dict[str, Any]:
+    return dict(
+        {"id": "%s.%s-%d" % (project_id, task_id, n), "started_at": started, "current": True}, **extra
+    )
+
+
+def task_state(decision: Optional[Dict[str, Any]] = None, *workflows: Dict[str, Any]) -> Dict[str, Any]:
+    return {"workflows": list(workflows), "decision": decision, "decision_history": [], "results": []}
+
+
+class _Case(IsolatedCase):
+    def paths(self) -> store.Paths:
+        return store.locate(config_mod.load(self.project, validate_result=False))
+
+    def root(self) -> str:
+        return config_mod.load(self.project, validate_result=False).root
+
+    def ok(self, *argv: str) -> str:
+        code, out, err = run_cli(*argv)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def payload(self, *argv: str) -> Any:
+        return json.loads(self.ok(*argv, "--json"))
+
+    def refused(self, *argv: str, where: Optional[str] = None) -> str:
+        """Exit 2, with nothing under ``where`` (the repository) changed."""
+        before = snapshot(where or self.project)[0]
+        code, out, err = run_cli(*argv)
+        self.assertEqual(code, 2, (argv, out, err))
+        self.assertEqual(out, "")
+        self.assertEqual(snapshot(where or self.project)[0], before, argv)
+        return err
+
+    def init(self, project_id: str = "demo", *extra: str) -> None:
+        self.ok("project", "init", project_id, *extra)
+
+    def new(self, task_id: str, *extra: str) -> None:
+        self.ok("project", "task", "new", task_id, *extra)
+
+    def write_state(self, project_id: str, tasks: Dict[str, Any], raw: Optional[str] = None) -> str:
+        path = self.paths().state_path(project_id)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        text = raw if raw is not None else json.dumps({"format": 0, "project": project_id, "tasks": tasks})
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        return path
+
+    def write_task_file(self, project_id: str, name: str, text: str) -> str:
+        path = os.path.join(self.paths().tasks_dir(project_id), name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        return path
+
+    def make_workflow(self, wf_id: str, in_flight: Optional[Dict[str, Any]] = None) -> str:
+        directory = os.path.join(self.paths().workspace, "workflows", wf_id)
+        os.makedirs(directory, exist_ok=True)
+        state: Dict[str, Any] = {"version": 1, "runs": []}
+        if in_flight is not None:
+            state["ledger"] = {"epoch": "e", "last_activity_monotonic": 0, "in_flight": in_flight}
+        with open(os.path.join(directory, "state.json"), "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+        return directory
+
+    def project_config(self, text: str) -> None:
+        self.write(".dev-orchestra.yaml", "version: 1\n" + text)
+
+    def global_config(self, text: str) -> None:
+        path = config_mod.global_config_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("version: 1\n" + text)
+
+
+class TestInit(_Case):
+    def test_round_trip(self):
+        self.init("demo", "--title", "The demo")
+        self.new("a")
+        self.new("t1", "--title", "First", "--depends-on", "a")
+        project = store.load_project(self.paths(), "demo")
+        self.assertEqual(project.status, "ok")
+        self.assertEqual(project.title, "The demo")
+        self.assertIn("## Goal", project.body)
+        self.assertIn("## Roadmap", project.body)
+        task = project.tasks["t1"]
+        self.assertEqual((task.title, task.depends_on), ("First", ("a",)))
+        self.assertIn("## What and why", task.body)
+        self.assertIn("## Done when", task.body)
+        self.assertEqual(project.tasks["a"].title, "a")
+
+    def test_refusals(self):
+        self.init("demo")
+        self.assertIn("already exists", self.refused("project", "init", "demo"))
+        os.makedirs(os.path.join(self.paths().local_root(), "local"))
+        self.assertIn("already exists", self.refused("project", "init", "local"))
+        self.assertIn("invalid project id", self.refused("project", "init", "Bad"))
+
+    def test_the_default_title_is_the_id(self):
+        self.init("demo")
+        self.assertEqual(store.load_project(self.paths(), "demo").title, "demo")
+
+    def test_a_write_that_loses_a_race_or_is_refused_changes_nothing(self):
+        for name, error, text in (
+            ("raced", atomic_file.Raced("x"), "appeared while it was being written"),
+            ("refused", store.ProjectError("reached through a link: x"), "reached through a link"),
+        ):
+            with self.subTest(case=name):
+                with mock.patch.object(store, "write_project", side_effect=error):
+                    self.assertIn(text, self.refused("project", "init", "demo"))
+
+    def test_a_config_validate_refuses_writes_nothing(self):
+        self.init("demo")
+        self.new("a", "--project", "demo")
+        for text in ("projects:\n  dir: 5\n", 'workspace:\n  dir: ""\n'):
+            with self.subTest(config=text):
+                self.project_config(text)
+                self.refused("project", "init", "other")
+                self.refused("project", "task", "new", "b", "--project", "demo")
+                self.assertEqual(
+                    [entry["id"] for entry in self.payload("project", "list")["projects"]], ["demo"]
+                )
+                self.assertEqual(len(self.payload("project", "show")["tasks"]), 1)
+
+    def test_the_notice(self):
+        code, out, err = run_cli("project", "init", "demo", "--json")
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(payload["definitions_in_workspace"])
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertEqual(
+            err.strip(),
+            "note: the definition is in .ai/projects/demo/; deleting the workspace (.ai) deletes it. "
+            "Set projects.dir to keep definitions elsewhere (config set projects.dir <dir>).",
+        )
+        code, out, err = run_cli("project", "init", "plain")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(err.splitlines()), 1)
+
+    def test_no_notice_with_projects_dir(self):
+        self.project_config("projects:\n  dir: defs\n")
+        code, out, err = run_cli("project", "init", "demo", "--json")
+        self.assertEqual((code, err), (0, ""))
+        payload = json.loads(out)
+        self.assertEqual(payload["project_file"], "defs/demo/project.md")
+        self.assertFalse(payload["definitions_in_workspace"])
+
+
+class TestTaskNew(_Case):
+    def setUp(self):
+        super().setUp()
+        self.init("demo")
+
+    def test_refusals(self):
+        self.new("t")
+        bad = self.write_task_file("demo", "u.md", "no front matter\n")
+        with open(bad, "rb") as handle:
+            bad_bytes = handle.read()
+        self.assertIn("no Project nope", self.refused("project", "task", "new", "x", "--project", "nope"))
+        self.assertIn("already exists", self.refused("project", "task", "new", "t"))
+        self.assertIn("already exists", self.refused("project", "task", "new", "u"))
+        with open(bad, "rb") as handle:
+            self.assertEqual(handle.read(), bad_bytes)
+        self.assertIn("itself", self.refused("project", "task", "new", "s", "--depends-on", "s"))
+        self.assertIn("invalid task id", self.refused("project", "task", "new", "Bad"))
+        self.assertIn("invalid task id", self.refused("project", "task", "new", "x", "--depends-on", "B"))
+        with mock.patch.object(store, "write_task", side_effect=atomic_file.Raced("x")):
+            self.assertIn("appeared", self.refused("project", "task", "new", "r"))
+
+    def test_a_project_that_cannot_take_a_task(self):
+        paths = self.paths()
+        project_file = paths.project_file("demo")
+        with open(project_file, "w", encoding="utf-8") as handle:
+            handle.write("---\nformat: 1\nid: demo\n---\n")
+        self.assertIn("unsupported format", self.refused("project", "task", "new", "x"))
+        os.remove(project_file)
+        os.makedirs(project_file)
+        self.assertIn("unreadable", self.refused("project", "task", "new", "x"))
+
+    def test_a_project_file_that_does_not_parse_takes_no_task(self):
+        project_file = self.paths().project_file("demo")
+        for text in ("no front matter\n", "---\nformat: 0\nid: other\ntitle: T\n---\n"):
+            with self.subTest(text=text):
+                with open(project_file, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+                self.assertIn("unreadable", self.refused("project", "task", "new", "x"))
+
+    def test_an_omitted_task_already_exists(self):
+        project = store.load_project(self.paths(), "demo")
+        omitted = project._replace(omitted=frozenset({"om"}))
+        with mock.patch.object(store, "load_project", return_value=omitted):
+            self.assertIn("already exists", self.refused("project", "task", "new", "om"))
+
+    def test_dependencies(self):
+        payload = self.payload(
+            "project", "task", "new", "t", "--depends-on", "a", "--depends-on", "b", "--depends-on", "a"
+        )
+        self.assertEqual(payload["depends_on"], ["a", "b"])
+        self.assertEqual(payload["task_file"], ".ai/projects/demo/tasks/t.md")
+        self.assertEqual(store.load_project(self.paths(), "demo").tasks["t"].depends_on, ("a", "b"))
+        self.new("--depends-on", "t", "t1")
+        self.assertEqual(store.load_project(self.paths(), "demo").tasks["t1"].depends_on, ("t",))
+
+    def test_an_undefined_dependency(self):
+        code, out, err = run_cli("project", "task", "new", "t", "--depends-on", "z", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertIn("note:", err)
+        self.assertEqual(json.loads(out)["undefined_dependencies"], ["z"])
+        drift = self.payload("project", "show")["drift"]
+        self.assertEqual([(d["kind"], d["subject"]) for d in drift], [("missing_dependency", "t")])
+        self.assertIn("z, which is not defined yet", err)
+
+    def test_two_undefined_dependencies_read_in_the_plural(self):
+        code, out, err = run_cli(
+            "project", "task", "new", "t", "--depends-on", "x", "--depends-on", "y", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("x, y, which are not defined yet", err)
+        self.assertEqual(json.loads(out)["undefined_dependencies"], ["x", "y"])
+
+    def test_a_dependency_that_is_unreadable_is_not_undefined(self):
+        self.write_task_file("demo", "bad.md", "no front matter\n")
+        code, out, err = run_cli("project", "task", "new", "t", "--depends-on", "bad", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["undefined_dependencies"], [])
+
+    def test_an_omitted_dependency_is_not_undefined(self):
+        fake = store.load_project(self.paths(), "demo")._replace(omitted=frozenset({"om"}))
+        with mock.patch("orchestrator.project_store.load_project", return_value=fake):
+            code, out, err = run_cli("project", "task", "new", "t2", "--depends-on", "om", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["undefined_dependencies"], [])
+
+
+class TestChoosingTheProject(_Case):
+    def test_none_one_and_two(self):
+        self.assertIn("project init <id>", self.refused("project", "show"))
+        self.init("demo")
+        self.assertEqual(self.payload("project", "show")["project"], "demo")
+        self.init("other")
+        err = self.refused("project", "show")
+        self.assertIn("demo", err)
+        self.assertIn("other", err)
+        self.assertEqual(self.payload("project", "show", "--project", "other")["project"], "other")
+        self.assertIn("demo, other", self.refused("project", "show", "--project", "nope"))
+        self.assertIn("invalid project id", self.refused("project", "show", "--project", "Bad"))
+
+    def test_the_global_workflow_is_not_used(self):
+        self.init("demo")
+        self.assertEqual(self.payload("--workflow", "elsewhere", "project", "show")["project"], "demo")
+
+
+class TestListAndShow(_Case):
+    def test_nothing_here(self):
+        payload = self.payload("project", "list")
+        self.assertEqual(payload["projects"], [])
+        self.assertEqual(payload["definitions_dir"], ".ai/projects")
+        self.assertFalse(os.path.exists(os.path.join(self.project, ".ai")))
+        self.assertIn("no Projects here", self.ok("project", "list"))
+        self.refused("project", "show")
+
+    def test_a_project_without_tasks(self):
+        self.init("demo")
+        payload = self.payload("project", "show")
+        for key in ("tasks", "next", "waiting_on_human", "unreadable", "drift"):
+            self.assertEqual(payload[key], [], key)
+        self.assertEqual(payload["active"], {"record": None, "problem": ""})
+        self.assertEqual(
+            sorted(payload),
+            sorted(
+                [
+                    "project",
+                    "title",
+                    "status",
+                    "definition_dir",
+                    "state_file",
+                    "tasks",
+                    "next",
+                    "waiting_on_human",
+                    "unreadable",
+                    "drift",
+                    "active",
+                ]
+            ),
+        )
+        self.assertIn("(no tasks)", self.ok("project", "show"))
+        [entry] = self.payload("project", "list")["projects"]
+        self.assertEqual(entry["tasks"], 0)
+        self.assertEqual(sorted(entry["states"].values()), [0] * 7)
+
+    def test_show_json(self):
+        self.init("demo")
+        for task_id in ("a", "b", "c"):
+            self.new(task_id)
+        self.make_workflow("demo.c-1")
+        self.write_state(
+            "demo",
+            {
+                "b": task_state({"kind": "confirmed", "at": T1}),
+                "c": task_state({"kind": "confirmed", "at": T1}, entry("demo", "c")),
+            },
+        )
+        payload = self.payload("project", "show")
+        tasks = {task["id"]: task for task in payload["tasks"]}
+        self.assertEqual(
+            [(t["state"], t["shown"]) for t in tasks.values()],
+            [("draft", "draft"), ("ready", "ready"), ("running", "running")],
+        )
+        self.assertIsNone(tasks["a"]["workflow"])
+        self.assertEqual(
+            sorted(tasks["c"]["workflow"]),
+            sorted(
+                [
+                    "id",
+                    "exists",
+                    "in_flight",
+                    "stalled_stages",
+                    "plan_approval",
+                    "plan_pending",
+                    "questions_open",
+                    "verdict",
+                    "status_command",
+                ]
+            ),
+        )
+        self.assertEqual(tasks["c"]["workflow"]["status_command"], "dev-orchestra --workflow demo.c-1 status")
+        self.assertEqual(payload["next"], [{"task": "b", "command": "project task start b --project demo"}])
+        self.assertEqual(
+            payload["waiting_on_human"], [{"task": "a", "shown": "draft", "action": "confirm the task"}]
+        )
+        self.assertEqual(payload["state_file"], ".ai/projects/demo/state.json")
+        text = self.ok("project", "show")
+        self.assertIn("Next:\n  b: project task start b --project demo", text)
+        self.assertIn("Waiting on you:\n  a (draft): confirm the task", text)
+        self.assertIn("dev-orchestra --workflow demo.c-1 status", text)
+
+    def test_problems_still_exit_zero(self):
+        self.init("demo")
+        self.new("t", "--depends-on", "z")
+        self.write_task_file("demo", "bad.md", "no front matter\n")
+        self.write_state("demo", {}, raw="{not json")
+        payload = self.payload("project", "show")
+        subjects = sorted(entry["subject"] for entry in payload["unreadable"])
+        self.assertEqual(subjects, ["state.json", "tasks/bad.md"])
+        self.assertTrue(payload["drift"])
+        self.ok("project", "show")
+        self.ok("project", "list")
+
+    def test_list_agrees_with_show(self):
+        self.init("demo")
+        for task_id in ("a", "b", "c", "d"):
+            self.new(task_id)
+        self.new("e", "--depends-on", "missing")
+        self.write_task_file("demo", "bad.md", "no front matter\n")
+        self.write_state(
+            "demo",
+            {
+                "a": task_state({"kind": "confirmed", "at": "yesterday"}),
+                "b": task_state({"kind": "accepted", "at": T1}),
+                "c": task_state({"kind": "held", "at": T1}),
+                "d": task_state(
+                    {"kind": "confirmed", "at": T1}, entry("demo", "d", started=T2, reported_at=T3)
+                ),
+            },
+        )
+        show = self.payload("project", "show")
+        [listed] = self.payload("project", "list")["projects"]
+        counts = dict.fromkeys(listed["states"], 0)
+        for task in show["tasks"]:
+            counts[task["state"]] += 1
+        self.assertEqual(listed["states"], counts)
+        self.assertEqual(listed["states"]["awaiting-acceptance"], 1)
+        self.assertEqual(listed["unreadable"], len(show["unreadable"]))
+        self.assertIn("task a", " ".join(entry["reason"] for entry in show["unreadable"]))
+        self.assertEqual(listed["drift"], len(show["drift"]))
+        self.assertEqual(listed["tasks"], len(show["tasks"]))
+        self.assertGreater(listed["drift"], 0)
+        self.assertGreater(listed["unreadable"], 0)
+        self.assertEqual(
+            self.ok("project", "list").splitlines(),
+            [
+                "demo  demo  [ok]  5 tasks: 2 draft, 1 awaiting-acceptance, 1 done, 1 on-hold"
+                "; drift %d; unreadable %d" % (listed["drift"], listed["unreadable"])
+            ],
+        )
+
+    def test_list_text_singular_and_no_title(self):
+        self.ok("project", "init", "solo", "--title", "")
+        self.new("only", "--project", "solo")
+        self.assertEqual(self.ok("project", "list").splitlines(), ["solo  (no title)  [ok]  1 task: 1 draft"])
+
+    def test_list_sorts_by_id_and_names_each_status(self):
+        paths = self.paths()
+        for project_id, text in (
+            ("bad", "no front matter\n"),
+            ("fmt", "---\nformat: 1\nid: fmt\n---\n"),
+        ):
+            path = paths.project_file(project_id)
+            os.makedirs(os.path.dirname(path))
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        self.write_state("only", {})
+        self.init("aaa")
+        entries = self.payload("project", "list")["projects"]
+        self.assertEqual(
+            [(e["id"], e["status"]) for e in entries],
+            [("aaa", "ok"), ("bad", "unreadable"), ("fmt", "unsupported_format"), ("only", "missing")],
+        )
+
+    def test_list_names_a_project_with_only_its_state(self):
+        self.project_config("projects:\n  dir: defs\n")
+        self.write_state("only", {})
+        [entry] = self.payload("project", "list")["projects"]
+        self.assertEqual((entry["id"], entry["status"]), ("only", "no_definition"))
+
+    def test_show_passes_the_active_record_through(self):
+        self.init("demo")
+        self.new("t")
+        paths = self.paths()
+        store.write_active(paths, {"project": "demo", "task": "t", "workflow": None})
+        active = self.payload("project", "show")["active"]
+        self.assertEqual(active["problem"], "")
+        self.assertEqual(
+            {key: active["record"][key] for key in ("project", "task", "workflow")},
+            {"project": "demo", "task": "t", "workflow": None},
+        )
+        with open(paths.active_path(), "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        active = self.payload("project", "show")["active"]
+        self.assertIsNone(active["record"])
+        self.assertIn("project-active.json", active["problem"])
+
+
+class TestOutputSafety(_Case):
+    def test_no_raw_control_character_and_no_forged_line(self):
+        self.init("demo")
+        self.new("ok")
+        self.write_task_file(
+            "demo", "m.md", '---\nid: m\ntitle: M\nmilestone: "x\\u001b[2J\\nNext: evil"\n---\n'
+        )
+        self.write_task_file(
+            "demo", "i.md", '---\nid: i\ntitle: I\nissue: "\\u001b\\nWaiting on you: forged"\n---\n'
+        )
+        self.write_task_file("demo", "n.md", '---\nid: n\ntitle: "T\\u001b\\nNext: forged"\n---\n')
+        self.write_task_file("demo", "d.md", '---\nid: d\ntitle: D\ndepends_on: ["\\u001bx"]\n---\n')
+        if os.name != "nt":
+            self.write_task_file("demo", "e\x1b\nNext: x.md", "\x1b\nNext: forged\n")
+        for argv in (("project", "show"), ("project", "list")):
+            with self.subTest(argv=argv):
+                text = self.ok(*argv)
+                self.assertIsNone(RAW_CONTROL.search(text), text)
+                lines = text.splitlines()
+                self.assertEqual([line for line in lines if line.startswith("Next:")], [])
+                self.assertLessEqual(len([line for line in lines if line.startswith("Waiting on you:")]), 1)
+
+    def test_a_control_character_in_the_state_is_unreadable(self):
+        self.init("demo")
+        self.new("t")
+        raw = json.dumps(
+            {
+                "format": 0,
+                "project": "demo",
+                "tasks": {"t": task_state(None, entry("demo", "t", reported_at="\x1b"))},
+            }
+        )
+        self.write_state("demo", {}, raw=raw)
+        payload = self.payload("project", "show")
+        self.assertEqual([entry["subject"] for entry in payload["unreadable"]], ["state.json"])
+        self.assertIsNone(RAW_CONTROL.search(self.ok("project", "show")))
+
+    def test_the_decision_is_cut(self):
+        self.init("demo")
+        self.new("t")
+        decision = {"kind": "confirmed", "at": T1, "reason": "secret-reason", "by": "someone-private"}
+        self.write_state("demo", {"t": task_state(decision)})
+        [task] = self.payload("project", "show")["tasks"]
+        self.assertEqual(task["decision"], {"kind": "confirmed", "at": T1})
+        text = self.ok("project", "show")
+        self.assertNotIn("secret-reason", text)
+        self.assertNotIn("someone-private", text)
+
+
+class TestPaths(_Case):
+    def path_values(self, payload: Dict[str, Any], keys: Iterable[str]) -> List[str]:
+        return [payload[key] for key in keys if payload[key] is not None]
+
+    def test_relative_with_slashes(self):
+        init = self.payload("project", "init", "demo")
+        self.assertEqual(init["project_file"], ".ai/projects/demo/project.md")
+        self.assertEqual(init["definition_dir"], ".ai/projects/demo")
+        self.assertEqual(init["state_dir"], ".ai/projects/demo")
+        show = self.payload("project", "show")
+        for value in self.path_values(
+            init, ("project_file", "definition_dir", "state_dir")
+        ) + self.path_values(show, ("definition_dir", "state_file")):
+            self.assertNotIn("\\", value)
+            self.assertFalse(os.path.isabs(value), value)
+
+    def test_a_global_projects_dir_outside_is_as_configured(self):
+        self.global_config("projects:\n  dir: ../shared-defs\n")
+        init = self.payload("project", "init", "demo")
+        shared = os.path.normpath(os.path.join(self.root(), "..", "shared-defs"))
+        self.assertEqual(init["definition_dir"], os.path.join(shared, "demo"))
+        self.assertEqual(init["state_dir"], ".ai/projects/demo")
+
+    def test_a_drift_hint_is_relative(self):
+        os.makedirs(os.path.join(self.project, ".ai", "projects", "ghost"))
+        self.write_state("ghost", {})
+        payload = self.payload("project", "show", "--project", "ghost")
+        [found] = payload["drift"]
+        self.assertEqual(found["kind"], "definitions_not_found")
+        self.assertIn("delete .ai/projects/ghost if", found["hint"])
+        root = self.root()
+        for text in (json.dumps(payload), self.ok("project", "show", "--project", "ghost")):
+            self.assertNotIn(root, text)
+            self.assertNotIn(root.replace("\\", "\\\\"), text)
+        self.assertIn("delete .ai/projects/ghost if", self.ok("project", "show", "--project", "ghost"))
+
+    def test_relativise_leaves_a_sibling_folder_alone(self):
+        from orchestrator import cli_project
+
+        root = os.path.join(os.sep, "x", "repo")
+        sibling = root + "-ws" + os.sep + "projects"
+        self.assertEqual(cli_project._relativise("at %s now" % sibling, root), "at %s now" % sibling)
+        inside = os.path.join(root, "a", "b")
+        self.assertEqual(cli_project._relativise("at %s." % inside, root), "at a/b.")
+        self.assertEqual(cli_project._relativise("quoted %r" % inside, root), "quoted 'a/b'")
+        self.assertEqual(cli_project._relativise("in %s" % root, root), "in .")
+        self.assertEqual(cli_project._relativise("in %s." % root, root), "in ..")
+        self.assertEqual(cli_project._relativise("in %r" % root, root), "in '.'")
+        self.assertEqual(cli_project._relativise("(%s)" % (root + os.sep + "a"), root), "(a)")
+        self.assertEqual(cli_project._relativise("%s, x" % inside, root), "a/b, x")
+
+    def test_relativise_keeps_a_unc_root_intact(self):
+        from orchestrator import cli_project
+
+        root = "\\\\server\\share\\repo"
+        self.assertEqual(cli_project._relativise(root + "\\a\\b", root), "a/b")
+        self.assertEqual(cli_project._relativise(repr(root + "\\a"), root), "'a'")
+
+    def test_a_sibling_workspace_stays_absolute(self):
+        root = self.root()
+        sibling = root + "-ws"
+        self.addCleanup(shutil.rmtree, sibling, True)
+        self.global_config("workspace:\n  dir: %s\n" % sibling.replace("\\", "/"))
+        os.makedirs(os.path.join(sibling, "projects", "ghost"))
+        self.write_state("ghost", {})
+        payload = self.payload("project", "show", "--project", "ghost")
+        shown = self.ok("project", "show", "--project", "ghost")
+        self.assertIn(sibling.replace("\\", "/"), shown.replace("\\", "/"))
+        self.assertIn(sibling.replace("\\", "/"), payload["definition_dir"].replace("\\", "/"))
+
+    def test_an_unreadable_reason_has_no_absolute_path(self):
+        self.init("demo")
+        root = self.root()
+        reason = "reached through a link: %s" % repr(os.path.join(root, ".ai", "projects", "demo"))
+        bad = store.Unreadable("project.md", reason)
+        with mock.patch("orchestrator.cli_project._unreadable", return_value=[bad]):
+            payload = self.payload("project", "show")
+            text = self.ok("project", "show")
+        self.assertEqual(payload["unreadable"][0]["reason"], "reached through a link: '.ai/projects/demo'")
+        self.assertNotIn(root, text)
+        self.assertNotIn(root.replace("\\", "\\\\"), text)
+
+    def test_no_pid_is_shown(self):
+        self.init("demo")
+        self.new("t")
+        self.make_workflow("demo.t-1", {"a": in_flight_entry("implementer", dead_pid())})
+        self.write_state("demo", {"t": task_state({"kind": "confirmed", "at": T1}, entry("demo", "t"))})
+        payload = self.payload("project", "show")
+        self.assertEqual(payload["tasks"][0]["shown"], "no-activity")
+        self.assertNotIn("pid", json.dumps(payload))
+        self.assertNotIn("pid", self.ok("project", "show"))
+
+
+class TestReadOnly(_Case):
+    def setUp(self):
+        super().setUp()
+        self.init("demo")
+        self.new("e")
+        self.new("m")
+        self.make_workflow("demo.e-1", {"a": in_flight_entry("implementer", dead_pid())})
+        self.make_workflow("other")
+        with open(os.path.join(self.paths().workspace, "current.json"), "w", encoding="utf-8") as handle:
+            json.dump({"workflow": "other"}, handle)
+        self.write_state(
+            "demo",
+            {
+                "e": task_state({"kind": "confirmed", "at": T1}, entry("demo", "e")),
+                "m": task_state({"kind": "confirmed", "at": T1}, entry("demo", "m")),
+            },
+        )
+
+    def watched(self) -> Tuple[Any, Any]:
+        workspace = self.paths().workspace
+        files, times = snapshot(os.path.join(workspace, "workflows"))
+        for name in ("current.json", os.path.join("projects", "demo", "state.json")):
+            with open(os.path.join(workspace, name), "rb") as handle:
+                files[name] = handle.read()
+        return files, times
+
+    def test_show_changes_nothing(self):
+        before, times = self.watched()
+        runs: List[Tuple[str, ...]] = []
+        for _ in range(3):
+            runs += [("project", "show"), ("project", "show", "--json")]
+        runs += [
+            ("--workflow", "other", "project", "show"),
+            ("--workflow", "nothere", "project", "show"),
+        ]
+        for argv in runs:
+            with self.subTest(argv=argv):
+                self.ok(*argv)
+                after, after_times = self.watched()
+                self.assertEqual(after, before)
+                self.assertEqual(after_times, times)
+        self.set_env("DEV_ORCHESTRA_WORKFLOW", "fromenv")
+        self.ok("project", "show")
+        self.assertEqual(self.watched(), (before, times))
+        workflows = os.path.join(self.paths().workspace, "workflows")
+        for name in ("nothere", "fromenv", "demo.m-1"):
+            self.assertFalse(os.path.exists(os.path.join(workflows, name)), name)
+        payload = self.payload("project", "show")
+        shown = {task["id"]: (task["shown"], task["workflow"]["exists"]) for task in payload["tasks"]}
+        self.assertEqual(shown, {"e": ("no-activity", True), "m": ("running", False)})
+
+    def test_a_workflow_id_that_climbs_is_unreadable(self):
+        self.write_state(
+            "demo",
+            {
+                "e": task_state(
+                    {"kind": "confirmed", "at": T1}, {"id": "../x", "started_at": T2, "current": True}
+                )
+            },
+        )
+        before = snapshot(self.tmp)[0]
+        payload = self.payload("project", "show")
+        self.assertEqual([entry["subject"] for entry in payload["unreadable"]], ["state.json"])
+        self.assertEqual(snapshot(self.tmp)[0], before)
+
+
+if __name__ == "__main__":
+    unittest.main()

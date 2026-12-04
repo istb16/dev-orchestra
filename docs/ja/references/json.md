@@ -1,4 +1,4 @@
-<!-- translated-from: references/json.md sha256:858424b00638aae50feefc21ba578ed65bb366f6460b94a5e3006bbe46de018f -->
+<!-- translated-from: references/json.md sha256:595453f8527cc3a45a644f739c4f7b569f8b7f08797ae54b59086c4425ff3787 -->
 
 > この文書は [references/json.md](../../../references/json.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -46,6 +46,11 @@
   - [`workflow accept`](#workflow-accept)
   - [`workflow check-accepted`](#workflow-check-accepted)
   - [`summary`](#summary)
+- [Project](#projects)
+  - [`project init`](#project-init)
+  - [`project task new`](#project-task-new)
+  - [`project list`](#project-list)
+  - [`project show`](#project-show)
 
 <!-- contents: end -->
 
@@ -712,3 +717,75 @@ Object.
 | `skipped` | object | `refused`、`refused_by`、`design_refused`、`panel_reduced`。名前は `optimization report --json` と同じ。 |
 | `resume` | object | 新しいセッションでこのワークフローを続ける方法。`workflow`（id）、`argument`（`--workflow <id>`）、`env`（`{"DEV_ORCHESTRA_WORKFLOW": "<id>"}`）。ワークフローの id がないときは `null`。[新しいセッションで続ける](workflow.md#continuing-in-a-new-session) を参照。 |
 | `acceptance` | object or null | `status` と同じ。受け入れが記録されていなければ `null`。 |
+
+<a id="projects"></a>
+
+## Project
+
+試験的な機能です。これらのコマンドとキーは、今後のリリースで変わることがあります
+（[cli](cli.md#project)）。ここでのパスはリポジトリのルートからの相対パスで、区切りは `/` です。
+ただしリポジトリの外の `projects.dir` の下にあるものは絶対パスです。pid、プロセスの状態、期限、plan の
+ハッシュはどれも出しません。
+
+<a id="project-init"></a>
+
+### `project init`
+
+Object.
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | Project の id。 |
+| `title` | string | そのタイトル。 |
+| `created_at` | string | 作った時刻。 |
+| `project_file` | string | その `project.md`。 |
+| `definition_dir` | string | その定義のフォルダー。 |
+| `state_dir` | string | そのローカルの状態のフォルダー。ワークスペースの中です。 |
+| `definitions_in_workspace` | boolean | 定義がワークスペースに置かれているか（`projects.dir` がない）。 |
+
+<a id="project-task-new"></a>
+
+### `project task new`
+
+Object.
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | Project の id。 |
+| `task` | string | タスクの id。 |
+| `title` | string | そのタイトル。 |
+| `depends_on` | list of strings | 依存先。指定した順に、それぞれ 1 回ずつ。 |
+| `undefined_dependencies` | list of strings | そのうちまだ定義されていないもの。 |
+| `task_file` | string | その `tasks/<task-id>.md`。 |
+
+<a id="project-list"></a>
+
+### `project list`
+
+Object.
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `projects` | list | Project ごとに 1 つ、id の順。`id`、`title`、`status`（`ok`、`missing`、`no_definition`、`unsupported_format`、`unreadable`）、`tasks`（定義されている数）、`states`（保存された状態 `draft`、`ready`、`running`、`awaiting-acceptance`、`done`、`rejected`、`on-hold` のそれぞれにあるタスクの数。0 も含みます）、`drift` と `unreadable`（`project show` が並べる数）。 |
+| `definitions_dir` | string or null | 定義を置くフォルダー。途中のリンクで拒否されたときは `null`。 |
+| `definitions_in_workspace` | boolean | 定義がワークスペースに置かれているか。 |
+
+<a id="project-show"></a>
+
+### `project show`
+
+Object. 値のないものは `null` で、キーはどれも常に出ます。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | Project の id。 |
+| `title` | string | そのタイトル。`project.md` が読めなければ `""`。 |
+| `status` | string | `project list` と同じ。 |
+| `definition_dir` | string or null | その定義のフォルダー。 |
+| `state_file` | string or null | そのローカルの `state.json`。 |
+| `tasks` | list | 定義されたタスクごとに 1 つ、id の順。`id`、`title`、`state`（保存された状態）、`shown`（読むべき値。状態そのもの、または `waiting-for-answer`、`awaiting-report`、`no-activity`、`blocked`）、`depends_on`、`waiting_on`（`done` でない依存先。`draft` と `ready` のタスクのとき）、`milestone`、`issue`、`decision`（`kind` と `at`、または `null`）、`workflow`（現在のワークフロー、または `null`）、`workflows`（リンクされたすべてのワークフローの id）、`human`（あなたに求められていること、または `null`）、`next_command`、`hint`、`notes`（文字列のリスト）。`workflow` は `id`、`exists`、`in_flight` と `stalled_stages`（工程のリスト）、`plan_approval`（承認の状態、または `null`）、`plan_pending`、`questions_open`（数）、`verdict`（いまは常に `null`）、`status_command` を持ちます。 |
+| `next` | list | いま始められるタスク、id の順。`task`、`command`。 |
+| `waiting_on_human` | list | あなたを待っているタスク、id の順。`task`、`shown`、`action`。 |
+| `unreadable` | list | 読めなかったもの。`subject`（`project.md`、`tasks/<file>`、`state.json`）、`reason`、`task`（特定のタスクについてでなければ `""`）。 |
+| `drift` | list | 定義、ローカルの状態、ワークスペースが食い違うところ。`kind`、`subject`、`message`、`hint`。 |
+| `active` | object | 作業中のタスク。`record`（または `null`）と `problem`（なければ `""`）。 |

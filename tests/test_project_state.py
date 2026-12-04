@@ -1,0 +1,464 @@
+"""Each task's state, worked out from the definition and the local state (#435)."""
+
+from __future__ import annotations
+
+import unittest
+from typing import Any, Dict, Iterable, List, Optional
+
+import helpers  # noqa: F401 - puts scripts/ on the path
+
+from orchestrator import project_state as ps
+from orchestrator import project_store as store
+from orchestrator.project_workflows import WorkflowView
+
+T0 = "2026-12-01T00:00:00Z"
+T1 = "2026-12-02T00:00:00Z"
+T2 = "2026-12-03T00:00:00Z"
+T3 = "2026-12-04T00:00:00Z"
+#: 2026 in full-width digits, which ``\d`` would take.
+FULL_WIDTH = "".join(chr(0xFF10 + int(digit)) for digit in "2026") + "-12-02T00:00:00Z"
+
+
+def task(task_id: str, depends: Iterable[str] = (), title: str = "") -> store.Task:
+    return store.Task(task_id, title or task_id.upper(), tuple(depends), None, None, "")
+
+
+def project(*tasks: store.Task, unreadable: Iterable[store.Unreadable] = (), omitted=()) -> store.Project:
+    return store.Project(
+        "p", "P", T0, "", {t.id: t for t in tasks}, list(unreadable), "ok", {}, frozenset(omitted)
+    )
+
+
+def decision(kind: str, at: str = T1, **extra: Any) -> Dict[str, Any]:
+    return dict({"kind": kind, "at": at}, **extra)
+
+
+def entry(n: int = 1, started: str = T2, current: bool = True, task_id: str = "t", **extra: Any):
+    return dict({"id": "p.%s-%d" % (task_id, n), "started_at": started, "current": current}, **extra)
+
+
+def record(decided: Optional[Dict[str, Any]] = None, *workflows: Dict[str, Any]) -> Dict[str, Any]:
+    return {"workflows": list(workflows), "decision": decided, "decision_history": [], "results": []}
+
+
+def state(**records: Dict[str, Any]) -> store.StateRead:
+    tasks = {key.replace("_", "."): value for key, value in records.items()}
+    data = {"format": 0, "project": "p", "tasks": tasks}
+    return store.StateRead(data, "", True, frozenset(tasks))
+
+
+def view(
+    wf_id: str = "p.t-1",
+    in_flight=(),
+    stalled=(),
+    pending: bool = False,
+    questions: int = 0,
+    exists: bool = True,
+) -> WorkflowView:
+    return WorkflowView(
+        wf_id,
+        exists,
+        tuple(in_flight),
+        tuple(stalled),
+        pending,
+        "pending" if pending else "approved",
+        questions,
+        None,
+        "dev-orchestra --workflow %s status" % wf_id if exists else None,
+    )
+
+
+def one(tasks: List[ps.TaskView], task_id: str = "t") -> ps.TaskView:
+    [found] = [entry for entry in tasks if entry.id == task_id]
+    return found
+
+
+class TestStoredStates(unittest.TestCase):
+    def derive(self, rec, views=None, verdicts=None, extra=()):
+        return one(ps.derive(project(task("t"), *extra), state(t=rec), views or {}, verdicts))
+
+    def test_one_row_per_state(self):
+        busy = view(in_flight=["implementer"], stalled=["implementer"])
+        cases = [
+            (record(), {}, None, "draft", "draft"),
+            (record(decision("confirmed")), {}, None, "ready", "ready"),
+            (record(decision("confirmed"), entry()), {}, None, "running", "running"),
+            (record(decision("confirmed"), entry(reported_at=T3)), {}, None, "awaiting-acceptance", None),
+            (record(decision("accepted")), {}, None, "done", "done"),
+            (record(decision("rejected")), {}, None, "rejected", "rejected"),
+            (record(decision("held")), {}, None, "on-hold", "on-hold"),
+            (record(decision("confirmed"), entry()), {"p.t-1": busy}, None, "running", "no-activity"),
+            (
+                record(decision("confirmed"), entry()),
+                {"p.t-1": view()},
+                {"p.t-1": ps.STOP_AND_REPORT},
+                "running",
+                "awaiting-report",
+            ),
+            (
+                record(decision("confirmed"), entry()),
+                {"p.t-1": view(pending=True)},
+                None,
+                "running",
+                "waiting-for-answer",
+            ),
+        ]
+        for rec, views, verdicts, stored, shown in cases:
+            with self.subTest(stored=stored, shown=shown):
+                found = self.derive(rec, views, verdicts)
+                self.assertEqual(found.state, stored)
+                self.assertEqual(found.shown, shown or stored)
+
+    def test_blocked_is_shown_over_ready_only(self):
+        tasks = ps.derive(project(task("t", ["d"]), task("d")), state(t=record(decision("confirmed"))), {})
+        found = one(tasks)
+        self.assertEqual((found.state, found.shown, found.waiting_on), ("ready", "blocked", ("d",)))
+        self.assertIsNone(found.workflow)
+        self.assertIsNone(found.as_json()["workflow"])
+
+    def test_only_running_gets_the_running_display_states(self):
+        everything = view(in_flight=["x"], stalled=["x"], pending=True, questions=2)
+        verdicts = {"p.t-1": ps.STOP_AND_REPORT}
+        rows = {
+            "draft": record(None, entry()),
+            "ready": record(decision("resumed", T3), entry(started=T2)),
+            "awaiting-acceptance": record(decision("confirmed"), entry(reported_at=T3)),
+            "done": record(decision("accepted"), entry()),
+            "rejected": record(decision("rejected"), entry()),
+            "on-hold": record(decision("held"), entry()),
+        }
+        for stored, rec in rows.items():
+            with self.subTest(state=stored):
+                found = self.derive(rec, {"p.t-1": everything}, verdicts)
+                self.assertEqual((found.state, found.shown), (stored, stored))
+        with self.subTest(state="ready, unmet dependency"):
+            tasks = ps.derive(
+                project(task("t", ["d"]), task("d")),
+                state(t=rows["ready"]),
+                {"p.t-1": everything},
+                verdicts,
+            )
+            self.assertEqual((one(tasks).state, one(tasks).shown), ("ready", "blocked"))
+
+    def test_sent_back_without_a_workflow_is_running(self):
+        found = self.derive(record(decision("sent-back")))
+        self.assertEqual(found.state, "running")
+        self.assertIn("sent back; no workflow linked since", found.notes)
+
+    def test_held_and_rejected_keep_their_state_over_a_stage_in_flight(self):
+        busy = {"p.t-1": view(in_flight=["implementer"])}
+        for kind, stored in (("held", "on-hold"), ("rejected", "rejected")):
+            with self.subTest(kind=kind):
+                found = self.derive(record(decision(kind), entry()), busy)
+                self.assertEqual((found.state, found.shown), (stored, stored))
+
+    def test_blocked_applies_only_to_ready(self):
+        tasks = ps.derive(
+            project(task("r", ["d"]), task("f", ["d"]), task("d")),
+            state(r=record(decision("confirmed"), entry(task_id="r"))),
+            {},
+        )
+        self.assertEqual((one(tasks, "r").state, one(tasks, "r").shown), ("running", "running"))
+        draft = one(tasks, "f")
+        self.assertEqual((draft.state, draft.shown, draft.waiting_on), ("draft", "draft", ("d",)))
+
+
+class TestTimes(unittest.TestCase):
+    def derive(self, rec) -> ps.TaskView:
+        return one(ps.derive(project(task("t")), state(t=rec), {}))
+
+    def test_linked_before_the_confirmation_is_ready_and_at_it_running(self):
+        self.assertEqual(self.derive(record(decision("confirmed", T2), entry(started=T1))).state, "ready")
+        self.assertEqual(self.derive(record(decision("confirmed", T2), entry(started=T2))).state, "running")
+
+    def test_a_workflow_linked_after_the_decision_is_running_whenever_it_began(self):
+        """``started_at`` is the link time: a workflow begun earlier and linked later counts as started."""
+        found = self.derive(record(decision("confirmed", T1), entry(started=T2)))
+        self.assertEqual(found.state, "running")
+
+    def test_resumed_reports(self):
+        old = record(decision("resumed", T2), entry(started=T2, reported_at=T1))
+        self.assertEqual(self.derive(old).state, "running")
+        same = record(decision("resumed", T2), entry(started=T2, reported_at=T2))
+        self.assertEqual(self.derive(same).state, "awaiting-acceptance")
+
+    def test_a_report_in_the_second_of_a_send_back_is_still_running(self):
+        same = record(decision("sent-back", T2), entry(started=T1, reported_at=T2))
+        self.assertEqual(self.derive(same).state, "running")
+        later = record(decision("sent-back", T2), entry(started=T1, reported_at=T3))
+        self.assertEqual(self.derive(later).state, "awaiting-acceptance")
+
+    def test_a_report_on_an_entry_that_is_not_current_is_ignored(self):
+        rec = record(decision("confirmed"), entry(1, current=False, reported_at=T3), entry(2))
+        self.assertEqual(self.derive(rec).state, "running")
+
+    def test_malformed_times(self):
+        bad = FULL_WIDTH
+        cases = [
+            (
+                record(decision("confirmed", "yesterday")),
+                "draft",
+                "the decision is ignored and the task reads as draft: decision at 'yesterday' is not a time "
+                "YYYY-MM-DDTHH:MM:SSZ",
+            ),
+            (
+                record(decision("confirmed"), entry(started=bad)),
+                "ready",
+                "workflow 'p.t-1': started_at %r is not a time YYYY-MM-DDTHH:MM:SSZ; the entry counts as "
+                "not linked" % bad,
+            ),
+            (
+                record(decision("confirmed"), entry(reported_at=T3 + "\n")),
+                "running",
+                "workflow 'p.t-1': reported_at %r is not a time YYYY-MM-DDTHH:MM:SSZ; the report is ignored"
+                % (T3 + "\n"),
+            ),
+        ]
+        for rec, stored, note in cases:
+            with self.subTest(stored=stored):
+                found = self.derive(rec)
+                self.assertEqual(found.state, stored)
+                self.assertIn(note, found.notes)
+                read = state(t=rec)
+                [extra] = ps.extra_unreadable(project(task("t")), read)
+                self.assertEqual((extra.subject, extra.task), (store.STATE_FILE, "t"))
+
+    def test_full_width_digits_and_a_trailing_newline_are_not_times(self):
+        for value in (FULL_WIDTH, T1 + "\n", "2026-12-02 00:00:00Z", T1 + " "):
+            with self.subTest(value=value):
+                self.assertFalse(ps.is_stamp(value))
+                self.assertTrue(ps.decision_problem(decision("confirmed", value)))
+
+    def test_a_malformed_kind_is_draft(self):
+        found = self.derive(record(decision("approved"), entry()))
+        self.assertEqual(found.state, "draft")
+        self.assertIsNone(found.decision)
+
+    def test_several_current_entries_get_a_note(self):
+        found = self.derive(record(decision("confirmed"), entry(1), entry(2)))
+        self.assertEqual(found.workflow, None)
+        self.assertIn("2 workflows are marked current; the last one is used", found.notes)
+        self.assertEqual(found.workflows, ("p.t-1", "p.t-2"))
+
+
+class TestReadyAfterAResume(unittest.TestCase):
+    """A task resumed while its old workflow stays linked."""
+
+    def derive(self, rec, views) -> ps.TaskView:
+        return one(ps.derive(project(task("t")), state(t=rec), views))
+
+    def rec(self):
+        return record(decision("resumed", T3), entry(started=T1))
+
+    def test_a_stalled_old_stage_does_not_hold_it_back(self):
+        found = self.derive(self.rec(), {"p.t-1": view(in_flight=["implementer"], stalled=["implementer"])})
+        self.assertEqual(found.shown, "ready")
+        self.assertTrue(found.next_command)
+        self.assertTrue(any("dev-orchestra --workflow p.t-1 status" in note for note in found.notes))
+
+    def test_a_live_old_stage_holds_it_back(self):
+        found = self.derive(self.rec(), {"p.t-1": view(in_flight=["implementer"])})
+        self.assertEqual(found.shown, "ready")
+        self.assertIsNone(found.next_command)
+        self.assertIn("workflow p.t-1 still has implementer running; wait for it or report it", found.notes)
+        self.assertEqual(ps.next_tasks([found]), [])
+
+    def test_an_unreadable_state_holds_it_back_without_a_running_note(self):
+        unknown = view()._replace(activity_unknown=True)
+        found = self.derive(self.rec(), {"p.t-1": unknown})
+        self.assertEqual(found.shown, "ready")
+        self.assertIsNone(found.next_command)
+        self.assertEqual(ps.next_tasks([found]), [])
+        self.assertFalse(any("still has" in note for note in found.notes))
+
+    def test_nothing_in_flight(self):
+        found = self.derive(self.rec(), {"p.t-1": view()})
+        self.assertEqual(found.next_command, "project task start t --project p")
+        self.assertIn(
+            "workflow p.t-1 (from before the resumed) stays linked; starting makes a new one", found.notes
+        )
+
+    def test_an_older_entry_that_is_not_current_is_ignored(self):
+        rec = record(decision("resumed", T3), entry(1, started=T0, current=False))
+        found = self.derive(rec, {"p.t-1": view(in_flight=["implementer"])})
+        self.assertEqual(found.next_command, "project task start t --project p")
+        self.assertEqual(found.notes, ())
+
+
+class TestPriority(unittest.TestCase):
+    def shown(self, the_view, verdict=None) -> str:
+        rec = record(decision("confirmed"), entry())
+        verdicts = {"p.t-1": verdict} if verdict else None
+        return one(ps.derive(project(task("t")), state(t=rec), {"p.t-1": the_view}, verdicts)).shown
+
+    def test_order(self):
+        stop = ps.STOP_AND_REPORT
+        self.assertEqual(
+            self.shown(view(stalled=["x"], in_flight=["x"], pending=True), stop), "waiting-for-answer"
+        )
+        self.assertEqual(self.shown(view(questions=1), stop), "waiting-for-answer")
+        self.assertEqual(self.shown(view(stalled=["x"], in_flight=["x"]), stop), "awaiting-report")
+        self.assertEqual(self.shown(view(stalled=["x"], in_flight=["x"])), "no-activity")
+        self.assertEqual(self.shown(view(in_flight=["x"])), "running")
+
+    def test_a_running_task_gets_the_status_hint(self):
+        rec = record(decision("confirmed"), entry())
+        found = one(ps.derive(project(task("t")), state(t=rec), {"p.t-1": view()}))
+        self.assertIn("dev-orchestra --workflow p.t-1 status", found.hint or "")
+        payload = found.as_json()["workflow"]
+        self.assertIsNone(payload["verdict"])
+        self.assertEqual(payload["status_command"], "dev-orchestra --workflow p.t-1 status")
+
+
+class TestDependencies(unittest.TestCase):
+    def found(self, the_project, **records) -> ps.TaskView:
+        records.setdefault("t", record(decision("confirmed")))
+        return one(ps.derive(the_project, state(**records), {}))
+
+    def test_each_unmet_dependency_blocks(self):
+        bad = store.Unreadable("tasks/u.md", "not UTF-8", "u")
+        cases = {
+            "unaccepted": (
+                project(task("t", ["d"]), task("d")),
+                {"d": record(decision("confirmed"), entry(task_id="d"))},
+            ),
+            "rejected": (project(task("t", ["d"]), task("d")), {"d": record(decision("rejected"))}),
+            "undefined": (project(task("t", ["z"])), {}),
+            "unreadable": (project(task("t", ["u"]), unreadable=[bad]), {}),
+            "omitted": (project(task("t", ["o"]), omitted=["o"]), {}),
+        }
+        for name, (the_project, records) in cases.items():
+            with self.subTest(case=name):
+                found = self.found(the_project, **records)
+                self.assertEqual(found.shown, "blocked")
+                self.assertEqual(len(found.waiting_on), 1)
+
+    def test_a_cycle_blocks_even_when_accepted(self):
+        the_project = project(task("t", ["a"]), task("a", ["b"]), task("b", ["a"]))
+        found = self.found(the_project, a=record(decision("accepted")), b=record(decision("accepted")))
+        self.assertEqual((found.shown, found.waiting_on), ("blocked", ("a",)))
+
+    def test_a_task_that_depends_on_itself_is_blocked(self):
+        the_project = project(task("s", ["s"]))
+        [found] = ps.derive(the_project, state(s=record(decision("confirmed"))), {})
+        self.assertEqual((found.shown, found.waiting_on), ("blocked", ("s",)))
+
+    def test_a_longer_cycle_and_a_task_that_reaches_it(self):
+        the_project = project(task("t", ["a"]), task("a", ["b"]), task("b", ["c"]), task("c", ["a"]))
+        accepted = {key: record(decision("accepted")) for key in ("a", "b", "c")}
+        views = {
+            v.id: v for v in ps.derive(the_project, state(t=record(decision("confirmed")), **accepted), {})
+        }
+        self.assertEqual((views["t"].shown, views["t"].waiting_on), ("blocked", ("a",)))
+
+    def test_an_accepted_self_dependency_still_blocks_its_dependent(self):
+        the_project = project(task("t", ["s"]), task("s", ["s"]))
+        views = {
+            v.id: v
+            for v in ps.derive(
+                the_project, state(t=record(decision("confirmed")), s=record(decision("accepted"))), {}
+            )
+        }
+        self.assertEqual((views["t"].shown, views["t"].waiting_on), ("blocked", ("s",)))
+
+    def test_a_done_dependency_is_met(self):
+        found = self.found(project(task("t", ["d"]), task("d")), d=record(decision("accepted")))
+        self.assertEqual((found.shown, found.waiting_on), ("ready", ()))
+
+
+class TestLists(unittest.TestCase):
+    def test_next_and_the_human_list(self):
+        the_project = project(task("a"), task("b"), task("c"), task("d"), task("e"), task("f"))
+        read = state(
+            a=record(),
+            b=record(decision("confirmed")),
+            c=record(decision("confirmed"), entry(task_id="c", reported_at=T3)),
+            d=record(decision("held")),
+            e=record(decision("rejected")),
+            f=record(decision("confirmed"), entry(task_id="f")),
+        )
+        views = {"p.f-1": view("p.f-1", questions=1)}
+        tasks = ps.derive(the_project, read, views)
+        self.assertEqual(ps.next_tasks(tasks), [{"task": "b", "command": "project task start b --project p"}])
+        self.assertEqual(
+            ps.waiting_on_human(tasks),
+            [
+                {"task": "a", "shown": "draft", "action": "confirm the task"},
+                {"task": "c", "shown": "awaiting-acceptance", "action": "accept, reject or send back"},
+                {"task": "d", "shown": "on-hold", "action": "resume or reject"},
+                {"task": "e", "shown": "rejected", "action": "resume, or leave it"},
+                {
+                    "task": "f",
+                    "shown": "waiting-for-answer",
+                    "action": "answer the plan approval or design questions in workflow p.f-1",
+                },
+            ],
+        )
+
+    def test_a_draft_with_a_linked_workflow_says_so(self):
+        found = one(ps.derive(project(task("t")), state(t=record(None, entry())), {}))
+        self.assertIn("workflow p.t-1 is linked but the task is not confirmed", found.notes)
+
+
+class TestChecks(unittest.TestCase):
+    def test_decision_problem(self):
+        for good in (None, decision("confirmed"), decision("sent-back", T3, reason="x")):
+            with self.subTest(good=good):
+                self.assertEqual(ps.decision_problem(good), "")
+        for bad in ("confirmed", [], {"kind": "confirmed"}, decision("nope"), decision("held", "2026-12-01")):
+            with self.subTest(bad=bad):
+                self.assertTrue(ps.decision_problem(bad))
+
+    def test_workflow_entry_problem(self):
+        for good in (entry(), entry(reported_at=T3)):
+            with self.subTest(good=good):
+                self.assertEqual(ps.workflow_entry_problem(good), "")
+        for bad in ("x", entry(started="now"), entry(reported_at=None), entry(reported_at=T3 + "\n")):
+            with self.subTest(bad=bad):
+                self.assertTrue(ps.workflow_entry_problem(bad))
+
+    def test_extra_unreadable_is_empty_for_an_unreadable_state(self):
+        read = store.StateRead(store.default_state("p"), "state.json is not valid JSON", True)
+        self.assertEqual(ps.extra_unreadable(project(task("t")), read), [])
+
+
+class TestOutputSafety(unittest.TestCase):
+    def test_plain(self):
+        self.assertEqual(ps.plain("a\x1bb\nc"), "a?b?c")
+        self.assertEqual(len(ps.plain("x" * 300)), 200)
+        self.assertEqual(ps.plain(5), "5")
+        for code in (0x2028, 0x2029, 0x200E, 0x200F, 0x202A, 0x202E, 0x2066, 0x2069):
+            with self.subTest(code=hex(code)):
+                self.assertEqual(ps.plain("a%sb" % chr(code)), "a?b")
+        self.assertEqual(ps.plain(["a\n"]), "['a\\n']")
+
+    def test_as_json_cuts_the_decision(self):
+        rec = record(decision("confirmed", T1, reason="ok", by="user"))
+        payload = one(ps.derive(project(task("t")), state(t=rec), {})).as_json()
+        self.assertEqual(payload["decision"], {"kind": "confirmed", "at": T1})
+        self.assertEqual(
+            sorted(payload),
+            sorted(
+                [
+                    "id",
+                    "title",
+                    "state",
+                    "shown",
+                    "depends_on",
+                    "waiting_on",
+                    "milestone",
+                    "issue",
+                    "decision",
+                    "workflow",
+                    "workflows",
+                    "human",
+                    "next_command",
+                    "hint",
+                    "notes",
+                ]
+            ),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

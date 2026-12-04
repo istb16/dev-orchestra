@@ -1,4 +1,4 @@
-<!-- translated-from: references/cli.md sha256:74e425d7e7672251f12868d7e1e074fffa2cab9e7e2928a8694e47487d26f0cc -->
+<!-- translated-from: references/cli.md sha256:b7bb8e30d179a77bd2bce9e93bd0c11da701c221093ae0d3616c30b75675e3d1 -->
 
 > この文書は [references/cli.md](../../../references/cli.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -29,6 +29,7 @@
 - [progress](#progress)
 - [workflow](#workflow)
 - [state / summary](#state--summary)
+- [project](#project)
 - [環境変数](#environment-variables)
 - [トラブルシューティング](#troubleshooting)
 
@@ -67,7 +68,8 @@ Microsoft Store のエイリアスだからです。
 `jobs show`, `jobs wait`, `units status`, `units merge`, `budget show`,
 `tokens show`, `optimization report`, `progress record`, `workflow list`,
 `workflow show`, `workflow accept`, `workflow check-accepted`, `status`,
-`summary`.
+`summary`, `project init`, `project task new`, `project list`,
+`project show`.
 <!-- json-commands: end -->
 ほかのコマンドは何かを変えて、うまくいったかどうかだけを伝えます。それは終了コードで分かります。
 結果は対応する確認用のコマンドで読んでください（`review triage` のあとは `review show`、
@@ -1319,6 +1321,44 @@ stderr に一度だけ知らせます。実行中のステージがあるワー�
 | `state show [--json]` | このプロジェクトで記録されたステージのイベントを表示します。 |
 | `state record <stage> <status> [--detail k=v …]` | ステージの結果を追記します（`run` を通して実行されないステージ用）。`state record test ok\|failed` はレビューゲートが読むものです。再テストも同じ方法で記録してください。`test` と `re-test` の status は `ok` か `failed` だけで、それ以外は拒否します（exit 2）。ゲートはほかの語を合格と読んでしまうためです。`--detail` でイベント自身の欄である `stage`、`status`、`at` は指定できません（exit 2）。`review.start_before_tests` がオンのとき、`test` と `re-test` の結果は作業ツリーを git の tree オブジェクトにした `tree` も記録し、これも `--detail` では指定できません（exit 2）。ステージ `workflow_acceptance` は拒否します（exit 2）。受け入れを記録するのは `workflow accept` だけです。 |
 | `summary [--json]` | 実行終了時のステージとモデルのサマリーを表示します。plan が承認されていれば `design_approval` も含みます。`--json` は `stages`、`counts`、`tokens` に加えて、テキストに出る内容を持ちます（[json](json.md#summary)）。効いている常設の指示があるときだけ、それを 1 件ずつ字下げした行で並べる `Instructions:` のブロックを出します。`--json` には `instructions` が常に入ります。受け入れが記録されていれば、`Workflow:` の下に `accepted` 行が `tree <id>, working tree matches`、`changed (N file(s))` または `not comparable` と出て、`--json` には `acceptance` が入ります。コードレビューが 1 回終わっていて受け入れが未記録のワークフローでは、`Resume:` の直前に `Acceptance: not recorded -- on the user's yes, workflow accept --note "<their words>"; before a merge, workflow check-accepted <rev>` の 1 行が出ます。コードレビューのないワークフローのテキストは変わらず、`--json` もこの行では変わりません。 |
+
+<a id="project"></a>
+
+## project
+
+試験的な機能です。コマンド、その出力、書き込むファイルは、今後のリリースで変わることがあります。
+Project は、ひとつの目標をタスクに分けたものです。その定義（`project.md` と、タスクごとに 1 つの
+`tasks/<task-id>.md`）は `<workspace>/projects/<id>/` に置かれ、`projects.dir` を設定したときはそこに
+置かれます。Project のローカルの `state.json` は常にワークスペースに残ります。`project init` と
+`project task new` は定義を書き、`project list` と `project show` は読むだけです。どれもワークフローの
+ファイルや `current.json` は書かず、グローバルの `--workflow` も使いません。Project は `--project` で
+指定し、Project がちょうど 1 つのときは省略できます。
+
+| コマンド | 説明 |
+| --- | --- |
+| `project init <id> [--title <text>] [--json]` | 新しい Project の `project.md` を作ります。中身はタイトル（デフォルトは id）、`created_at`、`## Goal` と `## Roadmap` を持つ本文です。無効な id、定義かローカルの状態がすでにある id、`config validate` が拒否する設定では、何も書かずに拒否します（exit 2）。定義がワークスペースに置かれている間（`projects.dir` がないとき）は、`--json` の有無にかかわらず、stderr に 1 行 `note: the definition is in <dir>/; deleting the workspace (<workspace.dir>) deletes it. Set projects.dir to keep definitions elsewhere (config set projects.dir <dir>).` を出します。`--json`: [json](json.md#project-init)。 |
+| `project list [--json]` | ここにあるすべての Project を、状態、保存された状態ごとのタスクの数、`project show` が並べるずれと読めないものの数とともに表示します。ワークフローについては、`workflow list` と同じく一覧だけを読みます。`--json`: [json](json.md#project-list)。 |
+| `project show [--project <id>] [--json]` | 各タスクの状態、次に始められるタスク（`project task start <task-id> --project <id>` を添えて）、あなたを待っているタスクとその内容、読めなかったファイルと記録、定義・ローカルの状態・ワークスペースの間のずれを表示します。リンクされたワークフローは厳密に読むだけです。`--json`: [json](json.md#project-show)。 |
+| `project task new <task-id> [--project <id>] [--title <text>] [--depends-on <task-id>]... [--json]` | `tasks/<task-id>.md` を加えます。中身はタイトル（デフォルトは id）、`depends_on`、`## What and why` と `## Done when` を持つ本文です。`--depends-on` は 1 回に 1 つのタスクを取ります。繰り返して指定し、2 回挙げたタスクは 1 つにまとめます。まだ定義されていない依存先も受け付け、stderr に `note:` を 1 行出します。定義されるまではずれとして表示されます。知らない Project、`project.md` が読めないか別の形式の Project、無効な id、すでにある（またはファイルが読めなかった）タスク、自分自身に依存するタスク、`config validate` が拒否する設定では、何も書かずに拒否します（exit 2）。`--json`: [json](json.md#project-task-new)。 |
+
+各タスクには、定義と `state.json` だけから決まる保存された `state` があります。`draft`（未確認）、
+`ready`（確認済みで、そのあとワークフローが始まっていない）、`running`、`awaiting-acceptance`（報告済み）、
+`done`（受け入れ済み）、`rejected`、`on-hold` です。`shown` は読むべき値で、ふつうは同じですが、
+`running` のタスクは、そのワークフローに保留中の plan 承認か未回答の design の質問があれば
+`waiting-for-answer`、`status` が止めて報告するよう言っていれば `awaiting-report`、プロセスがもういないか
+期限を大きく過ぎたステージが実行中のままなら `no-activity` と表示します。`ready` のタスクは、依存先の
+どれかが `done` でない間（受け入れられていない、却下された、定義されていない、読めない、循環している）は
+`blocked` と表示します。`awaiting-report` はまだ判定していません。代わりに、実行中のタスクには
+`dev-orchestra --workflow <id> status` で確かめるようにというヒントが付きます。古いワークフローで生きている
+ステージがまだ動いているタスクは、その実行が終わるまで次の候補に挙げません。`state.json` の使えない記録
+（知らない種類の決定や、`YYYY-MM-DDTHH:MM:SSZ` の形でない時刻）は使いません。タスクのメモに理由が出て、
+読めないものとして並びます。
+
+終了コード: `0`。`project list` や `project show` がずれ、読めないファイル、見つからない定義を見つけたときも
+`0` です。`2` は拒否、知らないか無効な `--project`、Project が 1 つもないとき、`--project` を省略して
+Project が複数あるとき（それぞれを並べます）です。テキストの出力では、ファイルから読んだ値はどれも制御文字を
+`?` にし、200 文字で切ります。パスはリポジトリのルートからの相対パスで、リポジトリの外の `projects.dir` だけは
+例外です。
 
 <a id="environment-variables"></a>
 

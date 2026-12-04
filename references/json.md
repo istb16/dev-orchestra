@@ -40,6 +40,11 @@
   - [`workflow accept`](#workflow-accept)
   - [`workflow check-accepted`](#workflow-check-accepted)
   - [`summary`](#summary)
+- [Projects](#projects)
+  - [`project init`](#project-init)
+  - [`project task new`](#project-task-new)
+  - [`project list`](#project-list)
+  - [`project show`](#project-show)
 
 <!-- contents: end -->
 
@@ -686,3 +691,65 @@ Object.
 | `skipped` | object | `refused`, `refused_by`, `design_refused`, `panel_reduced`, named as `optimization report --json` names them. |
 | `resume` | object | How a new session continues this workflow: `workflow` (the id), `argument` (`--workflow <id>`), `env` (`{"DEV_ORCHESTRA_WORKFLOW": "<id>"}`); `null` without a workflow id -- see [Continuing in a new session](workflow.md#continuing-in-a-new-session). |
 | `acceptance` | object or null | As in `status`; `null` when no acceptance is recorded. |
+
+## Projects
+
+Experimental: these commands and their keys may change in a later release
+([cli](cli.md#project)). A path here is relative to the repository root, with
+`/` separators, except one under a `projects.dir` outside the repository,
+which is absolute. No pid, process state, deadline or plan hash is printed.
+
+### `project init`
+
+Object.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | The Project's id. |
+| `title` | string | Its title. |
+| `created_at` | string | When it was created. |
+| `project_file` | string | Its `project.md`. |
+| `definition_dir` | string | The folder of its definition. |
+| `state_dir` | string | The folder of its local state, in the workspace. |
+| `definitions_in_workspace` | boolean | Whether the definition is kept in the workspace (no `projects.dir`). |
+
+### `project task new`
+
+Object.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | The Project's id. |
+| `task` | string | The task's id. |
+| `title` | string | Its title. |
+| `depends_on` | list of strings | Its dependencies, in the order given, each once. |
+| `undefined_dependencies` | list of strings | Those not defined yet. |
+| `task_file` | string | Its `tasks/<task-id>.md`. |
+
+### `project list`
+
+Object.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `projects` | list | One entry per Project, by id: `id`, `title`, `status` (`ok`, `missing`, `no_definition`, `unsupported_format` or `unreadable`), `tasks` (how many are defined), `states` (each stored state, `draft`, `ready`, `running`, `awaiting-acceptance`, `done`, `rejected` and `on-hold`, with how many tasks are in it, zeros included), `drift` and `unreadable` (how many entries `project show` lists). |
+| `definitions_dir` | string or null | The folder the definitions are kept in; `null` when a link on the way refuses it. |
+| `definitions_in_workspace` | boolean | Whether the definitions are kept in the workspace. |
+
+### `project show`
+
+Object. An entry with no value has `null`; every key is always printed.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | The Project's id. |
+| `title` | string | Its title; `""` when its `project.md` could not be read. |
+| `status` | string | As in `project list`. |
+| `definition_dir` | string or null | The folder of its definition. |
+| `state_file` | string or null | Its local `state.json`. |
+| `tasks` | list | One entry per defined task, by id: `id`, `title`, `state` (the stored state), `shown` (what to read: the state, or `waiting-for-answer`, `awaiting-report`, `no-activity` or `blocked`), `depends_on`, `waiting_on` (the dependencies not `done`, for a `draft` or `ready` task), `milestone`, `issue`, `decision` (`kind` and `at`, or `null`), `workflow` (the current workflow, or `null`), `workflows` (the ids of every linked workflow), `human` (what you are asked to do, or `null`), `next_command`, `hint` and `notes` (list of strings). `workflow` holds `id`, `exists`, `in_flight` and `stalled_stages` (lists of stages), `plan_approval` (the approval state, or `null`), `plan_pending`, `questions_open` (how many), `verdict` (always `null` for now) and `status_command`. |
+| `next` | list | The tasks that can start now, by id: `task`, `command`. |
+| `waiting_on_human` | list | The tasks waiting on you, by id: `task`, `shown`, `action`. |
+| `unreadable` | list | What could not be read: `subject` (`project.md`, `tasks/<file>` or `state.json`), `reason`, `task` (`""` when it is about no one task). |
+| `drift` | list | Where the definition, the local state and the workspace disagree: `kind`, `subject`, `message`, `hint`. |
+| `active` | object | The task being worked on: `record` (or `null`) and `problem` (`""` when there is none). |

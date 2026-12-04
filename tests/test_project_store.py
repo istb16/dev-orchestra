@@ -272,6 +272,22 @@ class TestDefinitions(_Case):
         self.assertEqual([entry.subject for entry in project.unreadable], ["project.md"])
         self.assertEqual(sorted(project.tasks), ["t"])
 
+    def test_a_project_file_that_does_not_parse_is_unreadable(self):
+        paths = self.paths()
+        self.definition(paths)
+        cases = {
+            "no front matter": "no front matter\n",
+            "another id": "---\nformat: 0\nid: other\ntitle: T\n---\n",
+            "bad title": "---\nformat: 0\nid: p\ntitle: [unclosed\n---\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                self.put(paths.project_file("p"), text)
+                project = store.load_project(paths, "p")
+                self.assertEqual(project.status, "unreadable")
+                self.assertEqual([entry.subject for entry in project.unreadable], ["project.md"])
+                self.assertEqual(sorted(project.tasks), ["t"])
+
     def test_round_trip_with_and_without_pyyaml(self):
         backends: List[Tuple[str, Any]] = [("fallback", None)]
         if miniyaml._pyyaml is not None:
@@ -516,9 +532,20 @@ class TestLocate(_Case):
         self.link(os.path.join(shared, "q"), os.path.join(self.tmp, "elsewhere"))
         project = store.load_project(paths, "q")
         self.assertIn("reached through a link", project.unreadable[0].reason)
+        self.assertNotIn(self.tmp, project.unreadable[0].reason)
         with self.assertRaises(ProjectError):
             store.write_project(paths, "q", "Q")
         self.assertEqual(os.listdir(os.path.join(self.tmp, "elsewhere")), [])
+
+    def test_a_real_path_that_escapes_names_no_absolute_path(self):
+        base = os.path.join(self.tmp, "base")
+        os.makedirs(base)
+        self.link(os.path.join(base, "q"), os.path.join(self.tmp, "elsewhere"))
+        with mock.patch.object(ws, "linked_on_path", return_value=False):
+            with self.assertRaises(ProjectError) as raised:
+                store._contained(base, ["q", "x"])
+        self.assertIn("reached through a link", str(raised.exception))
+        self.assertNotIn(self.tmp, str(raised.exception))
 
     def test_a_projects_dir_that_climbs_and_returns_is_inside(self):
         """``docs/../defs`` is ``defs``: it takes the in-repository row, links on it included."""
