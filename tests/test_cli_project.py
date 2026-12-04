@@ -585,9 +585,10 @@ class TestPaths(_Case):
 
     def test_an_unreadable_reason_has_no_absolute_path(self):
         self.init("demo")
-        # The root the CLI sees: its working directory is the real path (on
-        # macOS /private/var, not the /var link the temporary folder was made under).
-        root = os.path.realpath(self.root())
+        # The root the CLI sees, read from the working directory as the CLI
+        # reads it: on macOS that is /private/var, not the /var link the
+        # temporary folder was made under; on Windows it keeps short names.
+        root = config_mod.load(os.getcwd(), validate_result=False).root
         reason = "reached through a link: %s" % repr(os.path.join(root, ".ai", "projects", "demo"))
         bad = store.Unreadable("project.md", reason)
         with mock.patch("orchestrator.cli_project._unreadable", return_value=[bad]):
