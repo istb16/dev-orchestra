@@ -25,6 +25,7 @@ from .cli_config import (
     _add_reviewer_parsers,
 )
 from .cli_hooks import _add_hooks_parsers
+from .cli_project import _add_project_parsers
 from .cli_review import _add_review_parsers
 from .cli_run import _add_run_parser
 from .cli_state import (
@@ -100,6 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_workflow_parsers(subparsers)
     _add_status_parser(subparsers)
     _add_summary_parser(subparsers)
+    _add_project_parsers(subparsers)
 
     return parser
 

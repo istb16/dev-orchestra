@@ -14,7 +14,8 @@ and a problem makes that one file unreadable, with a reason built here, so
 the rest of the Project still loads. Nothing is created by a read; a write
 into the workspace makes sure the workspace is git-ignored first.
 
-No command calls this yet; later releases build on it.
+The ``project`` commands (``cli_project``) call it; later releases build
+on it.
 """
 
 from __future__ import annotations
@@ -222,11 +223,14 @@ def _contained(base: str, parts: Iterable[str]) -> str:
     is a path whose real location is not under ``base``'s.
     """
     steps = list(parts)
+    # The reason names the steps below ``base`` only: an absolute path would be cut
+    # to 60 characters, and would put the repository's location in the output.
+    named = shown("/".join(steps))
     if ws.linked_on_path(base, steps):
-        raise ProjectError("reached through a link: %s" % shown(os.path.join(base, *steps)))
+        raise ProjectError("reached through a link: %s" % named)
     path = os.path.join(base, *steps)
     if not config_trust.within(os.path.realpath(base), os.path.realpath(path)):
-        raise ProjectError("reached through a link: %s" % shown(path))
+        raise ProjectError("reached through a link: %s" % named)
     return path
 
 
@@ -660,6 +664,7 @@ def load_project(paths: Paths, project_id: str) -> Project:
             front, body = _parse_project(project_id, _decode(data))
         except ProjectError as exc:
             unreadable.append(Unreadable(PROJECT_FILE, str(exc)))
+            cannot_read = True
         else:
             fmt = front.get("format")
             if not (type(fmt) is int and fmt == FORMAT):

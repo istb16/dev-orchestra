@@ -131,6 +131,10 @@ commands:
   - workflow check-accepted
   - status
   - summary
+  - project init
+  - project list
+  - project show
+  - project task new
 
 artifacts:
   # One directory per workflow; `workflow show` prints it as `Artifacts:`.

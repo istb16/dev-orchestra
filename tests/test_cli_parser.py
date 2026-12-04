@@ -54,6 +54,7 @@ class TestParserShape(IsolatedCase):
         "workflow",
         "status",
         "summary",
+        "project",
     }
 
     #: The commands that take ``--json``, as registered today.
@@ -72,6 +73,10 @@ class TestParserShape(IsolatedCase):
         "model list",
         "optimization report",
         "progress record",
+        "project init",
+        "project list",
+        "project show",
+        "project task new",
         "review consolidate",
         "review run",
         "review show",

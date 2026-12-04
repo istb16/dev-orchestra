@@ -65,8 +65,23 @@ authors can find it.
   the `project-active.json` record stay in the workspace, git-ignored.
   `projects.dir` follows the same trust rules as `workspace.dir`: a project
   file's value outside the repository, or taken there by a link, is ignored
-  and reported. No command uses the storage yet; without a Project and
-  without `projects.dir`, nothing is created and every output is unchanged.
+  and reported. Without a Project and without `projects.dir`, nothing is
+  created and every output is unchanged.
+- **`project init`, `project list`, `project show` and `project task new`**
+  (#435). `project init <id>` writes a Project's `project.md`, and
+  `project task new <task-id> [--depends-on <task-id>]...` adds a task to it;
+  both refuse (exit 2, nothing written) an existing id or a configuration
+  `config validate` refuses, and `project init` notes on stderr when the
+  definition is kept in the workspace. `project list` counts each Project's
+  tasks by state; `project show` gives each task its stored state (`draft`,
+  `ready`, `running`, `awaiting-acceptance`, `done`, `rejected`, `on-hold`)
+  and what to read (`waiting-for-answer`, `no-activity` or `blocked` where
+  they apply), the tasks that can start next with the command to start them,
+  those waiting on the user, unreadable files and records, and drift. The
+  linked workflows are read strictly read-only. All four take `--json`;
+  `project show` and `project task new` take `--project`, which may be left
+  out when there is one Project. No existing
+  command, option, exit code, `--json` key or `status` output changes.
 
 ### Changed
 
