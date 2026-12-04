@@ -528,7 +528,11 @@ class TestPaths(_Case):
         self.global_config("projects:\n  dir: ../shared-defs\n")
         init = self.payload("project", "init", "demo")
         shared = os.path.normpath(os.path.join(self.root(), "..", "shared-defs"))
-        self.assertEqual(init["definition_dir"], os.path.join(shared, "demo"))
+        # Compared as real paths: on macOS the temporary folder is reached
+        # through the /var -> /private/var link, and the CLI sees the real one.
+        self.assertEqual(
+            os.path.realpath(init["definition_dir"]), os.path.realpath(os.path.join(shared, "demo"))
+        )
         self.assertEqual(init["state_dir"], ".ai/projects/demo")
 
     def test_a_drift_hint_is_relative(self):
@@ -559,6 +563,7 @@ class TestPaths(_Case):
         self.assertEqual(cli_project._relativise("(%s)" % (root + os.sep + "a"), root), "(a)")
         self.assertEqual(cli_project._relativise("%s, x" % inside, root), "a/b, x")
 
+    @unittest.skipUnless(os.name == "nt", "UNC paths and backslash separators are Windows only")
     def test_relativise_keeps_a_unc_root_intact(self):
         from orchestrator import cli_project
 
@@ -580,7 +585,9 @@ class TestPaths(_Case):
 
     def test_an_unreadable_reason_has_no_absolute_path(self):
         self.init("demo")
-        root = self.root()
+        # The root the CLI sees: its working directory is the real path (on
+        # macOS /private/var, not the /var link the temporary folder was made under).
+        root = os.path.realpath(self.root())
         reason = "reached through a link: %s" % repr(os.path.join(root, ".ai", "projects", "demo"))
         bad = store.Unreadable("project.md", reason)
         with mock.patch("orchestrator.cli_project._unreadable", return_value=[bad]):
