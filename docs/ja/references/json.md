@@ -1,4 +1,4 @@
-<!-- translated-from: references/json.md sha256:595453f8527cc3a45a644f739c4f7b569f8b7f08797ae54b59086c4425ff3787 -->
+<!-- translated-from: references/json.md sha256:ac8aed16de8d03ad9cda77e4a3f965cfdf7638fbeeb8d186775767db74566621 -->
 
 > この文書は [references/json.md](../../../references/json.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -51,6 +51,9 @@
   - [`project task new`](#project-task-new)
   - [`project list`](#project-list)
   - [`project show`](#project-show)
+  - [`project task start`](#project-task-start)
+  - [`project task link`](#project-task-link)
+  - [`project task report`](#project-task-report)
 
 <!-- contents: end -->
 
@@ -783,9 +786,58 @@ Object. 値のないものは `null` で、キーはどれも常に出ます。
 | `status` | string | `project list` と同じ。 |
 | `definition_dir` | string or null | その定義のフォルダー。 |
 | `state_file` | string or null | そのローカルの `state.json`。 |
-| `tasks` | list | 定義されたタスクごとに 1 つ、id の順。`id`、`title`、`state`（保存された状態）、`shown`（読むべき値。状態そのもの、または `waiting-for-answer`、`awaiting-report`、`no-activity`、`blocked`）、`depends_on`、`waiting_on`（`done` でない依存先。`draft` と `ready` のタスクのとき）、`milestone`、`issue`、`decision`（`kind` と `at`、または `null`）、`workflow`（現在のワークフロー、または `null`）、`workflows`（リンクされたすべてのワークフローの id）、`human`（あなたに求められていること、または `null`）、`next_command`、`hint`、`notes`（文字列のリスト）。`workflow` は `id`、`exists`、`in_flight` と `stalled_stages`（工程のリスト）、`plan_approval`（承認の状態、または `null`）、`plan_pending`、`questions_open`（数）、`verdict`（いまは常に `null`）、`status_command` を持ちます。 |
+| `tasks` | list | 定義されたタスクごとに 1 つ、id の順。`id`、`title`、`state`（保存された状態）、`shown`（読むべき値。状態そのもの、または `waiting-for-answer`、`awaiting-report`、`no-activity`、`blocked`）、`depends_on`、`waiting_on`（`done` でない依存先。`draft` と `ready` のタスクのとき）、`milestone`、`issue`、`decision`（`kind` と `at`、または `null`）、`workflow`（現在のワークフロー、または `null`）、`workflows`（リンクされたすべてのワークフローの id）、`human`（あなたに求められていること、または `null`）、`next_command`、`hint`、`notes`（文字列のリスト）。`workflow` は `id`、`exists`、`not_started`（`project task start` がリンクして、まだ動いていないワークフローなら `true`。ずれではありません）、`in_flight` と `stalled_stages`（工程のリスト）、`plan_approval`（承認の状態、または `null`）、`plan_pending`、`questions_open`（数）、`verdict`（いまは常に `null`）、`status_command` を持ちます。 |
 | `next` | list | いま始められるタスク、id の順。`task`、`command`。 |
 | `waiting_on_human` | list | あなたを待っているタスク、id の順。`task`、`shown`、`action`。 |
 | `unreadable` | list | 読めなかったもの。`subject`（`project.md`、`tasks/<file>`、`state.json`）、`reason`、`task`（特定のタスクについてでなければ `""`）。 |
 | `drift` | list | 定義、ローカルの状態、ワークスペースが食い違うところ。`kind`、`subject`、`message`、`hint`。 |
 | `active` | object | 作業中のタスク。`record`（または `null`）と `problem`（なければ `""`）。 |
+
+<a id="project-task-start"></a>
+
+### `project task start`
+
+Object. 拒否したときは標準出力に何も出しません。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | Project の id。 |
+| `task` | string | タスクの id。 |
+| `workflow` | string | リンクしたワークフロー。`<project>.<task>-<n>`。 |
+| `n` | integer | その番号。 |
+| `base_commit` | string or null | タスクが始まったコミット。タスクの最初の開始で記録します。そのときリポジトリにコミットがなければ `null`。 |
+| `first_start` | boolean | タスクの最初のワークフローか。 |
+| `active` | object | 取ったアクティブ記録。`project`、`task`、`workflow`、`claim`（取るたびに新しい値）。 |
+| `steps` | list of strings | 次にすること。新しいセッションで `--workflow <id>` を付けて続け、そのあと `project task report`。 |
+| `notes` | list of strings | `--force` のとき、動いているかどうかを読めなかったワークフロー。 |
+
+<a id="project-task-link"></a>
+
+### `project task link`
+
+Object. 拒否したときは標準出力に何も出しません。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | Project の id。 |
+| `task` | string | タスクの id。 |
+| `workflow` | string | リンクしたワークフロー。 |
+| `state` | string | いまのタスクの状態。`running`、または確認されていないタスクなら `draft`。 |
+| `base_commit` | string or null | タスクが始まったコミット。`project task start` と同じ。 |
+| `active` | object or null | 取ったアクティブ記録。`project task start` と同じ。draft なら `null`。 |
+| `notes` | list of strings | draft が draft のままであること。`--force` のときは、動いているかどうかを読めなかったワークフローも。 |
+
+<a id="project-task-report"></a>
+
+### `project task report`
+
+Object. 拒否したときは標準出力に何も出しません。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | Project の id。 |
+| `task` | string | タスクの id。 |
+| `workflow` | string | 報告したワークフロー。 |
+| `result` | object | `state.json` のタスクの `results` に加えた項目。`workflow`、`copied_at`、`pr_url`（または `null`）、`summary` と `summary_author`（`"model"`。`--summary` がなければどちらも `null`）、`tree`（作業ツリーのツリー id）、`head`（または `null`）、`base_commit`、`changed_files`（`base_commit` から変わったパス、最大 200 件。それが記録されていないかリポジトリにないときは `null`）と `changed_files_total`、`tokens`（`tokens show` の合計と `complete`、`priced`。または `null`）、`findings`（コードレビューから数えた `accepted`、`rejected`、`other`。レビューがなければ `null`）、`dirty_submodules`。 |
+| `active_released` | boolean | アクティブ記録を解放したか。ほかのタスクが持っているとき、または解放できなかったとき（消すべきものを stderr の警告が示します）は `false`。 |
+| `notes` | list of strings | 写せなかったものとその理由、アクティブ記録を持っていなかったこと。`--force` のときは、動いているかどうかを読めなかったワークフローも。 |

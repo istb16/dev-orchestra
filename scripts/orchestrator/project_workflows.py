@@ -4,12 +4,17 @@
 of it looks stalled, and whether the plan approval or the design questions
 wait on the user. It never writes, and never creates a directory.
 
-**The id guard.** A workflow is read only when its id is a Project
-workflow id (``project_store.split_workflow_id``), ``workflow.normalise``
-leaves it as it is, and it is among the workflows listed in the workspace
-(``project_drift.listed_workflows``). Anything else is ``exists: false``,
-and nothing of it is read. Only an id that passed is put in
-``status_command``.
+**The id guard.** A workflow is read only when ``workflow.normalise``
+leaves its id as it is -- a ``<project>.<task>-<n>`` id, or one started by
+hand and linked -- it is among the workflows listed in the workspace
+(``project_drift.listed_workflows``), and its folder is not reached through
+a link or junction. Anything else is ``exists: false``, and nothing of it
+is read; a listed folder refused for a link says so in its notes. Only an
+id that passed is put in ``status_command``.
+
+``not_started`` is never set here: ``cli_project`` sets it on the view of a
+workflow ``project task start`` linked that is not in the workspace yet
+(``project_state.not_started_candidates``).
 
 **Never called here**, since each of them can write: ``workflow.ensure``,
 ``workflow.resolve``, ``workflow.create_dir``, ``cli_common._workspace*``,
@@ -82,11 +87,14 @@ class WorkflowView(NamedTuple):
     notes: Tuple[str, ...] = ()
     #: ``state.json`` is there but could not be read: whether a stage runs is not known.
     activity_unknown: bool = False
+    #: Linked by ``project task start`` and not in the workspace yet: set by ``cli_project``.
+    not_started: bool = False
 
     def as_json(self) -> Dict[str, Any]:
         return {
             "id": self.id,
             "exists": self.exists,
+            "not_started": self.not_started,
             "in_flight": list(self.in_flight),
             "stalled_stages": list(self.stalled_stages),
             "plan_approval": self.plan_approval,
@@ -139,7 +147,7 @@ def valid_in_flight(raw: Any) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
 
 
 def _guarded(wf_id: Any, listed: Set[str]) -> bool:
-    if store.split_workflow_id(wf_id) is None:
+    if not isinstance(wf_id, str):
         return False
     try:
         if workflow_mod.normalise(wf_id) != wf_id:
@@ -147,6 +155,11 @@ def _guarded(wf_id: Any, listed: Set[str]) -> bool:
     except workflow_mod.WorkflowError:
         return False
     return wf_id in listed
+
+
+def linked_folder(paths: store.Paths, wf_id: str) -> bool:
+    """Whether workflow ``wf_id``'s folder is reached through a link or junction."""
+    return ws.linked_on_path(paths.workspace, [ws.WORKFLOWS, wf_id])
 
 
 def read(
@@ -160,6 +173,10 @@ def read(
     shown_id = wf_id if isinstance(wf_id, str) else store.shown(wf_id)
     if not _guarded(wf_id, listed):
         return WorkflowView(shown_id, False)
+    if linked_folder(paths, wf_id):
+        return WorkflowView(
+            wf_id, False, notes=("workflow %s is reached through a link and is not read" % wf_id,)
+        )
     command = "dev-orchestra --workflow %s status" % wf_id
     try:
         return _read(loaded, paths, wf_id, command, time.time() if now is None else now)

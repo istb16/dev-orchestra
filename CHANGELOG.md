@@ -82,6 +82,20 @@ authors can find it.
   `project show` and `project task new` take `--project`, which may be left
   out when there is one Project. No existing
   command, option, exit code, `--json` key or `status` output changes.
+- **`project task start`, `project task link` and `project task report`**
+  (#436). `start` checks that a task can start, links a new workflow
+  `<project>.<task>-<n>` (recording `base_commit` on the first start, which
+  also needs a clean working tree), takes the active record and prints how to
+  go on: `--workflow <id>` in a new session. It creates no workflow folder, and
+  `project show` notes such a workflow as not started yet (the new
+  `not_started` key) instead of drift. `link` attaches a workflow started by
+  hand. `report` copies the current workflow's tokens, finding counts, changed
+  files and tree id into the task's `results`, with an optional one-line
+  `--summary` and `--pr` URL; the task then awaits acceptance and the active
+  record is released. All three exit 8 when the task waits on a human
+  decision, and refuse with exit 2 otherwise -- among others while a run may
+  still be going in a workflow; `--force` goes on only when whether one runs
+  cannot be read. None of them writes a workflow's files. Nothing changes for users who do not use Projects.
 
 ### Changed
 

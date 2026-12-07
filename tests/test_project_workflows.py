@@ -9,7 +9,7 @@ import sys
 from typing import Any, Dict, Optional, Tuple
 from unittest import mock
 
-from helpers import IsolatedCase, run_cli
+from helpers import IsolatedCase, make_dir_link, remove_link, run_cli
 
 from orchestrator import config as config_mod
 from orchestrator import execution_tree
@@ -227,6 +227,37 @@ class TestOtherViews(_Case):
                 self.assertFalse(found.exists)
                 self.assertIsNone(found.status_command)
         self.assertEqual(snapshot(self.project)[0], before)
+
+    def test_a_hand_started_workflow_is_read_when_listed(self):
+        self.assertFalse(self.read("issue-436").exists)
+        hand = ws.Workspace(self.project, self.paths.workspace, "issue-436")
+        os.makedirs(hand.dir)
+        ws.write_text(hand.plan_path, "# Plan\n")
+        found = self.read("issue-436")
+        self.assertTrue(found.exists)
+        self.assertEqual(found.status_command, "dev-orchestra --workflow issue-436 status")
+        self.assertTrue(found.plan_pending)
+        self.assertFalse(found.not_started)
+        self.assertFalse(found.as_json()["not_started"])
+
+    def test_a_linked_workflow_folder_is_not_read(self):
+        """A junction on Windows, a symlink elsewhere: listed, and refused."""
+        target = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(target)
+        with open(os.path.join(target, "state.json"), "w", encoding="utf-8") as handle:
+            json.dump({"ledger": {"in_flight": {"a": in_flight_entry("implementer", os.getpid())}}}, handle)
+        link = self.workspace.dir
+        os.makedirs(os.path.dirname(link))
+        try:
+            make_dir_link(link, target)
+        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
+            self.skipTest("cannot make a link here: %s" % exc)
+        self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
+        self.assertIn(WF, drift.listed_workflows(self.paths))
+        found = self.read()
+        self.assertEqual((found.exists, found.in_flight, found.status_command), (False, (), None))
+        self.assertEqual(found.notes, ("workflow p.t-1 is reached through a link and is not read",))
+        self.assertFalse(found.not_started)
 
     def test_an_unexpected_error_is_a_note(self):
         self.make({})

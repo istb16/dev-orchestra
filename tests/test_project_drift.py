@@ -6,15 +6,18 @@ import os
 import shutil
 import subprocess
 import sys
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Optional
 
 from helpers import IsolatedCase, make_dir_link, remove_link
 
 from orchestrator import project_drift as drift
+from orchestrator import project_state as state_mod
 from orchestrator import project_store as store
 from orchestrator.project_store import Paths
 
 STAMP = "2026-12-03T00:00:00Z"
+EARLIER = "2026-12-02T00:00:00Z"
+LATER = "2026-12-04T00:00:00Z"
 
 
 class _Case(IsolatedCase):
@@ -39,15 +42,39 @@ class _Case(IsolatedCase):
         for task_id, deps in depends.items():
             store.write_task(paths, "p", task_id.replace("_", "."), task_id, depends_on=deps)
 
-    def link_workflow(self, paths: Paths, task_id: str, n: int = 1, current: bool = True) -> str:
+    def link_workflow(
+        self, paths: Paths, task_id: str, n: int = 1, current: bool = True, reported_at: str = ""
+    ) -> str:
         workflow = store.workflow_id("p", task_id, n)
 
         def mutate(state):
             entry = state["tasks"].setdefault(task_id, store.new_task_state())
-            entry["workflows"].append({"id": workflow, "started_at": STAMP, "current": current})
+            linked: Dict[str, Any] = {"id": workflow, "started_at": STAMP, "current": current}
+            if reported_at:
+                linked["reported_at"] = reported_at
+            entry["workflows"].append(linked)
 
         store.update_state(paths, "p", mutate)
         return workflow
+
+    def decide(self, task_id: str, kind: str, at: str, paths: Optional[Paths] = None) -> None:
+        def mutate(state):
+            entry = state["tasks"].setdefault(task_id, store.new_task_state())
+            entry["decision"] = {"kind": kind, "at": at}
+
+        store.update_state(paths or self.p, "p", mutate)
+
+    def candidates(self, paths: Optional[Paths] = None) -> Dict[str, str]:
+        paths = paths or self.p
+        project = store.load_project(paths, "p")
+        return state_mod.not_started_candidates(project, store.read_state(paths, "p", project.tasks))
+
+    def check_exempt(self, paths: Paths) -> List[drift.Drift]:
+        """``check`` with the candidates passed, as ``project list`` and ``project show`` do."""
+        project = store.load_project(paths, "p")
+        state = store.read_state(paths, "p", project.tasks)
+        exempt = state_mod.not_started_candidates(project, state)
+        return drift.check(paths, project, state, drift.listed_workflows(paths), exempt=exempt)
 
     def make_workflow(self, paths: Paths, workflow: str) -> None:
         os.makedirs(os.path.join(paths.workspace, "workflows", workflow))
@@ -69,13 +96,72 @@ class TestDrift(_Case):
         self.assertEqual(self.check(self.p), [])
 
     def test_missing_workflow(self):
+        """A running task's unreported entry, linked after the decision, is exempt only when passed."""
         self.tasks(self.p, t=[])
+        self.decide("t", "confirmed", EARLIER)
         workflow = self.link_workflow(self.p, "t")
+        self.assertEqual(self.candidates(), {"t": workflow})
+        self.assertEqual(self.check_exempt(self.p), [])
         [found] = self.check(self.p)
         self.assertEqual((found.kind, found.subject), (drift.MISSING_WORKFLOW, "t"))
         self.assertIn(workflow, found.message)
         self.make_workflow(self.p, workflow)
         self.assertEqual(self.check(self.p), [])
+
+    def test_a_reported_entry_is_never_exempt(self):
+        self.tasks(self.p, t=[])
+        self.decide("t", "confirmed", EARLIER)
+        self.link_workflow(self.p, "t", reported_at=STAMP)
+        self.assertEqual(self.candidates(), {})
+        self.assertEqual(self.kinds(self.check_exempt(self.p)), [drift.MISSING_WORKFLOW])
+
+    def test_a_missing_entry_that_is_not_current_beside_a_listed_current_one(self):
+        self.tasks(self.p, t=[])
+        self.decide("t", "confirmed", EARLIER)
+        self.link_workflow(self.p, "t", 1, current=False)
+        self.make_workflow(self.p, self.link_workflow(self.p, "t", 2))
+        self.assertEqual(self.check_exempt(self.p), [])
+
+    def test_two_entries_marked_current_both_missing(self):
+        self.tasks(self.p, t=[])
+        self.decide("t", "confirmed", EARLIER)
+        first = self.link_workflow(self.p, "t", 1)
+        last = self.link_workflow(self.p, "t", 2)
+        self.assertEqual(self.candidates(), {"t": last})
+        [found] = self.check_exempt(self.p)
+        self.assertEqual(found.kind, drift.MISSING_WORKFLOW)
+        self.assertIn(first, found.message)
+
+    def test_a_current_entry_followed_by_one_not_current(self):
+        self.tasks(self.p, t=[])
+        self.decide("t", "confirmed", EARLIER)
+        current = self.link_workflow(self.p, "t", 1)
+        self.make_workflow(self.p, self.link_workflow(self.p, "t", 2, current=False))
+        self.assertEqual(self.candidates(), {"t": current})
+        self.assertEqual(self.check_exempt(self.p), [])
+
+    def test_states_whose_missing_entry_stays_drift(self):
+        cases = {
+            "ready (entry before the decision)": ("confirmed", LATER, {}),
+            "on-hold": ("held", EARLIER, {}),
+            "sent back after the entry was linked": ("sent-back", LATER, {}),
+            "rejected": ("rejected", EARLIER, {}),
+            "done": ("accepted", EARLIER, {}),
+        }
+        for index, (name, (kind, at, extra)) in enumerate(cases.items()):
+            with self.subTest(case=name):
+                paths = self.paths(workspace_value="ws%d" % index)
+                self.tasks(paths, t=[])
+                self.decide("t", kind, at, paths=paths)
+                self.link_workflow(paths, "t", **extra)
+                self.assertEqual(self.candidates(paths), {})
+                self.assertEqual(self.kinds(self.check_exempt(paths)), [drift.MISSING_WORKFLOW])
+
+    def test_a_draft_entry_is_exempt(self):
+        self.tasks(self.p, t=[])
+        workflow = self.link_workflow(self.p, "t")
+        self.assertEqual(self.candidates(), {"t": workflow})
+        self.assertEqual(self.check_exempt(self.p), [])
 
     def test_a_listed_workflow_that_is_not_current_is_not_drift(self):
         self.tasks(self.p, t=[])
@@ -292,9 +378,14 @@ class TestDrift(_Case):
     def test_a_task_only_in_the_state_with_a_missing_workflow(self):
         self.tasks(self.p, t=[])
         self.link_workflow(self.p, "gone")
-        self.assertEqual(
-            self.kinds(self.check(self.p)), sorted([drift.TASK_NOT_IN_DEFINITION, drift.MISSING_WORKFLOW])
-        )
+        expected = sorted([drift.TASK_NOT_IN_DEFINITION, drift.MISSING_WORKFLOW])
+        self.assertEqual(self.kinds(self.check(self.p)), expected)
+        # Never a candidate: it is not in the definition.
+        self.assertEqual(self.kinds(self.check_exempt(self.p)), expected)
+        reported = self.paths(workspace_value="reported")
+        self.tasks(reported, t=[])
+        self.link_workflow(reported, "gone", reported_at=STAMP)
+        self.assertEqual(self.kinds(self.check_exempt(reported)), expected)
 
     def test_a_broken_state_is_unreadable_and_not_drift(self):
         self.tasks(self.p, t=[])

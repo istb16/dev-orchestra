@@ -14,12 +14,21 @@ and a problem makes that one file unreadable, with a reason built here, so
 the rest of the Project still loads. Nothing is created by a read; a write
 into the workspace makes sure the workspace is git-ignored first.
 
-The ``project`` commands (``cli_project``) call it; later releases build
-on it.
+The ``project`` commands (``cli_project``, ``cli_project_task``) call it;
+later releases build on it.
+
+A stored workflow id is any id ``workflow`` accepts as it is
+(``workflow_ref_problem``): ``<project>.<task>-<n>`` from ``project task
+start``, or a workflow started by hand and attached with ``project task
+link``. The active record is taken, undone and released only under its
+lock (``take_active``, ``undo_active``, ``release_active``); a lock that is
+not acquired is ``LockBusy``, never a write without it. Each take carries a
+fresh ``claim``, so an undo can tell its own record from another holder's.
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
@@ -27,6 +36,7 @@ import posixpath
 import re
 import reprlib
 import stat
+import uuid
 from datetime import date, datetime
 from functools import partial
 from typing import (
@@ -36,6 +46,7 @@ from typing import (
     Dict,
     FrozenSet,
     Iterable,
+    Iterator,
     List,
     NamedTuple,
     Optional,
@@ -78,6 +89,11 @@ STATE_CAP = 1024 * 1024
 MAX_WORKFLOWS = 1000
 #: Files in ``tasks/`` reported one by one as unreadable; the rest are counted.
 MAX_UNREADABLE = 50
+#: Limits on a result copied by ``project task report``.
+SUMMARY_MAX = 2000
+CHANGED_FILES_MAX = 200
+#: The lock ``project task link`` holds while it checks that no Project links the workflow yet.
+LINKS_LOCK = "links"
 
 #: A workflow id is ``<project>.<task>-<n>``, as long as ``workflow`` allows,
 #: with three digits kept for ``n``.
@@ -88,6 +104,8 @@ PAIR_MAX = WORKFLOW_ID_MAX - 2 - len(str(WORKFLOW_N_MAX))
 _PROJECT_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _TASK_ID = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _N = re.compile(r"0|[1-9][0-9]*")
+#: A full git object id: SHA-1, or SHA-256.
+_HEX = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _DEVICES = frozenset(
     ["con", "prn", "aux", "nul"] + ["com%d" % i for i in range(1, 10)] + ["lpt%d" % i for i in range(1, 10)]
 )
@@ -107,6 +125,25 @@ _BOUNDED.maxother = _SHOWN_MAX
 
 class ProjectError(ValueError):
     """An id, a path or a write this module refuses."""
+
+
+class LockBusy(ProjectError):
+    """A lock another project command holds past ``ws.file_lock``'s wait; nothing was changed."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__("another project command holds %s.lock; try again" % os.path.basename(path))
+
+
+class ActiveHeld(ProjectError):
+    """The active record names another task; ``record`` is that record."""
+
+    def __init__(self, record: Dict[str, Any]) -> None:
+        self.record = record
+        project, task = record.get("project"), record.get("task")
+        super().__init__(
+            "the active record is held by %s/%s; report that task first (project task report %s --project %s)"
+            % (project, task, task, project)
+        )
 
 
 # --------------------------------------------------------------------------- ids
@@ -211,6 +248,29 @@ def split_workflow_id(value: Any) -> Optional[Tuple[str, str, int]]:
     if pair_problem(project, task):
         return None
     return project, task, int(number)
+
+
+def workflow_ref_problem(value: Any) -> str:
+    """Why ``value`` cannot be kept as a linked workflow's id, or "".
+
+    Any id ``workflow.normalise`` leaves as it is: text that needs no
+    stripping, of at most 64 characters. Every ``<project>.<task>-<n>`` is
+    one, and so is a workflow started by hand.
+    """
+    if isinstance(value, str):
+        try:
+            if workflow_mod.normalise(value) == value:
+                return ""
+        except workflow_mod.WorkflowError:
+            pass
+    return "workflow id %s is not a valid workflow id" % shown(value)
+
+
+def commit_id_problem(value: Any) -> str:
+    """Why ``value`` is not a full git object id, or ""."""
+    if isinstance(value, str) and _HEX.fullmatch(value):
+        return ""
+    return "%s is not a full git object id" % shown(value)
 
 
 # --------------------------------------------------------------------------- paths
@@ -428,6 +488,20 @@ def _read_capped(path: str, cap: int) -> Optional[bytes]:
         raise ProjectError("not a regular file")
     with os.fdopen(descriptor, "rb") as stream:
         return stream.read(cap + 1)
+
+
+def read_contained(base: str, parts: Iterable[str], cap: int) -> Optional[bytes]:
+    """The regular file ``parts`` under ``base``, at most ``cap`` bytes; None when there is none.
+
+    ``ProjectError`` for a link on the way (a junction included), a path
+    whose real location is not under ``base``'s, a file that is not
+    regular, or one larger than ``cap``.
+    """
+    steps = list(parts)
+    data = _read_capped(_contained(base, steps), cap)
+    if data is not None and len(data) > cap:
+        raise ProjectError("%s is larger than %d bytes" % (shown("/".join(steps)), cap))
+    return data
 
 
 class _Budget:
@@ -855,19 +929,57 @@ def check_result_url(url: Any) -> str:
     if not isinstance(url, str) or not url:
         return "the URL must be non-empty text, not %s" % shown(url)
     if _CONTROL.search(url) or any(ch.isspace() for ch in url):
-        return "the URL %s holds whitespace or a control character" % shown(url)
+        return "the URL %s holds whitespace or a control character" % shown(_diagnostic_url(url))
     try:
         parts = urlsplit(url)
         if parts.scheme.lower() not in ("http", "https"):
-            return "the URL %s is not http or https" % shown(url)
+            return "the URL %s is not http or https" % shown(_diagnostic_url(url))
         if "@" in parts.netloc:
-            return "the URL %s carries user info" % shown(url)
+            return "the URL %s carries user info" % shown(_diagnostic_url(url))
         if not parts.hostname:
-            return "the URL %s has no host" % shown(url)
+            return "the URL %s has no host" % shown(_diagnostic_url(url))
         parts.port  # noqa: B018 - raises on a port that is not a number
     except ValueError:
-        return "the URL %s cannot be read" % shown(url)
+        return "the URL %s cannot be read" % shown(_diagnostic_url(url))
     return ""
+
+
+def pr_url_problem(url: Any) -> str:
+    """Why ``url`` cannot be given to ``project task report --pr``, or "".
+
+    ``check_result_url``, and no query, no fragment, and nothing
+    ``ws.redact`` would take for a credential.
+    """
+    problem = check_result_url(url)
+    if problem:
+        return problem
+    parts = urlsplit(url)
+    # Every refusal below quotes the URL redacted, without user info, query or fragment.
+    if parts.query or "?" in url.split("#", 1)[0]:
+        return "the URL %s has a query" % shown(_diagnostic_url(url))
+    if parts.fragment or "#" in url:
+        return "the URL %s has a fragment" % shown(_diagnostic_url(url))
+    if ws.redact(url) != url:
+        # Quoted redacted: the refusal must not print what it refuses to keep.
+        return "the URL %s looks like it holds a credential" % shown(_diagnostic_url(url))
+    return ""
+
+
+def _diagnostic_url(url: str) -> str:
+    """``url`` as it may be quoted in a refusal: no user info, query or fragment, then redacted."""
+    try:
+        parts = urlsplit(url)
+        host = parts.netloc.rsplit("@", 1)[-1]
+        bare = "%s://%s%s" % (parts.scheme, host, parts.path)
+    except ValueError:
+        bare = url.split("?", 1)[0].split("#", 1)[0]
+        scheme, sep, rest = bare.partition("://")
+        if sep:
+            # Unparsable: drop everything up to the last "@" so user info is never quoted.
+            bare = scheme + sep + rest.rsplit("@", 1)[-1]
+        else:
+            bare = bare.rsplit("@", 1)[-1]
+    return ws.redact(bare)
 
 
 # --------------------------------------------------------------------------- local state
@@ -900,8 +1012,9 @@ def _strings_problem(data: Any) -> str:
 def _workflow_problem(entry: Any) -> str:
     if not isinstance(entry, dict):
         return "a workflow entry is not a mapping"
-    if split_workflow_id(entry.get("id")) is None:
-        return "workflow id %s is not <project>.<task>-<n>" % shown(entry.get("id"))
+    problem = workflow_ref_problem(entry.get("id"))
+    if problem:
+        return problem
     if not isinstance(entry.get("started_at"), str):
         return "workflow %s: started_at must be text" % shown(entry.get("id"))
     if not isinstance(entry.get("current"), bool):
@@ -909,16 +1022,58 @@ def _workflow_problem(entry: Any) -> str:
     return ""
 
 
+def _number_value(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _result_fields_problem(entry: Dict[str, Any]) -> str:
+    """Why one of the keys ``project task report`` writes is wrong, or ""; each checked only when present."""
+    if "tree" in entry and commit_id_problem(entry["tree"]):
+        return "tree %s is not a git tree id" % shown(entry["tree"])
+    if entry.get("summary_author") not in (None, "model"):
+        return "summary_author must be null or model, not %s" % shown(entry.get("summary_author"))
+    summary = entry.get("summary")
+    if summary is not None and (not isinstance(summary, str) or len(summary) > SUMMARY_MAX):
+        return "summary must be null or text of at most %d characters" % SUMMARY_MAX
+    changed = entry.get("changed_files")
+    if changed is not None and (
+        not isinstance(changed, list)
+        or len(changed) > CHANGED_FILES_MAX
+        or not all(isinstance(path, str) for path in changed)
+    ):
+        return "changed_files must be null or a list of at most %d paths" % CHANGED_FILES_MAX
+    total = entry.get("changed_files_total")
+    if total is not None and not ws.is_int(total):
+        return "changed_files_total must be null or a number, not %s" % shown(total)
+    tokens = entry.get("tokens")
+    if tokens is not None and (
+        not isinstance(tokens, dict)
+        or not all(_number_value(value) or isinstance(value, bool) for value in tokens.values())
+    ):
+        return "tokens must be null or a mapping of numbers"
+    findings = entry.get("findings")
+    if findings is not None and (
+        not isinstance(findings, dict) or not all(ws.is_int(value) for value in findings.values())
+    ):
+        return "findings must be null or a mapping of counts"
+    return ""
+
+
 def _result_problem(entry: Any) -> str:
     if not isinstance(entry, dict):
         return "a result entry is not a mapping"
-    if split_workflow_id(entry.get("workflow")) is None:
-        return "result workflow %s is not <project>.<task>-<n>" % shown(entry.get("workflow"))
-    problem = check_result_url(entry.get("pr_url"))
+    problem = workflow_ref_problem(entry.get("workflow"))
     if problem:
         return "result: %s" % problem
+    if entry.get("pr_url") is not None:
+        problem = check_result_url(entry.get("pr_url"))
+        if problem:
+            return "result: %s" % problem
     if not isinstance(entry.get("copied_at"), str):
         return "result %s: copied_at must be text" % shown(entry.get("workflow"))
+    problem = _result_fields_problem(entry)
+    if problem:
+        return "result %s: %s" % (shown(entry.get("workflow")), problem)
     return ""
 
 
@@ -935,6 +1090,9 @@ def _task_state_problem(task_id: Any, entry: Any, project_id: str) -> str:
         problem = _workflow_problem(workflow)
         if problem:
             return "task %s: %s" % (shown(task_id), problem)
+    base = entry.get("base_commit")
+    if base is not None and commit_id_problem(base):
+        return "task %s: base_commit %s is not a commit id" % (shown(task_id), shown(base))
     if entry.get("decision") is not None and not isinstance(entry.get("decision"), dict):
         return "task %s: decision must be a mapping or null" % shown(task_id)
     if not isinstance(entry.get("decision_history"), list):
@@ -1050,7 +1208,8 @@ def update_state(
             "no Project %s here: neither its definition nor its state exists" % shown(project_id)
         )
     ws.ensure_ignore(paths.workspace)
-    with ws.file_lock(path):
+    with ws.file_lock(path) as lock:
+        _required(lock)
         old = _read_capped(path, STATE_CAP)
         data = default_state(project_id)
         if old is not None:
@@ -1089,10 +1248,14 @@ def validate_active(data: Any) -> str:
     if problem:
         return problem
     workflow = data.get("workflow")
-    if workflow is not None and split_workflow_id(workflow) is None:
-        return "workflow %s is not <project>.<task>-<n>" % shown(workflow)
+    if workflow is not None:
+        problem = workflow_ref_problem(workflow)
+        if problem:
+            return problem
     if not isinstance(data.get("taken_at"), str):
         return "taken_at must be text"
+    if "claim" in data and not isinstance(data.get("claim"), str):
+        return "claim must be text"
     return _strings_problem(data)
 
 
@@ -1161,3 +1324,144 @@ def write_active(paths: Paths, record: Optional[Dict[str, Any]]) -> None:
         if len(text.encode("utf-8")) > STATE_CAP:
             raise ProjectError("%s would be larger than %d bytes" % (ACTIVE_FILE, STATE_CAP))
         atomic_file.write(path, text, prefix=".tmp-", suffix=".part", expected=old, replace=_replace())
+
+
+# --------------------------------------------------------------------------- taking and releasing it
+
+
+def _required(lock: Any) -> None:
+    """``LockBusy`` unless ``lock`` was acquired: these writes never go ahead without it."""
+    if not lock.acquired:
+        raise LockBusy(lock.path[: -len(".lock")])
+
+
+@contextlib.contextmanager
+def links_lock(paths: Paths) -> Iterator[None]:
+    """Hold ``<workspace>/projects/links.lock``, under which ``project task link`` checks and links.
+
+    ``LockBusy`` when it is not acquired. It is taken before the active and
+    state locks, never after them.
+    """
+    ws.ensure_ignore(paths.workspace)
+    path = os.path.join(paths.local_root(), LINKS_LOCK)
+    with ws.file_lock(path) as lock:
+        _required(lock)
+        yield
+
+
+class ActiveTaken(NamedTuple):
+    """What ``take_active`` did: the claim it wrote, and the record it replaced (or None)."""
+
+    claim: str
+    previous: Optional[Dict[str, Any]]
+
+
+def _parsed_or_refused(old: Optional[bytes]) -> Optional[Dict[str, Any]]:
+    if old is None:
+        return None
+    parsed, problem = _parse_active(old)
+    if parsed is None:
+        raise ProjectError("%s; it is left as it is" % problem)
+    return parsed
+
+
+def take_active(paths: Paths, record: Dict[str, Any]) -> ActiveTaken:
+    """Take the active record for ``record``'s task, with a fresh ``claim``.
+
+    Written when there is none, or over the same task's own record
+    (``previous``). ``ActiveHeld`` when another task holds it, and
+    ``ProjectError`` for a file that cannot be used; either way it is left
+    as it is.
+    """
+    claim = uuid.uuid4().hex
+    full: Dict[str, Any] = {"format": FORMAT, "taken_at": ws.utcnow()}
+    full.update(record)
+    full["claim"] = claim
+    problem = validate_active(full)
+    if problem:
+        raise ProjectError("%s: %s" % (ACTIVE_FILE, problem))
+    text = _dump(full)
+    if len(text.encode("utf-8")) > STATE_CAP:
+        raise ProjectError("%s would be larger than %d bytes" % (ACTIVE_FILE, STATE_CAP))
+    path = paths.active_path()
+    ws.ensure_ignore(paths.workspace)
+    with ws.file_lock(path) as lock:
+        _required(lock)
+        old = _read_capped(path, STATE_CAP)
+        previous = _parsed_or_refused(old)
+        mine = (full["project"], full["task"])
+        if previous is not None and (previous["project"], previous["task"]) != mine:
+            raise ActiveHeld(previous)
+        path = paths.active_path()
+        paths.recheck()
+        atomic_file.write(path, text, prefix=".tmp-", suffix=".part", expected=old, replace=_replace())
+    return ActiveTaken(claim, previous)
+
+
+def _linked_as_current(paths: Paths, record: Dict[str, Any]) -> bool:
+    """Whether ``record``'s workflow is a ``current: true`` entry of its task. Read-only."""
+    workflow = record.get("workflow")
+    if workflow is None:
+        return False
+    try:
+        read = read_state(paths, str(record.get("project")))
+    except ProjectError:
+        return False
+    if read.problem:
+        return False
+    task = (read.data.get("tasks") or {}).get(record.get("task")) or {}
+    return any(
+        isinstance(entry, dict) and entry.get("id") == workflow and entry.get("current") is True
+        for entry in task.get("workflows") or []
+    )
+
+
+def undo_active(paths: Paths, taken: ActiveTaken) -> bool:
+    """Undo a ``take_active`` whose state write failed; False when another holder has rewritten it since.
+
+    The record replaced is put back only when its workflow is still linked
+    as current, since its own start succeeded; otherwise the file is removed.
+    """
+    path = paths.active_path()
+    with ws.file_lock(path) as lock:
+        _required(lock)
+        old = _read_capped(path, STATE_CAP)
+        if old is None:
+            return False
+        parsed, _ = _parse_active(old)
+        if parsed is None or parsed.get("claim") != taken.claim:
+            return False
+        path = paths.active_path()
+        paths.recheck()
+        previous = taken.previous
+        if previous is not None and _linked_as_current(paths, previous):
+            atomic_file.write(
+                path, _dump(previous), prefix=".tmp-", suffix=".part", expected=old, replace=_replace()
+            )
+            return True
+        if atomic_file.current_bytes(path) != old:
+            raise atomic_file.Raced(path)
+        os.remove(path)
+    return True
+
+
+def release_active(paths: Paths, project_id: str, task_id: str) -> str:
+    """Remove the active record when ``project_id``/``task_id`` holds it.
+
+    ``released``, or ``not-held`` when there is none or another task holds
+    it (left as it is). ``ProjectError`` (``LockBusy`` included) for a file
+    that cannot be used or a lock not acquired.
+    """
+    path = paths.active_path()
+    with ws.file_lock(path) as lock:
+        _required(lock)
+        old = _read_capped(path, STATE_CAP)
+        parsed = _parsed_or_refused(old)
+        if parsed is None or (parsed["project"], parsed["task"]) != (project_id, task_id):
+            return "not-held"
+        path = paths.active_path()
+        paths.recheck()
+        if atomic_file.current_bytes(path) != old:
+            raise atomic_file.Raced(path)
+        os.remove(path)
+    return "released"

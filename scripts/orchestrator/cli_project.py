@@ -1,9 +1,16 @@
 """``project``: a goal broken into tasks, and what each task is waiting for (experimental, #435).
 
 ``project init`` and ``project task new`` write a Project's definition;
-``project list`` and ``project show`` only read. None of them writes a
-workflow's files, and the global ``--workflow`` is not used: the Project is
-chosen with ``--project``, or is the only one there is.
+``project list`` and ``project show`` only read. ``project task start``,
+``link`` and ``report`` (#436) are in ``cli_project_task``, which ``cli.py``
+registers under the ``task`` group this module returns. None of them writes a workflow's files, and the
+global ``--workflow`` is not used: the Project is chosen with
+``--project``, or is the only one there is.
+
+A workflow ``project task start`` linked that has not run yet
+(``project_state.not_started_candidates``) is not drift: ``list`` and
+``show`` pass those to ``project_drift.check``, and ``show`` marks its view
+``not_started``, from the same input and condition.
 """
 
 from __future__ import annotations
@@ -292,7 +299,15 @@ def cmd_project_list(args: argparse.Namespace) -> int:
                 "status": project.status,
                 "tasks": len(tasks),
                 "states": states,
-                "drift": len(drift_mod.check(paths, project, state_read, listed)),
+                "drift": len(
+                    drift_mod.check(
+                        paths,
+                        project,
+                        state_read,
+                        listed,
+                        exempt=state_mod.not_started_candidates(project, state_read),
+                    )
+                ),
                 "unreadable": len(_unreadable(project, state_read)),
             }
         )
@@ -337,6 +352,7 @@ def _views(
     project: store.Project,
     state_read: store.StateRead,
     listed: Any,
+    candidates: Dict[str, str],
 ) -> Dict[str, workflows_mod.WorkflowView]:
     views: Dict[str, workflows_mod.WorkflowView] = {}
     tasks = state_read.data.get("tasks") or {}
@@ -346,7 +362,11 @@ def _views(
             continue
         wf_id = current.get("id")
         if isinstance(wf_id, str) and wf_id not in views:
-            views[wf_id] = workflows_mod.read(loaded, paths, wf_id, listed)
+            view = workflows_mod.read(loaded, paths, wf_id, listed)
+            # The drift exemption's own input and condition, so the two always agree.
+            if candidates.get(task_id) == wf_id and wf_id not in listed:
+                view = view._replace(not_started=True)
+            views[wf_id] = view
     return views
 
 
@@ -368,9 +388,10 @@ def cmd_project_show(args: argparse.Namespace) -> int:
     project = store.load_project(paths, project_id)
     state_read = store.read_state(paths, project_id, project.tasks)
     listed = drift_mod.listed_workflows(paths)
-    views = _views(loaded, paths, project, state_read, listed)
+    candidates = state_mod.not_started_candidates(project, state_read)
+    views = _views(loaded, paths, project, state_read, listed, candidates)
     tasks = state_mod.derive(project, state_read, views)
-    found_drift = drift_mod.check(paths, project, state_read, listed)
+    found_drift = drift_mod.check(paths, project, state_read, listed, exempt=candidates)
     unreadable = _unreadable(project, state_read)
     active = store.read_active(paths)
     payload = {
@@ -451,7 +472,9 @@ def _show_lines(payload: Dict[str, Any]) -> List[str]:
 # --------------------------------------------------------------------------- parser
 
 
-def _add_project_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _add_project_parsers(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> argparse._SubParsersAction[argparse.ArgumentParser]:
     project_sub = _add_command_group(
         subparsers, "project", "a goal broken into tasks, and what each waits for (experimental)"
     )
@@ -485,3 +508,6 @@ def _add_project_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     )
     _add_json_flag(new)
     new.set_defaults(func=cmd_project_task_new)
+
+    # ``cli.py`` adds start, link and report to it: ``cli_project_task`` imports this module.
+    return task_sub

@@ -45,6 +45,9 @@
   - [`project task new`](#project-task-new)
   - [`project list`](#project-list)
   - [`project show`](#project-show)
+  - [`project task start`](#project-task-start)
+  - [`project task link`](#project-task-link)
+  - [`project task report`](#project-task-report)
 
 <!-- contents: end -->
 
@@ -747,9 +750,52 @@ Object. An entry with no value has `null`; every key is always printed.
 | `status` | string | As in `project list`. |
 | `definition_dir` | string or null | The folder of its definition. |
 | `state_file` | string or null | Its local `state.json`. |
-| `tasks` | list | One entry per defined task, by id: `id`, `title`, `state` (the stored state), `shown` (what to read: the state, or `waiting-for-answer`, `awaiting-report`, `no-activity` or `blocked`), `depends_on`, `waiting_on` (the dependencies not `done`, for a `draft` or `ready` task), `milestone`, `issue`, `decision` (`kind` and `at`, or `null`), `workflow` (the current workflow, or `null`), `workflows` (the ids of every linked workflow), `human` (what you are asked to do, or `null`), `next_command`, `hint` and `notes` (list of strings). `workflow` holds `id`, `exists`, `in_flight` and `stalled_stages` (lists of stages), `plan_approval` (the approval state, or `null`), `plan_pending`, `questions_open` (how many), `verdict` (always `null` for now) and `status_command`. |
+| `tasks` | list | One entry per defined task, by id: `id`, `title`, `state` (the stored state), `shown` (what to read: the state, or `waiting-for-answer`, `awaiting-report`, `no-activity` or `blocked`), `depends_on`, `waiting_on` (the dependencies not `done`, for a `draft` or `ready` task), `milestone`, `issue`, `decision` (`kind` and `at`, or `null`), `workflow` (the current workflow, or `null`), `workflows` (the ids of every linked workflow), `human` (what you are asked to do, or `null`), `next_command`, `hint` and `notes` (list of strings). `workflow` holds `id`, `exists`, `not_started` (`true` for a workflow `project task start` linked that has not run yet: it is not drift), `in_flight` and `stalled_stages` (lists of stages), `plan_approval` (the approval state, or `null`), `plan_pending`, `questions_open` (how many), `verdict` (always `null` for now) and `status_command`. |
 | `next` | list | The tasks that can start now, by id: `task`, `command`. |
 | `waiting_on_human` | list | The tasks waiting on you, by id: `task`, `shown`, `action`. |
 | `unreadable` | list | What could not be read: `subject` (`project.md`, `tasks/<file>` or `state.json`), `reason`, `task` (`""` when it is about no one task). |
 | `drift` | list | Where the definition, the local state and the workspace disagree: `kind`, `subject`, `message`, `hint`. |
 | `active` | object | The task being worked on: `record` (or `null`) and `problem` (`""` when there is none). |
+
+### `project task start`
+
+Object. A refusal prints nothing on stdout.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | The Project's id. |
+| `task` | string | The task's id. |
+| `workflow` | string | The workflow linked: `<project>.<task>-<n>`. |
+| `n` | integer | Its number. |
+| `base_commit` | string or null | The commit the task started from, recorded on its first start; `null` when the repository had no commit then. |
+| `first_start` | boolean | Whether this is the task's first workflow. |
+| `active` | object | The active record taken: `project`, `task`, `workflow` and `claim` (a value new on every take). |
+| `steps` | list of strings | What to do next: continue with `--workflow <id>` in a new session, then `project task report`. |
+| `notes` | list of strings | With `--force`, the workflows whose activity could not be read. |
+
+### `project task link`
+
+Object. A refusal prints nothing on stdout.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | The Project's id. |
+| `task` | string | The task's id. |
+| `workflow` | string | The workflow linked. |
+| `state` | string | The task's state now: `running`, or `draft` for a task not confirmed. |
+| `base_commit` | string or null | The commit the task started from, as in `project task start`. |
+| `active` | object or null | The active record taken, as in `project task start`; `null` for a draft. |
+| `notes` | list of strings | That a draft stays a draft, and with `--force` the workflows whose activity could not be read. |
+
+### `project task report`
+
+Object. A refusal prints nothing on stdout.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | The Project's id. |
+| `task` | string | The task's id. |
+| `workflow` | string | The workflow reported. |
+| `result` | object | The entry added to the task's `results` in `state.json`: `workflow`, `copied_at`, `pr_url` (or `null`), `summary` and `summary_author` (`"model"`; both `null` without `--summary`), `tree` (the working tree's tree id), `head` (or `null`), `base_commit`, `changed_files` (up to 200 paths changed since `base_commit`, or `null` when that is not recorded or not in the repository) and `changed_files_total`, `tokens` (the totals of `tokens show`, with `complete` and `priced`, or `null`), `findings` (`accepted`, `rejected` and `other`, counted from the code review; `null` without one) and `dirty_submodules`. |
+| `active_released` | boolean | Whether the active record was released; `false` when another task holds it or it could not be released (a warning on stderr says what to delete). |
+| `notes` | list of strings | What could not be copied and why, that the active record was not held, and with `--force` the workflows whose activity could not be read. |
