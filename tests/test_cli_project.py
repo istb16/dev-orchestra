@@ -6,11 +6,12 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import unittest
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from unittest import mock
 
-from helpers import IsolatedCase, run_cli
+from helpers import IsolatedCase, has_git, make_dir_link, remove_link, run_cli
 from test_project_workflows import dead_pid, in_flight_entry, snapshot
 
 from orchestrator import atomic_file
@@ -341,6 +342,7 @@ class TestListAndShow(_Case):
                 [
                     "id",
                     "exists",
+                    "not_started",
                     "in_flight",
                     "stalled_stages",
                     "plan_approval",
@@ -457,6 +459,93 @@ class TestListAndShow(_Case):
         active = self.payload("project", "show")["active"]
         self.assertIsNone(active["record"])
         self.assertIn("project-active.json", active["problem"])
+
+
+class TestNotStarted(_Case):
+    """A workflow ``project task start`` linked that has not run yet is not drift (#436)."""
+
+    def setUp(self):
+        super().setUp()
+        self.init("demo")
+        self.new("t")
+
+    def shown(self) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+        """``project show``'s task ``t``, its whole payload, and ``project list``'s entry."""
+        show = self.payload("project", "show")
+        [task] = [task for task in show["tasks"] if task["id"] == "t"]
+        [listed] = self.payload("project", "list")["projects"]
+        return task, show, listed
+
+    def kinds(self, show: Dict[str, Any]) -> List[str]:
+        return [found["kind"] for found in show["drift"]]
+
+    @unittest.skipUnless(has_git(), "git is required")
+    def test_right_after_a_start(self):
+        self.init_git_repo()
+        self.write("app.py", "x\n")
+        self.commit_all("first")
+        self.write_state("demo", {"t": task_state({"kind": "confirmed", "at": T1})})
+        self.ok("project", "task", "start", "t")
+        task, show, listed = self.shown()
+        self.assertEqual(task["state"], "running")
+        self.assertTrue(task["workflow"]["not_started"])
+        self.assertFalse(task["workflow"]["exists"])
+        self.assertTrue(any("is not started yet" in note for note in task["notes"]))
+        self.assertEqual(show["drift"], [])
+        self.assertEqual(listed["drift"], 0)
+        text = self.ok("project", "show")
+        self.assertIn("not started yet", text)
+        self.assertNotIn("Drift:", text)
+        # Once the entry is reported, the missing workflow is drift again.
+        state = store.read_state(self.paths(), "demo").data
+        state["tasks"]["t"]["workflows"][-1]["reported_at"] = state["tasks"]["t"]["workflows"][-1][
+            "started_at"
+        ]
+        self.write_state("demo", state["tasks"])
+        task, show, listed = self.shown()
+        self.assertFalse(task["workflow"]["not_started"])
+        self.assertEqual(self.kinds(show), ["missing_workflow"])
+        self.assertEqual(listed["drift"], 1)
+
+    def test_a_workflow_folder_that_is_a_link(self):
+        """A junction on Windows."""
+        workflows = os.path.join(self.paths().workspace, "workflows")
+        os.makedirs(workflows)
+        target = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(target)
+        link = os.path.join(workflows, "demo.t-1")
+        try:
+            make_dir_link(link, target)
+        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
+            self.skipTest("cannot make a link here: %s" % exc)
+        self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
+        self.write_state("demo", {"t": task_state({"kind": "confirmed", "at": T1}, entry("demo", "t"))})
+        task, show, listed = self.shown()
+        self.assertEqual(task["state"], "running")
+        view = task["workflow"]
+        self.assertEqual((view["exists"], view["not_started"]), (False, False))
+        self.assertTrue(any("reached through a link" in note for note in task["notes"]))
+        self.assertNotIn("missing_workflow", self.kinds(show))
+        self.assertEqual(listed["drift"], len(show["drift"]))
+
+    def test_a_deleted_workflow_is_still_drift_when_not_a_candidate(self):
+        cases = {
+            "ready, from before the decision": (
+                task_state({"kind": "confirmed", "at": T2}, entry("demo", "t", started=T1)),
+                "stays linked",
+            ),
+            "on-hold": (task_state({"kind": "held", "at": T1}, entry("demo", "t", started=T2)), None),
+        }
+        for name, (record, note) in cases.items():
+            with self.subTest(case=name):
+                self.write_state("demo", {"t": record})
+                task, show, listed = self.shown()
+                self.assertFalse(task["workflow"]["not_started"])
+                self.assertEqual(self.kinds(show), ["missing_workflow"])
+                self.assertEqual(listed["drift"], 1)
+                self.assertFalse(any("not started yet" in n for n in task["notes"]))
+                if note is not None:
+                    self.assertTrue(any(note in n for n in task["notes"]), task["notes"])
 
 
 class TestOutputSafety(_Case):

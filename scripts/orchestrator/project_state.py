@@ -23,8 +23,17 @@ The contract the writers of ``state.json`` (#436, #437) hold to, checked by
   to the task (``project task start`` or ``project task link``), not when
   the workflow itself began: a workflow started by hand and linked after
   the confirmation counts as started after it.
+* A ``workflows[]`` entry's ``id`` is any id ``workflow`` accepts as it
+  is: ``<project>.<task>-<n>`` from ``project task start``, or a workflow
+  started by hand and attached with ``project task link``.
+* ``tasks.<id>.base_commit`` is the commit HEAD named when the task's
+  first workflow was linked (null with no commit yet), never set again.
 * A report is ``reported_at: "<time>"`` on the current ``workflows[]``
-  entry. ``results`` is the record of PR copies and is not read here.
+  entry. ``results`` is the record of what ``project task report`` copied
+  (``workflow``, ``copied_at``, ``pr_url``, ``summary``,
+  ``summary_author``, ``tree``, ``head``, ``base_commit``,
+  ``changed_files``, ``changed_files_total``, ``tokens``, ``findings``,
+  ``dirty_submodules``) and is not read here.
 * A time is ``YYYY-MM-DDTHH:MM:SSZ`` in ASCII digits (``_STAMP``, matched
   in full), and valid times are compared as strings.
 * Ties in the same second: a workflow linked at the decision's second
@@ -257,6 +266,34 @@ def _stored_state(decision: Optional[Dict[str, Any]], current: Optional[Dict[str
     return "awaiting-acceptance" if reported is not None and reported >= at else "running"
 
 
+def not_started_candidates(project: store.Project, state_read: store.StateRead) -> Dict[str, str]:
+    """The defined tasks whose current workflow may simply not have run yet: task id -> workflow id.
+
+    The entry ``current_entry`` picks, when it has no ``reported_at`` and
+    the task is ``draft``, or ``running`` with a valid decision and the
+    entry linked at or after it. A ``ready``, ``on-hold``, ``rejected``,
+    ``done`` or ``awaiting-acceptance`` task, and a sent-back task whose
+    entry predates the send-back, is never one: its missing workflow is
+    drift. ``project_drift.check`` exempts these pairs, and ``cli_project``
+    marks their views ``not_started``.
+    """
+    tasks_state = state_read.data.get("tasks") or {}
+    found: Dict[str, str] = {}
+    for task_id in sorted(project.tasks):
+        record = tasks_state.get(task_id) or {}
+        current, _ = current_entry(record)
+        if current is None or "reported_at" in current or not isinstance(current.get("id"), str):
+            continue
+        raw_decision = record.get("decision")
+        decision = raw_decision if not decision_problem(raw_decision) else None
+        state = _stored_state(decision, current)
+        if state == "draft" or (
+            state == "running" and decision is not None and current["started_at"] >= decision["at"]
+        ):
+            found[task_id] = current["id"]
+    return found
+
+
 def _cyclic(project: store.Project) -> Set[str]:
     """The defined tasks that are in a cycle of ``depends_on`` (Tarjan, iterative)."""
     edges = {
@@ -361,6 +398,11 @@ def derive(
         view = views.get(workflow_id) if workflow_id is not None else None
         if view is not None:
             notes.extend(view.notes)
+        # Set by ``cli_project`` only for a candidate of ``not_started_candidates``.
+        not_started = view is not None and bool(getattr(view, "not_started", False))
+        step = "run its commands with --workflow %s, in a new session" % workflow_id
+        if not_started:
+            notes.append("workflow %s is not started yet: %s" % (workflow_id, step))
         unmet = tuple(dep for dep in task.depends_on if stored.get(dep) != "done" or dep in cyclic)
         waiting_on: Tuple[str, ...] = ()
         shown = state
@@ -378,6 +420,8 @@ def derive(
                 shown = "no-activity"
             if seen is not None:
                 hint = "check with %s whether it waits for its report" % seen.status_command
+            elif not_started:
+                hint = step
             if decision is not None and decision["kind"] == "sent-back" and current is None:
                 notes.append("sent back; no workflow linked since")
         elif state == "ready":

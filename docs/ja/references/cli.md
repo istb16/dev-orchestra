@@ -1,4 +1,4 @@
-<!-- translated-from: references/cli.md sha256:b7bb8e30d179a77bd2bce9e93bd0c11da701c221093ae0d3616c30b75675e3d1 -->
+<!-- translated-from: references/cli.md sha256:6a3cd315d020d5e5a2acd502026bef7d0841809b9704db1fd8fe6eeddf2779e9 -->
 
 > この文書は [references/cli.md](../../../references/cli.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -55,7 +55,8 @@ Microsoft Store のエイリアスだからです。
 コマンドが実行を拒否した、`4` ジョブがまだ実行中のまま `jobs wait` が戻った、`5` plan が承認されて
 おらず `design.require_approval` が承認を求めている、`6` design の質問がまだ未回答（または質問のラウンドが上限に
 達している）、`7` `units merge` が解決すべき競合を残した、`8` 受け入れが記録されていない
-（`workflow check-accepted`）、`130` 中断。
+（`workflow check-accepted`）、またはタスクが人の決定を待っている（`project task start`、`link`、`report`）、
+`130` 中断。
 
 `--json` は、文章の代わりに JSON の値を 1 つ標準出力に出します。オブジェクトで、`reviewer list` と
 `jobs list` ではリストです。プログラムが読むのはこちらです（README の「Compatibility」）。
@@ -69,7 +70,8 @@ Microsoft Store のエイリアスだからです。
 `tokens show`, `optimization report`, `progress record`, `workflow list`,
 `workflow show`, `workflow accept`, `workflow check-accepted`, `status`,
 `summary`, `project init`, `project task new`, `project list`,
-`project show`.
+`project show`, `project task link`, `project task report`,
+`project task start`.
 <!-- json-commands: end -->
 ほかのコマンドは何かを変えて、うまくいったかどうかだけを伝えます。それは終了コードで分かります。
 結果は対応する確認用のコマンドで読んでください（`review triage` のあとは `review show`、
@@ -1330,8 +1332,9 @@ stderr に一度だけ知らせます。実行中のステージがあるワー�
 Project は、ひとつの目標をタスクに分けたものです。その定義（`project.md` と、タスクごとに 1 つの
 `tasks/<task-id>.md`）は `<workspace>/projects/<id>/` に置かれ、`projects.dir` を設定したときはそこに
 置かれます。Project のローカルの `state.json` は常にワークスペースに残ります。`project init` と
-`project task new` は定義を書き、`project list` と `project show` は読むだけです。どれもワークフローの
-ファイルや `current.json` は書かず、グローバルの `--workflow` も使いません。Project は `--project` で
+`project task new` は定義を書き、`project list` と `project show` は読むだけです。`project task start`、
+`link`、`report` が書くのは、Project の `state.json` とアクティブ記録 `<workspace>/project-active.json`
+だけです。どれもワークフローのファイルや `current.json` は書かず、グローバルの `--workflow` も使いません。Project は `--project` で
 指定し、Project がちょうど 1 つのときは省略できます。
 
 | コマンド | 説明 |
@@ -1340,6 +1343,9 @@ Project は、ひとつの目標をタスクに分けたものです。その定
 | `project list [--json]` | ここにあるすべての Project を、状態、保存された状態ごとのタスクの数、`project show` が並べるずれと読めないものの数とともに表示します。ワークフローについては、`workflow list` と同じく一覧だけを読みます。`--json`: [json](json.md#project-list)。 |
 | `project show [--project <id>] [--json]` | 各タスクの状態、次に始められるタスク（`project task start <task-id> --project <id>` を添えて）、あなたを待っているタスクとその内容、読めなかったファイルと記録、定義・ローカルの状態・ワークスペースの間のずれを表示します。リンクされたワークフローは厳密に読むだけです。`--json`: [json](json.md#project-show)。 |
 | `project task new <task-id> [--project <id>] [--title <text>] [--depends-on <task-id>]... [--json]` | `tasks/<task-id>.md` を加えます。中身はタイトル（デフォルトは id）、`depends_on`、`## What and why` と `## Done when` を持つ本文です。`--depends-on` は 1 回に 1 つのタスクを取ります。繰り返して指定し、2 回挙げたタスクは 1 つにまとめます。まだ定義されていない依存先も受け付け、stderr に `note:` を 1 行出します。定義されるまではずれとして表示されます。知らない Project、`project.md` が読めないか別の形式の Project、無効な id、すでにある（またはファイルが読めなかった）タスク、自分自身に依存するタスク、`config validate` が拒否する設定では、何も書かずに拒否します（exit 2）。`--json`: [json](json.md#project-task-new)。 |
+| `project task start <task-id> [--project <id>] [--force] [--json]` | `ready` のタスク、または差し戻されてからワークフローが始まっていないタスクに、新しいワークフロー `<project>.<task>-<n>` をリンクします。`n` はそのタスク自身の番号のうち最大のものに 1 を足した値で、フォルダがすでにある番号は飛ばします。タスクの最初の開始では `base_commit`（`HEAD` のコミット。まだコミットがなければ `null`）を記録し、ワークスペースと `projects.dir` の外の作業ツリーがきれいでなければなりません（`uncommitted changes outside the workspace: ...`。コミットするか `git stash -u` してください）。アクティブ記録を取り、次の手順を表示します。新しいセッションで、すべてのコマンドに `--workflow <id>` を付けて続け（[新しいセッションで続ける](workflow.md#continuing-in-a-new-session) を参照）、そのあと `project task report` を実行します。ワークフローのフォルダは作りません。そのワークフローが動くまで、`project show` はそれをずれではなく、まだ始まっていないものとして記します。`--json`: [json](json.md#project-task-start)。 |
+| `project task link <task-id> <workflow> [--project <id>] [--force] [--json]` | 手で始めたワークフローを、有効な id であればどれでも、タスクの現在のワークフローとして付けます。そのワークフローはワークスペースにあり、リンクを通って届くものでなく、どの Project のどのタスクにもリンクされておらず、id が `<project>.<task>-<n>` の形ならこのタスクを指していなければなりません。`ready`、差し戻し、`running` のタスクには新しい現在のワークフローとして付け（前のものはリンクされたまま残ります）、アクティブ記録を取ります。`draft` のタスクにはリンクだけして draft のままにし、アクティブ記録は取りません。最初のリンクでは `base_commit` を記録します。作業ツリーが汚れていてもかまいません。`--json`: [json](json.md#project-task-link)。 |
+| `project task report <task-id> [--project <id>] [--summary <text>] [--pr <url>] [--force] [--json]` | 現在のワークフローの結果をタスクの `results` に写します。トークンとコスト、コードレビューの指摘を受け入れ・却下・その他で数えたもの、`base_commit` から変わったファイル（最大 200 件と総数）、作業ツリーのツリー id と `HEAD` です。ワークフローを報告済みにするので、タスクは受け入れ待ちになり、アクティブ記録を解放します。`--summary` は 2000 文字以内の 1 行で制御文字を含まず、資格情報を伏せて保存します。`--pr` はユーザー情報、クエリ、フラグメント、資格情報を含まない `http` か `https` の URL です。ワークフローが動いたこと（`has not started yet`）、リンクを通って届くものでないこと、決定の時刻が過ぎていることが必要です。結果を記録したあとアクティブ記録を解放できなかったときも `0` で終わり、消すべきファイルを示す警告を出します。`--json`: [json](json.md#project-task-report)。 |
 
 各タスクには、定義と `state.json` だけから決まる保存された `state` があります。`draft`（未確認）、
 `ready`（確認済みで、そのあとワークフローが始まっていない）、`running`、`awaiting-acceptance`（報告済み）、
@@ -1354,9 +1360,23 @@ Project は、ひとつの目標をタスクに分けたものです。その定
 （知らない種類の決定や、`YYYY-MM-DDTHH:MM:SSZ` の形でない時刻）は使いません。タスクのメモに理由が出て、
 読めないものとして並びます。
 
+`project task start`、`link`、`report` には git が必要です。書く前に、まだ動いているかもしれない実行を
+読むだけで探します。どのワークフロー（`report` では現在のワークフロー）でも、ジョブ、実行中のステージ、
+`running` の作業単位です。まだ動いているかもしれない実行があれば拒否します（`may still be running`、
+`is in flight`、`unit <name> is running`。待つか取り消すための `jobs` か `units` のコマンドを添えます）。
+`state.json`、`execution/units.json`、ジョブのファイルが読めない、マッピングでない、リンクであるワークフローが
+あれば `whether it runs is not known` で拒否します。`--force` を付けるとそれでも進み、それらを `notes` と
+stderr に並べます。`--force` はほかの何も上書きしません。生きている実行、汚れた作業ツリー、使用中のロック、
+ほかのタスクが持つアクティブ記録はそのままです。アクティブ記録は一度に 1 つのタスクを指します。ほかのタスクが
+持っていれば拒否し（`P/T`）、同じタスクはもう一度始められます。ほかの `project` コマンドが持っているロックが
+あれば拒否します（`another project command holds ...; try again`）。ロックなしで書くことはありません。
+決定の時刻が今より後なら拒否します（`check the clock`）。
+
 終了コード: `0`。`project list` や `project show` がずれ、読めないファイル、見つからない定義を見つけたときも
 `0` です。`2` は拒否、知らないか無効な `--project`、Project が 1 つもないとき、`--project` を省略して
-Project が複数あるとき（それぞれを並べます）です。テキストの出力では、ファイルから読んだ値はどれも制御文字を
+Project が複数あるとき（それぞれを並べます）です。`8` は、`project task start`、`link`、`report` が、タスクが
+あなたを待っていると分かったときです。確認すべき draft、受け入れるべき依存先、`on-hold`、`rejected`、
+`awaiting-acceptance`、`done` のタスクで、何をすればよいかを添えます。テキストの出力では、ファイルから読んだ値はどれも制御文字を
 `?` にし、200 文字で切ります。パスはリポジトリのルートからの相対パスで、リポジトリの外の `projects.dir` だけは
 例外です。
 

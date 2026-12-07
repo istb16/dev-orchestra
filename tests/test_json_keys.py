@@ -24,7 +24,9 @@ from test_units import plan
 
 from orchestrator import acceptance as acceptance_mod
 from orchestrator import approval as approval_mod
+from orchestrator import config as config_mod
 from orchestrator import jobs as jobs_mod
+from orchestrator import project_store as store
 from orchestrator import review as review_mod
 from orchestrator import units as units_mod
 from orchestrator import workspace as ws
@@ -42,6 +44,15 @@ FINDING = """## Finding
 """
 
 JOB_ID = "implementer-1"
+
+PAST = "2020-01-01T00:00:00Z"
+EARLIER = "2019-01-01T00:00:00Z"
+
+
+def project_task(decision: Dict[str, Any], *workflows: Dict[str, Any]) -> Dict[str, Any]:
+    """A task's record in a Project's ``state.json``."""
+    return {"workflows": list(workflows), "decision": decision, "decision_history": [], "results": []}
+
 
 # Command -> (the arguments after it, the keys its object holds). For a
 # command that prints a list or a mapping keyed by name, the keys are those
@@ -363,6 +374,19 @@ KEYS: Dict[str, Tuple[List[str], List[str]]] = {
             "waiting_on_human",
         ],
     ),
+    # The workflow id is this workspace's, filled in by the test.
+    "project task link": (
+        ["t1", "--project", "demo"],
+        ["active", "base_commit", "notes", "project", "state", "task", "workflow"],
+    ),
+    "project task report": (
+        ["t1", "--project", "demo", "--summary", "done"],
+        ["active_released", "notes", "project", "result", "task", "workflow"],
+    ),
+    "project task start": (
+        ["t2", "--project", "demo"],
+        ["active", "base_commit", "first_start", "n", "notes", "project", "steps", "task", "workflow"],
+    ),
     # Last: the plan with units they need replaces the approved one.
     "units status": ([], ["failed", "plan_sha256", "ready", "unit_tests", "units", "units_judge"]),
     "units merge": (["one"], ["files", "outside_files", "status", "unit"]),
@@ -498,6 +522,28 @@ class TestJsonTopLevelKeys(IsolatedCase):
         record = {"status": units_mod.SUCCEEDED, "base_tree": tree, "result_tree": changed, "links": []}
         units_mod.update(workspace, "one", record)
 
+    def project_paths(self) -> store.Paths:
+        return store.locate(config_mod.load(self.project, validate_result=False))
+
+    def project_state(self, tasks: Dict[str, Any]) -> None:
+        """Project ``demo``'s ``state.json``, by hand: no command records a decision yet (#437)."""
+
+        def mutate(state: Dict[str, Any]) -> None:
+            state["tasks"].update(tasks)
+
+        store.update_state(self.project_paths(), "demo", mutate)
+
+    def add_ready_task_t2(self) -> None:
+        """Task ``t2``, confirmed after an older workflow, so the dirty ``app.py`` does not stop a start.
+
+        ``t2`` reads ``ready``: its ``demo.t2-1`` predates the decision, so it is
+        not "not started yet", and its missing folder is drift. That does not
+        change the exit code.
+        """
+        store.write_task(self.project_paths(), "demo", "t2", "t2")
+        older = {"id": "demo.t2-1", "started_at": EARLIER, "current": True}
+        self.project_state({"t2": project_task({"kind": "confirmed", "at": PAST}, older)})
+
     def entries(self, name: str, payload: Any) -> List[Any]:
         if name in LISTS:
             self.assertIsInstance(payload, list)
@@ -519,6 +565,11 @@ class TestJsonTopLevelKeys(IsolatedCase):
                 entry = acceptance_mod.entry_of(self.cli_workspace().read_state())
                 self.assertIsNotNone(entry, "workflow accept recorded nothing")
                 arguments = [str((entry or {}).get("tree"))]
+            if name == "project task link":
+                self.project_state({"t1": project_task({"kind": "confirmed", "at": PAST})})
+                arguments = [*arguments[:1], self.cli_workspace().workflow, *arguments[1:]]
+            if name == "project task start":
+                self.add_ready_task_t2()
             with self.subTest(command=name):
                 code, out, err = run_cli(*name.split(), *arguments, "--json")
                 self.assertEqual(code, 0, err)

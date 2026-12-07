@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import subprocess
@@ -140,7 +139,7 @@ class TestIds(unittest.TestCase):
         self.assertIsNone(store.split_workflow_id("a.b-1" + "0" * 3))
         state = {"format": 0, "project": "p", "tasks": {"t": store.new_task_state()}}
         state["tasks"]["t"]["workflows"] = [{"id": "p.t-" + "1" * 5000, "started_at": "x", "current": True}]
-        self.assertIn("not <project>.<task>-<n>", store.validate_state(state, "p"))
+        self.assertIn("is not a valid workflow id", store.validate_state(state, "p"))
 
     def test_ids_fit_what_workflow_accepts(self):
         longest = store.workflow_id("p" * 29, "t" * 30, 999)
@@ -884,11 +883,15 @@ class TestState(_Case):
             "another project": json.dumps(dict(valid, project="q")),
             "tasks a list": json.dumps(dict(valid, tasks=[])),
             "workflows not a list": json.dumps(dict(valid, tasks={"t": dict(task, workflows={})})),
-            "a bad workflow id": json.dumps(
-                dict(
-                    valid, tasks={"t": dict(task, workflows=[{"id": "x", "started_at": "", "current": True}])}
+            **{
+                "a bad workflow id %s" % name: json.dumps(
+                    dict(
+                        valid,
+                        tasks={"t": dict(task, workflows=[{"id": bad, "started_at": "", "current": True}])},
+                    )
                 )
-            ),
+                for name, bad in (("../x", "../x"), (".x", ".x"), ("of 65 characters", "w" * 65))
+            },
             "a control character": json.dumps(dict(valid, note="\x1b")),
             "oversize": json.dumps(valid) + " " * store.STATE_CAP,
         }
@@ -931,21 +934,22 @@ class TestState(_Case):
         return mock.patch.object(atomic_file, "current_bytes", current)
 
     def test_a_write_between_the_read_and_the_move(self):
-        """(a) and (c), with the lock and without it."""
+        """(a) and (c): a write landing under the lock is caught at the move."""
         store.update_state(self.p, "p", record_workflow("t"))
-        for locked in (True, False):
-            other = b'{"format": 0, "project": "p", "tasks": {}, "updated_at": "%d"}\n' % locked
-            with self.subTest(locked=locked):
-                with contextlib.ExitStack() as stack:
-                    stack.enter_context(self.interloper(self.state, other))
-                    if not locked:
-                        stack.enter_context(mock.patch.object(ws.file_lock, "__enter__", lambda lock: lock))
-                    with self.assertRaises(atomic_file.Raced):
-                        store.update_state(self.p, "p", record_workflow("t", 2))
-                self.assertEqual(self.read_bytes(self.state), other)
-                self.assertEqual(
-                    [n for n in os.listdir(os.path.dirname(self.state)) if n.endswith(".part")], []
-                )
+        other = b'{"format": 0, "project": "p", "tasks": {}, "updated_at": "1"}\n'
+        with self.interloper(self.state, other):
+            with self.assertRaises(atomic_file.Raced):
+                store.update_state(self.p, "p", record_workflow("t", 2))
+        self.assertEqual(self.read_bytes(self.state), other)
+        self.assertEqual([n for n in os.listdir(os.path.dirname(self.state)) if n.endswith(".part")], [])
+
+    def test_a_lock_not_acquired_refuses_before_reading(self):
+        store.update_state(self.p, "p", record_workflow("t"))
+        before = self.read_bytes(self.state)
+        with mock.patch.object(ws.file_lock, "__enter__", lambda lock: lock):
+            with self.assertRaises(store.LockBusy):
+                store.update_state(self.p, "p", record_workflow("t", 2))
+        self.assertEqual(self.read_bytes(self.state), before)
 
     def test_a_write_between_the_read_and_the_move_of_the_active_record(self):
         """(b)"""
@@ -1047,8 +1051,10 @@ class TestState(_Case):
         store.write_active(self.p, {"project": "p", "task": "t", "workflow": "p.t-1"})
         record = store.read_active(self.p).record
         self.assertEqual((record or {}).get("workflow"), "p.t-1")
-        with self.assertRaises(ProjectError):
-            store.write_active(self.p, {"project": "p", "task": "t", "workflow": "nope"})
+        for bad in ("a b", ".x", "w" * 65):
+            with self.subTest(workflow=bad):
+                with self.assertRaises(ProjectError):
+                    store.write_active(self.p, {"project": "p", "task": "t", "workflow": bad})
         store.write_active(self.p, None)
         self.assertFalse(os.path.exists(self.p.active_path()))
         self.put(self.p.active_path(), "[]")
@@ -1056,6 +1062,338 @@ class TestState(_Case):
         with self.assertRaises(ProjectError):
             store.write_active(self.p, None)
         self.assertEqual(self.read_bytes(self.p.active_path()), b"[]")
+
+
+# --------------------------------------------------------------------------- #436: results, active record
+
+
+def state_with(task: Dict[str, Any]) -> Dict[str, Any]:
+    entry = store.new_task_state()
+    entry.update(task)
+    return {"format": 0, "project": "p", "tasks": {"t": entry}}
+
+
+def a_result(**changes: Any) -> Dict[str, Any]:
+    result: Dict[str, Any] = {"workflow": "p.t-1", "pr_url": None, "copied_at": "2026-12-03T00:00:00Z"}
+    result.update(changes)
+    return result
+
+
+class TestWorkflowRef(unittest.TestCase):
+    def test_every_id_valid_before_still_is(self):
+        for value in ("p.t-1", "a.b.c-0", "a.fix-x-2", store.workflow_id("p" * 29, "t" * 30, 999)):
+            with self.subTest(value=value):
+                self.assertEqual(store.workflow_ref_problem(value), "")
+
+    def test_a_hand_started_id_is_kept_everywhere(self):
+        entry = {"id": "issue-436", "started_at": "2026-12-03T00:00:00Z", "current": True}
+        self.assertEqual(store.validate_state(state_with({"workflows": [entry]}), "p"), "")
+        self.assertEqual(
+            store.validate_state(state_with({"results": [a_result(workflow="issue-436")]}), "p"), ""
+        )
+        active = {"format": 0, "project": "p", "task": "t", "workflow": "issue-436", "taken_at": "x"}
+        self.assertEqual(store.validate_active(active), "")
+
+    def test_refused(self):
+        for value in ("../x", ".x", "a b", "w" * 65, " x", "x\n", "", None, 5):
+            with self.subTest(value=value):
+                self.assertIn("is not a valid workflow id", store.workflow_ref_problem(value))
+                entry = {"id": value, "started_at": "x", "current": True}
+                self.assertTrue(store.validate_state(state_with({"workflows": [entry]}), "p"))
+                self.assertTrue(
+                    store.validate_state(state_with({"results": [a_result(workflow=value)]}), "p")
+                )
+
+    def test_a_claim_must_be_text(self):
+        active = {"format": 0, "project": "p", "task": "t", "workflow": None, "taken_at": "x", "claim": 5}
+        self.assertEqual(store.validate_active(active), "claim must be text")
+        active["claim"] = "abc"
+        self.assertEqual(store.validate_active(active), "")
+
+
+class TestResultFields(unittest.TestCase):
+    def test_every_key_null_is_accepted(self):
+        result = a_result(
+            summary=None,
+            summary_author=None,
+            changed_files=None,
+            changed_files_total=None,
+            tokens=None,
+            findings=None,
+        )
+        self.assertEqual(store.validate_state(state_with({"results": [result]}), "p"), "")
+
+    def test_every_key_filled_is_accepted(self):
+        result = a_result(
+            pr_url=URL,
+            tree="a" * 40,
+            summary="done",
+            summary_author="model",
+            changed_files=["a.py"],
+            changed_files_total=1,
+            tokens={"input": 3, "cost_usd": 0.5, "complete": True},
+            findings={"accepted": 1, "rejected": 0, "other": 2},
+        )
+        self.assertEqual(store.validate_state(state_with({"results": [result]}), "p"), "")
+
+    def test_each_key_wrong_is_refused(self):
+        cases = {
+            "pr_url": "javascript:x",
+            "tree": "xyz",
+            "summary_author": "human",
+            "summary": "s" * (store.SUMMARY_MAX + 1),
+            "changed_files": ["a"] * (store.CHANGED_FILES_MAX + 1),
+            "changed_files_total": "3",
+            "tokens": {"input": "3"},
+            "findings": {"accepted": 1.5},
+        }
+        for key, value in cases.items():
+            with self.subTest(key=key):
+                problem = store.validate_state(state_with({"results": [a_result(**{key: value})]}), "p")
+                self.assertTrue(problem)
+        for value in (5, ["a", 5]):
+            with self.subTest(changed_files=value):
+                self.assertTrue(
+                    store.validate_state(state_with({"results": [a_result(changed_files=value)]}), "p")
+                )
+
+    def test_base_commit(self):
+        for value in (None, "a" * 40, "b" * 64):
+            with self.subTest(value=value):
+                self.assertEqual(store.validate_state(state_with({"base_commit": value}), "p"), "")
+        self.assertEqual(store.validate_state(state_with({}), "p"), "")
+        for value in ("HEAD", "A" * 40, "a" * 39, 5):
+            with self.subTest(value=value):
+                self.assertIn("base_commit", store.validate_state(state_with({"base_commit": value}), "p"))
+
+
+class TestPrUrl(unittest.TestCase):
+    def test_each_refusal_has_its_own_message(self):
+        cases = {
+            "https://u:p@host/x": "carries user info",
+            "ftp://host/x": "is not http or https",
+            "https://host/pull/1?token=abc": "has a query",
+            "https://host/pull/1?": "has a query",
+            "https://host/pull/1#frag": "has a fragment",
+            "https://host/ghp_" + "a" * 36: "looks like it holds a credential",
+        }
+        for url, fragment in cases.items():
+            with self.subTest(url=url):
+                self.assertIn(fragment, store.pr_url_problem(url))
+        self.assertNotIn("a" * 36, store.pr_url_problem("https://host/ghp_" + "a" * 36))
+
+    def test_a_refusal_never_quotes_a_secret(self):
+        secret = "s3cr3t" + "x" * 30
+        for url in (
+            "https://h/p?access_token=%s" % secret,
+            "https://h/p#access_token=%s" % secret,
+            "https://user:%s@h/p" % secret,
+            "https://%s@h/p" % secret,
+            "https://h/p?x=1&token=%s#frag" % secret,
+        ):
+            with self.subTest(url=url):
+                self.assertNotIn(secret, store.pr_url_problem(url))
+
+    def test_a_refusal_never_quotes_a_secret_from_any_check(self):
+        secret = "s3cr3t" + "x" * 30
+        for url in (
+            "https://user:%s@h/p " % secret,
+            "ftp://user:%s@h/p" % secret,
+            "ftp://h/p?token=%s" % secret,
+            "https://h/p?access_token=%s x" % secret,
+            "https://user:%s@[broken/p" % secret,
+            "https://user:%s@[::1/p" % secret,
+            "http://[::1/p?token=%s" % secret,
+            "https:///p?token=%s" % secret,
+            "https://u:%s@h/" % secret,
+        ):
+            with self.subTest(url=url):
+                for check in (store.check_result_url, store.pr_url_problem):
+                    problem = check(url)
+                    self.assertTrue(problem)
+                    self.assertNotIn(secret, problem)
+
+    def test_a_plain_url_passes(self):
+        self.assertEqual(store.pr_url_problem("https://host/o/r/pull/1"), "")
+        # ``check_result_url`` itself still takes a query.
+        self.assertEqual(store.check_result_url("https://host/pull/1?token=abc"), "")
+
+
+class TestReadContained(_Case):
+    def test_a_file_within_the_cap(self):
+        self.put(os.path.join(self.project, "d", "f.json"), b"12345")
+        self.assertEqual(store.read_contained(self.project, ["d", "f.json"], 5), b"12345")
+        self.assertIsNone(store.read_contained(self.project, ["d", "missing.json"], 5))
+
+    def test_a_file_over_the_cap(self):
+        self.put(os.path.join(self.project, "d", "f.json"), b"123456")
+        with self.assertRaises(ProjectError) as caught:
+            store.read_contained(self.project, ["d", "f.json"], 5)
+        self.assertIn("larger than 5 bytes", str(caught.exception))
+
+    def test_a_directory_is_not_a_regular_file(self):
+        os.makedirs(os.path.join(self.project, "d", "f.json"))
+        with self.assertRaises(ProjectError):
+            store.read_contained(self.project, ["d", "f.json"], 5)
+
+    def test_a_linked_folder_is_refused(self):
+        """A junction on Windows, a symlink elsewhere."""
+        target = os.path.join(self.tmp, "elsewhere")
+        self.put(os.path.join(target, "f.json"), b"{}")
+        self.link(os.path.join(self.project, "d"), target)
+        with self.assertRaises(ProjectError) as caught:
+            store.read_contained(self.project, ["d", "f.json"], 100)
+        self.assertIn("reached through a link", str(caught.exception))
+
+    def test_a_linked_file_is_refused(self):
+        target = self.put(os.path.join(self.tmp, "elsewhere.json"), b"{}")
+        link = os.path.join(self.project, "d", "f.json")
+        os.makedirs(os.path.dirname(link))
+        try:
+            os.symlink(target, link)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest("cannot make a file symlink here: %s" % exc)
+        with self.assertRaises(ProjectError):
+            store.read_contained(self.project, ["d", "f.json"], 100)
+
+
+def link_state(paths: Paths, workflow: str) -> None:
+    """``state.json`` linking ``workflow`` as task ``t``'s only current workflow."""
+
+    def mutate(state):
+        entry = state["tasks"].setdefault("t", store.new_task_state())
+        entry["workflows"] = [{"id": workflow, "started_at": "2026-12-03T00:00:00Z", "current": True}]
+
+    store.update_state(paths, "p", mutate)
+
+
+class TestTakingTheActiveRecord(_Case):
+    def setUp(self):
+        super().setUp()
+        self.p = self.paths()
+        self.definition(self.p)
+        store.write_task(self.p, "p", "u", "U")
+        self.active = self.p.active_path()
+
+    def take(self, workflow: str = "p.t-1", task: str = "t") -> store.ActiveTaken:
+        return store.take_active(self.p, {"project": "p", "task": task, "workflow": workflow})
+
+    def record(self) -> Dict[str, Any]:
+        record = store.read_active(self.p).record
+        if record is None:
+            raise AssertionError("no active record")
+        return record
+
+    def test_take_when_empty(self):
+        taken = self.take()
+        self.assertIsNone(taken.previous)
+        record = self.record()
+        self.assertEqual((record["workflow"], record["claim"]), ("p.t-1", taken.claim))
+        self.assertFalse(os.path.exists(self.active + ".lock"))
+
+    def test_take_when_the_same_task_holds_it(self):
+        first = self.take()
+        second = self.take("p.t-2")
+        self.assertNotEqual(first.claim, second.claim)
+        self.assertEqual((second.previous or {}).get("claim"), first.claim)
+        self.assertEqual(self.record()["workflow"], "p.t-2")
+
+    def test_another_task_holds_it(self):
+        self.take()
+        before = self.read_bytes(self.active)
+        with self.assertRaises(store.ActiveHeld) as caught:
+            self.take("p.u-1", task="u")
+        self.assertIn("p/t", str(caught.exception))
+        self.assertEqual(caught.exception.record["task"], "t")
+        self.assertEqual(self.read_bytes(self.active), before)
+
+    def test_an_unreadable_file_is_left_as_it_is(self):
+        self.put(self.active, "[]")
+        with self.assertRaises(ProjectError) as caught:
+            self.take()
+        self.assertIn("left as it is", str(caught.exception))
+        self.assertEqual(self.read_bytes(self.active), b"[]")
+        with self.assertRaises(ProjectError):
+            store.release_active(self.p, "p", "t")
+        self.assertEqual(self.read_bytes(self.active), b"[]")
+
+    def test_release(self):
+        self.assertEqual(store.release_active(self.p, "p", "t"), "not-held")
+        self.take()
+        before = self.read_bytes(self.active)
+        self.assertEqual(store.release_active(self.p, "p", "u"), "not-held")
+        self.assertEqual(self.read_bytes(self.active), before)
+        self.assertEqual(store.release_active(self.p, "p", "t"), "released")
+        self.assertFalse(os.path.exists(self.active))
+
+    def test_two_takes_in_the_same_second_differ(self):
+        with mock.patch.object(ws, "utcnow", lambda: "2026-12-03T00:00:00Z"):
+            first = self.take()
+            first_bytes = self.read_bytes(self.active)
+            second = self.take()
+        self.assertNotEqual(first.claim, second.claim)
+        self.assertNotEqual(first_bytes, self.read_bytes(self.active))
+
+    def test_undo_after_another_holder_rewrote_it(self):
+        taken = self.take()
+        store.write_active(self.p, {"project": "p", "task": "u", "workflow": "p.u-1"})
+        before = self.read_bytes(self.active)
+        self.assertFalse(store.undo_active(self.p, taken))
+        self.assertEqual(self.read_bytes(self.active), before)
+
+    def test_undo_of_the_only_take_removes_it(self):
+        taken = self.take()
+        self.assertTrue(store.undo_active(self.p, taken))
+        self.assertFalse(os.path.exists(self.active))
+        self.assertFalse(store.undo_active(self.p, taken))
+
+    def test_s1_b_undoes_and_a_is_restored(self):
+        a = self.take("p.t-1")
+        b = self.take("p.t-2")
+        link_state(self.p, "p.t-1")
+        self.assertTrue(store.undo_active(self.p, b))
+        record = self.record()
+        self.assertEqual((record["workflow"], record["claim"]), ("p.t-1", a.claim))
+
+    def test_s2_a_undoes_after_b_took(self):
+        a = self.take("p.t-1")
+        self.take("p.t-2")
+        self.assertFalse(store.undo_active(self.p, a))
+        self.assertEqual(self.record()["workflow"], "p.t-2")
+
+    def test_s3_both_fail(self):
+        a = self.take("p.t-1")
+        b = self.take("p.t-2")
+        self.assertFalse(store.undo_active(self.p, a))
+        self.assertTrue(store.undo_active(self.p, b))
+        self.assertFalse(os.path.exists(self.active))
+
+    def test_a_lock_not_acquired_refuses(self):
+        taken = self.take()
+        before = self.read_bytes(self.active)
+        calls = {
+            "take_active": lambda: self.take("p.t-2"),
+            "undo_active": lambda: store.undo_active(self.p, taken),
+            "release_active": lambda: store.release_active(self.p, "p", "t"),
+        }
+        with mock.patch.object(ws.file_lock, "__enter__", lambda lock: lock):
+            for name, call in calls.items():
+                with self.subTest(call=name):
+                    with self.assertRaises(store.LockBusy) as caught:
+                        call()
+                    self.assertIn("project-active.json.lock", str(caught.exception))
+                    self.assertEqual(self.read_bytes(self.active), before)
+            with self.subTest(call="links_lock"):
+                with self.assertRaises(store.LockBusy) as caught:
+                    with store.links_lock(self.p):
+                        self.fail("entered without the lock")
+                self.assertIn("links.lock", str(caught.exception))
+
+    def test_links_lock(self):
+        lock = os.path.join(self.p.local_root(), "links.lock")
+        with store.links_lock(self.p):
+            self.assertTrue(os.path.exists(lock))
+        self.assertFalse(os.path.exists(lock))
 
 
 # --------------------------------------------------------------------------- nothing created, git-ignored

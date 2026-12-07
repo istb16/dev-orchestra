@@ -135,6 +135,9 @@ commands:
   - project list
   - project show
   - project task new
+  - project task start
+  - project task link
+  - project task report
 
 artifacts:
   # One directory per workflow; `workflow show` prints it as `Artifacts:`.

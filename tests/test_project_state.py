@@ -400,6 +400,95 @@ class TestLists(unittest.TestCase):
         self.assertIn("workflow p.t-1 is linked but the task is not confirmed", found.notes)
 
 
+class TestNotStarted(unittest.TestCase):
+    """#436: a workflow ``project task start`` linked that has not run yet."""
+
+    def candidates(self, **records) -> Dict[str, str]:
+        names = [key.replace("_", ".") for key in records]
+        return ps.not_started_candidates(project(*(task(name) for name in names)), state(**records))
+
+    def test_candidates(self):
+        cases = {
+            "running, linked after the decision": (
+                record(decision("confirmed", T1), entry(started=T2)),
+                True,
+            ),
+            "running, linked at the decision": (record(decision("confirmed", T2), entry(started=T2)), True),
+            "draft": (record(None, entry()), True),
+            "a fresh send-back's new entry": (record(decision("sent-back", T1), entry(started=T2)), True),
+            "ready (entry before the decision)": (
+                record(decision("confirmed", T3), entry(started=T2)),
+                False,
+            ),
+            "on-hold": (record(decision("held", T1), entry()), False),
+            "rejected": (record(decision("rejected", T1), entry()), False),
+            "done": (record(decision("accepted", T1), entry()), False),
+            "a stale send-back": (record(decision("sent-back", T3), entry(started=T2)), False),
+            "reported": (record(decision("confirmed", T1), entry(reported_at=T3)), False),
+            "no entry": (record(decision("confirmed", T1)), False),
+        }
+        for name, (rec, expected) in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.candidates(t=rec), {"t": "p.t-1"} if expected else {})
+
+    def test_an_invalid_decision_reads_as_draft(self):
+        """An ignored decision makes a draft, so its unreported entry is a candidate; derive agrees."""
+        cases = {
+            "an unknown kind": decision("bogus", T1),
+            "a malformed time": decision("confirmed", "yesterday"),
+        }
+        for name, bad in cases.items():
+            with self.subTest(case=name):
+                rec = record(bad, entry())
+                self.assertEqual(self.candidates(t=rec), {"t": "p.t-1"})
+                found = one(ps.derive(project(task("t")), state(t=rec), {}))
+                self.assertEqual(found.state, "draft")
+                self.assertTrue(any("the decision is ignored" in note for note in found.notes))
+
+    def test_two_marked_current_give_the_last(self):
+        rec = record(decision("confirmed", T1), entry(1), entry(2))
+        self.assertEqual(self.candidates(t=rec), {"t": "p.t-2"})
+
+    def test_a_hand_started_id(self):
+        rec = record(decision("confirmed", T1), dict(entry(), id="issue-436"))
+        self.assertEqual(self.candidates(t=rec), {"t": "issue-436"})
+
+    def test_a_running_task_gets_the_note_and_hint(self):
+        rec = record(decision("confirmed", T1), entry())
+        found = one(
+            ps.derive(
+                project(task("t")), state(t=rec), {"p.t-1": view(exists=False)._replace(not_started=True)}
+            )
+        )
+        step = "run its commands with --workflow p.t-1, in a new session"
+        self.assertEqual(found.state, "running")
+        self.assertIn("workflow p.t-1 is not started yet: " + step, found.notes)
+        self.assertEqual(found.hint, step)
+        self.assertTrue(found.as_json()["workflow"]["not_started"])
+
+    def test_a_draft_gets_the_note(self):
+        rec = record(None, entry())
+        found = one(
+            ps.derive(
+                project(task("t")), state(t=rec), {"p.t-1": view(exists=False)._replace(not_started=True)}
+            )
+        )
+        self.assertEqual(found.state, "draft")
+        self.assertTrue(any("is not started yet" in note for note in found.notes))
+        self.assertIn("workflow p.t-1 is linked but the task is not confirmed", found.notes)
+
+    def test_a_ready_task_with_an_unlisted_entry_gets_no_such_note(self):
+        rec = record(decision("confirmed", T3), entry(started=T2))
+        self.assertEqual(self.candidates(t=rec), {})
+        found = one(ps.derive(project(task("t")), state(t=rec), {"p.t-1": view(exists=False)}))
+        self.assertEqual(found.state, "ready")
+        self.assertFalse(any("not started yet" in note for note in found.notes))
+        self.assertIn(
+            "workflow p.t-1 (from before the confirmed) stays linked; starting makes a new one", found.notes
+        )
+        self.assertFalse(found.as_json()["workflow"]["not_started"])
+
+
 class TestChecks(unittest.TestCase):
     def test_decision_problem(self):
         for good in (None, decision("confirmed"), decision("sent-back", T3, reason="x")):

@@ -51,6 +51,7 @@ to run, `4` a `jobs wait` returned while the job was still running, `5` the
 plan is not approved and `design.require_approval` asks for it, `6` a design question
 is still open (or a question round is at its cap), `7` `units merge` left
 conflicts to resolve, `8` no acceptance recorded (`workflow check-accepted`),
+or a task waiting on a human decision (`project task start`, `link`, `report`),
 `130` interrupted.
 
 `--json` prints one JSON value on stdout instead of the text -- an object, or a
@@ -66,7 +67,8 @@ list for `reviewer list` and `jobs list` -- and is what a program should read
 `tokens show`, `optimization report`, `progress record`, `workflow list`,
 `workflow show`, `workflow accept`, `workflow check-accepted`, `status`,
 `summary`, `project init`, `project task new`, `project list`,
-`project show`.
+`project show`, `project task link`, `project task report`,
+`project task start`.
 <!-- json-commands: end -->
 The others change something and report only whether it worked, which the exit
 code says; read the result with the matching query command (`review show`
@@ -1492,9 +1494,11 @@ in a later release. A Project is a goal broken into tasks. Its definition --
 `<workspace>/projects/<id>/`, or in `projects.dir` when that is set; the
 Project's local `state.json` always stays in the workspace. `project init` and
 `project task new` write the definition; `project list` and `project show`
-only read. None of them writes a workflow's files or `current.json`, and the
-global `--workflow` is not used: `--project` names the Project, and may be
-left out when there is exactly one.
+only read; `project task start`, `link` and `report` write only the Project's
+`state.json` and the active record, `<workspace>/project-active.json`. None of
+them writes a workflow's files or `current.json`, and the global `--workflow`
+is not used: `--project` names the Project, and may be left out when there is
+exactly one.
 
 | Command | Description |
 | --- | --- |
@@ -1502,6 +1506,9 @@ left out when there is exactly one.
 | `project list [--json]` | Every Project here, with its status, its tasks counted by stored state, and how many drift and unreadable entries `project show` would list. Of the workflows it reads only their listing, as `workflow list` does. `--json`: [json](json.md#project-list). |
 | `project show [--project <id>] [--json]` | Each task's state, which tasks can start next (with `project task start <task-id> --project <id>`), which wait on you and for what, the files and records that could not be read, and the drift between the definition, the local state and the workspace. The linked workflows are read strictly read-only. `--json`: [json](json.md#project-show). |
 | `project task new <task-id> [--project <id>] [--title <text>] [--depends-on <task-id>]... [--json]` | Add `tasks/<task-id>.md`: the title (default: the id), `depends_on`, and a body with `## What and why` and `## Done when`. `--depends-on` takes one task per flag; repeat it, and a task named twice is kept once. A dependency not defined yet is accepted, with one `note:` on stderr, and shows as drift until it is. Refuses (exit 2, nothing written) an unknown Project, one whose `project.md` cannot be read or is of another format, an invalid id, a task that already exists (or whose file could not be read), a task that depends on itself, and a configuration `config validate` refuses. `--json`: [json](json.md#project-task-new). |
+| `project task start <task-id> [--project <id>] [--force] [--json]` | Link a new workflow, `<project>.<task>-<n>`, to a `ready` task, or to one sent back with no workflow started since: `n` is one more than the highest of the task's own, skipping a folder that is already there. On the task's first start it records `base_commit` (the `HEAD` commit, `null` with no commit yet), and the working tree must be clean outside the workspace and `projects.dir` (`uncommitted changes outside the workspace: ...`; commit, or `git stash -u`). It takes the active record and prints the next step: continue in a new session, giving every command `--workflow <id>` (see [Continuing in a new session](workflow.md#continuing-in-a-new-session)), then run `project task report`. It makes no workflow folder: until that workflow runs, `project show` notes it as not started yet, not as drift. `--json`: [json](json.md#project-task-start). |
+| `project task link <task-id> <workflow> [--project <id>] [--force] [--json]` | Attach a workflow started by hand, of any valid id, to a task, as its current workflow. The workflow must be in the workspace, not be reached through a link, not be linked to any task of any Project, and, when its id has the form `<project>.<task>-<n>`, name this task. A `ready`, sent-back or `running` task gets it as a new current workflow (the earlier ones stay linked) and the active record is taken; a `draft` task gets it linked and stays a draft, without the active record. On the first link it records `base_commit`; a dirty tree is allowed. `--json`: [json](json.md#project-task-link). |
+| `project task report <task-id> [--project <id>] [--summary <text>] [--pr <url>] [--force] [--json]` | Copy the current workflow's result into the task's `results`: tokens and cost, the code review's findings counted as accepted, rejected and other, the files changed since `base_commit` (up to 200, with the total), the working tree's tree id and `HEAD`. It marks the workflow reported, so the task awaits acceptance, and releases the active record. `--summary` is one line of at most 2000 characters, with no control character, stored with credentials redacted; `--pr` is an `http` or `https` URL with no user info, query, fragment or credential. The workflow must have run (`has not started yet`), not be reached through a link, and the decision's time must have passed. When the active record cannot be released after the result is recorded, it still exits `0`, with a warning naming the file to delete. `--json`: [json](json.md#project-task-report). |
 
 Each task has a stored `state`, worked out from the definition and
 `state.json` alone: `draft` (not confirmed), `ready` (confirmed, no workflow
@@ -1520,10 +1527,28 @@ that cannot be used -- a decision of an unknown kind, or a time not written as
 `YYYY-MM-DDTHH:MM:SSZ` -- is not acted on: the task's notes say why, and it is
 listed as unreadable.
 
+`project task start`, `link` and `report` need git. Before they write, they
+look, read-only, for a run that may still be going: a job, a stage in flight
+or a unit `running` in any workflow (for `report`, in the current one). A run
+that may still be going refuses (`may still be running`, `is in flight`,
+`unit <name> is running`, with the `jobs` or `units` command to wait for or
+cancel it). A workflow whose `state.json`, `execution/units.json` or job file
+cannot be read, is not a mapping or is a link refuses with `whether it runs is
+not known`; `--force` goes on all the same and lists those in `notes` and on
+stderr. `--force` overrides nothing else: not a live run, a dirty tree, a busy
+lock or the active record held by another task. The active record names one
+task at a time; another task holding it refuses (`P/T`), the same task may
+start again. A lock another `project` command holds refuses (`another project
+command holds ...; try again`); nothing is written unlocked. A decision whose
+time is later than now refuses (`check the clock`).
+
 Exit codes: `0`, also when `project list` or `project show` finds drift,
 unreadable files or a missing definition; `2` for a refusal, an unknown or
 invalid `--project`, no Project at all, or several when `--project` is left
-out (each listed). Text output shows every value read from a file with control
+out (each listed); `8` when `project task start`, `link` or `report` finds the
+task waiting on you -- a draft to confirm, dependencies to accept, or a task
+that is `on-hold`, `rejected`, `awaiting-acceptance` or `done` -- with what to
+do. Text output shows every value read from a file with control
 characters as `?`, cut to 200 characters; paths are relative to the
 repository root, except a `projects.dir` outside it.
 
