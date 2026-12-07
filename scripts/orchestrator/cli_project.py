@@ -21,7 +21,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import atomic_file
+from . import atomic_file, project_guide
 from . import config as config_mod
 from . import project_drift as drift_mod
 from . import project_state as state_mod
@@ -189,6 +189,7 @@ def cmd_project_init(args: argparse.Namespace) -> int:
         return 0
     _out("created Project %s in %s/" % (project_id, _rel(definition_dir, root)))
     _out("add a task with project task new <task-id> --project %s" % project_id)
+    _out(project_guide.POINTER)
     return 0
 
 
@@ -415,6 +416,7 @@ def cmd_project_show(args: argparse.Namespace) -> int:
         return 0
     for line in _show_lines(payload):
         _out(line)
+    _out(project_guide.POINTER)
     return 0
 
 

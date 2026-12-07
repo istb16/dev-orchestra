@@ -114,6 +114,14 @@ authors can find it.
   it as the new `send_back` key. These commands keep records; they do not
   authorize anyone. No workflow file is written, and no existing command,
   option, exit code, `--json` key or `status` output changes.
+- **`references/project.md`: how the orchestrator runs a Project** (#438):
+  splitting a goal into tasks, when a decision command may be run, reporting,
+  acceptance, and how to read the refusals. `status` points to it with one
+  line after `Accepted:`, only when the workspace has a Project (`Project: <id>,
+  task <id> -- ...` for a linked workflow, `Projects: <n> (project show) --
+  ...` otherwise), and `project init`, `project show` and `project task start`
+  end their text with `How to run a Project: references/project.md`. `--json`
+  is unchanged.
 
 ### Changed
 

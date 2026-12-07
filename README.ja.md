@@ -126,6 +126,7 @@ cd dev-orchestra
 | [limits.md](docs/ja/references/limits.md) | [references/limits.md](references/limits.md) | stall、タイムアウト、予算、大量の入力、実行コスト |
 | [cli.md](docs/ja/references/cli.md) | [references/cli.md](references/cli.md) | 全コマンドとフラグ、トラブルシューティング |
 | [json.md](docs/ja/references/json.md) | [references/json.md](references/json.md) | 各コマンドが `--json` で出すもの |
+| [project.md](docs/ja/references/project.md) | [references/project.md](references/project.md) | Project の進め方: タスク、人の判断、受け入れ（試験的） |
 
 ## アップグレード
 
@@ -237,6 +238,10 @@ Antigravity は `./install/uninstall.sh --antigravity`（Windows は `-Antigravi
   `.tmp-*.part`、`*.lock`、スナップショットが使う一時的な git のインデックス、`.ai/.gitignore`。
   それと `review-run.log` の中身。
 - **`--json` の `notes` と `warnings` の文面**（上のとおり）。
+- **試験的な間の Project**: `projects.dir` の設定、`project` のコマンドとその `--json`、
+  ワークスペースの `projects/`（各 Project の `state.json` を含みます。
+  [project](docs/ja/references/project.md) は結果の要約のためにこれを読むだけです）と
+  `project-active.json`。
 
 ## コントリビュート
 

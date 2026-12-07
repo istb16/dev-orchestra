@@ -130,6 +130,7 @@ To drive a stage yourself, each command is in [workflow](references/workflow.md)
 | [references/limits.md](references/limits.md) | Stalls, timeouts, budgets, bulk input, what a run costs |
 | [references/cli.md](references/cli.md) | Every command and flag, and troubleshooting |
 | [references/json.md](references/json.md) | What each command prints with `--json` |
+| [references/project.md](references/project.md) | Running a Project: tasks, human decisions, acceptance (experimental) |
 
 They are written for the orchestrating model as much as for you, which is why
 they are in English; a Japanese translation of each, for people to read, is in
@@ -263,6 +264,10 @@ Not covered, and may change in a minor version:
   temporary git index a snapshot uses, and `.ai/.gitignore`; and what
   `review-run.log` holds.
 - **The text of `notes` and `warnings`** in `--json`, as above.
+- **Projects, while experimental**: the `projects.dir` setting, the `project`
+  commands and their `--json`, the workspace's `projects/` (including each
+  Project's `state.json`, which [project](references/project.md) reads only,
+  for result summaries) and `project-active.json`.
 
 ## Contributing
 

@@ -27,7 +27,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from . import acceptance, atomic_file
+from . import acceptance, atomic_file, project_guide
 from . import config as config_mod
 from . import project_decide as decide
 from . import project_drift as drift_mod
@@ -269,6 +269,7 @@ def cmd_project_task_start(args: argparse.Namespace) -> int:
         _out(line)
     for note in send_back_notes:
         _out("note: %s" % plain(note))
+    _out(project_guide.POINTER)
     return 0
 
 
