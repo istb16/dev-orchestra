@@ -16,6 +16,7 @@ from test_project_workflows import dead_pid, in_flight_entry, snapshot
 
 from orchestrator import atomic_file
 from orchestrator import config as config_mod
+from orchestrator import project_state as state_mod
 from orchestrator import project_store as store
 
 T1 = "2026-12-01T00:00:00Z"
@@ -546,6 +547,58 @@ class TestNotStarted(_Case):
                 self.assertFalse(any("not started yet" in n for n in task["notes"]))
                 if note is not None:
                     self.assertTrue(any(note in n for n in task["notes"]), task["notes"])
+
+
+class TestChangedSinceConfirmed(_Case):
+    """#437: a task file edited after the task was confirmed is shown, and stays confirmed."""
+
+    LINE = "changed since confirmed (the task file differs from the one confirmed)"
+
+    def hashed(self, kind: str) -> Dict[str, Any]:
+        with open(self.paths().task_file("demo", "t"), "rb") as handle:
+            digest = state_mod.task_file_hash(handle.read())
+        return {"kind": kind, "at": T1, "by": "human", "note": None, "task_hash": digest, "workflow": None}
+
+    def recorded(self, kind: str) -> None:
+        decision = self.hashed(kind)
+        record = task_state(decision)
+        record["decision_history"] = [decision]
+
+        def mutate(state: Dict[str, Any]) -> None:
+            state["tasks"]["t"] = record
+
+        store.update_state(self.paths(), "demo", mutate)
+
+    def shown(self) -> Tuple[Dict[str, Any], str]:
+        [task] = self.payload("project", "show")["tasks"]
+        return task, self.ok("project", "show")
+
+    def test_an_edit_after_the_confirmation(self):
+        self.init("demo")
+        self.new("t")
+        self.recorded("confirmed")
+        task, text = self.shown()
+        self.assertIs(task["changed_since_confirmed"], False)
+        self.assertNotIn(self.LINE, text)
+        path = self.paths().task_file("demo", "t")
+        with open(path, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write("more\n")
+        task, text = self.shown()
+        self.assertIs(task["changed_since_confirmed"], True)
+        self.assertEqual(task["state"], "ready")
+        self.assertIn("      " + self.LINE, text.splitlines())
+
+    def test_rejected_from_draft(self):
+        self.init("demo")
+        self.new("t")
+        self.recorded("rejected")
+        path = self.paths().task_file("demo", "t")
+        with open(path, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write("more\n")
+        task, text = self.shown()
+        self.assertEqual(task["state"], "rejected")
+        self.assertIsNone(task["changed_since_confirmed"])
+        self.assertNotIn("changed since confirmed", text)
 
 
 class TestOutputSafety(_Case):

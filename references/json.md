@@ -48,6 +48,12 @@
   - [`project task start`](#project-task-start)
   - [`project task link`](#project-task-link)
   - [`project task report`](#project-task-report)
+  - [`project task confirm`](#project-task-confirm)
+  - [`project task accept`](#project-task-accept)
+  - [`project task reject`](#project-task-reject)
+  - [`project task send-back`](#project-task-send-back)
+  - [`project task hold`](#project-task-hold)
+  - [`project task resume`](#project-task-resume)
 
 <!-- contents: end -->
 
@@ -750,7 +756,7 @@ Object. An entry with no value has `null`; every key is always printed.
 | `status` | string | As in `project list`. |
 | `definition_dir` | string or null | The folder of its definition. |
 | `state_file` | string or null | Its local `state.json`. |
-| `tasks` | list | One entry per defined task, by id: `id`, `title`, `state` (the stored state), `shown` (what to read: the state, or `waiting-for-answer`, `awaiting-report`, `no-activity` or `blocked`), `depends_on`, `waiting_on` (the dependencies not `done`, for a `draft` or `ready` task), `milestone`, `issue`, `decision` (`kind` and `at`, or `null`), `workflow` (the current workflow, or `null`), `workflows` (the ids of every linked workflow), `human` (what you are asked to do, or `null`), `next_command`, `hint` and `notes` (list of strings). `workflow` holds `id`, `exists`, `not_started` (`true` for a workflow `project task start` linked that has not run yet: it is not drift), `in_flight` and `stalled_stages` (lists of stages), `plan_approval` (the approval state, or `null`), `plan_pending`, `questions_open` (how many), `verdict` (always `null` for now) and `status_command`. |
+| `tasks` | list | One entry per defined task, by id: `id`, `title`, `state` (the stored state), `shown` (what to read: the state, or `waiting-for-answer`, `awaiting-report`, `no-activity` or `blocked`), `depends_on`, `waiting_on` (the dependencies not `done`, for a `draft` or `ready` task), `milestone`, `issue`, `decision` (`kind` and `at`, or `null`), `workflow` (the current workflow, or `null`), `workflows` (the ids of every linked workflow), `human` (what you are asked to do, or `null`), `next_command`, `hint`, `notes` (list of strings) and `changed_since_confirmed` (`true` when the task file differs from the one hashed by its last confirmation, or a resume or hold since; `null` for a draft, for a task never confirmed with a hash, or when the file was not read). `workflow` holds `id`, `exists`, `not_started` (`true` for a workflow `project task start` linked that has not run yet: it is not drift), `in_flight` and `stalled_stages` (lists of stages), `plan_approval` (the approval state, or `null`), `plan_pending`, `questions_open` (how many), `verdict` (always `null` for now) and `status_command`. |
 | `next` | list | The tasks that can start now, by id: `task`, `command`. |
 | `waiting_on_human` | list | The tasks waiting on you, by id: `task`, `shown`, `action`. |
 | `unreadable` | list | What could not be read: `subject` (`project.md`, `tasks/<file>` or `state.json`), `reason`, `task` (`""` when it is about no one task). |
@@ -770,8 +776,9 @@ Object. A refusal prints nothing on stdout.
 | `base_commit` | string or null | The commit the task started from, recorded on its first start; `null` when the repository had no commit then. |
 | `first_start` | boolean | Whether this is the task's first workflow. |
 | `active` | object | The active record taken: `project`, `task`, `workflow` and `claim` (a value new on every take). |
-| `steps` | list of strings | What to do next: continue with `--workflow <id>` in a new session, then `project task report`. |
-| `notes` | list of strings | With `--force`, the workflows whose activity could not be read. |
+| `steps` | list of strings | What to do next: continue with `--workflow <id>` in a new session, then `project task report`. After a send-back with a reason, the reason comes first. |
+| `notes` | list of strings | With `--force`, the workflows whose activity could not be read; after a send-back, why its stored note is left out. |
+| `send_back` | object or null | After a send-back: `note` (the reason, or `null` when there is none or it is left out), `at`, `by` (`human`, `model`, or `null`). `null` for any other start. |
 
 ### `project task link`
 
@@ -799,3 +806,100 @@ Object. A refusal prints nothing on stdout.
 | `result` | object | The entry added to the task's `results` in `state.json`: `workflow`, `copied_at`, `pr_url` (or `null`), `summary` and `summary_author` (`"model"`; both `null` without `--summary`), `tree` (the working tree's tree id), `head` (or `null`), `base_commit`, `changed_files` (up to 200 paths changed since `base_commit`, or `null` when that is not recorded or not in the repository) and `changed_files_total`, `tokens` (the totals of `tokens show`, with `complete` and `priced`, or `null`), `findings` (`accepted`, `rejected` and `other`, counted from the code review; `null` without one) and `dirty_submodules`. |
 | `active_released` | boolean | Whether the active record was released; `false` when another task holds it or it could not be released (a warning on stderr says what to delete). |
 | `notes` | list of strings | What could not be copied and why, that the active record was not held, and with `--force` the workflows whose activity could not be read. |
+
+### `project task confirm`
+
+Object. A refusal prints nothing on stdout. The six decision commands print
+the same keys.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | The Project's id. |
+| `task` | string | The task's id. |
+| `decision` | object | The entry written as the task's `decision` and added to its `decision_history`: `kind` (`confirmed`, `accepted`, `rejected`, `sent-back`, `held` or `resumed`), `at`, `by` (`human` or `model`), `note` (stored redacted, or `null`), then `task_hash` (the task file's sha256, for `confirm`, `reject`, `hold` and `resume`) or `tree` (the reported tree, for `accept` and `send-back`; `null` for a send-back whose report holds none), and `workflow` (the current workflow, or `null`). |
+| `previous_state` | string | The task's stored state before. |
+| `state` | string | Its stored state now. |
+| `active_released` | boolean | Whether the active record was released: only `accept`, `reject` and `hold` release it, when this task holds it. |
+| `dependents` | list | The tasks that depend on this one, by id: `task`, `shown` (as `project show` gives it) and `startable` (whether it is in `project show`'s `next`). |
+| `steps` | list of strings | What to do next. |
+| `notes` | list of strings | What to know: an earlier decision that was ignored, `by: model`, for `accept` a task file changed since the confirmation or a `workflow accept` record without a note, a send-back with no reported tree, an active record that could not be released. |
+
+### `project task accept`
+
+Object, with the keys of [`project task confirm`](#project-task-confirm).
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | As in `project task confirm`. |
+| `task` | string | As in `project task confirm`. |
+| `decision` | object | As in `project task confirm`, with `tree`. |
+| `previous_state` | string | As in `project task confirm`. |
+| `state` | string | As in `project task confirm`. |
+| `active_released` | boolean | As in `project task confirm`. |
+| `dependents` | list | As in `project task confirm`. |
+| `steps` | list of strings | As in `project task confirm`. |
+| `notes` | list of strings | As in `project task confirm`. |
+
+### `project task reject`
+
+Object, with the keys of [`project task confirm`](#project-task-confirm).
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | As in `project task confirm`. |
+| `task` | string | As in `project task confirm`. |
+| `decision` | object | As in `project task confirm`, with `task_hash`. |
+| `previous_state` | string | As in `project task confirm`. |
+| `state` | string | As in `project task confirm`. |
+| `active_released` | boolean | As in `project task confirm`. |
+| `dependents` | list | As in `project task confirm`. |
+| `steps` | list of strings | As in `project task confirm`. |
+| `notes` | list of strings | As in `project task confirm`. |
+
+### `project task send-back`
+
+Object, with the keys of [`project task confirm`](#project-task-confirm).
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | As in `project task confirm`. |
+| `task` | string | As in `project task confirm`. |
+| `decision` | object | As in `project task confirm`, with `tree`. |
+| `previous_state` | string | As in `project task confirm`. |
+| `state` | string | As in `project task confirm`. |
+| `active_released` | boolean | Always `false`. |
+| `dependents` | list | As in `project task confirm`. |
+| `steps` | list of strings | As in `project task confirm`. |
+| `notes` | list of strings | As in `project task confirm`. |
+
+### `project task hold`
+
+Object, with the keys of [`project task confirm`](#project-task-confirm).
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | As in `project task confirm`. |
+| `task` | string | As in `project task confirm`. |
+| `decision` | object | As in `project task confirm`, with `task_hash`. |
+| `previous_state` | string | As in `project task confirm`. |
+| `state` | string | As in `project task confirm`. |
+| `active_released` | boolean | As in `project task confirm`. |
+| `dependents` | list | As in `project task confirm`. |
+| `steps` | list of strings | As in `project task confirm`. |
+| `notes` | list of strings | As in `project task confirm`. |
+
+### `project task resume`
+
+Object, with the keys of [`project task confirm`](#project-task-confirm).
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `project` | string | As in `project task confirm`. |
+| `task` | string | As in `project task confirm`. |
+| `decision` | object | As in `project task confirm`, with `task_hash`. |
+| `previous_state` | string | As in `project task confirm`. |
+| `state` | string | As in `project task confirm`. |
+| `active_released` | boolean | Always `false`. |
+| `dependents` | list | As in `project task confirm`. |
+| `steps` | list of strings | As in `project task confirm`. |
+| `notes` | list of strings | As in `project task confirm`. |

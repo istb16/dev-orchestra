@@ -1,4 +1,4 @@
-<!-- translated-from: references/cli.md sha256:6a3cd315d020d5e5a2acd502026bef7d0841809b9704db1fd8fe6eeddf2779e9 -->
+<!-- translated-from: references/cli.md sha256:117f8c62642e0db7852e9ec33c85e64aa0f195803eac32d38fd5486a62fea286 -->
 
 > この文書は [references/cli.md](../../../references/cli.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -55,7 +55,8 @@ Microsoft Store のエイリアスだからです。
 コマンドが実行を拒否した、`4` ジョブがまだ実行中のまま `jobs wait` が戻った、`5` plan が承認されて
 おらず `design.require_approval` が承認を求めている、`6` design の質問がまだ未回答（または質問のラウンドが上限に
 達している）、`7` `units merge` が解決すべき競合を残した、`8` 受け入れが記録されていない
-（`workflow check-accepted`）、またはタスクが人の決定を待っている（`project task start`、`link`、`report`）、
+（`workflow check-accepted`、`project task accept`）、タスクが人の決定を待っている（`project task start`、`link`、`report`）、
+または人のいない実行での判断のコマンド（`project task confirm`、`accept`、`reject`、`send-back`、`hold`、`resume`）、
 `130` 中断。
 
 `--json` は、文章の代わりに JSON の値を 1 つ標準出力に出します。オブジェクトで、`reviewer list` と
@@ -71,7 +72,9 @@ Microsoft Store のエイリアスだからです。
 `workflow show`, `workflow accept`, `workflow check-accepted`, `status`,
 `summary`, `project init`, `project task new`, `project list`,
 `project show`, `project task link`, `project task report`,
-`project task start`.
+`project task start`, `project task confirm`, `project task accept`,
+`project task reject`, `project task send-back`, `project task hold`,
+`project task resume`.
 <!-- json-commands: end -->
 ほかのコマンドは何かを変えて、うまくいったかどうかだけを伝えます。それは終了コードで分かります。
 結果は対応する確認用のコマンドで読んでください（`review triage` のあとは `review show`、
@@ -1333,19 +1336,25 @@ Project は、ひとつの目標をタスクに分けたものです。その定
 `tasks/<task-id>.md`）は `<workspace>/projects/<id>/` に置かれ、`projects.dir` を設定したときはそこに
 置かれます。Project のローカルの `state.json` は常にワークスペースに残ります。`project init` と
 `project task new` は定義を書き、`project list` と `project show` は読むだけです。`project task start`、
-`link`、`report` が書くのは、Project の `state.json` とアクティブ記録 `<workspace>/project-active.json`
-だけです。どれもワークフローのファイルや `current.json` は書かず、グローバルの `--workflow` も使いません。Project は `--project` で
+`link`、`report` と判断のコマンド（`confirm`、`accept`、`reject`、`send-back`、`hold`、`resume`）が書くのは、
+Project の `state.json` とアクティブ記録 `<workspace>/project-active.json` だけです。どれもワークフローのファイルや `current.json` は書かず、グローバルの `--workflow` も使いません。Project は `--project` で
 指定し、Project がちょうど 1 つのときは省略できます。
 
 | コマンド | 説明 |
 | --- | --- |
 | `project init <id> [--title <text>] [--json]` | 新しい Project の `project.md` を作ります。中身はタイトル（デフォルトは id）、`created_at`、`## Goal` と `## Roadmap` を持つ本文です。無効な id、定義かローカルの状態がすでにある id、`config validate` が拒否する設定では、何も書かずに拒否します（exit 2）。定義がワークスペースに置かれている間（`projects.dir` がないとき）は、`--json` の有無にかかわらず、stderr に 1 行 `note: the definition is in <dir>/; deleting the workspace (<workspace.dir>) deletes it. Set projects.dir to keep definitions elsewhere (config set projects.dir <dir>).` を出します。`--json`: [json](json.md#project-init)。 |
 | `project list [--json]` | ここにあるすべての Project を、状態、保存された状態ごとのタスクの数、`project show` が並べるずれと読めないものの数とともに表示します。ワークフローについては、`workflow list` と同じく一覧だけを読みます。`--json`: [json](json.md#project-list)。 |
-| `project show [--project <id>] [--json]` | 各タスクの状態、次に始められるタスク（`project task start <task-id> --project <id>` を添えて）、あなたを待っているタスクとその内容、読めなかったファイルと記録、定義・ローカルの状態・ワークスペースの間のずれを表示します。リンクされたワークフローは厳密に読むだけです。`--json`: [json](json.md#project-show)。 |
+| `project show [--project <id>] [--json]` | 各タスクの状態、次に始められるタスク（`project task start <task-id> --project <id>` を添えて）、あなたを待っているタスクとその内容、読めなかったファイルと記録、定義・ローカルの状態・ワークスペースの間のずれを表示します。リンクされたワークフローは厳密に読むだけです。タスクのファイルが、最後の確認（またはその後の再開か保留）で記録したハッシュのものと違えば、`changed since confirmed (the task file differs from the one confirmed)` の行を出します。タスクは確認済みのままです。`--json`: [json](json.md#project-show)。 |
 | `project task new <task-id> [--project <id>] [--title <text>] [--depends-on <task-id>]... [--json]` | `tasks/<task-id>.md` を加えます。中身はタイトル（デフォルトは id）、`depends_on`、`## What and why` と `## Done when` を持つ本文です。`--depends-on` は 1 回に 1 つのタスクを取ります。繰り返して指定し、2 回挙げたタスクは 1 つにまとめます。まだ定義されていない依存先も受け付け、stderr に `note:` を 1 行出します。定義されるまではずれとして表示されます。知らない Project、`project.md` が読めないか別の形式の Project、無効な id、すでにある（またはファイルが読めなかった）タスク、自分自身に依存するタスク、`config validate` が拒否する設定では、何も書かずに拒否します（exit 2）。`--json`: [json](json.md#project-task-new)。 |
-| `project task start <task-id> [--project <id>] [--force] [--json]` | `ready` のタスク、または差し戻されてからワークフローが始まっていないタスクに、新しいワークフロー `<project>.<task>-<n>` をリンクします。`n` はそのタスク自身の番号のうち最大のものに 1 を足した値で、フォルダがすでにある番号は飛ばします。タスクの最初の開始では `base_commit`（`HEAD` のコミット。まだコミットがなければ `null`）を記録し、ワークスペースと `projects.dir` の外の作業ツリーがきれいでなければなりません（`uncommitted changes outside the workspace: ...`。コミットするか `git stash -u` してください）。アクティブ記録を取り、次の手順を表示します。新しいセッションで、すべてのコマンドに `--workflow <id>` を付けて続け（[新しいセッションで続ける](workflow.md#continuing-in-a-new-session) を参照）、そのあと `project task report` を実行します。ワークフローのフォルダは作りません。そのワークフローが動くまで、`project show` はそれをずれではなく、まだ始まっていないものとして記します。`--json`: [json](json.md#project-task-start)。 |
+| `project task start <task-id> [--project <id>] [--force] [--json]` | `ready` のタスク、または差し戻されてからワークフローが始まっていないタスクに、新しいワークフロー `<project>.<task>-<n>` をリンクします。`n` はそのタスク自身の番号のうち最大のものに 1 を足した値で、フォルダがすでにある番号は飛ばします。タスクの最初の開始では `base_commit`（`HEAD` のコミット。まだコミットがなければ `null`）を記録し、ワークスペースと `projects.dir` の外の作業ツリーがきれいでなければなりません（`uncommitted changes outside the workspace: ...`。コミットするか `git stash -u` してください）。アクティブ記録を取り、次の手順を表示します。新しいセッションで、すべてのコマンドに `--workflow <id>` を付けて続け（[新しいセッションで続ける](workflow.md#continuing-in-a-new-session) を参照）、そのあと `project task report` を実行します。ワークフローのフォルダは作りません。そのワークフローが動くまで、`project show` はそれをずれではなく、まだ始まっていないものとして記します。差し戻しの後は、最初の手順が差し戻しの理由 `Sent back at <time>: <note> -- put this reason into the next request ...` になり、`--json` では `send_back` に入ります。保存されたメモが、制御文字を含まない 2000 文字以内の 1 行でなければ出さず、その理由をメモに書きます。`--json`: [json](json.md#project-task-start)。 |
 | `project task link <task-id> <workflow> [--project <id>] [--force] [--json]` | 手で始めたワークフローを、有効な id であればどれでも、タスクの現在のワークフローとして付けます。そのワークフローはワークスペースにあり、リンクを通って届くものでなく、どの Project のどのタスクにもリンクされておらず、id が `<project>.<task>-<n>` の形ならこのタスクを指していなければなりません。`ready`、差し戻し、`running` のタスクには新しい現在のワークフローとして付け（前のものはリンクされたまま残ります）、アクティブ記録を取ります。`draft` のタスクにはリンクだけして draft のままにし、アクティブ記録は取りません。最初のリンクでは `base_commit` を記録します。作業ツリーが汚れていてもかまいません。`--json`: [json](json.md#project-task-link)。 |
 | `project task report <task-id> [--project <id>] [--summary <text>] [--pr <url>] [--force] [--json]` | 現在のワークフローの結果をタスクの `results` に写します。トークンとコスト、コードレビューの指摘を受け入れ・却下・その他で数えたもの、`base_commit` から変わったファイル（最大 200 件と総数）、作業ツリーのツリー id と `HEAD` です。ワークフローを報告済みにするので、タスクは受け入れ待ちになり、アクティブ記録を解放します。`--summary` は 2000 文字以内の 1 行で制御文字を含まず、資格情報を伏せて保存します。`--pr` はユーザー情報、クエリ、フラグメント、資格情報を含まない `http` か `https` の URL です。ワークフローが動いたこと（`has not started yet`）、リンクを通って届くものでないこと、決定の時刻が過ぎていることが必要です。結果を記録したあとアクティブ記録を解放できなかったときも `0` で終わり、消すべきファイルを示す警告を出します。`--json`: [json](json.md#project-task-report)。 |
+| `project task confirm <task-id> [--project <id>] [--note <text>] [--json]` | `draft` のタスクを確認します。タスクは `ready` になります。タスクのファイルのハッシュを記録します。`--json`: [json](json.md#project-task-confirm)。 |
+| `project task accept <task-id> [--project <id>] [--json]` | `awaiting-acceptance` のタスクを受け入れます。タスクは `done` になります。現在のワークフローの `workflow accept` の記録、最後の報告の木、作業ツリーが同じ木のときだけです。`workflow accept` の記録がなければ、実行すべき手順を添えて exit `8` です。木とワークフローを記録します。人の言葉はワークフローの記録に残るので、`--note` は取りません。このタスクがアクティブ記録を持っていれば解放します。`--json`: [json](json.md#project-task-accept)。 |
+| `project task reject <task-id> [--project <id>] --note <text> [--json]` | `draft`、`ready`、`awaiting-acceptance`、`on-hold` のタスクを、理由を添えて却下します。`running` のタスクは先に報告するか保留します。タスクのファイルのハッシュを記録し、このタスクがアクティブ記録を持っていれば解放します。`--json`: [json](json.md#project-task-reject)。 |
+| `project task send-back <task-id> [--project <id>] --note <text> [--json]` | `awaiting-acceptance` のタスクを、理由を添えて差し戻します。タスクはまた `running` になり、次の `project task start` は新しいワークフローを取って理由を示します。報告の木を記録します（報告に木がなければ、メモを添えて `null`）。アクティブ記録は取りません。`--json`: [json](json.md#project-task-send-back)。 |
+| `project task hold <task-id> [--project <id>] --note <text> [--json]` | `ready`、`running`、`awaiting-acceptance` のタスクを、理由を添えて保留にします。タスクのファイルのハッシュを記録し、このタスクがアクティブ記録を持っていれば解放します。`--json`: [json](json.md#project-task-hold)。 |
+| `project task resume <task-id> [--project <id>] [--note <text>] [--json]` | `on-hold` か `rejected` のタスクを再開します。タスクは `ready` になり、次の開始は新しいワークフローを取ります。タスクのファイルのハッシュを記録します。`--json`: [json](json.md#project-task-resume)。 |
 
 各タスクには、定義と `state.json` だけから決まる保存された `state` があります。`draft`（未確認）、
 `ready`（確認済みで、そのあとワークフローが始まっていない）、`running`、`awaiting-acceptance`（報告済み）、
@@ -1372,11 +1381,43 @@ stderr に並べます。`--force` はほかの何も上書きしません。生
 あれば拒否します（`another project command holds ...; try again`）。ロックなしで書くことはありません。
 決定の時刻が今より後なら拒否します（`check the clock`）。
 
+判断のコマンド（`confirm`、`accept`、`reject`、`send-back`、`hold`、`resume`）は、どれも 1 回だけ書きます。
+タスクの `decision` を置き換え、同じ項目を `decision_history` に足します。項目は `kind`、`at`、`by`、`note`、
+タスクのファイルのハッシュ（`task_hash`。CRLF と CR を LF として読んだファイルのもの）か木（`tree`）、
+`workflow`（現在のワークフロー、または `null`）です。確かめる順番は次のとおりで、最初に引っかかったもので
+何も書かずに拒否します。`--note`（exit 2。`reject`、`send-back`、`hold` では必須。1 行で制御文字を含まず、
+資格情報を伏せる前に数えて 2000 文字以内。伏せて保存します）、Project とタスク（2）、人のいない実行
+（`design.require_approval` と同じく `CI` か `DEV_ORCHESTRA_UNATTENDED` が設定されている。8。状態にかかわらず
+タスクは人の判断待ちのままです）、タスクの保存された状態（2。その状態と、そこから取れる判断を示します。
+`running` のタスクは却下の前に報告か保留を、差し戻されたタスクは開始か保留を先にします）、時計（今が最後の
+判断か現在の報告より前なら 2。同じ秒はかまいません）。同じ秒にワークフローがリンクされたために別の状態に
+なってしまう判断は、`run the command again in a second` で拒否します（2）。`by` は、ホストのセッション変数
+（`DEV_ORCHESTRA_SESSION`、`CLAUDE_CODE_SESSION_ID`、`CODEX_SESSION_ID`）が設定されていれば `model`、
+なければ `human` です。
+
+`accept` は次のものを拒否します（2）。有効な木のない報告（差し戻してください）、ワークスペースにないか
+リンクを通って届くワークフロー、読めない `state.json`、別の木の `workflow accept` の記録（報告した木で
+受け入れ直してください）、汚れたサブモジュール（`uncommitted changes inside submodule(s): ...; commit them first`、
+または `git could not check the submodules`）、報告した木と違う作業ツリー。違うパスを並べ、`projects.dir`
+かワークスペースの下のものは `Project definition files edited after the report` として分けて示します。
+元に戻す（`git stash -u`、`git checkout`）か、差し戻してもう一度開始と報告をしてください。報告済みの
+タスクは報告し直せません。状態のロックを持ったまま、記録、サブモジュール、作業ツリーをもう一度読み、
+変わっていれば `changed while accepting: ...` で拒否します（2）。確認の後に変わったタスクのファイル、
+`by: model`、メモのない `workflow accept` の記録はメモになるだけで、拒否はしません。どの判断も、この
+タスクに依存するタスクを `project show` と同じ読み方で並べます（今始められるかどうかは、その `next` と
+一致します）。ほかのタスクの記録は書かないので、却下されたタスクを待つタスクは `blocked` と表示されます。
+
+これらのコマンドは記録を残すだけで、誰かに権限を与えるものではありません。`by` は環境で決まるラベルで、
+`DEV_ORCHESTRA_UNATTENDED=0` で exit 8 はなくなり、`workflow accept` はモデルも含めて誰でも実行できます。
+モデルがした判断は、コマンドの出力とその `notes` の `by: model`、および `decision_history` に出ます。
+マージの前の確認は、これまでどおり `workflow check-accepted <rev>` です。
+
 終了コード: `0`。`project list` や `project show` がずれ、読めないファイル、見つからない定義を見つけたときも
 `0` です。`2` は拒否、知らないか無効な `--project`、Project が 1 つもないとき、`--project` を省略して
 Project が複数あるとき（それぞれを並べます）です。`8` は、`project task start`、`link`、`report` が、タスクが
 あなたを待っていると分かったときです。確認すべき draft、受け入れるべき依存先、`on-hold`、`rejected`、
-`awaiting-acceptance`、`done` のタスクで、何をすればよいかを添えます。テキストの出力では、ファイルから読んだ値はどれも制御文字を
+`awaiting-acceptance`、`done` のタスクで、何をすればよいかを添えます。判断のコマンドを人のいない実行で
+動かしたとき、`project task accept` が `workflow accept` の記録を見つけられないときも `8` です。テキストの出力では、ファイルから読んだ値はどれも制御文字を
 `?` にし、200 文字で切ります。パスはリポジトリのルートからの相対パスで、リポジトリの外の `projects.dir` だけは
 例外です。
 

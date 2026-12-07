@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -268,9 +269,21 @@ class TestStart(_Case):
         self.assertEqual(
             sorted(payload),
             sorted(
-                ["project", "task", "workflow", "n", "base_commit", "first_start", "active", "steps", "notes"]
+                [
+                    "project",
+                    "task",
+                    "workflow",
+                    "n",
+                    "base_commit",
+                    "first_start",
+                    "active",
+                    "steps",
+                    "notes",
+                    "send_back",
+                ]
             ),
         )
+        self.assertIsNone(payload["send_back"])
         self.assertEqual((payload["workflow"], payload["n"], payload["first_start"]), ("demo.t1-1", 1, True))
         self.assertEqual(payload["base_commit"], head)
         rec = self.task_record()
@@ -592,6 +605,119 @@ class TestSentBack(_Case):
         self.save()
         self.make_workflow("demo.t1-1")
         self.refused(self.report(), 2, "was already reported")
+
+
+# --------------------------------------------------------------------------- the send-back reason (#437)
+
+LATER = "2021-01-01T00:00:00Z"
+#: Control characters, the Unicode line separators and the bidirectional controls.
+RAW = re.compile(
+    "[\x00-\x09\x0b-\x1f\x7f-\x9f%s]"
+    % "".join(chr(code) for code in (0x2028, 0x2029, 0x200E, 0x200F, 0x202E))
+)
+
+
+def sent_back(**extra: Any) -> Dict[str, Any]:
+    return dict({"kind": "sent-back", "at": PAST, "by": "human"}, **extra)
+
+
+class TestSendBackReason(_Case):
+    def set_decision(self, decision: Dict[str, Any]) -> None:
+        self.tasks["t1"] = record(decision, linked("demo.t1-1", EARLIER, reported_at=EARLIER))
+        self.save()
+
+    def test_the_reason_goes_first(self):
+        self.set_decision(sent_back(note="the tests are missing"))
+        payload = self.payload(*self.start())
+        self.assertEqual(payload["send_back"], {"note": "the tests are missing", "at": PAST, "by": "human"})
+        self.assertTrue(payload["steps"][0].startswith("Sent back at %s: the tests are missing" % PAST))
+        self.assertIn("of workflow demo.t1-2", payload["steps"][0])
+        self.assertIn("--workflow demo.t1-2", payload["steps"][1])
+
+    def test_a_long_reason_is_shown_whole(self):
+        note = "w" * 1500
+        self.set_decision(sent_back(note=note))
+        payload = self.payload(*self.start())
+        self.assertIn(note, payload["steps"][0])
+        self.assertEqual(payload["send_back"]["note"], note)
+
+    def test_a_credential_in_the_note_is_redacted(self):
+        secret = "sk-" + "a" * 40
+        self.set_decision(sent_back(note="leaked " + secret, by="model"))
+        payload = self.payload(*self.start())
+        self.assertIn("[redacted]", payload["send_back"]["note"])
+        self.assertEqual(payload["send_back"]["by"], "model")
+        self.assertNotIn(secret, json.dumps(payload))
+        self.assertIn("[redacted]", payload["steps"][0])
+
+    def test_the_text(self):
+        self.set_decision(sent_back(note="the tests are missing"))
+        out = self.ok(*self.start())
+        self.assertIn(
+            "Sent back at %s: the tests are missing -- put this reason into the next request" % PAST, out
+        )
+
+    def test_an_old_send_back_without_a_note(self):
+        self.set_decision({"kind": "sent-back", "at": PAST})
+        payload = self.payload(*self.start())
+        self.assertEqual(payload["send_back"], {"note": None, "at": PAST, "by": None})
+        self.assertFalse(any(step.startswith("Sent back") for step in payload["steps"]))
+        self.assertEqual(payload["notes"], [])
+
+    def test_an_old_send_back_without_a_note_in_text(self):
+        self.set_decision({"kind": "sent-back", "at": PAST})
+        out = self.ok(*self.start())
+        self.assertNotIn("Sent back", out)
+        self.assertNotIn("not shown", out)
+        self.assertIn("--workflow demo.t1-2", out)
+
+    def test_hostile_values_are_left_out(self):
+        cases = {
+            "a bidi character": "fix %s it" % chr(0x202E),
+            "5000 characters": "x" * 5000,
+            "a number": 5,
+            "a list": ["fix it"],
+        }
+        for name, note in cases.items():
+            with self.subTest(case=name):
+                self.set_decision(sent_back(note=note))
+                store.write_active(self.paths(), None)
+                code, out, err = run_cli(*self.start("--json"))
+                self.assertEqual(code, 0, err)
+                self.assertIsNone(RAW.search(out.replace("\n", "")), name)
+                payload = json.loads(out)
+                self.assertIsNone(payload["send_back"]["note"])
+                self.assertTrue(any("the send-back note is not shown" in line for line in payload["notes"]))
+                self.assertFalse(any(step.startswith("Sent back") for step in payload["steps"]))
+                self.assertNotIn("x" * 300, out)
+                self.set_decision(sent_back(note=note))
+                store.write_active(self.paths(), None)
+                code, out, err = run_cli(*self.start())
+                self.assertEqual(code, 0, err)
+                self.assertIsNone(RAW.search(out.replace("\n", "")), name)
+                self.assertIn("note: the send-back note is not shown", out)
+
+    def test_a_by_that_is_not_human_or_model(self):
+        self.set_decision(sent_back(note="ok", by="root"))
+        self.assertIsNone(self.payload(*self.start())["send_back"]["by"])
+
+    def test_a_raw_control_character_leaves_the_state_as_it_is(self):
+        self.set_decision(sent_back(note="a\x1bb"))
+        self.refused(self.start(), 2, "it is left as it is")
+
+    def test_a_send_back_in_the_second_of_the_report(self):
+        self.tasks["t1"] = record(sent_back(at=LATER), linked("demo.t1-1", PAST, reported_at=LATER))
+        self.save()
+        [task] = [t for t in self.payload("project", "show")["tasks"] if t["id"] == "t1"]
+        self.assertEqual(task["state"], "running")
+        with mock.patch.object(ws, "utcnow", return_value=LATER):
+            payload = self.payload(*self.start())
+        self.assertEqual((payload["workflow"], payload["n"]), ("demo.t1-2", 2))
+        self.make_workflow("demo.t1-2")
+        with mock.patch.object(ws, "utcnow", return_value=LATER):
+            self.refused(self.report(), 2, "report again after")
+        with mock.patch.object(ws, "utcnow", return_value="2021-01-01T00:00:01Z"):
+            self.ok(*self.report())
 
 
 # --------------------------------------------------------------------------- link

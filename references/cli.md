@@ -50,8 +50,10 @@ usage or configuration error, `3` a budget is exhausted and the command refused
 to run, `4` a `jobs wait` returned while the job was still running, `5` the
 plan is not approved and `design.require_approval` asks for it, `6` a design question
 is still open (or a question round is at its cap), `7` `units merge` left
-conflicts to resolve, `8` no acceptance recorded (`workflow check-accepted`),
-or a task waiting on a human decision (`project task start`, `link`, `report`),
+conflicts to resolve, `8` no acceptance recorded (`workflow check-accepted`,
+`project task accept`), a task waiting on a human decision (`project task
+start`, `link`, `report`), or a decision command in an unattended run
+(`project task confirm`, `accept`, `reject`, `send-back`, `hold`, `resume`),
 `130` interrupted.
 
 `--json` prints one JSON value on stdout instead of the text -- an object, or a
@@ -68,7 +70,9 @@ list for `reviewer list` and `jobs list` -- and is what a program should read
 `workflow show`, `workflow accept`, `workflow check-accepted`, `status`,
 `summary`, `project init`, `project task new`, `project list`,
 `project show`, `project task link`, `project task report`,
-`project task start`.
+`project task start`, `project task confirm`, `project task accept`,
+`project task reject`, `project task send-back`, `project task hold`,
+`project task resume`.
 <!-- json-commands: end -->
 The others change something and report only whether it worked, which the exit
 code says; read the result with the matching query command (`review show`
@@ -1494,8 +1498,9 @@ in a later release. A Project is a goal broken into tasks. Its definition --
 `<workspace>/projects/<id>/`, or in `projects.dir` when that is set; the
 Project's local `state.json` always stays in the workspace. `project init` and
 `project task new` write the definition; `project list` and `project show`
-only read; `project task start`, `link` and `report` write only the Project's
-`state.json` and the active record, `<workspace>/project-active.json`. None of
+only read; `project task start`, `link` and `report`, and the decisions
+(`confirm`, `accept`, `reject`, `send-back`, `hold`, `resume`), write only the
+Project's `state.json` and the active record, `<workspace>/project-active.json`. None of
 them writes a workflow's files or `current.json`, and the global `--workflow`
 is not used: `--project` names the Project, and may be left out when there is
 exactly one.
@@ -1504,11 +1509,17 @@ exactly one.
 | --- | --- |
 | `project init <id> [--title <text>] [--json]` | Create `project.md` for a new Project: the title (default: the id), `created_at`, and a body with `## Goal` and `## Roadmap`. Refuses (exit 2, nothing written) an invalid id, an id that already has a definition or local state, and a configuration `config validate` refuses. While the definitions are kept in the workspace (no `projects.dir`), one line goes to stderr, with or without `--json`: `note: the definition is in <dir>/; deleting the workspace (<workspace.dir>) deletes it. Set projects.dir to keep definitions elsewhere (config set projects.dir <dir>).` `--json`: [json](json.md#project-init). |
 | `project list [--json]` | Every Project here, with its status, its tasks counted by stored state, and how many drift and unreadable entries `project show` would list. Of the workflows it reads only their listing, as `workflow list` does. `--json`: [json](json.md#project-list). |
-| `project show [--project <id>] [--json]` | Each task's state, which tasks can start next (with `project task start <task-id> --project <id>`), which wait on you and for what, the files and records that could not be read, and the drift between the definition, the local state and the workspace. The linked workflows are read strictly read-only. `--json`: [json](json.md#project-show). |
+| `project show [--project <id>] [--json]` | Each task's state, which tasks can start next (with `project task start <task-id> --project <id>`), which wait on you and for what, the files and records that could not be read, and the drift between the definition, the local state and the workspace. The linked workflows are read strictly read-only. A task whose file differs from the one hashed by its last confirmation (or a resume or hold since) gets the line `changed since confirmed (the task file differs from the one confirmed)`; it stays confirmed. `--json`: [json](json.md#project-show). |
 | `project task new <task-id> [--project <id>] [--title <text>] [--depends-on <task-id>]... [--json]` | Add `tasks/<task-id>.md`: the title (default: the id), `depends_on`, and a body with `## What and why` and `## Done when`. `--depends-on` takes one task per flag; repeat it, and a task named twice is kept once. A dependency not defined yet is accepted, with one `note:` on stderr, and shows as drift until it is. Refuses (exit 2, nothing written) an unknown Project, one whose `project.md` cannot be read or is of another format, an invalid id, a task that already exists (or whose file could not be read), a task that depends on itself, and a configuration `config validate` refuses. `--json`: [json](json.md#project-task-new). |
-| `project task start <task-id> [--project <id>] [--force] [--json]` | Link a new workflow, `<project>.<task>-<n>`, to a `ready` task, or to one sent back with no workflow started since: `n` is one more than the highest of the task's own, skipping a folder that is already there. On the task's first start it records `base_commit` (the `HEAD` commit, `null` with no commit yet), and the working tree must be clean outside the workspace and `projects.dir` (`uncommitted changes outside the workspace: ...`; commit, or `git stash -u`). It takes the active record and prints the next step: continue in a new session, giving every command `--workflow <id>` (see [Continuing in a new session](workflow.md#continuing-in-a-new-session)), then run `project task report`. It makes no workflow folder: until that workflow runs, `project show` notes it as not started yet, not as drift. `--json`: [json](json.md#project-task-start). |
+| `project task start <task-id> [--project <id>] [--force] [--json]` | Link a new workflow, `<project>.<task>-<n>`, to a `ready` task, or to one sent back with no workflow started since: `n` is one more than the highest of the task's own, skipping a folder that is already there. On the task's first start it records `base_commit` (the `HEAD` commit, `null` with no commit yet), and the working tree must be clean outside the workspace and `projects.dir` (`uncommitted changes outside the workspace: ...`; commit, or `git stash -u`). It takes the active record and prints the next step: continue in a new session, giving every command `--workflow <id>` (see [Continuing in a new session](workflow.md#continuing-in-a-new-session)), then run `project task report`. It makes no workflow folder: until that workflow runs, `project show` notes it as not started yet, not as drift. After a send-back, the first step is the reason given, `Sent back at <time>: <note> -- put this reason into the next request ...`, and `--json` carries it as `send_back`; a stored note that is not one line of at most 2000 characters without control characters is left out, with a note saying why. `--json`: [json](json.md#project-task-start). |
 | `project task link <task-id> <workflow> [--project <id>] [--force] [--json]` | Attach a workflow started by hand, of any valid id, to a task, as its current workflow. The workflow must be in the workspace, not be reached through a link, not be linked to any task of any Project, and, when its id has the form `<project>.<task>-<n>`, name this task. A `ready`, sent-back or `running` task gets it as a new current workflow (the earlier ones stay linked) and the active record is taken; a `draft` task gets it linked and stays a draft, without the active record. On the first link it records `base_commit`; a dirty tree is allowed. `--json`: [json](json.md#project-task-link). |
 | `project task report <task-id> [--project <id>] [--summary <text>] [--pr <url>] [--force] [--json]` | Copy the current workflow's result into the task's `results`: tokens and cost, the code review's findings counted as accepted, rejected and other, the files changed since `base_commit` (up to 200, with the total), the working tree's tree id and `HEAD`. It marks the workflow reported, so the task awaits acceptance, and releases the active record. `--summary` is one line of at most 2000 characters, with no control character, stored with credentials redacted; `--pr` is an `http` or `https` URL with no user info, query, fragment or credential. The workflow must have run (`has not started yet`), not be reached through a link, and the decision's time must have passed. When the active record cannot be released after the result is recorded, it still exits `0`, with a warning naming the file to delete. `--json`: [json](json.md#project-task-report). |
+| `project task confirm <task-id> [--project <id>] [--note <text>] [--json]` | Confirm a `draft` task: it becomes `ready`. Records the task file's hash. `--json`: [json](json.md#project-task-confirm). |
+| `project task accept <task-id> [--project <id>] [--json]` | Accept an `awaiting-acceptance` task: it becomes `done`. Only when its current workflow's `workflow accept` record, the last report's tree and the working tree are the same tree; exit `8` with no `workflow accept` recorded, with the step to run. Records the tree and the workflow; the human's words stay in the workflow's record, so it takes no `--note`. Releases the active record when this task holds it. `--json`: [json](json.md#project-task-accept). |
+| `project task reject <task-id> [--project <id>] --note <text> [--json]` | Reject a `draft`, `ready`, `awaiting-acceptance` or `on-hold` task, with the reason. A `running` task is reported or held first. Records the task file's hash and releases the active record when this task holds it. `--json`: [json](json.md#project-task-reject). |
+| `project task send-back <task-id> [--project <id>] --note <text> [--json]` | Send an `awaiting-acceptance` task back, with the reason: it is `running` again, and the next `project task start` takes a new workflow and shows the reason. Records the report's tree (`null`, with a note, when the report holds none). The active record is not taken. `--json`: [json](json.md#project-task-send-back). |
+| `project task hold <task-id> [--project <id>] --note <text> [--json]` | Put a `ready`, `running` or `awaiting-acceptance` task on hold, with the reason. Records the task file's hash and releases the active record when this task holds it. `--json`: [json](json.md#project-task-hold). |
+| `project task resume <task-id> [--project <id>] [--note <text>] [--json]` | Resume an `on-hold` or `rejected` task: it becomes `ready`, and its next start takes a new workflow. Records the task file's hash. `--json`: [json](json.md#project-task-resume). |
 
 Each task has a stored `state`, worked out from the definition and
 `state.json` alone: `draft` (not confirmed), `ready` (confirmed, no workflow
@@ -1542,13 +1553,58 @@ start again. A lock another `project` command holds refuses (`another project
 command holds ...; try again`); nothing is written unlocked. A decision whose
 time is later than now refuses (`check the clock`).
 
+The decisions -- `confirm`, `accept`, `reject`, `send-back`, `hold` and
+`resume` -- each make one write: they replace the task's `decision` and add
+the same entry to its `decision_history`, `kind`, `at`, `by`, `note`, the task
+file's hash (`task_hash`, of the file with CRLF and CR read as LF) or the tree
+(`tree`), and `workflow` (the current one, or `null`). The checks come in this
+order, and the first that fails refuses with nothing written: `--note` (exit
+2: required for `reject`, `send-back` and `hold`; one line, no control
+character, at most 2000 characters counted before credentials are redacted;
+stored redacted); the Project and the task (2); an unattended run, `CI` or
+`DEV_ORCHESTRA_UNATTENDED` set as for `design.require_approval` (8: the task
+stays waiting on a human, whatever its state); the task's stored state (2,
+naming it and the decisions it takes; a `running` task is reported or held
+before it is rejected, and one sent back is started or held first); the clock
+(2 when now is before the last decision or the current report; the same second
+is allowed). A decision that would land in another state, because a workflow
+was linked in the same second, refuses (2) with `run the command again in a
+second`. `by` is `model` when a host session variable (`DEV_ORCHESTRA_SESSION`,
+`CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION_ID`) is set, otherwise `human`.
+
+`accept` refuses (2) a report with no valid tree (send the task back), a
+workflow not in the workspace or reached through a link, a `state.json` that
+cannot be read, a `workflow accept` record of another tree (accept again on
+the reported tree), dirty submodules (`uncommitted changes inside
+submodule(s): ...; commit them first`, or `git could not check the
+submodules`), and a working tree that is not the reported one: the paths are
+listed, those under `projects.dir` or the workspace apart as `Project
+definition files edited after the report`; restore them (`git stash -u`, `git
+checkout`), or send the task back and start and report it again -- a reported
+task cannot be reported again. Under the state lock it reads the record, the
+submodules and the working tree once more; a change refuses (2) with `changed
+while accepting: ...`. A task file changed since the confirmation, `by:
+model`, and a `workflow accept` record without a note are notes, never
+refusals. Every decision lists the tasks that depend on this one, as `project
+show` reads them (whether each can start now agrees with its `next`); the
+other tasks' records are never written, so a task waiting on a rejected one
+shows `blocked`.
+
+These commands keep records; they do not authorize anyone. `by` is a label
+the environment decides, `DEV_ORCHESTRA_UNATTENDED=0` turns off the exit 8,
+and `workflow accept` is open to whoever runs it, a model included. A decision
+a model made shows as `by: model` in the command's output and its `notes`, and
+in `decision_history`. Before a merge, `workflow check-accepted <rev>` stays
+the check.
+
 Exit codes: `0`, also when `project list` or `project show` finds drift,
 unreadable files or a missing definition; `2` for a refusal, an unknown or
 invalid `--project`, no Project at all, or several when `--project` is left
 out (each listed); `8` when `project task start`, `link` or `report` finds the
 task waiting on you -- a draft to confirm, dependencies to accept, or a task
 that is `on-hold`, `rejected`, `awaiting-acceptance` or `done` -- with what to
-do. Text output shows every value read from a file with control
+do, when a decision command runs unattended, and when `project task accept`
+finds no `workflow accept` recorded. Text output shows every value read from a file with control
 characters as `?`, cut to 200 characters; paths are relative to the
 repository root, except a `projects.dir` outside it.
 

@@ -1,4 +1,4 @@
-<!-- translated-from: references/json.md sha256:ac8aed16de8d03ad9cda77e4a3f965cfdf7638fbeeb8d186775767db74566621 -->
+<!-- translated-from: references/json.md sha256:0a093f05776eed7d98fffee5c6de77dba8652ee6a8bedfdf055f5224a865dcc0 -->
 
 > この文書は [references/json.md](../../../references/json.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -54,6 +54,12 @@
   - [`project task start`](#project-task-start)
   - [`project task link`](#project-task-link)
   - [`project task report`](#project-task-report)
+  - [`project task confirm`](#project-task-confirm)
+  - [`project task accept`](#project-task-accept)
+  - [`project task reject`](#project-task-reject)
+  - [`project task send-back`](#project-task-send-back)
+  - [`project task hold`](#project-task-hold)
+  - [`project task resume`](#project-task-resume)
 
 <!-- contents: end -->
 
@@ -786,7 +792,7 @@ Object. 値のないものは `null` で、キーはどれも常に出ます。
 | `status` | string | `project list` と同じ。 |
 | `definition_dir` | string or null | その定義のフォルダー。 |
 | `state_file` | string or null | そのローカルの `state.json`。 |
-| `tasks` | list | 定義されたタスクごとに 1 つ、id の順。`id`、`title`、`state`（保存された状態）、`shown`（読むべき値。状態そのもの、または `waiting-for-answer`、`awaiting-report`、`no-activity`、`blocked`）、`depends_on`、`waiting_on`（`done` でない依存先。`draft` と `ready` のタスクのとき）、`milestone`、`issue`、`decision`（`kind` と `at`、または `null`）、`workflow`（現在のワークフロー、または `null`）、`workflows`（リンクされたすべてのワークフローの id）、`human`（あなたに求められていること、または `null`）、`next_command`、`hint`、`notes`（文字列のリスト）。`workflow` は `id`、`exists`、`not_started`（`project task start` がリンクして、まだ動いていないワークフローなら `true`。ずれではありません）、`in_flight` と `stalled_stages`（工程のリスト）、`plan_approval`（承認の状態、または `null`）、`plan_pending`、`questions_open`（数）、`verdict`（いまは常に `null`）、`status_command` を持ちます。 |
+| `tasks` | list | 定義されたタスクごとに 1 つ、id の順。`id`、`title`、`state`（保存された状態）、`shown`（読むべき値。状態そのもの、または `waiting-for-answer`、`awaiting-report`、`no-activity`、`blocked`）、`depends_on`、`waiting_on`（`done` でない依存先。`draft` と `ready` のタスクのとき）、`milestone`、`issue`、`decision`（`kind` と `at`、または `null`）、`workflow`（現在のワークフロー、または `null`）、`workflows`（リンクされたすべてのワークフローの id）、`human`（あなたに求められていること、または `null`）、`next_command`、`hint`、`notes`（文字列のリスト）、`changed_since_confirmed`（タスクのファイルが、最後の確認、またはその後の再開か保留で記録したハッシュのものと違えば `true`。draft、ハッシュ付きで確認されたことのないタスク、ファイルを読めなかったときは `null`）。`workflow` は `id`、`exists`、`not_started`（`project task start` がリンクして、まだ動いていないワークフローなら `true`。ずれではありません）、`in_flight` と `stalled_stages`（工程のリスト）、`plan_approval`（承認の状態、または `null`）、`plan_pending`、`questions_open`（数）、`verdict`（いまは常に `null`）、`status_command` を持ちます。 |
 | `next` | list | いま始められるタスク、id の順。`task`、`command`。 |
 | `waiting_on_human` | list | あなたを待っているタスク、id の順。`task`、`shown`、`action`。 |
 | `unreadable` | list | 読めなかったもの。`subject`（`project.md`、`tasks/<file>`、`state.json`）、`reason`、`task`（特定のタスクについてでなければ `""`）。 |
@@ -808,8 +814,9 @@ Object. 拒否したときは標準出力に何も出しません。
 | `base_commit` | string or null | タスクが始まったコミット。タスクの最初の開始で記録します。そのときリポジトリにコミットがなければ `null`。 |
 | `first_start` | boolean | タスクの最初のワークフローか。 |
 | `active` | object | 取ったアクティブ記録。`project`、`task`、`workflow`、`claim`（取るたびに新しい値）。 |
-| `steps` | list of strings | 次にすること。新しいセッションで `--workflow <id>` を付けて続け、そのあと `project task report`。 |
-| `notes` | list of strings | `--force` のとき、動いているかどうかを読めなかったワークフロー。 |
+| `steps` | list of strings | 次にすること。新しいセッションで `--workflow <id>` を付けて続け、そのあと `project task report`。理由付きの差し戻しの後は、その理由が最初に来ます。 |
+| `notes` | list of strings | `--force` のとき、動いているかどうかを読めなかったワークフロー。差し戻しの後は、保存されたメモを出さなかった理由。 |
+| `send_back` | object or null | 差し戻しの後なら `note`（理由。ないか出さないときは `null`）、`at`、`by`（`human`、`model`、または `null`）。ほかの開始では `null`。 |
 
 <a id="project-task-link"></a>
 
@@ -841,3 +848,111 @@ Object. 拒否したときは標準出力に何も出しません。
 | `result` | object | `state.json` のタスクの `results` に加えた項目。`workflow`、`copied_at`、`pr_url`（または `null`）、`summary` と `summary_author`（`"model"`。`--summary` がなければどちらも `null`）、`tree`（作業ツリーのツリー id）、`head`（または `null`）、`base_commit`、`changed_files`（`base_commit` から変わったパス、最大 200 件。それが記録されていないかリポジトリにないときは `null`）と `changed_files_total`、`tokens`（`tokens show` の合計と `complete`、`priced`。または `null`）、`findings`（コードレビューから数えた `accepted`、`rejected`、`other`。レビューがなければ `null`）、`dirty_submodules`。 |
 | `active_released` | boolean | アクティブ記録を解放したか。ほかのタスクが持っているとき、または解放できなかったとき（消すべきものを stderr の警告が示します）は `false`。 |
 | `notes` | list of strings | 写せなかったものとその理由、アクティブ記録を持っていなかったこと。`--force` のときは、動いているかどうかを読めなかったワークフローも。 |
+
+<a id="project-task-confirm"></a>
+
+### `project task confirm`
+
+Object. 拒否したときは標準出力に何も出しません。6 つの判断のコマンドは同じキーを出します。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | Project の id。 |
+| `task` | string | タスクの id。 |
+| `decision` | object | タスクの `decision` として書き、`decision_history` に足した項目。`kind`（`confirmed`、`accepted`、`rejected`、`sent-back`、`held`、`resumed`）、`at`、`by`（`human` か `model`）、`note`（伏せて保存したもの、または `null`）、そのあと `task_hash`（タスクのファイルの sha256。`confirm`、`reject`、`hold`、`resume`）か `tree`（報告の木。`accept` と `send-back`。報告に木がない差し戻しでは `null`）、`workflow`（現在のワークフロー、または `null`）。 |
+| `previous_state` | string | 前のタスクの保存された状態。 |
+| `state` | string | いまの保存された状態。 |
+| `active_released` | boolean | アクティブ記録を解放したか。解放するのは `accept`、`reject`、`hold` だけで、このタスクが持っているときです。 |
+| `dependents` | list | このタスクに依存するタスク、id の順。`task`、`shown`（`project show` と同じ）、`startable`（`project show` の `next` にあるか）。 |
+| `steps` | list of strings | 次にすること。 |
+| `notes` | list of strings | 知っておくこと。無視された前の判断、`by: model`、`accept` では確認の後に変わったタスクのファイルとメモのない `workflow accept` の記録、報告の木がない差し戻し、解放できなかったアクティブ記録。 |
+
+<a id="project-task-accept"></a>
+
+### `project task accept`
+
+Object. キーは [`project task confirm`](#project-task-confirm) と同じです。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | `project task confirm` と同じ。 |
+| `task` | string | `project task confirm` と同じ。 |
+| `decision` | object | `project task confirm` と同じで、`tree` を持ちます。 |
+| `previous_state` | string | `project task confirm` と同じ。 |
+| `state` | string | `project task confirm` と同じ。 |
+| `active_released` | boolean | `project task confirm` と同じ。 |
+| `dependents` | list | `project task confirm` と同じ。 |
+| `steps` | list of strings | `project task confirm` と同じ。 |
+| `notes` | list of strings | `project task confirm` と同じ。 |
+
+<a id="project-task-reject"></a>
+
+### `project task reject`
+
+Object. キーは [`project task confirm`](#project-task-confirm) と同じです。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | `project task confirm` と同じ。 |
+| `task` | string | `project task confirm` と同じ。 |
+| `decision` | object | `project task confirm` と同じで、`task_hash` を持ちます。 |
+| `previous_state` | string | `project task confirm` と同じ。 |
+| `state` | string | `project task confirm` と同じ。 |
+| `active_released` | boolean | `project task confirm` と同じ。 |
+| `dependents` | list | `project task confirm` と同じ。 |
+| `steps` | list of strings | `project task confirm` と同じ。 |
+| `notes` | list of strings | `project task confirm` と同じ。 |
+
+<a id="project-task-send-back"></a>
+
+### `project task send-back`
+
+Object. キーは [`project task confirm`](#project-task-confirm) と同じです。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | `project task confirm` と同じ。 |
+| `task` | string | `project task confirm` と同じ。 |
+| `decision` | object | `project task confirm` と同じで、`tree` を持ちます。 |
+| `previous_state` | string | `project task confirm` と同じ。 |
+| `state` | string | `project task confirm` と同じ。 |
+| `active_released` | boolean | 常に `false`。 |
+| `dependents` | list | `project task confirm` と同じ。 |
+| `steps` | list of strings | `project task confirm` と同じ。 |
+| `notes` | list of strings | `project task confirm` と同じ。 |
+
+<a id="project-task-hold"></a>
+
+### `project task hold`
+
+Object. キーは [`project task confirm`](#project-task-confirm) と同じです。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | `project task confirm` と同じ。 |
+| `task` | string | `project task confirm` と同じ。 |
+| `decision` | object | `project task confirm` と同じで、`task_hash` を持ちます。 |
+| `previous_state` | string | `project task confirm` と同じ。 |
+| `state` | string | `project task confirm` と同じ。 |
+| `active_released` | boolean | `project task confirm` と同じ。 |
+| `dependents` | list | `project task confirm` と同じ。 |
+| `steps` | list of strings | `project task confirm` と同じ。 |
+| `notes` | list of strings | `project task confirm` と同じ。 |
+
+<a id="project-task-resume"></a>
+
+### `project task resume`
+
+Object. キーは [`project task confirm`](#project-task-confirm) と同じです。
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `project` | string | `project task confirm` と同じ。 |
+| `task` | string | `project task confirm` と同じ。 |
+| `decision` | object | `project task confirm` と同じで、`task_hash` を持ちます。 |
+| `previous_state` | string | `project task confirm` と同じ。 |
+| `state` | string | `project task confirm` と同じ。 |
+| `active_released` | boolean | 常に `false`。 |
+| `dependents` | list | `project task confirm` と同じ。 |
+| `steps` | list of strings | `project task confirm` と同じ。 |
+| `notes` | list of strings | `project task confirm` と同じ。 |

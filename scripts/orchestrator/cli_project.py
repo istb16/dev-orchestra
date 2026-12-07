@@ -2,8 +2,9 @@
 
 ``project init`` and ``project task new`` write a Project's definition;
 ``project list`` and ``project show`` only read. ``project task start``,
-``link`` and ``report`` (#436) are in ``cli_project_task``, which ``cli.py``
-registers under the ``task`` group this module returns. None of them writes a workflow's files, and the
+``link`` and ``report`` (#436) are in ``cli_project_task``, and the human
+decisions (#437) in ``cli_project_decide``; ``cli.py`` registers both under
+the ``task`` group this module returns. None of them writes a workflow's files, and the
 global ``--workflow`` is not used: the Project is chosen with
 ``--project``, or is the only one there is.
 
@@ -433,6 +434,8 @@ def _task_line(task: Dict[str, Any]) -> List[str]:
         value = task[key]
         if value is not None:
             lines.append("      %s: %s" % (key, plain(value if isinstance(value, str) else str(value))))
+    if task["changed_since_confirmed"] is True:
+        lines.append("      changed since confirmed (the task file differs from the one confirmed)")
     lines.extend("      note: %s" % plain(note) for note in task["notes"])
     return lines
 
@@ -509,5 +512,6 @@ def _add_project_parsers(
     _add_json_flag(new)
     new.set_defaults(func=cmd_project_task_new)
 
-    # ``cli.py`` adds start, link and report to it: ``cli_project_task`` imports this module.
+    # ``cli.py`` adds start, link and report, and the decisions (``cli_project_decide``),
+    # to it: both modules import this one.
     return task_sub

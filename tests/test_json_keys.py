@@ -16,7 +16,7 @@ import os
 import pathlib
 import re
 import unittest
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 
 from helpers import REPO_ROOT, IsolatedCase, has_git, run_cli
@@ -49,9 +49,23 @@ PAST = "2020-01-01T00:00:00Z"
 EARLIER = "2019-01-01T00:00:00Z"
 
 
-def project_task(decision: Dict[str, Any], *workflows: Dict[str, Any]) -> Dict[str, Any]:
+def project_task(decision: Optional[Dict[str, Any]], *workflows: Dict[str, Any]) -> Dict[str, Any]:
     """A task's record in a Project's ``state.json``."""
     return {"workflows": list(workflows), "decision": decision, "decision_history": [], "results": []}
+
+
+#: What every ``project task`` decision command prints (#437).
+DECISION_KEYS = [
+    "active_released",
+    "decision",
+    "dependents",
+    "notes",
+    "previous_state",
+    "project",
+    "state",
+    "steps",
+    "task",
+]
 
 
 # Command -> (the arguments after it, the keys its object holds). For a
@@ -383,9 +397,27 @@ KEYS: Dict[str, Tuple[List[str], List[str]]] = {
         ["t1", "--project", "demo", "--summary", "done"],
         ["active_released", "notes", "project", "result", "task", "workflow"],
     ),
+    # The decisions (#437), each on a task the test sets up by hand just before.
+    "project task confirm": (["t3", "--project", "demo"], DECISION_KEYS),
+    "project task accept": (["t1", "--project", "demo"], DECISION_KEYS),
+    "project task send-back": (["t4", "--project", "demo", "--note", "again"], DECISION_KEYS),
+    "project task hold": (["t5", "--project", "demo", "--note", "wait"], DECISION_KEYS),
+    "project task resume": (["t5", "--project", "demo"], DECISION_KEYS),
+    "project task reject": (["t6", "--project", "demo", "--note", "not needed"], DECISION_KEYS),
     "project task start": (
         ["t2", "--project", "demo"],
-        ["active", "base_commit", "first_start", "n", "notes", "project", "steps", "task", "workflow"],
+        [
+            "active",
+            "base_commit",
+            "first_start",
+            "n",
+            "notes",
+            "project",
+            "send_back",
+            "steps",
+            "task",
+            "workflow",
+        ],
     ),
     # Last: the plan with units they need replaces the approved one.
     "units status": ([], ["failed", "plan_sha256", "ready", "unit_tests", "units", "units_judge"]),
@@ -526,7 +558,7 @@ class TestJsonTopLevelKeys(IsolatedCase):
         return store.locate(config_mod.load(self.project, validate_result=False))
 
     def project_state(self, tasks: Dict[str, Any]) -> None:
-        """Project ``demo``'s ``state.json``, by hand: no command records a decision yet (#437)."""
+        """Project ``demo``'s ``state.json``, by hand: each task starts where its command needs it."""
 
         def mutate(state: Dict[str, Any]) -> None:
             state["tasks"].update(tasks)
@@ -543,6 +575,25 @@ class TestJsonTopLevelKeys(IsolatedCase):
         store.write_task(self.project_paths(), "demo", "t2", "t2")
         older = {"id": "demo.t2-1", "started_at": EARLIER, "current": True}
         self.project_state({"t2": project_task({"kind": "confirmed", "at": PAST}, older)})
+
+    def set_up_decision(self, name: str) -> None:
+        """The task a decision command (#437) is run on, in the state it takes."""
+        paths = self.project_paths()
+        if name == "project task confirm":
+            store.write_task(paths, "demo", "t3", "t3")
+        elif name == "project task accept":
+            # t1 was reported just before, by `project task report`: accept its tree.
+            code, _, err = run_cli("workflow", "accept", "--note", "yes")
+            self.assertEqual(code, 0, err)
+        elif name == "project task send-back":
+            store.write_task(paths, "demo", "t4", "t4")
+            reported = {"id": "demo.t4-1", "started_at": PAST, "current": True, "reported_at": PAST}
+            self.project_state({"t4": project_task({"kind": "confirmed", "at": PAST}, reported)})
+        elif name == "project task hold":
+            store.write_task(paths, "demo", "t5", "t5")
+            self.project_state({"t5": project_task({"kind": "confirmed", "at": PAST})})
+        elif name == "project task reject":
+            store.write_task(paths, "demo", "t6", "t6")
 
     def entries(self, name: str, payload: Any) -> List[Any]:
         if name in LISTS:
@@ -570,11 +621,17 @@ class TestJsonTopLevelKeys(IsolatedCase):
                 arguments = [*arguments[:1], self.cli_workspace().workflow, *arguments[1:]]
             if name == "project task start":
                 self.add_ready_task_t2()
+            self.set_up_decision(name)
             with self.subTest(command=name):
                 code, out, err = run_cli(*name.split(), *arguments, "--json")
                 self.assertEqual(code, 0, err)
                 entries = self.entries(name, json.loads(out))
                 self.assertTrue(entries, "nothing to check")
+                if name == "project show":
+                    tasks = entries[0]["tasks"]
+                    self.assertTrue(tasks)
+                    for task in tasks:
+                        self.assertIn("changed_since_confirmed", task)
                 for entry in entries:
                     self.assertIsInstance(entry, dict)
                     missing = sorted(set(keys) - set(entry))

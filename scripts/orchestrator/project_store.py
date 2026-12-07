@@ -1445,8 +1445,13 @@ def undo_active(paths: Paths, taken: ActiveTaken) -> bool:
     return True
 
 
-def release_active(paths: Paths, project_id: str, task_id: str) -> str:
+def release_active(
+    paths: Paths, project_id: str, task_id: str, expected: Optional[Dict[str, Any]] = None
+) -> str:
     """Remove the active record when ``project_id``/``task_id`` holds it.
+
+    With ``expected``, only that very record (same claim and contents) is
+    removed; a newer record of the same task is left as it is.
 
     ``released``, or ``not-held`` when there is none or another task holds
     it (left as it is). ``ProjectError`` (``LockBusy`` included) for a file
@@ -1458,6 +1463,8 @@ def release_active(paths: Paths, project_id: str, task_id: str) -> str:
         old = _read_capped(path, STATE_CAP)
         parsed = _parsed_or_refused(old)
         if parsed is None or (parsed["project"], parsed["task"]) != (project_id, task_id):
+            return "not-held"
+        if expected is not None and parsed != expected:
             return "not-held"
         path = paths.active_path()
         paths.recheck()
