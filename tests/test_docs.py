@@ -9,14 +9,16 @@ machine without PyYAML installed.
 from __future__ import annotations
 
 import argparse
+import ast
 import pathlib
 import re
+import shlex
 import unittest
-from typing import List
+from typing import ClassVar, Dict, FrozenSet, List, Tuple
 
 from helpers import REPO_ROOT, USER_ADAPTER_SOURCE, IsolatedCase
 
-from orchestrator import cli, cli_run, miniyaml
+from orchestrator import cli, cli_run, miniyaml, project_guide
 from orchestrator.miniyaml import _parse_node, _read_lines
 
 JA_REFERENCES = pathlib.Path(REPO_ROOT) / "docs" / "ja" / "references"
@@ -303,6 +305,8 @@ class TestCompatibilityPromise(unittest.TestCase):
             "`review-run.log`",
             "`notes`",
             "`warnings`",
+            "`projects.dir`",
+            "`project-active.json`",
         )
         for readme, heading in (("README.md", "## Compatibility"), ("README.ja.md", "## 互換性")):
             text = self.section(self.read(readme), heading)
@@ -438,7 +442,7 @@ class TestReferenceContents(unittest.TestCase):
     """The long references open with a table of contents that matches their
     headings, in both languages, and every link in it lands on a section."""
 
-    NAMES = ("reviews", "cli", "configuration", "limits", "workflow", "providers", "json")
+    NAMES = ("reviews", "cli", "configuration", "limits", "workflow", "providers", "json", "project")
 
     def setUp(self):
         import sys
@@ -498,6 +502,122 @@ class TestReferenceContents(unittest.TestCase):
                     continue
                 with self.subTest(translation=name, heading=line):
                     self.assertRegex(lines[number - 2] if number >= 2 else "", r'^<a id="[^"]+"></a>$')
+
+
+class TestProjectGuide(unittest.TestCase):
+    """``references/project.md`` (#438): its sections, the CLI phrases it quotes, and its commands."""
+
+    ENGLISH = pathlib.Path(REPO_ROOT) / "references" / "project.md"
+    JAPANESE = JA_REFERENCES / "project.md"
+    SECTIONS = (
+        "Starting",
+        "Splitting into tasks",
+        "Choosing the next task",
+        "Running a task",
+        "Reporting",
+        "Human decisions",
+        "Accepting",
+        "Refusals and stops",
+    )
+    #: Each phrase the guide quotes, and the modules whose source must still say it.
+    PHRASES: ClassVar[Dict[str, Tuple[str, ...]]] = {
+        "run the command again in a second": ("project_decide.py",),
+        "check the clock": ("project_decide.py", "project_run.py"),
+        "changed since confirmed": ("cli_project.py",),
+        "Next:": ("cli_project.py",),
+        "Drift:": ("cli_project.py",),
+        "uncommitted changes outside the workspace": ("cli_project_task.py",),
+        "may still be running": ("project_run.py",),
+        "another project command holds": ("project_store.py",),
+    }
+    #: Phrases that must be a whole string in the module, not a part of one.
+    EXACT: ClassVar[FrozenSet[str]] = frozenset(["Next:", "Drift:"])
+    FENCE = re.compile(r"^```[a-z]*\n(.*?)^```\s*$", re.MULTILINE | re.DOTALL)
+
+    def headings(self, path: pathlib.Path) -> List[str]:
+        return re.findall(r"^## (.+?)\s*$", path.read_text(encoding="utf-8"), re.MULTILINE)
+
+    def flat(self, relative: str) -> str:
+        """The file's text with each run of whitespace one space: a wrapped line reads as one."""
+        return " ".join((pathlib.Path(REPO_ROOT) / relative).read_text(encoding="utf-8").split())
+
+    def test_the_sections_in_both_languages(self):
+        self.assertEqual(self.headings(self.ENGLISH), list(self.SECTIONS))
+        text = self.JAPANESE.read_text(encoding="utf-8")
+        self.assertEqual(len(self.headings(self.JAPANESE)), len(self.SECTIONS))
+        self.assertEqual(
+            re.findall(r'^<a id="([^"]+)"></a>$', text, re.MULTILINE),
+            [section.lower().replace(" ", "-") for section in self.SECTIONS],
+        )
+
+    def literals(self, source: str) -> List[str]:
+        """The string literals of a module that are not docstrings: what the CLI can print."""
+        tree = ast.parse(
+            (pathlib.Path(REPO_ROOT) / "scripts" / "orchestrator" / source).read_text(encoding="utf-8")
+        )
+        docstrings = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                first = node.body[0] if node.body else None
+                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                    docstrings.add(id(first.value))
+        return [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+        ]
+
+    def test_each_quoted_phrase_is_still_the_clis(self):
+        for phrase, sources in self.PHRASES.items():
+            for document in (self.ENGLISH, self.JAPANESE):
+                with self.subTest(phrase=phrase, document=str(document.relative_to(REPO_ROOT))):
+                    self.assertIn("`%s`" % phrase, document.read_text(encoding="utf-8"))
+            for source in sources:
+                with self.subTest(phrase=phrase, module=source):
+                    literals = self.literals(source)
+                    if phrase in self.EXACT:
+                        self.assertIn(phrase, literals)
+                    else:
+                        self.assertTrue(any(phrase in literal for literal in literals))
+
+    def test_every_fenced_command_parses(self):
+        parser = cli.build_parser()
+
+        def commands_of(path: pathlib.Path) -> List[str]:
+            return [
+                line
+                for block in self.FENCE.findall(path.read_text(encoding="utf-8"))
+                for line in block.splitlines()
+                if line.startswith("dev-orchestra ")
+            ]
+
+        commands = commands_of(self.ENGLISH)
+        self.assertGreaterEqual(len(commands), 8)
+        self.assertEqual(commands_of(self.JAPANESE), commands)
+        for line in commands + commands_of(self.JAPANESE):
+            with self.subTest(command=line):
+                try:
+                    parser.parse_args(shlex.split(line)[1:])
+                except SystemExit as exc:
+                    self.fail("%s does not parse (%s)" % (line, exc))
+
+    def test_both_cli_references_give_the_pointers(self):
+        count_before, count_after = project_guide.COUNT_LINE.split("%d")
+        for relative in ("references/cli.md", "docs/ja/references/cli.md"):
+            text = self.flat(relative)
+            for expected in (
+                project_guide.POINTER,
+                project_guide.LINKED_LINE % ("demo", "t1"),
+                count_before,
+                count_after.strip(),
+            ):
+                with self.subTest(document=relative, line=expected):
+                    self.assertIn(expected, text)
+
+    def test_the_project_section_opens_with_the_link(self):
+        text = (pathlib.Path(REPO_ROOT) / "references" / "cli.md").read_text(encoding="utf-8")
+        body = text.split("\n## project\n", 1)[1].lstrip("\n")
+        self.assertIn("](project.md)", body.split("\n\n", 1)[0])
 
 
 JSON_COMMANDS = re.compile(r"<!-- json-commands: start -->(.*?)<!-- json-commands: end -->", re.DOTALL)

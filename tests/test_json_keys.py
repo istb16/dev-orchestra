@@ -26,6 +26,7 @@ from orchestrator import acceptance as acceptance_mod
 from orchestrator import approval as approval_mod
 from orchestrator import config as config_mod
 from orchestrator import jobs as jobs_mod
+from orchestrator import project_guide
 from orchestrator import project_store as store
 from orchestrator import review as review_mod
 from orchestrator import units as units_mod
@@ -750,6 +751,34 @@ class TestJsonTopLevelKeys(IsolatedCase):
             for command in ("status", "summary"):
                 with self.subTest(command=command, case="git failure"):
                     self.assertEqual(values(command), (None, None))
+
+    def status_json(self) -> Dict[str, Any]:
+        code, out, err = run_cli("status", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn(project_guide.GUIDE, out)
+        return json.loads(out)
+
+    def test_status_json_is_the_same_with_a_project(self):
+        """The Project line (#438) is text only: ``--json`` neither gains it nor reads a Project."""
+        varying = ("runtime", "runtime_remaining_seconds")
+        before = {key: value for key, value in self.status_json().items() if key not in varying}
+        code, _, err = run_cli("project", "init", "demo")
+        self.assertEqual(code, 0, err)
+        after = {key: value for key, value in self.status_json().items() if key not in varying}
+        self.assertEqual(after, before)
+        with mock.patch.object(project_guide, "status_line", side_effect=RuntimeError("read")):
+            self.status_json()
+
+    def test_project_json_carries_no_pointer(self):
+        """``project init``, ``show`` and ``task start`` keep their keys, and no ``references/project.md``."""
+        for name in ("project init", "project show", "project task start"):
+            if name == "project task start":
+                self.add_ready_task_t2()
+            with self.subTest(command=name):
+                code, out, err = run_cli(*name.split(), *KEYS[name][0], "--json")
+                self.assertEqual(code, 0, err)
+                self.assertNotIn(project_guide.GUIDE, out)
+                self.assertEqual(sorted(json.loads(out)), sorted(KEYS[name][1]))
 
     def test_model_list_names_every_built_in_provider(self):
         payload = json.loads(run_cli("model", "list", "--json")[1])

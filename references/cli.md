@@ -821,6 +821,16 @@ acceptance: `Accepted: tree <id> at <time>; the working tree still matches`,
 record the key is `null` and the working tree is not hashed. It is not a
 reason: `workflow check-accepted` is the gate.
 
+A Project line appears only when the workspace has a Project
+([project.md](project.md)), right after the `Accepted:` line (or where it
+would be) and before `Progress:`. For a workflow linked to a task, current or
+earlier, it reads `Project: demo, task t1 -- how to run it:
+references/project.md`; for any other workflow, `Projects: <n> (project show)
+-- how to run them: references/project.md`, counting every Project there. A
+Project whose state cannot be read is skipped for the lookup, and no error
+reading the Projects ever fails `status`: the line is then left out. It is not
+a reason, and `--json` is unchanged.
+
 A spent round budget is not a reason until the round that reached it has had
 its last pass. Design (`design_review.final_revision`): `pending` — fold the
 findings into the plan once more, no re-review — is `continue`; `done` (the
@@ -1491,6 +1501,12 @@ still the only thing that deletes a workflow.
 | `summary [--json]` | The end-of-run stage + model summary, including `design_approval` once a plan was approved. `--json` holds `stages`, `counts` and `tokens`, and what the text shows besides ([json](json.md#summary)). An `Instructions:` block lists the standing instructions in force, one indented line each, only when there are some; `--json` always holds `instructions`. With an acceptance recorded, an `accepted` line under `Workflow:` reads `tree <id>, working tree matches`, `changed (N file(s))` or `not comparable`, and `--json` carries `acceptance`. When the workflow has a completed code review and no acceptance is recorded, one line `Acceptance: not recorded -- on the user's yes, workflow accept --note "<their words>"; before a merge, workflow check-accepted <rev>` stands just before `Resume:`; workflows without a code review keep their text unchanged, and `--json` is not changed by it. |
 
 ## project
+
+How to run a Project -- splitting, decisions, acceptance -- is in
+[project.md](project.md); `project init`, `project show` and `project task
+start` end their text with that pointer, `How to run a Project:
+references/project.md`, and `status` names it once a Project exists. Until
+the first Project exists, this is the only pointer to it.
 
 Experimental: the commands, their output and the files they write may change
 in a later release. A Project is a goal broken into tasks. Its definition --

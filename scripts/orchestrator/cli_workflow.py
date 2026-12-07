@@ -9,7 +9,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
-from . import approval_auto, review_tests, tier_record
+from . import approval_auto, project_guide, review_tests, tier_record
 from . import config as config_mod
 from . import instructions as instructions_mod
 from . import jobs as jobs_mod
@@ -592,7 +592,9 @@ def cmd_status(args: argparse.Namespace) -> int:
         _emit_json(status.payload)
         return 0
     warning = _workflow_warning(workspace)
-    for line in _status_lines(status, workspace.relative(workspace.plan_path), warning):
+    project_line = project_guide.status_line(loaded, workspace.workflow)
+    plan_relative = workspace.relative(workspace.plan_path)
+    for line in _status_lines(status, plan_relative, warning, project_line=project_line):
         _out(line)
     return 0
 
@@ -1002,10 +1004,13 @@ def _design_review_payload(
     }
 
 
-def _status_lines(status: _Status, plan_relative: str, warning: List[str]) -> List[str]:
+def _status_lines(
+    status: _Status, plan_relative: str, warning: List[str], *, project_line: Optional[str] = None
+) -> List[str]:
     """The text view of `status`, read from the payload wherever it holds the value.
 
-    ``warning`` is what ``_workflow_warning`` said about this working tree.
+    ``warning`` is what ``_workflow_warning`` said about this working tree;
+    ``project_line`` is ``project_guide.status_line``'s, placed after `Accepted:`.
     """
     payload = status.payload
     plan = status.plan
@@ -1086,6 +1091,8 @@ def _status_lines(status: _Status, plan_relative: str, warning: List[str]) -> Li
         lines.append(judged)
     if payload.get("acceptance"):
         lines.append(_acceptance_status_line(payload["acceptance"]))
+    if project_line is not None:
+        lines.append(project_line)
     lines.append("Progress: %s (progress.*)" % describe_progress(status.progress))
     lines.extend(_instruction_status_lines(payload))
     line = "Optimization: %s" % plan.level

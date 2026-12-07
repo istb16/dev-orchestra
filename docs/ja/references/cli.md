@@ -1,4 +1,4 @@
-<!-- translated-from: references/cli.md sha256:117f8c62642e0db7852e9ec33c85e64aa0f195803eac32d38fd5486a62fea286 -->
+<!-- translated-from: references/cli.md sha256:8d4b1c826184ad7a4b4e640ea4f293ced6401634f8999b331d247cda3815fc88 -->
 
 > この文書は [references/cli.md](../../../references/cli.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -732,6 +732,14 @@ after_merge (…)` 行は `implementation.unit_tests` が `after_merge` のと�
 このキーは `null` になり、作業ツリーのハッシュも計算しません。理由にはなりません。ゲートは
 `workflow check-accepted` です。
 
+Project の行は、ワークスペースに Project があるときだけ出ます（[project.md](project.md)）。
+位置は `Accepted:` 行の直後（その行がないときはその位置）で、`Progress:` の前です。タスクに
+リンクされたワークフロー（現在のものでも以前のものでも）では `Project: demo, task t1 -- how to run it:
+references/project.md`、それ以外のワークフローでは `Projects: <n> (project show)
+-- how to run them: references/project.md` となり、そこにあるすべての Project を数えます。状態を
+読めない Project は探すときに飛ばし、Project の読み取りでどんなエラーが起きても `status` は
+失敗しません。そのときはこの行を出しません。理由にはならず、`--json` も変わりません。
+
 使い切ったラウンドの予算は、上限に達したラウンドが最後のパスを終えるまでは理由になりません。
 Design（`design_review.final_revision`）: `pending`（指摘をもう一度 plan に反映する。再レビューは
 しない）は `continue` です。`done`（plan が固定されたものと異なる、または architect がそのラウンドの後に
@@ -1330,6 +1338,11 @@ stderr に一度だけ知らせます。実行中のステージがあるワー�
 <a id="project"></a>
 
 ## project
+
+Project の進め方（分け方、判断、受け入れ）は [project.md](project.md) にあります。`project init`、
+`project show`、`project task start` はテキストの最後にその案内 `How to run a Project:
+references/project.md` を出し、`status` は Project ができるとそれを示します。最初の Project が
+できるまでは、ここがそれを指す唯一の場所です。
 
 試験的な機能です。コマンド、その出力、書き込むファイルは、今後のリリースで変わることがあります。
 Project は、ひとつの目標をタスクに分けたものです。その定義（`project.md` と、タスクごとに 1 つの
