@@ -2,7 +2,8 @@
 
 **start** checks that the task can start, picks ``<project>.<task>-<n>``,
 links it (with ``base_commit`` on the first start), takes the active record
-and prints how to go on: ``--workflow <id>`` in a new session. It makes no
+and prints how to go on: ``--workflow <id>`` in a new session, and after a
+send-back the reason it was given (#437). It makes no
 workflow directory. **link** attaches a workflow started by hand. **report**
 copies the current workflow's result into ``results[]``, sets
 ``reported_at`` (the task then awaits acceptance) and releases the active
@@ -24,10 +25,11 @@ import argparse
 import copy
 import os
 import re
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from . import acceptance, atomic_file
 from . import config as config_mod
+from . import project_decide as decide
 from . import project_drift as drift_mod
 from . import project_run as run
 from . import project_state as state_mod
@@ -241,6 +243,8 @@ def cmd_project_task_start(args: argparse.Namespace) -> int:
         "When it is done: dev-orchestra project task report %s --project %s "
         '[--summary "<one line>"] [--pr <url>]' % (task_id, project_id),
     ]
+    send_back, send_back_notes = _send_back(task, record, wf_id, steps)
+    notes.extend(send_back_notes)
     if args.json:
         _emit_json(
             {
@@ -253,6 +257,7 @@ def cmd_project_task_start(args: argparse.Namespace) -> int:
                 "active": _active_json(active, taken),
                 "steps": steps,
                 "notes": notes,
+                "send_back": send_back,
             }
         )
         return 0
@@ -262,7 +267,29 @@ def cmd_project_task_start(args: argparse.Namespace) -> int:
     )
     for line in steps:
         _out(line)
+    for note in send_back_notes:
+        _out("note: %s" % plain(note))
     return 0
+
+
+def _send_back(
+    task: state_mod.TaskView, record: Dict[str, Any], wf_id: str, steps: List[str]
+) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """After a send-back, ``{note, at, by}`` and notes on what was left out; the reason's step goes first.
+
+    ``(None, [])`` for any other start.
+    """
+    current, _ = state_mod.current_entry(record)
+    if task.decision is None or not run._fresh_send_back(task.decision, current):
+        return None, []
+    send_back, notes = decide.send_back_view(task.decision)
+    if send_back["note"] is not None:
+        steps.insert(
+            0,
+            "Sent back at %s: %s -- put this reason into the next request (design request or "
+            "implementation request) of workflow %s." % (plain(send_back["at"]), send_back["note"], wf_id),
+        )
+    return send_back, notes
 
 
 # --------------------------------------------------------------------------- link

@@ -17,8 +17,13 @@ The contract the writers of ``state.json`` (#436, #437) hold to, checked by
 ``decision_problem`` and ``workflow_entry_problem`` before they write:
 
 * ``tasks.<id>.decision`` is null or ``{"kind": K, "at": "<time>", ...}``,
-  K one of ``DECISION_KINDS``. Other keys are free and never output;
-  ``decision_history`` is not read.
+  K one of ``DECISION_KINDS``. Other keys are free and never output.
+* ``tasks.<id>.decision_history`` is a list; the decision commands (#437)
+  append ``{kind, at, by, note, task_hash | tree, workflow}`` to it, one
+  entry each, and write the same entry as ``decision``. Only
+  ``changed_since_confirmed`` reads it: the ``task_hash`` of the entries
+  from the last ``confirmed`` one on. An entry of any other shape, or a
+  ``task_hash`` that is not 64 hex digits, is passed over, never an error.
 * ``started_at`` on a ``workflows[]`` entry is when the entry was *linked*
   to the task (``project task start`` or ``project task link``), not when
   the workflow itself began: a workflow started by hand and linked after
@@ -49,6 +54,7 @@ reports it.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
 
@@ -72,6 +78,8 @@ _CONTROL = re.compile(
 )
 #: How much of a value the text output shows.
 PLAIN_MAX = 200
+#: A task file's hash, as ``task_file_hash`` writes it.
+_TASK_HASH = re.compile(r"[0-9a-f]{64}")
 
 #: What the user is asked to do, by ``shown``.
 _ACTIONS = {
@@ -144,6 +152,48 @@ def plain(value: Any) -> str:
     """
     text = value if isinstance(value, str) else store.shown(value)
     return _CONTROL.sub("?", text[:PLAIN_MAX])
+
+
+def task_file_hash(raw: bytes) -> str:
+    """The sha256 of a task file's bytes, with CRLF and CR read as LF."""
+    return hashlib.sha256(raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")).hexdigest()
+
+
+def is_task_hash(value: Any) -> bool:
+    """Whether ``value`` is a hash as ``task_file_hash`` writes it."""
+    return isinstance(value, str) and _TASK_HASH.fullmatch(value) is not None
+
+
+def _hash_since_confirmed(record: Mapping[str, Any]) -> Optional[str]:
+    """The last valid ``task_hash`` from the last ``confirmed`` or ``resumed`` entry on, or None."""
+    history = record.get("decision_history")
+    if not isinstance(history, list):
+        return None
+    confirmed = [
+        i
+        for i, entry in enumerate(history)
+        if isinstance(entry, dict) and entry.get("kind") in ("confirmed", "resumed")
+    ]
+    if not confirmed:
+        return None
+    found = None
+    for entry in history[confirmed[-1] :]:
+        if isinstance(entry, dict) and is_task_hash(entry.get("task_hash")):
+            found = entry["task_hash"]
+    return found
+
+
+def changed_since_confirmed(record: Mapping[str, Any], raw: Optional[bytes]) -> Optional[bool]:
+    """Whether the task file ``raw`` differs from the one hashed since the last confirmation.
+
+    None when nothing confirmed it with a hash, or its bytes were not read.
+    """
+    if raw is None:
+        return None
+    confirmed = _hash_since_confirmed(record)
+    if confirmed is None:
+        return None
+    return confirmed != task_file_hash(raw)
 
 
 # --------------------------------------------------------------------------- reading a task's record
@@ -220,6 +270,8 @@ class TaskView(NamedTuple):
     notes: Tuple[str, ...]
     #: Whether a live run of an older workflow holds the task out of ``next``.
     held_back: bool = False
+    #: Whether the task file changed since it was confirmed; None when that cannot be told.
+    changed_since_confirmed: Optional[bool] = None
 
     def as_json(self) -> Dict[str, Any]:
         decision = None
@@ -242,6 +294,7 @@ class TaskView(NamedTuple):
             "next_command": self.next_command,
             "hint": self.hint,
             "notes": list(self.notes),
+            "changed_since_confirmed": self.changed_since_confirmed,
         }
 
 
@@ -460,6 +513,9 @@ def derive(
         next_command = None
         if shown == "ready" and not held_back:
             next_command = "project task start %s --project %s" % (task_id, project.id)
+        changed = None
+        if state != "draft":
+            changed = changed_since_confirmed(record, project.raw.get("%s/%s.md" % (store.TASKS, task_id)))
         views_out.append(
             TaskView(
                 id=task_id,
@@ -480,6 +536,7 @@ def derive(
                 hint=hint,
                 notes=tuple(notes),
                 held_back=held_back,
+                changed_since_confirmed=changed,
             )
         )
     return views_out

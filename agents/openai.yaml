@@ -138,6 +138,12 @@ commands:
   - project task start
   - project task link
   - project task report
+  - project task confirm
+  - project task accept
+  - project task reject
+  - project task send-back
+  - project task hold
+  - project task resume
 
 artifacts:
   # One directory per workflow; `workflow show` prints it as `Artifacts:`.

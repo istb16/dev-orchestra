@@ -96,6 +96,24 @@ authors can find it.
   decision, and refuse with exit 2 otherwise -- among others while a run may
   still be going in a workflow; `--force` goes on only when whether one runs
   cannot be read. None of them writes a workflow's files. Nothing changes for users who do not use Projects.
+- **Experimental human decisions on Project tasks: `project task confirm`,
+  `accept`, `reject`, `send-back`, `hold` and `resume`** (#437). Each records
+  one decision -- the task's `decision`, and an entry added to its
+  `decision_history` with `by` (`human`, or `model` inside a host session),
+  the note (required for reject, send-back and hold; one line, at most 2000
+  characters, stored redacted), the task file's hash or the reported tree, and
+  the workflow -- and the task moves as the table in `references/cli.md` says;
+  any other state is refused with exit 2. `accept` goes ahead only when the
+  workflow's `workflow accept` record, the last report's tree and the working
+  tree are the same tree (exit 8 with no record), and checks them again under
+  the lock. An unattended run (`CI` or `DEV_ORCHESTRA_UNATTENDED`) is refused
+  with exit 8. Each lists the dependent tasks and whether they can start;
+  accept, reject and hold release the active record. `project show` gains a
+  `changed_since_confirmed` key per task and a `changed since confirmed` line,
+  and `project task start` after a send-back shows the reason first and prints
+  it as the new `send_back` key. These commands keep records; they do not
+  authorize anyone. No workflow file is written, and no existing command,
+  option, exit code, `--json` key or `status` output changes.
 
 ### Changed
 

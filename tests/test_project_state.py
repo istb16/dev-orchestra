@@ -544,9 +544,105 @@ class TestOutputSafety(unittest.TestCase):
                     "next_command",
                     "hint",
                     "notes",
+                    "changed_since_confirmed",
                 ]
             ),
         )
+
+
+class TestChangedSinceConfirmed(unittest.TestCase):
+    """#437: the task file's hash recorded by a decision, against the file as read."""
+
+    FILE = b"---\nid: t\ntitle: T\n---\nbody\n"
+
+    def hashed(self, kind: str, data: bytes = FILE, at: str = T1) -> Dict[str, Any]:
+        return {"kind": kind, "at": at, "by": "human", "note": None, "task_hash": ps.task_file_hash(data)}
+
+    def found(self, rec: Dict[str, Any], raw: Optional[bytes] = FILE) -> Optional[bool]:
+        the_project = project(task("t"))
+        if raw is not None:
+            the_project.raw["tasks/t.md"] = raw
+        view_ = one(ps.derive(the_project, state(t=rec), {}))
+        self.assertEqual(view_.as_json()["changed_since_confirmed"], view_.changed_since_confirmed)
+        return view_.changed_since_confirmed
+
+    def with_history(self, decided: Optional[Dict[str, Any]], *history: Any) -> Dict[str, Any]:
+        rec = record(decided)
+        rec["decision_history"] = list(history)
+        return rec
+
+    def test_line_ends_hash_alike(self):
+        lf = ps.task_file_hash(b"a\nb\n")
+        self.assertEqual(ps.task_file_hash(b"a\r\nb\r\n"), lf)
+        self.assertEqual(ps.task_file_hash(b"a\rb\r"), lf)
+        self.assertNotEqual(ps.task_file_hash(b"a\nc\n"), lf)
+        self.assertTrue(ps.is_task_hash(lf))
+
+    def test_after_a_confirmation(self):
+        confirmed = self.hashed("confirmed")
+        rec = self.with_history(confirmed, confirmed)
+        self.assertIs(self.found(rec), False)
+        self.assertIs(self.found(rec, self.FILE.replace(b"\n", b"\r\n")), False)
+        self.assertIs(self.found(rec, self.FILE + b"more\n"), True)
+
+    def test_a_resume_rehashes(self):
+        edited = self.FILE + b"more\n"
+        confirmed = self.hashed("confirmed")
+        held = self.hashed("held", at=T2)
+        resumed = self.hashed("resumed", edited, at=T3)
+        rec = self.with_history(resumed, confirmed, held, resumed)
+        self.assertIs(self.found(rec, edited), False)
+        self.assertIs(self.found(rec, self.FILE), True)
+
+    def test_a_resume_of_a_draft_that_was_rejected(self):
+        rejected = self.hashed("rejected", at=T2)
+        resumed = self.hashed("resumed", at=T3)
+        rec = self.with_history(resumed, rejected, resumed)
+        self.assertIs(self.found(rec), False)
+        self.assertIs(self.found(rec, self.FILE + b"more\n"), True)
+
+    def test_nothing_to_compare(self):
+        confirmed = self.hashed("confirmed")
+        cases = {
+            "a draft": (record(), self.FILE),
+            "rejected from draft": (
+                self.with_history(self.hashed("rejected"), self.hashed("rejected")),
+                self.FILE,
+            ),
+            "entries that are not mappings": (
+                self.with_history(decision("confirmed"), "x", 5, None),
+                self.FILE,
+            ),
+            "no bytes read": (self.with_history(confirmed, confirmed), None),
+            "an old decision with no by or hash": (
+                self.with_history(decision("confirmed"), decision("confirmed")),
+                self.FILE,
+            ),
+            "a draft with a hashed history": (self.with_history(None, confirmed), self.FILE + b"x"),
+        }
+        for name, (rec, raw) in cases.items():
+            with self.subTest(case=name):
+                self.assertIsNone(self.found(rec, raw))
+
+    def test_a_malformed_hash_is_passed_over(self):
+        confirmed = self.hashed("confirmed")
+        bad = dict(self.hashed("held", at=T2), task_hash="Z" * 64)
+        rec = self.with_history(bad, confirmed, bad)
+        self.assertIs(self.found(rec), False)
+        only_bad = dict(confirmed, task_hash="abc")
+        self.assertIsNone(self.found(self.with_history(only_bad, only_bad)))
+
+    def test_the_stored_states_are_unchanged(self):
+        confirmed = self.hashed("confirmed")
+        for decided, stored in (
+            (confirmed, "ready"),
+            (self.hashed("held"), "on-hold"),
+            (self.hashed("rejected"), "rejected"),
+            (dict(self.hashed("accepted"), tree="b" * 40), "done"),
+        ):
+            with self.subTest(stored=stored):
+                rec = self.with_history(decided, confirmed, decided)
+                self.assertEqual(one(ps.derive(project(task("t")), state(t=rec), {})).state, stored)
 
 
 if __name__ == "__main__":
