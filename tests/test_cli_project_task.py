@@ -678,6 +678,9 @@ class TestSendBackReason(_Case):
             "a number": 5,
             "a list": ["fix it"],
         }
+        # Eight starts in a row: on Windows the fixture's "dead" pid can be
+        # reused by another process meanwhile, which reads as a live run.
+        shutil.rmtree(self.wf_dir(FIXTURE))
         for name, note in cases.items():
             with self.subTest(case=name):
                 self.set_decision(sent_back(note=note))
