@@ -2,8 +2,8 @@
 
 ``project init`` and ``project task new`` write a Project's definition;
 ``project list`` and ``project show`` only read. ``project task start``,
-``link`` and ``report`` (#436) are in ``cli_project_task``, registered here
-through a local import. None of them writes a workflow's files, and the
+``link`` and ``report`` (#436) are in ``cli_project_task``, which ``cli.py``
+registers under the ``task`` group this module returns. None of them writes a workflow's files, and the
 global ``--workflow`` is not used: the Project is chosen with
 ``--project``, or is the only one there is.
 
@@ -472,7 +472,9 @@ def _show_lines(payload: Dict[str, Any]) -> List[str]:
 # --------------------------------------------------------------------------- parser
 
 
-def _add_project_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+def _add_project_parsers(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> argparse._SubParsersAction[argparse.ArgumentParser]:
     project_sub = _add_command_group(
         subparsers, "project", "a goal broken into tasks, and what each waits for (experimental)"
     )
@@ -507,7 +509,5 @@ def _add_project_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
     _add_json_flag(new)
     new.set_defaults(func=cmd_project_task_new)
 
-    # Local: ``cli_project_task`` imports this module.
-    from . import cli_project_task
-
-    cli_project_task.add_task_parsers(task_sub)
+    # ``cli.py`` adds start, link and report to it: ``cli_project_task`` imports this module.
+    return task_sub
