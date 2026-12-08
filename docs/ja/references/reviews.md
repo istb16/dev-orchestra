@@ -1,4 +1,4 @@
-<!-- translated-from: references/reviews.md sha256:d19774dc8fd58efcb80f4ae58dc451582cc4bfcf88a88d69fcfcde131199cd26 -->
+<!-- translated-from: references/reviews.md sha256:850b513d4133846a330f5c5afb4ddf031250dc7718f16bc3cfd9fa8612fa7c85 -->
 
 > この文書は [references/reviews.md](../../../references/reviews.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -188,8 +188,11 @@ minify された出力、ソースマップ、`*.snap` をカバーします。�
 ありません。git はこれをディレクトリとして挙げ、これまでどおりスナップショット
 から外します。diff も省略もしません。修正だけのラウンドでも外します。このラウンドの
 tree には、何にも無視されていない入れ子のリポジトリが gitlink として入りますが、
-`HEAD` にもインデックスにもない gitlink は、そのパスも含めて変更から外します。
-リポジトリが追跡している submodule は、変更の一部のままです。
+`HEAD` にもインデックスにも、前のラウンドが記録した `HEAD` にもない gitlink は
+変更から外します。リポジトリが追跡している submodule は、このラウンドで消した
+ものも含めて、変更の一部のままです。下のファイルが変わった gitlink や、ファイルと
+入れ替わった gitlink も外しません。ファイルはレビューされ、gitlink そのものは
+`Subproject commit` の1行として出ます。
 
 ファイルはディスク上のとおりの名前で読みますが、スナップショットへの記録、
 `review snapshot` の表示、レビュアーへのプロンプトでは、名前の中の制御文字を

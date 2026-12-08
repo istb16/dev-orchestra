@@ -18,9 +18,10 @@ import os
 import re
 import subprocess
 import unittest
+from typing import Optional
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, run_cli
+from helpers import IsolatedCase, has_git, remove_tree, run_cli
 
 from orchestrator import config as config_mod
 from orchestrator import review as review_mod
@@ -405,9 +406,152 @@ class TestUntrackedFileNames(IsolatedCase):
         commit("two")
         after = ws.write_tree(self.project)
         self.assertTrue(before and after and before != after)
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after]), {"wt"})
+        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), {"wt"})
         self.git("add", "wt")
-        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after]), set())
+        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), set())
+
+    def nested_repo(self, text="one"):
+        """An unignored nested repository ``wt`` whose one commit holds ``a.py``."""
+        nested = os.path.join(self.project, "wt")
+        os.makedirs(nested)
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True, capture_output=True)
+        self.nested_commit(nested, text)
+        return nested
+
+    def nested_commit(self, nested, text):
+        with open(os.path.join(nested, "a.py"), "w", encoding="utf-8") as handle:
+            handle.write("TEXT = %r\n" % text)
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+        for args in (["add", "-A"], [*identity, "commit", "-qm", text]):
+            subprocess.run(["git", *args], cwd=nested, check=True, capture_output=True)
+
+    def deleted_submodule(self, commit_removal):
+        """``wt`` committed as a submodule in round 1, then removed: both trees and round 1's head."""
+        nested = self.nested_repo()
+        self.git("add", "wt")
+        self.git("commit", "-qm", "submodule")
+        before = ws.write_tree(self.project)
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("rm", "-q", "--cached", "wt")
+        if commit_removal:
+            self.git("commit", "-qm", "drop the submodule")
+        remove_tree(nested)
+        after = ws.write_tree(self.project)
+        self.assertTrue(before and after and before != after)
+        return [before, after], head
+
+    def test_a_submodule_deleted_since_the_previous_round_stays_in_the_change(self):
+        """In neither ``HEAD`` nor the index any more, but in the head round 1 saw (#454)."""
+        revisions, head = self.deleted_submodule(commit_removal=True)
+        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, revisions, head), set())
+        # Only the previous head keeps it: a round 1 with no commit would drop it.
+        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, revisions, ""), {"wt"})
+
+    def test_a_submodule_whose_removal_is_only_staged_stays_in_the_change(self):
+        revisions, head = self.deleted_submodule(commit_removal=False)
+        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, revisions, head), set())
+
+    def test_a_previous_head_that_cannot_be_read_leaves_nothing_out(self):
+        """A pruned commit, a value that is no id, or none recorded: noise, never a lost change."""
+        revisions, _ = self.deleted_submodule(commit_removal=True)
+        for previous_head in ("0" * 40, "HEAD", None):
+            self.assertEqual(
+                review_snapshot._untracked_gitlinks(self.project, revisions, previous_head),
+                set(),
+                previous_head,
+            )
+
+    def test_a_previous_head_does_not_keep_a_nested_repository_it_never_tracked(self):
+        """A real head is consulted, yet a repository in none of the three is still left out."""
+        self.git("commit", "-q", "--allow-empty", "-m", "round 1")
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        nested = self.nested_repo()
+        before = ws.write_tree(self.project)
+        self.nested_commit(nested, "two")
+        after = ws.write_tree(self.project)
+        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], head), {"wt"})
+
+    def test_a_gitlink_only_in_head_is_kept(self):
+        """Removed from the index but not committed: ``HEAD`` alone still tracks it (F5)."""
+        nested = self.nested_repo()
+        self.git("add", "wt")
+        self.git("commit", "-qm", "submodule")
+        self.git("rm", "-q", "--cached", "wt")
+        before = ws.write_tree(self.project)
+        self.nested_commit(nested, "two")
+        after = ws.write_tree(self.project)
+        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), set())
+
+    def test_a_nested_repository_added_or_deleted_between_rounds_is_left_out(self):
+        """One side of the diff has no gitlink at all (F6)."""
+        before = ws.write_tree(self.project)
+        nested = self.nested_repo()
+        after = ws.write_tree(self.project)
+        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), {"wt"})
+        remove_tree(nested)
+        gone = ws.write_tree(self.project)
+        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [after, gone], ""), {"wt"})
+
+    def tracked_diff(self, revisions, previous_head: Optional[str] = ""):
+        """``_tracked_diff`` for a fix-only round; by default round 1 had no commit to record."""
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        return review_snapshot._tracked_diff(
+            self.workspace, self.project, revisions, "tree diff", head, [], True, revisions[0], previous_head
+        )
+
+    def test_a_previous_head_that_is_not_recorded_leaves_nothing_out(self):
+        """No head, or one that is no string, reaches ``_tracked_diff`` as None (#454)."""
+        self.assertIsNone(review_snapshot._recorded_head({}))
+        self.assertIsNone(review_snapshot._recorded_head({"head": 5}))
+        self.assertEqual(review_snapshot._recorded_head({"head": ""}), "")
+        revisions, head = self.deleted_submodule(commit_removal=True)
+        for previous_head in (None, head):
+            result = self.tracked_diff(revisions, previous_head)
+            self.assertIn("wt", [entry["path"] for entry in result.tracked], previous_head)
+        dropped = self.tracked_diff(revisions, "")
+        self.assertNotIn("wt", [entry["path"] for entry in dropped.tracked])
+
+    def test_changed_below_looks_at_the_rename_source_and_whole_directory_names(self):
+        below = review_snapshot._changed_below
+        self.assertFalse(below("wt", [{"path": "wt2/x"}]))
+        self.assertTrue(below("wt", [{"path": "other", "previous": "wt/a.py"}]))
+        self.assertTrue(below("wt", [{"path": "wt/a.py"}]))
+
+    def test_files_below_a_nested_repository_that_became_a_directory_are_reviewed(self):
+        """Excluding ``wt`` would hide ``wt/a.py`` too, so ``wt`` is kept (#454)."""
+        nested = self.nested_repo()
+        before = ws.write_tree(self.project)
+        remove_tree(os.path.join(nested, ".git"))
+        after = ws.write_tree(self.project)
+        result = self.tracked_diff([before, after])
+        self.assertIn("wt/a.py", [entry["path"] for entry in result.tracked])
+        self.assertIn("+TEXT = 'one'", result.diff)
+
+    def test_a_nested_repository_replaced_by_a_file_is_reviewed(self):
+        """``160000 -> 100644``: the file side is content (#454)."""
+        nested = self.nested_repo()
+        before = ws.write_tree(self.project)
+        remove_tree(nested)
+        self.write("wt", "REPLACED = 1\n")
+        after = ws.write_tree(self.project)
+        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), set())
+        result = self.tracked_diff([before, after])
+        self.assertEqual([entry["path"] for entry in result.tracked].count("wt"), 1)
+        self.assertIn("+REPLACED = 1", result.diff)
+        self.assertIn("-Subproject commit", result.diff)
+
+    def test_a_file_replaced_by_a_nested_repository_is_reviewed(self):
+        """``100644 -> 160000``: the file's removal is content (#454)."""
+        self.write("wt", "REPLACED = 1\n")
+        before = ws.write_tree(self.project)
+        os.remove(os.path.join(self.project, "wt"))
+        self.nested_repo()
+        after = ws.write_tree(self.project)
+        self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), set())
+        result = self.tracked_diff([before, after])
+        self.assertEqual([entry["path"] for entry in result.tracked].count("wt"), 1)
+        self.assertIn("-REPLACED = 1", result.diff)
+        self.assertIn("+Subproject commit", result.diff)
 
     @unittest.skipIf(os.name == "nt", "Windows does not allow these bytes in a file name")
     def test_a_carriage_return_or_a_byte_that_is_not_utf8_survives(self):

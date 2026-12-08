@@ -10,7 +10,7 @@ import unittest
 from typing import Any, ClassVar, Dict, List, Tuple
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, read_file, run_cli, spend_the_runtime_budget
+from helpers import IsolatedCase, has_git, read_file, remove_tree, run_cli, spend_the_runtime_budget
 
 from orchestrator import review as review_mod
 from orchestrator import round_progress
@@ -444,6 +444,64 @@ class TestReviewPipeline(IsolatedCase):
             self.assertNotIn(".claude/worktrees/feat-template", meta[key], key)
         with open(self.cli_workspace().snapshot_path, encoding="utf-8") as handle:
             self.assertNotIn("Subproject commit", handle.read())
+
+    def submodule_round(self):
+        """``wt`` committed as a submodule, then round 1 reviewed and its finding accepted."""
+        nested = os.path.join(self.project, "wt")
+        os.makedirs(nested)
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True, capture_output=True)
+        self.write("wt/a.txt", "one\n")
+        self.nested_commit(nested, "one")
+        self.git("add", "wt")
+        self.git("commit", "-qm", "submodule")
+        run_cli("review", "snapshot")
+        self.assertEqual(run_cli("review", "run")[0], 0)
+        self.accept_all()
+        self.write("app.py", "def add(a, b):\n    return a + b  # fixed\n")
+        return nested
+
+    def assert_submodule_in_fix_round(self, line):
+        meta = json.loads(run_cli("review", "snapshot", "--json")[1])
+        self.assertTrue(meta["incremental_from"])
+        for key in ("files", "changed_paths", "condition_paths"):
+            self.assertIn("wt", meta[key], key)
+        with open(self.cli_workspace().snapshot_path, encoding="utf-8") as handle:
+            self.assertIn(line, handle.read())
+
+    def test_a_fix_only_round_keeps_a_tracked_submodule_that_moved(self):
+        """The index tracks it, so its new commit is part of the change (F9)."""
+        nested = self.submodule_round()
+        self.write("wt/a.txt", "two\n")
+        self.nested_commit(nested, "two")
+        self.assert_submodule_in_fix_round("+Subproject commit")
+
+    def test_a_fix_only_round_keeps_the_deletion_of_a_tracked_submodule(self):
+        """Gone from ``HEAD`` and the index, but round 1's head tracked it (#454)."""
+        nested = self.submodule_round()
+        self.git("rm", "-q", "--cached", "wt")
+        self.git("commit", "-qm", "drop the submodule")
+        remove_tree(nested)
+        self.assert_submodule_in_fix_round("-Subproject commit")
+
+    def test_a_fix_only_round_reviews_a_nested_repository_that_became_a_directory(self):
+        """Without ``wt/.git`` its files are content, and excluding ``wt`` would hide them (#454)."""
+        nested = os.path.join(self.project, "wt")
+        os.makedirs(nested)
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True, capture_output=True)
+        self.write("wt/a.py", "NESTED = 1\n")
+        self.nested_commit(nested, "one")
+        meta = json.loads(run_cli("review", "snapshot", "--json")[1])
+        self.assertNotIn("wt", meta["files"])
+        self.assertEqual(run_cli("review", "run")[0], 0)
+        self.accept_all()
+        self.write("app.py", "def add(a, b):\n    return a + b  # fixed\n")
+        remove_tree(os.path.join(nested, ".git"))
+        meta = json.loads(run_cli("review", "snapshot", "--json")[1])
+        self.assertTrue(meta["incremental_from"])
+        for key in ("files", "changed_paths", "condition_paths"):
+            self.assertIn("wt/a.py", meta[key], key)
+        with open(self.cli_workspace().snapshot_path, encoding="utf-8") as handle:
+            self.assertIn("+NESTED = 1", handle.read())
 
     def test_run_allows_the_spare_round_only_on_a_recheck_snapshot(self):
         self.clean_fix_round(enabled=True)

@@ -155,6 +155,14 @@ authors can find it.
 
 ### Fixed
 
+- **A fix-only review round no longer loses changes next to a nested
+  repository** (#454). It left out every gitlink in neither `HEAD` nor the
+  index, so a tracked submodule deleted between rounds vanished from the
+  diff, the files below a nested repository whose `.git` was removed were
+  hidden by its exclusion, and a nested repository replaced by a file (or the
+  reverse) took the file with it. A gitlink in the `HEAD` the previous round
+  recorded is now kept, and so is one with a change below it or a type change;
+  each shows as its one `Subproject commit` line.
 - **Writing the working tree as a git tree no longer reads every file**
   (#443). It went through a fresh, empty index, so `git add -A` read and
   hashed the whole repository each time; on a large repository on WSL2's
