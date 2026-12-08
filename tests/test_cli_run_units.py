@@ -340,22 +340,26 @@ class TestWorktreeRuns(UnitRunCase):
 
     def test_run_unit_whose_result_tree_could_not_be_written_is_failed(self):
         self.approve(PAIR)
-        original = ws.write_tree
+        original = ws.write_tree_or_error
         worktrees = os.path.normcase(os.path.join(self.units_parent, ""))
 
-        def failing(root: str, *args: Any, **kwargs: Any) -> str:
+        def failing(root: str, *args: Any, **kwargs: Any) -> ws.WrittenTree:
             if os.path.normcase(os.path.abspath(root)).startswith(worktrees):
-                return ""
+                return ws.WrittenTree("", "git add -A did not finish within 600 seconds")
             return original(root, *args, **kwargs)
 
         self.edits = {"a.py": "A = 1\n"}
-        with mock.patch.object(ws, "write_tree", failing):
+        with mock.patch.object(ws, "write_tree_or_error", failing):
             _, _, err = self.run_unit("a")
-        self.assertIn("its result tree could not be written", err)
+        # With git's reason, so a timeout is not mistaken for a broken repository (#443).
+        self.assertIn(
+            "its result tree could not be written (git add -A did not finish within 600 seconds)", err
+        )
         record = self.record("a")
         self.assertEqual(record["status"], "failed")
         self.assertIsNone(record["result_tree"])
         self.assertIn("result tree", record["error"])
+        self.assertIn("did not finish within 600 seconds", record["error"])
         # Its edits are nowhere else: the worktree is kept, and named.
         self.assertIn(record["worktree"], err)
         self.assertEqual(read_file(os.path.join(record["worktree"], "a.py")), "A = 1\n")

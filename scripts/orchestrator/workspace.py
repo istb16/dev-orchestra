@@ -6,6 +6,7 @@ import errno
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, TypeGuard, TypeVar, Union
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, TypeGuard, TypeVar, Union
 
 from . import atomic_file
 
@@ -118,12 +119,19 @@ def git(
     return completed.returncode, completed.stdout or "", completed.stderr or ""
 
 
-def git_bytes(args: Sequence[str], cwd: str, timeout: int = 60) -> "tuple[int, bytes, str]":
+def git_bytes(
+    args: Sequence[str],
+    cwd: str,
+    timeout: int = 60,
+    env: Optional[Dict[str, str]] = None,
+    input: Optional[bytes] = None,
+) -> "tuple[int, bytes, str]":
     """Run git and return (exit code, stdout as bytes, stderr).
 
     For output that names files: decoding it as text would replace a byte
     that is not UTF-8 and turn a carriage return into a newline, and the
-    name that came back would then name no file.
+    name that came back would then name no file. ``env`` is merged as
+    :func:`git` merges it; ``input`` is fed to git's standard input.
     """
     try:
         completed = subprocess.run(
@@ -131,7 +139,10 @@ def git_bytes(args: Sequence[str], cwd: str, timeout: int = 60) -> "tuple[int, b
             cwd=cwd,
             capture_output=True,
             timeout=timeout,
-            stdin=subprocess.DEVNULL,
+            # Nothing given is an empty standard input, at its end at once as
+            # DEVNULL would be: `input` and `stdin` may not both be passed.
+            input=input if input is not None else b"",
+            env={**os.environ, **env} if env else None,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return 127, b"", str(exc)
@@ -139,13 +150,43 @@ def git_bytes(args: Sequence[str], cwd: str, timeout: int = 60) -> "tuple[int, b
     return completed.returncode, completed.stdout or b"", stderr
 
 
+#: How long each git call that writes a tree may take. An index with no stat
+#: data has every file read and hashed, and on a large repository on a slow
+#: filesystem -- WSL2's /mnt/c, measured at 54-67 s -- that ran past the 60 s
+#: :func:`git` allows by default (#443).
+TREE_TIMEOUT = 600
+
+
+class WrittenTree(NamedTuple):
+    """What :func:`write_tree_or_error` wrote: a tree id, or why there is none."""
+
+    #: The tree id; "" when git could not write it.
+    tree: str
+    #: Why there is no tree, as a phrase for the user; "" when there is one.
+    error: str
+
+
 def write_tree(root: str, excludes: Sequence[str] = ()) -> str:
     """Record the working tree as a git tree object, or "" if git cannot.
+
+    :func:`write_tree_or_error`, for a caller that has no use for the reason.
+    """
+    return write_tree_or_error(root, excludes).tree
+
+
+def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
+    """Record the working tree as a git tree object, or say why git could not.
 
     Written through a throwaway index so the user's own index is untouched --
     the same trick ``git stash create`` uses. Untracked-but-not-ignored files
     are included, because a new module is usually the most important part of a
     change and the next round has to be able to diff against it.
+
+    The throwaway index starts as a copy of the repository's own (the
+    worktree's, for a work unit) put back to ``HEAD``, so ``git add`` finds
+    most files unchanged by their stat data instead of reading and hashing
+    every one of them (#443). The tree is the one an empty index would give:
+    see :func:`_seed_index`.
 
     ``excludes`` are paths relative to ``root`` left out of what is added: a
     work unit's tree leaves out the workspace and the environment directories
@@ -160,35 +201,124 @@ def write_tree(root: str, excludes: Sequence[str] = ()) -> str:
     # git wants to create the index itself; an existing empty file is not one.
     try:
         os.unlink(index)
-    except OSError:
-        return ""
+    except OSError as exc:
+        return WrittenTree("", "no scratch index could be made (%s)" % exc)
     env = {"GIT_INDEX_FILE": index}
     try:
-        code, _, _ = git(["read-tree", "HEAD"], root, env=env)
-        if code != 0:
-            # No commits yet: an empty index is the right starting point.
-            code, _, _ = git(["read-tree", "--empty"], root, env=env)
+        if not _seed_index(root, index, env):
+            code, _, err = git(["read-tree", "HEAD"], root, env=env, timeout=TREE_TIMEOUT)
             if code != 0:
-                return ""
+                # No commits yet: an empty index is the right starting point.
+                code, _, err = git(["read-tree", "--empty"], root, env=env, timeout=TREE_TIMEOUT)
+                if code != 0:
+                    return WrittenTree("", _git_failure("git read-tree", err))
         # An exclude naming a path git already ignores makes `git add` fail;
         # the ignore rules leave that one out anyway.
         if excludes:
             # One ignored path per line; exit 1 means none of them is ignored.
-            code, out, _ = git(["check-ignore", "--", *excludes], root)
+            code, out, _ = git(["check-ignore", "--", *excludes], root, timeout=TREE_TIMEOUT)
             ignored = set(out.splitlines()) if code == 0 else set()
             excludes = [path for path in excludes if path not in ignored]
         pathspecs = [":(exclude)%s" % path for path in excludes]
-        code, _, _ = git(["add", "-A", "--", ".", *pathspecs], root, env=env)
+        code, _, err = git(["add", "-A", "--", ".", *pathspecs], root, env=env, timeout=TREE_TIMEOUT)
         if code != 0:
-            return ""
-        code, out, _ = git(["write-tree"], root, env=env)
-        return out.strip() if code == 0 else ""
+            return WrittenTree("", _git_failure("git add -A", err))
+        code, out, err = git(["write-tree"], root, env=env, timeout=TREE_TIMEOUT)
+        if code != 0 or not out.strip():
+            return WrittenTree("", _git_failure("git write-tree", err))
+        return WrittenTree(out.strip(), "")
     finally:
         for leftover in (index, index + ".lock"):
-            try:
-                os.unlink(leftover)
-            except OSError:
-                pass
+            _remove_quietly(leftover)
+
+
+def _seed_index(root: str, index: str, env: Dict[str, str]) -> bool:
+    """Fill ``index`` with ``HEAD``, keeping the stat data of the repository's own index.
+
+    False, with ``index`` absent, when that cannot be done: no index yet, no
+    commits yet, or an index git will not read. The caller then starts from
+    an empty index, as every tree was written before #443.
+
+    The copy keeps the original's modification time. git compares each
+    entry's time with it to tell a file changed in the same second the index
+    was written (racy git), and a newer time would trust such an entry's
+    stale hash. ``read-tree --reset`` puts back exactly ``HEAD``, so what the
+    user staged, force-added, removed with ``--cached`` or left in conflict
+    makes no difference to the tree, as it made none when the index started
+    empty; an entry whose content is unchanged keeps its stat data, which is
+    the point.
+
+    What ``read-tree`` keeps as well is each entry's skip-worktree and
+    assume-unchanged bit. A file marked with either would be taken as it is
+    in ``HEAD`` whatever is on disk, where an index that started empty had no
+    such bits, so they are cleared (:func:`_clear_index_bits`).
+    """
+    code, out, _ = git(["rev-parse", "--git-path", "index"], root)
+    source = out.strip()
+    if code != 0 or not source:
+        return False
+    try:
+        shutil.copy2(os.path.join(root, source), index)
+    except OSError:
+        _remove_quietly(index)
+        return False
+    code, _, _ = git(["read-tree", "--reset", "HEAD"], root, env=env, timeout=TREE_TIMEOUT)
+    if code == 0 and _clear_index_bits(root, env):
+        return True
+    _remove_quietly(index)
+    return False
+
+
+def _clear_index_bits(root: str, env: Dict[str, str]) -> bool:
+    """Clear every entry's skip-worktree and assume-unchanged bit; False if git cannot.
+
+    ``ls-files -v`` tags a skip-worktree entry ``S`` and an assume-unchanged
+    one in lower case. The two bits are cleared by separate calls: one
+    ``update-index`` given both options leaves the skip-worktree bit set.
+    """
+    code, out, _ = git_bytes(["ls-files", "-v", "-z"], root, timeout=TREE_TIMEOUT, env=env)
+    if code != 0:
+        return False
+    skipped: List[bytes] = []
+    assumed: List[bytes] = []
+    for entry in out.split(b"\0"):
+        if len(entry) < 3:
+            continue
+        tag, path = entry[:1], entry[2:]
+        if tag in (b"S", b"s"):
+            skipped.append(path)
+        if tag.islower():
+            assumed.append(path)
+    for option, paths in (("--no-skip-worktree", skipped), ("--no-assume-unchanged", assumed)):
+        if not paths:
+            continue
+        code, _, _ = git_bytes(
+            ["update-index", "-z", option, "--stdin"],
+            root,
+            timeout=TREE_TIMEOUT,
+            env=env,
+            input=b"\0".join(paths) + b"\0",
+        )
+        if code != 0:
+            return False
+    return True
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _git_failure(command: str, err: str) -> str:
+    """Why a git call :func:`write_tree_or_error` made gave no tree, as a phrase."""
+    if "timed out" in err:
+        # :func:`git` reports a timeout as its exception's text, which names
+        # every argument; the limit is what the user can act on.
+        return "%s did not finish within %d seconds" % (command, TREE_TIMEOUT)
+    lines = [line.strip() for line in err.splitlines() if line.strip()]
+    return "%s failed: %s" % (command, lines[-1]) if lines else "%s failed" % command
 
 
 def is_git_repo(path: str) -> bool:

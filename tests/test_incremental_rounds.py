@@ -126,7 +126,7 @@ class TestWorkingTreeObject(RoundCase):
         subprocess.run(["git", "init", "-q"], cwd=fresh, check=True, capture_output=True)
         with open(os.path.join(fresh, "a.py"), "w", encoding="utf-8") as handle:
             handle.write("x = 1\n")
-        self.assertRegex(review_snapshot._write_tree(fresh), r"^[0-9a-f]{40}$")
+        self.assertRegex(review_snapshot._write_tree(fresh).tree, r"^[0-9a-f]{40}$")
 
     def test_an_exclude_git_already_ignores_still_gets_a_tree(self):
         """`git add` fails on an exclude naming an ignored path, so only the others are passed."""

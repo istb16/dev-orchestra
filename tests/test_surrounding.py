@@ -1044,7 +1044,7 @@ class TestFrozenAtTheSnapshot(GitCase):
         self.commit_all("lib")
         self.edit_add()
         self.write("lib.py", "def mul(a, b):\n    return b * a\n")
-        tree = review_snapshot._write_tree(self.project)
+        tree = review_snapshot._write_tree(self.project).tree
         _, diff, _ = review_snapshot._diff(self.project, ["HEAD"], [])
         self.edit_add("return 0")
         frozen = context_mod.extract(self.project, tree, diff, ["app.py", "lib.py"], working_tree_diff=True)

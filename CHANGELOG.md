@@ -153,6 +153,22 @@ authors can find it.
 
 ### Fixed
 
+- **Writing the working tree as a git tree no longer reads every file**
+  (#443). It went through a fresh, empty index, so `git add -A` read and
+  hashed the whole repository each time; on a large repository on WSL2's
+  `/mnt/c` that took 54-67 s and ran past git's 60 s limit. A parallel unit
+  whose implementer had succeeded was then recorded `failed`, and
+  `review snapshot` failed under `review.start_before_tests`. The index now
+  starts as a copy of the repository's (a unit's worktree's) own, put back
+  to `HEAD`, so only files whose stat data changed are read; the tree is
+  the same as before, a file marked skip-worktree or assume-unchanged
+  included. Each git call that writes the tree may take up to 600 s, and
+  when it still fails, the unit's error, the worktree note and the snapshot
+  refusal say why (`git add -A did not finish within 600 seconds`, or git's
+  own error). A snapshot refused for want of a tree also removes the diff
+  an earlier snapshot left, so `review run` no longer reviews that one in
+  the round's place: it takes the snapshot itself and stops for the same
+  reason.
 - **A fix-only round no longer reviews a nested repository or worktree that
   nothing ignores** (#414). Its two trees are written with `git add -A`, which
   records such a directory as a gitlink, so the round's diff carried a

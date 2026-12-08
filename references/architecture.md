@@ -133,10 +133,11 @@ since a worktree and a merge would buy nothing there.
 
 The worktree starts from the user's **working tree**, not from `HEAD`:
 uncommitted edits and untracked files are part of what the agent should see.
-The tree is written through a throwaway index, wrapped in an unreferenced
-commit (a fixed dev-orchestra identity, `--no-gpg-sign`, so it depends on
-neither the user's identity nor their signing setup) and checked out
-detached. The user's index, `HEAD` and branches are never touched.
+The tree is written through a throwaway index (a copy of the user's, put
+back to `HEAD`, so that only files whose stat data changed are read),
+wrapped in an unreferenced commit (a fixed dev-orchestra identity,
+`--no-gpg-sign`, so it depends on neither the user's identity nor their
+signing setup) and checked out detached. The user's index, `HEAD` and branches are never touched.
 
 The ignored environment directories that exist (`.venv`, `venv`,
 `node_modules`) are linked in -- a junction on Windows, a symlink elsewhere

@@ -225,13 +225,20 @@ def _revisions(
     # then does "the working tree still matches this tree" imply "and the diff
     # taken after it". ``meta["tree"]`` keeps its meaning either way -- it is
     # what the next round may narrow from, and ``incremental: False`` says none.
-    frozen_tree = _write_tree(root) if (wanted or context_on or tested) else ""
+    written = _write_tree(root) if (wanted or context_on or tested) else ws.WrittenTree("", "")
+    frozen_tree = written.tree
     if tested and not frozen_tree:
         # Without it no test result can be matched to the round, and a round
-        # that cannot be held back must not be taken.
+        # that cannot be held back must not be taken. Nor may the diff an
+        # earlier snapshot left: ``review run`` reviews the one on disk, and
+        # would review that one in this round's place (#443). Without it,
+        # ``review run`` takes the snapshot itself and stops here too. The
+        # metadata stays, and with it the tree a later round narrows from.
+        _remove_stale_diff(workspace)
         raise ReviewError(
-            "git could not record the working tree as a tree object, and review.start_before_tests "
+            "git could not record the working tree as a tree object (%s), and review.start_before_tests "
             "needs it to match the tests to this round. Fix what git reports, or turn the option off."
+            % (written.error or "no reason given")
         )
     tree = frozen_tree if wanted else ""
     previous_tree = _reviewed_tree(workspace, base) if wanted and not recheck else ""
@@ -604,9 +611,23 @@ def _diff(root: str, revisions: Sequence[str], pathspecs: Sequence[str]) -> "tup
     )
 
 
-def _write_tree(root: str) -> str:
-    """Record the working tree as a git tree object, or "" if git cannot (``ws.write_tree``)."""
-    return ws.write_tree(root)
+def _write_tree(root: str) -> ws.WrittenTree:
+    """Record the working tree as a git tree object, or say why git cannot (``ws.write_tree_or_error``)."""
+    return ws.write_tree_or_error(root)
+
+
+def _remove_stale_diff(workspace: ws.Workspace) -> None:
+    """Remove the diff an earlier snapshot left, so no round reviews it in place of this one."""
+    try:
+        os.unlink(workspace.snapshot_path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise ReviewError(
+            "git could not record the working tree as a tree object, and the earlier snapshot at %s "
+            "could not be removed either (%s): remove it before the next review run."
+            % (workspace.relative(workspace.snapshot_path), exc)
+        ) from None
 
 
 def snapshot_tree(workspace: ws.Workspace) -> str:

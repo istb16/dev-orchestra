@@ -1510,7 +1510,10 @@ to 199 bytes, per reviewer.
 The tree is written through a throwaway index -- the same trick `git stash
 create` uses -- so the user's own index is never touched, and untracked files
 are included because a new module is usually the most important part of a
-change.
+change. The throwaway index starts as a copy of the user's, put back to
+`HEAD`, so `git add` reads only the files whose stat data changed: from an
+empty index it read every file, which on a large repository on WSL2's
+`/mnt/c` took over a minute. The tree is the same either way.
 
 **The premise travels with it.** A reviewer is stateless and sees no other
 reviewer's output, so a fix diff on its own is a change with no stated purpose:
