@@ -549,10 +549,27 @@ class TestStartBeforeTests(IsolatedCase):
         self.assertIn("git could not record the reviewed tree", err)
 
     def test_a_snapshot_git_cannot_write_the_tree_of_is_refused(self):
-        with mock.patch.object(ws, "write_tree", return_value=""):
+        failed = ws.WrittenTree("", "git add -A did not finish within 600 seconds")
+        with mock.patch.object(ws, "write_tree_or_error", return_value=failed):
             code, _, err = run_cli("review", "snapshot")
         self.assertNotEqual(code, 0)
         self.assertIn("review.start_before_tests", err)
+        # Why git could not, so a timeout is not mistaken for a broken repository (#443).
+        self.assertIn("did not finish within 600 seconds", err)
+
+    def test_a_failed_snapshot_leaves_no_earlier_diff_for_review_run(self):
+        """`review run` reviews the diff on disk: an earlier snapshot's must not stand in (#443)."""
+        self.start_round()
+        workspace = self.cli_workspace()
+        self.assertTrue(os.path.isfile(workspace.snapshot_path))
+        failed = ws.WrittenTree("", "git add -A did not finish within 600 seconds")
+        with mock.patch.object(ws, "write_tree_or_error", return_value=failed):
+            self.assertNotEqual(run_cli("review", "snapshot")[0], 0)
+            self.assertFalse(os.path.isfile(workspace.snapshot_path))
+            # Left to take its own, `review run` stops for the same reason.
+            code, _, err = run_cli("review", "run")
+        self.assertEqual(code, 2)
+        self.assertIn("did not finish within 600 seconds", err)
 
     def test_a_design_round_does_not_wait_for_the_tests(self):
         self.start_round()

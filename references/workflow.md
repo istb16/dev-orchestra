@@ -1078,6 +1078,13 @@ neither "review finished" nor "review budget spent" for it. A `failed` or
 after it takes the whole change rather than narrowing to the fix since that
 round (`review snapshot` says so in a note).
 
+With the option on, a snapshot whose tree git cannot write is refused (exit
+2) with git's reason -- a timeout included -- and the diff an earlier
+snapshot left is removed with it, so a `review run` started anyway does not
+review that one in this round's place: it takes the snapshot itself and
+stops for the same reason. Fix what git reports, or take this round with the
+option off.
+
 "The round's tree" allows only for anything under the workspace (`.ai/`), where
 the review itself writes even when its `.gitignore` was removed, and for the
 project config files. Any other change -- a file added, edited or removed --

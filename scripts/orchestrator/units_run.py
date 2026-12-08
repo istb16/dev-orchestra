@@ -59,6 +59,8 @@ class Finished(NamedTuple):
     #: Set when the result tree could not be written: the worktree kept with
     #: the unit's edits, "" when the record named none. None otherwise.
     kept_worktree: Optional[str] = None
+    #: Why git could not write the result tree, when it said; "" otherwise.
+    tree_error: str = ""
 
 
 class Cancelled(NamedTuple):
@@ -300,8 +302,9 @@ def finish(workspace: ws.Workspace, name: str, ok: bool) -> Finished:
     tree_root = str(worktree) if worktree and os.path.isdir(str(worktree)) else workspace.root
     links = [str(link) for link in (record.get("links") or [])]
     result_tree = ""
+    tree_error = ""
     if in_place or tree_root != workspace.root:
-        result_tree = ws.write_tree(tree_root, worktrees_mod.excludes(workspace, links))
+        result_tree, tree_error = ws.write_tree_or_error(tree_root, worktrees_mod.excludes(workspace, links))
     fields: Dict[str, Any] = {"result_tree": result_tree or None, "finished_at": ws.utcnow()}
     if record.get("error"):
         fields["error"] = None  # an earlier run's
@@ -322,7 +325,8 @@ def finish(workspace: ws.Workspace, name: str, ok: bool) -> Finished:
     elif not result_tree:
         # Recorded succeeded, it could be neither merged nor run again. Its
         # edits are only in the worktree, so that stays for `units clean`.
-        fields.update(status=units_mod.FAILED, error="its result tree could not be written")
+        error = "its result tree could not be written"
+        fields.update(status=units_mod.FAILED, error="%s (%s)" % (error, tree_error) if tree_error else error)
         kept_worktree = str(worktree or "")
         worktree = None
     else:
@@ -330,7 +334,7 @@ def finish(workspace: ws.Workspace, name: str, ok: bool) -> Finished:
     if worktree:
         fields["worktree"] = None if worktrees_mod.remove(workspace.root, record, name) else worktree
     units_mod.update(workspace, name, fields)
-    return Finished(str(fields["status"]), kept_worktree)
+    return Finished(str(fields["status"]), kept_worktree, tree_error if kept_worktree is not None else "")
 
 
 def _outside_files(workspace: ws.Workspace, name: str, base: str, result: str, links: List[str]) -> List[str]:

@@ -200,9 +200,9 @@ def create(
     wanted = [
         entry for entry in LINKED_NAMES if os.path.isdir(os.path.join(root, entry)) and _ignored(root, entry)
     ]
-    base_tree = ws.write_tree(root, excludes(workspace, wanted))
+    base_tree, tree_error = ws.write_tree_or_error(root, excludes(workspace, wanted))
     if not base_tree:
-        raise WorktreeError("git could not record the working tree")
+        raise WorktreeError("git could not record the working tree (%s)" % (tree_error or "no reason given"))
     code, head, _ = ws.git(["rev-parse", "--verify", "-q", "HEAD"], root)
     parents = ["-p", head.strip()] if code == 0 and head.strip() else []
     code, out, err = ws.git(

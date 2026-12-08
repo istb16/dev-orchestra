@@ -1,4 +1,4 @@
-<!-- translated-from: references/workflow.md sha256:4bf0984d728ef3b8cdba8b1de2a289b495a97d0bba6a3be9574eab9a5fbb019e -->
+<!-- translated-from: references/workflow.md sha256:dda3ed4a49cf919758f1b11b00aaeb4dad58bde49dbc630e073f04a335b6cc10 -->
 
 > この文書は [references/workflow.md](../../../references/workflow.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -1027,6 +1027,12 @@ implementer の失敗は致命的です。停止し、何が起きたかを報�
 そのラウンドについて「review finished」も「review budget spent」も出しません。`failed` か
 `changed` のラウンドは、ラウンドが残っていればもう 1 ラウンドを求め、その次のスナップショットは
 そのラウンドからの修正に絞らず、変更全体を取ります（`review snapshot` が注記で知らせます）。
+
+オプションがオンのとき、git がツリーを書けないスナップショットは、git の理由（timeout も
+含みます）を添えて拒否されます（終了コード 2）。そのとき前のスナップショットが残した diff も
+消すので、それでも始めた `review run` がそれをこのラウンドの代わりにレビューすることは
+ありません。`review run` は自分でスナップショットを取ろうとして、同じ理由で止まります。git が
+示すことを直すか、このラウンドだけオプションをオフにして取ってください。
 
 「ラウンドのツリー」が許すのは、ワークスペース（`.ai/`）の中のもの -- `.ai/` の
 `.gitignore` を消していても、レビュー自身がそこに書くからです -- と、プロジェクトの設定

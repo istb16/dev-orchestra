@@ -1757,9 +1757,11 @@ def _finish_unit(workspace: ws.Workspace, name: str, ok: bool) -> None:
     """Close a unit's run (``units_run.finish``), and say so when its worktree had to be kept."""
     finished = units_run.finish(workspace, name, ok)
     if finished.kept_worktree is not None:
+        reason = " (%s)" % finished.tree_error if finished.tree_error else ""
+        kept = finished.kept_worktree or "-"
         _err(
-            "note: %s: its result tree could not be written; it is recorded as failed, and its "
-            "worktree with its edits is kept until units clean: %s" % (name, finished.kept_worktree or "-")
+            "note: %s: its result tree could not be written%s; it is recorded as failed, and its "
+            "worktree with its edits is kept until units clean: %s" % (name, reason, kept)
         )
 
 
