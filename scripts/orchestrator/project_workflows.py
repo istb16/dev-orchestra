@@ -45,7 +45,6 @@ for ``status``. Any other exception becomes a view with a note.
 
 from __future__ import annotations
 
-import math
 import os
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Set, Tuple
@@ -105,19 +104,13 @@ class WorkflowView(NamedTuple):
         }
 
 
-def _number(value: Any) -> bool:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    return not (isinstance(value, float) and not math.isfinite(value))
-
-
 def _entry_problem(entry: Any) -> str:
     if not isinstance(entry, dict):
         return "not a mapping"
     if not isinstance(entry.get("stage"), str):
         return "stage is not text"
     started = entry.get("started_monotonic")
-    if not (isinstance(started, (int, float)) and _number(started) and 0 <= started <= STARTED_MAX):
+    if not (ws.is_number(started) and 0 <= started <= STARTED_MAX):
         return "started_monotonic is not a time"
     deadline = entry.get("deadline_seconds")
     if deadline is not None and not clocks.is_seconds(deadline):

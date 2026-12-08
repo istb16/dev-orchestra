@@ -778,10 +778,9 @@ def _status_payload(
         finish=finish,
     )
     # As `review status` says it: not past the cap, and null with the recheck off.
-    next_review = review_next.next_review
-    thrown_away = review_tests.needs_new_round(round_tests) and review_next.budget_left
-    if thrown_away and loaded.whole_change_recheck():
-        next_review = "whole"
+    _, next_review = review_tests.rereview(
+        round_tests, review_next.budget_left, review_next.next_review, loaded.whole_change_recheck()
+    )
     review_repeats = int((summary["signatures"] or {}).get("review") or 0)
     design_repeats = int((summary["signatures"] or {}).get("design_review") or 0)
     # The cap of the round reported, from its report: a snapshot retaken

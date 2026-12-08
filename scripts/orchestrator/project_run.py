@@ -23,7 +23,6 @@ those are unknown, where ``units_run`` would follow the link or fall back.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
@@ -50,8 +49,6 @@ CONSOLIDATED_CAP = 8 * 1024 * 1024
 
 #: A job id a unit may name: a plain file name, as ``jobs.new_job_id`` makes one.
 _JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-#: What ``project_store`` refuses in a stored string: C0, DEL and C1.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 #: What the user is asked to do, by stored state, when a command waits on them.
 _ACTIONS = {
@@ -78,11 +75,11 @@ class Verdict(NamedTuple):
     workflow: Optional[str] = None
 
 
-def _go(workflow: Optional[str] = None) -> Verdict:
+def go(workflow: Optional[str] = None) -> Verdict:
     return Verdict(True, 0, "", workflow)
 
 
-def _refused(code: int, message: str) -> Verdict:
+def stop(code: int, message: str) -> Verdict:
     return Verdict(False, code, message)
 
 
@@ -118,17 +115,15 @@ def next_workflow_n(project_id: str, task_id: str, entries: Iterable[Any], works
 
 def _waiting(task: state_mod.TaskView) -> Verdict:
     if task.state == "draft":
-        return _refused(
-            acceptance.EXIT_NOT_ACCEPTED, "task %s is a draft: it must be confirmed first" % task.id
-        )
-    return _refused(
+        return stop(acceptance.EXIT_NOT_ACCEPTED, "task %s is a draft: it must be confirmed first" % task.id)
+    return stop(
         acceptance.EXIT_NOT_ACCEPTED, "task %s is %s: %s" % (task.id, task.state, _ACTIONS[task.state])
     )
 
 
 def _clock(decision: Optional[Mapping[str, Any]], now: str) -> Optional[Verdict]:
     if decision is not None and now < decision["at"]:
-        return _refused(
+        return stop(
             2,
             "the decision is recorded at %s, later than now; check the clock and try again after %s"
             % (decision["at"], decision["at"]),
@@ -152,18 +147,18 @@ def startability(task: state_mod.TaskView, record: Mapping[str, Any], now: str) 
     if refused is not None:
         return refused
     if _fresh_send_back(task.decision, current):
-        return _go()
+        return go()
     if task.state == "ready":
         if task.waiting_on:
-            return _refused(
+            return stop(
                 acceptance.EXIT_NOT_ACCEPTED,
                 "task %s waits on %s: accept those tasks first" % (task.id, ", ".join(task.waiting_on)),
             )
-        return _go()
+        return go()
     if task.state == "draft" or task.state in WAITING_ON_HUMAN:
         return _waiting(task)
     workflow = current["id"] if current is not None else None
-    return _refused(
+    return stop(
         2,
         "task %s is already running workflow %s; continue it with --workflow %s, or report it"
         % (task.id, workflow, workflow),
@@ -178,11 +173,11 @@ def link_verdict(task: state_mod.TaskView, now: str) -> Verdict:
     if task.state in WAITING_ON_HUMAN:
         return _waiting(task)
     if task.state == "ready" and task.waiting_on:
-        return _refused(
+        return stop(
             acceptance.EXIT_NOT_ACCEPTED,
             "task %s waits on %s: accept those tasks first" % (task.id, ", ".join(task.waiting_on)),
         )
-    return _go()
+    return go()
 
 
 def report_readiness(
@@ -204,14 +199,14 @@ def report_readiness(
     current, _ = state_mod.current_entry(record)
     if task.state == "ready" or _fresh_send_back(decision, current) or current is None:
         kind = decision["kind"] if decision is not None else "decision"
-        return _refused(
+        return stop(
             2,
             "task %s is not started since the %s: start it first (project task start %s)"
             % (task.id, kind, task.id),
         )
     workflow = str(current["id"])
     if decision is not None and "reported_at" in current:
-        return _refused(
+        return stop(
             2,
             "workflow %s was already reported at %s, before the %s at %s; "
             "the task cannot move until a human decision is recorded"
@@ -220,16 +215,16 @@ def report_readiness(
     if decision is not None and (
         now < decision["at"] or (decision["kind"] == "sent-back" and now <= decision["at"])
     ):
-        return _refused(
+        return stop(
             2, "the decision is recorded at %s; report again after %s" % (decision["at"], decision["at"])
         )
     if workflow not in set(listed):
-        return _refused(
+        return stop(
             2, "workflow %s has not started yet; run it with --workflow %s first" % (workflow, workflow)
         )
     if workflows_mod.linked_folder(paths, workflow):
-        return _refused(2, "workflow %s is reached through a link" % workflow)
-    return _go(workflow)
+        return stop(2, "workflow %s is reached through a link" % workflow)
+    return go(workflow)
 
 
 # --------------------------------------------------------------------------- the working tree
@@ -292,7 +287,7 @@ def tree_changes(root: str, paths: store.Paths) -> Tuple[str, Optional[List[str]
 
 def shown_paths(found: Sequence[str]) -> List[str]:
     """``found`` as they may be stored and printed (``acceptance.shown``); a control character as ``?``."""
-    return [_CONTROL.sub("?", path) for path in acceptance.shown(found)]
+    return [store.CONTROL.sub("?", path) for path in acceptance.shown(found)]
 
 
 # --------------------------------------------------------------------------- live runs
@@ -314,12 +309,9 @@ def _read_json(paths: store.Paths, parts: List[str], cap: int) -> Tuple[Any, str
         return None, str(exc)
     if raw is None:
         return None, ""
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError):
-        return None, "%s is not valid JSON" % "/".join(parts[2:])
-    if not isinstance(data, dict):
-        return None, "%s is not a mapping" % "/".join(parts[2:])
+    data, problem = store.json_of(raw)
+    if problem:
+        return None, "%s %s" % ("/".join(parts[2:]), problem)
     return data, ""
 
 
@@ -477,17 +469,14 @@ def linked_elsewhere(paths: store.Paths, wf_id: str) -> Optional[Tuple[str, str]
 
 
 def _tokens(state: Mapping[str, Any], wf_id: str, notes: List[str]) -> Optional[Dict[str, Any]]:
-    stored = state.get("ledger")
     try:
-        report = ledger_mod.token_report_of(stored if isinstance(stored, dict) else {})
+        report = project_metrics.token_report_of_state(state)
     except (ValueError, TypeError, AttributeError) as exc:  # a hand-edited account
         notes.append("the tokens of workflow %s are not copied: %s" % (wf_id, type(exc).__name__))
         return None
     totals = report.get("totals") or {}
     tokens: Dict[str, Any] = {
-        str(key): value
-        for key, value in totals.items()
-        if isinstance(value, (int, float)) and not isinstance(value, bool)
+        str(key): value for key, value in totals.items() if ws.is_number(value, finite=False)
     }
     tokens["complete"] = bool(report.get("complete"))
     tokens["priced"] = bool(report.get("priced"))

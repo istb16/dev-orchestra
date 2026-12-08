@@ -9,7 +9,7 @@ state lock is let go. No workflow file is ever written; ``workflow
 accept`` is read, never run.
 
 The checks come in one order: the arguments and ``--note``; the Project
-and the task (``cli_project_task._load``); an unattended run, refused with
+and the task (``cli_project_common.load_task``); an unattended run, refused with
 8 before any state check; the transition; the clock; for accept, its own
 checks (``project_decide.accept_verdict``). Inside the lock the task must
 be as read, accept checks again (``recheck_accept``), and the decision must
@@ -20,19 +20,18 @@ authorize anyone.
 from __future__ import annotations
 
 import argparse
-import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import approval_auto
+from . import cli_project_common as common
 from . import project_decide as decide
 from . import project_drift as drift_mod
 from . import project_state as state_mod
 from . import project_store as store
+from . import project_view as view_mod
 from . import workspace as ws
 from .cli_args import _add_json_flag
 from .cli_common import _emit_json, _err, _out
-from .cli_project import _rel, _views
-from .cli_project_task import _changed_check, _common, _load, _Loaded, _refuse, _task_record, _update
 
 plain = state_mod.plain
 
@@ -63,7 +62,11 @@ def _steps(command: str, task_id: str, project_id: str, wf_id: Optional[str]) ->
 
 
 def _record_value(
-    command: str, found: _Loaded, current: Optional[Dict[str, Any]], tree: Optional[str], notes: List[str]
+    command: str,
+    found: common.Loaded,
+    current: Optional[Dict[str, Any]],
+    tree: Optional[str],
+    notes: List[str],
 ) -> Any:
     """What the entry records besides the decision: the task file's hash, or the reported tree.
 
@@ -86,7 +89,7 @@ def _record_value(
     return None
 
 
-def _claimed(found: _Loaded) -> Tuple[Optional[Dict[str, Any]], str]:
+def _claimed(found: common.Loaded) -> Tuple[Optional[Dict[str, Any]], str]:
     """The active record this task holds now, as read before the decision, and why it could not be read."""
     try:
         read = store.read_active(found.paths)
@@ -98,7 +101,7 @@ def _claimed(found: _Loaded) -> Tuple[Optional[Dict[str, Any]], str]:
     return record, ""
 
 
-def _release(found: _Loaded, claimed: Tuple[Optional[Dict[str, Any]], str], notes: List[str]) -> bool:
+def _release(found: common.Loaded, claimed: Tuple[Optional[Dict[str, Any]], str], notes: List[str]) -> bool:
     """Release the claimed record only: a newer record of this task (another claim) is left as it is."""
     project_id, task_id = found.project.id, found.task.id
     record, unreadable = claimed
@@ -109,7 +112,7 @@ def _release(found: _Loaded, claimed: Tuple[Optional[Dict[str, Any]], str], note
             raise store.ProjectError("%s; it is left as it is" % unreadable)
         return store.release_active(found.paths, project_id, task_id, expected=record) == "released"
     except Exception as exc:  # the decision is recorded either way
-        active = _rel(os.path.join(found.paths.workspace, store.ACTIVE_FILE), found.loaded.root)
+        active = common.active_file_shown(found.paths, found.loaded.root)
         warning = (
             "the decision is recorded; the active record could not be released (%s): "
             "delete %s if it still names %s/%s" % (exc, active, project_id, task_id)
@@ -119,40 +122,36 @@ def _release(found: _Loaded, claimed: Tuple[Optional[Dict[str, Any]], str], note
         return False
 
 
-def _after(found: _Loaded, written: Dict[str, Any]) -> List[state_mod.TaskView]:
+def _after(found: common.Loaded, written: Dict[str, Any]) -> List[state_mod.TaskView]:
     """Every task's view from the state written, the workflows read as ``project show`` reads them."""
-    project = found.project
     state_read = store.StateRead(written, "", True, frozenset(written.get("tasks") or {}))
-    listed = drift_mod.listed_workflows(found.paths)
-    candidates = state_mod.not_started_candidates(project, state_read)
-    views = _views(found.loaded, found.paths, project, state_read, listed, candidates)
-    return state_mod.derive(project, state_read, views)
+    return view_mod.board(found.loaded, found.paths, found.project, state_read).tasks
 
 
 def _decide(args: argparse.Namespace, command: str) -> int:
     note = getattr(args, "note", None)
     problem = decide.note_problem(note, command in decide.NOTE_REQUIRED)
     if problem:
-        return _refuse(2, "--note: %s" % problem)
-    found = _load(args)
+        return common.refuse(2, "--note: %s" % problem)
+    found = common.load_task(args)
     if found is None:
         return 2
     project_id, task, record = found.project.id, found.task, found.record
     task_id = task.id
     if approval_auto.unattended():
-        return _refuse(
+        return common.refuse(
             8,
             "not recording %s for task %s: this run is unattended (CI or DEV_ORCHESTRA_UNATTENDED); "
             "the task stays waiting on a human" % (command, task_id),
         )
     verdict = decide.transition_verdict(command, task, record)
     if not verdict.ok:
-        return _refuse(verdict.code, verdict.message)
+        return common.refuse(verdict.code, verdict.message)
     current, _ = state_mod.current_entry(record)
     now = ws.utcnow()
     refused = decide.clock_verdict(task.decision, current, now)
     if refused is not None:
-        return _refuse(refused.code, refused.message)
+        return common.refuse(refused.code, refused.message)
     notes: List[str] = []
     tree: Optional[str] = None
     root = found.loaded.root
@@ -161,7 +160,7 @@ def _decide(args: argparse.Namespace, command: str) -> int:
             found.paths, root, drift_mod.listed_workflows(found.paths), task, record, project_id
         )
         if not verdict.ok:
-            return _refuse(verdict.code, verdict.message)
+            return common.refuse(verdict.code, verdict.message)
         if task.changed_since_confirmed:
             notes.append("the task file has changed since task %s was confirmed" % task_id)
         notes.extend(accept_notes)
@@ -171,7 +170,7 @@ def _decide(args: argparse.Namespace, command: str) -> int:
     try:
         recorded = _record_value(command, found, current, tree, notes)
     except store.ProjectError as exc:
-        return _refuse(2, str(exc))
+        return common.refuse(2, str(exc))
     by = decide.decided_by()
     if by == "model":
         notes.append(
@@ -181,13 +180,13 @@ def _decide(args: argparse.Namespace, command: str) -> int:
     entry = decide.history_entry(command, now, by, note, recorded, wf_id)
     problem = decide.history_problem(entry)
     if problem:
-        return _refuse(2, "the decision cannot be recorded: %s" % problem)
+        return common.refuse(2, "the decision cannot be recorded: %s" % problem)
     written: List[Dict[str, Any]] = []
     claimed = _claimed(found) if command in _RELEASES else (None, "")
 
     def mutate(state: Dict[str, Any]) -> None:
-        stored = _task_record(state, task_id)
-        _changed_check(stored, record, "deciding")
+        stored = common.task_record(state, task_id)
+        common.changed_check(stored, record, "deciding")
         if command == "accept" and wf_id is not None and tree is not None:
             reason = decide.recheck_accept(root, found.paths, wf_id, tree)
             if reason:
@@ -203,9 +202,9 @@ def _decide(args: argparse.Namespace, command: str) -> int:
         history.append(dict(entry))
         written.append(state)
 
-    failure = _update(found.paths, project_id, mutate)
+    failure = common.update(found.paths, project_id, mutate)
     if failure is not None:
-        return _refuse(2, failure)
+        return common.refuse(2, failure)
     released = _release(found, claimed, notes) if command in _RELEASES else False
     views = _after(found, written[0])
     [after] = [view for view in views if view.id == task_id]
@@ -294,7 +293,7 @@ def add_decision_parsers(task_sub: "argparse._SubParsersAction[argparse.Argument
     """The six decision commands, under ``project task``."""
     for name, func, help_text in _COMMANDS:
         parser = task_sub.add_parser(name, help=help_text)
-        _common(parser)
+        common.add_task_args(parser)
         if name != "accept":
             required = name in decide.NOTE_REQUIRED
             parser.add_argument(

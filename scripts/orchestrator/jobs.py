@@ -23,7 +23,6 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from . import activity, execution_launch, execution_tree
@@ -103,22 +102,15 @@ def read_activity(
     return act
 
 
-def _epoch(stamp: Any) -> Optional[float]:
-    try:
-        return datetime.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-    except ValueError:
-        return None
-
-
 def elapsed_seconds(job: Dict[str, Any]) -> Optional[int]:
     """Seconds since the worker claimed the job (or it was started), up to
     when it finished or now; None when neither time can be read."""
-    begun = _epoch(job.get("claimed_at"))
+    begun = ws.epoch_of(job.get("claimed_at"))
     if begun is None:
-        begun = _epoch(job.get("started_at"))
+        begun = ws.epoch_of(job.get("started_at"))
     if begun is None:
         return None
-    end = _epoch(job.get("finished_at")) if job.get("finished_at") else time.time()
+    end = ws.epoch_of(job.get("finished_at")) if job.get("finished_at") else time.time()
     if end is None:
         return None
     return max(int(end - begun), 0)
@@ -201,7 +193,7 @@ def may_still_run(record: Dict[str, Any], now: Optional[float] = None) -> bool:
     pid = record.get("pid")
     if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
         return _worker_alive(pid, record) is not False
-    begun = _epoch(record.get("started_at"))
+    begun = ws.epoch_of(record.get("started_at"))
     if begun is None:
         return False
     return (time.time() if now is None else now) - begun < STARTING_GRACE_SECONDS

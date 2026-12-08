@@ -241,7 +241,7 @@ class TestFast(AgentCase):
         self.install("fakewarn", static=True, report=WARN_REPORT)
         self.write_global(architect=mock_role(provider="fakewarn"))
         architect = self.agents(fast=True)["role:architect"]
-        self.assertEqual(architect["enforcement"]["line"], doctor._enforcement_line(WARN_REPORT))
+        self.assertEqual(architect["enforcement"]["line"], doctor.enforcement_line(WARN_REPORT))
         self.assertEqual(architect["resolution"], "not-checked")
         self.assertNotIn(("fakewarn", "resolve_model"), RECORDED)
 

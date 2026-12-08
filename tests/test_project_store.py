@@ -185,7 +185,7 @@ class TestResultUrl(unittest.TestCase):
             with self.subTest(url=url):
                 problem = store.check_result_url(url)
                 self.assertTrue(problem)
-                self.assertIsNone(store._CONTROL.search(problem))
+                self.assertIsNone(store.CONTROL.search(problem))
 
 
 class TestDefinitions(_Case):
@@ -465,7 +465,7 @@ class TestLimits(_Case):
                     self.assertNotIn("t", project.tasks)
                     [entry] = project.unreadable
                     self.assertIn("control character", entry.reason)
-                    self.assertIsNone(store._CONTROL.search(entry.reason))
+                    self.assertIsNone(store.CONTROL.search(entry.reason))
 
     def test_a_long_value_is_cut_in_the_reason(self):
         self.task("t", "id: t\ntitle: [%s]\n" % ", ".join(["x" * 50] * 4))
@@ -902,7 +902,7 @@ class TestState(_Case):
                 read = store.read_state(self.p, "p")
                 self.assertEqual(read.data, store.default_state("p"))
                 self.assertTrue(read.problem)
-                self.assertIsNone(store._CONTROL.search(read.problem))
+                self.assertIsNone(store.CONTROL.search(read.problem))
                 with self.assertRaises(ProjectError):
                     store.update_state(self.p, "p", record_workflow("t"))
                 self.assertEqual(self.read_bytes(self.state), before)
@@ -1220,6 +1220,49 @@ class TestResultFields(unittest.TestCase):
         for value in ("HEAD", "A" * 40, "a" * 39, 5):
             with self.subTest(value=value):
                 self.assertIn("base_commit", store.validate_state(state_with({"base_commit": value}), "p"))
+
+
+_ROW = {"stage": "review", "role": "general", "runs": 2, "ids": ["a", "b"]}
+
+
+class TestReviewerRowOk(unittest.TestCase):
+    def test_a_row_as_reviewer_rows_writes_it(self):
+        self.assertTrue(store.reviewer_row_ok(_ROW))
+        self.assertTrue(store.reviewer_row_ok(dict(_ROW, stage="design_review", ids=[])))
+
+    def test_a_malformed_row_is_not(self):
+        for row in (
+            "row",
+            None,
+            dict(_ROW, stage="build"),
+            dict(_ROW, role=""),
+            dict(_ROW, role=3),
+            dict(_ROW, runs=0),
+            dict(_ROW, runs=True),
+            dict(_ROW, ids="a"),
+            dict(_ROW, ids=["a", 5]),
+        ):
+            with self.subTest(row=row):
+                self.assertFalse(store.reviewer_row_ok(row))
+
+
+class TestJsonOf(unittest.TestCase):
+    def test_a_mapping_is_read(self):
+        self.assertEqual(store.json_of(b'{"a": 1}'), ({"a": 1}, ""))
+
+    def test_bytes_that_are_not_utf_8_are_not_json(self):
+        self.assertEqual(store.json_of(b'{"a": "\xff"}'), (None, store.NOT_JSON))
+
+    def test_nesting_too_deep_to_parse_is_not_json(self):
+        self.assertEqual(store.json_of(b"[" * 200000 + b"]" * 200000), (None, store.NOT_JSON))
+
+    def test_a_list_is_not_a_mapping_unless_any_shape_is_asked_for(self):
+        self.assertEqual(store.json_of(b"[1]"), (None, store.NOT_MAPPING))
+        self.assertEqual(store.json_of(b"[1]", mapping=False), ([1], ""))
+
+    def test_the_problems_read_after_the_callers_name(self):
+        self.assertEqual(store.NOT_JSON, "is not valid JSON")
+        self.assertEqual(store.NOT_MAPPING, "is not a mapping")
 
 
 class TestPrUrl(unittest.TestCase):

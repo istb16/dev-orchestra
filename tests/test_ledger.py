@@ -19,6 +19,7 @@ from orchestrator import config as config_mod
 from orchestrator import ledger as ledger_mod
 from orchestrator import workspace as ws
 from orchestrator.config_common import MAX_PARALLEL_UNITS
+from orchestrator.providers.base import RunResult
 
 #: One process charging one piece of a pass: argv is the scripts directory,
 #: the project, the workflow, the piece and the pass key; it prints whether
@@ -529,6 +530,17 @@ class TestTokenReportOf(LedgerCase):
         report = ledger_mod.token_report_of({})
         self.assertEqual(report["totals"]["runs"], 0)
         self.assertEqual((report["complete"], report["priced"]), (False, True))
+
+
+class TestEndStatus(unittest.TestCase):
+    def test_ok_stalled_or_failed(self):
+        self.assertEqual(ledger_mod.end_status(RunResult(True, 0, "", "", ["x"], 1.0)), "ok")
+        stalled = RunResult(False, 124, "", "", ["x"], 1.0, stalled=True)
+        self.assertEqual(ledger_mod.end_status(stalled), "stalled")
+        # A run past its deadline is a failure to the ledger; the judge's own status says timed_out.
+        timed_out = RunResult(False, 124, "", "", ["x"], 1.0, timed_out=True)
+        self.assertEqual(ledger_mod.end_status(timed_out), "failed")
+        self.assertEqual(ledger_mod.end_status(RunResult(False, 1, "", "", ["x"], 1.0)), "failed")
 
 
 class TestSummary(LedgerCase):

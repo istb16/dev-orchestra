@@ -19,7 +19,7 @@ from .config_common import SPECIALIST_KINDS, risk_judge_ran
 from .optimization import HIGH_RISK_SLOT, REFUSED, USUAL_SLOT, WHEN_RE_REVIEW, WHEN_RELEVANCE
 from .review_common import SEVERITIES
 from .review_consolidation import round_key
-from .workspace import is_int
+from .workspace import is_int, is_number
 
 
 def summarise_rounds(events: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -1539,7 +1539,7 @@ def _completed(event: Dict[str, Any]) -> bool:
 
 
 def _money(value: Any) -> Optional[float]:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not is_number(value, finite=False):
         return None
     return float(value)
 

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from . import questions as questions_mod
@@ -130,14 +129,6 @@ def findings_of_current_plan(
     return ws.read_text(review.snapshot_decisions_path) == decisions
 
 
-def epoch_of(stamp: Any) -> Optional[float]:
-    """An event's ``at`` as seconds since the epoch, or None if it is not one."""
-    try:
-        return datetime.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-    except ValueError:
-        return None
-
-
 def implemented_since_plan(workspace: ws.Workspace, events: List[Dict[str, Any]]) -> bool:
     """Whether the last successful implementer run is newer than the plan file.
 
@@ -149,7 +140,7 @@ def implemented_since_plan(workspace: ws.Workspace, events: List[Dict[str, Any]]
     finished = [e for e in events if e.get("stage") == "implementer" and e.get("status") == "ok"]
     if not finished:
         return False
-    at = epoch_of(finished[-1].get("at"))
+    at = ws.epoch_of(finished[-1].get("at"))
     try:
         written = os.path.getmtime(workspace.plan_path)
     except OSError:

@@ -836,6 +836,20 @@ class TestRunJudge(_JudgeCase):
         self.assertEqual(book.in_flight(), {})
         self.assertEqual(len(self.events()), 1)
 
+    def test_an_interrupt_is_not_replaced_by_an_end_that_raises(self):
+        loaded = self.load()
+        book = self.book(loaded)
+
+        def interrupted(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        with mock.patch.object(MockProvider, "run", interrupted):
+            with mock.patch.object(book, "end", side_effect=OSError("state.json is locked")) as ended:
+                with self.assertRaises(KeyboardInterrupt):
+                    self.judge(loaded, book=book)
+        self.assertEqual(ended.call_count, 1)
+        self.assertEqual(ended.call_args.args[1], "failed")
+
     def test_an_end_that_raises_in_the_handler_still_records_the_attempt(self):
         """Both ends raising: the spent attempt is still marked, so the round is not judged again."""
         loaded = self.load()

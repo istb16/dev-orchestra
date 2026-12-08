@@ -21,13 +21,14 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import atomic_file, project_guide
+from . import activity, atomic_file, project_guide
+from . import cli_project_common as common
 from . import config as config_mod
 from . import project_drift as drift_mod
 from . import project_metrics as metrics_mod
 from . import project_state as state_mod
 from . import project_store as store
-from . import project_workflows as workflows_mod
+from . import project_view as view_mod
 from . import workspace as ws
 from .cli_args import _add_command_group, _add_json_flag
 from .cli_common import _emit_json, _err, _load_lenient, _out
@@ -38,66 +39,13 @@ plain = state_mod.plain
 # --------------------------------------------------------------------------- loading
 
 
-def _start(args: argparse.Namespace) -> str:
-    return getattr(args, "cwd", None) or os.getcwd()
-
-
-def _paths_validated(args: argparse.Namespace) -> Optional[Tuple[config_mod.LoadedConfig, store.Paths]]:
-    """The configuration, validated, and where its Projects are; None (reported) when it is refused.
-
-    For the commands that write: nothing is written under a configuration
-    ``config validate`` refuses.
-    """
-    try:
-        loaded = config_mod.load(_start(args))
-    except config_mod.ConfigError as exc:
-        _err(str(exc))
-        return None
-    return loaded, store.locate(loaded)
-
-
 def _paths_lenient(args: argparse.Namespace) -> Tuple[config_mod.LoadedConfig, store.Paths]:
     """The configuration as its files say, for the commands that only read."""
-    loaded = _load_lenient(_start(args))
+    loaded = _load_lenient(common.start(args))
     return loaded, store.locate(loaded)
-
-
-def _resolve_project(paths: store.Paths, requested: Optional[str]) -> Optional[str]:
-    """The Project to work on: ``requested``, or the only one there is; None (reported) otherwise."""
-    known = store.list_projects(paths)
-    if requested:
-        problem = store.project_id_problem(requested)
-        if problem:
-            _err(problem)
-            return None
-        if requested not in known:
-            listed = ", ".join(known) if known else "none; create one with project init <id>"
-            _err("no Project %s here (known: %s)" % (requested, listed))
-            return None
-        return requested
-    if not known:
-        _err("no Project here: create one with project init <id>")
-        return None
-    if len(known) > 1:
-        _err("several Projects here (%s): name one with --project <id>" % ", ".join(known))
-        return None
-    return known[0]
 
 
 # --------------------------------------------------------------------------- paths in the output
-
-
-def _rel(path: Optional[str], root: str) -> Optional[str]:
-    """``path`` relative to ``root`` with ``/``; as it is when it is outside the repository."""
-    if path is None:
-        return None
-    try:
-        relative = os.path.relpath(path, root)
-    except ValueError:  # another drive on Windows
-        return path
-    if os.path.isabs(relative) or relative == os.pardir or relative.startswith(os.pardir + os.sep):
-        return path
-    return relative.replace(os.sep, "/")
 
 
 def _relativise(text: str, root: str) -> str:
@@ -122,7 +70,7 @@ def _relativise(text: str, root: str) -> str:
             found_path = found.replace("\\\\", "\\")
         else:
             found_path = found
-        return _rel(found_path, root) or found
+        return common.rel(found_path, root) or found
 
     return pattern.sub(relative, text)
 
@@ -143,7 +91,7 @@ _TASK_BODY = "\n## What and why\n\n## Done when\n"
 
 
 def cmd_project_init(args: argparse.Namespace) -> int:
-    found = _paths_validated(args)
+    found = common.paths_validated(args)
     if found is None:
         return 2
     loaded, paths = found
@@ -173,7 +121,7 @@ def cmd_project_init(args: argparse.Namespace) -> int:
         _err(
             "note: the definition is in %s/; deleting the workspace (%s) deletes it. Set projects.dir "
             "to keep definitions elsewhere (config set projects.dir <dir>)."
-            % (_rel(definition_dir, root), _rel(paths.workspace, root))
+            % (common.rel(definition_dir, root), common.rel(paths.workspace, root))
         )
     if args.json:
         _emit_json(
@@ -181,14 +129,14 @@ def cmd_project_init(args: argparse.Namespace) -> int:
                 "project": project_id,
                 "title": title,
                 "created_at": created_at,
-                "project_file": _rel(project_file, root),
-                "definition_dir": _rel(definition_dir, root),
-                "state_dir": _rel(state_dir, root),
+                "project_file": common.rel(project_file, root),
+                "definition_dir": common.rel(definition_dir, root),
+                "state_dir": common.rel(state_dir, root),
                 "definitions_in_workspace": paths.definitions_in_workspace,
             }
         )
         return 0
-    _out("created Project %s in %s/" % (project_id, _rel(definition_dir, root)))
+    _out("created Project %s in %s/" % (project_id, common.rel(definition_dir, root)))
     _out("add a task with project task new <task-id> --project %s" % project_id)
     _out(project_guide.POINTER)
     return 0
@@ -206,11 +154,11 @@ def _unique(values: Optional[List[str]]) -> List[str]:
 
 
 def cmd_project_task_new(args: argparse.Namespace) -> int:
-    found = _paths_validated(args)
+    found = common.paths_validated(args)
     if found is None:
         return 2
     loaded, paths = found
-    project_id = _resolve_project(paths, args.project)
+    project_id = common.resolve_project(paths, args.project)
     if project_id is None:
         return 2
     task_id = args.task_id
@@ -268,11 +216,11 @@ def cmd_project_task_new(args: argparse.Namespace) -> int:
                 "title": title,
                 "depends_on": depends,
                 "undefined_dependencies": undefined,
-                "task_file": _rel(task_file, root),
+                "task_file": common.rel(task_file, root),
             }
         )
         return 0
-    _out("created task %s in Project %s (%s)" % (task_id, project_id, _rel(task_file, root)))
+    _out("created task %s in Project %s (%s)" % (task_id, project_id, common.rel(task_file, root)))
     return 0
 
 
@@ -319,7 +267,7 @@ def cmd_project_list(args: argparse.Namespace) -> int:
         _emit_json(
             {
                 "projects": entries,
-                "definitions_dir": _rel(_built(paths.definitions_root), root),
+                "definitions_dir": common.rel(_built(paths.definitions_root), root),
                 "definitions_in_workspace": paths.definitions_in_workspace,
             }
         )
@@ -349,30 +297,6 @@ def cmd_project_list(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- show
 
 
-def _views(
-    loaded: config_mod.LoadedConfig,
-    paths: store.Paths,
-    project: store.Project,
-    state_read: store.StateRead,
-    listed: Any,
-    candidates: Dict[str, str],
-) -> Dict[str, workflows_mod.WorkflowView]:
-    views: Dict[str, workflows_mod.WorkflowView] = {}
-    tasks = state_read.data.get("tasks") or {}
-    for task_id in sorted(project.tasks):
-        current, _ = state_mod.current_entry(tasks.get(task_id) or {})
-        if current is None:
-            continue
-        wf_id = current.get("id")
-        if isinstance(wf_id, str) and wf_id not in views:
-            view = workflows_mod.read(loaded, paths, wf_id, listed)
-            # The drift exemption's own input and condition, so the two always agree.
-            if candidates.get(task_id) == wf_id and wf_id not in listed:
-                view = view._replace(not_started=True)
-            views[wf_id] = view
-    return views
-
-
 def _drift_json(found: drift_mod.Drift, root: str) -> Dict[str, str]:
     return {
         "kind": found.kind,
@@ -384,16 +308,13 @@ def _drift_json(found: drift_mod.Drift, root: str) -> Dict[str, str]:
 
 def cmd_project_show(args: argparse.Namespace) -> int:
     loaded, paths = _paths_lenient(args)
-    project_id = _resolve_project(paths, args.project)
+    project_id = common.resolve_project(paths, args.project)
     if project_id is None:
         return 2
     root = loaded.root
     project = store.load_project(paths, project_id)
     state_read = store.read_state(paths, project_id, project.tasks)
-    listed = drift_mod.listed_workflows(paths)
-    candidates = state_mod.not_started_candidates(project, state_read)
-    views = _views(loaded, paths, project, state_read, listed, candidates)
-    tasks = state_mod.derive(project, state_read, views)
+    listed, candidates, tasks = view_mod.board(loaded, paths, project, state_read)
     metrics = metrics_mod.task_metrics(paths, project, state_read, listed, candidates)
     entries = []
     for task in tasks:
@@ -409,8 +330,8 @@ def cmd_project_show(args: argparse.Namespace) -> int:
         "project": project_id,
         "title": project.title,
         "status": project.status,
-        "definition_dir": _rel(_built(paths.definition_dir, project_id), root),
-        "state_file": _rel(_built(paths.state_path, project_id), root),
+        "definition_dir": common.rel(_built(paths.definition_dir, project_id), root),
+        "state_file": common.rel(_built(paths.state_path, project_id), root),
         "tasks": entries,
         "outcomes": metrics_mod.outcomes(tasks),
         "next": state_mod.next_tasks(tasks),
@@ -457,20 +378,6 @@ def _task_line(task: Dict[str, Any]) -> List[str]:
     return lines
 
 
-def _duration(seconds: float) -> str:
-    """``45s``, ``12m05s`` or ``1h05m``."""
-    whole = int(seconds)
-    if whole < 60:
-        return "%ds" % whole
-    if whole < 3600:
-        return "%dm%02ds" % divmod(whole, 60)
-    return "%dh%02dm" % (whole // 3600, whole % 3600 // 60)
-
-
-def _plural(count: int, noun: str) -> str:
-    return "%d %s%s" % (count, noun, "" if count == 1 else "s")
-
-
 def _metrics_line(metrics: Dict[str, Any]) -> str:
     """What a task's workflows cost; a figure that is only a floor ends in ``+``."""
     parts = []
@@ -482,13 +389,13 @@ def _metrics_line(metrics: Dict[str, Any]) -> str:
                 "" if metrics["priced"] else "+",
                 format(metrics["tokens"]["total_tokens"], ","),
                 "" if metrics["tokens_complete"] else "+",
-                _duration(metrics["run_time_seconds"]),
+                activity.duration(metrics["run_time_seconds"]),
                 "" if metrics["run_time_complete"] else "+",
-                _plural(metrics["workflows"], "workflow"),
+                ws.plural(metrics["workflows"], "workflow"),
             )
         )
     if metrics["send_backs"] > 0:
-        parts.append(_plural(metrics["send_backs"], "send-back"))
+        parts.append(ws.plural(metrics["send_backs"], "send-back"))
     gaps = []
     if not (metrics["priced"] and metrics["tokens_complete"] and metrics["run_time_complete"]):
         gaps.append("+ incomplete")

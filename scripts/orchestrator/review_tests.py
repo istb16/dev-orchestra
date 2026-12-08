@@ -198,6 +198,22 @@ def needs_new_round(verdict: Optional[Dict[str, str]]) -> bool:
     return verdict is not None and verdict.get("state") in (FAILED, CHANGED)
 
 
+def rereview(
+    verdict: Optional[Dict[str, str]], budget_left: bool, next_review: Optional[str], whole_recheck: bool
+) -> Tuple[bool, Optional[str]]:
+    """``(thrown_away, next_review)``: whether the round is thrown away, and the review to come next.
+
+    A round thrown away (:func:`needs_new_round`) counts only while the
+    iteration cap is not reached; it then makes the next review ``whole``
+    with ``review.whole_change_recheck`` on, and leaves ``next_review`` as it
+    is with the recheck off.
+    """
+    thrown_away = needs_new_round(verdict) and budget_left
+    if thrown_away and whole_recheck:
+        return True, "whole"
+    return thrown_away, next_review
+
+
 def refusal(verdict: Optional[Dict[str, str]], action: str) -> str:
     """Why ``action`` is refused on a round, or "" when it may go on."""
     if verdict is None or usable(verdict):

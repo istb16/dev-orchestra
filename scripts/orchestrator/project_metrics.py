@@ -48,8 +48,6 @@ figures, and the caller falls back to the copy.
 
 from __future__ import annotations
 
-import json
-import math
 from typing import (
     Any,
     Dict,
@@ -61,8 +59,6 @@ from typing import (
     Optional,
     Set,
     Tuple,
-    TypeGuard,
-    Union,
 )
 
 from . import ledger as ledger_mod
@@ -84,23 +80,13 @@ TOKEN_FIELDS = (
 )
 
 
-def _number(value: Any) -> TypeGuard[Union[int, float]]:
-    """Whether a recorded value is a finite number. ``True`` is an ``int``, and is not."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    try:
-        return math.isfinite(value)
-    except OverflowError:  # an int too large for a float
-        return False
-
-
 def _skipped_seconds(event: Mapping[str, Any]) -> Optional[float]:
     """What a run whose charge was skipped took, less its sleep; None when it is not known."""
     suspended = event.get("suspended_seconds", 0)
-    if not _number(suspended):
+    if not ws.is_number(suspended):
         return None
     duration = event.get("duration_seconds")
-    if _number(duration):
+    if ws.is_number(duration):
         return max(float(duration) - suspended, 0.0)
     reviewers = event.get("reviewers")
     if not isinstance(reviewers, list) or not reviewers:
@@ -108,7 +94,7 @@ def _skipped_seconds(event: Mapping[str, Any]) -> Optional[float]:
     total = 0.0
     for reviewer in reviewers:
         seconds = reviewer.get("duration_seconds") if isinstance(reviewer, dict) else None
-        if not _number(seconds):
+        if not ws.is_number(seconds):
             return None
         total += float(seconds)
     return max(total - suspended, 0.0)
@@ -125,7 +111,7 @@ def run_time_of(events: Any) -> Tuple[float, bool]:
         return 0.0, False
     seconds, complete = 0.0, True
     for event in events:
-        if not isinstance(event, dict) or not _number(event.get("charged_seconds")):
+        if not isinstance(event, dict) or not ws.is_number(event.get("charged_seconds")):
             continue
         if event.get("status") == "abandoned":
             complete = False
@@ -140,9 +126,6 @@ def run_time_of(events: Any) -> Tuple[float, bool]:
             seconds += measured
     return round(seconds, 2), complete
 
-
-#: The stages whose events hold a review panel's runs, code review first.
-REVIEW_STAGES = ("review", "design_review")
 
 #: The role a reviewer entry without one has, as ``ReviewerRun.to_dict`` writes it.
 DEFAULT_ROLE = "general"
@@ -168,9 +151,9 @@ def reviewer_runs_of(events: Any) -> Tuple[Tally, bool]:
         return tally, False
     complete = True
     for event in events:
-        if not isinstance(event, dict) or event.get("stage") not in REVIEW_STAGES:
+        if not isinstance(event, dict) or event.get("stage") not in store.REVIEW_STAGES:
             continue
-        if "reviewers" not in event and not _number(event.get("charged_seconds")):
+        if "reviewers" not in event and not ws.is_number(event.get("charged_seconds")):
             continue
         if event.get("status") == "abandoned":
             complete = False
@@ -198,7 +181,7 @@ def reviewer_rows(tally: Tally) -> List[Dict[str, Any]]:
     return [
         {"stage": stage, "role": role, "runs": runs, "ids": sorted(ids)}
         for (stage, role), (runs, ids) in sorted(
-            tally.items(), key=lambda item: (REVIEW_STAGES.index(item[0][0]), item[0][1])
+            tally.items(), key=lambda item: (store.REVIEW_STAGES.index(item[0][0]), item[0][1])
         )
     ]
 
@@ -210,20 +193,10 @@ def tally_of_rows(entries: Any) -> Tuple[Tally, bool]:
         return tally, False
     complete = True
     for row in entries:
-        ids = row.get("ids") if isinstance(row, dict) else None
-        if not (
-            isinstance(row, dict)
-            and row.get("stage") in REVIEW_STAGES
-            and isinstance(row.get("role"), str)
-            and row["role"]
-            and ws.is_int(row.get("runs"))
-            and row["runs"] >= 1
-            and isinstance(ids, list)
-            and all(isinstance(reviewer_id, str) for reviewer_id in ids)
-        ):
+        if not store.reviewer_row_ok(row):
             complete = False
             continue
-        _add_run(tally, (row["stage"], row["role"]), row["runs"], ids)
+        _add_run(tally, (row["stage"], row["role"]), row["runs"], row["ids"])
     return tally, complete
 
 
@@ -255,10 +228,18 @@ class Figures(NamedTuple):
         return self.priced_runs >= self.runs
 
 
+def token_report_of_state(state: Mapping[str, Any]) -> Dict[str, Any]:
+    """``token_report_of`` the ledger of a parsed ``state.json``; no ledger is an empty one.
+
+    Raises what ``token_report_of`` raises.
+    """
+    stored = state.get("ledger")
+    return ledger_mod.token_report_of(stored if isinstance(stored, dict) else {})
+
+
 def figures_of_state(state: Mapping[str, Any]) -> Figures:
     """The figures of a parsed ``state.json``. Raises what ``token_report_of`` raises."""
-    stored = state.get("ledger")
-    report = ledger_mod.token_report_of(stored if isinstance(stored, dict) else {})
+    report = token_report_of_state(state)
     totals = report["totals"]
     seconds, complete = run_time_of(state.get("events"))
     tally, reviewers_complete = reviewer_runs_of(state.get("events"))
@@ -293,11 +274,11 @@ def figures_of_copy(result: Mapping[str, Any]) -> Optional[Figures]:
     if not all(ws.is_int(value) for value in counts.values()):
         measured = 0
     cost = tokens.get("cost_usd")
-    if not _number(cost):
+    if not ws.is_number(cost):
         priced, cost = 0, 0.0
     run_time = result.get("run_time")
     seconds, complete = 0.0, False
-    if isinstance(run_time, dict) and _number(run_time.get("seconds")) and run_time["seconds"] >= 0:
+    if isinstance(run_time, dict) and ws.is_number(run_time.get("seconds")) and run_time["seconds"] >= 0:
         if isinstance(run_time.get("complete"), bool):
             seconds, complete = float(run_time["seconds"]), run_time["complete"]
     reviewer_runs = result.get("reviewer_runs")
@@ -364,12 +345,9 @@ def read_workflow(
             return None, [
                 "workflow %s is not read: the read budget of %d bytes is spent" % (wf_id, budget.total)
             ]
-        try:
-            state = json.loads(raw.decode("utf-8"))
-        except (ValueError, RecursionError):
-            return None, ["workflow %s: state.json is not valid JSON" % wf_id]
-        if not isinstance(state, dict):
-            return None, ["workflow %s: state.json is not a mapping" % wf_id]
+        state, problem = store.json_of(raw)
+        if problem:
+            return None, ["workflow %s: state.json %s" % (wf_id, problem)]
         return figures_of_state(state), []
     except Exception as exc:  # another workflow's files are not this command's failure
         return None, ["workflow %s: its figures could not be read (%s)" % (wf_id, type(exc).__name__)]

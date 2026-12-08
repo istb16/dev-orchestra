@@ -52,6 +52,31 @@ class TestRoundVerdictWithoutATree(unittest.TestCase):
         self.assertEqual((verdict or {}).get("state"), review_tests.UNCHECKED)
 
 
+class TestRereview(unittest.TestCase):
+    def test_each_combination(self):
+        thrown = {"state": review_tests.FAILED, "detail": "x"}
+        kept = {"state": review_tests.USABLE, "detail": "x"}
+        cases = [
+            # verdict, budget left, recheck on, expected
+            (thrown, True, True, (True, "whole")),
+            (thrown, True, False, (True, "fix")),
+            (thrown, False, True, (False, "fix")),
+            (thrown, False, False, (False, "fix")),
+            (kept, True, True, (False, "fix")),
+            (kept, True, False, (False, "fix")),
+            (kept, False, True, (False, "fix")),
+            (None, True, True, (False, "fix")),
+        ]
+        for verdict, budget_left, recheck, expected in cases:
+            with self.subTest(verdict=verdict, budget_left=budget_left, recheck=recheck):
+                self.assertEqual(review_tests.rereview(verdict, budget_left, "fix", recheck), expected)
+
+    def test_a_next_review_of_none_stays_none_with_the_recheck_off(self):
+        changed = {"state": review_tests.CHANGED, "detail": "x"}
+        self.assertEqual(review_tests.rereview(changed, True, None, False), (True, None))
+        self.assertEqual(review_tests.rereview(changed, True, None, True), (True, "whole"))
+
+
 class TestSameTree(unittest.TestCase):
     def setUp(self):
         self.workspace = mock.Mock(root="repo", dir=os.path.join("repo", ".ai"))

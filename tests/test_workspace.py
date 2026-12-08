@@ -54,5 +54,42 @@ class TestRedaction(IsolatedCase):
         )
 
 
+class TestIsNumber(IsolatedCase):
+    def test_ints_and_floats_are_numbers(self):
+        for value in (0, -3, 2.5, 10**9):
+            self.assertTrue(ws.is_number(value), value)
+            self.assertTrue(ws.is_number(value, finite=False), value)
+
+    def test_a_bool_or_text_is_not(self):
+        for value in (True, False, "1", None, [1]):
+            self.assertFalse(ws.is_number(value), value)
+            self.assertFalse(ws.is_number(value, finite=False), value)
+
+    def test_nan_and_infinity_are_not_finite(self):
+        for value in (float("nan"), float("inf"), float("-inf")):
+            self.assertFalse(ws.is_number(value), value)
+            self.assertTrue(ws.is_number(value, finite=False), value)
+
+    def test_an_int_too_large_for_a_float_is_not_finite(self):
+        self.assertFalse(ws.is_number(10**400))
+        self.assertTrue(ws.is_number(10**400, finite=False))
+
+
+class TestEpochOf(IsolatedCase):
+    def test_a_stamp_as_utcnow_writes_it(self):
+        self.assertEqual(ws.epoch_of("1970-01-02T00:00:01Z"), 86401.0)
+
+    def test_anything_else_is_none(self):
+        for value in (None, "", "2026-01-01", "2026-01-01T00:00:00+00:00", 5):
+            self.assertIsNone(ws.epoch_of(value), value)
+
+
+class TestPlural(IsolatedCase):
+    def test_one_is_singular_and_any_other_count_plural(self):
+        self.assertEqual(ws.plural(1, "task"), "1 task")
+        self.assertEqual(ws.plural(0, "task"), "0 tasks")
+        self.assertEqual(ws.plural(2, "send-back"), "2 send-backs")
+
+
 if __name__ == "__main__":
     unittest.main()

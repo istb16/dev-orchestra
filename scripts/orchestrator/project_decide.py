@@ -17,7 +17,6 @@ environment decides, and ``workflow accept`` is open to whoever runs it.
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -69,14 +68,6 @@ NOTE_MAX = 2000
 BY = ("human", "model")
 
 
-def _go(workflow: Optional[str] = None) -> run.Verdict:
-    return run.Verdict(True, 0, "", workflow)
-
-
-def _refused(code: int, message: str) -> run.Verdict:
-    return run.Verdict(False, code, message)
-
-
 # --------------------------------------------------------------------------- transitions
 
 
@@ -89,23 +80,23 @@ def transition_verdict(command: str, task: state_mod.TaskView, record: Mapping[s
     """Whether ``command`` may move ``task`` (its stored ``record``) from its stored state."""
     state = task.state
     if state in FROM[command]:
-        return _go()
+        return run.go()
     if command == "reject" and state == "running":
         current, _ = state_mod.current_entry(record)
         if run._fresh_send_back(task.decision, current):
-            return _refused(
+            return run.stop(
                 2,
                 "task %s is sent back and no workflow is started since: start it (project task start %s) "
                 'or hold it (project task hold %s --note "...") first, then reject it'
                 % (task.id, task.id, task.id),
             )
-        return _refused(
+        return run.stop(
             2,
             "task %s is running: report it (project task report %s) or hold it (project task hold %s "
             '--note "...") first, then reject it' % (task.id, task.id, task.id),
         )
     allowed = allowed_from(state)
-    return _refused(
+    return run.stop(
         2,
         "task %s is %s, and %s takes a task that is %s; from %s: %s"
         % (
@@ -144,14 +135,14 @@ def clock_verdict(
     Equal times are allowed.
     """
     if decision is not None and now < decision["at"]:
-        return _refused(
+        return run.stop(
             2,
             "the decision is recorded at %s, later than now; check the clock and try again after %s"
             % (decision["at"], decision["at"]),
         )
     reported = current.get("reported_at") if current is not None else None
     if state_mod.is_stamp(reported) and now < str(reported):
-        return _refused(
+        return run.stop(
             2,
             "workflow %s is reported at %s, later than now; check the clock and try again after %s"
             % (state_mod.plain(current.get("id") if current is not None else None), reported, reported),
@@ -170,7 +161,7 @@ def note_problem(note: Any, required: bool) -> str:
         return "the note is not text"
     if "\n" in note or "\r" in note:
         return "the note must be one line"
-    if state_mod._CONTROL.search(note):
+    if state_mod.CONTROL.search(note):
         return "the note holds a control character"
     if len(note) > NOTE_MAX:
         return "the note is longer than %d characters" % NOTE_MAX
@@ -287,12 +278,9 @@ def read_acceptance(paths: store.Paths, wf_id: str) -> Tuple[Optional[Dict[str, 
         return None, "the state.json of workflow %s cannot be read (%s)" % (wf_id, exc)
     if raw is None:
         return None, ""
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError):
-        return None, "the state.json of workflow %s is not valid JSON" % wf_id
-    if not isinstance(data, dict):
-        return None, "the state.json of workflow %s is not a mapping" % wf_id
+    data, problem = store.json_of(raw)
+    if problem:
+        return None, "the state.json of workflow %s %s" % (wf_id, problem)
     return acceptance.entry_of(data), ""
 
 
@@ -330,9 +318,9 @@ def tree_mismatch_message(root: str, paths: store.Paths, reported: str, working:
 
 def _submodule_refusal(task_id: str, dirty: Optional[List[str]]) -> Optional[run.Verdict]:
     if dirty is None:
-        return _refused(2, "not accepting task %s: git could not check the submodules" % task_id)
+        return run.stop(2, "not accepting task %s: git could not check the submodules" % task_id)
     if dirty:
-        return _refused(
+        return run.stop(
             2,
             "not accepting task %s: uncommitted changes inside submodule(s): %s; commit them first"
             % (task_id, ", ".join(acceptance.capped(run.shown_paths(dirty)))),
@@ -359,12 +347,12 @@ def accept_verdict(
     current, _ = state_mod.current_entry(record)
     wf_id = str(current["id"]) if current is not None else None
     if wf_id is None:
-        return _refused(2, "task %s has no current workflow to accept" % task.id), None, None, notes
+        return run.stop(2, "task %s has no current workflow to accept" % task.id), None, None, notes
     report = last_report(record, wf_id)
     tree = report.get("tree") if report is not None else None
     if not isinstance(tree, str) or store.commit_id_problem(tree):
         return (
-            _refused(
+            run.stop(
                 2,
                 "the report of workflow %s holds no valid tree, so what was reported is not known: "
                 "send the task back (%s), then start and report it again"
@@ -376,19 +364,19 @@ def accept_verdict(
         )
     if wf_id not in set(listed):
         return (
-            _refused(2, "workflow %s is not in the workspace, so its acceptance cannot be read" % wf_id),
+            run.stop(2, "workflow %s is not in the workspace, so its acceptance cannot be read" % wf_id),
             tree,
             wf_id,
             notes,
         )
     if workflows_mod.linked_folder(paths, wf_id):
-        return _refused(2, "workflow %s is reached through a link" % wf_id), tree, wf_id, notes
+        return run.stop(2, "workflow %s is reached through a link" % wf_id), tree, wf_id, notes
     entry, problem = read_acceptance(paths, wf_id)
     if problem:
-        return _refused(2, state_mod.plain(problem)), tree, wf_id, notes
+        return run.stop(2, state_mod.plain(problem)), tree, wf_id, notes
     if entry is None:
         return (
-            _refused(
+            run.stop(
                 acceptance.EXIT_NOT_ACCEPTED,
                 "workflow %s has no acceptance recorded: after the human's answer run "
                 'dev-orchestra --workflow %s workflow accept --note "...", '
@@ -400,7 +388,7 @@ def accept_verdict(
         )
     if entry["tree"] != tree:
         return (
-            _refused(
+            run.stop(
                 2,
                 "the acceptance of workflow %s is of tree %s, not of the tree reported (%s): "
                 "with the reported tree checked out, accept again with "
@@ -416,10 +404,10 @@ def accept_verdict(
         return refused, tree, wf_id, notes
     working = acceptance.working_tree(root)
     if not working:
-        return _refused(2, "git could not read the working tree"), tree, wf_id, notes
+        return run.stop(2, "git could not read the working tree"), tree, wf_id, notes
     if working != tree:
         return (
-            _refused(
+            run.stop(
                 2,
                 "not accepting task %s: %s. Restore them (git stash -u, or git checkout -- <path>), "
                 "or send the task back (%s), then start and report it again"
@@ -435,7 +423,7 @@ def accept_verdict(
         )
     if not entry.get("note"):
         notes.append("the acceptance of workflow %s has no note: the human's words are not recorded" % wf_id)
-    return _go(wf_id), tree, wf_id, notes
+    return run.go(wf_id), tree, wf_id, notes
 
 
 def _tree_in_lock(root: str) -> str:

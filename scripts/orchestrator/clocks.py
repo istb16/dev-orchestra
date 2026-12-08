@@ -16,9 +16,10 @@ second clock and nothing to subtract. See "What the runtime budget counts" in
 
 from __future__ import annotations
 
-import math
 import sys
 from typing import Any, Callable, Optional
+
+from . import workspace as ws
 
 #: The longest deadline, idle limit or wait this tool takes: about 31 years.
 #: Past it a number of seconds overflows what ``time.sleep`` and a float
@@ -30,9 +31,7 @@ def is_seconds(value: Any, allow_zero: bool = False) -> bool:
     """A number of seconds a deadline can hold: a finite int or float, not a
     bool, above zero (or zero with ``allow_zero``) and at most
     :data:`MAX_SECONDS`."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    if isinstance(value, float) and not math.isfinite(value):
+    if not ws.is_number(value):
         return False
     return (value >= 0 if allow_zero else value > 0) and value <= MAX_SECONDS
 

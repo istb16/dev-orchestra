@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import json
+import math
 import os
 import re
 import shutil
@@ -64,9 +65,37 @@ def parse_stamp(value: Any) -> Optional[datetime]:
         return None
 
 
+def epoch_of(stamp: Any) -> Optional[float]:
+    """An event's ``at`` as seconds since the epoch, or None if it is not one."""
+    try:
+        return datetime.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def plural(count: int, noun: str) -> str:
+    """``1 task``, ``2 tasks``."""
+    return "%d %s%s" % (count, noun, "" if count == 1 else "s")
+
+
 def is_int(value: Any) -> TypeGuard[int]:
     """Whether a recorded value is an integer. ``True`` is an ``int``, and is not."""
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_number(value: Any, finite: bool = True) -> TypeGuard[Union[int, float]]:
+    """Whether a recorded value is a number. ``True`` is an ``int``, and is not.
+
+    With ``finite`` it must also be finite; an int too large for a float is not.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if not finite:
+        return True
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
 
 
 def fmt_int(value: int) -> str:

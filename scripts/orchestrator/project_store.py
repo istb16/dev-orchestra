@@ -31,7 +31,6 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
-import math
 import os
 import posixpath
 import re
@@ -53,6 +52,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    TypeGuard,
 )
 from urllib.parse import urlsplit
 
@@ -113,7 +113,7 @@ _DEVICES = frozenset(
     ["con", "prn", "aux", "nul"] + ["com%d" % i for i in range(1, 10)] + ["lpt%d" % i for i in range(1, 10)]
 )
 #: C0, DEL and C1: ESC, a newline and U+0085 among them.
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 #: How much of a value a reason quotes.
 _SHOWN_MAX = 60
 #: ``repr`` bounded in depth and entries: parsed YAML can alias itself into a huge value.
@@ -569,7 +569,7 @@ def _text_problem(name: str, value: Any, limit: int, required: bool = False) -> 
         return "%s must be text, not %s" % (name, shown(value))
     if len(value) > limit:
         return "%s is longer than %d characters" % (name, limit)
-    if _CONTROL.search(value):
+    if CONTROL.search(value):
         return "%s holds a control character: %s" % (name, shown(value))
     return ""
 
@@ -931,7 +931,7 @@ def check_result_url(url: Any) -> str:
     """
     if not isinstance(url, str) or not url:
         return "the URL must be non-empty text, not %s" % shown(url)
-    if _CONTROL.search(url) or any(ch.isspace() for ch in url):
+    if CONTROL.search(url) or any(ch.isspace() for ch in url):
         return "the URL %s holds whitespace or a control character" % shown(_diagnostic_url(url))
     try:
         parts = urlsplit(url)
@@ -1007,7 +1007,7 @@ def _strings_problem(data: Any) -> str:
             pending.extend(node.values())
         elif isinstance(node, list):
             pending.extend(node)
-        elif isinstance(node, str) and _CONTROL.search(node):
+        elif isinstance(node, str) and CONTROL.search(node):
             return "a string holds a control character: %s" % shown(node)
     return ""
 
@@ -1023,18 +1023,6 @@ def _workflow_problem(entry: Any) -> str:
     if not isinstance(entry.get("current"), bool):
         return "workflow %s: current must be true or false" % shown(entry.get("id"))
     return ""
-
-
-def _number_value(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
-def _finite(value: Any) -> bool:
-    """Whether a number is finite; an int too large for a float is not."""
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        return False
 
 
 def _result_fields_problem(entry: Dict[str, Any]) -> str:
@@ -1059,7 +1047,7 @@ def _result_fields_problem(entry: Dict[str, Any]) -> str:
     tokens = entry.get("tokens")
     if tokens is not None and (
         not isinstance(tokens, dict)
-        or not all(_number_value(value) or isinstance(value, bool) for value in tokens.values())
+        or not all(ws.is_number(value, finite=False) or isinstance(value, bool) for value in tokens.values())
     ):
         return "tokens must be null or a mapping of numbers"
     findings = entry.get("findings")
@@ -1070,8 +1058,7 @@ def _result_fields_problem(entry: Dict[str, Any]) -> str:
     run_time = entry.get("run_time")
     if run_time is not None and (
         not isinstance(run_time, dict)
-        or not _number_value(run_time.get("seconds"))
-        or not _finite(run_time["seconds"])
+        or not ws.is_number(run_time.get("seconds"))
         or run_time["seconds"] < 0
         or not isinstance(run_time.get("complete"), bool)
     ):
@@ -1080,19 +1067,20 @@ def _result_fields_problem(entry: Dict[str, Any]) -> str:
     if reviewer_runs is not None and (
         not isinstance(reviewer_runs, dict)
         or not isinstance(reviewer_runs.get("entries"), list)
-        or not all(_reviewer_row_ok(row) for row in reviewer_runs["entries"])
+        or not all(reviewer_row_ok(row) for row in reviewer_runs["entries"])
         or not isinstance(reviewer_runs.get("complete"), bool)
     ):
         return "reviewer_runs must be null or a mapping of entries and complete"
     return ""
 
 
-#: The stages a ``reviewer_runs`` row may name; ``project_metrics.REVIEW_STAGES``.
-_REVIEW_STAGES = ("review", "design_review")
+#: The stages whose events hold a review panel's runs, code review first.
+REVIEW_STAGES = ("review", "design_review")
 
 
-def _reviewer_row_ok(row: Any) -> bool:
-    if not isinstance(row, dict) or row.get("stage") not in _REVIEW_STAGES:
+def reviewer_row_ok(row: Any) -> TypeGuard[Dict[str, Any]]:
+    """Whether a ``reviewer_runs.entries`` row is ``{stage, role, runs, ids}`` as written."""
+    if not isinstance(row, dict) or row.get("stage") not in REVIEW_STAGES:
         return False
     role, runs, ids = row.get("role"), row.get("runs"), row.get("ids")
     return (
@@ -1186,13 +1174,30 @@ class StateRead(NamedTuple):
     stored: FrozenSet[str] = frozenset()
 
 
-def _parse_state(raw: bytes, project_id: str) -> Tuple[Optional[Dict[str, Any]], str]:
-    if len(raw) > STATE_CAP:
-        return None, "%s is larger than %d bytes" % (STATE_FILE, STATE_CAP)
+#: What ``json_of`` says is wrong with a file, after the caller's name for it.
+NOT_JSON, NOT_MAPPING = "is not valid JSON", "is not a mapping"
+
+
+def json_of(raw: bytes, mapping: bool = True) -> Tuple[Any, str]:
+    """``(data, problem)`` of a file's bytes: ``(None, NOT_JSON)`` when they are not UTF-8 JSON.
+
+    With ``mapping``, data that is not a mapping is ``(None, NOT_MAPPING)``.
+    """
     try:
         data = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):
-        return None, "%s is not valid JSON" % STATE_FILE
+        return None, NOT_JSON
+    if mapping and not isinstance(data, dict):
+        return None, NOT_MAPPING
+    return data, ""
+
+
+def _parse_state(raw: bytes, project_id: str) -> Tuple[Optional[Dict[str, Any]], str]:
+    if len(raw) > STATE_CAP:
+        return None, "%s is larger than %d bytes" % (STATE_FILE, STATE_CAP)
+    data, problem = json_of(raw, mapping=False)
+    if problem:
+        return None, "%s %s" % (STATE_FILE, problem)
     problem = validate_state(data, project_id)
     if problem:
         return None, "%s: %s" % (STATE_FILE, problem)
@@ -1315,10 +1320,9 @@ class ActiveRead(NamedTuple):
 def _parse_active(raw: bytes) -> Tuple[Optional[Dict[str, Any]], str]:
     if len(raw) > STATE_CAP:
         return None, "%s is larger than %d bytes" % (ACTIVE_FILE, STATE_CAP)
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError):
-        return None, "%s is not valid JSON" % ACTIVE_FILE
+    data, problem = json_of(raw, mapping=False)
+    if problem:
+        return None, "%s %s" % (ACTIVE_FILE, problem)
     problem = validate_active(data)
     if problem:
         return None, "%s: %s" % (ACTIVE_FILE, problem)

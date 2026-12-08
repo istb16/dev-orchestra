@@ -25,6 +25,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import config as config_mod
 from . import config_policy as policy_mod
+from . import judge_common
 from . import ledger as ledger_mod
 from . import units as units_mod
 from . import workspace as ws
@@ -560,26 +561,11 @@ def store(workspace: ws.Workspace, record: Record, written_text: str) -> Dict[st
 # --------------------------------------------------------------------------- running the judge
 
 
-def _failure_detail(result: Any) -> str:
-    lines = (result.stderr or result.stdout or "").strip().splitlines()
-    return lines[-1] if lines else "exit code %s" % result.exit_code
-
-
 def _note(status: str, detail: str) -> str:
     return "note: units judge %s: %s; the plan is as the architect wrote it" % (
         status.replace("_", " "),
         detail,
     )
-
-
-def _run_status(result: Any, answer: Optional[Dict[str, Any]]) -> str:
-    if result.ok:
-        return "ok" if answer is not None else "unparsed"
-    if result.stalled:
-        return "stalled"
-    if result.timed_out:
-        return "timed_out"
-    return "failed"
 
 
 def _architect_summary(current: Optional[Sequence[Unit]], error: str) -> Dict[str, Any]:
@@ -622,7 +608,7 @@ def judge_plan(
     try:
         return _judge(loaded, workspace, book, plan_text, resumed, spec)
     except Exception as exc:
-        error = redact("%s: %s" % (type(exc).__name__, exc))
+        error = judge_common.error_text(exc)
         record = Record(
             "failed",
             note=_note("failed", error),
@@ -695,68 +681,27 @@ def _judge(
 
     # The attempt is spent: from here on a failure is one the judge ran for.
     try:
-        timeout = config_mod.run_timeout(loaded, UNITS_JUDGE_ROLE).seconds
-        token = book.begin(UNITS_JUDGE_ROLE, {"provider": name, "resumed": resumed}, deadline=timeout)
-    except Exception as exc:
-        error = redact("%s: %s" % (type(exc).__name__, exc))
-        return plan_text, record("failed", _note("failed", error), problems=[error], attempted=True)
-
-    closed = False
-    try:
-        result = provider.run(
-            prompt,
-            MODE_REVIEW,
+        seat = judge_common.run_seat(
+            loaded,
             workspace.root,
-            spec.get("model"),
-            timeout=timeout,
-            options=spec.get("options"),
-            idle_timeout=config_mod.idle_timeout(loaded, MODE_REVIEW).seconds,
+            book,
+            UNITS_JUDGE_ROLE,
+            provider,
+            spec,
+            prompt,
+            begin_detail={"provider": name, "resumed": resumed},
+            head={"provider": name},
+            parse=parse_answer,
         )
-        usage = result.usage.to_dict() if result.invoked else None
-        if usage is not None:
-            book.record_usage(UNITS_JUDGE_ROLE, usage)
-        answer = parse_answer(result.stdout) if result.ok else None
-        status = _run_status(result, answer)
-        model = result.resolved.display if result.resolved else None
-        duration = round(result.duration, 2)
-        closed = True
-        book.end(
-            token,
-            "ok" if result.ok else ("stalled" if result.stalled else "failed"),
-            {
-                "provider": name,
-                "model": model,
-                "judge_status": status,
-                "duration_seconds": duration,
-                "billed_tokens": result.usage.billed_tokens,
-            },
-            charged_seconds=result.duration - result.suspended,
-            suspended_seconds=result.suspended,
-        )
-    except Exception as exc:
-        error = redact("%s: %s" % (type(exc).__name__, exc))
-        if not closed:
-            closed = True
-            try:
-                book.end(token, "failed", {"provider": name, "judge_status": "failed", "error": error})
-            except Exception:
-                pass  # the record below must still say the attempt was spent
-        return plan_text, record("failed", _note("failed", error), problems=[error], attempted=True)
-    finally:
-        # Left by what ``except Exception`` does not catch (KeyboardInterrupt):
-        # still closed, and the interrupt goes on.
-        if not closed:
-            closed = True
-            try:
-                book.end(token, "failed", {"provider": name, "judge_status": "failed"})
-            except Exception:
-                pass
+    except judge_common.SeatFailed as exc:
+        return plan_text, record("failed", _note("failed", exc.error), problems=[exc.error], attempted=True)
 
+    answer, status = seat.parsed, seat.status
     run_fields: Dict[str, Any] = {
-        "model": model,
-        "usage": usage,
-        "duration": duration,
-        "warnings": result.warnings,
+        "model": seat.model,
+        "usage": seat.usage,
+        "duration": seat.duration,
+        "warnings": seat.result.warnings,
         "attempted": True,
     }
     if status == "unparsed":
@@ -764,7 +709,7 @@ def _judge(
             status, _note(status, "the answer was not the JSON object asked for"), **run_fields
         )
     if answer is None:
-        detail = redact(_failure_detail(result))
+        detail = redact(judge_common.failure_detail(seat.result))
         return plan_text, record(status, _note(status, detail), problems=[detail], **run_fields)
     verdict = _apply(answer, plan_text, current, previous, settings, known)
     if verdict.text == plan_text and verdict.status == "ok" and verdict.outcome == OUTCOME_APPLIED:
