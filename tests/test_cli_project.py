@@ -667,9 +667,7 @@ class TestMetrics(_Case):
             },
         )
         tasks = {task["id"]: task["metrics"] for task in self.payload("project", "show")["tasks"]}
-        self.assertEqual(
-            tasks["b"], dict(pm.NO_METRICS.as_json(), workflows=1, reviewers_complete=True)
-        )
+        self.assertEqual(tasks["b"], dict(pm.NO_METRICS.as_json(), workflows=1, reviewers_complete=True))
         self.assertEqual(tasks["c"]["unread"], ["demo.c-1"])
         for key in ("priced", "tokens_complete", "run_time_complete", "reviewers_complete"):
             self.assertFalse(tasks["c"][key], key)
