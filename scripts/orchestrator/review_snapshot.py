@@ -76,12 +76,12 @@ def create_snapshot(
     patterns = list(DEFAULT_EXCLUDE if exclude is None else exclude)
     context_on = context_mod.surrounding_mode(surrounding) == "enclosing"
 
-    head, frozen_tree, tree, previous_tree, revisions, strategy = _revisions(
+    head, frozen_tree, tree, previous_tree, previous_head, revisions, strategy = _revisions(
         workspace, root, base, incremental, context_on, recheck, tested
     )
 
     tracked, withheld, suppressed, diff, strategy = _tracked_diff(
-        workspace, root, revisions, strategy, head, patterns, include_untracked, previous_tree
+        workspace, root, revisions, strategy, head, patterns, include_untracked, previous_tree, previous_head
     )
 
     untracked_diff, untracked, untracked_withheld = _untracked_diff(
@@ -188,6 +188,8 @@ class _Revisions(NamedTuple):
     tree: str
     #: The tree of the reviewed round this one narrows to, "" for the whole change.
     previous_tree: str
+    #: The commit that reviewed round saw: "" when it had none, None when not recorded.
+    previous_head: Optional[str]
     revisions: List[str]
     strategy: str
 
@@ -242,7 +244,13 @@ def _revisions(
             % reason
         )
     tree = frozen_tree if wanted else ""
-    previous_tree = _reviewed_tree(workspace, base) if wanted and not recheck else ""
+    previous_tree = ""
+    previous_head: Optional[str] = None
+    if wanted and not recheck:
+        # One read of the previous round's metadata gives both the tree and its head.
+        previous_meta = workspace.read_snapshot_meta()
+        previous_tree = _reviewed_tree(workspace, base, previous_meta)
+        previous_head = _recorded_head(previous_meta)
     if previous_tree and tree and previous_tree != tree:
         revisions = [previous_tree, tree]
         strategy = "git diff <previous round> <now>"
@@ -250,7 +258,8 @@ def _revisions(
         revisions = [base or "HEAD"]
         strategy = "git diff %s" % revisions[0]
         previous_tree = ""
-    return _Revisions(head, frozen_tree, tree, previous_tree, revisions, strategy)
+        previous_head = None
+    return _Revisions(head, frozen_tree, tree, previous_tree, previous_head, revisions, strategy)
 
 
 class _TrackedDiff(NamedTuple):
@@ -272,6 +281,7 @@ def _tracked_diff(
     patterns: List[str],
     include_untracked: bool,
     previous_tree: str,
+    previous_head: Optional[str] = None,
 ) -> _TrackedDiff:
     """Diff the tracked change between ``revisions``, less what is withheld or not under review.
 
@@ -284,8 +294,14 @@ def _tracked_diff(
     tracked, listed_code, listed_err = _numstat(root, revisions, patterns)
     # A nested repository or worktree nothing ignores is in both trees as a
     # gitlink, where round 1's untracked pass never listed it: it is no part
-    # of the change, not even a path the risk check reads (#414).
-    nested = _untracked_gitlinks(root, revisions) if previous_tree else set()
+    # of the change, not even a path the risk check reads (#414). The previous
+    # head is the commit that round saw, and a submodule deleted since then is
+    # kept. So is a gitlink with a change below it: its exclusion would hide
+    # those files too (#454).
+    nested: "set[str]" = set()
+    if previous_tree:
+        nested = _untracked_gitlinks(root, revisions, previous_head)
+        nested = {link for link in nested if not _changed_below(link, tracked)}
     if nested:
         tracked = [entry for entry in tracked if entry.get("path") not in nested]
     if previous_tree and include_untracked:
@@ -648,7 +664,15 @@ def snapshot_tree(workspace: ws.Workspace) -> str:
     return str(meta.get("tree") or meta.get("tested_tree") or "")
 
 
-def _reviewed_tree(workspace: ws.Workspace, base: Optional[str] = None) -> str:
+def _recorded_head(meta: Dict[str, Any]) -> Optional[str]:
+    """The commit a round saw, "" when it had none, None when none is recorded or it is no string."""
+    recorded = meta.get("head")
+    return recorded if isinstance(recorded, str) else None
+
+
+def _reviewed_tree(
+    workspace: ws.Workspace, base: Optional[str] = None, meta: Optional[Dict[str, Any]] = None
+) -> str:
     """The tree of the previous round, if narrowing to it is safe.
 
     Three conditions, and all of them are about the reviewer rather than the
@@ -671,15 +695,15 @@ def _reviewed_tree(workspace: ws.Workspace, base: Optional[str] = None) -> str:
     base (see :func:`same_base`), including no base at all, means the same
     change.
     """
-    meta = workspace.read_snapshot_meta()
-    tree = str(meta.get("tree") or "")
+    recorded = workspace.read_snapshot_meta() if meta is None else meta
+    tree = str(recorded.get("tree") or "")
     if not ws.is_tree_id(tree):
         return ""  # none kept, or not a full hex id: never passed to git as a revision
-    if not same_base(workspace.root, meta, base):
+    if not same_base(workspace.root, recorded, base):
         return ""
     consolidated = ws.read_json(workspace.consolidated_json_path, {}) or {}
     reviewed = str((consolidated.get("snapshot") or {}).get("sha256") or "")
-    if not reviewed or reviewed != str(meta.get("sha256") or ""):
+    if not reviewed or reviewed != str(recorded.get("sha256") or ""):
         return ""
     return tree if accepted_findings(consolidated) else ""
 
@@ -993,13 +1017,21 @@ def _not_under_review(
 _GITLINK_MODE = "160000"
 
 
-def _untracked_gitlinks(root: str, revisions: Sequence[str]) -> "set[str]":
+def _untracked_gitlinks(root: str, revisions: Sequence[str], previous_head: Optional[str]) -> "set[str]":
     """Gitlinks the diff between ``revisions`` changes that the user does not track.
 
-    A gitlink in ``HEAD`` or in the index is a submodule the user tracks, and
-    stays part of the change. One in neither is a nested repository or
-    worktree that ``ws.write_tree`` picked up because nothing ignores it --
-    what round 1's untracked pass leaves out (``_list_untracked``).
+    A gitlink in ``HEAD``, in the index or in ``previous_head`` (the commit
+    the previous round recorded) is a submodule the user tracks, or tracked
+    until this round deleted it, and stays part of the change. One in none of
+    them is a nested repository or worktree that ``ws.write_tree`` picked up
+    because nothing ignores it -- what round 1's untracked pass leaves out
+    (``_list_untracked``). A type change between a gitlink and a file is not
+    one: the file side is content to review.
+
+    When ``previous_head`` is ``None`` (not recorded) or names no commit git
+    can still list, nothing is left out: a ``Subproject commit`` line is
+    noise, a lost deletion is not. An empty one is a round 1 with no commit
+    yet, which tracked nothing.
     """
     code, raw, _ = ws.git_bytes(["diff", "--raw", "-z", "--no-renames", *revisions, "--"], root)
     if code != 0:
@@ -1009,13 +1041,26 @@ def _untracked_gitlinks(root: str, revisions: Sequence[str]) -> "set[str]":
     # Each record is a ``:old new sha sha status`` header and then its path.
     for header, name in zip(fields[::2], fields[1::2], strict=False):
         modes = header.decode("ascii", "replace").lstrip(":").split()[:2]
-        if _GITLINK_MODE in modes and name:
+        if _GITLINK_MODE in modes and all(mode in (_GITLINK_MODE, "000000") for mode in modes) and name:
             links.add(_decode_name(name))
     if not links:
         return links
+    if previous_head is None or (previous_head and not ws.is_tree_id(previous_head)):
+        return set()
     known = _listed_paths(root, ["ls-files", "-z"])
     known |= _listed_paths(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD"])
+    if previous_head:
+        code, out, _ = ws.git_bytes(["ls-tree", "-r", "-z", "--name-only", previous_head], root)
+        if code != 0:
+            return set()
+        known |= {_decode_name(raw) for raw in out.split(b"\0") if raw}
     return links - known
+
+
+def _changed_below(link: str, tracked: Sequence[Dict[str, Any]]) -> bool:
+    """Whether a changed entry, or the name a rename came from, lies below the gitlink ``link``."""
+    names = (entry.get(key) for entry in tracked for key in ("path", "previous"))
+    return any(str(name).startswith(link + "/") for name in names if name)
 
 
 def _parse_numstat(out: str) -> "List[tuple[Optional[int], Optional[int], str, str]]":
