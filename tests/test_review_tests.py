@@ -629,7 +629,9 @@ class TestStartBeforeTests(IsolatedCase):
         unlink = os.unlink
 
         def refuse_the_diff(path, *args, **kwargs):
-            if os.path.abspath(path) == os.path.abspath(workspace.snapshot_path):
+            # samefile, not a string compare: CI temp paths reach here through
+            # links (macOS /var) or short names (Windows RUNNER~1).
+            if os.path.exists(path) and os.path.samefile(path, workspace.snapshot_path):
                 raise PermissionError("in use")
             return unlink(path, *args, **kwargs)
 
