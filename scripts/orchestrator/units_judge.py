@@ -844,7 +844,10 @@ def _dropped_files(
     for entry in wanted:
         if entry in missing or any(_covers(path, entry) for path in covering):
             continue
-        matched = [file for file in known or () if _matches(entry, file)]
+        if any(units_mod.ends_with_short_name(other, entry) for other in wanted):
+            matched = [entry] if entry in (known or ()) else []
+        else:
+            matched = [file for file in known or () if _matches(entry, file)]
         if not matched or not all(any(_covers(path, file) for path in covering) for file in matched):
             missing.append(entry)
     return missing
@@ -853,18 +856,16 @@ def _dropped_files(
 def _covers(path: str, entry: str) -> bool:
     """Whether the proposed ``path`` names everything the planned ``entry`` does.
 
-    Equal; or, for a literal ``entry``: a short name ``path`` ends with
-    (``units.ends_with_short_name``), ``path`` a glob matching it, a directory
-    holding it, or ``.`` (the whole tree). A glob ``entry`` is covered only by
-    the same glob: whether another names all it does is left to the known
-    files.
+    Equal; or, for a literal ``entry``: ``path`` a glob matching it, a
+    directory holding it, or ``.`` (the whole tree). A glob ``entry`` is
+    covered only by the same glob, and a short name (``config.py``) is not
+    covered by a longer path ending with it (``src/config.py``): whether
+    another names all they do is left to the known files.
     """
     if path == entry:
         return True
     if units_mod.is_glob(entry):
         return False
-    if units_mod.ends_with_short_name(path, entry):
-        return True
     if units_mod.is_glob(path):
         return fnmatch.fnmatchcase(entry, path)
     directory = path.rstrip("/")

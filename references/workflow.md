@@ -1292,7 +1292,11 @@ orchestrator/config files, so a config change the reviewers never saw is still
 visible.
 
 Before merging, run `workflow check-accepted <PR head>`. It passes (exit 0)
-only when that revision's tree is exactly the accepted one. A branch updated
+only when that revision's tree is exactly the accepted one, apart from files
+under this workflow's folder (`<workspace.dir>/workflows/<id>`): the
+acceptance record is written there, so committing a tracked workspace would
+otherwise fail the check. A project config file, a Project definition and
+any other file under the workspace still count. A branch updated
 with main, rebased, or changed in any other way exits 1 and lists the files
 that differ: present them to the user and, on their yes, accept again. Exit 8
 means nothing was accepted in this workflow: ask.

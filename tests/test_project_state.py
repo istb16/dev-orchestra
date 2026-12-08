@@ -37,6 +37,11 @@ def entry(n: int = 1, started: str = T2, current: bool = True, task_id: str = "t
     return dict({"id": "p.%s-%d" % (task_id, n), "started_at": started, "current": current}, **extra)
 
 
+def reserved(n: int = 1, **extra: Any) -> Dict[str, Any]:
+    """An entry as ``project task start`` writes it: its workflow may not exist yet."""
+    return entry(n, reserved=True, **extra)
+
+
 def record(decided: Optional[Dict[str, Any]] = None, *workflows: Dict[str, Any]) -> Dict[str, Any]:
     return {"workflows": list(workflows), "decision": decided, "decision_history": [], "results": []}
 
@@ -254,7 +259,11 @@ class TestReadyAfterAResume(unittest.TestCase):
         found = self.derive(self.rec(), {"p.t-1": view(in_flight=["implementer"], stalled=["implementer"])})
         self.assertEqual(found.shown, "ready")
         self.assertTrue(found.next_command)
-        self.assertTrue(any("dev-orchestra --workflow p.t-1 status" in note for note in found.notes))
+        self.assertIn(
+            "workflow p.t-1 has implementer in flight with no recent activity (a stopped run, or one far "
+            "past its deadline); dev-orchestra --workflow p.t-1 status clears those whose process is gone",
+            found.notes,
+        )
 
     def test_a_live_old_stage_holds_it_back(self):
         found = self.derive(self.rec(), {"p.t-1": view(in_flight=["implementer"])})
@@ -410,22 +419,30 @@ class TestNotStarted(unittest.TestCase):
     def test_candidates(self):
         cases = {
             "running, linked after the decision": (
-                record(decision("confirmed", T1), entry(started=T2)),
+                record(decision("confirmed", T1), reserved(started=T2)),
                 True,
             ),
-            "running, linked at the decision": (record(decision("confirmed", T2), entry(started=T2)), True),
-            "draft": (record(None, entry()), True),
-            "a fresh send-back's new entry": (record(decision("sent-back", T1), entry(started=T2)), True),
+            "running, linked at the decision": (
+                record(decision("confirmed", T2), reserved(started=T2)),
+                True,
+            ),
+            "draft": (record(None, reserved()), True),
+            "a fresh send-back's new entry": (record(decision("sent-back", T1), reserved(started=T2)), True),
             "ready (entry before the decision)": (
-                record(decision("confirmed", T3), entry(started=T2)),
+                record(decision("confirmed", T3), reserved(started=T2)),
                 False,
             ),
-            "on-hold": (record(decision("held", T1), entry()), False),
-            "rejected": (record(decision("rejected", T1), entry()), False),
-            "done": (record(decision("accepted", T1), entry()), False),
-            "a stale send-back": (record(decision("sent-back", T3), entry(started=T2)), False),
-            "reported": (record(decision("confirmed", T1), entry(reported_at=T3)), False),
+            "on-hold": (record(decision("held", T1), reserved()), False),
+            "rejected": (record(decision("rejected", T1), reserved()), False),
+            "done": (record(decision("accepted", T1), reserved()), False),
+            "a stale send-back": (record(decision("sent-back", T3), reserved(started=T2)), False),
+            "reported": (record(decision("confirmed", T1), reserved(reported_at=T3)), False),
             "no entry": (record(decision("confirmed", T1)), False),
+            "attached by link": (record(decision("confirmed", T1), entry(started=T2)), False),
+            "a marker that is not true": (
+                record(decision("confirmed", T1), entry(started=T2, reserved=1)),
+                False,
+            ),
         }
         for name, (rec, expected) in cases.items():
             with self.subTest(case=name):
@@ -439,18 +456,18 @@ class TestNotStarted(unittest.TestCase):
         }
         for name, bad in cases.items():
             with self.subTest(case=name):
-                rec = record(bad, entry())
+                rec = record(bad, reserved())
                 self.assertEqual(self.candidates(t=rec), {"t": "p.t-1"})
                 found = one(ps.derive(project(task("t")), state(t=rec), {}))
                 self.assertEqual(found.state, "draft")
                 self.assertTrue(any("the decision is ignored" in note for note in found.notes))
 
     def test_two_marked_current_give_the_last(self):
-        rec = record(decision("confirmed", T1), entry(1), entry(2))
+        rec = record(decision("confirmed", T1), reserved(1), reserved(2))
         self.assertEqual(self.candidates(t=rec), {"t": "p.t-2"})
 
     def test_a_hand_started_id(self):
-        rec = record(decision("confirmed", T1), dict(entry(), id="issue-436"))
+        rec = record(decision("confirmed", T1), dict(reserved(), id="issue-436"))
         self.assertEqual(self.candidates(t=rec), {"t": "issue-436"})
 
     def test_a_running_task_gets_the_note_and_hint(self):
@@ -593,6 +610,17 @@ class TestChangedSinceConfirmed(unittest.TestCase):
         rec = self.with_history(resumed, confirmed, held, resumed)
         self.assertIs(self.found(rec, edited), False)
         self.assertIs(self.found(rec, self.FILE), True)
+
+    def test_only_a_confirmation_resume_or_hold_sets_the_hash(self):
+        """confirm, edit, then reject (or send back, or accept): the edit is still unconfirmed."""
+        edited = self.FILE + b"more\n"
+        confirmed = self.hashed("confirmed")
+        for kind in ("rejected", "sent-back", "accepted"):
+            with self.subTest(kind=kind):
+                later = self.hashed(kind, edited, at=T2)
+                rec = self.with_history(later, confirmed, later)
+                self.assertIs(self.found(rec, edited), True)
+                self.assertIs(self.found(rec, self.FILE), False)
 
     def test_a_resume_of_a_draft_that_was_rejected(self):
         rejected = self.hashed("rejected", at=T2)

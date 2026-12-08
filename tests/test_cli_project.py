@@ -15,7 +15,7 @@ from helpers import IsolatedCase, has_git, make_dir_link, remove_link, run_cli
 from test_project_metrics import account, copy_tokens
 from test_project_workflows import dead_pid, in_flight_entry, snapshot
 
-from orchestrator import activity, atomic_file, cli_project
+from orchestrator import activity, atomic_file, cli_project, project_guide
 from orchestrator import config as config_mod
 from orchestrator import ledger as ledger_mod
 from orchestrator import project_metrics as pm
@@ -201,6 +201,36 @@ class TestTaskNew(_Case):
         with mock.patch.object(store, "write_task", side_effect=atomic_file.Raced("x")):
             self.assertIn("appeared", self.refused("project", "task", "new", "r"))
 
+    def test_a_dependency_too_long_with_the_project_id_is_refused(self):
+        dependency = "d" * (store.PAIR_MAX - len("demo") + 1)
+        self.assertEqual(store.task_id_problem(dependency), "")
+        err = self.refused("project", "task", "new", "t", "--depends-on", dependency)
+        self.assertIn("--depends-on: ", err)
+        self.assertIn("longer than %d characters together" % store.PAIR_MAX, err)
+
+    def test_a_project_holding_the_most_tasks_takes_no_more(self):
+        with mock.patch.object(store, "MAX_TASKS", 2):
+            self.new("a")
+            self.new("b")
+            err = self.refused("project", "task", "new", "c")
+        self.assertIn("Project demo already has 2 tasks, the most it can hold; nothing was written", err)
+        self.assertFalse(os.path.lexists(self.paths().task_file("demo", "c")))
+
+    def test_an_unreadable_task_counts_toward_the_most(self):
+        self.new("a")
+        self.write_task_file("demo", "u.md", "no front matter\n")
+        with mock.patch.object(store, "MAX_TASKS", 2):
+            err = self.refused("project", "task", "new", "c")
+        self.assertIn("Project demo already has 2 tasks, the most it can hold; nothing was written", err)
+        self.assertFalse(os.path.lexists(self.paths().task_file("demo", "c")))
+
+    def test_a_project_one_below_the_most_takes_one_more(self):
+        self.new("a")
+        self.write_task_file("demo", "u.md", "no front matter\n")
+        with mock.patch.object(store, "MAX_TASKS", 3):
+            self.new("c")
+        self.assertTrue(os.path.lexists(self.paths().task_file("demo", "c")))
+
     def test_a_project_that_cannot_take_a_task(self):
         paths = self.paths()
         project_file = paths.project_file("demo")
@@ -382,7 +412,20 @@ class TestListAndShow(_Case):
         subjects = sorted(entry["subject"] for entry in payload["unreadable"])
         self.assertEqual(subjects, ["state.json", "tasks/bad.md"])
         self.assertTrue(payload["drift"])
-        self.ok("project", "show")
+        lines = self.ok("project", "show").splitlines()
+        start = lines.index("Unreadable:")
+        self.assertEqual(
+            lines[start : start + 7],
+            [
+                "Unreadable:",
+                "  tasks/bad.md: no front matter: the first line must be ---",
+                "  state.json: state.json is not valid JSON",
+                "Drift:",
+                "  missing_dependency t: task t depends on z, which is not defined",
+                "    add tasks/z.md, or remove z from depends_on in tasks/t.md",
+                project_guide.POINTER,
+            ],
+        )
         self.ok("project", "list")
 
     def test_list_agrees_with_show(self):
@@ -468,6 +511,11 @@ class TestListAndShow(_Case):
         active = self.payload("project", "show")["active"]
         self.assertIsNone(active["record"])
         self.assertIn("project-active.json", active["problem"])
+        # The text says so too, under Unreadable:, with no absolute path.
+        lines = self.ok("project", "show").splitlines()
+        start = lines.index("Unreadable:")
+        self.assertEqual(lines[start + 1], "  project-active.json is not valid JSON")
+        self.assertEqual(self.payload("project", "show")["unreadable"], [])
 
 
 #: One code review round's panel, as ``Ledger.end`` records it.
@@ -662,7 +710,7 @@ class TestMetrics(_Case):
         self.write_state(
             "demo",
             {
-                "b": task_state({"kind": "confirmed", "at": T1}, entry("demo", "b", 1)),
+                "b": task_state({"kind": "confirmed", "at": T1}, entry("demo", "b", 1, reserved=True)),
                 "c": task_state({"kind": "confirmed", "at": T1}, entry("demo", "c", 1, reported_at=T3)),
             },
         )
@@ -681,8 +729,8 @@ class TestMetrics(_Case):
             {
                 "c": task_state(
                     {"kind": "confirmed", "at": T1},
-                    entry("demo", "c", 1, current=False),
-                    entry("demo", "c", 2),
+                    entry("demo", "c", 1, current=False, reserved=True),
+                    entry("demo", "c", 2, reserved=True),
                 )
             },
         )
@@ -805,7 +853,9 @@ class TestNotStarted(_Case):
         except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
             self.skipTest("cannot make a link here: %s" % exc)
         self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
-        self.write_state("demo", {"t": task_state({"kind": "confirmed", "at": T1}, entry("demo", "t"))})
+        self.write_state(
+            "demo", {"t": task_state({"kind": "confirmed", "at": T1}, entry("demo", "t", reserved=True))}
+        )
         task, show, listed = self.shown()
         self.assertEqual(task["state"], "running")
         view = task["workflow"]
@@ -813,6 +863,15 @@ class TestNotStarted(_Case):
         self.assertTrue(any("reached through a link" in note for note in task["notes"]))
         self.assertNotIn("missing_workflow", self.kinds(show))
         self.assertEqual(listed["drift"], len(show["drift"]))
+
+    def test_a_linked_workflow_that_is_deleted_is_drift(self):
+        """``link`` attaches a workflow that exists: its folder going missing is never "not started"."""
+        self.write_state("demo", {"t": task_state({"kind": "confirmed", "at": T1}, entry("demo", "t"))})
+        task, show, listed = self.shown()
+        self.assertEqual(task["state"], "running")
+        self.assertFalse(task["workflow"]["not_started"])
+        self.assertEqual(self.kinds(show), ["missing_workflow"])
+        self.assertEqual(listed["drift"], 1)
 
     def test_a_deleted_workflow_is_still_drift_when_not_a_candidate(self):
         cases = {
@@ -871,6 +930,26 @@ class TestChangedSinceConfirmed(_Case):
         task, text = self.shown()
         self.assertIs(task["changed_since_confirmed"], True)
         self.assertEqual(task["state"], "ready")
+        self.assertIn("      " + self.LINE, text.splitlines())
+
+    def test_a_rejection_after_an_edit_is_not_the_confirmed_file(self):
+        self.init("demo")
+        self.new("t")
+        confirmed = self.hashed("confirmed")
+        path = self.paths().task_file("demo", "t")
+        with open(path, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write("more\n")
+        rejected = dict(self.hashed("rejected"), at=T2)
+        record = task_state(rejected)
+        record["decision_history"] = [confirmed, rejected]
+
+        def mutate(state: Dict[str, Any]) -> None:
+            state["tasks"]["t"] = record
+
+        store.update_state(self.paths(), "demo", mutate)
+        task, text = self.shown()
+        self.assertEqual(task["state"], "rejected")
+        self.assertIs(task["changed_since_confirmed"], True)
         self.assertIn("      " + self.LINE, text.splitlines())
 
     def test_rejected_from_draft(self):
@@ -1050,7 +1129,7 @@ class TestReadOnly(_Case):
             "demo",
             {
                 "e": task_state({"kind": "confirmed", "at": T1}, entry("demo", "e")),
-                "m": task_state({"kind": "confirmed", "at": T1}, entry("demo", "m")),
+                "m": task_state({"kind": "confirmed", "at": T1}, entry("demo", "m", reserved=True)),
             },
         )
 

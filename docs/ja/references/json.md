@@ -1,4 +1,4 @@
-<!-- translated-from: references/json.md sha256:ec65e06ff0182c2db8cf9edeeafedc24a12e2aa1678b8edc9590c76d182c1880 -->
+<!-- translated-from: references/json.md sha256:8085098123bc94d8b98246f3c8adc0680859a4eb689ea311d868d59f99c84ac8 -->
 
 > この文書は [references/json.md](../../../references/json.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -527,7 +527,7 @@ Object.
 | `tokens` | object | `tokens show --json` が出すもの。 |
 | `optimization` | object | 次の `review run` が決めること。`review run` と同じ。修正だけの再レビューのラウンドでは、`conditional` に `when: re-review` の記録が入ります。[ラウンドが必要としないロール](reviews.md#roles-a-round-does-not-need) を参照。 |
 | `tiers` | object | `implementer` と `review_fixer`: その工程の直前の実行が記録した `tier_choice` -- `tier`（ティア名。role 本来のモデルなら `null`）、`source`（`auto`、`explicit`、`off`）、`reason`（表示用）、`cause`（`light`、`retry`、`size`、`risk`、`doubt`、`caller`。数えるときはこちら） -- 。その実行が記録しなかったときは（`light` tier も `--tier` もない、または `optimization.auto_tier: false`）`null`。 |
-| `acceptance` | object or null | 受け入れが記録されていなければ `null`。記録されていれば（`workflow accept`）記録 -- `tree`、`head`、`accepted_at`、`note`、`reviewed`、`tested`。[`workflow accept`](#workflow-accept) と同じ -- に、`matches_working_tree`（`true`、`false`、git が比べられないかサブモジュールの中に編集があれば `null`）と `changed_since`（そのあと変わったファイル。一致すれば `[]`、比べられなければ `null`）に加え、`dirty_submodules`（中に未コミットまたは未追跡の変更があるサブモジュール。なければ `[]`、git が調べられなければ `null`）を加えたもの。サブモジュールの中の編集はどの tree にも入らないので、そのとき一致は不明（`null`）になります。差があると確かなときは `false` のままです。 |
+| `acceptance` | object or null | 受け入れが記録されていなければ `null`。記録されていれば（`workflow accept`）記録 -- `tree`、`head`、`accepted_at`、`note`、`reviewed`、`tested`。[`workflow accept`](#workflow-accept) と同じ -- に、`matches_working_tree`（`true`、`false`、git が比べられないかサブモジュールの中に編集があれば `null`）と `changed_since`（そのあと変わったファイル。このワークフローのフォルダ（`<workspace.dir>/workflows/<id>`）の下のものは除きます。一致すれば `[]`、比べられなければ `null`）に加え、`dirty_submodules`（中に未コミットまたは未追跡の変更があるサブモジュール。なければ `[]`、git が調べられなければ `null`）を加えたもの。サブモジュールの中の編集はどの tree にも入らないので、そのとき一致は不明（`null`）になります。差があると確かなときは `false` のままです。 |
 | `workflow` | string | ワークフロー。 |
 | `also_active` | list of strings | この作業ツリーで動いているように見えるほかのワークフロー。 |
 
@@ -703,12 +703,12 @@ Object. 受け入れが記録されていなければ何も出しません（exi
 
 | キー | 型 | 意味 |
 | --- | --- | --- |
-| `matches` | boolean | `<rev>` の tree id が受け入れたものとちょうど同じか（exit 0。違えば exit 1）。 |
+| `matches` | boolean | `<rev>` の tree id が受け入れたものとちょうど同じか、違いがこのワークフローのフォルダ（`<workspace.dir>/workflows/<id>`）の下だけか（exit 0。違えば exit 1）。プロジェクトの設定ファイルと、ワークスペースのそのほかのファイルの違いは、違いとして数えます。 |
 | `rev` | string | 渡したリビジョン。 |
 | `rev_tree` | string | その tree id。 |
 | `accepted_tree` | string | 受け入れた tree id。 |
 | `accepted_at` | string | 受け入れた時刻。 |
-| `files` | list of strings or null | 違うファイル。すべて、エスケープして並べます。一致すれば `[]`、git が並べられなければ `null`。 |
+| `files` | list of strings or null | このワークフローのフォルダの外で違うファイル。すべて、エスケープして並べます。一致すれば `[]`、git が並べられなければ `null`。 |
 | `workflow` | string | ワークフロー。 |
 
 <a id="summary"></a>

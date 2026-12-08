@@ -169,13 +169,30 @@ class TestClock(unittest.TestCase):
         assert verdict is not None
         self.assertEqual(verdict.code, 2)
         self.assertIn("check the clock", verdict.message)
-        verdict = decide.clock_verdict(decision("confirmed", T0), entry(reported_at=T2), earlier)
+        verdict = decide.clock_verdict(decision("confirmed", T0), entry(started=T0, reported_at=T2), earlier)
         assert verdict is not None
         self.assertEqual(verdict.code, 2)
         self.assertIn("is reported at %s" % T2, verdict.message)
 
+    def test_a_link_later_than_now_is_a_clock_problem(self):
+        """Not "the same second": the clock went back after the workflow was linked."""
+        earlier = "2026-12-01T23:59:59Z"
+        verdict = decide.clock_verdict(decision("confirmed", T0), entry(started=T2), earlier)
+        assert verdict is not None
+        self.assertEqual(verdict.code, 2)
+        self.assertEqual(
+            verdict.message,
+            "workflow p.t-1 is linked at %s, later than now; check the clock and try again after %s"
+            % (T2, T2),
+        )
+        self.assertNotIn("same second", verdict.message)
+        self.assertIsNone(decide.clock_verdict(decision("confirmed", T0), entry(started="later"), earlier))
+
+    def test_a_link_in_the_same_second_as_now_is_allowed(self):
+        self.assertIsNone(decide.clock_verdict(decision("confirmed", T0), entry(started=T2), T2))
+
     def test_a_malformed_report_time_is_passed_over(self):
-        self.assertIsNone(decide.clock_verdict(None, entry(reported_at="later"), T1))
+        self.assertIsNone(decide.clock_verdict(None, entry(started=T0, reported_at="later"), T1))
 
 
 class TestNotes(unittest.TestCase):

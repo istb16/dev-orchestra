@@ -89,18 +89,6 @@ def _record_value(
     return None
 
 
-def _claimed(found: common.Loaded) -> Tuple[Optional[Dict[str, Any]], str]:
-    """The active record this task holds now, as read before the decision, and why it could not be read."""
-    try:
-        read = store.read_active(found.paths)
-    except Exception as exc:  # reported with the release
-        return None, str(exc)
-    record = read.record
-    if record is None or (record["project"], record["task"]) != (found.project.id, found.task.id):
-        return None, read.problem
-    return record, ""
-
-
 def _release(found: common.Loaded, claimed: Tuple[Optional[Dict[str, Any]], str], notes: List[str]) -> bool:
     """Release the claimed record only: a newer record of this task (another claim) is left as it is."""
     project_id, task_id = found.project.id, found.task.id
@@ -182,7 +170,7 @@ def _decide(args: argparse.Namespace, command: str) -> int:
     if problem:
         return common.refuse(2, "the decision cannot be recorded: %s" % problem)
     written: List[Dict[str, Any]] = []
-    claimed = _claimed(found) if command in _RELEASES else (None, "")
+    claimed = common.claimed_active(found) if command in _RELEASES else (None, "")
 
     def mutate(state: Dict[str, Any]) -> None:
         stored = common.task_record(state, task_id)

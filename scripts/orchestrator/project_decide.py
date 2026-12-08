@@ -130,7 +130,7 @@ def to_state_problem(
 def clock_verdict(
     decision: Optional[Mapping[str, Any]], current: Optional[Mapping[str, Any]], now: str
 ) -> Optional[run.Verdict]:
-    """A refusal when ``now`` is before the decision or the current report; None to go on.
+    """A refusal when ``now`` is before the decision, the current link or its report; None to go on.
 
     Equal times are allowed.
     """
@@ -139,6 +139,13 @@ def clock_verdict(
             2,
             "the decision is recorded at %s, later than now; check the clock and try again after %s"
             % (decision["at"], decision["at"]),
+        )
+    started = current.get("started_at") if current is not None else None
+    if state_mod.is_stamp(started) and now < str(started):
+        return run.stop(
+            2,
+            "workflow %s is linked at %s, later than now; check the clock and try again after %s"
+            % (state_mod.plain(current.get("id") if current is not None else None), started, started),
         )
     reported = current.get("reported_at") if current is not None else None
     if state_mod.is_stamp(reported) and now < str(reported):

@@ -165,7 +165,12 @@ def is_task_hash(value: Any) -> bool:
 
 
 def _hash_since_confirmed(record: Mapping[str, Any]) -> Optional[str]:
-    """The last valid ``task_hash`` from the last ``confirmed`` or ``resumed`` entry on, or None."""
+    """The last valid ``task_hash`` from the last ``confirmed`` or ``resumed`` entry on, or None.
+
+    Only a ``confirmed``, ``resumed`` or ``held`` entry's hash counts: a
+    rejection, a send-back or an acceptance made after an edit does not make
+    the edited file the confirmed one.
+    """
     history = record.get("decision_history")
     if not isinstance(history, list):
         return None
@@ -178,7 +183,11 @@ def _hash_since_confirmed(record: Mapping[str, Any]) -> Optional[str]:
         return None
     found = None
     for entry in history[confirmed[-1] :]:
-        if isinstance(entry, dict) and is_task_hash(entry.get("task_hash")):
+        if (
+            isinstance(entry, dict)
+            and entry.get("kind") in ("confirmed", "resumed", "held")
+            and is_task_hash(entry.get("task_hash"))
+        ):
             found = entry["task_hash"]
     return found
 
@@ -322,8 +331,9 @@ def _stored_state(decision: Optional[Dict[str, Any]], current: Optional[Dict[str
 def not_started_candidates(project: store.Project, state_read: store.StateRead) -> Dict[str, str]:
     """The defined tasks whose current workflow may simply not have run yet: task id -> workflow id.
 
-    The entry ``current_entry`` picks, when it has no ``reported_at`` and
-    the task is ``draft``, or ``running`` with a valid decision and the
+    The entry ``current_entry`` picks, when ``project task start`` reserved
+    it (``reserved: true``; a ``link`` never does), it has no
+    ``reported_at`` and the task is ``draft``, or ``running`` with a valid decision and the
     entry linked at or after it. A ``ready``, ``on-hold``, ``rejected``,
     ``done`` or ``awaiting-acceptance`` task, and a sent-back task whose
     entry predates the send-back, is never one: its missing workflow is
@@ -335,7 +345,12 @@ def not_started_candidates(project: store.Project, state_read: store.StateRead) 
     for task_id in sorted(project.tasks):
         record = tasks_state.get(task_id) or {}
         current, _ = current_entry(record)
-        if current is None or "reported_at" in current or not isinstance(current.get("id"), str):
+        if (
+            current is None
+            or current.get("reserved") is not True
+            or "reported_at" in current
+            or not isinstance(current.get("id"), str)
+        ):
             continue
         raw_decision = record.get("decision")
         decision = raw_decision if not decision_problem(raw_decision) else None
@@ -493,9 +508,9 @@ def derive(
                     )
                 elif seen is not None and seen.stalled_stages:
                     notes.append(
-                        "workflow %s has %s left in flight by a stopped run; "
-                        "dev-orchestra --workflow %s status clears them"
-                        % (workflow_id, _stages(seen.stalled_stages), workflow_id)
+                        "workflow %s has %s in flight with no recent activity (a stopped run, or one "
+                        "far past its deadline); dev-orchestra --workflow %s status clears those whose "
+                        "process is gone" % (workflow_id, _stages(seen.stalled_stages), workflow_id)
                     )
                 else:
                     notes.append(

@@ -139,6 +139,18 @@ def task_record(state: Dict[str, Any], task_id: str) -> Dict[str, Any]:
     return state["tasks"].setdefault(task_id, store.new_task_state())
 
 
+def claimed_active(found: Loaded) -> Tuple[Optional[Dict[str, Any]], str]:
+    """The active record this task holds now, as read before the write, and why it could not be read."""
+    try:
+        read = store.read_active(found.paths)
+    except Exception as exc:  # reported with the release
+        return None, str(exc)
+    record = read.record
+    if record is None or (record["project"], record["task"]) != (found.project.id, found.task.id):
+        return None, read.problem
+    return record, ""
+
+
 # --------------------------------------------------------------------------- paths in the output
 
 

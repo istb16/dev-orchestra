@@ -181,6 +181,49 @@ authors can find it.
 - A risk or units judge whose closing ledger write fails now writes it again
   as `failed` instead of leaving its run in flight, and an interrupt is no
   longer replaced by an error from that write.
+- The units judge no longer counts a short planned name (`config.py`) as
+  covered by a longer path ending with it (`src/config.py`). When the plan
+  lists both, the short name stands for the root file only; otherwise it is
+  covered only when every known file it matches is named, so a proposal that
+  leaves the root `config.py` out is kept.
+- `workflow check-accepted` and the `Accepted:` line of `status` now leave
+  files under the workspace folder out of the comparison. The acceptance
+  record is written there, so a tracked workspace read as changed right
+  after `workflow accept`, and committing it failed the merge gate. Project
+  config files still count.
+- A snapshot whose earlier diff cannot be removed now keeps git's reason for
+  not writing the tree in its error.
+- `agent list` and `agent show` show a budget that is not a number as
+  `[invalid]` instead of echoing it, and show control characters in the text
+  output as `?`.
+- `projects.dir` naming `<workspace.dir>/projects` is no longer reported as
+  `defined_twice` by `project show` and `project list`, with a hint to
+  delete the only definition.
+- `project task new` refuses (exit 2, nothing written) a Project that already
+  holds 500 tasks, and checks a `--depends-on` id's length together with the
+  project id, as it does the new task's.
+- `project show` lists an active record that cannot be read under
+  `Unreadable:` in its text, as `--json` already did.
+- `project task report` releases only the active record it held: a newer
+  claim of the same task, taken while it ran, is left as it is.
+- A workflow attached with `project task link` whose folder is then deleted
+  is `missing_workflow` drift, no longer "not started yet". Only an entry
+  `project task start` reserved (`reserved: true`) can be not started; an
+  entry `start` wrote before this release carries no marker, so if its
+  workflow has not run yet it shows as `missing_workflow` drift until it does.
+- A decision command run while the clock is behind the current workflow's
+  link time now says to check the clock, instead of "the same second".
+- Rejecting, sending back or accepting a task after its file was edited no
+  longer makes the edited file the confirmed one: `project show` still says
+  `changed since confirmed`.
+- The `project show` note on stages left in flight now says they have no
+  recent activity (a stopped run, or one far past its deadline) and that
+  `status` clears only those whose process is gone.
+- Hardening, with no change for valid data: a tree id read from a file is
+  passed to git only when it is a full hex id (and after
+  `--end-of-options`); the workspace `.gitignore` is created exclusively and
+  never written through a symlink; the `project` commands list the
+  workflows without reading each one's `state.json` in full.
 
 ## [1.5.0] - 2026-11-23
 

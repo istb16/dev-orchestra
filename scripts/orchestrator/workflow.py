@@ -222,12 +222,12 @@ def _meta(container: str, workflow: str) -> Dict[str, Any]:
     }
 
 
-def listing(container: str) -> List[Dict[str, Any]]:
-    """Every workflow in this container, most recently active first."""
+def names(container: str) -> List[str]:
+    """Every workflow id in this container, sorted, with nothing read from inside them."""
     root = workflows_dir(container)
     if not os.path.isdir(root):
         return []
-    entries = []
+    found = []
     for name in sorted(os.listdir(root)):
         if not os.path.isdir(os.path.join(root, name)):
             continue
@@ -235,7 +235,13 @@ def listing(container: str) -> List[Dict[str, Any]]:
             normalise(name)
         except WorkflowError:
             continue  # not ours; leave it alone rather than report it
-        entries.append(_meta(container, name))
+        found.append(name)
+    return found
+
+
+def listing(container: str) -> List[Dict[str, Any]]:
+    """Every workflow in this container, most recently active first."""
+    entries = [_meta(container, name) for name in names(container)]
     entries.sort(key=lambda entry: entry["last_activity_monotonic"], reverse=True)
     return entries
 

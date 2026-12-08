@@ -5,7 +5,8 @@ nothing could check before a merge that the merged code is what they were
 shown. ``workflow accept`` records the **git tree id** of the working tree: it
 depends only on file contents, so it stays the same through a commit, and
 ``workflow check-accepted <rev>`` passes only when ``<rev>``'s tree is exactly
-that one. A branch updated with main, rebased or changed in any other way
+that one, apart from the workspace folder (where the record itself is
+written). A branch updated with main, rebased or changed in any other way
 fails by design; the orchestrator presents the files and asks again.
 
 The record is attribution, not authentication. Like ``design approve``
@@ -21,7 +22,6 @@ a subdirectory work.
 
 from __future__ import annotations
 
-import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import review_snapshot, review_tests
@@ -33,9 +33,6 @@ STAGE = "workflow_acceptance"
 #: ``workflow check-accepted`` found no acceptance: ask the user. Apart from 1
 #: (the trees differ) and 2 (a usage or git error), in the style of 5 and 6.
 EXIT_NOT_ACCEPTED = 8
-
-#: A full git object id: SHA-1, or SHA-256 in a repository that uses it.
-HEX_ID = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 
 #: Paths printed in text before ``and N more``; ``--json`` lists them all.
 LIST_CAP = 20
@@ -64,8 +61,8 @@ class AcceptanceError(ValueError):
     """A value the acceptance commands refuse (exit 2); nothing is recorded."""
 
 
-def is_tree_id(value: Any) -> bool:
-    return isinstance(value, str) and bool(HEX_ID.match(value))
+#: Whether a value is a full hex object id (``workspace.is_tree_id``).
+is_tree_id = ws.is_tree_id
 
 
 def working_tree(root: str) -> str:
@@ -163,8 +160,12 @@ def shown(paths: Sequence[str]) -> List[str]:
 
 
 def reviewed_tree(workspace: ws.Workspace) -> str:
-    """The tree of the last review snapshot, or "" when it kept none (``review_snapshot.snapshot_tree``)."""
-    return review_snapshot.snapshot_tree(workspace)
+    """The tree of the last review snapshot, or "" when it kept none (``review_snapshot.snapshot_tree``).
+
+    A value that is not a full hex id is "" too: it is never passed to git.
+    """
+    tree = review_snapshot.snapshot_tree(workspace)
+    return tree if is_tree_id(tree) else ""
 
 
 def tested_tree(workspace: ws.Workspace) -> str:
@@ -172,12 +173,14 @@ def tested_tree(workspace: ws.Workspace) -> str:
 
     Only the newest: an older result with a tree says nothing about the tree
     the last tests ran on. Results carry a tree only with
-    ``review.start_before_tests`` on, so "" is the default outcome.
+    ``review.start_before_tests`` on, so "" is the default outcome. A value
+    that is not a full hex id is "" too: it is never passed to git.
     """
     events = review_tests.test_events(workspace)
     if not events:
         return ""
-    return str(events[-1].get("tree") or "")
+    tree = str(events[-1].get("tree") or "")
+    return tree if is_tree_id(tree) else ""
 
 
 def relation(workspace: ws.Workspace, accepted: str, other: str) -> Dict[str, Any]:
@@ -275,9 +278,12 @@ def current(workspace: ws.Workspace, state: Optional[Dict[str, Any]] = None) -> 
     With no acceptance nothing is written: no tree, no git call. With one,
     ``matches_working_tree`` is True or False, or None when git could not
     write or compare the tree, and ``changed_since`` the shown paths or None.
-    ``dirty_submodules`` lists the submodules with edits inside (None when git
-    could not check): those edits are in no tree, so a match is then unknown
-    (None), while a difference that is certain stays False with its files.
+    Paths under the workspace folder are left out (``outside_workspace``):
+    ``record`` itself rewrites ``state.json`` there, so a tracked workspace
+    differs right after the acceptance. ``dirty_submodules`` lists the
+    submodules with edits inside (None when git could not check): those edits
+    are in no tree, so a match is then unknown (None), while a difference that
+    is certain stays False with its files.
     """
     if state is None:
         state = workspace.read_state()
@@ -294,7 +300,8 @@ def current(workspace: ws.Workspace, state: Optional[Dict[str, Any]] = None) -> 
     elif tree:
         paths = diff_paths(workspace.root, accepted, tree)
         if paths is not None:
-            matches, changed = False, shown(paths)
+            outside = outside_workspace(workspace, paths)
+            matches, changed = not outside, shown(outside)
     if matches is True and (dirty is None or dirty):
         matches, changed = None, None  # edits inside a submodule are in no tree
     return dict(entry, matches_working_tree=matches, changed_since=changed, dirty_submodules=dirty)
@@ -345,15 +352,30 @@ def record(
     return entry, previous
 
 
-def check(root: str, entry: Dict[str, Any], rev_tree: str) -> Dict[str, Any]:
+def check(workspace: ws.Workspace, entry: Dict[str, Any], rev_tree: str) -> Dict[str, Any]:
     """Whether ``rev_tree`` is the accepted tree, and the paths that differ.
 
-    ``matches`` is id equality and nothing else. ``files`` is ``[]`` on a
-    match, the shown paths otherwise, or None when git could not list them --
-    still not a match.
+    ``matches`` is id equality, or a difference only under the workspace
+    folder (``outside_workspace``): committing the acceptance record changes
+    the tree. Project config files still count. ``files`` is ``[]`` on a
+    match, the shown paths outside the workspace otherwise, or None when git
+    could not list them -- still not a match.
     """
     accepted = str(entry["tree"])
     if rev_tree == accepted:
         return {"matches": True, "files": []}
-    paths = diff_paths(root, accepted, rev_tree)
-    return {"matches": False, "files": None if paths is None else shown(paths)}
+    paths = diff_paths(workspace.root, accepted, rev_tree)
+    if paths is None:
+        return {"matches": False, "files": None}
+    outside = outside_workspace(workspace, paths)
+    return {"matches": not outside, "files": shown(outside)}
+
+
+def outside_workspace(workspace: ws.Workspace, paths: Sequence[str]) -> List[str]:
+    """``paths`` without those under this workflow's folder (``review_snapshot.in_workspace``).
+
+    Only the folder the acceptance record is written in is left out. Shared
+    files (``current.json``, Project definitions and state) and other
+    workflows still count, so the merge gate cannot wave them through.
+    """
+    return [path for path in paths if not review_snapshot.in_workspace(path, workspace)]

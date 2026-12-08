@@ -628,6 +628,22 @@ class TestText(AgentCase):
             "  Candidates: tier:implementer.light (mock/large)\n", self.show("role:implementer", fast=True)
         )
 
+    def test_control_characters_are_shown_as_question_marks(self):
+        reviewer = {
+            "id": "m1",
+            "provider": "mock",
+            "role": "sec\x1b[31m",
+            "when": {"paths": ["a\x1b[31m/**"]},
+        }
+        self.write_project({"reviewers": [reviewer]})
+        line = self.lines(fast=True)["code-reviewer:m1"]
+        self.assertIn("sec?[31m", line)
+        self.assertNotIn("\x1b", line)
+        shown = self.show("code-reviewer:m1", fast=True)
+        self.assertIn("  Specialty: sec?[31m\n", shown)
+        self.assertIn("  When: paths a?[31m/**\n", shown)
+        self.assertNotIn("\x1b", shown)
+
     def test_instructions_read_as_status_reads_them(self):
         self.write_global(instructions={"architect": "Plan carefully."})
         (row,) = instructions.describe(self.loaded())
@@ -646,6 +662,13 @@ class TestUnknownId(AgentCase):
         code, _, err = self.call(cli_agent.cmd_agent_show, id="claude-generl", fast=True)
         self.assertEqual(code, 2)
         self.assertIn("code-reviewer:claude-general", err)
+
+    def test_control_characters_in_the_id_are_not_echoed(self):
+        config_mod.write_config_file(config_mod.global_config_path(), config_mod.default_config(), "global")
+        code, out, err = self.call(cli_agent.cmd_agent_show, id="a\x1b[31m", fast=True)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("unknown agent", err)
+        self.assertNotIn("\x1b", err)
 
     def test_a_secret_in_the_id_is_redacted(self):
         config_mod.write_config_file(config_mod.global_config_path(), config_mod.default_config(), "global")
@@ -764,6 +787,20 @@ class TestSecrets(AgentCase):
         self.assertIn("2 seats", err)
         self.assertNotIn(SECRET, err)
         self.assertNotIn(SECRET[::-1], err)
+
+    def test_a_budget_that_is_not_a_number_is_invalid(self):
+        self.write_global(budgets={"architect": CREDENTIAL})
+        self.assertEqual(self.agents(fast=True)["role:architect"]["budgets"]["architect"], "[invalid]")
+        text = "\n".join(self.outputs())
+        self.assertNotIn(SECRET, text)
+        self.assertIn("architect=[invalid]", self.show("role:architect", fast=True))
+
+    def test_a_bool_and_a_non_finite_budget_are_invalid(self):
+        for value in (True, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                self.write_global(budgets={"architect": value})
+                budgets = self.agents(fast=True)["role:architect"]["budgets"]
+                self.assertEqual(budgets["architect"], "[invalid]")
 
     def test_a_model_that_is_not_a_mapping_is_not_resolved(self):
         self.write_global(architect=mock_role(model="foo"))

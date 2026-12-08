@@ -17,7 +17,7 @@ from unittest import mock
 
 from helpers import IsolatedCase, has_git, present, run_cli
 
-from orchestrator import acceptance, approval
+from orchestrator import acceptance, approval, review_snapshot
 from orchestrator import workspace as ws
 
 CONFIG = ".dev-orchestra.yaml"
@@ -165,6 +165,15 @@ class TestReviewedRelation(AcceptanceCase):
         self.assertIn("--full", text)
         self.assertIn("review.incremental_rounds", text)
 
+    def test_a_tree_that_is_not_a_hex_id_is_unknown_and_not_passed_to_git(self):
+        meta = self.snapshot()
+        target = os.path.join(self.tmp, "x")
+        meta["tree"] = "--output=" + target
+        ws.write_json(self.workspace.snapshot_meta_path, meta)
+        self.assertEqual(acceptance.reviewed_tree(self.workspace), "")
+        self.assertEqual(self.reviewed()["state"], "unknown")
+        self.assertFalse(os.path.exists(target))
+
     def test_only_the_project_config_changed_is_orchestrator_only(self):
         self.snapshot()
         self.write(CONFIG, "version: 1\n")
@@ -241,6 +250,13 @@ class TestTestedRelation(AcceptanceCase):
         self.assertTrue(info["orchestrator_files"])
         self.assertTrue(all(path.startswith(".ai/") for path in info["orchestrator_files"]), info)
 
+    def test_a_tree_that_is_not_a_hex_id_is_unknown(self):
+        target = os.path.join(self.tmp, "x")
+        self.record_test("--output=" + target)
+        self.assertEqual(acceptance.tested_tree(self.workspace), "")
+        self.assertEqual(self.relation_to_tested(self.tree())["state"], "unknown")
+        self.assertFalse(os.path.exists(target))
+
     def test_only_the_newest_result_counts(self):
         tree = self.tree()
         self.record_test(tree)
@@ -310,6 +326,82 @@ class TestCurrent(AcceptanceCase):
         assert info is not None
         self.assertIsNone(info["matches_working_tree"])
 
+    def track_the_workspace(self):
+        self.workspace.record_event("implementer", "ok")
+        self.git("add", "-f", self.workspace.relative(self.workspace.dir))
+        self.git("commit", "-qm", "track the workspace")
+
+    def test_a_tracked_workspace_rewritten_by_the_acceptance_still_matches(self):
+        self.track_the_workspace()
+        entry, _ = self.accept()
+        self.assertNotEqual(self.tree(), entry["tree"])  # record() rewrote the tracked state.json
+        info = present(acceptance.current(self.workspace))
+        self.assertIs(info["matches_working_tree"], True)
+        self.assertEqual(info["changed_since"], [])
+        # Committing the record makes the commit's tree differ too: still a match.
+        self.commit_all("accepted")
+        head = acceptance.resolve_tree(self.root, "HEAD")
+        self.assertNotEqual(head, entry["tree"])
+        self.assertEqual(acceptance.check(self.workspace, entry, head), {"matches": True, "files": []})
+
+    def test_a_change_outside_the_workspace_is_listed_alone(self):
+        self.track_the_workspace()
+        entry, _ = self.accept()
+        self.write("app.py", "def add(a, b):\n    return a - b\n")
+        info = present(acceptance.current(self.workspace))
+        self.assertIs(info["matches_working_tree"], False)
+        self.assertEqual(info["changed_since"], ["app.py"])
+        self.commit_all("changed")
+        head = acceptance.resolve_tree(self.root, "HEAD")
+        self.assertEqual(
+            acceptance.check(self.workspace, entry, head), {"matches": False, "files": ["app.py"]}
+        )
+
+    def test_a_project_config_change_is_not_a_match(self):
+        self.track_the_workspace()
+        entry, _ = self.accept()
+        self.write(CONFIG, "version: 1\n")
+        info = present(acceptance.current(self.workspace))
+        self.assertIs(info["matches_working_tree"], False)
+        self.assertEqual(info["changed_since"], [CONFIG])
+        self.commit_all("config")
+        head = acceptance.resolve_tree(self.root, "HEAD")
+        self.assertEqual(acceptance.check(self.workspace, entry, head), {"matches": False, "files": [CONFIG]})
+
+    def test_shared_workspace_files_and_other_workflows_still_count(self):
+        self.track_the_workspace()
+        entry, _ = self.accept()
+        container = self.workspace.relative(self.workspace.container)
+        shared = [
+            container + "/current.json",
+            container + "/projects/demo/state.json",
+            container + "/workflows/other/state.json",
+        ]
+        for name in shared:
+            self.write(name, "{}\n")
+            self.git("add", "-f", name)
+        self.git("commit", "-qm", "shared workspace files")
+        # Once tracked they are in the working tree too, and status counts them.
+        info = present(acceptance.current(self.workspace))
+        self.assertIs(info["matches_working_tree"], False)
+        self.assertEqual(info["changed_since"], sorted(shared))
+        head = acceptance.resolve_tree(self.root, "HEAD")
+        self.assertEqual(
+            acceptance.check(self.workspace, entry, head), {"matches": False, "files": sorted(shared)}
+        )
+        self.assertEqual(acceptance.outside_workspace(self.workspace, shared), shared)
+
+    def test_a_backslash_in_a_name_is_not_a_separator(self):
+        dir_name = self.workspace.relative(self.workspace.dir)
+        container = self.workspace.relative(self.workspace.container)
+        sibling = dir_name + "\\outside.py"  # a file directly under workflows/, not in this workflow
+        self.assertFalse(review_snapshot.in_workspace(sibling, self.workspace))
+        self.assertTrue(review_snapshot.in_workspace(dir_name + "/state.json", self.workspace))
+        name = container + "\\x"
+        self.assertEqual(acceptance.outside_workspace(self.workspace, [name]), [name])
+        inside = dir_name + "/state.json"
+        self.assertEqual(acceptance.outside_workspace(self.workspace, [inside, "app.py"]), ["app.py"])
+
     def test_no_acceptance_writes_no_tree(self):
         with mock.patch.object(acceptance, "working_tree") as written:
             self.assertIsNone(acceptance.current(self.workspace))
@@ -377,10 +469,16 @@ class TestDiffPaths(AcceptanceCase):
         entry = {"tree": self.tree()}
         self.write("app.py", "changed\n")
         other = self.tree()
-        self.assertEqual(acceptance.check(self.root, entry, entry["tree"]), {"matches": True, "files": []})
-        self.assertEqual(acceptance.check(self.root, entry, other), {"matches": False, "files": ["app.py"]})
+        self.assertEqual(
+            acceptance.check(self.workspace, entry, entry["tree"]), {"matches": True, "files": []}
+        )
+        self.assertEqual(
+            acceptance.check(self.workspace, entry, other), {"matches": False, "files": ["app.py"]}
+        )
         with mock.patch.object(acceptance, "diff_paths", return_value=None):
-            self.assertEqual(acceptance.check(self.root, entry, other), {"matches": False, "files": None})
+            self.assertEqual(
+                acceptance.check(self.workspace, entry, other), {"matches": False, "files": None}
+            )
 
     def test_every_helper_runs_at_the_repository_root(self):
         """Called from elsewhere, each git call is still made at ``root``."""
@@ -516,6 +614,37 @@ class TestCheckAccepted(CommandCase):
             ),
             (True, "HEAD", accepted, accepted, []),
         )
+
+    def track_the_workspace(self):
+        self.workspace.record_event("implementer", "ok")
+        self.git("add", "-f", self.workspace.relative(self.workspace.dir))
+        self.git("commit", "-qm", "track the workspace")
+
+    def test_a_tracked_workspace_committed_after_accepting_matches(self):
+        self.track_the_workspace()
+        accepted = self.accept_json()["tree"]
+        self.commit_all("accepted")
+        code, out, err = self.check()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "matches the accepted tree %s\n" % accepted[:12])
+        code, payload, _ = self.check_json()
+        self.assertEqual(code, 0)
+        self.assertIs(payload["matches"], True)
+        self.assertEqual(payload["files"], [])
+        self.assertNotEqual(payload["rev_tree"], payload["accepted_tree"])
+
+    def test_a_tracked_workspace_with_a_changed_file_lists_only_that_file(self):
+        self.track_the_workspace()
+        self.cli_accept()
+        self.edit()
+        self.commit_all("changed")
+        code, out, _ = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual(out.splitlines(), ["differs from the accepted tree in 1 file(s):", "  app.py"])
+        code, payload, _ = self.check_json()
+        self.assertEqual(code, 1)
+        self.assertIs(payload["matches"], False)
+        self.assertEqual(payload["files"], ["app.py"])
 
     def test_an_untracked_file_left_out_of_the_commit_is_listed(self):
         self.edit()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 import unittest
 from typing import Any, ClassVar, Dict, List
 from unittest import mock
@@ -13,7 +14,7 @@ from helpers import IsolatedCase, has_git, run_cli
 
 from orchestrator import config as config_mod
 from orchestrator import review as review_mod
-from orchestrator import review_tests, round_progress
+from orchestrator import review_snapshot, review_tests, round_progress
 from orchestrator import workspace as ws
 
 FINDING = """## Finding
@@ -123,7 +124,21 @@ class TestTreeDiffPaths(unittest.TestCase):
         git.assert_called_once()
         args = git.call_args[0][0]
         self.assertEqual(args[:5], ["diff-tree", "-r", "--no-renames", "--name-only", "-z"])
+        self.assertEqual(args[5:], ["--end-of-options", "a" * 40, "b" * 40])
         return result
+
+    def test_an_id_that_is_not_hex_asks_no_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "x")
+            for a, b in (
+                ("--output=" + target, "b" * 40),
+                ("a" * 40, "--output=" + target),
+                ("a" * 40 + "\n",) * 2,
+            ):
+                with self.subTest(a=a, b=b), mock.patch.object(ws, "git_bytes") as git:
+                    self.assertIsNone(review_tests.tree_diff_paths(tmp, a, b))
+                git.assert_not_called()
+            self.assertFalse(os.path.exists(target))
 
     def test_paths_are_split_on_nul(self):
         self.assertEqual(self.paths(b"app.py\0dir/b c.py\0"), ["app.py", "dir/b c.py"])
@@ -154,6 +169,28 @@ class TestTreeDiffPaths(unittest.TestCase):
         )
         self.assertEqual(files, ["app.py", "caf\udce9.py"])
         self.assertEqual(orchestrator, [".ai/state.json", ".dev-orchestra.yaml"])
+
+
+class TestReviewedTree(unittest.TestCase):
+    """``review_snapshot._reviewed_tree``: the previous round's tree, used as a git revision."""
+
+    def reviewed(self, tree):
+        workspace = mock.Mock(root="repo", consolidated_json_path="c.json")
+        workspace.read_snapshot_meta.return_value = {"tree": tree, "sha256": "s"}
+        with (
+            mock.patch.object(review_snapshot, "same_base", return_value=True),
+            mock.patch.object(ws, "read_json", return_value={"snapshot": {"sha256": "s"}}),
+            mock.patch.object(review_snapshot, "accepted_findings", return_value=True),
+        ):
+            return review_snapshot._reviewed_tree(workspace)
+
+    def test_a_hex_id_is_kept(self):
+        self.assertEqual(self.reviewed("a" * 40), "a" * 40)
+
+    def test_anything_else_is_no_tree(self):
+        for tree in ("--output=x", "a" * 40 + "\n", "HEAD"):
+            with self.subTest(tree=tree):
+                self.assertEqual(self.reviewed(tree), "")
 
 
 TAKEN = "2026-01-01T00:00:04Z"
@@ -574,12 +611,36 @@ class TestStartBeforeTests(IsolatedCase):
         self.assertIn("git could not record the reviewed tree", err)
 
     def test_a_snapshot_git_cannot_write_the_tree_of_is_refused(self):
+        # The first snapshot: no earlier diff to remove.
+        self.assertFalse(os.path.isfile(self.cli_workspace().snapshot_path))
         failed = ws.WrittenTree("", "git add -A did not finish within 600 seconds")
         with mock.patch.object(ws, "write_tree_or_error", return_value=failed):
             code, _, err = run_cli("review", "snapshot")
         self.assertNotEqual(code, 0)
         self.assertIn("review.start_before_tests", err)
         # Why git could not, so a timeout is not mistaken for a broken repository (#443).
+        self.assertIn("did not finish within 600 seconds", err)
+
+    def test_an_earlier_diff_that_cannot_be_removed_keeps_the_git_reason(self):
+        self.start_round()
+        workspace = self.cli_workspace()
+        self.assertTrue(os.path.isfile(workspace.snapshot_path))
+        failed = ws.WrittenTree("", "git add -A did not finish within 600 seconds")
+        unlink = os.unlink
+
+        def refuse_the_diff(path, *args, **kwargs):
+            if os.path.abspath(path) == os.path.abspath(workspace.snapshot_path):
+                raise PermissionError("in use")
+            return unlink(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(ws, "write_tree_or_error", return_value=failed),
+            mock.patch.object(review_snapshot.os, "unlink", side_effect=refuse_the_diff),
+        ):
+            code, _, err = run_cli("review", "snapshot")
+        self.assertNotEqual(code, 0)
+        self.assertIn("could not be removed either", err)
+        self.assertIn("remove it before the next review run", err)
         self.assertIn("did not finish within 600 seconds", err)
 
     def test_a_failed_snapshot_leaves_no_earlier_diff_for_review_run(self):

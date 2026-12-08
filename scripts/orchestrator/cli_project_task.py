@@ -74,8 +74,11 @@ def _git_tree(root: str) -> Optional[int]:
     return None
 
 
-def _new_entry(wf_id: str, now: str) -> Dict[str, Any]:
-    entry = {"id": wf_id, "started_at": now, "current": True}
+def _new_entry(wf_id: str, now: str, reserved: bool = False) -> Dict[str, Any]:
+    """A current ``workflows[]`` entry; ``reserved`` (``start``) marks one whose workflow is not made yet."""
+    entry: Dict[str, Any] = {"id": wf_id, "started_at": now, "current": True}
+    if reserved:
+        entry["reserved"] = True
     problem = state_mod.workflow_entry_problem(entry)
     if problem:
         raise store.ProjectError(problem)
@@ -146,7 +149,7 @@ def cmd_project_task_start(args: argparse.Namespace) -> int:
         common.changed_check(current, record, "starting")
         if first:
             current["base_commit"] = base_commit
-        _append_current(current, _new_entry(wf_id, now))
+        _append_current(current, _new_entry(wf_id, now, reserved=True))
 
     failure = common.update(paths, project_id, mutate)
     if failure is not None:
@@ -396,12 +399,17 @@ def cmd_project_task_report(args: argparse.Namespace) -> int:
             raise store.ProjectError(problem)
         current_record.setdefault("results", []).append(result)
 
+    # Read before the write: only the claim held now is released, never a newer one.
+    claimed, unreadable = common.claimed_active(found)
     failure = common.update(paths, project_id, mutate)
     if failure is not None:
         return common.refuse(2, failure)
     released = False
     try:
-        released = store.release_active(paths, project_id, task_id) == "released"
+        if claimed is None and unreadable:
+            raise store.ProjectError(unreadable)
+        if claimed is not None:
+            released = store.release_active(paths, project_id, task_id, expected=claimed) == "released"
         if not released:
             notes.append(
                 "the active record is not held by %s/%s; it is left as it is" % (project_id, task_id)

@@ -520,7 +520,7 @@ Object.
 | `tokens` | object | What `tokens show --json` prints. |
 | `optimization` | object | What the next `review run` would decide, as in `review run`. A fix-only re-review round's `conditional` has records with `when: re-review` -- see [Roles a round does not need](reviews.md#roles-a-round-does-not-need). |
 | `tiers` | object | `implementer` and `review_fixer`: the `tier_choice` the stage's last run recorded -- `tier` (a tier name, or `null` for the role's own model), `source` (`auto`, `explicit` or `off`), `reason` (display text), `cause` (`light`, `retry`, `size`, `risk`, `doubt` or `caller`; what to count on) -- or `null` when that run recorded none (no `light` tier and no `--tier`, or `optimization.auto_tier: false`). |
-| `acceptance` | object or null | `null` when no acceptance is recorded; otherwise (`workflow accept`) the entry -- `tree`, `head`, `accepted_at`, `note`, `reviewed`, `tested`, as in [`workflow accept`](#workflow-accept) -- plus `matches_working_tree` (`true`, `false`, or `null` when git could not compare, or when a submodule has edits inside it, which are in no tree and so leave a match unknown), `changed_since` (the files changed since, `[]` when it matches, `null` when unknown) and `dirty_submodules` (the submodules with uncommitted or untracked changes inside, `[]` for none, `null` when git could not check them). |
+| `acceptance` | object or null | `null` when no acceptance is recorded; otherwise (`workflow accept`) the entry -- `tree`, `head`, `accepted_at`, `note`, `reviewed`, `tested`, as in [`workflow accept`](#workflow-accept) -- plus `matches_working_tree` (`true`, `false`, or `null` when git could not compare, or when a submodule has edits inside it, which are in no tree and so leave a match unknown), `changed_since` (the files changed since, those under this workflow's folder (`<workspace.dir>/workflows/<id>`) left out, `[]` when it matches, `null` when unknown) and `dirty_submodules` (the submodules with uncommitted or untracked changes inside, `[]` for none, `null` when git could not check them). |
 | `workflow` | string | The workflow. |
 | `also_active` | list of strings | Other workflows that look live in this working tree. |
 
@@ -679,12 +679,12 @@ Object. Nothing is printed when no acceptance is recorded (exit 8).
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `matches` | boolean | Whether `<rev>`'s tree id is exactly the accepted one (exit 0; otherwise exit 1). |
+| `matches` | boolean | Whether `<rev>`'s tree id is exactly the accepted one, or differs from it only under this workflow's folder (`<workspace.dir>/workflows/<id>`) (exit 0; otherwise exit 1). A project config file and any other file under the workspace still count. |
 | `rev` | string | The revision as given. |
 | `rev_tree` | string | Its tree id. |
 | `accepted_tree` | string | The accepted tree id. |
 | `accepted_at` | string | When it was accepted. |
-| `files` | list of strings or null | The files that differ, in full and escaped; `[]` on a match; `null` when git could not list them. |
+| `files` | list of strings or null | The files that differ outside this workflow's folder, in full and escaped; `[]` on a match; `null` when git could not list them. |
 | `workflow` | string | The workflow. |
 
 ### `summary`
