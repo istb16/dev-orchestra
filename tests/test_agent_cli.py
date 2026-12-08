@@ -317,11 +317,12 @@ class TestLive(AgentCase):
 
     def test_a_tier_and_a_judge_on_a_project_provider_warned_live(self):
         self.install("dynwarn", report=WARN_REPORT)
-        self.write_global(risk_judge={"provider": "mock"})
+        self.write_global(risk_judge={"provider": "mock"}, units_judge={"provider": "mock"})
         self.write_project(
             {
                 "architect": mock_role(model_tiers={"light": mock_role(provider="dynwarn")}),
                 "risk_judge": {"provider": "dynwarn"},
+                "units_judge": {"provider": "dynwarn"},
             }
         )
         refusals = policy_mod.project_provider_refusals(self.loaded())
@@ -329,6 +330,7 @@ class TestLive(AgentCase):
         for agent_id, label in (
             ("tier:architect.light", "architect.model_tiers.light"),
             ("judge:risk_judge", "risk_judge"),
+            ("judge:units_judge", "units_judge"),
         ):
             with self.subTest(agent=agent_id):
                 self.assertIn(refusals[label], found[agent_id]["enforcement"]["problems"])
@@ -428,6 +430,15 @@ class TestRefusals(AgentCase):
                 with self.subTest(fast=fast, agent=agent_id):
                     self.assertIn(message, found[agent_id]["enforcement"]["problems"])
                     self.assertIn(message, lines[agent_id])
+
+    def test_the_units_judge(self):
+        self.write_global(units_judge={"provider": "mock"})
+        self.write_project({"units_judge": {"provider": "mock", "options": {"args": ["--x"]}}})
+        message = policy_mod.project_raw_arg_refusals(self.loaded())["units_judge"]
+        for fast in (True, False):
+            with self.subTest(fast=fast):
+                self.assertIn(message, self.agents(fast=fast)["judge:units_judge"]["enforcement"]["problems"])
+                self.assertIn(message, self.lines(fast=fast)["judge:units_judge"])
 
 
 class TestSeatRefusals(AgentCase):
