@@ -47,7 +47,7 @@ from .cli_workflow import (
     _add_workflow_parsers,
 )
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 
 # --------------------------------------------------------------------------- parser
