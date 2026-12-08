@@ -182,6 +182,40 @@ def _merge_accounts(accounts: List[Dict[str, Any]]) -> Dict[str, Any]:
     return total
 
 
+def token_report_of(stored: Dict[str, Any]) -> Dict[str, Any]:
+    """``Ledger.token_report`` of a ledger already read: the account, plus how much of it is measured.
+
+    Pure. A hand-edited account can raise (``ValueError``, ``TypeError`` or
+    ``AttributeError``), as ``token_report`` always could.
+    """
+    stored = stored or {}
+    tokens = (stored.get("tokens") if stored else None) or {}
+    by_stage = {
+        stage: account
+        for stage, account in (tokens.get("by_stage") or {}).items()
+        if isinstance(account, dict)
+    }
+    by_label = {
+        label: account
+        for label, account in (tokens.get("by_label") or {}).items()
+        if isinstance(account, dict)
+    }
+    totals = _merge_accounts(list(by_stage.values()))
+    return {
+        "by_stage": by_stage,
+        "by_label": by_label,
+        "totals": totals,
+        # False means the sums are a floor: at least one CLI ran without
+        # reporting what it spent.
+        "complete": totals["runs"] > 0 and totals["runs"] == totals["measured_runs"],
+        # And this means the *money* is a floor, which is a separate thing:
+        # a CLI can report its tokens and no cost, as Codex does on every
+        # run, so a complete token total can sit beside a cost that omits
+        # one provider entirely.
+        "priced": totals["runs"] == 0 or totals["runs"] == totals["priced_runs"],
+    }
+
+
 def _carried_account(previous: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """The token account a reset hands on to the ledger that replaces it.
 
@@ -603,32 +637,7 @@ class Ledger:
         which refuses nothing. It only hid yesterday's numbers: reported from
         real use as "tokens show says no runs while state.json holds 446,430".
         """
-        stored = self._read() or {}
-        tokens = (stored.get("tokens") if stored else None) or {}
-        by_stage = {
-            stage: account
-            for stage, account in (tokens.get("by_stage") or {}).items()
-            if isinstance(account, dict)
-        }
-        by_label = {
-            label: account
-            for label, account in (tokens.get("by_label") or {}).items()
-            if isinstance(account, dict)
-        }
-        totals = _merge_accounts(list(by_stage.values()))
-        return {
-            "by_stage": by_stage,
-            "by_label": by_label,
-            "totals": totals,
-            # False means the sums are a floor: at least one CLI ran without
-            # reporting what it spent.
-            "complete": totals["runs"] > 0 and totals["runs"] == totals["measured_runs"],
-            # And this means the *money* is a floor, which is a separate thing:
-            # a CLI can report its tokens and no cost, as Codex does on every
-            # run, so a complete token total can sit beside a cost that omits
-            # one provider entirely.
-            "priced": totals["runs"] == 0 or totals["runs"] == totals["priced_runs"],
-        }
+        return token_report_of(self._read())
 
     def repeats(self, stage: str) -> int:
         return int((self.load().get("signatures") or {}).get(stage, {}).get("repeats", 0))

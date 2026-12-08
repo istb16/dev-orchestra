@@ -517,6 +517,7 @@ class TestProjectGuide(unittest.TestCase):
         "Reporting",
         "Human decisions",
         "Accepting",
+        "Reading the totals",
         "Refusals and stops",
     )
     #: Each phrase the guide quotes, and the modules whose source must still say it.

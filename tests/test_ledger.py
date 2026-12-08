@@ -514,6 +514,23 @@ class TestInFlightHeartbeat(LedgerCase):
         self.assertEqual(book.load()["attempts"], {"test": 1})
 
 
+class TestTokenReportOf(LedgerCase):
+    """The pure account behind ``token_report``, for a ledger already read."""
+
+    def test_matches_token_report(self):
+        book = self.book()
+        book.record_usage("implementer", {"billed_tokens": 1234, "cost_usd": 0.5, "measured": True})
+        book.record_usage("review", {"input_tokens": 10, "measured": False}, label="claude-reviewer")
+        self.assertEqual(
+            ledger_mod.token_report_of(self.workspace.read_state()["ledger"]), book.token_report()
+        )
+
+    def test_an_empty_ledger_has_no_runs(self):
+        report = ledger_mod.token_report_of({})
+        self.assertEqual(report["totals"]["runs"], 0)
+        self.assertEqual((report["complete"], report["priced"]), (False, True))
+
+
 class TestSummary(LedgerCase):
     def test_summary_reports_what_is_spent(self):
         book = self.book(test=3)

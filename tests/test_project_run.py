@@ -13,7 +13,7 @@ from unittest import mock
 
 from helpers import IsolatedCase, has_git, make_dir_link, remove_link
 
-from orchestrator import acceptance, execution_tree, units_run
+from orchestrator import acceptance, execution_tree, project_metrics, units_run
 from orchestrator import config as config_mod
 from orchestrator import project_run as run
 from orchestrator import project_state as state_mod
@@ -604,6 +604,98 @@ class TestResultCopy(_Case):
         entry, notes = self.copy()
         self.assertIsNone(entry["findings"])
         self.assertTrue(any("reached through a link" in note for note in notes))
+
+    def test_result_copy_records_run_time(self):
+        events = [
+            {"stage": "implementer", "charged_seconds": 12.5},
+            {"stage": "review", "charged_seconds": 3},
+            {"stage": "implementer", "charged_seconds": 4, "status": "abandoned"},
+        ]
+        self.put("state.json", {"events": events})
+        entry, notes = self.copy()
+        self.assertEqual(notes, [])
+        seconds, complete = project_metrics.run_time_of(events)
+        self.assertEqual(entry["run_time"], {"seconds": seconds, "complete": complete})
+        self.assertEqual(entry["run_time"], {"seconds": 15.5, "complete": False})
+        self.assertEqual(store._result_fields_problem(entry), "")
+        with self.subTest(case="oversize"):
+            with mock.patch.object(run, "WORKFLOW_STATE_CAP", 4):
+                entry, notes = self.copy()
+            self.assertIsNone(entry["run_time"])
+            self.assertTrue(any("run time" in note and "larger than" in note for note in notes))
+
+    def test_a_state_that_cannot_be_used_copies_nothing_from_it(self):
+        for label, content in (("invalid json", "{bad"), ("not a mapping", "[]")):
+            with self.subTest(case=label):
+                self.put("state.json", content)
+                entry, notes = self.copy()
+                self.assertIsNone(entry["tokens"])
+                self.assertIsNone(entry["run_time"])
+                self.assertIsNone(entry["reviewer_runs"])
+                [note] = [n for n in notes if "not copied" in n and "run time" in n]
+                self.assertIn("tokens, run time and reviewer runs", note)
+                self.assertNotIn("state.json state.json", note)
+
+    def test_a_ledger_that_raises_loses_only_the_tokens(self):
+        self.put("state.json", {"events": [{"stage": "implementer", "charged_seconds": 2}], "ledger": {}})
+        with mock.patch.object(run.ledger_mod, "token_report_of", side_effect=ValueError("bad")):
+            entry, notes = self.copy()
+        self.assertIsNone(entry["tokens"])
+        self.assertEqual(entry["run_time"], {"seconds": 2.0, "complete": True})
+        self.assertIsNotNone(entry["reviewer_runs"])
+        self.assertTrue(any("tokens of workflow" in n and "ValueError" in n for n in notes))
+
+    def test_no_state_records_no_run_time(self):
+        entry, _ = self.copy()
+        self.assertIsNone(entry["run_time"])
+        self.assertIsNone(entry["reviewer_runs"])
+
+    def test_result_copy_records_reviewer_runs(self):
+        events = [
+            {
+                "stage": "review",
+                "status": "ok",
+                "charged_seconds": 3,
+                "reviewers": [
+                    {"id": "sec-1", "role": "security", "status": "failed", "invoked": True},
+                    {"id": "gen-1", "status": "ok", "invoked": True},
+                    {"id": "gen-2", "role": "general", "status": "failed", "invoked": False},
+                ],
+            },
+            {"stage": "design_review", "status": "abandoned", "charged_seconds": 0},
+        ]
+        self.put("state.json", {"events": events})
+        reads = []
+        real = run._read_json
+
+        def counted(paths, parts, cap):
+            reads.append(parts[-1])
+            return real(paths, parts, cap)
+
+        with mock.patch.object(run, "_read_json", counted):
+            entry, notes = self.copy()
+        self.assertEqual(notes, [])
+        self.assertEqual(reads.count("state.json"), 1)
+        tally, complete = project_metrics.reviewer_runs_of(events)
+        self.assertEqual(
+            entry["reviewer_runs"], {"entries": project_metrics.reviewer_rows(tally), "complete": complete}
+        )
+        self.assertEqual(
+            entry["reviewer_runs"],
+            {
+                "entries": [
+                    {"stage": "review", "role": "general", "runs": 1, "ids": ["gen-1"]},
+                    {"stage": "review", "role": "security", "runs": 1, "ids": ["sec-1"]},
+                ],
+                "complete": False,
+            },
+        )
+        self.assertEqual(store._result_fields_problem(entry), "")
+        with self.subTest(case="oversize"):
+            with mock.patch.object(run, "WORKFLOW_STATE_CAP", 4):
+                entry, notes = self.copy()
+            self.assertIsNone(entry["reviewer_runs"])
+            self.assertTrue(any("reviewer runs" in note and "larger than" in note for note in notes))
 
     def test_the_starting_commit(self):
         entry, notes = self.copy(run.NOT_RECORDED)

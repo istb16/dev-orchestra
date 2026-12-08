@@ -468,8 +468,10 @@ class TestHistory(_Case):
     def test_a_send_back_records_the_reported_tree(self):
         wf_id = self.reported(accept=False)
         tree = self.task_record()["results"][-1]["tree"]
-        started = datetime.strptime(self.task_record()["workflows"][-1]["started_at"], "%Y-%m-%dT%H:%M:%SZ")
-        later = (started + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # One second past the report, which is never before the start: a send-back
+        # must come after the start and not before the report, however slow the run.
+        reported = datetime.strptime(self.task_record()["workflows"][-1]["reported_at"], "%Y-%m-%dT%H:%M:%SZ")
+        later = (reported + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         with mock.patch.object(ws, "utcnow", return_value=later):
             entry = self.payload(*self.decide("send-back"))["decision"]
         self.assertEqual((entry["tree"], entry["workflow"]), (tree, wf_id))
