@@ -8,7 +8,9 @@ skipped, since the defaults stand in for it.
 A current workflow that is not in the workspace is ``MISSING_WORKFLOW``,
 except for the exact ``(task, workflow)`` pairs the caller passes as
 ``exempt``: those ``project_state.not_started_candidates`` gives, a workflow
-``project task start`` linked that has not run yet.
+``project task start`` reserved (``reserved: true``) that has not run yet.
+A workflow attached with ``project task link`` existed when it was linked,
+so its folder going missing is always drift.
 """
 
 from __future__ import annotations
@@ -38,8 +40,8 @@ class Drift(NamedTuple):
 
 
 def listed_workflows(paths: store.Paths) -> Set[str]:
-    """The workflow ids in the workspace, for ``check``. Read-only."""
-    return {str(entry["workflow"]) for entry in workflow_mod.listing(paths.workspace)}
+    """The workflow ids in the workspace, for ``check``. Read-only; nothing inside them is read."""
+    return set(workflow_mod.names(paths.workspace))
 
 
 def unreadable(project: store.Project, state_read: store.StateRead) -> List[store.Unreadable]:
@@ -88,9 +90,12 @@ def _definition_place(paths: store.Paths, project: store.Project, state_read: st
     if paths.projects_dir is not None:
         try:
             copy = os.path.join(paths.state_dir(project.id), store.PROJECT_FILE)
+            definition = paths.project_file(project.id)
         except store.ProjectError:
             return found
-        if os.path.lexists(copy):
+        # projects.dir naming the workspace's own folder: the copy is the definition.
+        places = [os.path.normcase(os.path.realpath(path)) for path in (copy, definition)]
+        if places[0] != places[1] and os.path.lexists(copy):
             found.append(
                 Drift(
                     DEFINED_TWICE,

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 import unittest
+from unittest import mock
 
 from helpers import IsolatedCase
 
@@ -73,6 +75,50 @@ class TestIsNumber(IsolatedCase):
     def test_an_int_too_large_for_a_float_is_not_finite(self):
         self.assertFalse(ws.is_number(10**400))
         self.assertTrue(ws.is_number(10**400, finite=False))
+
+
+class TestIsTreeId(IsolatedCase):
+    def test_a_full_hex_id_matched_in_full(self):
+        for value in ("a" * 40, "0" * 64):
+            self.assertTrue(ws.is_tree_id(value), value)
+        for value in ("a" * 40 + "\n", "A" * 40, "a" * 39, "a" * 41, "--output=x", None, 5):
+            self.assertFalse(ws.is_tree_id(value), value)
+
+
+class TestEnsureIgnore(IsolatedCase):
+    def test_a_missing_file_is_written(self):
+        container = os.path.join(self.tmp, "box")
+        ws.ensure_ignore(container)
+        with open(os.path.join(container, ".gitignore"), "rb") as handle:
+            text = handle.read()
+        self.assertTrue(text.endswith(b"\n*\n"), text)
+        self.assertNotIn(b"\r", text)
+
+    def test_an_existing_file_is_never_overwritten(self):
+        container = os.path.join(self.tmp, "box")
+        os.makedirs(container)
+        gitignore = os.path.join(container, ".gitignore")
+        with open(gitignore, "w", encoding="utf-8") as handle:
+            handle.write("mine\n")
+        # Even when the check misses it, as one racing another writer would.
+        with (
+            mock.patch.object(ws.os.path, "exists", return_value=False),
+            mock.patch.object(ws.os.path, "lexists", return_value=False),
+        ):
+            ws.ensure_ignore(container)
+        with open(gitignore, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "mine\n")
+
+    def test_a_dangling_symlink_is_not_written_through(self):
+        container = os.path.join(self.tmp, "box")
+        os.makedirs(container)
+        target = os.path.join(self.tmp, "elsewhere")
+        try:
+            os.symlink(target, os.path.join(container, ".gitignore"))
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks cannot be created here")
+        ws.ensure_ignore(container)
+        self.assertFalse(os.path.exists(target))
 
 
 class TestEpochOf(IsolatedCase):

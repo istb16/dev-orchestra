@@ -168,7 +168,7 @@ def cmd_project_task_new(args: argparse.Namespace) -> int:
         return 2
     depends = _unique(args.depends_on)
     for dependency in depends:
-        problem = store.task_id_problem(dependency)
+        problem = store.pair_problem(project_id, dependency)
         if problem:
             _err("--depends-on: %s" % problem)
             return 2
@@ -191,6 +191,12 @@ def cmd_project_task_new(args: argparse.Namespace) -> int:
         return 2
     if task_id in project.tasks or task_id in unreadable_tasks or present:
         _err("task %s already exists in Project %s" % (task_id, project_id))
+        return 2
+    held = len(set(project.tasks) | unreadable_tasks)
+    if held >= store.MAX_TASKS:
+        _err(
+            "Project %s already has %d tasks, the most it can hold; nothing was written" % (project_id, held)
+        )
         return 2
     title = args.title if args.title is not None else task_id
     try:
@@ -345,7 +351,7 @@ def cmd_project_show(args: argparse.Namespace) -> int:
     if args.json:
         _emit_json(payload)
         return 0
-    for line in _show_lines(payload):
+    for line in _show_lines(payload, root):
         _out(line)
     _out(project_guide.POINTER)
     return 0
@@ -437,7 +443,7 @@ def _outcomes_line(outcomes: Dict[str, Any]) -> str:
     return line + "success rate %s%%" % format(rate * 100, ".0f")
 
 
-def _show_lines(payload: Dict[str, Any]) -> List[str]:
+def _show_lines(payload: Dict[str, Any], root: str) -> List[str]:
     title = plain(payload["title"]) or "(no title)"
     lines = ["Project %s: %s [%s]" % (payload["project"], title, payload["status"])]
     if payload["tasks"]:
@@ -457,11 +463,14 @@ def _show_lines(payload: Dict[str, Any]) -> List[str]:
             "  %s (%s): %s" % (plain(entry["task"]), entry["shown"], plain(entry["action"]))
             for entry in payload["waiting_on_human"]
         )
-    if payload["unreadable"]:
+    active_problem = payload["active"]["problem"]
+    if payload["unreadable"] or active_problem:
         lines.append("Unreadable:")
         lines.extend(
             "  %s: %s" % (plain(entry["subject"]), plain(entry["reason"])) for entry in payload["unreadable"]
         )
+        if active_problem:
+            lines.append("  %s" % plain(_relativise(active_problem, root)))
     if payload["drift"]:
         lines.append("Drift:")
         for entry in payload["drift"]:

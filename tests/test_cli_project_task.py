@@ -17,6 +17,7 @@ from helpers import IsolatedCase, has_git, make_dir_link, remove_link, remove_tr
 from test_project_run import dead_pid, in_flight_entry, live_record
 
 from orchestrator import acceptance
+from orchestrator import cli_project_common as common
 from orchestrator import config as config_mod
 from orchestrator import project_run as run
 from orchestrator import project_store as store
@@ -1049,6 +1050,25 @@ class TestReport(_Case):
         self.assertTrue(any("not held by demo/t1" in note for note in payload["notes"]))
         self.assertEqual(((self.active() or {})["task"], (self.active() or {})["taken_at"]), ("t2", before))
 
+    def test_a_newer_claim_of_the_same_task_is_left_as_it_is(self):
+        wf_id = self.started()
+        held = self.active() or {}
+        update = common.update
+
+        def then_claimed_again(*args: Any, **kwargs: Any) -> Optional[str]:
+            failure = update(*args, **kwargs)
+            store.write_active(self.paths(), {"project": "demo", "task": "t1", "workflow": wf_id})
+            return failure
+
+        with mock.patch.object(common, "update", side_effect=then_claimed_again):
+            payload = self.payload(*self.report())
+        self.assertFalse(payload["active_released"])
+        self.assertTrue(any("not held by demo/t1" in note for note in payload["notes"]))
+        newer = self.active()
+        assert newer is not None
+        self.assertEqual(newer["task"], "t1")
+        self.assertNotEqual(newer.get("claim"), held.get("claim"))
+
     def test_the_task_changed_between_the_read_and_the_write(self):
         self.started()
         stale = store.read_state(self.paths(), "demo", ["t1", "t2"])
@@ -1097,6 +1117,18 @@ class TestReport(_Case):
         self.assertEqual(code, 2)
         self.assertIn("another project command holds", err)
         self.assertEqual(files_under(self.project), before)
+
+    def test_an_unreadable_active_record_still_reports_with_a_warning(self):
+        self.started()
+        with open(self.paths().active_path(), "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        code, out, err = run_cli(*self.report("--json"))
+        self.assertEqual(code, 0, err)
+        self.assertFalse(json.loads(out)["active_released"])
+        self.assertIn("warning", err)
+        self.assertIn("delete", err)
+        self.assertIn(".ai/project-active.json", err)
+        self.assertEqual(len(self.task_record()["results"]), 1)
 
     def test_a_release_that_fails(self):
         self.started()

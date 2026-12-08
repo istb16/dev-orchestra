@@ -20,7 +20,7 @@ class TestBoard(_Case):
         self.write_state(
             "demo",
             {
-                "b": task_state({"kind": "confirmed", "at": T1}, entry("demo", "b", 1)),
+                "b": task_state({"kind": "confirmed", "at": T1}, entry("demo", "b", 1, reserved=True)),
                 "c": task_state({"kind": "confirmed", "at": T1}, entry("demo", "c", 1, reported_at=T3)),
             },
         )
@@ -54,7 +54,7 @@ class TestBoard(_Case):
         self.write_state(
             "demo",
             {
-                "b": task_state({"kind": "confirmed", "at": T1}, entry("demo", "b", 1)),
+                "b": task_state({"kind": "confirmed", "at": T1}, entry("demo", "b", 1, reserved=True)),
                 "c": task_state({"kind": "confirmed", "at": T1}, entry("demo", "c", 1, reported_at=T3)),
                 "d": task_state({"kind": "confirmed", "at": T1}, shared),
                 "e": task_state(None),

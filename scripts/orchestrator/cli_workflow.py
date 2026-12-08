@@ -252,7 +252,7 @@ def cmd_workflow_accept(args: argparse.Namespace) -> int:
 
 
 def cmd_workflow_check_accepted(args: argparse.Namespace) -> int:
-    """Exit 0 only when ``<rev>``'s tree is exactly the accepted one.
+    """Exit 0 only when ``<rev>``'s tree is the accepted one, apart from this workflow's folder.
 
     1 when it differs (the files listed), 2 for a revision that names no
     tree, 8 with no acceptance recorded -- stdout then empty, with or
@@ -274,7 +274,7 @@ def cmd_workflow_check_accepted(args: argparse.Namespace) -> int:
             "no acceptance recorded for workflow %s: ask the user, then workflow accept" % workspace.workflow
         )
         return acceptance_mod.EXIT_NOT_ACCEPTED
-    result = acceptance_mod.check(root, entry, rev_tree)
+    result = acceptance_mod.check(workspace, entry, rev_tree)
     files = result["files"]
     code = 0 if result["matches"] else 1
     if args.json:

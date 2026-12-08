@@ -83,6 +83,15 @@ def is_int(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+#: A full git object id: SHA-1, or SHA-256 in a repository that uses it.
+HEX_ID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
+
+
+def is_tree_id(value: Any) -> bool:
+    """Whether ``value`` is a full hex object id, matched in full: safe to pass to git as a revision."""
+    return isinstance(value, str) and bool(HEX_ID.fullmatch(value))
+
+
 def is_number(value: Any, finite: bool = True) -> TypeGuard[Union[int, float]]:
     """Whether a recorded value is a number. ``True`` is an ``int``, and is not.
 
@@ -581,12 +590,20 @@ def ensure_ignore(container: str) -> None:
 
     One ignore file for the container, so every workflow under it -- and
     every Project's local state -- is covered by the file the project has
-    already seen.
+    already seen. An existing one is never written, a symlink included even
+    when it points nowhere: the file is created exclusively, not followed.
     """
     os.makedirs(container, exist_ok=True)
     gitignore = os.path.join(container, ".gitignore")
-    if not os.path.exists(gitignore):
-        with open(gitignore, "w", encoding="utf-8", newline="\n") as handle:
+    if not os.path.lexists(gitignore):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        for name in ("O_NOFOLLOW", "O_BINARY"):
+            flags |= getattr(os, name, 0)
+        try:
+            descriptor = os.open(gitignore, flags, 0o666)
+        except FileExistsError:
+            return
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(
                 "# Working artifacts produced by dev-orchestra.\n"
                 "# Delete this file if you would rather commit them for team visibility.\n"

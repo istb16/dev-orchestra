@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional
 from . import agent_registry as registry
 from . import config_policy as policy_mod
 from . import doctor, summary
+from . import project_state as state_mod
 from . import workspace as ws
 from .cli_args import _add_command_group, _add_json_flag
 from .cli_common import _emit_json, _err, _load_lenient, _out
@@ -46,6 +47,11 @@ COPY_MARK = " (from %s)" % summary.DESIGN_PANEL_SOURCES["code"]
 def _text(value: Any) -> str:
     """``value`` redacted, or ``[invalid]`` when it is not a string."""
     return ws.redact(value) if isinstance(value, str) else INVALID
+
+
+def _safe(line: str) -> str:
+    """``line`` with each control character shown as ``?`` (``project_state.plain``, uncut)."""
+    return state_mod.CONTROL.sub("?", line)
 
 
 def _provider_name(agent: registry.Agent) -> str:
@@ -321,7 +327,10 @@ def describe(
         "permission": agent.permission,
         "enforcement": enforcement_for(loaded, agent, spec, probes, fast, found),
         "timeout": {"seconds": agent.timeout.seconds, "source": agent.timeout.source},
-        "budgets": dict(agent.budgets),
+        "budgets": {
+            key: value if value is None or ws.is_number(value) else INVALID
+            for key, value in agent.budgets.items()
+        },
         "instructions": {
             "present": agent.instructions.present,
             "chars": agent.instructions.chars,
@@ -350,7 +359,7 @@ def list_line(described: Described) -> str:
     if permission == registry.READ_ONLY:
         permission += ": %s" % enforcement_text(payload["enforcement"])
     line = "  ".join([payload["id"], payload["does"], _model_text(payload), payload["specialty"], permission])
-    return line + described.marks + (COPY_MARK if payload.get("from_code_panel") else "")
+    return _safe(line + described.marks + (COPY_MARK if payload.get("from_code_panel") else ""))
 
 
 def _candidate_text(candidate: Dict[str, Any]) -> str:
@@ -388,7 +397,7 @@ def show_lines(described: Described) -> List[str]:
         fields.append(("Origin", "%s%s" % (payload["origin"], copied)))
     if "of" in payload:
         fields.append(("Of", payload["of"]))
-    return [payload["id"], *("  %s: %s" % field for field in fields)]
+    return [_safe(line) for line in [payload["id"], *("  %s: %s" % field for field in fields)]]
 
 
 # --------------------------------------------------------------------------- commands
@@ -410,7 +419,7 @@ def _described(
 
 def _print_notes(notes: List[str]) -> None:
     for line in notes:
-        _err("note: %s" % line)
+        _err(_safe("note: %s" % line))
 
 
 def cmd_agent_list(args: argparse.Namespace) -> int:
@@ -442,7 +451,7 @@ def cmd_agent_show(args: argparse.Namespace) -> int:
         message = "unknown agent %r" % args.id
         if close:
             message += "; close: %s" % ", ".join(close)
-        _err(ws.redact(message))
+        _err(_safe(ws.redact(message)))
         return 2
     described, notes = _described(loaded, [agent], fast)
     if args.json:

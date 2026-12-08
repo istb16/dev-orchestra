@@ -329,6 +329,19 @@ class TestDroppedFiles(unittest.TestCase):
         self.assertTrue(units_mod.ends_with_short_name("src/config.py", "config.py"))
         self.assertFalse(units_mod.ends_with_short_name("src/config.py", "src/config.py"))
 
+    def test_a_short_name_beside_a_longer_path_stands_for_the_root_file(self):
+        plan = "# Plan\n\n## Files to Modify\n\n- `config.py`, `src/config.py`\n\n"
+        for known in (KNOWN, [*KNOWN, "config.py"]):
+            with self.subTest(known=known):
+                self.assertEqual(self.dropped([], ["src/config.py"], known=known, plan=plan), ["config.py"])
+                self.assertEqual(self.dropped([], ["src/config.py", "config.py"], known=known, plan=plan), [])
+
+    def test_a_short_name_matching_several_known_files_needs_them_all(self):
+        known = ["src/config.py", "lib/config.py"]
+        plan = "# Plan\n\n## Files to Modify\n\n- `config.py`\n\n"
+        self.assertEqual(self.dropped([], ["src/config.py"], known=known, plan=plan), ["config.py"])
+        self.assertEqual(self.dropped([], ["src/config.py", "lib/config.py"], known=known, plan=plan), [])
+
     def test_listed_directories_and_globs_are_not_required(self):
         # docs/ and src/*.md are listed, but no one file of theirs is asked for.
         self.assertEqual(self.dropped([], ["src/a.py", "src/config.py"]), [])
@@ -373,7 +386,7 @@ class TestDroppedFiles(unittest.TestCase):
         self.assertEqual(self.dropped([["*.py"]], ["src/*.py", "config.py", "src/a.py"]), [])
 
     def test_without_known_files_a_directory_or_glob_counts_as_dropped(self):
-        covered = ["src/a.py", "src/b.py", "src/c.py", "src/config.py"]
+        covered = ["src/a.py", "src/b.py", "src/c.py", "src/config.py", "config.py"]
         for broad in ("src/", "src/*.py"):
             with self.subTest(broad=broad):
                 self.assertEqual(self.dropped([[broad]], covered, known=None), [broad])

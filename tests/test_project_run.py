@@ -15,9 +15,11 @@ from helpers import IsolatedCase, has_git, make_dir_link, remove_link
 
 from orchestrator import acceptance, execution_tree, project_metrics, units_run
 from orchestrator import config as config_mod
+from orchestrator import project_drift as drift_mod
 from orchestrator import project_run as run
 from orchestrator import project_state as state_mod
 from orchestrator import project_store as store
+from orchestrator import workflow as workflow_mod
 from orchestrator import workspace as ws
 
 WF = "p.t-1"
@@ -190,6 +192,13 @@ class TestInFlight(_Case):
         self.state({"a": in_flight_entry("implementer", os.getpid())})
         self.assertEqual(run.live_runs(self.paths, ["other"], now=NOW), run.LiveRuns((), ()))
         self.assertEqual(len(run.live_runs(self.paths, [WF], now=NOW).live), 1)
+
+    def test_the_workflows_are_listed_without_reading_their_state(self):
+        """Only the capped readers open a state.json; the listing reads none (``workflow.names``)."""
+        self.state({"a": in_flight_entry("implementer", os.getpid())})
+        with mock.patch.object(workflow_mod, "_meta", side_effect=AssertionError("read in full")):
+            self.assertEqual(len(self.runs().live), 1)
+            self.assertEqual(drift_mod.listed_workflows(self.paths), {WF})
 
 
 class TestUnits(_Case):

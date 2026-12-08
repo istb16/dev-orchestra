@@ -43,13 +43,22 @@ class _Case(IsolatedCase):
             store.write_task(paths, "p", task_id.replace("_", "."), task_id, depends_on=deps)
 
     def link_workflow(
-        self, paths: Paths, task_id: str, n: int = 1, current: bool = True, reported_at: str = ""
+        self,
+        paths: Paths,
+        task_id: str,
+        n: int = 1,
+        current: bool = True,
+        reported_at: str = "",
+        reserved: bool = False,
     ) -> str:
+        """Link a workflow entry: ``reserved`` as ``project task start`` writes it, else as ``link`` does."""
         workflow = store.workflow_id("p", task_id, n)
 
         def mutate(state):
             entry = state["tasks"].setdefault(task_id, store.new_task_state())
             linked: Dict[str, Any] = {"id": workflow, "started_at": STAMP, "current": current}
+            if reserved:
+                linked["reserved"] = True
             if reported_at:
                 linked["reported_at"] = reported_at
             entry["workflows"].append(linked)
@@ -99,7 +108,7 @@ class TestDrift(_Case):
         """A running task's unreported entry, linked after the decision, is exempt only when passed."""
         self.tasks(self.p, t=[])
         self.decide("t", "confirmed", EARLIER)
-        workflow = self.link_workflow(self.p, "t")
+        workflow = self.link_workflow(self.p, "t", reserved=True)
         self.assertEqual(self.candidates(), {"t": workflow})
         self.assertEqual(self.check_exempt(self.p), [])
         [found] = self.check(self.p)
@@ -111,7 +120,15 @@ class TestDrift(_Case):
     def test_a_reported_entry_is_never_exempt(self):
         self.tasks(self.p, t=[])
         self.decide("t", "confirmed", EARLIER)
-        self.link_workflow(self.p, "t", reported_at=STAMP)
+        self.link_workflow(self.p, "t", reported_at=STAMP, reserved=True)
+        self.assertEqual(self.candidates(), {})
+        self.assertEqual(self.kinds(self.check_exempt(self.p)), [drift.MISSING_WORKFLOW])
+
+    def test_a_workflow_attached_by_link_is_never_exempt(self):
+        """Not reserved by ``start``: the workflow existed, so its folder going missing is drift."""
+        self.tasks(self.p, t=[])
+        self.decide("t", "confirmed", EARLIER)
+        self.link_workflow(self.p, "t")
         self.assertEqual(self.candidates(), {})
         self.assertEqual(self.kinds(self.check_exempt(self.p)), [drift.MISSING_WORKFLOW])
 
@@ -125,8 +142,8 @@ class TestDrift(_Case):
     def test_two_entries_marked_current_both_missing(self):
         self.tasks(self.p, t=[])
         self.decide("t", "confirmed", EARLIER)
-        first = self.link_workflow(self.p, "t", 1)
-        last = self.link_workflow(self.p, "t", 2)
+        first = self.link_workflow(self.p, "t", 1, reserved=True)
+        last = self.link_workflow(self.p, "t", 2, reserved=True)
         self.assertEqual(self.candidates(), {"t": last})
         [found] = self.check_exempt(self.p)
         self.assertEqual(found.kind, drift.MISSING_WORKFLOW)
@@ -135,7 +152,7 @@ class TestDrift(_Case):
     def test_a_current_entry_followed_by_one_not_current(self):
         self.tasks(self.p, t=[])
         self.decide("t", "confirmed", EARLIER)
-        current = self.link_workflow(self.p, "t", 1)
+        current = self.link_workflow(self.p, "t", 1, reserved=True)
         self.make_workflow(self.p, self.link_workflow(self.p, "t", 2, current=False))
         self.assertEqual(self.candidates(), {"t": current})
         self.assertEqual(self.check_exempt(self.p), [])
@@ -153,13 +170,13 @@ class TestDrift(_Case):
                 paths = self.paths(workspace_value="ws%d" % index)
                 self.tasks(paths, t=[])
                 self.decide("t", kind, at, paths=paths)
-                self.link_workflow(paths, "t", **extra)
+                self.link_workflow(paths, "t", reserved=True, **extra)
                 self.assertEqual(self.candidates(paths), {})
                 self.assertEqual(self.kinds(self.check_exempt(paths)), [drift.MISSING_WORKFLOW])
 
     def test_a_draft_entry_is_exempt(self):
         self.tasks(self.p, t=[])
-        workflow = self.link_workflow(self.p, "t")
+        workflow = self.link_workflow(self.p, "t", reserved=True)
         self.assertEqual(self.candidates(), {"t": workflow})
         self.assertEqual(self.check_exempt(self.p), [])
 
@@ -361,6 +378,13 @@ class TestDrift(_Case):
         store.write_project(self.p, "p", "Copy")
         [found] = self.check(paths)
         self.assertEqual(found.kind, drift.DEFINED_TWICE)
+
+    def test_a_projects_dir_naming_the_workspace_folder_is_one_definition(self):
+        paths = self.paths(projects_origin="project", projects_value=".ai/projects")
+        self.assertEqual(paths.project_file("p"), os.path.join(paths.state_dir("p"), store.PROJECT_FILE))
+        store.write_project(paths, "p", "P")
+        store.update_state(paths, "p", lambda state: None)
+        self.assertEqual(self.check(paths), [])
 
     def test_only_tasks_stored_in_the_state_are_compared(self):
         self.tasks(self.p, t=[])

@@ -76,10 +76,15 @@ def tree_diff_paths(root: str, a: str, b: str) -> Optional[List[str]]:
 
     ``[]`` when the ids are equal. None when git fails, a missing object (a
     tree pruned by ``gc``) included: callers never read None as "no difference".
+    None too, with no git call, when either is not a full hex id.
     """
+    if not ws.is_tree_id(a) or not ws.is_tree_id(b):
+        return None
     if a == b:
         return []
-    code, out, _ = ws.git_bytes(["diff-tree", "-r", "--no-renames", "--name-only", "-z", a, b], root)
+    code, out, _ = ws.git_bytes(
+        ["diff-tree", "-r", "--no-renames", "--name-only", "-z", "--end-of-options", a, b], root
+    )
     if code != 0:
         return None
     return [raw.decode("utf-8", errors="surrogateescape") for raw in out.split(b"\0") if raw]

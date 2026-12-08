@@ -234,11 +234,12 @@ def _revisions(
         # would review that one in this round's place (#443). Without it,
         # ``review run`` takes the snapshot itself and stops here too. The
         # metadata stays, and with it the tree a later round narrows from.
-        _remove_stale_diff(workspace)
+        reason = written.error or "no reason given"
+        _remove_stale_diff(workspace, reason)
         raise ReviewError(
             "git could not record the working tree as a tree object (%s), and review.start_before_tests "
             "needs it to match the tests to this round. Fix what git reports, or turn the option off."
-            % (written.error or "no reason given")
+            % reason
         )
     tree = frozen_tree if wanted else ""
     previous_tree = _reviewed_tree(workspace, base) if wanted and not recheck else ""
@@ -616,17 +617,21 @@ def _write_tree(root: str) -> ws.WrittenTree:
     return ws.write_tree_or_error(root)
 
 
-def _remove_stale_diff(workspace: ws.Workspace) -> None:
-    """Remove the diff an earlier snapshot left, so no round reviews it in place of this one."""
+def _remove_stale_diff(workspace: ws.Workspace, reason: str) -> None:
+    """Remove the diff an earlier snapshot left, so no round reviews it in place of this one.
+
+    ``reason`` is why git could not write the tree, kept in the error when the
+    removal fails too.
+    """
     try:
         os.unlink(workspace.snapshot_path)
     except FileNotFoundError:
         pass
     except OSError as exc:
         raise ReviewError(
-            "git could not record the working tree as a tree object, and the earlier snapshot at %s "
+            "git could not record the working tree as a tree object (%s), and the earlier snapshot at %s "
             "could not be removed either (%s): remove it before the next review run."
-            % (workspace.relative(workspace.snapshot_path), exc)
+            % (reason, workspace.relative(workspace.snapshot_path), exc)
         ) from None
 
 
@@ -668,8 +673,8 @@ def _reviewed_tree(workspace: ws.Workspace, base: Optional[str] = None) -> str:
     """
     meta = workspace.read_snapshot_meta()
     tree = str(meta.get("tree") or "")
-    if not tree:
-        return ""
+    if not ws.is_tree_id(tree):
+        return ""  # none kept, or not a full hex id: never passed to git as a revision
     if not same_base(workspace.root, meta, base):
         return ""
     consolidated = ws.read_json(workspace.consolidated_json_path, {}) or {}
@@ -685,13 +690,23 @@ def is_orchestrator_artifact(name: str, workspace: ws.Workspace) -> bool:
     Without this, the config the setup wizard just wrote and the artifacts in
     ``.ai/`` show up as untracked "changes" in every snapshot.
     """
-    normalised = name.replace("\\", "/")
+    if in_workspace(name, workspace):
+        return True
+    return os.path.basename(name.replace("\\", "/")) in PROJECT_CONFIG_NAMES
+
+
+def in_workspace(name: str, workspace: ws.Workspace) -> bool:
+    """Whether the repository-relative ``name`` is this workflow's folder or under it.
+
+    ``name`` comes from git and is kept as is: a backslash is a filename
+    character on POSIX. Only the native path used to build the prefix is
+    normalised.
+    """
+    normalised = name
     while normalised.startswith("./"):
         normalised = normalised[2:]
     workspace_prefix = workspace.relative(workspace.dir).rstrip("/") + "/"
-    if normalised == workspace_prefix.rstrip("/") or normalised.startswith(workspace_prefix):
-        return True
-    return os.path.basename(normalised) in PROJECT_CONFIG_NAMES
+    return normalised == workspace_prefix.rstrip("/") or normalised.startswith(workspace_prefix)
 
 
 def withholds(path: str, patterns: Sequence[str]) -> str:

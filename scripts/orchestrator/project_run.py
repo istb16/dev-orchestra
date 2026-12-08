@@ -422,11 +422,7 @@ def live_runs(
 ) -> LiveRuns:
     """What may still run in every workflow of the workspace, or only in ``workflows``. Read-only."""
     moment = time.time() if now is None else now
-    ids = (
-        [str(entry["workflow"]) for entry in workflow_mod.listing(paths.workspace)]
-        if workflows is None
-        else list(workflows)
-    )
+    ids = workflow_mod.names(paths.workspace) if workflows is None else list(workflows)
     live: List[str] = []
     unknown: List[str] = []
     for wf_id in ids:

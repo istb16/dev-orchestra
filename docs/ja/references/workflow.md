@@ -1,4 +1,4 @@
-<!-- translated-from: references/workflow.md sha256:dda3ed4a49cf919758f1b11b00aaeb4dad58bde49dbc630e073f04a335b6cc10 -->
+<!-- translated-from: references/workflow.md sha256:155bd36bdb556800ad443a75c6aa4d522e93823408497a293a4ba5c990a6d4d3 -->
 
 > この文書は [references/workflow.md](../../../references/workflow.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -1241,7 +1241,9 @@ tree か、テストを実行した tree かを伝え、違うファイルを挙
 オーケストレーター／設定ファイルとして別に並べるので、レビュアーが見ていない設定の変更も見えます。
 
 マージの前に `workflow check-accepted <PR head>` を実行します。そのリビジョンの tree が受け入れた
-ものとちょうど同じときだけ通ります（exit 0）。main を取り込んだ、rebase した、そのほか何かが変わった
+ものとちょうど同じときだけ通ります（exit 0）。ただし、このワークフローのフォルダ（`<workspace.dir>/workflows/<id>`）の下のファイルは除きます。
+受け入れの記録はそこに書かれるので、追跡しているワークスペースをコミットすると、除かなければ
+この確認に落ちてしまうためです。プロジェクトの設定ファイル、Project の定義、ワークスペースのそのほかのファイルの違いは、違いとして数えます。main を取り込んだ、rebase した、そのほか何かが変わった
 ブランチは exit 1 で、違うファイルを並べます。それをユーザーに見せ、「はい」なら受け入れ直します。
 exit 8 は、このワークフローで何も受け入れられていないことを意味します。尋ねてください。
 
