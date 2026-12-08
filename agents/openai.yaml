@@ -144,6 +144,8 @@ commands:
   - project task send-back
   - project task hold
   - project task resume
+  - agent list
+  - agent show
 
 artifacts:
   # One directory per workflow; `workflow show` prints it as `Artifacts:`.

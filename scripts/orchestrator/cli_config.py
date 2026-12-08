@@ -50,7 +50,7 @@ from .providers import (
     redact,
     warned_provider,
 )
-from .summary import DESIGN_PANEL_SOURCES, render_summary, seat_notes
+from .summary import DESIGN_PANEL_SOURCES, render_summary, reviewer_marks
 
 # --------------------------------------------------------------------------- config
 
@@ -820,10 +820,8 @@ def cmd_reviewer_list(args: argparse.Namespace) -> int:
         if not isinstance(reviewer, dict):
             continue
         model = reviewer.get("model") or {}
-        when = opt_mod.condition_label(reviewer)
-        origin = origin_of(index - 1)
         _out(
-            "%d. %-18s %-8s %-18s %-8s %s%s%s%s"
+            "%d. %-18s %-8s %-18s %-8s %s%s"
             % (
                 index,
                 reviewer.get("id"),
@@ -831,9 +829,7 @@ def cmd_reviewer_list(args: argparse.Namespace) -> int:
                 model.get("family", "default"),
                 model.get("version", "latest"),
                 reviewer.get("role", "general"),
-                "" if when == opt_mod.WHEN_ALWAYS else " (when: %s)" % when,
-                seat_notes(reviewer),
-                " (extra: %s)" % origin.layer if origin.extra else "",
+                reviewer_marks(reviewer, origin_of(index - 1)),
             )
         )
     return 0

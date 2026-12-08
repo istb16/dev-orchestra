@@ -55,10 +55,13 @@ class TestParserShape(IsolatedCase):
         "status",
         "summary",
         "project",
+        "agent",
     }
 
     #: The commands that take ``--json``, as registered today.
     JSON_COMMANDS: ClassVar[set] = {
+        "agent list",
+        "agent show",
         "budget show",
         "config show",
         "config suggest-roles",

@@ -44,6 +44,19 @@ def seat_notes(reviewer: Dict[str, Any]) -> str:
     return notes
 
 
+def reviewer_marks(reviewer: Dict[str, Any], origin: config_mod.ReviewerOrigin) -> str:
+    """What ``reviewer list`` and ``agent list`` add after a seat.
+
+    `` (when: ...)``, then ``seat_notes``, then `` (extra: <layer>)``, each where it applies.
+    """
+    when = condition_label(reviewer)
+    return "%s%s%s" % (
+        "" if when == WHEN_ALWAYS else " (when: %s)" % when,
+        seat_notes(reviewer),
+        " (extra: %s)" % origin.layer if origin.extra else "",
+    )
+
+
 def _panel_lines(reviewers: Any, origins: Sequence[config_mod.ReviewerOrigin]) -> List[str]:
     """One line per mapping reviewer, numbered by its place in the panel."""
     # A panel that is not a list, or holds no mapping, shows as none: the

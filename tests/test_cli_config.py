@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import textwrap
 import unittest
 from contextlib import redirect_stderr
 from unittest import mock
@@ -1022,6 +1023,98 @@ class TestNonMappingReviewers(IsolatedCase):
                 code, _, err = run_cli("review", "consolidate")
                 self.assertNotEqual(code, 2, err)
                 self.assertNotIn("refusing to consolidate", err)
+
+
+class TestReviewerListText(IsolatedCase):
+    """`reviewer list` text, byte for byte: the marks after a seat come from
+    `summary.reviewer_marks`, which `agent list` shares."""
+
+    GLOBAL = """\
+version: 1
+reviewers:
+  - id: plain
+    provider: mock
+    model:
+      family: large
+      version: latest
+    role: general
+  - id: notes
+    provider: mock
+    model:
+      family: small
+      version: latest
+    high_risk_model:
+      family: large
+      version: latest
+    relevance: always
+    role: security
+"""
+
+    #: The conditional seat, as a project file's extra.
+    COND = """\
+  - id: cond
+    provider: mock
+    model:
+      family: small
+      version: latest
+    when: high-risk
+    high_risk_model:
+      family: large
+      version: latest
+    relevance: security
+    role: security
+"""
+
+    PLAIN = "1. plain              mock     large              latest   general"
+    NOTES = (
+        "2. notes              mock     small              latest   security "
+        "(large when high-risk) (relevance: always)"
+    )
+    COND_LINE = (
+        "3. cond               mock     small              latest   security (when: high-risk) "
+        "(large when high-risk) (relevance: security) (extra: project)"
+    )
+
+    def setUp(self):
+        super().setUp()
+        path = config_mod.global_config_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(self.GLOBAL)
+
+    def test_code_panel(self):
+        self.write(".dev-orchestra.yaml", "reviewers_extra:\n" + self.COND)
+        code, out, err = run_cli("reviewer", "list")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "\n".join([self.PLAIN, self.NOTES, self.COND_LINE]) + "\n")
+
+    def test_design_panel_extra(self):
+        own = textwrap.indent(self.COND.replace("id: cond", "id: dcond"), "    ")
+        design = "review:\n  design:\n    reviewers_extra:\n" + own
+        self.write(".dev-orchestra.yaml", "reviewers_extra:\n" + self.COND + design)
+        code, out, err = run_cli("reviewer", "list", "--design")
+        self.assertEqual(code, 0, err)
+        copy = (
+            "3. cond               mock     small              latest   security "
+            "(large when high-risk) (relevance: security) (extra: project)"
+        )
+        extra = (
+            "4. dcond              mock     small              latest   security (when: high-risk) "
+            "(large when high-risk) (relevance: security) (extra: project)"
+        )
+        header = "(design panel: the code panel; when conditions ignored)"
+        self.assertEqual(out, "\n".join([header, self.PLAIN, self.NOTES, copy, extra]) + "\n")
+
+    def test_design_copy(self):
+        self.write(".dev-orchestra.yaml", "reviewers_extra:\n" + self.COND)
+        code, out, err = run_cli("reviewer", "list", "--design")
+        self.assertEqual(code, 0, err)
+        copy = (
+            "3. cond               mock     small              latest   security "
+            "(large when high-risk) (relevance: security) (extra: project)"
+        )
+        header = "(design panel: the code panel; when conditions ignored)"
+        self.assertEqual(out, "\n".join([header, self.PLAIN, self.NOTES, copy]) + "\n")
 
 
 FROZEN = "now lists the reviewers; the panel no longer follows preset standard's fit (recorded %s)"

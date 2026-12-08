@@ -420,6 +420,8 @@ KEYS: Dict[str, Tuple[List[str], List[str]]] = {
             "workflow",
         ],
     ),
+    "agent list": ([], ["agents", "fast", "notes"]),
+    "agent show": (["role:architect"], ["agent", "fast", "notes"]),
     # Last: the plan with units they need replaces the approved one.
     "units status": ([], ["failed", "plan_sha256", "ready", "unit_tests", "units", "units_judge"]),
     "units merge": (["one"], ["files", "outside_files", "status", "unit"]),

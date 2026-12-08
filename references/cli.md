@@ -24,6 +24,7 @@
 - [workflow](#workflow)
 - [state / summary](#state--summary)
 - [project](#project)
+- [agent](#agent)
 - [Environment variables](#environment-variables)
 - [Troubleshooting](#troubleshooting)
 
@@ -72,7 +73,7 @@ list for `reviewer list` and `jobs list` -- and is what a program should read
 `project show`, `project task link`, `project task report`,
 `project task start`, `project task confirm`, `project task accept`,
 `project task reject`, `project task send-back`, `project task hold`,
-`project task resume`.
+`project task resume`, `agent list`, `agent show`.
 <!-- json-commands: end -->
 The others change something and report only whether it worked, which the exit
 code says; read the result with the matching query command (`review show`
@@ -1623,6 +1624,52 @@ do, when a decision command runs unattended, and when `project task accept`
 finds no `workflow accept` recorded. Text output shows every value read from a file with control
 characters as `?`, cut to 200 characters; paths are relative to the
 repository root, except a `projects.dir` outside it.
+
+## agent
+
+Experimental: the commands and their output may change in a later release.
+Every seat of the configuration is shown as an agent: the four run roles and
+their tiers, the code panel, the design panel that runs (a copy of the code
+panel when none is set), and the judges whose blocks are set. Both commands
+read the configuration unvalidated, as `doctor` does, and write nothing: a
+configuration `config validate` refuses still lists every seat it can read
+(exit `0`), and one that does not parse exits `2`.
+
+| Command | Description |
+| --- | --- |
+| `agent list [--fast] [--json]` | One line per seat: `<id>  <does>  <provider>/<family>/<version>  <specialty>  <permission>`, then, for a read-only seat, `: ` and how its read-only runs are held, then the reviewer's marks as `reviewer list` prints them (`(when: …)`, the high-risk model, `(relevance: …)`, `(extra: <layer>)`), and `(from the code panel; when conditions ignored)` for a design seat copied from the code panel. Notes go to stderr as `note: <line>`. `--json`: [json](json.md#agent-list). |
+| `agent show <id> [--fast] [--json]` | Every field of one seat: `Name`, `Kind`, `Does`, `Specialty`, `Model` (with `(resolved: <model>)`, or how it did not resolve), `Candidates` (a role's tiers, a reviewer's high-risk model), `Permission`, `Read-only enforcement`, `Timeout`, `Budgets`, `Instructions` (each source as `status` lists it, never the text), `Options` (names only), and `When` and `Origin` for a reviewer, `Of` for a tier. An unknown id exits `2` with `unknown agent '<id>'; close: <ids>`; a bare name such as `architect` suggests `role:architect`. `--json`: [json](json.md#agent-show). |
+
+**Ids.** `role:<role>` (`orchestrator`, `architect`, `implementer`,
+`review_fixer`); `tier:<role>.<tier>` for a run role's `model_tiers` entry
+(judges take no tiers); `code-reviewer:<name>` and `design-reviewer:<name>`;
+`judge:risk_judge` and `judge:units_judge`. A reviewer's name is its configured
+id when that is a valid one; a missing, empty, non-string or invalid id gives
+`#<place>`, its 1-based place in the panel as `reviewer list` numbers it, and
+a second seat with the same id in one panel gets `#<place>` appended
+(`code-reviewer:claude-general#3`). `#` is in no valid id, so a made name
+never takes a configured one; an id that is not used is never shown.
+
+**What is asked.** Without `--fast`, each provider is detected once, each
+seat's model is resolved as `doctor` resolves it, and the read-only report is
+read when the CLI is installed or the report is static. `--fast` has the same
+meaning as for `doctor --fast`: no model is resolved (`not-checked`) and no
+CLI is started, but each adapter is still built, and an adapter whose report
+is static has it read. A seat on any other adapter shows `not checked
+(--fast)`, and a seat the project file put on such a provider is not judged
+until a live check: whether it is refused shows only without `--fast`, as on
+the run path. A seat whose `options.args`, or whose provider with a static
+warned report, comes with the project file is refused in both modes, with the
+message `config validate` gives.
+
+**What is shown.** The values read from the files pass through the same
+redaction the logs use, which strips only credential-shaped strings (`sk-…`,
+`gh*_…`, JWTs, `bearer …`, and `api_key`, `access_token`, `refresh_token`,
+`authorization` or `secret` followed by `=` or `:` and 12 or more characters);
+any other secret in a shown field is shown. Instruction text, option values
+and an unused reviewer id are never shown, and a value that should be a string
+and is not shows as `[invalid]`. An instructions `file:` outside the
+repository, or reached through a link, is not read.
 
 ## Environment variables
 
