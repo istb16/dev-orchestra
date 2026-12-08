@@ -187,10 +187,11 @@ authors can find it.
   covered only when every known file it matches is named, so a proposal that
   leaves the root `config.py` out is kept.
 - `workflow check-accepted` and the `Accepted:` line of `status` now leave
-  files under the workspace folder out of the comparison. The acceptance
-  record is written there, so a tracked workspace read as changed right
-  after `workflow accept`, and committing it failed the merge gate. Project
-  config files still count.
+  files under this workflow's folder (`<workspace.dir>/workflows/<id>`) out
+  of the comparison. The acceptance record is written there, so a tracked
+  workspace read as changed right after `workflow accept`, and committing it
+  failed the merge gate. Project config files, Project definitions and other
+  workflows still count.
 - A snapshot whose earlier diff cannot be removed now keeps git's reason for
   not writing the tree in its error.
 - `agent list` and `agent show` show a budget that is not a number as

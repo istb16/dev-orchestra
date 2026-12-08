@@ -252,7 +252,7 @@ def cmd_workflow_accept(args: argparse.Namespace) -> int:
 
 
 def cmd_workflow_check_accepted(args: argparse.Namespace) -> int:
-    """Exit 0 only when ``<rev>``'s tree is the accepted one, apart from the workspace folder.
+    """Exit 0 only when ``<rev>``'s tree is the accepted one, apart from this workflow's folder.
 
     1 when it differs (the files listed), 2 for a revision that names no
     tree, 8 with no acceptance recorded -- stdout then empty, with or

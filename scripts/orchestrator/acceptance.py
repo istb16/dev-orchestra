@@ -5,7 +5,7 @@ nothing could check before a merge that the merged code is what they were
 shown. ``workflow accept`` records the **git tree id** of the working tree: it
 depends only on file contents, so it stays the same through a commit, and
 ``workflow check-accepted <rev>`` passes only when ``<rev>``'s tree is exactly
-that one, apart from the workspace folder (where the record itself is
+that one, apart from this workflow's folder (where the record itself is
 written). A branch updated with main, rebased or changed in any other way
 fails by design; the orchestrator presents the files and asks again.
 
@@ -278,7 +278,7 @@ def current(workspace: ws.Workspace, state: Optional[Dict[str, Any]] = None) -> 
     With no acceptance nothing is written: no tree, no git call. With one,
     ``matches_working_tree`` is True or False, or None when git could not
     write or compare the tree, and ``changed_since`` the shown paths or None.
-    Paths under the workspace folder are left out (``outside_workspace``):
+    Paths under this workflow's folder are left out (``outside_workspace``):
     ``record`` itself rewrites ``state.json`` there, so a tracked workspace
     differs right after the acceptance. ``dirty_submodules`` lists the
     submodules with edits inside (None when git could not check): those edits
@@ -355,10 +355,10 @@ def record(
 def check(workspace: ws.Workspace, entry: Dict[str, Any], rev_tree: str) -> Dict[str, Any]:
     """Whether ``rev_tree`` is the accepted tree, and the paths that differ.
 
-    ``matches`` is id equality, or a difference only under the workspace
+    ``matches`` is id equality, or a difference only under this workflow's
     folder (``outside_workspace``): committing the acceptance record changes
-    the tree. Project config files still count. ``files`` is ``[]`` on a
-    match, the shown paths outside the workspace otherwise, or None when git
+    the tree. Project config files and the rest of the workspace still count.
+    ``files`` is ``[]`` on a match, the shown paths outside that folder otherwise, or None when git
     could not list them -- still not a match.
     """
     accepted = str(entry["tree"])
