@@ -31,6 +31,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
+import math
 import os
 import posixpath
 import re
@@ -86,6 +87,8 @@ ISSUE_TEXT_MAX = 200
 ISSUE_INT_MAX = 10**9
 DEPENDS_MAX = 100
 STATE_CAP = 1024 * 1024
+#: What a workflow's ``state.json`` read for a Project may hold.
+WORKFLOW_STATE_CAP = 64 * 1024 * 1024
 MAX_WORKFLOWS = 1000
 #: Files in ``tasks/`` reported one by one as unreadable; the rest are counted.
 MAX_UNREADABLE = 50
@@ -1026,6 +1029,14 @@ def _number_value(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _finite(value: Any) -> bool:
+    """Whether a number is finite; an int too large for a float is not."""
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _result_fields_problem(entry: Dict[str, Any]) -> str:
     """Why one of the keys ``project task report`` writes is wrong, or ""; each checked only when present."""
     if "tree" in entry and commit_id_problem(entry["tree"]):
@@ -1056,7 +1067,42 @@ def _result_fields_problem(entry: Dict[str, Any]) -> str:
         not isinstance(findings, dict) or not all(ws.is_int(value) for value in findings.values())
     ):
         return "findings must be null or a mapping of counts"
+    run_time = entry.get("run_time")
+    if run_time is not None and (
+        not isinstance(run_time, dict)
+        or not _number_value(run_time.get("seconds"))
+        or not _finite(run_time["seconds"])
+        or run_time["seconds"] < 0
+        or not isinstance(run_time.get("complete"), bool)
+    ):
+        return "run_time must be null or a mapping of seconds and complete"
+    reviewer_runs = entry.get("reviewer_runs")
+    if reviewer_runs is not None and (
+        not isinstance(reviewer_runs, dict)
+        or not isinstance(reviewer_runs.get("entries"), list)
+        or not all(_reviewer_row_ok(row) for row in reviewer_runs["entries"])
+        or not isinstance(reviewer_runs.get("complete"), bool)
+    ):
+        return "reviewer_runs must be null or a mapping of entries and complete"
     return ""
+
+
+#: The stages a ``reviewer_runs`` row may name; ``project_metrics.REVIEW_STAGES``.
+_REVIEW_STAGES = ("review", "design_review")
+
+
+def _reviewer_row_ok(row: Any) -> bool:
+    if not isinstance(row, dict) or row.get("stage") not in _REVIEW_STAGES:
+        return False
+    role, runs, ids = row.get("role"), row.get("runs"), row.get("ids")
+    return (
+        isinstance(role, str)
+        and bool(role)
+        and ws.is_int(runs)
+        and runs >= 1
+        and isinstance(ids, list)
+        and all(isinstance(reviewer_id, str) for reviewer_id in ids)
+    )
 
 
 def _result_problem(entry: Any) -> str:

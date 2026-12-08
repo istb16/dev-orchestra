@@ -15,6 +15,10 @@ authors can find it.
 
 ### Added
 
+- **`project show` reports each task's workflow costs and each Project's
+  outcomes** (#440). It also reports, per task, how many reviewer runs each
+  role had in code and design review. The copy made by `project task report`
+  now records `run_time` and `reviewer_runs` as well.
 - **`workflow accept` records the user's acceptance of the result, and
   `workflow check-accepted <rev>` gates a merge on it** (#431). The record
   holds the working tree's git tree id, HEAD and the user's words

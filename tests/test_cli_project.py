@@ -12,12 +12,17 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from unittest import mock
 
 from helpers import IsolatedCase, has_git, make_dir_link, remove_link, run_cli
+from test_project_metrics import account, copy_tokens
 from test_project_workflows import dead_pid, in_flight_entry, snapshot
 
-from orchestrator import atomic_file
+from orchestrator import atomic_file, cli_project
 from orchestrator import config as config_mod
+from orchestrator import ledger as ledger_mod
+from orchestrator import project_metrics as pm
 from orchestrator import project_state as state_mod
 from orchestrator import project_store as store
+from orchestrator import workflow as workflow_mod
+from orchestrator import workspace as ws
 
 T1 = "2026-12-01T00:00:00Z"
 T2 = "2026-12-02T00:00:00Z"
@@ -305,6 +310,7 @@ class TestListAndShow(_Case):
                     "definition_dir",
                     "state_file",
                     "tasks",
+                    "outcomes",
                     "next",
                     "waiting_on_human",
                     "unreadable",
@@ -313,7 +319,9 @@ class TestListAndShow(_Case):
                 ]
             ),
         )
-        self.assertIn("(no tasks)", self.ok("project", "show"))
+        self.assertEqual(payload["outcomes"], {"accepted": 0, "rejected": 0, "success_rate": None})
+        text = self.ok("project", "show")
+        self.assertIn("(no tasks)\nOutcomes: 0 accepted, 0 rejected, no success rate yet\n", text)
         [entry] = self.payload("project", "list")["projects"]
         self.assertEqual(entry["tasks"], 0)
         self.assertEqual(sorted(entry["states"].values()), [0] * 7)
@@ -460,6 +468,273 @@ class TestListAndShow(_Case):
         active = self.payload("project", "show")["active"]
         self.assertIsNone(active["record"])
         self.assertIn("project-active.json", active["problem"])
+
+
+#: One code review round's panel, as ``Ledger.end`` records it.
+PANEL = [
+    {"id": "gen-1", "role": "general", "status": "ok", "invoked": True},
+    {"id": "gen-2", "status": "failed", "invoked": True},
+    {"id": "sec-1", "role": "security", "status": "ok", "invoked": True},
+    {"id": "sec-2", "role": "security", "status": "failed", "invoked": False},
+]
+#: The reviewer runs a result copy holds.
+COPIED_ROWS = [
+    {"stage": "review", "role": "general", "runs": 1, "ids": ["gen-3"]},
+    {"stage": "review", "role": "security", "runs": 1, "ids": ["sec-1"]},
+    {"stage": "design_review", "role": "architecture", "runs": 1, "ids": ["arch-1"]},
+]
+
+
+class TestMetrics(_Case):
+    """Each task's workflow costs and the Project's outcomes in ``project show`` (#440)."""
+
+    def setUp(self):
+        super().setUp()
+        self.init("demo")
+        for task_id in ("a", "b", "c"):
+            self.new(task_id)
+        live = account(runs=2, measured_runs=2, priced_runs=2, cost_usd=1.234, total_tokens=400000)
+        directory = os.path.join(self.paths().workspace, "workflows", "demo.a-1")
+        os.makedirs(directory)
+        with open(os.path.join(directory, "state.json"), "w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "version": 1,
+                    "runs": [],
+                    "ledger": {"tokens": {"by_stage": {"implementer": live}}},
+                    "events": [
+                        {"stage": "implementer", "status": "ok", "charged_seconds": 3600.0},
+                        {"stage": "review", "status": "ok", "charged_seconds": 150.0, "reviewers": PANEL},
+                        {"stage": "review", "status": "ok", "charged_seconds": 150.0, "reviewers": PANEL},
+                        {
+                            "stage": "design_review",
+                            "status": "ok",
+                            "charged_seconds": 0.0,
+                            "reviewers": [{"id": "arch-1", "role": "architecture", "invoked": True}],
+                        },
+                    ],
+                },
+                handle,
+            )
+        a = task_state(
+            {"kind": "confirmed", "at": T1},
+            entry("demo", "a", 1, current=False),
+            entry("demo", "a", 2, current=False),
+            # Reported, so its missing folder is not "not started yet": its figures are unread.
+            entry("demo", "a", 3, reported_at=T3),
+        )
+        a["decision_history"] = [{"kind": "confirmed", "at": T1}, {"kind": "sent-back", "at": T2}, "x"]
+        a["results"] = [
+            # The live figures of demo.a-1 come first: its copy is not added on top.
+            {"workflow": "demo.a-1", "copied_at": T2, "tokens": copy_tokens(runs=9, total_tokens=9)},
+            {
+                "workflow": "demo.a-2",
+                "copied_at": T2,
+                "tokens": copy_tokens(runs=1, measured_runs=1, total_tokens=56789),
+                "run_time": {"seconds": 0, "complete": True},
+                "reviewer_runs": {"entries": COPIED_ROWS, "complete": True},
+            },
+        ]
+        # b was rejected, resumed and then accepted: it counts once, as accepted.
+        b = task_state({"kind": "accepted", "at": T3})
+        b["decision_history"] = [
+            {"kind": "rejected", "at": T1},
+            {"kind": "resumed", "at": T2},
+            {"kind": "accepted", "at": T3},
+        ]
+        # c links demo.a-1 too: a, first by id, counts it.
+        c = task_state({"kind": "rejected", "at": T1}, entry("demo", "a", 1, current=False))
+        self.write_state("demo", {"a": a, "b": b, "c": c})
+
+    def test_show_metrics_json(self):
+        payload = self.payload("project", "show")
+        tasks = {task["id"]: task for task in payload["tasks"]}
+        tokens = dict.fromkeys(pm.TOKEN_FIELDS, 0)
+        tokens["total_tokens"] = 456789
+        self.assertEqual(
+            tasks["a"]["metrics"],
+            {
+                "workflows": 3,
+                "send_backs": 1,
+                "cost_usd": 1.234,
+                "priced": False,
+                "tokens": tokens,
+                "tokens_complete": False,
+                "run_time_seconds": 3900.0,
+                "run_time_complete": False,
+                "from_copy": ["demo.a-2"],
+                "unread": ["demo.a-3"],
+                "reviewers": [
+                    {"stage": "review", "role": "general", "runs": 5, "ids": ["gen-1", "gen-2", "gen-3"]},
+                    {"stage": "review", "role": "security", "runs": 3, "ids": ["sec-1"]},
+                    {"stage": "design_review", "role": "architecture", "runs": 2, "ids": ["arch-1"]},
+                ],
+                "reviewers_complete": False,
+            },
+        )
+        for task_id in ("b", "c"):
+            self.assertEqual(tasks[task_id]["metrics"], pm.NO_METRICS.as_json(), task_id)
+        note = "workflow demo.a-1 is counted under task a, which links it first"
+        self.assertIn(note, tasks["c"]["notes"])
+        self.assertEqual(sum(note in task["notes"] for task in payload["tasks"]), 1)
+        self.assertEqual(payload["outcomes"], {"accepted": 1, "rejected": 1, "success_rate": 0.5})
+
+    def test_show_metrics_text(self):
+        text = self.ok("project", "show")
+        self.assertIn(
+            "\n      spent: $1.23+, 456,789+ tokens, run 1h05m+ over 3 workflows; 1 send-back"
+            " (+ incomplete; from report: demo.a-2; not read: demo.a-3)\n",
+            text,
+        )
+        self.assertEqual(text.count("spent:"), 1)
+        counted = "note: workflow demo.a-1 is counted under task a, which links it first"
+        self.assertEqual(text.count(counted), 1)
+        self.assertGreater(text.index("note: workflow demo.a-1"), text.index("\n  c  "))
+        self.assertIn("\nOutcomes: 1 accepted, 1 rejected, success rate 50%\n", text)
+        self.assertGreater(text.index("Outcomes:"), text.index("\n  c  "))
+
+    def test_show_reviewers_text(self):
+        text = self.ok("project", "show")
+        self.assertIn(
+            "\n      spent: $1.23+, 456,789+ tokens, run 1h05m+ over 3 workflows; 1 send-back"
+            " (+ incomplete; from report: demo.a-2; not read: demo.a-3)\n"
+            "      reviewers: code general 5+, security 3+; design architecture 2+\n",
+            text,
+        )
+        # b and c have no workflow: no line.
+        self.assertEqual(text.count("reviewers:"), 1)
+        self.write_state(
+            "demo",
+            {
+                "a": dict(
+                    task_state(
+                        {"kind": "confirmed", "at": T1},
+                        entry("demo", "a", 1, current=False),
+                        entry("demo", "a", 2),
+                    ),
+                    results=[
+                        {
+                            "workflow": "demo.a-2",
+                            "copied_at": T2,
+                            "tokens": copy_tokens(runs=1, measured_runs=1, priced_runs=1, total_tokens=1),
+                            "run_time": {"seconds": 0, "complete": True},
+                            "reviewer_runs": {"entries": COPIED_ROWS, "complete": True},
+                        }
+                    ],
+                ),
+                "b": task_state({"kind": "confirmed", "at": T1}, entry("demo", "b", 1, reported_at=T3)),
+            },
+        )
+        text = self.ok("project", "show")
+        self.assertIn("\n      reviewers: code general 5, security 3; design architecture 2\n", text)
+        # Nothing could be counted for b's workflow.
+        self.assertIn("\n      reviewers: unknown\n", text)
+
+    def test_show_reviewers_json(self):
+        rows = self.payload("project", "show")["tasks"][0]["metrics"]["reviewers"]
+        self.assertEqual(
+            [(row["stage"], row["role"], row["runs"]) for row in rows],
+            [("review", "general", 5), ("review", "security", 3), ("design_review", "architecture", 2)],
+        )
+
+    def test_the_reviewers_line(self):
+        rows = [
+            {"stage": "design_review", "role": "a\x1bb", "runs": 1, "ids": ["x"]},
+        ]
+        found = dict(pm.NO_METRICS.as_json(), workflows=1, reviewers=rows, reviewers_complete=True)
+        self.assertEqual(
+            cli_project._reviewers_line(found), "reviewers: design %s 1" % cli_project.plain("a\x1bb")
+        )
+        found["reviewers_complete"] = False
+        self.assertEqual(
+            cli_project._reviewers_line(found), "reviewers: design %s 1+" % cli_project.plain("a\x1bb")
+        )
+
+    def test_a_complete_task_has_no_parenthetical(self):
+        self.write_state(
+            "demo",
+            {"a": task_state({"kind": "confirmed", "at": T1}, entry("demo", "a", 1))},
+        )
+        text = self.ok("project", "show")
+        self.assertIn("\n      spent: $1.23, 400,000 tokens, run 1h05m over 1 workflow\n", text)
+
+    def test_a_workflow_not_started_yet_is_complete_and_unread_is_not(self):
+        self.write_state(
+            "demo",
+            {
+                "b": task_state({"kind": "confirmed", "at": T1}, entry("demo", "b", 1)),
+                "c": task_state({"kind": "confirmed", "at": T1}, entry("demo", "c", 1, reported_at=T3)),
+            },
+        )
+        tasks = {task["id"]: task["metrics"] for task in self.payload("project", "show")["tasks"]}
+        self.assertEqual(tasks["b"], dict(pm.NO_METRICS.as_json(), workflows=1, reviewers_complete=True))
+        self.assertEqual(tasks["c"]["unread"], ["demo.c-1"])
+        for key in ("priced", "tokens_complete", "run_time_complete", "reviewers_complete"):
+            self.assertFalse(tasks["c"][key], key)
+        text = self.ok("project", "show")
+        self.assertIn("\n      spent: $0.00, 0 tokens, run 0s over 1 workflow\n", text)
+
+    def test_a_second_link_without_a_folder_stays_unread(self):
+        # Two links with no folder: only the current candidate counts as not run.
+        self.write_state(
+            "demo",
+            {
+                "c": task_state(
+                    {"kind": "confirmed", "at": T1},
+                    entry("demo", "c", 1, current=False),
+                    entry("demo", "c", 2),
+                )
+            },
+        )
+        tasks = {task["id"]: task["metrics"] for task in self.payload("project", "show")["tasks"]}
+        self.assertEqual(tasks["c"]["unread"], ["demo.c-1"])
+
+    def test_the_outcomes_line(self):
+        def line(accepted: int, rejected: int, rate: Optional[float]) -> str:
+            outcomes = {"accepted": accepted, "rejected": rejected, "success_rate": rate}
+            return cli_project._outcomes_line(outcomes)
+
+        self.assertEqual(line(0, 0, None), "Outcomes: 0 accepted, 0 rejected, no success rate yet")
+        self.assertTrue(line(0, 1, 0.0).endswith("success rate 0%"))
+        self.assertTrue(line(1, 2, 0.3333).endswith("success rate 33%"))
+        self.assertTrue(line(2, 1, 0.6667).endswith("success rate 67%"))
+        self.assertTrue(line(1, 1, 0.5).endswith("success rate 50%"))
+        self.assertTrue(line(1, 0, 1.0).endswith("success rate 100%"))
+
+    def test_each_gap_marks_its_own_figure(self):
+        base = dict(pm.NO_METRICS.as_json(), workflows=1)
+        self.assertEqual(
+            cli_project._metrics_line(dict(base, priced=False)),
+            "spent: $0.00+, 0 tokens, run 0s over 1 workflow (+ incomplete)",
+        )
+        self.assertEqual(
+            cli_project._metrics_line(dict(base, tokens_complete=False)),
+            "spent: $0.00, 0+ tokens, run 0s over 1 workflow (+ incomplete)",
+        )
+        self.assertEqual(
+            cli_project._metrics_line(dict(base, run_time_complete=False)),
+            "spent: $0.00, 0 tokens, run 0s+ over 1 workflow (+ incomplete)",
+        )
+        self.assertEqual(
+            cli_project._metrics_line(dict(base, from_copy=["w-1"])),
+            "spent: $0.00, 0 tokens, run 0s over 1 workflow (from report: w-1)",
+        )
+        self.assertEqual(
+            cli_project._metrics_line(dict(base, unread=["w-1"])),
+            "spent: $0.00, 0 tokens, run 0s over 1 workflow (not read: w-1)",
+        )
+
+    def test_the_duration_and_the_line(self):
+        self.assertEqual(
+            [cli_project._duration(seconds) for seconds in (0, 59.9, 60, 725, 3600, 3900)],
+            ["0s", "59s", "1m00s", "12m05s", "1h00m", "1h05m"],
+        )
+        only_sent_back = dict(pm.NO_METRICS.as_json(), send_backs=2)
+        self.assertEqual(cli_project._metrics_line(only_sent_back), "2 send-backs")
+        costly = dict(pm.NO_METRICS.as_json(), workflows=1, cost_usd=1234.5)
+        self.assertEqual(
+            cli_project._metrics_line(costly), "spent: $1,234.50, 0 tokens, run 0s over 1 workflow"
+        )
 
 
 class TestNotStarted(_Case):
@@ -801,6 +1076,28 @@ class TestReadOnly(_Case):
         payload = self.payload("project", "show")
         shown = {task["id"]: (task["shown"], task["workflow"]["exists"]) for task in payload["tasks"]}
         self.assertEqual(shown, {"e": ("no-activity", True), "m": ("running", False)})
+
+    def test_show_writes_nothing(self):
+        """Every writer ``project show`` could reach raises, and the metrics are still read (#440)."""
+        before = self.watched()
+        refused = mock.Mock(side_effect=AssertionError("project show wrote"))
+        with (
+            mock.patch.object(ws.Workspace, "write_state", refused),
+            mock.patch.object(ws, "_atomic_write", refused),
+            mock.patch.object(ledger_mod.Ledger, "load", refused),
+            mock.patch.object(workflow_mod, "ensure", refused),
+            mock.patch.object(ws.Workspace, "ensure", refused),
+        ):
+            payload = self.payload("project", "show")
+            self.ok("project", "show")
+        refused.assert_not_called()
+        self.assertEqual(self.watched(), before)
+        self.assertEqual(
+            {task["id"]: task["metrics"]["workflows"] for task in payload["tasks"]}, {"e": 1, "m": 1}
+        )
+        self.assertEqual(
+            {task["id"]: task["metrics"]["unread"] for task in payload["tasks"]}, {"e": [], "m": []}
+        )
 
     def test_a_workflow_id_that_climbs_is_unreadable(self):
         self.write_state(

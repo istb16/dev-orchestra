@@ -29,7 +29,7 @@ import re
 import time
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from . import acceptance, review_tests
+from . import acceptance, project_metrics, review_tests
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import project_state as state_mod
@@ -43,7 +43,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from .config import LoadedConfig
 
 #: What each workflow file read here may hold.
-WORKFLOW_STATE_CAP = 64 * 1024 * 1024
+WORKFLOW_STATE_CAP = store.WORKFLOW_STATE_CAP
 UNITS_CAP = 8 * 1024 * 1024
 JOB_CAP = 1024 * 1024
 CONSOLIDATED_CAP = 8 * 1024 * 1024
@@ -476,16 +476,10 @@ def linked_elsewhere(paths: store.Paths, wf_id: str) -> Optional[Tuple[str, str]
 # --------------------------------------------------------------------------- the result
 
 
-def _tokens(
-    loaded: "LoadedConfig", paths: store.Paths, wf_id: str, notes: List[str]
-) -> Optional[Dict[str, Any]]:
+def _tokens(state: Mapping[str, Any], wf_id: str, notes: List[str]) -> Optional[Dict[str, Any]]:
+    stored = state.get("ledger")
     try:
-        store.read_contained(paths.workspace, [ws.WORKFLOWS, wf_id, "state.json"], WORKFLOW_STATE_CAP)
-    except store.ProjectError as exc:
-        notes.append("the tokens of workflow %s are not copied: state.json %s" % (wf_id, exc))
-        return None
-    try:
-        report = ledger_mod.Ledger(ws.Workspace(loaded.root, paths.workspace, wf_id)).token_report()
+        report = ledger_mod.token_report_of(stored if isinstance(stored, dict) else {})
     except (ValueError, TypeError, AttributeError) as exc:  # a hand-edited account
         notes.append("the tokens of workflow %s are not copied: %s" % (wf_id, type(exc).__name__))
         return None
@@ -498,6 +492,31 @@ def _tokens(
     tokens["complete"] = bool(report.get("complete"))
     tokens["priced"] = bool(report.get("priced"))
     return tokens
+
+
+def _from_state(
+    paths: store.Paths, wf_id: str, notes: List[str]
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """``(tokens, run_time, reviewer_runs)`` from one read of a workflow's ``state.json``.
+
+    Each is None when it cannot be made; a note says why, unless the file is not there.
+    """
+    state, problem = _read_json(paths, [ws.WORKFLOWS, wf_id, "state.json"], WORKFLOW_STATE_CAP)
+    if problem:
+        notes.append(
+            "the tokens, run time and reviewer runs of workflow %s are not copied: %s" % (wf_id, problem)
+        )
+        return None, None, None
+    if state is None:
+        return _tokens({}, wf_id, notes), None, None
+    events = state.get("events")
+    seconds, complete = project_metrics.run_time_of(events)
+    tally, reviewers_complete = project_metrics.reviewer_runs_of(events)
+    return (
+        _tokens(state, wf_id, notes),
+        {"seconds": seconds, "complete": complete},
+        {"entries": project_metrics.reviewer_rows(tally), "complete": reviewers_complete},
+    )
 
 
 def _findings(paths: store.Paths, wf_id: str, notes: List[str]) -> Optional[Dict[str, int]]:
@@ -543,9 +562,12 @@ def result_copy(
 
     ``base_commit`` is the task's, or ``NOT_RECORDED``. The entry holds
     ``tree``, ``head``, ``base_commit``, ``changed_files``,
-    ``changed_files_total``, ``tokens``, ``findings`` and
-    ``dirty_submodules``; the command adds the rest. ``ProjectError`` when
-    git cannot write the working tree.
+    ``changed_files_total``, ``tokens``, ``run_time`` (``seconds`` and
+    ``complete``), ``reviewer_runs`` (``entries`` of ``stage``, ``role``,
+    ``runs`` and ``ids``, and ``complete``) -- both null when ``state.json``
+    cannot be read -- ``findings`` and ``dirty_submodules``; the command
+    adds the rest. ``ProjectError``
+    when git cannot write the working tree.
     """
     root = loaded.root
     tree = acceptance.working_tree(root)
@@ -555,13 +577,16 @@ def result_copy(
     changed = _changed(root, base_commit, tree, notes)
     listed = shown_paths(changed) if changed is not None else None
     submodules = acceptance.dirty_submodules(root)
+    tokens, run_time, reviewer_runs = _from_state(paths, wf_id, notes)
     entry = {
         "tree": tree,
         "head": acceptance.head_commit(root),
         "base_commit": None if base_commit is NOT_RECORDED else base_commit,
         "changed_files": listed[: store.CHANGED_FILES_MAX] if listed is not None else None,
         "changed_files_total": len(listed) if listed is not None else None,
-        "tokens": _tokens(loaded, paths, wf_id, notes),
+        "tokens": tokens,
+        "run_time": run_time,
+        "reviewer_runs": reviewer_runs,
         "findings": _findings(paths, wf_id, notes),
         "dirty_submodules": shown_paths(submodules) if submodules is not None else None,
     }

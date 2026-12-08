@@ -146,7 +146,8 @@ def valid_in_flight(raw: Any) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
     return entries, notes
 
 
-def _guarded(wf_id: Any, listed: Set[str]) -> bool:
+def guarded(wf_id: Any, listed: Set[str]) -> bool:
+    """Whether ``wf_id`` passes the id guard; the folder's links are ``linked_folder``'s."""
     if not isinstance(wf_id, str):
         return False
     try:
@@ -171,7 +172,7 @@ def read(
 ) -> WorkflowView:
     """The view of workflow ``wf_id``. Read-only; see the module's docstring."""
     shown_id = wf_id if isinstance(wf_id, str) else store.shown(wf_id)
-    if not _guarded(wf_id, listed):
+    if not guarded(wf_id, listed):
         return WorkflowView(shown_id, False)
     if linked_folder(paths, wf_id):
         return WorkflowView(

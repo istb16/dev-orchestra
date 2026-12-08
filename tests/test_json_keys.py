@@ -27,6 +27,7 @@ from orchestrator import approval as approval_mod
 from orchestrator import config as config_mod
 from orchestrator import jobs as jobs_mod
 from orchestrator import project_guide
+from orchestrator import project_metrics as pm
 from orchestrator import project_store as store
 from orchestrator import review as review_mod
 from orchestrator import units as units_mod
@@ -47,6 +48,23 @@ FINDING = """## Finding
 JOB_ID = "implementer-1"
 
 PAST = "2020-01-01T00:00:00Z"
+#: The keys of each ``project show`` task's ``metrics`` (#440).
+METRICS_KEYS = sorted(
+    [
+        "cost_usd",
+        "from_copy",
+        "priced",
+        "reviewers",
+        "reviewers_complete",
+        "run_time_complete",
+        "run_time_seconds",
+        "send_backs",
+        "tokens",
+        "tokens_complete",
+        "unread",
+        "workflows",
+    ]
+)
 EARLIER = "2019-01-01T00:00:00Z"
 
 
@@ -380,6 +398,7 @@ KEYS: Dict[str, Tuple[List[str], List[str]]] = {
             "definition_dir",
             "drift",
             "next",
+            "outcomes",
             "project",
             "state_file",
             "status",
@@ -635,6 +654,12 @@ class TestJsonTopLevelKeys(IsolatedCase):
                     self.assertTrue(tasks)
                     for task in tasks:
                         self.assertIn("changed_since_confirmed", task)
+                        self.assertEqual(sorted(task["metrics"]), METRICS_KEYS)
+                        self.assertEqual(sorted(task["metrics"]["tokens"]), sorted(pm.TOKEN_FIELDS))
+                    self.assertEqual(sorted(entries[0]["outcomes"]), ["accepted", "rejected", "success_rate"])
+                if name == "project task report":
+                    self.assertIn("run_time", entries[0]["result"])
+                    self.assertIn("reviewer_runs", entries[0]["result"])
                 for entry in entries:
                     self.assertIsInstance(entry, dict)
                     missing = sorted(set(keys) - set(entry))
