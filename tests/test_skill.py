@@ -667,6 +667,7 @@ _REGISTRY_FREE = (
     "review_round_context",
     "review_coverage",
     "summary",
+    "agent_registry",
 )
 
 #: Imports allowed inside a function, as ``(file, outermost function, module

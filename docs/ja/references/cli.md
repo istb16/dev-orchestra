@@ -1,4 +1,4 @@
-<!-- translated-from: references/cli.md sha256:8d4b1c826184ad7a4b4e640ea4f293ced6401634f8999b331d247cda3815fc88 -->
+<!-- translated-from: references/cli.md sha256:77ad719eab7c1053ceff3192f70de81f2a98398cd0e9010bf843ae22350cbdff -->
 
 > この文書は [references/cli.md](../../../references/cli.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -30,6 +30,7 @@
 - [workflow](#workflow)
 - [state / summary](#state--summary)
 - [project](#project)
+- [agent](#agent)
 - [環境変数](#environment-variables)
 - [トラブルシューティング](#troubleshooting)
 
@@ -74,7 +75,7 @@ Microsoft Store のエイリアスだからです。
 `project show`, `project task link`, `project task report`,
 `project task start`, `project task confirm`, `project task accept`,
 `project task reject`, `project task send-back`, `project task hold`,
-`project task resume`.
+`project task resume`, `agent list`, `agent show`.
 <!-- json-commands: end -->
 ほかのコマンドは何かを変えて、うまくいったかどうかだけを伝えます。それは終了コードで分かります。
 結果は対応する確認用のコマンドで読んでください（`review triage` のあとは `review show`、
@@ -1433,6 +1434,43 @@ Project が複数あるとき（それぞれを並べます）です。`8` は�
 動かしたとき、`project task accept` が `workflow accept` の記録を見つけられないときも `8` です。テキストの出力では、ファイルから読んだ値はどれも制御文字を
 `?` にし、200 文字で切ります。パスはリポジトリのルートからの相対パスで、リポジトリの外の `projects.dir` だけは
 例外です。
+
+<a id="agent"></a>
+
+## agent
+
+試験的な機能です。コマンドとその出力は、今後のリリースで変わることがあります。設定のすべての席を
+エージェントとして表示します。4 つの実行ロールとその tier、コードのパネル、実際に動く design のパネル
+（設定されていなければコードのパネルの写し）、ブロックが設定されている judge です。どちらのコマンドも
+`doctor` と同じく設定を検証せずに読み、何も書きません。`config validate` が拒否する設定でも、読める席は
+すべて並べ（exit `0`）、解析できない設定は exit `2` です。
+
+| コマンド | 説明 |
+| --- | --- |
+| `agent list [--fast] [--json]` | 席ごとに 1 行です。`<id>  <does>  <provider>/<family>/<version>  <specialty>  <permission>` のあと、読み取り専用の席では `: ` とその読み取り専用の実行がどう守られるかを続け、レビュアーには `reviewer list` と同じ印（`(when: …)`、high-risk のモデル、`(relevance: …)`、`(extra: <layer>)`）を、コードのパネルから写した design の席には `(from the code panel; when conditions ignored)` を付けます。メモは stderr に `note: <line>` として出します。`--json`: [json](json.md#agent-list)。 |
+| `agent show <id> [--fast] [--json]` | 1 つの席のすべての項目です。`Name`、`Kind`、`Does`、`Specialty`、`Model`（`(resolved: <model>)`、または解決できなかった理由）、`Candidates`（ロールの tier、レビュアーの high-risk のモデル）、`Permission`、`Read-only enforcement`、`Timeout`、`Budgets`、`Instructions`（`status` と同じ形で出どころごとに。本文は出しません）、`Options`（名前だけ）、レビュアーには `When` と `Origin`、tier には `Of` です。知らない id は `unknown agent '<id>'; close: <ids>` で exit `2` です。`architect` のような名前だけを渡すと `role:architect` を挙げます。`--json`: [json](json.md#agent-show)。 |
+
+**id。** `role:<role>`（`orchestrator`、`architect`、`implementer`、`review_fixer`）、実行ロールの
+`model_tiers` の項目には `tier:<role>.<tier>`（judge は tier を持ちません）、`code-reviewer:<name>` と
+`design-reviewer:<name>`、`judge:risk_judge` と `judge:units_judge` です。レビュアーの名前は、設定した id が
+有効ならその id です。id がない、空、文字列でない、無効なときは `#<place>` で、`reviewer list` と同じく
+パネルの中で 1 から数えた位置です。同じパネルで同じ id の 2 つめの席には `#<place>` を付け足します
+（`code-reviewer:claude-general#3`）。`#` は有効な id に入らないので、作った名前が設定した名前と重なることは
+ありません。使わない id は表示しません。
+
+**問い合わせるもの。** `--fast` がなければ、provider ごとに 1 回検出し、各席のモデルを `doctor` と同じく
+解決し、CLI がインストールされているか報告が固定のときは読み取り専用の報告を読みます。`--fast` は
+`doctor --fast` と同じ意味です。モデルは解決せず（`not-checked`）、CLI は起動しませんが、アダプタは
+作られ、報告が固定のアダプタではそれを読みます。それ以外のアダプタの席は `not checked (--fast)` と表示し、
+プロジェクトのファイルがそうした provider に置いた席は、ライブの確認まで判定しません。拒否されるかどうかは、
+実行のときと同じく `--fast` なしでだけ分かります。`options.args`、または固定の警告付きの報告を持つ provider が
+プロジェクトのファイルから来た席は、どちらのモードでも `config validate` と同じメッセージで拒否されます。
+
+**表示するもの。** ファイルから読んだ値は、ログと同じ伏せ字の処理を通します。伏せるのは資格情報の形を
+した文字列（`sk-…`、`gh*_…`、JWT、`bearer …`、`api_key`、`access_token`、`refresh_token`、`authorization`、
+`secret` のあとに `=` か `:` と 12 文字以上が続くもの）だけで、表示する項目にあるそれ以外の秘密は表示されます。
+指示の本文、オプションの値、使わないレビュアーの id は表示しません。文字列であるべきなのに文字列でない値は
+`[invalid]` と表示します。リポジトリの外の、またはリンクを通って届く指示の `file:` は読みません。
 
 <a id="environment-variables"></a>
 

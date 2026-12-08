@@ -54,6 +54,9 @@
   - [`project task send-back`](#project-task-send-back)
   - [`project task hold`](#project-task-hold)
   - [`project task resume`](#project-task-resume)
+- [Agents](#agents)
+  - [`agent list`](#agent-list)
+  - [`agent show`](#agent-show)
 
 <!-- contents: end -->
 
@@ -903,3 +906,60 @@ Object, with the keys of [`project task confirm`](#project-task-confirm).
 | `dependents` | list | As in `project task confirm`. |
 | `steps` | list of strings | As in `project task confirm`. |
 | `notes` | list of strings | As in `project task confirm`. |
+
+## Agents
+
+Experimental: these commands and their keys may change in a later release
+([cli](cli.md#agent)). Each agent is an object with the same keys in both
+commands:
+
+- `id`, `name` (strings): the agent's id and the name in it.
+- `kind` (string): `role`, `tier`, `code-reviewer`, `design-reviewer` or
+  `judge`.
+- `does` (string): `orchestrate`, `design`, `implement`, `fix`, `code review`,
+  `design review` or `judge`.
+- `specialty` (string): a reviewer's `role`, otherwise `general`.
+- `provider` (string), `model` (object: `family`, `version`).
+- `resolved` (string or null): the model it resolves to; `null` under
+  `--fast` and when it does not resolve.
+- `resolution` (string): `ok`, `not-checked` (`--fast`), `cli-missing`,
+  `unknown-provider`, `unresolvable-model` or `adapter-error`.
+- `candidates` (list): `id` (a tier's id, or `null` for a reviewer's
+  high-risk model), `provider`, `family`.
+- `permission` (string): `write` or `read-only`.
+- `enforcement` (object): `status` (the provider's read-only report status,
+  `not-checked`, `cli-missing`, `unknown-provider`, `error`, or `not-needed`
+  for a write seat), `detail`, `line` (as `doctor` words the status),
+  `problems` and `notes` (lists of strings: the refusals and the warning of
+  this seat).
+- `timeout` (object): `seconds`, `source` (`project`, `global` or `default`).
+- `budgets` (object): each `budgets` key the seat spends, with its value.
+- `instructions` (object): `present`, `chars`, and `sources`, each with
+  `role`, `layer`, `kind`, `path`, `chars` and `problem`, as `status` lists
+  them; a seat's own reads `reviewers.<name>` or `design_reviewers.<name>`.
+  The text is never printed.
+- `options` (list of strings): the names of the seat's options, never their
+  values.
+- Only for a reviewer: `when` (string or null; `null` for `always`), `origin`
+  (string, as `reviewer list` labels it) and `from_code_panel` (boolean).
+- Only for a tier: `of` (string, its role's id).
+
+### `agent list`
+
+Object.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `fast` | boolean | Whether `--fast` was given. |
+| `agents` | list | Every seat, as above, in the order the text lists them. |
+| `notes` | list of strings | What the providers and the model resolution said, each once. |
+
+### `agent show`
+
+Object.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `fast` | boolean | Whether `--fast` was given. |
+| `agent` | object | The seat, as above. |
+| `notes` | list of strings | As in `agent list`, for this seat. |

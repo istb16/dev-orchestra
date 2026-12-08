@@ -17,6 +17,7 @@ from . import claude_hooks, hosts
 from . import config as config_mod
 from . import review as review_mod
 from . import workflow as workflow_mod
+from .cli_agent import add_agent_parsers
 from .cli_common import _err, tolerate_console_encoding
 from .cli_config import (
     _add_config_parsers,
@@ -106,6 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     task_sub = _add_project_parsers(subparsers)
     add_task_parsers(task_sub)
     add_decision_parsers(task_sub)
+    add_agent_parsers(subparsers)
 
     return parser
 

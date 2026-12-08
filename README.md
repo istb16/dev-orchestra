@@ -268,6 +268,7 @@ Not covered, and may change in a minor version:
   commands and their `--json`, the workspace's `projects/` (including each
   Project's `state.json`, which [project](references/project.md) reads only,
   for result summaries) and `project-active.json`.
+- **Agents, while experimental**: the `agent` commands and their `--json`.
 
 ## Contributing
 

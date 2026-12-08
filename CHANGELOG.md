@@ -122,6 +122,18 @@ authors can find it.
   ...` otherwise), and `project init`, `project show` and `project task start`
   end their text with `How to run a Project: references/project.md`. `--json`
   is unchanged.
+- **`agent list` and `agent show`: every configured seat as an agent** (#439).
+  The four run roles and their tiers, the code panel, the design panel that
+  runs and the judges whose blocks are set each get a typed id
+  (`role:architect`, `tier:implementer.light`, `code-reviewer:claude-general`,
+  `design-reviewer:#2`, `judge:units_judge`). `agent list` prints one line per
+  seat; `agent show <id>` prints what the seat does, its model and how it
+  resolves, its candidates, whether it writes and how its read-only runs are
+  held, its deadline, budgets, instructions (without their text) and option
+  names. `--fast` asks no CLI, as `doctor --fast`; both take `--json`. They
+  read the configuration unvalidated, write nothing, and an unknown id exits 2
+  with the closest ids. No existing command, option, exit code, `--json` key
+  or output changes.
 
 ### Changed
 

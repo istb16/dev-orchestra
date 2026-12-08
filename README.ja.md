@@ -242,6 +242,7 @@ Antigravity は `./install/uninstall.sh --antigravity`（Windows は `-Antigravi
   ワークスペースの `projects/`（各 Project の `state.json` を含みます。
   [project](docs/ja/references/project.md) は結果の要約のためにこれを読むだけです）と
   `project-active.json`。
+- **試験的な間のエージェント**: `agent` のコマンドとその `--json`。
 
 ## コントリビュート
 

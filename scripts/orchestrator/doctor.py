@@ -205,10 +205,7 @@ def _providers_report(
                 except Exception as exc:
                     message = describe_exception(exc)
                     entry["read_only_enforcement"] = {"status": "error", "detail": message}
-                    report["problems"].append(
-                        "provider %s (%s): read_only_enforcement() raised %s"
-                        % (name, describe_origin(name), message)
-                    )
+                    report["problems"].append(enforcement_raised(name, message))
             origin = provider_origin(name)
             if origin is not None and origin.kind == "user":
                 entry["preset_fit"] = presets_mod.user_fit(provider)._asdict()
@@ -246,6 +243,11 @@ def _providers_report(
         entry["origin"] = origin_payload(name)
         report["providers"][name] = entry
     return detections, adapter_errors
+
+
+def enforcement_raised(name: str, message: str) -> str:
+    """The one wording for an adapter whose ``read_only_enforcement()`` raised ``message``."""
+    return "provider %s (%s): read_only_enforcement() raised %s" % (name, describe_origin(name), message)
 
 
 def _config_report(report: Dict[str, Any], start: Optional[str]) -> Optional[config_mod.LoadedConfig]:

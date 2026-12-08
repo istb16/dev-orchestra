@@ -1,4 +1,4 @@
-<!-- translated-from: references/json.md sha256:0a093f05776eed7d98fffee5c6de77dba8652ee6a8bedfdf055f5224a865dcc0 -->
+<!-- translated-from: references/json.md sha256:c9698f21c05efd9af193362fffd2b3bcb53d5b2752e9c3a8222f56c6015ca979 -->
 
 > この文書は [references/json.md](../../../references/json.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -60,6 +60,9 @@
   - [`project task send-back`](#project-task-send-back)
   - [`project task hold`](#project-task-hold)
   - [`project task resume`](#project-task-resume)
+- [エージェント](#agents)
+  - [`agent list`](#agent-list)
+  - [`agent show`](#agent-show)
 
 <!-- contents: end -->
 
@@ -956,3 +959,57 @@ Object. キーは [`project task confirm`](#project-task-confirm) と同じで�
 | `dependents` | list | `project task confirm` と同じ。 |
 | `steps` | list of strings | `project task confirm` と同じ。 |
 | `notes` | list of strings | `project task confirm` と同じ。 |
+
+<a id="agents"></a>
+
+## エージェント
+
+試験的な機能です。これらのコマンドとキーは、今後のリリースで変わることがあります
+（[cli](cli.md#agent)）。エージェントはどれもオブジェクトで、2 つのコマンドで同じキーを持ちます。
+
+- `id`、`name`（string）: エージェントの id と、その中の名前。
+- `kind`（string）: `role`、`tier`、`code-reviewer`、`design-reviewer`、`judge`。
+- `does`（string）: `orchestrate`、`design`、`implement`、`fix`、`code review`、`design review`、`judge`。
+- `specialty`（string）: レビュアーの `role`。それ以外は `general`。
+- `provider`（string）、`model`（object: `family`、`version`）。
+- `resolved`（string or null）: 解決したモデル。`--fast` のときと、解決できなかったときは `null`。
+- `resolution`（string）: `ok`、`not-checked`（`--fast`）、`cli-missing`、`unknown-provider`、
+  `unresolvable-model`、`adapter-error`。
+- `candidates`（list）: `id`（tier の id。レビュアーの high-risk のモデルでは `null`）、`provider`、`family`。
+- `permission`（string）: `write` か `read-only`。
+- `enforcement`（object）: `status`（provider の読み取り専用の報告の状態、`not-checked`、`cli-missing`、
+  `unknown-provider`、`error`、書き込む席では `not-needed`）、`detail`、`line`（`doctor` と同じ言い方の状態）、
+  `problems` と `notes`（list of strings: この席の拒否と警告）。
+- `timeout`（object）: `seconds`、`source`（`project`、`global`、`default`）。
+- `budgets`（object）: 席が使う `budgets` のキーとその値。
+- `instructions`（object）: `present`、`chars`、`sources`。`sources` の各項目は `status` と同じく `role`、
+  `layer`、`kind`、`path`、`chars`、`problem` を持ち、席自身のものは `reviewers.<name>` か
+  `design_reviewers.<name>` と読みます。本文は出しません。
+- `options`（list of strings）: 席のオプションの名前。値は出しません。
+- レビュアーだけ: `when`（string or null。`always` なら `null`）、`origin`（string。`reviewer list` と同じ
+  ラベル）、`from_code_panel`（boolean）。
+- tier だけ: `of`（string。そのロールの id）。
+
+<a id="agent-list"></a>
+
+### `agent list`
+
+Object.
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `fast` | boolean | `--fast` を付けたか。 |
+| `agents` | list | すべての席。形は上のとおりで、順番は文章の出力と同じです。 |
+| `notes` | list of strings | provider とモデルの解決が言ったこと。それぞれ 1 回ずつ。 |
+
+<a id="agent-show"></a>
+
+### `agent show`
+
+Object.
+
+| キー | 型 | 意味 |
+| --- | --- | --- |
+| `fast` | boolean | `--fast` を付けたか。 |
+| `agent` | object | その席。形は上のとおりです。 |
+| `notes` | list of strings | `agent list` と同じで、この席についてのもの。 |
