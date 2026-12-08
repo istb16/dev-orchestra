@@ -560,6 +560,49 @@ class TestRunStatuses(_Case):
         self.assertEqual(book.in_flight(), {})
         self.assertEqual([e["status"] for e in self.events()], ["failed"])
 
+    def test_an_interrupt_is_not_replaced_by_an_end_that_raises(self):
+        loaded = self.load()
+        book = self.book(loaded)
+
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        with mock.patch.object(MockProvider, "run", interrupt):
+            with mock.patch.object(book, "end", side_effect=OSError("state.json is locked")) as ended:
+                with self.assertRaises(KeyboardInterrupt):
+                    self.judge(PLAN_NONE, "", loaded=loaded, book=book)
+        self.assertEqual(ended.call_count, 1)
+
+    def test_the_in_flight_entry_says_whether_the_session_was_resumed(self):
+        loaded = self.load()
+        book = self.book(loaded)
+        with mock.patch.object(book, "begin", wraps=book.begin) as began:
+            self.judge(PLAN_NONE, answer(*ABC), loaded=loaded, book=book)
+        detail = began.call_args.args[1]
+        self.assertIn("resumed", detail)
+        self.assertIn("provider", detail)
+
+    def test_an_end_that_raises_is_retried_once_as_failed(self):
+        loaded = self.load()
+        book = self.book(loaded)
+        original = book.end
+        calls = []
+
+        def end_once_broken(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 1:
+                raise RuntimeError("ledger fell over")
+            return original(*args, **kwargs)
+
+        with mock.patch.object(book, "end", side_effect=end_once_broken):
+            text, record = self.judge(PLAN_NONE, answer(*ABC), loaded=loaded, book=book)
+        self.expect(text, record, PLAN_NONE, "failed", "not_applied", False)
+        self.assertTrue(record.attempted)
+        self.assertIn("ledger fell over", record.note)
+        self.assertEqual([args[1] for args in calls], ["ok", "failed"])
+        self.assertEqual(book.in_flight(), {})
+        self.assertEqual([(e["status"], e["judge_status"]) for e in self.events()], [("failed", "failed")])
+
 
 class TestPreviousSplit(_Case):
     #: The architect's revision: the same Files to Modify, but no ``## Units``.

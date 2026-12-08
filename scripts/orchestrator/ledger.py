@@ -312,6 +312,11 @@ def stalls_of(in_flight: Mapping[str, Any], now: float) -> List[Dict[str, Any]]:
     return found
 
 
+def end_status(result: Any) -> str:
+    """The ``Ledger.end`` status of a provider run: ``ok``, ``stalled`` or ``failed``."""
+    return "ok" if result.ok else ("stalled" if result.stalled else "failed")
+
+
 class BudgetExhausted(RuntimeError):
     """Raised when a stage may not be attempted again."""
 

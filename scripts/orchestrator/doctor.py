@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import platform
 import sys
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import claude_hooks, config_paths, hosts, reply_language, verified
 from . import config as config_mod
@@ -817,6 +817,49 @@ def _ignored_options(label: str, options: Dict[str, Any], problems: List[str]) -
 READ_ONLY_IGNORED_OPTIONS = {"permission_mode", "sandbox", "approve", "skip_permissions", "tools"}
 
 
+class SeatEnforcement(NamedTuple):
+    """What one read-only seat's provider enforcement makes of it."""
+
+    problems: List[str]
+    notes: List[str]
+    #: The warned status the seat runs under, or None.
+    read_only: Optional[str]
+
+
+def seat_enforcement(
+    label: str, provider_name: str, enforcement: Dict[str, Any], refused: bool = False, key: str = ""
+) -> SeatEnforcement:
+    """A read-only seat on a provider whose read-only runs are refused, or warned about.
+
+    Refused is a problem. Warned is a note -- the run goes ahead, from the
+    global file or the global preset's fit -- unless the seat came with the
+    project file (``refused``), which ``read_only_arg_warnings`` has already
+    made a problem of. Any other status, ``error`` included, is neither. A
+    seat whose block ``key`` is in ``config_policy.STRICT_READ_ONLY_BLOCKS``
+    refuses warned providers, so for it warned is a problem too, worded as
+    ``config_policy`` words it.
+    """
+    problems: List[str] = []
+    notes: List[str] = []
+    read_only: Optional[str] = None
+    status = enforcement.get("status")
+    if status in REFUSED_ENFORCEMENT:
+        problems.append("%s: read-only runs are refused -- %s" % (label, enforcement.get("detail")))
+    elif status in WARNED_ENFORCEMENT:
+        read_only = status
+        if key in policy_mod.STRICT_READ_ONLY_BLOCKS and not refused:
+            problems.append(
+                "%s: %s%s"
+                % (label, unenforced_warning(provider_name, enforcement), policy_mod.STRICT_SEAT_SUFFIX)
+            )
+        elif not refused:
+            notes.append(
+                "%s: read-only runs are NOT enforced by %s (allowed, warned) -- %s"
+                % (label, provider_name, enforcement.get("detail"))
+            )
+    return SeatEnforcement(problems, notes, read_only)
+
+
 def _enforcement_report(
     label: str,
     spec: Any,
@@ -825,39 +868,19 @@ def _enforcement_report(
     refused: bool = False,
     key: str = "",
 ) -> None:
-    """A read-only seat on a provider whose read-only runs are refused, or warned about.
-
-    Refused is a problem. Warned is a note -- the run goes ahead, from the
-    global file or the global preset's fit -- unless the seat came with the
-    project file, which ``read_only_arg_warnings`` has already made a problem
-    of. Any other status, ``error`` included, is neither. A seat whose block
-    ``key`` is in ``config_policy.STRICT_READ_ONLY_BLOCKS`` refuses warned
-    providers, so for it warned is a problem too, worded as ``config_policy``
-    words it.
-    """
+    """``seat_enforcement`` of a seat, added to ``report``; ``seat["read_only"]`` set when warned."""
     if not isinstance(spec, dict):
         return
     name = str(spec.get("provider") or "")
     entry = report["providers"].get(name) or {}
-    enforcement = entry.get("read_only_enforcement") or {}
-    status = enforcement.get("status")
-    if status in REFUSED_ENFORCEMENT:
-        report["problems"].append("%s: read-only runs are refused -- %s" % (label, enforcement.get("detail")))
-    elif status in WARNED_ENFORCEMENT:
-        if seat is not None:
-            seat["read_only"] = status
-        if key in policy_mod.STRICT_READ_ONLY_BLOCKS and not refused:
-            report["problems"].append(
-                "%s: %s%s" % (label, unenforced_warning(name, enforcement), policy_mod.STRICT_SEAT_SUFFIX)
-            )
-        elif not refused:
-            report["notes"].append(
-                "%s: read-only runs are NOT enforced by %s (allowed, warned) -- %s"
-                % (label, name, enforcement.get("detail"))
-            )
+    found = seat_enforcement(label, name, entry.get("read_only_enforcement") or {}, refused, key)
+    report["problems"].extend(found.problems)
+    report["notes"].extend(found.notes)
+    if seat is not None and found.read_only is not None:
+        seat["read_only"] = found.read_only
 
 
-def _enforcement_line(enforcement: Dict[str, Any]) -> str:
+def enforcement_line(enforcement: Dict[str, Any]) -> str:
     """How an enforcement status reads on the provider's line.
 
     ``partial`` carries its detail on the line itself: what it does not cover
@@ -993,7 +1016,7 @@ def _provider_lines(name: str, entry: Dict[str, Any]) -> List[str]:
             shown = ", ".join(m["label"] for m in models[:6])
             lines.append("  Models (%s): %s" % (entry.get("model_discovery", "?"), shown))
         if entry.get("read_only_enforcement"):
-            lines.append("  Read-only runs: %s" % _enforcement_line(entry["read_only_enforcement"]))
+            lines.append("  Read-only runs: %s" % enforcement_line(entry["read_only_enforcement"]))
         if entry.get("resume_support"):
             lines.append("  Resume: %s" % _resume_line(name, entry["resume_support"]))
         if entry.get("live_check"):
@@ -1006,7 +1029,7 @@ def _provider_lines(name: str, entry: Dict[str, Any]) -> List[str]:
         # enforcement would be is otherwise not known.
         enforcement = entry.get("read_only_enforcement") or {}
         if enforcement.get("status") not in (None, "not-checked"):
-            lines.append("  Read-only runs: %s" % _enforcement_line(enforcement))
+            lines.append("  Read-only runs: %s" % enforcement_line(enforcement))
     # A user adapter's declaration, known whether or not its CLI is there.
     fit_note = (entry.get("preset_fit") or {}).get("note")
     if fit_note:

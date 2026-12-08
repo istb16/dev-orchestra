@@ -150,6 +150,8 @@ authors can find it.
   file is written, a refused write is folded into that one update, and a write
   that fails now fails the run with exit 1 and `output_written: false` instead
   of raising.
+- `project show` writes a task's run time as other commands write durations
+  (`0m45s`, `1h05m00s`; was `45s`, `1h05m`).
 
 ### Fixed
 
@@ -176,6 +178,9 @@ authors can find it.
   `changed_paths` and `condition_paths`, where the first round had left it
   out. A gitlink in neither `HEAD` nor the index is now dropped from a
   fix-only round's change as well; a tracked submodule is unchanged.
+- A risk or units judge whose closing ledger write fails now writes it again
+  as `failed` instead of leaving its run in flight, and an interrupt is no
+  longer replaced by an error from that write.
 
 ## [1.5.0] - 2026-11-23
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import unittest
+from typing import Any, ClassVar, Dict
 from unittest import mock
 
 from helpers import (
@@ -16,7 +17,8 @@ from helpers import (
 )
 
 from orchestrator import config as config_mod
-from orchestrator import providers
+from orchestrator import doctor, providers
+from orchestrator.config_common import UNITS_JUDGE_ROLE
 
 
 class TestDoctor(IsolatedCase):
@@ -517,6 +519,44 @@ class TestDoctorReadOnlyEnforcement(IsolatedCase):
         run_cli("config", "set", "orchestrator.options.permission_mode", "bypassPermissions")
         _, out, _ = run_cli("doctor", "--fast")
         self.assertIn("Orchestrator: options.permission_mode ignored", out)
+
+
+class TestSeatEnforcement(unittest.TestCase):
+    REFUSED: ClassVar[Dict[str, Any]] = {"status": "unsupported", "detail": "no sandbox"}
+    WARNED: ClassVar[Dict[str, Any]] = {"status": "unenforced", "detail": "trusts the model"}
+
+    def test_refused_is_a_problem_whatever_the_seat(self):
+        for refused in (False, True):
+            found = doctor.seat_enforcement("Reviewer x", "p", self.REFUSED, refused)
+            self.assertEqual(found.problems, ["Reviewer x: read-only runs are refused -- no sandbox"])
+            self.assertEqual((found.notes, found.read_only), ([], None))
+
+    def test_warned_on_a_strict_seat_is_a_problem(self):
+        found = doctor.seat_enforcement("Units judge", "p", self.WARNED, key=UNITS_JUDGE_ROLE)
+        self.assertEqual(
+            found.problems,
+            ["Units judge: read-only is NOT enforced by p -- trusts the model (refused for this seat)"],
+        )
+        self.assertEqual((found.notes, found.read_only), ([], "unenforced"))
+
+    def test_warned_and_refused_by_the_project_file_adds_nothing(self):
+        for key in ("", UNITS_JUDGE_ROLE):
+            found = doctor.seat_enforcement("Reviewer x", "p", self.WARNED, True, key)
+            self.assertEqual((found.problems, found.notes, found.read_only), ([], [], "unenforced"))
+
+    def test_warned_is_a_note(self):
+        found = doctor.seat_enforcement("Reviewer x", "p", self.WARNED)
+        self.assertEqual(found.problems, [])
+        self.assertEqual(
+            found.notes,
+            ["Reviewer x: read-only runs are NOT enforced by p (allowed, warned) -- trusts the model"],
+        )
+        self.assertEqual(found.read_only, "unenforced")
+
+    def test_any_other_status_is_neither(self):
+        for status in ("verified", "partial", "error", None):
+            found = doctor.seat_enforcement("Reviewer x", "p", {"status": status, "detail": "d"})
+            self.assertEqual(tuple(found), ([], [], None), status)
 
 
 #: A user adapter that raises from whichever method ``RAISE_IN`` names. Its

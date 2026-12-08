@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import math
 import os
 import re
 import shlex
@@ -1021,7 +1020,7 @@ def _resumed_own_cost(run: _Run, attempt: _Attempt, parent_chain: Optional[float
     reported = usage.cost_usd
     attempt = attempt._replace(session_cost_usd=reported, session_cost_kept=True)
     usage.cost_usd = _own_cost(reported, parent_chain)
-    if usage.cost_usd is None and _is_number(reported):
+    if usage.cost_usd is None and ws.is_number(reported, finite=False):
         _err("note: this continued run's own cost is unknown; recorded without one")
     return attempt
 
@@ -1057,19 +1056,9 @@ def _chain_cost(events: List[Dict[str, Any]], session_id: str) -> Optional[float
     return None
 
 
-def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
 def _is_cost(value: Any) -> bool:
     """A number that can be a cost: finite and not negative (not NaN or ±Infinity)."""
-    if not _is_number(value):
-        return False
-    try:
-        figure = float(value)
-    except OverflowError:  # an int too large for a float
-        return False
-    return math.isfinite(figure) and figure >= 0
+    return ws.is_number(value) and value >= 0
 
 
 def _record_outcome(run: _Run, attempt: _Attempt, loaded: config_mod.LoadedConfig) -> Optional[_Saved]:
@@ -1127,7 +1116,7 @@ def _close_books(run: _Run, attempt: _Attempt, finished: Dict[str, Any]) -> None
         detail = _end_detail(run, attempt)
         book.end(
             attempt.token,
-            "ok" if result.ok else ("stalled" if result.stalled else "failed"),
+            ledger_mod.end_status(result),
             detail,
             # What the child was measured to take, whatever it exited with. A run
             # killed at its deadline spent the time it spent; so did a failed one.
@@ -1878,7 +1867,7 @@ def _resume_candidate(
     max_age = limits.get("max_age_seconds")
     if not ws.is_int(max_age):
         max_age = config_mod.default_config()["design"]["resume"]["max_age_seconds"]
-    ended = approval_mod.epoch_of(last.get("at"))
+    ended = ws.epoch_of(last.get("at"))
     if ended is None or time.time() - ended >= max_age:
         return fresh("the last architect run is older than design.resume.max_age_seconds")
     cap = limits.get("max_context_tokens")

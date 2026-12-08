@@ -22,13 +22,10 @@ acquired refuses (``project_store.LockBusy``); it never writes unlocked.
 from __future__ import annotations
 
 import argparse
-import copy
-import os
-import re
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import acceptance, atomic_file, project_guide
-from . import config as config_mod
+from . import cli_project_common as common
 from . import project_decide as decide
 from . import project_drift as drift_mod
 from . import project_run as run
@@ -38,70 +35,8 @@ from . import project_workflows as workflows_mod
 from . import workspace as ws
 from .cli_args import _add_json_flag
 from .cli_common import _emit_json, _err, _out
-from .cli_project import _paths_validated, _rel, _resolve_project
 
 plain = state_mod.plain
-
-#: What ``--summary`` may not hold, besides a line break: C0, DEL, C1 and the Unicode controls.
-_SUMMARY_CONTROL = re.compile(
-    r"[\x00-\x1f\x7f-\x9f\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}"
-    r"\N{LEFT-TO-RIGHT MARK}\N{RIGHT-TO-LEFT MARK}"
-    r"\N{LEFT-TO-RIGHT EMBEDDING}-\N{RIGHT-TO-LEFT OVERRIDE}"
-    r"\N{LEFT-TO-RIGHT ISOLATE}-\N{POP DIRECTIONAL ISOLATE}]"
-)
-_STATE_FAILURES = (store.ProjectError, atomic_file.Raced, OSError)
-
-
-class _Loaded(NamedTuple):
-    loaded: config_mod.LoadedConfig
-    paths: store.Paths
-    project: store.Project
-    task: state_mod.TaskView
-    #: The task's record in ``state.json`` as read: what the decision was made on.
-    record: Dict[str, Any]
-
-
-def _load(args: argparse.Namespace) -> Optional[_Loaded]:
-    """The Project, the task's state and its record; None (reported) when one cannot be used."""
-    found = _paths_validated(args)
-    if found is None:
-        return None
-    loaded, paths = found
-    project_id = _resolve_project(paths, args.project)
-    if project_id is None:
-        return None
-    task_id = args.task_id
-    problem = store.pair_problem(project_id, task_id)
-    if problem:
-        _err(problem)
-        return None
-    project = store.load_project(paths, project_id)
-    if project.status != "ok":
-        _err(
-            "Project %s cannot be worked on: its definition is %s; see project show --project %s"
-            % (project_id, project.status.replace("_", " "), project_id)
-        )
-        return None
-    unreadable = [entry for entry in project.unreadable if entry.task == task_id]
-    if unreadable or task_id in project.omitted:
-        reason = unreadable[0].reason if unreadable else "not read"
-        _err("task %s cannot be read (%s)" % (task_id, plain(reason)))
-        return None
-    if task_id not in project.tasks:
-        _err("no task %s in Project %s" % (task_id, project_id))
-        return None
-    state_read = store.read_state(paths, project_id, project.tasks)
-    if state_read.problem:
-        _err("%s; it is left as it is" % state_read.problem)
-        return None
-    [task] = [view for view in state_mod.derive(project, state_read, {}) if view.id == task_id]
-    record = copy.deepcopy(state_read.data["tasks"].get(task_id) or store.new_task_state())
-    return _Loaded(loaded, paths, project, task, record)
-
-
-def _refuse(code: int, message: str) -> int:
-    _err(message)
-    return code
 
 
 def _activity(runs: run.LiveRuns, force: bool, notes: List[str]) -> Optional[int]:
@@ -124,11 +59,6 @@ def _activity(runs: run.LiveRuns, force: bool, notes: List[str]) -> Optional[int
     return None
 
 
-def _changed_check(current: Dict[str, Any], record: Dict[str, Any], doing: str) -> None:
-    if current != record:
-        raise store.ProjectError("the task changed while %s; run the command again" % doing)
-
-
 def _undo(paths: store.Paths, taken: Optional[store.ActiveTaken]) -> None:
     if taken is None:
         return
@@ -138,20 +68,9 @@ def _undo(paths: store.Paths, taken: Optional[store.ActiveTaken]) -> None:
         _err("warning: the active record could not be put back (%s); check %s" % (exc, store.ACTIVE_FILE))
 
 
-def _update(paths: store.Paths, project_id: str, mutate: Callable[[Dict[str, Any]], None]) -> Optional[str]:
-    """``update_state``; the reason it failed, or None."""
-    try:
-        store.update_state(paths, project_id, mutate)
-    except atomic_file.Raced:
-        return "%s changed while it was being written; run the command again" % store.STATE_FILE
-    except _STATE_FAILURES as exc:
-        return str(exc)
-    return None
-
-
 def _git_tree(root: str) -> Optional[int]:
     if not acceptance.working_tree(root):
-        return _refuse(2, "git could not read the working tree")
+        return common.refuse(2, "git could not read the working tree")
     return None
 
 
@@ -170,10 +89,6 @@ def _append_current(record: Dict[str, Any], entry: Dict[str, Any]) -> None:
     record["workflows"].append(entry)
 
 
-def _task_record(state: Dict[str, Any], task_id: str) -> Dict[str, Any]:
-    return state["tasks"].setdefault(task_id, store.new_task_state())
-
-
 def _active_json(record: Dict[str, Any], taken: store.ActiveTaken) -> Dict[str, Any]:
     return dict(record, claim=taken.claim)
 
@@ -190,7 +105,7 @@ def _dirty_message(changed: List[str]) -> str:
 
 
 def cmd_project_task_start(args: argparse.Namespace) -> int:
-    found = _load(args)
+    found = common.load_task(args)
     if found is None:
         return 2
     loaded, paths, project, task, record = found
@@ -198,14 +113,14 @@ def cmd_project_task_start(args: argparse.Namespace) -> int:
     now = ws.utcnow()
     verdict = run.startability(task, record, now)
     if not verdict.ok:
-        return _refuse(verdict.code, verdict.message)
+        return common.refuse(verdict.code, verdict.message)
     first = not record.get("workflows")
     if first:
         tree, changed = run.tree_changes(root, paths)
         if not tree or changed is None:
-            return _refuse(2, "git could not read the working tree")
+            return common.refuse(2, "git could not read the working tree")
         if changed:
-            return _refuse(2, _dirty_message(changed))
+            return common.refuse(2, _dirty_message(changed))
     else:
         refused = _git_tree(root)
         if refused is not None:
@@ -213,7 +128,7 @@ def cmd_project_task_start(args: argparse.Namespace) -> int:
     try:
         n = run.next_workflow_n(project_id, task_id, record.get("workflows") or [], paths.workspace)
     except store.ProjectError as exc:
-        return _refuse(2, str(exc))
+        return common.refuse(2, str(exc))
     wf_id = store.workflow_id(project_id, task_id, n)
     base_commit = acceptance.head_commit(root) if first else record.get("base_commit")
     notes: List[str] = []
@@ -224,19 +139,19 @@ def cmd_project_task_start(args: argparse.Namespace) -> int:
     try:
         taken = store.take_active(paths, active)
     except (store.ProjectError, atomic_file.Raced, OSError) as exc:
-        return _refuse(2, str(exc))
+        return common.refuse(2, str(exc))
 
     def mutate(state: Dict[str, Any]) -> None:
-        current = _task_record(state, task_id)
-        _changed_check(current, record, "starting")
+        current = common.task_record(state, task_id)
+        common.changed_check(current, record, "starting")
         if first:
             current["base_commit"] = base_commit
         _append_current(current, _new_entry(wf_id, now))
 
-    failure = _update(paths, project_id, mutate)
+    failure = common.update(paths, project_id, mutate)
     if failure is not None:
         _undo(paths, taken)
-        return _refuse(2, failure)
+        return common.refuse(2, failure)
     steps = [
         'Continue in a new session; give every command --workflow %s (see "Continuing in a new session" '
         "in references/workflow.md)." % wf_id,
@@ -296,7 +211,7 @@ def _send_back(
 # --------------------------------------------------------------------------- link
 
 
-def _link_problem(found: _Loaded, wf_id: str, listed: Any) -> str:
+def _link_problem(found: common.Loaded, wf_id: str, listed: Any) -> str:
     """Why ``wf_id`` cannot be linked to the task, from what is known before any lock; or ""."""
     problem = store.workflow_ref_problem(wf_id)
     if problem:
@@ -334,7 +249,7 @@ def _elsewhere(paths: store.Paths, wf_id: str) -> str:
 
 
 def cmd_project_task_link(args: argparse.Namespace) -> int:
-    found = _load(args)
+    found = common.load_task(args)
     if found is None:
         return 2
     loaded, paths, project, task, record = found
@@ -343,16 +258,16 @@ def cmd_project_task_link(args: argparse.Namespace) -> int:
     now = ws.utcnow()
     problem = _link_problem(found, wf_id, drift_mod.listed_workflows(paths))
     if problem:
-        return _refuse(2, problem)
+        return common.refuse(2, problem)
     verdict = run.link_verdict(task, now)
     if not verdict.ok:
-        return _refuse(verdict.code, verdict.message)
+        return common.refuse(verdict.code, verdict.message)
     refused = _git_tree(root)
     if refused is not None:
         return refused
     problem = _elsewhere(paths, wf_id)
     if problem:
-        return _refuse(2, problem)
+        return common.refuse(2, problem)
     first = not record.get("workflows")
     base_commit = acceptance.head_commit(root) if first else record.get("base_commit")
     draft = task.state == "draft"
@@ -364,8 +279,8 @@ def cmd_project_task_link(args: argparse.Namespace) -> int:
     taken: Optional[store.ActiveTaken] = None
 
     def mutate(state: Dict[str, Any]) -> None:
-        current = _task_record(state, task_id)
-        _changed_check(current, record, "linking")
+        current = common.task_record(state, task_id)
+        common.changed_check(current, record, "linking")
         for other_id, other in sorted(state["tasks"].items()):
             for entry in other.get("workflows") or []:
                 if isinstance(entry, dict) and entry.get("id") == wf_id:
@@ -380,15 +295,15 @@ def cmd_project_task_link(args: argparse.Namespace) -> int:
         with store.links_lock(paths):
             problem = _elsewhere(paths, wf_id)
             if problem:
-                return _refuse(2, problem)
+                return common.refuse(2, problem)
             if not draft:
                 taken = store.take_active(paths, active)
-            failure = _update(paths, project_id, mutate)
+            failure = common.update(paths, project_id, mutate)
             if failure is not None:
                 _undo(paths, taken)
-                return _refuse(2, failure)
+                return common.refuse(2, failure)
     except (store.ProjectError, atomic_file.Raced, OSError) as exc:
-        return _refuse(2, str(exc))
+        return common.refuse(2, str(exc))
     if draft:
         notes.append(
             "task %s is not confirmed: the workflow is linked, and the active record is not taken" % task_id
@@ -424,13 +339,13 @@ def _summary_problem(summary: str) -> str:
         return "--summary must be one line"
     if len(summary) > store.SUMMARY_MAX:
         return "--summary is longer than %d characters" % store.SUMMARY_MAX
-    if _SUMMARY_CONTROL.search(summary):
+    if state_mod.CONTROL.search(summary):
         return "--summary holds a control character"
     return ""
 
 
 def cmd_project_task_report(args: argparse.Namespace) -> int:
-    found = _load(args)
+    found = common.load_task(args)
     if found is None:
         return 2
     loaded, paths, project, task, record = found
@@ -438,17 +353,17 @@ def cmd_project_task_report(args: argparse.Namespace) -> int:
     now = ws.utcnow()
     verdict = run.report_readiness(task, record, drift_mod.listed_workflows(paths), paths, now)
     if not verdict.ok or verdict.workflow is None:
-        return _refuse(verdict.code or 2, verdict.message)
+        return common.refuse(verdict.code or 2, verdict.message)
     wf_id = verdict.workflow
     summary = args.summary
     if summary is not None:
         problem = _summary_problem(summary)
         if problem:
-            return _refuse(2, problem)
+            return common.refuse(2, problem)
     if args.pr is not None:
         problem = store.pr_url_problem(args.pr)
         if problem:
-            return _refuse(2, "--pr: %s" % problem)
+            return common.refuse(2, "--pr: %s" % problem)
     notes: List[str] = []
     refused = _activity(run.live_runs(paths, [wf_id]), args.force, notes)
     if refused is not None:
@@ -458,7 +373,7 @@ def cmd_project_task_report(args: argparse.Namespace) -> int:
             loaded, paths, wf_id, record.get("base_commit", run.NOT_RECORDED)
         )
     except store.ProjectError as exc:
-        return _refuse(2, str(exc))
+        return common.refuse(2, str(exc))
     notes.extend(copy_notes)
     result: Dict[str, Any] = {
         "workflow": wf_id,
@@ -470,8 +385,8 @@ def cmd_project_task_report(args: argparse.Namespace) -> int:
     result.update(copied)
 
     def mutate(state: Dict[str, Any]) -> None:
-        current_record = _task_record(state, task_id)
-        _changed_check(current_record, record, "reporting")
+        current_record = common.task_record(state, task_id)
+        common.changed_check(current_record, record, "reporting")
         current, _ = state_mod.current_entry(current_record)
         if current is None or current.get("id") != wf_id or "reported_at" in current:
             raise store.ProjectError("the task changed while reporting; run the command again")
@@ -481,9 +396,9 @@ def cmd_project_task_report(args: argparse.Namespace) -> int:
             raise store.ProjectError(problem)
         current_record.setdefault("results", []).append(result)
 
-    failure = _update(paths, project_id, mutate)
+    failure = common.update(paths, project_id, mutate)
     if failure is not None:
-        return _refuse(2, failure)
+        return common.refuse(2, failure)
     released = False
     try:
         released = store.release_active(paths, project_id, task_id) == "released"
@@ -492,7 +407,7 @@ def cmd_project_task_report(args: argparse.Namespace) -> int:
                 "the active record is not held by %s/%s; it is left as it is" % (project_id, task_id)
             )
     except Exception as exc:  # the result is recorded either way
-        active = _rel(os.path.join(paths.workspace, store.ACTIVE_FILE), loaded.root)
+        active = common.active_file_shown(paths, loaded.root)
         _err(
             "warning: the result is recorded; delete %s (it still names %s/%s) to free the checkout (%s)"
             % (active, project_id, task_id, exc)
@@ -525,11 +440,6 @@ def cmd_project_task_report(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- parser
 
 
-def _common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("task_id", help="the task id")
-    parser.add_argument("--project", default=None, help="the project id (default: the only one)")
-
-
 def _force(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--force",
@@ -541,13 +451,13 @@ def _force(parser: argparse.ArgumentParser) -> None:
 def add_task_parsers(task_sub: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     """``project task start``, ``link`` and ``report``, under ``project task``."""
     start = task_sub.add_parser("start", help="link a new workflow to a task and take the active record")
-    _common(start)
+    common.add_task_args(start)
     _force(start)
     _add_json_flag(start)
     start.set_defaults(func=cmd_project_task_start)
 
     link = task_sub.add_parser("link", help="attach a workflow started by hand to a task")
-    _common(link)
+    common.add_task_args(link)
     link.add_argument("workflow_id", metavar="workflow", help="the workflow id")
     _force(link)
     _add_json_flag(link)
@@ -556,7 +466,7 @@ def add_task_parsers(task_sub: "argparse._SubParsersAction[argparse.ArgumentPars
     report = task_sub.add_parser(
         "report", help="copy the current workflow's result; the task then awaits acceptance"
     )
-    _common(report)
+    common.add_task_args(report)
     report.add_argument("--summary", default=None, help="one line on what was done")
     report.add_argument("--pr", default=None, help="the pull request's URL")
     _force(report)

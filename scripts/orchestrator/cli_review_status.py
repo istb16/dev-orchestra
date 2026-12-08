@@ -237,10 +237,11 @@ def _status_payload(
             # its findings say: the reviewers never saw the tree that passed.
             # Not past the iteration cap, and `next_review` stays null with
             # the recheck off, as it always does.
-            if review_tests.needs_new_round(payload["round_tests"]) and loop.budget_left:
+            thrown_away, payload["next_review"] = review_tests.rereview(
+                payload["round_tests"], loop.budget_left, loop.next_review, loaded.whole_change_recheck()
+            )
+            if thrown_away:
                 payload["re_review_recommended"] = True
-                if loaded.whole_change_recheck():
-                    payload["next_review"] = "whole"
     return payload, decision
 
 

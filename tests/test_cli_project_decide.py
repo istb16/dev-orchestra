@@ -15,8 +15,7 @@ from helpers import IsolatedCase, has_git, run_cli
 from test_cli_project_task import EARLIER, FUTURE, PAST, confirmed, files_under, linked, record
 from test_project_run import in_flight_entry
 
-from orchestrator import acceptance
-from orchestrator import cli_project_decide as cli_decide
+from orchestrator import acceptance, cli_project_common
 from orchestrator import config as config_mod
 from orchestrator import project_decide as decide
 from orchestrator import project_state as state_mod
@@ -744,7 +743,7 @@ class TestLocking(_Case):
     def test_the_task_file_cannot_be_read(self):
         self.tasks["t1"] = record(None)
         self.save()
-        real = cli_decide._load
+        real = cli_project_common.load_task
 
         def without_raw(args: Any) -> Any:
             found = real(args)
@@ -752,7 +751,7 @@ class TestLocking(_Case):
             found.project.raw.pop("tasks/t1.md", None)
             return found
 
-        with mock.patch.object(cli_decide, "_load", side_effect=without_raw):
+        with mock.patch.object(cli_project_common, "load_task", side_effect=without_raw):
             self.refused(self.decide("confirm"), 2, "the task file cannot be read")
 
     def test_an_entry_that_cannot_be_recorded(self):

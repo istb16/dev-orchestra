@@ -197,20 +197,15 @@ def enforcement_for(
     refused: List[str] = [raw] if raw else []
     if not fast and status in WARNED_ENFORCEMENT and live and live not in refused:
         refused.append(live)
-    mini: Dict[str, Any] = {
-        "providers": {name: {"read_only_enforcement": enforcement}},
-        "problems": [],
-        "notes": [],
-    }
     block = "" if agent.panel else agent.block
-    doctor._enforcement_report(agent.id, _probe_spec(agent, spec), mini, None, bool(refused), key=block)
+    found_enforcement = doctor.seat_enforcement(agent.id, name, enforcement, bool(refused), block)
     detail = enforcement.get("detail")
     return {
         "status": _text(status),
         "detail": "" if detail is None else _text(detail),
-        "line": ws.redact(doctor._enforcement_line(enforcement)),
-        "problems": [ws.redact(line) for line in [*mini["problems"], *refused]],
-        "notes": [ws.redact(line) for line in mini["notes"]],
+        "line": ws.redact(doctor.enforcement_line(enforcement)),
+        "problems": [ws.redact(line) for line in [*found_enforcement.problems, *refused]],
+        "notes": [ws.redact(line) for line in found_enforcement.notes],
     }
 
 

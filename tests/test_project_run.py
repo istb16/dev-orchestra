@@ -730,7 +730,7 @@ class TestResultCopy(_Case):
         self.write("a\nb.py", "x\n")
         entry, _ = self.copy()
         self.assertEqual(entry["changed_files"], ["a\\x0ab.py"])
-        self.assertEqual(store._CONTROL.search("".join(entry["changed_files"])), None)
+        self.assertEqual(store.CONTROL.search("".join(entry["changed_files"])), None)
 
     def test_git_cannot_write_the_tree(self):
         with mock.patch.object(acceptance, "working_tree", return_value=""):

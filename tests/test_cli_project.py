@@ -15,7 +15,7 @@ from helpers import IsolatedCase, has_git, make_dir_link, remove_link, run_cli
 from test_project_metrics import account, copy_tokens
 from test_project_workflows import dead_pid, in_flight_entry, snapshot
 
-from orchestrator import atomic_file, cli_project
+from orchestrator import activity, atomic_file, cli_project
 from orchestrator import config as config_mod
 from orchestrator import ledger as ledger_mod
 from orchestrator import project_metrics as pm
@@ -582,7 +582,7 @@ class TestMetrics(_Case):
     def test_show_metrics_text(self):
         text = self.ok("project", "show")
         self.assertIn(
-            "\n      spent: $1.23+, 456,789+ tokens, run 1h05m+ over 3 workflows; 1 send-back"
+            "\n      spent: $1.23+, 456,789+ tokens, run 1h05m00s+ over 3 workflows; 1 send-back"
             " (+ incomplete; from report: demo.a-2; not read: demo.a-3)\n",
             text,
         )
@@ -596,7 +596,7 @@ class TestMetrics(_Case):
     def test_show_reviewers_text(self):
         text = self.ok("project", "show")
         self.assertIn(
-            "\n      spent: $1.23+, 456,789+ tokens, run 1h05m+ over 3 workflows; 1 send-back"
+            "\n      spent: $1.23+, 456,789+ tokens, run 1h05m00s+ over 3 workflows; 1 send-back"
             " (+ incomplete; from report: demo.a-2; not read: demo.a-3)\n"
             "      reviewers: code general 5+, security 3+; design architecture 2+\n",
             text,
@@ -656,7 +656,7 @@ class TestMetrics(_Case):
             {"a": task_state({"kind": "confirmed", "at": T1}, entry("demo", "a", 1))},
         )
         text = self.ok("project", "show")
-        self.assertIn("\n      spent: $1.23, 400,000 tokens, run 1h05m over 1 workflow\n", text)
+        self.assertIn("\n      spent: $1.23, 400,000 tokens, run 1h05m00s over 1 workflow\n", text)
 
     def test_a_workflow_not_started_yet_is_complete_and_unread_is_not(self):
         self.write_state(
@@ -672,7 +672,7 @@ class TestMetrics(_Case):
         for key in ("priced", "tokens_complete", "run_time_complete", "reviewers_complete"):
             self.assertFalse(tasks["c"][key], key)
         text = self.ok("project", "show")
-        self.assertIn("\n      spent: $0.00, 0 tokens, run 0s over 1 workflow\n", text)
+        self.assertIn("\n      spent: $0.00, 0 tokens, run 0m00s over 1 workflow\n", text)
 
     def test_a_second_link_without_a_folder_stays_unread(self):
         # Two links with no folder: only the current candidate counts as not run.
@@ -705,35 +705,45 @@ class TestMetrics(_Case):
         base = dict(pm.NO_METRICS.as_json(), workflows=1)
         self.assertEqual(
             cli_project._metrics_line(dict(base, priced=False)),
-            "spent: $0.00+, 0 tokens, run 0s over 1 workflow (+ incomplete)",
+            "spent: $0.00+, 0 tokens, run 0m00s over 1 workflow (+ incomplete)",
         )
         self.assertEqual(
             cli_project._metrics_line(dict(base, tokens_complete=False)),
-            "spent: $0.00, 0+ tokens, run 0s over 1 workflow (+ incomplete)",
+            "spent: $0.00, 0+ tokens, run 0m00s over 1 workflow (+ incomplete)",
         )
         self.assertEqual(
             cli_project._metrics_line(dict(base, run_time_complete=False)),
-            "spent: $0.00, 0 tokens, run 0s+ over 1 workflow (+ incomplete)",
+            "spent: $0.00, 0 tokens, run 0m00s+ over 1 workflow (+ incomplete)",
         )
         self.assertEqual(
             cli_project._metrics_line(dict(base, from_copy=["w-1"])),
-            "spent: $0.00, 0 tokens, run 0s over 1 workflow (from report: w-1)",
+            "spent: $0.00, 0 tokens, run 0m00s over 1 workflow (from report: w-1)",
         )
         self.assertEqual(
             cli_project._metrics_line(dict(base, unread=["w-1"])),
-            "spent: $0.00, 0 tokens, run 0s over 1 workflow (not read: w-1)",
+            "spent: $0.00, 0 tokens, run 0m00s over 1 workflow (not read: w-1)",
         )
 
     def test_the_duration_and_the_line(self):
+        def run_time(seconds: float) -> str:
+            line = cli_project._metrics_line(
+                dict(pm.NO_METRICS.as_json(), workflows=1, run_time_seconds=seconds)
+            )
+            return line.split(" run ")[1].split(" over ")[0]
+
         self.assertEqual(
-            [cli_project._duration(seconds) for seconds in (0, 59.9, 60, 725, 3600, 3900)],
-            ["0s", "59s", "1m00s", "12m05s", "1h00m", "1h05m"],
+            [run_time(seconds) for seconds in (0, 59.9, 60, 725, 3599.9, 3600, 3900)],
+            ["0m00s", "0m59s", "1m00s", "12m05s", "59m59s", "1h00m00s", "1h05m00s"],
         )
+        self.assertEqual([run_time(seconds) for seconds in (86400, 360000.5)], ["24h00m00s", "100h00m00s"])
+        for seconds in (59.9, 3599.9, 86400, 360000.5):
+            self.assertEqual(run_time(seconds), activity.duration(seconds))
+        self.assertEqual(run_time(725), activity.duration(725))
         only_sent_back = dict(pm.NO_METRICS.as_json(), send_backs=2)
         self.assertEqual(cli_project._metrics_line(only_sent_back), "2 send-backs")
         costly = dict(pm.NO_METRICS.as_json(), workflows=1, cost_usd=1234.5)
         self.assertEqual(
-            cli_project._metrics_line(costly), "spent: $1,234.50, 0 tokens, run 0s over 1 workflow"
+            cli_project._metrics_line(costly), "spent: $1,234.50, 0 tokens, run 0m00s over 1 workflow"
         )
 
 

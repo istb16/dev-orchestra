@@ -70,7 +70,7 @@ DECISION_KINDS = ("confirmed", "accepted", "rejected", "sent-back", "resumed", "
 #: A time as ``utcnow`` writes it: ASCII digits only, matched in full.
 _STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 #: C0, DEL, C1, the Unicode line separators and the bidirectional controls.
-_CONTROL = re.compile(
+CONTROL = re.compile(
     r"[\x00-\x1f\x7f-\x9f\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}"
     r"\N{LEFT-TO-RIGHT MARK}\N{RIGHT-TO-LEFT MARK}"
     r"\N{LEFT-TO-RIGHT EMBEDDING}-\N{RIGHT-TO-LEFT OVERRIDE}"
@@ -151,7 +151,7 @@ def plain(value: Any) -> str:
     A value that is not a string is shown as ``project_store.shown`` quotes it.
     """
     text = value if isinstance(value, str) else store.shown(value)
-    return _CONTROL.sub("?", text[:PLAIN_MAX])
+    return CONTROL.sub("?", text[:PLAIN_MAX])
 
 
 def task_file_hash(raw: bytes) -> str:

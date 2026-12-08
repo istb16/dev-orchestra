@@ -31,6 +31,7 @@ from .tier_record import (
     TierChoice,
     last_light_failure,
 )
+from .workspace import plural
 
 __all__ = ["AUTO_TIER_MAX_FILES", "LIGHT_SEVERITIES", "choose", "enabled"]
 
@@ -45,10 +46,6 @@ _NO_PATH = ("", "n/a", "na", "none", "unknown", "-", "?", "null")
 def enabled(settings: Dict[str, Any]) -> bool:
     """``optimization.auto_tier``: on unless it is ``false``."""
     return settings.get("auto_tier") is not False
-
-
-def _plural(count: int, word: str) -> str:
-    return "%d %s%s" % (count, word, "" if count == 1 else "s")
 
 
 def _own(cause: str, reason: str) -> TierChoice:
@@ -96,12 +93,12 @@ def _implementer(
         return _own(CAUSE_DOUBT, doubt)
     if len(files) > AUTO_TIER_MAX_FILES:
         return _own(
-            CAUSE_SIZE, "%s in %s (more than %d)" % (_plural(len(files), "file"), where, AUTO_TIER_MAX_FILES)
+            CAUSE_SIZE, "%s in %s (more than %d)" % (plural(len(files), "file"), where, AUTO_TIER_MAX_FILES)
         )
     hits = opt_mod.token_matches(checked, opt_mod.risk_patterns(settings, literal_paths))
     if hits:
         return _own(CAUSE_RISK, "%s matches %s" % hits[0])
-    reason = "light: %s in %s, none high-risk" % (_plural(len(files), "file"), where)
+    reason = "light: %s in %s, none high-risk" % (plural(len(files), "file"), where)
     return TierChoice(LIGHT, SOURCE_AUTO, reason, CAUSE_LIGHT)
 
 
