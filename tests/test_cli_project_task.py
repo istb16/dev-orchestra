@@ -921,6 +921,8 @@ class TestReport(_Case):
                 "changed_files",
                 "changed_files_total",
                 "tokens",
+                "run_time",
+                "reviewer_runs",
                 "findings",
                 "dirty_submodules",
             ],

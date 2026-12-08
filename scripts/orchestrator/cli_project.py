@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import atomic_file, project_guide
 from . import config as config_mod
 from . import project_drift as drift_mod
+from . import project_metrics as metrics_mod
 from . import project_state as state_mod
 from . import project_store as store
 from . import project_workflows as workflows_mod
@@ -393,6 +394,14 @@ def cmd_project_show(args: argparse.Namespace) -> int:
     candidates = state_mod.not_started_candidates(project, state_read)
     views = _views(loaded, paths, project, state_read, listed, candidates)
     tasks = state_mod.derive(project, state_read, views)
+    metrics = metrics_mod.task_metrics(paths, project, state_read, listed, candidates)
+    entries = []
+    for task in tasks:
+        found = metrics.get(task.id, metrics_mod.NO_METRICS)
+        entry = task.as_json()
+        entry["metrics"] = found.as_json()
+        entry["notes"].extend(found.notes)
+        entries.append(entry)
     found_drift = drift_mod.check(paths, project, state_read, listed, exempt=candidates)
     unreadable = _unreadable(project, state_read)
     active = store.read_active(paths)
@@ -402,7 +411,8 @@ def cmd_project_show(args: argparse.Namespace) -> int:
         "status": project.status,
         "definition_dir": _rel(_built(paths.definition_dir, project_id), root),
         "state_file": _rel(_built(paths.state_path, project_id), root),
-        "tasks": [task.as_json() for task in tasks],
+        "tasks": entries,
+        "outcomes": metrics_mod.outcomes(tasks),
         "next": state_mod.next_tasks(tasks),
         "waiting_on_human": state_mod.waiting_on_human(tasks),
         "unreadable": [
@@ -438,8 +448,86 @@ def _task_line(task: Dict[str, Any]) -> List[str]:
             lines.append("      %s: %s" % (key, plain(value if isinstance(value, str) else str(value))))
     if task["changed_since_confirmed"] is True:
         lines.append("      changed since confirmed (the task file differs from the one confirmed)")
+    metrics = task["metrics"]
+    if metrics["workflows"] > 0 or metrics["send_backs"] > 0:
+        lines.append("      %s" % _metrics_line(metrics))
+    if metrics["workflows"] > 0 and (metrics["reviewers"] or not metrics["reviewers_complete"]):
+        lines.append("      %s" % _reviewers_line(metrics))
     lines.extend("      note: %s" % plain(note) for note in task["notes"])
     return lines
+
+
+def _duration(seconds: float) -> str:
+    """``45s``, ``12m05s`` or ``1h05m``."""
+    whole = int(seconds)
+    if whole < 60:
+        return "%ds" % whole
+    if whole < 3600:
+        return "%dm%02ds" % divmod(whole, 60)
+    return "%dh%02dm" % (whole // 3600, whole % 3600 // 60)
+
+
+def _plural(count: int, noun: str) -> str:
+    return "%d %s%s" % (count, noun, "" if count == 1 else "s")
+
+
+def _metrics_line(metrics: Dict[str, Any]) -> str:
+    """What a task's workflows cost; a figure that is only a floor ends in ``+``."""
+    parts = []
+    if metrics["workflows"] > 0:
+        parts.append(
+            "spent: $%s%s, %s%s tokens, run %s%s over %s"
+            % (
+                format(metrics["cost_usd"], ",.2f"),
+                "" if metrics["priced"] else "+",
+                format(metrics["tokens"]["total_tokens"], ","),
+                "" if metrics["tokens_complete"] else "+",
+                _duration(metrics["run_time_seconds"]),
+                "" if metrics["run_time_complete"] else "+",
+                _plural(metrics["workflows"], "workflow"),
+            )
+        )
+    if metrics["send_backs"] > 0:
+        parts.append(_plural(metrics["send_backs"], "send-back"))
+    gaps = []
+    if not (metrics["priced"] and metrics["tokens_complete"] and metrics["run_time_complete"]):
+        gaps.append("+ incomplete")
+    if metrics["from_copy"]:
+        gaps.append("from report: %s" % ", ".join(plain(wf_id) for wf_id in metrics["from_copy"]))
+    if metrics["unread"]:
+        gaps.append("not read: %s" % ", ".join(plain(wf_id) for wf_id in metrics["unread"]))
+    line = "; ".join(parts)
+    if gaps:
+        line += " (%s)" % "; ".join(gaps)
+    return line
+
+
+#: How the reviewers line names each review stage.
+_STAGE_LABELS = {"review": "code", "design_review": "design"}
+
+
+def _reviewers_line(metrics: Dict[str, Any]) -> str:
+    """The reviewer runs by stage and role; a count that is only a floor ends in ``+``."""
+    rows = metrics["reviewers"]
+    if not rows:
+        return "reviewers: unknown"
+    floor = "" if metrics["reviewers_complete"] else "+"
+    stages = []
+    for stage, label in _STAGE_LABELS.items():
+        counts = [
+            "%s %d%s" % (plain(row["role"]), row["runs"], floor) for row in rows if row["stage"] == stage
+        ]
+        if counts:
+            stages.append("%s %s" % (label, ", ".join(counts)))
+    return "reviewers: %s" % "; ".join(stages)
+
+
+def _outcomes_line(outcomes: Dict[str, Any]) -> str:
+    line = "Outcomes: %d accepted, %d rejected, " % (outcomes["accepted"], outcomes["rejected"])
+    rate = outcomes["success_rate"]
+    if rate is None:
+        return line + "no success rate yet"
+    return line + "success rate %s%%" % format(rate * 100, ".0f")
 
 
 def _show_lines(payload: Dict[str, Any]) -> List[str]:
@@ -450,6 +538,7 @@ def _show_lines(payload: Dict[str, Any]) -> List[str]:
             lines.extend(_task_line(task))
     else:
         lines.append("  (no tasks)")
+    lines.append(_outcomes_line(payload["outcomes"]))
     if payload["next"]:
         lines.append("Next:")
         lines.extend(

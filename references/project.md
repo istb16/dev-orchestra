@@ -11,6 +11,7 @@
 - [Reporting](#reporting)
 - [Human decisions](#human-decisions)
 - [Accepting](#accepting)
+- [Reading the totals](#reading-the-totals)
 - [Refusals and stops](#refusals-and-stops)
 
 <!-- contents: end -->
@@ -151,6 +152,26 @@ this for a task that is `running` or `awaiting-acceptance`: `resume` would make
 it `ready` and drop its workflow. Leave the hint, and let the human decide (a
 `send-back`, for example). Before a merge, run `workflow check-accepted <rev>`: a
 tree changed since the acceptance (CI fixes, a rebase) needs a new one.
+
+## Reading the totals
+
+Under each task, `project show` prints what its linked workflows cost
+(`spent:`), and after the tasks, `Outcomes:`. Every workflow in the task's
+`workflows` counts once, under the first task that lists it. A workflow is
+read from the workspace when it can be; only when it cannot (removed, or
+unreadable) is the copy from `project task report` used instead, shown as
+`from report:`, and one read neither way is shown as `not read:`. A workflow
+that `project task start` linked and that has not run yet counts as zero, not
+as unread. A figure ending in `+` is a lower bound: some run was not measured or priced, or a
+workflow was not read. Run time is agent time, not wall-clock time: the
+reviewers of a parallel review add up. The `reviewers:` line counts reviewer
+runs per role, in code and design review, from the review records: every
+invoked run counts, a failed one included, and a re-run counts on its own --
+runs, not rounds. A count ending in `+`, or `unknown`, marks a gap: a round
+whose panel is not recorded, or a workflow not read. The success rate is
+accepted tasks over accepted plus rejected ones, from their state now; a task
+rejected and then accepted counts as accepted. These figures are a record,
+not a budget: nothing stops when they grow.
 
 ## Refusals and stops
 

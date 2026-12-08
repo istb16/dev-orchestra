@@ -1157,6 +1157,61 @@ class TestResultFields(unittest.TestCase):
                     store.validate_state(state_with({"results": [a_result(changed_files=value)]}), "p")
                 )
 
+    def test_result_run_time_validated(self):
+        def problem_of(**extra: Any) -> str:
+            return store.validate_state(state_with({"results": [a_result(**extra)]}), "p")
+
+        self.assertEqual(problem_of(), "")
+        for value in (None, {"seconds": 0, "complete": True}, {"seconds": 12.5, "complete": False}):
+            with self.subTest(value=value):
+                self.assertEqual(problem_of(run_time=value), "")
+        wrong = (
+            5,
+            [],
+            {"seconds": -1, "complete": True},
+            {"seconds": "3", "complete": True},
+            {"seconds": True, "complete": True},
+            {"seconds": float("inf"), "complete": True},
+            {"seconds": float("nan"), "complete": True},
+            {"seconds": 3, "complete": "yes"},
+            {"seconds": 3},
+            {"complete": True},
+        )
+        for value in wrong:
+            with self.subTest(value=value):
+                self.assertIn("run_time", problem_of(run_time=value))
+
+    def test_result_reviewer_runs_validated(self):
+        def problem_of(**extra: Any) -> str:
+            return store.validate_state(state_with({"results": [a_result(**extra)]}), "p")
+
+        row = {"stage": "review", "role": "general", "runs": 2, "ids": ["a", "b"]}
+        for value in (
+            None,
+            {"entries": [], "complete": True},
+            {"entries": [row, dict(row, stage="design_review", ids=[])], "complete": False},
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(problem_of(reviewer_runs=value), "")
+        wrong = (
+            5,
+            [],
+            {"entries": [row]},
+            {"entries": [row], "complete": "yes"},
+            {"entries": {}, "complete": True},
+            {"entries": ["row"], "complete": True},
+            {"entries": [dict(row, stage="build")], "complete": True},
+            {"entries": [dict(row, role="")], "complete": True},
+            {"entries": [dict(row, role=3)], "complete": True},
+            {"entries": [dict(row, runs=0)], "complete": True},
+            {"entries": [dict(row, runs=True)], "complete": True},
+            {"entries": [dict(row, ids=["a", 5])], "complete": True},
+            {"entries": [dict(row, ids="a")], "complete": True},
+        )
+        for value in wrong:
+            with self.subTest(value=value):
+                self.assertIn("reviewer_runs", problem_of(reviewer_runs=value))
+
     def test_base_commit(self):
         for value in (None, "a" * 40, "b" * 64):
             with self.subTest(value=value):

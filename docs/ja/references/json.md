@@ -1,4 +1,4 @@
-<!-- translated-from: references/json.md sha256:c9698f21c05efd9af193362fffd2b3bcb53d5b2752e9c3a8222f56c6015ca979 -->
+<!-- translated-from: references/json.md sha256:ec65e06ff0182c2db8cf9edeeafedc24a12e2aa1678b8edc9590c76d182c1880 -->
 
 > この文書は [references/json.md](../../../references/json.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -795,7 +795,8 @@ Object. 値のないものは `null` で、キーはどれも常に出ます。
 | `status` | string | `project list` と同じ。 |
 | `definition_dir` | string or null | その定義のフォルダー。 |
 | `state_file` | string or null | そのローカルの `state.json`。 |
-| `tasks` | list | 定義されたタスクごとに 1 つ、id の順。`id`、`title`、`state`（保存された状態）、`shown`（読むべき値。状態そのもの、または `waiting-for-answer`、`awaiting-report`、`no-activity`、`blocked`）、`depends_on`、`waiting_on`（`done` でない依存先。`draft` と `ready` のタスクのとき）、`milestone`、`issue`、`decision`（`kind` と `at`、または `null`）、`workflow`（現在のワークフロー、または `null`）、`workflows`（リンクされたすべてのワークフローの id）、`human`（あなたに求められていること、または `null`）、`next_command`、`hint`、`notes`（文字列のリスト）、`changed_since_confirmed`（タスクのファイルが、最後の確認、またはその後の再開か保留で記録したハッシュのものと違えば `true`。draft、ハッシュ付きで確認されたことのないタスク、ファイルを読めなかったときは `null`）。`workflow` は `id`、`exists`、`not_started`（`project task start` がリンクして、まだ動いていないワークフローなら `true`。ずれではありません）、`in_flight` と `stalled_stages`（工程のリスト）、`plan_approval`（承認の状態、または `null`）、`plan_pending`、`questions_open`（数）、`verdict`（いまは常に `null`）、`status_command` を持ちます。 |
+| `tasks` | list | 定義されたタスクごとに 1 つ、id の順。`id`、`title`、`state`（保存された状態）、`shown`（読むべき値。状態そのもの、または `waiting-for-answer`、`awaiting-report`、`no-activity`、`blocked`）、`depends_on`、`waiting_on`（`done` でない依存先。`draft` と `ready` のタスクのとき）、`milestone`、`issue`、`decision`（`kind` と `at`、または `null`）、`workflow`（現在のワークフロー、または `null`）、`workflows`（リンクされたすべてのワークフローの id）、`human`（あなたに求められていること、または `null`）、`next_command`、`hint`、`notes`（文字列のリスト）、`changed_since_confirmed`（タスクのファイルが、最後の確認、またはその後の再開か保留で記録したハッシュのものと違えば `true`。draft、ハッシュ付きで確認されたことのないタスク、ファイルを読めなかったときは `null`）。`workflow` は `id`、`exists`、`not_started`（`project task start` がリンクして、まだ動いていないワークフローなら `true`。ずれではありません）、`in_flight` と `stalled_stages`（工程のリスト）、`plan_approval`（承認の状態、または `null`）、`plan_pending`、`questions_open`（数）、`verdict`（いまは常に `null`）、`status_command` を持ちます。`metrics` はタスクにリンクされたワークフローにかかった量で、それぞれ 1 回だけ数えます（[project](project.md#reading-the-totals)）。`workflows` と `send_backs`（数）、`cost_usd` と `priced`（価格のつかなかった実行があれば `false`）、`tokens`（`input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_write_tokens`、`total_tokens`、`billed_tokens`）と `tokens_complete`、`run_time_seconds` と `run_time_complete`、`from_copy`（`project task report` の写しから取ったワークフロー）、`unread`（読めず、写しもなかったワークフロー）、`reviewers`（レビュアーの実行回数。レビューの工程と役割ごとに 1 つで、`stage`（`review` または `design_review`）、`role`、`runs`、`ids`（実行したレビュアーの id、並べ替え済み）を持ちます。コードレビューが先で、次に役割の順）、`reviewers_complete` を持ちます。フラグが `false` のとき、その数値は下限にすぎません。 |
+| `outcomes` | object | `accepted` と `rejected`（いま `done` と `rejected` のタスクの数）、`success_rate`（`accepted / (accepted + rejected)` を小数 4 桁に丸めたもの。どちらも 0 なら `null`）。 |
 | `next` | list | いま始められるタスク、id の順。`task`、`command`。 |
 | `waiting_on_human` | list | あなたを待っているタスク、id の順。`task`、`shown`、`action`。 |
 | `unreadable` | list | 読めなかったもの。`subject`（`project.md`、`tasks/<file>`、`state.json`）、`reason`、`task`（特定のタスクについてでなければ `""`）。 |
@@ -848,7 +849,7 @@ Object. 拒否したときは標準出力に何も出しません。
 | `project` | string | Project の id。 |
 | `task` | string | タスクの id。 |
 | `workflow` | string | 報告したワークフロー。 |
-| `result` | object | `state.json` のタスクの `results` に加えた項目。`workflow`、`copied_at`、`pr_url`（または `null`）、`summary` と `summary_author`（`"model"`。`--summary` がなければどちらも `null`）、`tree`（作業ツリーのツリー id）、`head`（または `null`）、`base_commit`、`changed_files`（`base_commit` から変わったパス、最大 200 件。それが記録されていないかリポジトリにないときは `null`）と `changed_files_total`、`tokens`（`tokens show` の合計と `complete`、`priced`。または `null`）、`findings`（コードレビューから数えた `accepted`、`rejected`、`other`。レビューがなければ `null`）、`dirty_submodules`。 |
+| `result` | object | `state.json` のタスクの `results` に加えた項目。`workflow`、`copied_at`、`pr_url`（または `null`）、`summary` と `summary_author`（`"model"`。`--summary` がなければどちらも `null`）、`tree`（作業ツリーのツリー id）、`head`（または `null`）、`base_commit`、`changed_files`（`base_commit` から変わったパス、最大 200 件。それが記録されていないかリポジトリにないときは `null`）と `changed_files_total`、`tokens`（`tokens show` の合計と `complete`、`priced`。または `null`）、`findings`（コードレビューから数えた `accepted`、`rejected`、`other`。レビューがなければ `null`）、`run_time`（`seconds` と `complete`。`project show` と同じ数え方のワークフローの実行時間。その `state.json` を読めなかったときは `null`。古いリリースが作った写しにはありません）、`reviewer_runs`（`project show` の `metrics.reviewers` と同じ形の `entries` と、`complete`。`null` になるときと、ないときは `run_time` と同じ）、`dirty_submodules`。 |
 | `active_released` | boolean | アクティブ記録を解放したか。ほかのタスクが持っているとき、または解放できなかったとき（消すべきものを stderr の警告が示します）は `false`。 |
 | `notes` | list of strings | 写せなかったものとその理由、アクティブ記録を持っていなかったこと。`--force` のときは、動いているかどうかを読めなかったワークフローも。 |
 
