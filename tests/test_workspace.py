@@ -5,13 +5,14 @@ from __future__ import annotations
 import os
 import re
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from helpers import IsolatedCase
 
-from orchestrator import providers
-from orchestrator import workspace as ws
-from orchestrator.providers import base
+from orchestra import providers
+from orchestra import workspace as ws
+from orchestra.providers import base
 
 
 class TestRedaction(IsolatedCase):
@@ -35,7 +36,7 @@ class TestRedaction(IsolatedCase):
         """User adapters import it from ``providers.base``; it has one home."""
         self.assertIs(base.redact, ws.redact)
         self.assertIs(providers.redact, ws.redact)
-        self.assertEqual(ws.redact.__module__, "orchestrator.workspace")
+        self.assertEqual(ws.redact.__module__, "orchestra.workspace")
         self.assertFalse(hasattr(base, "_SECRET_PATTERNS"))
 
     def test_the_patterns_are_the_ones_that_moved(self):
@@ -121,6 +122,31 @@ class TestEnsureIgnore(IsolatedCase):
         self.assertFalse(os.path.exists(target))
 
 
+class TestWorkflowMarker(IsolatedCase):
+    def marker(self, directory):
+        return os.path.join(directory, ws.WORKFLOW_MARKER)
+
+    def test_ensure_with_a_workflow_marks_its_directory(self):
+        workspace = ws.Workspace(self.project, workflow="flow").ensure()
+        self.assertTrue(os.path.isfile(self.marker(workspace.dir)))
+
+    def test_ensure_without_a_workflow_marks_nothing(self):
+        workspace = ws.Workspace(self.project).ensure()
+        self.assertFalse(os.path.exists(self.marker(workspace.container)))
+
+    def test_an_existing_marker_is_kept(self):
+        workspace = ws.Workspace(self.project, workflow="flow").ensure()
+        with open(self.marker(workspace.dir), "w", encoding="utf-8") as handle:
+            handle.write("mine\n")
+        workspace.ensure()
+        with open(self.marker(workspace.dir), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "mine\n")
+
+    def test_a_directory_that_is_not_there_is_an_error(self):
+        with self.assertRaises(OSError):
+            ws.write_workflow_marker(os.path.join(self.tmp, "absent"))
+
+
 class TestEpochOf(IsolatedCase):
     def test_a_stamp_as_utcnow_writes_it(self):
         self.assertEqual(ws.epoch_of("1970-01-02T00:00:01Z"), 86401.0)
@@ -135,6 +161,37 @@ class TestPlural(IsolatedCase):
         self.assertEqual(ws.plural(1, "task"), "1 task")
         self.assertEqual(ws.plural(0, "task"), "0 tasks")
         self.assertEqual(ws.plural(2, "send-back"), "2 send-backs")
+
+
+class ParseStampTest(unittest.TestCase):
+    """Moved from test_review_decisions.py, which left with 1.x (#461)."""
+
+    def test_parse_stamp(self):
+        utc = timezone.utc
+        for value, expected in (
+            ("2026-01-01T00:00:00", datetime(2026, 1, 1, tzinfo=utc)),
+            ("2026-01-01T00:00:00Z", datetime(2026, 1, 1, tzinfo=utc)),
+            ("2026-01-01T09:00:00+09:00", datetime(2026, 1, 1, tzinfo=utc)),
+            ("2026-01-01T00:00:00.500000+00:00", datetime(2026, 1, 1, 0, 0, 0, 500000, tzinfo=utc)),
+            ("", None),
+            (None, None),
+            (5, None),
+            ("yesterday", None),
+            ("0001-01-01T00:00:00+05:00", None),
+            ("9999-12-31T23:59:59-05:00", None),
+        ):
+            with self.subTest(value=value):
+                stamp = ws.parse_stamp(value)
+                self.assertEqual(stamp, expected)
+                if stamp is not None:
+                    self.assertEqual(stamp.utcoffset(), timedelta(0))
+
+    def test_edges_that_still_fit(self):
+        """Only a stamp that leaves the range once moved to UTC is refused."""
+        utc = timezone.utc
+        self.assertEqual(ws.parse_stamp("0001-01-01T05:00:00+05:00"), datetime(1, 1, 1, tzinfo=utc))
+        last = datetime(9999, 12, 31, 23, 59, 59, tzinfo=utc)
+        self.assertEqual(ws.parse_stamp("9999-12-31T18:59:59-05:00"), last)
 
 
 if __name__ == "__main__":

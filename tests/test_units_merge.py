@@ -1,8 +1,7 @@
-"""``units merge``: a unit's result brought into the working tree, file by file."""
+"""A unit's result brought into the working tree, file by file (``units_merge``)."""
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 import subprocess
@@ -10,14 +9,14 @@ import unittest
 from typing import Any, Callable, Dict, List, Optional, Union
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, make_dir_link, remove_link, run_cli
+from helpers import IsolatedCase, has_git, make_dir_link, remove_link
 from test_units import plan
 
-from orchestrator import approval as approval_mod
-from orchestrator import review_round_context, review_snapshot, units_merge
-from orchestrator import units as units_mod
-from orchestrator import workspace as ws
-from orchestrator import worktrees as worktrees_mod
+from orchestra import approval as approval_mod
+from orchestra import review_round_context, review_snapshot, units_merge
+from orchestra import units as units_mod
+from orchestra import workspace as ws
+from orchestra import worktrees as worktrees_mod
 
 A_PY = "a1\na2\na3\na4\na5\na6\na7\n"
 
@@ -35,6 +34,7 @@ class MergeCase(IsolatedCase):
         self.commit_all("base")
         self.workspace = self.cli_workspace()
         self.head = self.git("rev-parse", "HEAD").stdout
+        self.merged: List[str] = []
         self.set_plan(
             [
                 {"name": "one", "files": ["a.py"]},
@@ -89,6 +89,47 @@ class MergeCase(IsolatedCase):
     def record(self, name: str) -> Dict[str, Any]:
         return units_mod.load_state(self.workspace)["units"][name]
 
+    def status(self, name: str) -> str:
+        entries = units_mod.records(
+            units_mod.load_state(self.workspace),
+            approval_mod.plan_digest(ws.read_text(self.workspace.plan_path)),
+        )
+        return units_mod.status_of(entries, name)
+
+    def merge(self, name: str) -> List[units_merge.FileMerge]:
+        """Plan unit ``name``'s merge and apply it; for a conflict, write the brief.
+
+        The brief names each unit this test merged before that changed one of
+        the conflicting files, with those files.
+        """
+        record = self.record(name)
+        excludes = worktrees_mod.excludes(self.workspace, [str(link) for link in record.get("links") or []])
+        results = units_merge.plan_merge(
+            self.project, name, record["base_tree"], record["result_tree"], excludes
+        )
+        units_merge.apply(self.workspace, name, results)
+        conflicts = [result for result in results if result.action == units_merge.CONFLICT]
+        if not conflicts:
+            self.merged.append(name)
+            return results
+        paths = [result.path for result in conflicts]
+        touched: Dict[str, List[str]] = {}
+        for other in self.merged:
+            entry = self.record(other)
+            changed = units_merge.changed_paths(
+                self.project, entry["base_tree"], entry["result_tree"], excludes
+            )
+            shared = [path for path in paths if path in changed]
+            if shared:
+                touched[other] = shared
+        units_merge.write_brief(
+            self.workspace, name, conflicts, ws.read_text(self.workspace.plan_path), touched
+        )
+        return results
+
+    def conflicts(self, results: List[units_merge.FileMerge]) -> List[units_merge.FileMerge]:
+        return [result for result in results if result.action == units_merge.CONFLICT]
+
     def link(self, link: str, target: str) -> None:
         try:
             make_dir_link(link, target)
@@ -127,78 +168,56 @@ class TestMerge(MergeCase):
     def test_units_merge_clean_disjoint(self):
         self.unit("one", {"a.py": A_PY.replace("a1", "one1")})
         self.unit("two", {"b.py": "b1\ntwo\n"})
-        code, out, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 0, err)
-        self.assertIn("merged one", out)
-        code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 0, err)
+        merged = {name: self.merge(name) for name in ("one", "two")}
         self.assertEqual(self.read("a.py"), A_PY.replace("a1", "one1").encode())
         self.assertEqual(self.read("b.py"), b"b1\ntwo\n")
-        for name in ("one", "two"):
-            self.assertEqual(self.record(name)["status"], units_mod.MERGED)
-            self.assertEqual(self.record(name)["outside_files"], [])
+        for name, files in (("one", ["a.py"]), ("two", ["b.py", "image.bin"])):
+            self.assertEqual([result.action for result in merged[name]], [units_merge.WRITE])
+            self.assertEqual(units_merge.outside_files(files, [result.path for result in merged[name]]), [])
         self.assert_index_and_head_untouched()
-        events = [e for e in self.workspace.read_state().get("events") or [] if e.get("stage") == "units"]
-        self.assertEqual([(e["status"], e["unit"]) for e in events], [("merged", "one"), ("merged", "two")])
 
     def test_units_merge_same_file_non_overlapping_hunks(self):
         self.unit("one", {"a.py": A_PY.replace("a7", "unit7")})
         self.write("a.py", A_PY.replace("a1", "main1"))
-        code, _, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 0, err)
+        self.assertEqual(self.conflicts(self.merge("one")), [])
         self.assertEqual(self.read("a.py"), A_PY.replace("a1", "main1").replace("a7", "unit7").encode())
         self.assert_index_and_head_untouched()
 
     def test_units_merge_conflict_writes_brief_exit_7(self):
         self.unit("one", {"a.py": A_PY.replace("a1", "one1")})
         self.unit("two", {"a.py": A_PY.replace("a1", "two1")})
-        self.assertEqual(run_cli("units", "merge", "one")[0], 0)
-        code, out, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, units_mod.EXIT_CONFLICTS, err)
-        self.assertEqual(code, 7)
+        self.assertEqual(self.conflicts(self.merge("one")), [])
+        conflicts = self.conflicts(self.merge("two"))
+        self.assertEqual([result.path for result in conflicts], ["a.py"])
+        self.assertEqual(units_mod.EXIT_CONFLICTS, 7)
         content = (self.read("a.py") or b"").decode()
         self.assertIn("<<<<<<< main\n", content)
         self.assertIn(">>>>>>> unit:two\n", content)
-        record = self.record("two")
-        self.assertEqual(record["status"], units_mod.CONFLICTED)
-        self.assertEqual(record["conflicts"], ["a.py"])
         brief = ws.read_text(os.path.join(self.workspace.units_dir, "two-conflicts.md"))
         self.assertIn("`a.py`", brief)
         self.assertIn("### Unit: two", brief)
         self.assertIn("### Unit: one", brief)
         self.assertIn("Something.", brief)  # the plan's goal
-        self.assertIn("two-conflicts.md", out)
         self.assert_index_and_head_untouched()
-        # Merging again does not merge over the markers.
-        self.assertEqual(run_cli("units", "merge", "two")[0], 7)
 
     def test_units_merge_resolved_refuses_remaining_markers(self):
         self.unit("one", {"a.py": A_PY.replace("a1", "one1")})
         self.unit("two", {"a.py": A_PY.replace("a1", "two1")})
-        run_cli("units", "merge", "one")
-        self.assertEqual(run_cli("units", "merge", "two")[0], 7)
-        code, _, err = run_cli("units", "merge", "two", "--resolved")
-        self.assertEqual(code, 2)
-        self.assertIn("a.py", err)
-        self.assertEqual(self.record("two")["status"], units_mod.CONFLICTED)
+        self.merge("one")
+        self.assertEqual(len(self.conflicts(self.merge("two"))), 1)
+        self.assertEqual(units_merge.markers_left(self.project, "two", ["a.py"]), ["a.py"])
         self.write("a.py", A_PY.replace("a1", "one1 two1"))
-        code, _, err = run_cli("units", "merge", "two", "--resolved")
-        self.assertEqual(code, 0, err)
-        record = self.record("two")
-        self.assertEqual(record["status"], units_mod.MERGED)
-        self.assertEqual(record["resolved_files"], ["a.py"])
-        events = [e for e in self.workspace.read_state().get("events") or [] if e.get("stage") == "units"]
-        self.assertEqual(events[-1]["status"], "resolved")
+        self.assertEqual(units_merge.markers_left(self.project, "two", ["a.py"]), [])
 
     def test_units_merge_binary_conflict_keeps_main_saves_theirs(self):
         self.unit("two", {"image.bin": b"\0unit"})
         self.write_bytes("image.bin", b"\0main")
-        code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 7, err)
+        self.assertEqual([result.path for result in self.conflicts(self.merge("two"))], ["image.bin"])
         self.assertEqual(self.read("image.bin"), b"\0main")
         theirs = os.path.join(self.workspace.units_dir, "two", "theirs", "image.bin")
         with open(theirs, "rb") as handle:
             self.assertEqual(handle.read(), b"\0unit")
+        self.assertEqual(units_merge.theirs_path(self.workspace, "two", "image.bin"), theirs)
         brief = ws.read_text(os.path.join(self.workspace.units_dir, "two-conflicts.md"))
         self.assertIn("a binary file", brief)
         self.assertIn("theirs/image.bin", brief)
@@ -206,60 +225,50 @@ class TestMerge(MergeCase):
     def test_units_merge_resolved_refuses_an_untouched_binary_conflict(self):
         self.unit("two", {"image.bin": b"\0unit"})
         self.write_bytes("image.bin", b"\0main")
-        self.assertEqual(run_cli("units", "merge", "two")[0], 7)
-        recorded = self.record("two")["conflict_files"]
+        recorded = units_merge.conflict_files(self.project, self.conflicts(self.merge("two")))
         self.assertEqual([(entry["path"], entry["markers"]) for entry in recorded], [("image.bin", False)])
-        code, _, err = run_cli("units", "merge", "two", "--resolved")
-        self.assertEqual(code, 2)
-        self.assertIn("image.bin", err)
-        self.assertIn("--keep", err)
-        self.assertEqual(self.record("two")["status"], units_mod.CONFLICTED)
+        self.assertEqual(units_merge.untouched(self.project, recorded), ["image.bin"])
         # Changed, it counts as resolved.
         self.write_bytes("image.bin", b"\0main and unit")
-        code, _, err = run_cli("units", "merge", "two", "--resolved")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.record("two")["status"], units_mod.MERGED)
+        self.assertEqual(units_merge.untouched(self.project, recorded), [])
 
     def test_units_merge_resolved_keeps_a_binary_conflict_named_with_keep(self):
         self.unit("two", {"image.bin": b"\0unit"})
         self.write_bytes("image.bin", b"\0main")
-        self.assertEqual(run_cli("units", "merge", "two")[0], 7)
-        code, _, err = run_cli("units", "merge", "two", "--resolved", "--keep", "b.py")
-        self.assertEqual(code, 2)
-        self.assertIn("not among two's conflicts", err)
-        code, _, err = run_cli("units", "merge", "two", "--resolved", "--keep", "./image.bin")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.record("two")["status"], units_mod.MERGED)
+        found = self.conflicts(self.merge("two"))
+        conflicts = [result.path for result in found]
+        recorded = units_merge.conflict_files(self.project, found)
+        # A path is named as the conflict list names it, so ./image.bin is image.bin.
+        self.assertNotIn(units_mod.normalise("b.py"), conflicts)
+        self.assertIn(units_mod.normalise("./image.bin"), conflicts)
+        self.assertEqual(units_merge.untouched(self.project, recorded), ["image.bin"])
         self.assertEqual(self.read("image.bin"), b"\0main")
 
     def test_units_merge_resolved_text_conflict_needs_no_keep(self):
         self.unit("one", {"a.py": A_PY.replace("a1", "one1")})
         self.unit("two", {"a.py": A_PY.replace("a1", "two1")})
-        run_cli("units", "merge", "one")
-        self.assertEqual(run_cli("units", "merge", "two")[0], 7)
-        recorded = self.record("two")["conflict_files"]
+        self.merge("one")
+        recorded = units_merge.conflict_files(self.project, self.conflicts(self.merge("two")))
         self.assertEqual(recorded, [{"path": "a.py", "markers": True, "sha256": None}])
+        self.assertEqual(units_merge.untouched(self.project, recorded), [])
         self.write("a.py", A_PY.replace("a1", "one1 two1"))
-        code, _, err = run_cli("units", "merge", "two", "--resolved")
-        self.assertEqual(code, 0, err)
+        self.assertEqual(units_merge.markers_left(self.project, "two", ["a.py"]), [])
 
     def test_units_merge_writes_no_object_for_the_files_it_compares(self):
         self.unit("one", {"a.py": A_PY.replace("a7", "unit7")})
         self.write("a.py", A_PY.replace("a1", "never stored"))
         blob = self.git("hash-object", "a.py").stdout.strip()
-        code, _, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 0, err)
+        self.merge("one")
         found = subprocess.run(["git", "cat-file", "-e", blob], cwd=self.project, capture_output=True)
         self.assertNotEqual(found.returncode, 0)
 
     def test_units_merge_refuses_a_unit_of_an_edited_plan(self):
+        """A unit recorded against another plan is pending, so nothing merges it."""
         self.unit("one", {"a.py": A_PY.replace("a1", "one1")})
+        self.assertEqual(self.status("one"), units_mod.SUCCEEDED)
         ws.write_text(self.workspace.plan_path, ws.read_text(self.workspace.plan_path) + "\nEdited.\n")
-        code, _, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 2)
-        self.assertIn("it is pending", err)
+        self.assertEqual(self.status("one"), units_mod.PENDING)
         self.assertEqual(self.read("a.py"), A_PY.encode())
-        self.assertEqual(self.record("one")["status"], units_mod.SUCCEEDED)
         self.assertEqual(self.git("status", "--porcelain").stdout, "")
 
     def test_units_merge_refuses_a_tree_path_that_leads_elsewhere(self):
@@ -279,27 +288,20 @@ class TestMerge(MergeCase):
 
     def test_units_merge_refuses_failed_unit(self):
         self.unit("one", {"a.py": A_PY.replace("a1", "one1")}, status=units_mod.FAILED)
-        code, _, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 2)
-        self.assertIn("failed", err)
+        self.assertEqual(self.status("one"), units_mod.FAILED)
         self.assertEqual(self.read("a.py"), A_PY.encode())
-        self.assertEqual(self.record("one")["status"], units_mod.FAILED)
 
     def test_units_merge_in_place_unit_noop(self):
+        """A unit that ran in place is merged when it ends: its changes are in the tree already."""
         units_mod.update(self.workspace, "one", {"status": units_mod.MERGED, "in_place": True})
-        before = self.git("status", "--porcelain").stdout
-        code, out, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 0, err)
-        self.assertIn("already merged", out)
-        self.assertEqual(self.git("status", "--porcelain").stdout, before)
+        self.assertEqual(self.status("one"), units_mod.MERGED)
+        self.assertNotIn("result_tree", self.record("one"))
         self.assertEqual(self.read("a.py"), A_PY.encode())
 
     def test_units_merge_records_outside_files(self):
         self.unit("one", {"a.py": A_PY.replace("a1", "one1"), "c.py": "new\n"})
-        code, out, err = run_cli("units", "merge", "one", "--json")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["outside_files"], ["c.py"])
-        self.assertEqual(self.record("one")["outside_files"], ["c.py"])
+        results = self.merge("one")
+        self.assertEqual(units_merge.outside_files(["a.py"], [result.path for result in results]), ["c.py"])
         self.assertEqual(self.read("c.py"), b"new\n")
 
     def test_units_merge_writes_checkout_line_endings(self):
@@ -307,8 +309,7 @@ class TestMerge(MergeCase):
         self.unit("one", {"a.py": A_PY.replace("a7", "unit7"), "b.py": "b1\none\n"})
         # The working tree's a.py as a checkout under core.autocrlf leaves it.
         self.write_bytes("a.py", A_PY.replace("a1", "main1").replace("\n", "\r\n").encode())
-        code, _, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 0, err)
+        self.merge("one")
         merged = A_PY.replace("a1", "main1").replace("a7", "unit7")
         self.assertEqual(self.read("a.py"), merged.replace("\n", "\r\n").encode())
         self.assertEqual(self.read("b.py"), b"b1\r\none\r\n")
@@ -323,42 +324,29 @@ class TestMerge(MergeCase):
             return original(root, path, blob, checkout)
 
         with mock.patch.object(units_merge, "_blob", failing):
-            code, _, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 1)
-        self.assertIn("cat-file failed", err)
+            with self.assertRaisesRegex(units_merge.MergeError, "cat-file failed"):
+                self.merge("one")
         self.assertEqual(self.read("a.py"), A_PY.encode())
         self.assertEqual(self.read("b.py"), b"b1\n")
-        self.assertEqual(self.record("one")["status"], units_mod.SUCCEEDED)
 
     def test_units_merge_write_failing_part_way_puts_back_what_it_wrote(self):
         # Written, deleted, then the third file raced: the first two are put back.
         self.unit("one", {"a.py": A_PY.replace("a1", "one1"), "b.py": None, "c.py": "c1\n"})
-        original = units_merge.atomic_file.write
-
-        def raced_on_c(path: str, content: Any, **kwargs: Any) -> None:
-            if os.path.basename(path) == "c.py" and "expected" in kwargs:
-                raise units_merge.atomic_file.Raced(path)
-            original(path, content, **kwargs)
-
-        with mock.patch.object(units_merge.atomic_file, "write", raced_on_c):
-            code, _, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 1, err)
+        with self.raced_on("c.py"), self.assertRaises(units_merge.atomic_file.Raced):
+            self.merge("one")
         self.assertEqual(self.read("a.py"), A_PY.encode())
         self.assertEqual(self.read("b.py"), b"b1\n")
         self.assertIsNone(self.read("c.py"))
-        self.assertEqual(self.record("one")["status"], units_mod.SUCCEEDED)
         # Nothing was left half merged, so a retry merges cleanly.
-        code, _, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 0, err)
+        self.merge("one")
         self.assertEqual(self.read("a.py"), A_PY.replace("a1", "one1").encode())
         self.assertIsNone(self.read("b.py"))
         self.assertEqual(self.read("c.py"), b"c1\n")
 
     def test_units_merge_failing_part_way_removes_a_file_it_created(self):
         self.unit("one", {"a0.py": "new\n", "b.py": "b1\nmore\n"})
-        with self.raced_on("b.py"):
-            code, _, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 1, err)
+        with self.raced_on("b.py"), self.assertRaises(units_merge.atomic_file.Raced):
+            self.merge("one")
         self.assertIsNone(self.read("a0.py"))
         self.assertEqual(self.read("b.py"), b"b1\n")
 
@@ -367,22 +355,20 @@ class TestMerge(MergeCase):
         self.unit("two", {"b.py": "b1\ntwo\n", "c.py": "c1\n"})
         script = os.path.join(self.project, "b.py")
         os.chmod(script, 0o755)
-        with self.raced_on("c.py"):
-            code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 1, err)
+        with self.raced_on("c.py"), self.assertRaises(units_merge.atomic_file.Raced):
+            self.merge("two")
         self.assertEqual(self.read("b.py"), b"b1\n")
         self.assertEqual(stat.S_IMODE(os.stat(script).st_mode), 0o755)
 
     def test_units_merge_failing_part_way_keeps_an_edit_made_since_and_says_so(self):
         self.unit("one", {"a.py": A_PY.replace("a1", "one1"), "c.py": "c1\n"})
         with self.raced_on("c.py", before=lambda: self.write("a.py", "someone else's\n")):
-            code, _, err = run_cli("units", "merge", "one")
-        self.assertEqual(code, 1, err)
-        self.assertIn("could not be put back", err)
-        self.assertIn("a.py", err)
+            with self.assertRaises(units_merge.NotPutBack) as raised:
+                self.merge("one")
+        self.assertIn("could not be put back", str(raised.exception))
+        self.assertIn("a.py", str(raised.exception))
         self.assertEqual(self.read("a.py"), b"someone else's\n")
         self.assertIsNone(self.read("c.py"))
-        self.assertEqual(self.record("one")["status"], units_mod.SUCCEEDED)
 
 
 class TestFileKinds(MergeCase):
@@ -400,23 +386,20 @@ class TestFileKinds(MergeCase):
 
     def test_units_merge_unit_delete_of_an_unchanged_file(self):
         self.unit("two", {"b.py": None})
-        code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 0, err)
+        self.assertEqual([result.action for result in self.merge("two")], [units_merge.DELETE])
         self.assertIsNone(self.read("b.py"))
 
     def test_units_merge_unit_delete_against_a_change_conflicts(self):
         self.unit("two", {"b.py": None})
         self.write("b.py", "b1\nmine\n")
-        code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 7, err)
+        self.assertEqual(len(self.conflicts(self.merge("two"))), 1)
         self.assertEqual(self.read("b.py"), b"b1\nmine\n")
         self.assertIn("the unit deleted it, the working tree changed it", self.brief("two"))
 
     def test_units_merge_working_delete_against_a_unit_change_conflicts(self):
         self.unit("two", {"b.py": "b1\ntwo\n"})
         os.unlink(os.path.join(self.project, "b.py"))
-        code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 7, err)
+        self.assertEqual(len(self.conflicts(self.merge("two"))), 1)
         self.assertIsNone(self.read("b.py"))
         self.assertEqual(self.theirs("two", "b.py"), b"b1\ntwo\n")
         self.assertIn("the working tree deleted it, the unit changed it", self.brief("two"))
@@ -424,12 +407,10 @@ class TestFileKinds(MergeCase):
     def test_units_merge_file_already_as_the_unit_left_it(self):
         self.unit("two", {"b.py": "b1\ntwo\n"})
         self.write("b.py", "b1\ntwo\n")
-        root = self.project
         record = self.record("two")
-        results = units_merge.plan_merge(root, "two", record["base_tree"], record["result_tree"])
+        results = units_merge.plan_merge(self.project, "two", record["base_tree"], record["result_tree"])
         self.assertEqual([(r.path, r.action) for r in results], [("b.py", units_merge.SAME)])
-        code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 0, err)
+        self.merge("two")
         self.assertEqual(self.read("b.py"), b"b1\ntwo\n")
 
     def test_units_merge_never_keeps_a_copy_through_a_linked_theirs_directory(self):
@@ -439,20 +420,17 @@ class TestFileKinds(MergeCase):
         os.makedirs(outside)
         os.makedirs(os.path.join(self.workspace.units_dir, "two"))
         self.link(os.path.join(self.workspace.units_dir, "two", "theirs"), outside)
-        code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 1, err)
-        self.assertIn("leads out of the workspace", err)
+        with self.assertRaisesRegex(OSError, "leads out of the workspace"):
+            self.merge("two")
         self.assertEqual(os.listdir(outside), [])
         self.assertEqual(self.read("image.bin"), b"\0main")
-        self.assertEqual(self.record("two")["status"], units_mod.SUCCEEDED)
 
     @unittest.skipIf(units_merge._IS_WINDOWS, "POSIX modes")
     def test_units_merge_keeps_a_private_file_private(self):
         self.unit("two", {"b.py": "b1\ntwo\n"})
         script = os.path.join(self.project, "b.py")
         os.chmod(script, 0o600)
-        code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 0, err)
+        self.merge("two")
         self.assertEqual(self.read("b.py"), b"b1\ntwo\n")
         self.assertEqual(stat.S_IMODE(os.stat(script).st_mode), 0o600)
 
@@ -460,8 +438,7 @@ class TestFileKinds(MergeCase):
         self.unit("two", {"b.py": "b1\ntwo\n"})
         os.unlink(os.path.join(self.project, "b.py"))
         os.makedirs(os.path.join(self.project, "b.py", "inner"))
-        code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 7, err)
+        self.assertEqual(len(self.conflicts(self.merge("two"))), 1)
         self.assertTrue(os.path.isdir(os.path.join(self.project, "b.py", "inner")))
         self.assertEqual(self.theirs("two", "b.py"), b"b1\ntwo\n")
         brief = self.brief("two")
@@ -481,11 +458,10 @@ class TestFileKinds(MergeCase):
         def vendor_is_a_link(path: str) -> bool:
             # The working tree's vendor only: theirs/vendor, where the unit's
             # version is kept, is a real directory.
-            return os.path.normcase(path) == vendor or real(path)
+            return os.path.normcase(os.path.realpath(path)) == vendor or real(path)
 
         with mock.patch.object(ws, "is_link", vendor_is_a_link):
-            code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 7, err)
+            self.assertEqual(len(self.conflicts(self.merge("two"))), 1)
         self.assertEqual(self.read("vendor/x.py"), b"x1\n")
         self.assertEqual(self.theirs("two", "vendor/x.py"), b"x1\ntwo\n")
         self.assertIn("a directory above it is a link in the working tree", self.brief("two"))
@@ -496,8 +472,7 @@ class TestFileKinds(MergeCase):
         self.commit_all("vendor")
         self.unit("two", {"vendor/x.py": "x1\ntwo\n"})
         outside = self.vendor_made_a_link()
-        code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 7, err)
+        self.assertEqual(len(self.conflicts(self.merge("two"))), 1)
         with open(os.path.join(outside, "x.py"), "rb") as handle:
             self.assertEqual(handle.read(), b"x1\n")
         self.assertEqual(self.theirs("two", "vendor/x.py"), b"x1\ntwo\n")
@@ -560,8 +535,7 @@ class TestFileKinds(MergeCase):
             "two",
             {"status": units_mod.SUCCEEDED, "base_tree": base, "result_tree": result, "links": []},
         )
-        code, _, err = run_cli("units", "merge", "two")
-        self.assertEqual(code, 0, err)
+        self.merge("two")
         self.assertTrue(os.stat(script).st_mode & 0o100)
 
 

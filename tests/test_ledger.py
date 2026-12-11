@@ -15,11 +15,11 @@ import unittest
 
 from helpers import SCRIPTS_DIR, TEST_WORKFLOW, IsolatedCase, present
 
-from orchestrator import config as config_mod
-from orchestrator import ledger as ledger_mod
-from orchestrator import workspace as ws
-from orchestrator.config_common import MAX_PARALLEL_UNITS
-from orchestrator.providers.base import RunResult
+from orchestra import config as config_mod
+from orchestra import ledger as ledger_mod
+from orchestra import workspace as ws
+from orchestra.config_common import MAX_PARALLEL_UNITS
+from orchestra.providers.base import RunResult
 
 #: One process charging one piece of a pass: argv is the scripts directory,
 #: the project, the workflow, the piece and the pass key; it prints whether
@@ -27,7 +27,7 @@ from orchestrator.providers.base import RunResult
 CONSUME_PIECE = (
     "import sys\n"
     "sys.path.insert(0, sys.argv[1])\n"
-    "from orchestrator import ledger, workspace\n"
+    "from orchestra import ledger, workspace\n"
     "book = ledger.Ledger(\n"
     "    workspace.Workspace(sys.argv[2], workflow=sys.argv[3]),\n"
     "    dict(ledger.DEFAULT_BUDGETS, implementer=5),\n"

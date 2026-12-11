@@ -9,11 +9,11 @@ from typing import Any, Dict, List
 
 from helpers import IsolatedCase, fixture_text
 
-from orchestrator import activity
-from orchestrator.providers.agy import AgyProvider
-from orchestrator.providers.claude import ClaudeProvider
-from orchestrator.providers.codex import CodexProvider
-from orchestrator.providers.mock import MockProvider
+from orchestra import activity
+from orchestra.providers.agy import AgyProvider
+from orchestra.providers.claude import ClaudeProvider
+from orchestra.providers.codex import CodexProvider
+from orchestra.providers.mock import MockProvider
 
 
 def fixture(kind: str, name: str) -> List[str]:
@@ -278,8 +278,8 @@ class TestOtherAdapters(IsolatedCase):
         self.assertEqual(MockProvider().activity_of(line, "/x"), activity.NOTHING)
 
     def test_mock_reports_its_lines_before_failing(self):
-        os.environ["DEV_ORCHESTRA_MOCK_ACTIVITY"] = "Read a.py|rev-a=>Read only-a.py|rev-b=>Read only-b.py"
-        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "rev-a"
+        os.environ["DEV_ORCHESTRA2_MOCK_ACTIVITY"] = "Read a.py|rev-a=>Read only-a.py|rev-b=>Read only-b.py"
+        os.environ["DEV_ORCHESTRA2_MOCK_FAIL"] = "rev-a"
         seen: List[str] = []
         with activity.recording(activity.Sink(echo=seen.append)):
             result = MockProvider().run("review for rev-a", "review", self.project)
@@ -287,9 +287,9 @@ class TestOtherAdapters(IsolatedCase):
         self.assertEqual(seen, ["Read a.py", "Read only-a.py"])
 
     def test_mock_without_a_sink_or_the_variable_reports_nothing(self):
-        os.environ["DEV_ORCHESTRA_MOCK_ACTIVITY"] = "Read a.py"
+        os.environ["DEV_ORCHESTRA2_MOCK_ACTIVITY"] = "Read a.py"
         self.assertTrue(MockProvider().run("prompt", "review", self.project).ok)
-        os.environ.pop("DEV_ORCHESTRA_MOCK_ACTIVITY")
+        os.environ.pop("DEV_ORCHESTRA2_MOCK_ACTIVITY")
         seen: List[str] = []
         with activity.recording(activity.Sink(echo=seen.append)):
             MockProvider().run("prompt", "review", self.project)

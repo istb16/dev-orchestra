@@ -1,0 +1,85 @@
+# Each 1.x CLI command -> the module its handler delegates to: where the
+# behaviour a test of the command checks lives (#461, section 2a). A command
+# whose subject is a cli_* module does its own work in the command module.
+# Read by tests/port_accounting.py; a removed test passes rule a only when
+# this subject is not on main.
+#
+# <command words>	<module>
+agent list	agent_registry
+agent show	agent_registry
+config show	summary
+config path	cli_config
+config setup	cli_config
+config reset	cli_config
+config set	cli_config
+config validate	cli_config
+config suggest-roles	suggest
+model list	cli_config
+reviewer list	cli_config
+reviewer add	cli_config
+reviewer remove	cli_config
+reviewer set	cli_config
+doctor	doctor
+hooks install	claude_hooks
+hooks uninstall	claude_hooks
+hooks status	claude_hooks
+run	cli_run
+review snapshot	review_snapshot
+review run	cli_review
+# The handler reads the config leniently and refuses a panel that is not a
+# list of mappings before consolidating, in cli_review; consolidating itself
+# is review_consolidation's, which tests reach directly.
+review consolidate	cli_review
+review show	cli_review
+review triage	review_consolidation
+review fix-brief	review_consolidation
+review status	cli_review_status
+design approve	cli_workflow
+design questions record	questions
+design questions answer	questions
+design questions show	questions
+state show	cli_workflow
+state record	cli_workflow
+# The record, the wait and the activity are jobs.*, which tests reach
+# directly; what the handler adds is its flags and its text, in cli_state. A
+# removed test of these uses jobs too, so it still needs a retargeted id.
+jobs list	cli_state
+jobs show	cli_state
+jobs wait	cli_state
+# The command cancels through jobs.cancel, which tests reach directly; what it
+# adds is the unit's worktree and record, which units_run cancels.
+jobs cancel	units_run
+units check	units
+units status	cli_units
+units merge	units_merge
+units clean	units_run
+units join	units
+budget show	ledger
+budget consume	ledger
+budget reset	ledger
+tokens show	cli_state
+optimization report	optimization_report
+progress record	ledger
+workflow list	workflow
+workflow show	workflow
+workflow use	workflow
+workflow remove	workflow
+workflow accept	acceptance
+workflow check-accepted	acceptance
+status	cli_workflow
+summary	summary
+# The group alone, `project --help` for one: its parser.
+project	cli_project
+project init	project_store
+project list	project_view
+project show	project_view
+project task new	project_store
+project task start	project_run
+project task link	project_run
+project task report	project_run
+project task confirm	project_decide
+project task accept	project_decide
+project task reject	project_decide
+project task send-back	project_decide
+project task hold	project_decide
+project task resume	project_decide

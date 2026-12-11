@@ -2,23 +2,22 @@
 
 from __future__ import annotations
 
-import io
 import os
 import re
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 from typing import Optional
 from unittest import mock
 
 from helpers import IsolatedCase, has_git, present
 
-from orchestrator import cli, cli_review, review_consolidation, review_fanout
-from orchestrator import config as config_mod
-from orchestrator import context as context_mod
-from orchestrator import optimization_design as opt_design
-from orchestrator import review as review_mod
-from orchestrator import workspace as ws
+from orchestra import config as config_mod
+from orchestra import context as context_mod
+from orchestra import plan_text, review_consolidation, review_fanout, review_snapshot
+from orchestra import review as review_mod
+from orchestra import workspace as ws
+from orchestra.providers.mock import MockProvider
+from orchestra.review_plan import plan_section
 
 FINDING_A = """## Finding
 - Severity: high
@@ -204,7 +203,7 @@ class TestFencedEvidence(IsolatedCase):
         unclosed openers looked ahead to its end from every one of them."""
         from unittest import mock
 
-        from orchestrator import review_parsing
+        from orchestra import review_parsing
 
         text = "## Finding\n- Severity: high\n- File: a.py\n- Problem: one\n- Evidence:\n" + "```a\n" * 2000
         scans = []
@@ -653,7 +652,7 @@ class TestFanOut(IsolatedCase):
         os.makedirs(self.mock_dir)
         with open(os.path.join(self.mock_dir, "review.txt"), "w", encoding="utf-8") as handle:
             handle.write(FINDING_A)
-        os.environ["DEV_ORCHESTRA_MOCK_DIR"] = self.mock_dir
+        os.environ["DEV_ORCHESTRA2_MOCK_DIR"] = self.mock_dir
 
     def test_every_reviewer_writes_its_own_report(self):
         runs = review_mod.run_reviews([reviewer("r1"), reviewer("r2", role="security")], self.workspace)
@@ -667,7 +666,7 @@ class TestFanOut(IsolatedCase):
         self.assertNotIn("r1", report.split("---", 1)[1])
 
     def test_one_failure_does_not_fail_the_batch(self):
-        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "Reviewer: r2 |"
+        os.environ["DEV_ORCHESTRA2_MOCK_FAIL"] = "Reviewer: r2 |"
         runs = review_mod.run_reviews([reviewer("r1"), reviewer("r2"), reviewer("r3")], self.workspace)
         ok, failed, partial = review_mod.summarise_runs(runs)
         self.assertEqual((ok, failed, partial), (2, 1, 0))
@@ -708,29 +707,6 @@ class TestFanOut(IsolatedCase):
         self.assertIn("'--tools'", by_id["c1"].error)
         self.assertNotIn("default", by_id["c1"].error)
 
-    def test_review_run_fails_a_project_reviewer_with_raw_arguments(self):
-        import io
-        from contextlib import redirect_stderr, redirect_stdout
-
-        from orchestrator import cli
-
-        self.write(
-            ".dev-orchestra.yaml",
-            # quality: a snapshot this small would otherwise cut the panel to
-            # one reviewer, and r2 would never run.
-            "version: 1\noptimization:\n  level: quality\nreviewers:\n"
-            "  - id: r1\n    provider: mock\n    role: general\n"
-            '    options:\n      args: ["--add-dir", "x"]\n'
-            "  - id: r2\n    provider: mock\n    role: general\n",
-        )
-        review_mod.create_snapshot(self.workspace)
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            cli.main(["review", "run"])
-        said = out.getvalue() + err.getvalue()
-        self.assertIn("1 successful, 1 failed", out.getvalue())
-        self.assertIn("reviewer r1: options.args is set in the project config", said)
-
     def test_a_mock_reviewer_passes_through_the_same_gate(self):
         mock = reviewer("r2")
         mock["options"] = {"args": ["x"]}
@@ -740,7 +716,7 @@ class TestFanOut(IsolatedCase):
 
     def test_a_refused_reviewer_is_not_run(self):
         started = []
-        from orchestrator.providers.mock import MockProvider
+        from orchestra.providers.mock import MockProvider
 
         original = MockProvider._launch
 
@@ -760,7 +736,7 @@ class TestFanOut(IsolatedCase):
     def test_a_claude_that_cannot_enforce_fails_its_reviewer(self):
         from helpers import CLAUDE_HELP_OLD
 
-        from orchestrator.providers.claude import ClaudeProvider
+        from orchestra.providers.claude import ClaudeProvider
 
         class Completed:
             stdout, stderr, returncode = CLAUDE_HELP_OLD, "", 0
@@ -896,7 +872,7 @@ class TestCoverageOfTheChangeBody(IsolatedCase):
         os.makedirs(self.mock_dir)
         with open(os.path.join(self.mock_dir, "review.txt"), "w", encoding="utf-8") as handle:
             handle.write(FINDING_A)
-        os.environ["DEV_ORCHESTRA_MOCK_DIR"] = self.mock_dir
+        os.environ["DEV_ORCHESTRA2_MOCK_DIR"] = self.mock_dir
 
     def oversize(self):
         """Put a change too large to inline where the round will read it.
@@ -926,8 +902,8 @@ class TestCoverageOfTheChangeBody(IsolatedCase):
     def answers(self, text):
         """What every reviewer replies. The mock reads its directory first, so
         that has to go before the inline answer is seen."""
-        os.environ.pop("DEV_ORCHESTRA_MOCK_DIR", None)
-        os.environ["DEV_ORCHESTRA_MOCK_RESPONSE"] = text
+        os.environ.pop("DEV_ORCHESTRA2_MOCK_DIR", None)
+        os.environ["DEV_ORCHESTRA2_MOCK_RESPONSE"] = text
 
     def test_the_limit_is_inclusive_on_both_sides(self):
         self.assertEqual(review_mod.prompt_delivery("x" * self.LIMIT, self.LIMIT), "inline")
@@ -1549,11 +1525,9 @@ class TestPlanTokens(unittest.TestCase):
             "## Files to Modify\n\n- `scripts/a.py`\n\n```\n"
             ".github/\n└── workflows/\n    └── deploy.yml\ndb/migrate/003_drop.sql\n```\n"
         )
-        decision = opt_design.decide_design(
-            "auto", {}, review_mod.plan_tokens(plan), plan_state="ok", round_ran=False
-        )
-        self.assertTrue(decision.run)
-        self.assertEqual(decision.reason, "touches db/migrate/003_drop.sql (Files to Modify)")
+        scan = review_mod.plan_tokens(plan)
+        found = [t for t in scan.tokens if t.token == "db/migrate/003_drop.sql"]
+        self.assertEqual([t.section for t in found], ["Files to Modify"])
 
     def test_an_entry_without_backticks_is_read_too(self):
         plan = (
@@ -1576,8 +1550,6 @@ class TestPlanTokens(unittest.TestCase):
         self.assertEqual(self.words(scan), expected)
         self.assertTrue(all(t.in_files for t in scan.tokens))
         self.assertEqual([t.prose for t in scan.tokens], [False] * 6)
-        decision = opt_design.decide_design("auto", {}, scan, plan_state="ok", round_ran=False)
-        self.assertEqual(decision.reason, "touches db/migrate/003_drop.sql (Files to Modify) and 1 more")
 
     def test_a_plain_word_beside_a_backticked_entry_is_prose(self):
         scan = review_mod.plan_tokens(
@@ -1592,16 +1564,12 @@ class TestPlanTokens(unittest.TestCase):
             "## Files to Modify\n\n- `CHANGELOG.md`: under `## [Unreleased]` / `### Added`\n"
         )
         self.assertNotIn("/", self.words(scan))
-        decision = opt_design.decide_design("auto", {}, scan, plan_state="ok", round_ran=False)
-        self.assertFalse(decision.run, decision.reason)
 
     def test_every_path_in_a_span_is_a_token(self):
         scan = review_mod.plan_tokens(
             "## Files to Modify\n\n- `src/main.py, src/auth.py`\n- `run --flag x.py`\n"
         )
         self.assertEqual(self.words(scan), ["src/main.py", "src/auth.py", "run", "x.py"])
-        decision = opt_design.decide_design("auto", {}, scan, plan_state="ok", round_ran=False)
-        self.assertEqual(decision.reason, "touches src/auth.py (Files to Modify)")
 
     def test_a_heading_padded_with_spaces_is_read_in_linear_time(self):
         start = time.monotonic()
@@ -1838,14 +1806,193 @@ class TestTriageIsAllOrNothing(IsolatedCase):
         with open(path, "rb") as handle:
             before = handle.read()
         self.assertEqual(ws.read_json(path)["findings"][0]["triage"], "needs-triage")
-        args = cli.build_parser().parse_args(["review", "triage", "F1", "NOPE", "--status", "accepted"])
-        err = io.StringIO()
-        with redirect_stdout(io.StringIO()), redirect_stderr(err):
-            code = cli_review.cmd_review_triage(args)
-        self.assertEqual(code, 2)
-        self.assertIn("NOPE", err.getvalue())
+
+        def triaged(data):
+            for finding_id in ("F1", "NOPE"):
+                review_mod.set_triage(data, finding_id, "accepted")
+            return data
+
+        with self.assertRaises(review_mod.ReviewError) as caught:
+            review_mod.update_consolidation(self.workspace, triaged)
+        self.assertIn("NOPE", str(caught.exception))
         with open(path, "rb") as handle:
             self.assertEqual(handle.read(), before)
+
+
+# Moved from test_review_decisions.py, which left with 1.x (#461).
+
+DECISIONS_PLAN = """# Plan
+
+## Goal
+
+Do the thing.
+
+## 10. Decisions
+
+- Keep the cache in memory.
+
+```markdown
+## Decisions
+
+- Fenced, not a heading.
+```
+
+### Sub-point
+
+Still part of Decisions.
+
+## 11. Risks
+
+- Slow on a cold start.
+
+## Test Strategy
+
+- Unit tests for the cache.
+"""
+
+
+def capture_prompts(case):
+    """Record the prompt of every mock run ``case`` makes; the list they go in."""
+    prompts = []
+    original = MockProvider.run
+
+    def recording(provider, prompt, *args, **kwargs):
+        prompts.append(prompt)
+        return original(provider, prompt, *args, **kwargs)
+
+    case.enterContext(mock.patch.object(MockProvider, "run", recording))
+    return prompts
+
+
+class PlanSectionTest(unittest.TestCase):
+    def test_plan_section_parsing(self):
+        self.assertEqual(plan_section(DECISIONS_PLAN, "Risks"), "- Slow on a cold start.")
+        # The fence a heading must be outside of is plan_text's, shared by the review.
+        self.assertIs(review_mod.FENCE_RE, plan_text.FENCE_RE)
+        self.assertEqual(plan_text.heading_title("Risks ##"), "Risks")
+        decisions = plan_section(DECISIONS_PLAN, "Decisions")
+        assert decisions is not None
+        self.assertTrue(decisions.startswith("- Keep the cache in memory."))
+        self.assertIn("Still part of Decisions.", decisions)
+        self.assertIn("- Fenced, not a heading.", decisions)
+        self.assertNotIn("Slow on a cold start", decisions)
+        self.assertEqual(plan_section("# P\n\n### Decisions\n\nX.\n\n### Next\n", "decisions"), "X.")
+        self.assertIsNone(plan_section(DECISIONS_PLAN, "Compatibility"))
+        # A heading inside a fence is not the section.
+        self.assertIsNone(plan_section("# P\n\n```\n## Risks\n- no\n```\n", "Risks"))
+        # Level 1 and level 4 headings do not count.
+        self.assertIsNone(plan_section("# Risks\n\n#### Risks\n", "Risks"))
+
+    def test_plan_section_prefix(self):
+        """``prefix`` takes a heading that goes on past the name, on a word boundary only."""
+        plan = "# P\n\n## Added in this revision (round 2)\n\n- Flag.\n\n## Risks\n"
+        self.assertEqual(plan_section(plan, "Added in this revision", prefix=True), "- Flag.")
+        self.assertIsNone(plan_section(plan, "Added in this revision"))
+        self.assertIsNone(plan_section("# P\n\n## Risksome\n\nX.\n", "Risks", prefix=True))
+        self.assertEqual(review_mod.added_in_revision(plan), "- Flag.")
+
+    def test_heading_variants(self):
+        for plan, expected in (
+            ("# P\n\n## Risks:\n\nX.\n", "X."),
+            ("# P\n\n## Risks and mitigations\n\nX.\n", None),
+            ("# P\n\n## 11) Risks\n\nX.\n", "X."),
+            ("# P\n\n## 11. Risks\n\nX.\n", "X."),
+            ("# P\n\n## Risks ##\n\nX.\n", "X."),
+            ("# P\n\n## risks\n\nX.\n", "X."),
+            ("# P\n\n## Risks\n\nFirst.\n\n## Risks\n\nSecond.\n", "First."),
+            ("# P\n\n## Risks\n## Test Strategy\n\nT.\n", ""),
+            ("# P\r\n\r\n## Risks\r\n\r\n- A.\r\n- B.\r\n\r\n## Next\r\n", "- A.\n- B."),
+        ):
+            with self.subTest(plan=plan):
+                self.assertEqual(plan_section(plan, "Risks"), expected)
+
+    def test_a_level_two_match_wins_over_an_earlier_level_three(self):
+        """A unit's own ``### Risks`` does not hide the plan's ``## Risks``."""
+        plan = "# P\n\n## Units\n\n### Risks\n\nUnit risk.\n\n## Risks\n\nMain risk.\n"
+        self.assertEqual(plan_section(plan, "Risks"), "Main risk.")
+        self.assertEqual(plan_section("# P\n\n## Units\n\n### Risks\n\nUnit risk.\n", "Risks"), "Unit risk.")
+        # A ``### Risks`` inside the ``## Risks`` section stays part of it.
+        nested = "# P\n\n## Risks\n\nMain.\n\n### Risks\n\nSub.\n\n## Next\n"
+        self.assertEqual(plan_section(nested, "Risks"), "Main.\n\n### Risks\n\nSub.")
+
+    def test_added_in_revision_levels(self):
+        """The levels the former ``ADDED_HEADING_RE`` took (2 and 3), and only those."""
+        for hashes, expected in (("#", None), ("##", "- Flag."), ("###", "- Flag."), ("####", None)):
+            with self.subTest(level=hashes):
+                plan = "# P\n\n%s Added in this revision\n\n- Flag.\n" % hashes
+                self.assertEqual(review_mod.added_in_revision(plan), expected)
+
+
+@unittest.skipUnless(has_git(), "git is required")
+class FanoutWiringTest(IsolatedCase):
+    """``run_reviews`` hands the section to every code seat, and a ``prompt_for`` never sees it."""
+
+    SECTION = "## Decisions already made\n\nWIRING-MARKER"
+
+    def setUp(self):
+        super().setUp()
+        self.init_git_repo()
+        self.write("app.py", "x = 1\n")
+        self.commit_all("init")
+        self.write("app.py", "x = 2\n")
+        self.workspace = self.cli_workspace()
+        review_mod.create_snapshot(self.workspace)
+        self.prompts = capture_prompts(self)
+
+    def seat(self, reviewer_id):
+        return {"id": reviewer_id, "provider": "mock", "role": "general"}
+
+    def test_code_seats_get_the_section(self):
+        options = review_mod.FanoutOptions(parallel=False, decisions=self.SECTION)
+        runs = review_mod.run_reviews([self.seat("r1"), self.seat("r2")], self.workspace, options)
+        self.assertEqual([run.status for run in runs], ["ok", "ok"])
+        self.assertEqual(len(self.prompts), 2)
+        for prompt in self.prompts:
+            self.assertIn("\n\n" + self.SECTION + "\n\n## Output", prompt)
+
+    def test_prompt_for_ignores_it(self):
+        def built(seat):
+            return review_mod.BuiltPrompt("OWN PROMPT for %s" % seat["id"], "inline", 10)
+
+        options = review_mod.FanoutOptions(parallel=False, decisions=self.SECTION, prompt_for=built)
+        review_mod.run_reviews([self.seat("r1")], self.workspace, options)
+        self.assertEqual(self.prompts, ["OWN PROMPT for r1"])
+
+
+# Moved from test_review_loop.py, which left with 1.x (#461).
+
+
+class TestScopeRecorded(IsolatedCase):
+    @unittest.skipUnless(has_git(), "git is required for review snapshots")
+    def test_the_snapshot_records_its_scope(self):
+        self.init_git_repo()
+        self.write("a.py", "x = 1\n")
+        self.commit_all("init")
+        self.write("a.py", "x = 2\n")
+        workspace = ws.Workspace(self.project).ensure()
+        meta = review_snapshot.create_snapshot(workspace)
+        self.assertEqual((meta["scope"], meta["recheck"]), ("whole", False))
+        meta = review_snapshot.create_snapshot(workspace, incremental=False, recheck=True)
+        self.assertEqual((meta["scope"], meta["recheck"]), ("whole", True))
+        self.assertTrue(ws.read_json(workspace.snapshot_meta_path, {})["recheck"])
+        # The recheck still records its tree, for the round after it to narrow from.
+        meta = review_snapshot.create_snapshot(workspace, recheck=True)
+        self.assertEqual((meta["scope"], meta["recheck"]), ("whole", True))
+        self.assertTrue(meta["tree"])
+
+    def test_the_report_copies_it(self):
+        workspace = ws.Workspace(self.tmp).ensure()
+        meta = {"sha256": "abc", "files": [], "round_id": "r", "scope": "fix", "recheck": False}
+        ws.write_json(workspace.snapshot_meta_path, meta)
+        data = review_consolidation.build_consolidation(workspace, [], [], 1, "")
+        self.assertEqual((data["snapshot"]["scope"], data["snapshot"]["recheck"]), ("fix", False))
+
+    def test_a_snapshot_without_it_leaves_it_out(self):
+        workspace = ws.Workspace(self.tmp).ensure()
+        ws.write_json(workspace.snapshot_meta_path, {"sha256": "abc", "files": [], "round_id": "r"})
+        data = review_consolidation.build_consolidation(workspace, [], [], 1, "")
+        self.assertNotIn("scope", data["snapshot"])
+        self.assertNotIn("recheck", data["snapshot"])
 
 
 if __name__ == "__main__":

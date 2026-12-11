@@ -3,13 +3,45 @@
 Thanks for helping. This project has a small surface and a few firm rules —
 most of them exist to keep it working as the underlying CLIs change.
 
+## Two lines of development: 1.x and 2.0
+
+`main` is dev-orchestra 2.0, under development. It is not installable: the
+plugin manifests, the skill and the installers are gone from it until 2.0
+brings them back. The package is `scripts/orchestra/`, the entry is
+`python scripts/dev_orchestra2.py` (or `bin/dev-orchestra2`), and until the
+stage commands arrive it knows only `--version`. 2.0 keeps its own config
+home (`dev-orchestra2`, moved by `DEV_ORCHESTRA2_HOME`; the global file is
+named by `DEV_ORCHESTRA2_CONFIG`), its own hook relay and its own settings
+backup, so it can sit beside an installed 1.x. Every environment variable it
+reads has its own `DEV_ORCHESTRA2_` name: `DEV_ORCHESTRA2_HOME`,
+`DEV_ORCHESTRA2_CONFIG`, `DEV_ORCHESTRA2_WORKFLOW`, `DEV_ORCHESTRA2_SESSION`,
+`DEV_ORCHESTRA2_DELEGATED`, `DEV_ORCHESTRA2_NO_USER_PROVIDERS` and the mock
+provider's `DEV_ORCHESTRA2_MOCK_*`. None of 1.x's `DEV_ORCHESTRA_*` is read,
+so a value exported for 1.x does not steer 2.0. The test suite's own
+`DEV_ORCHESTRA_TEST_*` are read by the tests, not by 2.0. A workflow
+directory 2.0 uses holds a `.dev-orchestra2` file: 1.x makes the same
+directory for the same session, and 2.0's reply-language hook counts only a
+directory with that file in it.
+
+1.x lives on the `1.x` branch, which is the default branch and what users
+install. **A fix for 1.x lands on `1.x` first**, as its own pull request
+there; it is then ported to `main` where the code it touches still exists,
+with the 1.x pull request named in the port's description. Never fix 1.x only
+on `main`.
+
+`main` must not import the 1.x package `orchestrator`: the tests block it,
+and `tests/test_isolation.py` scans for it. A test that left `main` with 1.x
+is listed in `tests/removed_from_main.txt`, which `tests/port_accounting.py`
+checks against the release it came from.
+
 ## Getting set up
 
 ```bash
 git clone https://github.com/istb16/dev-orchestra.git
 cd dev-orchestra
+git switch main
 python -m unittest discover -s tests -t tests
-python scripts/validate_skill.py
+python scripts/dev_orchestra2.py --version
 ```
 
 No dependencies to install. Python 3.11+ and `git` are enough. Commands here
@@ -36,8 +68,8 @@ the run with "no test module matches GLOB" before anything runs. `-p` cannot
 be combined with `--shard` or `--write-timings`.
 
 A few long classes are handed out one test method at a time instead: those in
-`SPLIT_CLASSES` in `tests/run_parallel.py`, now the three installer classes
-in `tests/test_installers.py` (`--split MODULE.CLASS` adds one for a run). A
+`SPLIT_CLASSES` in `tests/run_parallel.py`, empty on `main` since the
+installer tests stayed with 1.x (`--split MODULE.CLASS` adds one for a run). A
 class belongs there only if it has no `setUpClass` or `setUpModule` and every
 test makes its own temporary directory.
 
@@ -95,6 +127,158 @@ turn every PR red. Bumping one is a deliberate, manual change: update
 `requirements-dev.txt`, run `ruff format .` and `pyright` locally with the new
 version, and commit the result separately from any behaviour change.
 
+## The rules that matter
+
+**1. Never hard-code a dated model id.** Not in defaults, not in the wizard, not
+in a fallback list, not in a test fixture that looks like real config. Families
+and aliases only. `tests/test_config.py` enforces this for the defaults.
+
+**2. Never write a CLI flag from memory.** Run the CLI's `--help` and check.
+When you touch an adapter, update the version you verified against in its module
+docstring, e.g. *"Verified against `codex` 0.154.x"*.
+
+**3. Tests must not invoke a real CLI, or depend on one being installed.** Use
+the `mock` provider, or patch `_capture` / `which`. The suite has to pass on a
+machine with neither `claude` nor `codex` installed — that is what CI runs on.
+
+Your machine probably has them, and the suite acts as if it did not:
+`tests/helpers.py` hides `claude`, `codex` and `agy` from every `IsolatedCase`,
+and `tests/cli_guard/` refuses to start any of them, with the
+`FileNotFoundError` a machine without them gives. It finds where they are
+installed once (each hit on `PATH`, where its links lead, and for an npm shim
+the script and package it runs), and refuses a command that names one, runs one
+of those scripts through `node`, or reaches one through `cmd /c`, `sh -c`, `pwsh
+-Command`, `env`, `npx` or a `&&` list. It guards `subprocess`, `os.system`,
+`os.spawn*`, `os.posix_spawn*`, `os.exec*` and `os.startfile` in the test
+processes, and, as their `sitecustomize`, in the Python processes they start. It
+does not reach a launch through `_winapi.CreateProcess` or another direct system
+call, nor a Python process started with `-I`, `-E` or `-S` or with an
+environment that drops `PYTHONPATH`; a test that starts one of those must not
+let it run a CLI.
+
+So plain `python -m unittest discover -s tests -t tests` is exactly what CI
+runs; `DEV_ORCHESTRA_TEST_ASSUME_NO_CLI` is still accepted and changes nothing.
+A test that needs a CLI to answer writes a fake, names it by its path in the
+command, and passes that path to `IsolatedCase.allow_cli()`; a bare `claude`
+stays refused. The `mock` provider has affordances for the awkward paths: always
+"installed", with `DEV_ORCHESTRA2_MOCK_FAIL` for run failures and the
+`unresolvable` model family for resolution failures.
+
+Which leaves a gap, and it is worth naming: **nothing in the suite has ever run
+a real CLI.** That is not a hypothetical cost. `CodexProvider.run` raised
+`TypeError` on every call for weeks -- `idle_timeout` was added to
+`Provider.run` and not to the override -- while 654 tests stayed green, because
+the mock overrides `run` outright and exercises no adapter's signature but its
+own. A configured `sandbox: read-only` was being dropped just as quietly, which
+is worse: a crash gets fixed.
+
+So there is a second script, outside the suite, that does start the real
+things:
+
+```bash
+python scripts/smoke_live.py            # every installed CLI
+python scripts/smoke_live.py --provider codex
+python scripts/smoke_live.py --model agy=<id agy models lists>
+```
+
+It spends a small number of real tokens on the questions only a real process
+can answer: does the command line still work, does the CLI still report what a
+run cost in a shape the parser reads, and does a read-only mode still actually
+refuse to write -- checked by asking for a file and then looking for it, not by
+believing what the agent said about itself -- and, for an adapter that declares
+its read-only runs confined (Claude), does a run still stay inside its working
+directory while the widening arguments still widen it. Which checks an adapter
+is asked is declared on the adapter, not listed in the script; see "Taking part
+in the live check" in `references/providers.md` on `1.x`.
+
+`--model <provider>=<model>` runs that provider's checks on a model you name
+instead of the CLI default -- a Claude model inside agy, say -- while every
+other provider in the run uses its default. The model is checked before any
+token is spent only as strictly as the adapter resolves it: claude passes any
+`claude-*` id through, so a typo there fails at the first run. A provider named
+in `--model` writes no live-check record and no resume pass, since both vouch
+for the CLI's default model; a resume failure is still recorded, because a
+breach is evidence whatever the model.
+
+Run it before a release, after touching an adapter, and after bumping a CLI. A
+failure there is the adapter and the CLI having drifted apart: read the CLI's
+`--help` before changing anything. A `SKIP` is a check that could not be run --
+the symlink check on Windows without the symlink privilege -- and also exits 1:
+run it where symlinks can be created before calling the run clean.
+
+Each run records, per provider, which CLI version it checked and which checks
+failed or were skipped (names only) in `verified/<provider>-smoke.json` in the
+config directory. `doctor` shows it on a `Live check:` line and adds a note
+when the installed version has not been through the script on this machine --
+which is exactly when a CLI update can have drifted. It is not scheduled in CI,
+which has no API keys.
+
+**4. Reviewers stay read-only and independent.** If a change could let a
+reviewer edit files or see another reviewer's output, it needs a very good
+reason and a test proving the boundary still holds, and the built command
+still carries the allowlist and `--restricted`.
+
+**5. Never print or persist a credential.** New output paths go through
+`redact()`. `doctor` reports credential presence, never values.
+
+## Where things go
+
+On `main`, in `scripts/orchestra/` unless a path says otherwise. What 1.x
+keeps where is under "1.x only" below.
+
+| Change | Location |
+| --- | --- |
+| The entry (`--version`, and the commands as they arrive) | `scripts/dev_orchestra2.py`; `bin/dev-orchestra2` and `bin/dev-orchestra2.ps1` find a Python and run it |
+| The name 2.0 is run as | `PROGRAM` in `scripts/orchestra/__init__.py`, which the entry, the worker and the hooks print |
+| Detached jobs and what the worker runs | `jobs.py`; the T1 worker, which runs reading modes only, in `worker.py` |
+| Console output that survives an unencodable character | `console.py` (`out`, `err`, `emit_json`) |
+| A new CLI | `providers/` + `register()` (a user's own adapter goes in `<config dir>/providers/` instead, without a change here) |
+| Config schema | `config_common.py` (defaults) **and** `config_validation.py` (`validate`) |
+| Where the config files are, the variables that move them (`DEV_ORCHESTRA2_HOME`, `DEV_ORCHESTRA2_CONFIG`), and `ENV_NAMES`, the one tuple of every `DEV_ORCHESTRA2_*` variable (a test checks the package against it) | `config_paths.py` |
+| Read-only seat / write-role refusals and enforcement warnings | `config_policy.py` |
+| The reply-language hooks: the settings entries and relay, and what the hook decides | `claude_hooks.py`, `reply_language.py`; the script the relay runs is `scripts/hooks/orchestra_reply_language.py` |
+| Review snapshot, fan-out, parsing, consolidation, coverage wording | `review_snapshot.py`, `review_fanout.py`, `review_parsing.py`, `review_consolidation.py`, `review_coverage.py`, plan tokens in `review_plan.py`, re-review context in `review_round_context.py`; constants and prompt templates in `review_common.py` |
+
+`review.py` re-exports the public names of the `review_*` modules, so
+`review.name` keeps working for those; a test imports an underscore helper
+from its own module: `review_snapshot._diff`, not `review._diff`. `config.py`
+re-exports the public names of the `config_*` modules below it; the functions
+a test replaces (`on_windows`, `real_location`, `stored_elsewhere`) are in
+`config_paths.py` only. A test that replaces a function has to replace it
+where it is looked up: `config_paths.on_windows`, not `config.on_windows`.
+
+Imports go at the top of the module. `tests/test_import_layering.py` fails on
+an import inside a function unless it is on its allow-list with a comment
+saying why (Windows-only modules, the provider registry), and on any import
+cycle at module level. When two modules need the same helper, move it down to
+a module both can import.
+
+## Pull requests
+
+- One logical change per PR.
+- Include tests. Bug fixes should include a test that fails before the fix.
+- Update the docs in the same PR — an undocumented flag does not exist.
+- Add a `CHANGELOG.md` entry under `## [Unreleased]`. Keep it to a few lines
+  for someone upgrading: what changed, anything they have to do, and what it
+  means for compatibility (a key, flag or file that is new, or behaviour that
+  differs), ending with the issue number. The reasons and the detail go in the
+  reference that covers the topic, not in the entry; name that reference
+  instead of repeating it. Entries in released sections stay as they were
+  written.
+- Say which platform you tested on, and which CLI versions if you touched an
+  adapter.
+
+CI runs lint, Pyright and the test suite on Linux, macOS and Windows, with the
+tests on Python 3.11 and 3.14. It also checks that every test removed from
+`main` is accounted for against the 1.x release (`tests/port_accounting.py`),
+and runs the entry from a clean checkout, directly and as `bin/dev-orchestra2`.
+
+## 1.x only
+
+Everything in this section describes the `1.x` branch: the files it names
+(the skill, `references/`, the manifests, the installers, the `cli_*.py`
+modules) are there, not on `main`.
+
 ### Running the plugin from a clone
 
 Point any of the three hosts at the clone instead of at GitHub:
@@ -135,113 +319,17 @@ turn the plugin root into a customization root.
 `python scripts/validate_skill.py` after touching a manifest: it checks every
 host's manifests against the skill they ship.
 
-## The rules that matter
-
-**1. Never hard-code a dated model id.** Not in defaults, not in the wizard, not
-in a fallback list, not in a test fixture that looks like real config. Families
-and aliases only. `tests/test_config.py` enforces this for the defaults.
-
-**2. Never write a CLI flag from memory.** Run the CLI's `--help` and check.
-When you touch an adapter, update the version you verified against in its module
-docstring, e.g. *"Verified against `codex` 0.154.x"*.
-
-**3. Tests must not invoke a real CLI, or depend on one being installed.** Use
-the `mock` provider, or patch `_capture` / `which`. The suite has to pass on a
-machine with neither `claude` nor `codex` installed — that is what CI runs on.
-
-Your machine probably has them, and the suite acts as if it did not:
-`tests/helpers.py` hides `claude`, `codex` and `agy` from every `IsolatedCase`,
-and `tests/cli_guard/` refuses to start any of them, with the
-`FileNotFoundError` a machine without them gives. It finds where they are
-installed once (each hit on `PATH`, where its links lead, and for an npm shim
-the script and package it runs), and refuses a command that names one, runs one
-of those scripts through `node`, or reaches one through `cmd /c`, `sh -c`, `pwsh
--Command`, `env`, `npx` or a `&&` list. It guards `subprocess`, `os.system`,
-`os.spawn*`, `os.posix_spawn*`, `os.exec*` and `os.startfile` in the test
-processes, and, as their `sitecustomize`, in the Python processes they start. It
-does not reach a launch through `_winapi.CreateProcess` or another direct system
-call, nor a Python process started with `-I`, `-E` or `-S` or with an
-environment that drops `PYTHONPATH`; a test that starts one of those must not
-let it run a CLI.
-
-So plain `python -m unittest discover -s tests -t tests` is exactly what CI
-runs; `DEV_ORCHESTRA_TEST_ASSUME_NO_CLI` is still accepted and changes nothing.
-A test that needs a CLI to answer writes a fake, names it by its path in the
-command, and passes that path to `IsolatedCase.allow_cli()`; a bare `claude`
-stays refused. The `mock` provider has affordances for the awkward paths: always
-"installed", with `DEV_ORCHESTRA_MOCK_FAIL` for run failures and the
-`unresolvable` model family for resolution failures.
-
-Which leaves a gap, and it is worth naming: **nothing in the suite has ever run
-a real CLI.** That is not a hypothetical cost. `CodexProvider.run` raised
-`TypeError` on every call for weeks -- `idle_timeout` was added to
-`Provider.run` and not to the override -- while 654 tests stayed green, because
-the mock overrides `run` outright and exercises no adapter's signature but its
-own. A configured `sandbox: read-only` was being dropped just as quietly, which
-is worse: a crash gets fixed.
-
-So there is a second script, outside the suite, that does start the real
-things:
-
-```bash
-python scripts/smoke_live.py            # every installed CLI
-python scripts/smoke_live.py --provider codex
-python scripts/smoke_live.py --model agy=<id agy models lists>
-```
-
-It spends a small number of real tokens on the questions only a real process
-can answer: does the command line still work, does the CLI still report what a
-run cost in a shape the parser reads, and does a read-only mode still actually
-refuse to write -- checked by asking for a file and then looking for it, not by
-believing what the agent said about itself -- and, for an adapter that declares
-its read-only runs confined (Claude), does a run still stay inside its working
-directory while the widening arguments still widen it. Which checks an adapter
-is asked is declared on the adapter, not listed in the script; see "Taking part
-in the live check" in `references/providers.md`.
-
-`--model <provider>=<model>` runs that provider's checks on a model you name
-instead of the CLI default -- a Claude model inside agy, say -- while every
-other provider in the run uses its default. The model is checked before any
-token is spent only as strictly as the adapter resolves it: claude passes any
-`claude-*` id through, so a typo there fails at the first run. A provider named
-in `--model` writes no live-check record and no resume pass, since both vouch
-for the CLI's default model; a resume failure is still recorded, because a
-breach is evidence whatever the model.
-
-Run it before a release, after touching an adapter, and after bumping a CLI. A
-failure there is the adapter and the CLI having drifted apart: read the CLI's
-`--help` before changing anything. A `SKIP` is a check that could not be run --
-the symlink check on Windows without the symlink privilege -- and also exits 1:
-run it where symlinks can be created before calling the run clean.
-
-Each run records, per provider, which CLI version it checked and which checks
-failed or were skipped (names only) in `verified/<provider>-smoke.json` in the
-config directory. `doctor` shows it on a `Live check:` line and adds a note
-when the installed version has not been through the script on this machine --
-which is exactly when a CLI update can have drifted. It is not scheduled in CI,
-which has no API keys.
-
-**4. Reviewers stay read-only and independent.** If a change could let a
-reviewer edit files or see another reviewer's output, it needs a very good
-reason and a test proving the boundary still holds, and the built command
-still carries the allowlist and `--restricted`.
-
-**5. Never print or persist a credential.** New output paths go through
-`redact()`. `doctor` reports credential presence, never values.
-
-## Where things go
+### Where things go on 1.x
 
 | Change | Location |
 | --- | --- |
 | Orchestration policy (when to run a stage) | `skills/dev-orchestra/SKILL.md` |
 | Long-form explanation | `references/` — keep the skill under 500 lines |
 | Plugin packaging | `.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/`, and the root `plugin.json` for Antigravity |
-| A new CLI | `scripts/orchestrator/providers/` + `register()` — see `references/providers.md` (a user's own adapter goes in `<config dir>/providers/` instead, without a change here) |
-| Config schema | `config_common.py` (defaults) **and** `config_validation.py` (`validate`) + `references/configuration.md` |
-| Read-only seat / write-role refusals and enforcement warnings | `config_policy.py` |
+| A new CLI | `scripts/orchestrator/providers/` + `register()` — see `references/providers.md` |
+| Config schema | as on `main`, + `references/configuration.md` |
 | A command | its `cli_*.py` module (`cli_review.py` for `review …`, with `review status` in `cli_review_status.py`, `review run --design` in `cli_review_design.py` and what both kinds of round share in `cli_review_round.py`; `cli_state.py` for `state`/`budget`/`tokens`, …), its arguments in the `_add_*_parsers` function at the end of that module, and the argument types and flags every command shares in `cli_args.py` |
 | The wording of `optimization report` | `optimization_render.py`, which builds the lines; the figures come from `optimization_report.py`, and `cli_state.py` reads the run logs and prints |
-| Review snapshot, fan-out, parsing, consolidation, coverage wording | `review_snapshot.py`, `review_fanout.py`, `review_parsing.py`, `review_consolidation.py`, `review_coverage.py`, plan tokens in `review_plan.py`, re-review context in `review_round_context.py`; constants and prompt templates in `review_common.py` |
 | Whether the design review runs and who sits on a design round | `optimization_design.py`; the plan-reading helpers stay in `optimization.py` |
 | What the next review round would decide, and where the final revision or fix of a spent budget stands | `round_progress.py`, read by `review run`, `review status` and `status` |
 
@@ -250,20 +338,9 @@ still carries the allowlist and `--restricted`.
 imports a command's helper from its own module (`cli_run._detached_argv`), and
 the helpers every command shares from `cli_common.py`. What only a `config`
 writer and the setup wizard need -- finding the layer to edit, seeding and
-checking the panel -- is in `config_layers.py`. `review.py` re-exports the
-public names of the `review_*` modules, so `review.name` keeps working for
-those; a test imports an underscore helper from its own module:
-`review_snapshot._diff`, not `review._diff`. `config.py` re-exports the public
-names of the `config_*` modules below it; the functions a test replaces
-(`on_windows`, `real_location`, `stored_elsewhere`) are in `config_paths.py`
-only. A test that replaces a function has to replace it where it is looked up:
-`cli_run._out`, not `cli_common._out`.
-
-Imports go at the top of the module. `tests/test_skill.py` fails on an import
-inside a function unless it is on its allow-list with a comment saying why
-(Windows-only modules, the provider registry), and on any import cycle at
-module level. When two modules need the same helper, move it down to a module
-both can import.
+checking the panel -- is in `config_layers.py`. A test replaces
+`cli_run._out`, not `cli_common._out`. The import rules are checked by
+`tests/test_skill.py` there.
 
 `skills/dev-orchestra/SKILL.md` is the single source of truth for skill content.
 Installers point at it; they never copy it. It sits under `skills/` because
@@ -280,11 +357,8 @@ the manifests agree with each other and with the skill, and that the root holds
 nothing else Antigravity would load; `claude plugin validate . --strict`
 checks the Claude manifests against the host's own schema.
 
-## Pull requests
+### The references and their translations
 
-- One logical change per PR.
-- Include tests. Bug fixes should include a test that fails before the fix.
-- Update the docs in the same PR — an undocumented flag does not exist.
 - A change to `references/*.md` changes its Japanese translation in
   `docs/ja/references/` too: bring the translation up to date, then run
   `python scripts/stamp_translation.py docs/ja/references/<name>.md`. The
@@ -297,15 +371,8 @@ checks the Claude manifests against the host's own schema.
   contents. After adding, renaming or removing a `##` or `###` heading in one,
   run `python scripts/doc_contents.py <file>` on it and on its translation;
   `tests/test_docs.py` fails while the contents are out of date.
-- Add a `CHANGELOG.md` entry under `## [Unreleased]`. Keep it to a few lines
-  for someone upgrading: what changed, anything they have to do, and what it
-  means for compatibility (a key, flag or file that is new, or behaviour that
-  differs), ending with the issue number. The reasons and the detail go in the
-  reference that covers the topic, not in the entry; name that reference
-  instead of repeating it. Entries in released sections stay as they were
-  written.
-- Say which platform you tested on, and which CLI versions if you touched an
-  adapter.
+
+### CI on 1.x
 
 CI runs lint, the test suite, and skill validation on Linux, macOS and Windows.
 The tests run on Python 3.11 through 3.14. On Windows, a separate job runs
@@ -328,6 +395,10 @@ default, which is what "recommended-coding, latest" actually means.
 ```
 
 ## Releases
+
+Releases come from the `1.x` branch, and everything below describes 1.x: its
+files (`scripts/orchestrator/`, `references/`, the manifests) are there, not
+on `main`. `main` makes no release until 2.0.
 
 [Semantic versioning](https://semver.org/) over the surface listed under
 "Compatibility" in `README.md`. The `.ai/` artifacts change by addition only;

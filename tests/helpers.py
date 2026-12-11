@@ -24,37 +24,45 @@ if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
 # Importing the provider registry imports every `.py` in the user's config
-# directory. Nothing has pointed DEV_ORCHESTRA_HOME anywhere yet at this point,
+# directory. Nothing has pointed DEV_ORCHESTRA2_HOME anywhere yet at this point,
 # so that would be the real user's adapters -- which is why this module has to
-# be imported before anything from `orchestrator`, and why tests that want a
+# be imported before anything from `orchestra`, and why tests that want a
 # user adapter write one and call `load_user_providers()` themselves.
-os.environ.setdefault("DEV_ORCHESTRA_NO_USER_PROVIDERS", "1")
-if "orchestrator.providers" in sys.modules:
+os.environ.setdefault("DEV_ORCHESTRA2_NO_USER_PROVIDERS", "1")
+if "orchestra.providers" in sys.modules:
     # Someone imported the registry first; drop whatever it picked up.
-    sys.modules["orchestrator.providers"].unload_user_providers()
+    sys.modules["orchestra.providers"].unload_user_providers()
 
 ENV_KEYS = (
+    "DEV_ORCHESTRA2_HOME",
+    "DEV_ORCHESTRA2_CONFIG",
+    # 1.x's; 2.0 never reads them, and a test that sets them is restored.
     "DEV_ORCHESTRA_HOME",
+    "DEV_ORCHESTRA_CONFIG",
     "DEV_ORCHESTRA_WORKFLOW",
     "DEV_ORCHESTRA_SESSION",
-    "CLAUDE_CODE_SESSION_ID",
-    "CODEX_SESSION_ID",
-    "DEV_ORCHESTRA_CONFIG",
-    "DEV_ORCHESTRA_MOCK_DIR",
-    "DEV_ORCHESTRA_MOCK_RESPONSE",
-    "DEV_ORCHESTRA_MOCK_FAIL",
-    "DEV_ORCHESTRA_MOCK_DELAY",
-    "DEV_ORCHESTRA_MOCK_SUSPENDED",
-    "DEV_ORCHESTRA_MOCK_SESSION",
-    "DEV_ORCHESTRA_MOCK_RESUME",
-    "DEV_ORCHESTRA_MOCK_CONTEXT_TOKENS",
-    "DEV_ORCHESTRA_MOCK_COST_USD",
-    "DEV_ORCHESTRA_MOCK_TRACE",
-    "DEV_ORCHESTRA_MOCK_ACTIVITY",
     "DEV_ORCHESTRA_NO_USER_PROVIDERS",
     "DEV_ORCHESTRA_DELEGATED",
+    "DEV_ORCHESTRA2_WORKFLOW",
+    "DEV_ORCHESTRA2_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_SESSION_ID",
+    "DEV_ORCHESTRA2_MOCK_DIR",
+    "DEV_ORCHESTRA2_MOCK_RESPONSE",
+    "DEV_ORCHESTRA2_MOCK_FAIL",
+    "DEV_ORCHESTRA2_MOCK_DELAY",
+    "DEV_ORCHESTRA2_MOCK_SUSPENDED",
+    "DEV_ORCHESTRA2_MOCK_SESSION",
+    "DEV_ORCHESTRA2_MOCK_RESUME",
+    "DEV_ORCHESTRA2_MOCK_CONTEXT_TOKENS",
+    "DEV_ORCHESTRA2_MOCK_COST_USD",
+    "DEV_ORCHESTRA2_MOCK_TRACE",
+    "DEV_ORCHESTRA2_MOCK_ACTIVITY",
+    "DEV_ORCHESTRA2_NO_USER_PROVIDERS",
+    "DEV_ORCHESTRA2_DELEGATED",
     # `design.require_approval: auto` reads these; a suite run in CI would
     # otherwise skip the approval every test that does not set them expects.
+    "DEV_ORCHESTRA2_UNATTENDED",
     "DEV_ORCHESTRA_UNATTENDED",
     "CI",
     "CLAUDE_CONFIG_DIR",
@@ -105,6 +113,40 @@ def _load_cli_guard() -> ModuleType:
 cli_guard = _load_cli_guard()
 if CLI_GUARD_DIR not in os.environ.get("PYTHONPATH", "").split(os.pathsep):
     os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [CLI_GUARD_DIR, os.environ.get("PYTHONPATH")]))
+
+#: The 1.x package, which no test may import: it stays on `1.x`.
+BLOCKED_PACKAGE = "orchestrator"
+
+
+def _own_cli_guard() -> ModuleType:
+    """This checkout's guard, even when another checkout's was loaded first."""
+    if hasattr(cli_guard, "install_import_blocker") and hasattr(cli_guard, "blocker_bootstrap"):
+        return cli_guard
+    spec = importlib.util.spec_from_file_location(
+        "dev_orchestra_cli_guard_own", os.path.join(CLI_GUARD_DIR, "sitecustomize.py")
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load %s" % CLI_GUARD_DIR)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def install_import_blocker() -> None:
+    """Refuse ``import orchestrator`` in this process, whichever guard was loaded.
+
+    The guard installs it too, as this checkout's sitecustomize; another
+    checkout's guard, first on PYTHONPATH, may be one without it.
+    """
+    _own_cli_guard().install_import_blocker()
+
+
+install_import_blocker()
+
+
+def blocker_bootstrap() -> str:
+    """Source for ``python -I -c``: the blocker, and ``scripts/`` first on ``sys.path``."""
+    return _own_cli_guard().blocker_bootstrap(SCRIPTS_DIR)
 
 
 def refused_cli_launches() -> List[List[str]]:
@@ -228,8 +270,8 @@ CLAUDE_HELP_NO_FORK = CLAUDE_HELP_NO_RESUME + CLAUDE_HELP_RESUME_ONLY
 #: ``--restricted`` description, which must not count as the option.
 CLAUDE_HELP_OLD = CLAUDE_HELP_BEFORE_READ_ONLY + CLAUDE_HELP_RESTRICTED + CLAUDE_HELP_STRICT_MCP
 
-#: The minimal user adapter from references/providers.md, verbatim; the docs
-#: test holds the two together and the contract test runs this one.
+#: The minimal user adapter the 1.x references/providers.md showed, with the
+#: package renamed; the contract test runs this one.
 USER_ADAPTER_SOURCE = '''\
 """Adapter for the ``mycli`` CLI. Verified against mycli 1.2.0."""
 
@@ -237,7 +279,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence
 
-from orchestrator.providers.base import (
+from orchestra.providers.base import (
     READ_ONLY_MODES,
     ModelCandidate,
     ModelResolutionError,
@@ -319,7 +361,7 @@ class IsolatedCase(unittest.TestCase):
         os.makedirs(self.project)
         for key in ENV_KEYS:
             os.environ.pop(key, None)
-        os.environ["DEV_ORCHESTRA_HOME"] = self.config_home
+        os.environ["DEV_ORCHESTRA2_HOME"] = self.config_home
         # Claude Code's user settings: named, not created, so the hooks are
         # installed only where a test makes the directory first.
         self.claude_dir = os.path.join(self.tmp, "claude")
@@ -328,19 +370,14 @@ class IsolatedCase(unittest.TestCase):
         # the environment. Pinning it keeps every test's paths predictable and
         # keeps the host session this suite runs under out of them; the tests
         # that are *about* resolution set their own.
-        os.environ["DEV_ORCHESTRA_WORKFLOW"] = TEST_WORKFLOW
+        os.environ["DEV_ORCHESTRA2_WORKFLOW"] = TEST_WORKFLOW
         os.chdir(self.project)
         # Discovery is memoised per process; tests patch CLIs, so start clean.
-        from orchestrator import doctor, providers
-        from orchestrator.providers import base as provider_base
+        from orchestra import providers
+        from orchestra.providers import base as provider_base
 
-        # The Antigravity global install is under the home directory: every
-        # doctor test would otherwise look at the developer's own. Named, not
-        # created; a test that needs it makes it.
+        # Named, not created; a test that needs a home directory makes it.
         self.os_home = os.path.join(self.tmp, "home")
-        original_home = doctor.user_home
-        setattr(doctor, "user_home", lambda: self.os_home)
-        self.addCleanup(setattr, doctor, "user_home", original_home)
         provider_base.clear_discovery_cache()
         self.addCleanup(provider_base.clear_discovery_cache)
         # Likewise user adapters: none unless the test writes and loads one.
@@ -351,9 +388,9 @@ class IsolatedCase(unittest.TestCase):
         self._hide_provider_clis()
 
     def _hide_provider_clis(self) -> None:
-        from orchestrator.providers.agy import AgyProvider
-        from orchestrator.providers.claude import ClaudeProvider
-        from orchestrator.providers.codex import CodexProvider
+        from orchestra.providers.agy import AgyProvider
+        from orchestra.providers.claude import ClaudeProvider
+        from orchestra.providers.codex import CodexProvider
 
         for cls in (AgyProvider, ClaudeProvider, CodexProvider):
             original = cls.which
@@ -366,9 +403,9 @@ class IsolatedCase(unittest.TestCase):
         Nothing is ever spawned: ``_capture`` answers as a CLI that cannot be
         run, and Codex reads no configuration of the user's.
         """
-        from orchestrator.providers.agy import AgyProvider
-        from orchestrator.providers.claude import ClaudeProvider
-        from orchestrator.providers.codex import CodexProvider
+        from orchestra.providers.agy import AgyProvider
+        from orchestra.providers.claude import ClaudeProvider
+        from orchestra.providers.codex import CodexProvider
 
         replacements = []
         for cls, present in ((ClaudeProvider, claude), (CodexProvider, codex), (AgyProvider, agy)):
@@ -378,7 +415,7 @@ class IsolatedCase(unittest.TestCase):
         for cls, name, value in replacements:
             self.addCleanup(setattr, cls, name, getattr(cls, name))
             setattr(cls, name, value)
-        from orchestrator.providers import base as provider_base
+        from orchestra.providers import base as provider_base
 
         provider_base.clear_discovery_cache()
 
@@ -419,7 +456,7 @@ class IsolatedCase(unittest.TestCase):
         return path
 
     def load_user_providers(self):
-        from orchestrator import providers
+        from orchestra import providers
 
         return providers.load_user_providers()
 
@@ -440,8 +477,8 @@ class IsolatedCase(unittest.TestCase):
         ``<profile>/AppData/Local/Packages/X/LocalCache/Roaming/dev-orchestra``;
         the profile and AppData stay where they are. Nothing on disk is moved.
         """
-        from orchestrator import config as config_mod
-        from orchestrator import config_paths
+        from orchestra import config as config_mod
+        from orchestra import config_paths
 
         profile = os.path.join(self.tmp, "profile")
         roaming = os.path.join(profile, "AppData", "Roaming")
@@ -452,7 +489,7 @@ class IsolatedCase(unittest.TestCase):
         self.set_env("HOME", profile)
         self.set_env("USERPROFILE", profile)
         os.environ["APPDATA"] = roaming
-        os.environ["DEV_ORCHESTRA_HOME"] = home
+        os.environ["DEV_ORCHESTRA2_HOME"] = home
         self.config_home = home
 
         def key(path: str) -> str:
@@ -476,7 +513,7 @@ class IsolatedCase(unittest.TestCase):
         reads what a command wrote has to ask for the same workflow the command
         resolved rather than for `.ai/` itself.
         """
-        from orchestrator import workspace as ws
+        from orchestra import workspace as ws
 
         return ws.Workspace(self.project, workflow=workflow).ensure()
 
@@ -514,16 +551,31 @@ def present(value: Optional[_T]) -> _T:
     return value
 
 
-def run_cli(*argv: str) -> Tuple[int, str, str]:
-    """Run the CLI, returning (exit_code, stdout, stderr)."""
-    # lazy: this module has to be imported before anything from `orchestrator`
-    # (see the top of this file), so the CLI is imported only when one runs.
-    from orchestrator import cli
-
+def run_entry(*argv: str) -> Tuple[int, str, str]:
+    """Run the 2.0 entry in this process, returning (exit_code, stdout, stderr)."""
+    # lazy: this module has to be imported before anything from `orchestra`
+    # (see the top of this file).
+    entry = load_entry()
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = cli.main(list(argv))
+        code = entry.main(list(argv))
     return code, out.getvalue(), err.getvalue()
+
+
+def load_entry() -> ModuleType:
+    """``scripts/dev_orchestra2.py`` as a module, loaded once."""
+    loaded = sys.modules.get("dev_orchestra_entry")
+    if loaded is not None:
+        return loaded
+    spec = importlib.util.spec_from_file_location(
+        "dev_orchestra_entry", os.path.join(SCRIPTS_DIR, "dev_orchestra2.py")
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load the entry")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["dev_orchestra_entry"] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def read_file(path):
@@ -541,7 +593,7 @@ class _Completed:
 def pretend_claude_is_installed(case, help_text: Optional[str] = CLAUDE_HELP):
     """The claude adapter answering from fixtures: installed, 2.1.283, and
     ``--help`` reading as ``help_text`` (None: it cannot be read)."""
-    from orchestrator.providers.claude import ClaudeProvider
+    from orchestra.providers.claude import ClaudeProvider
 
     def capture(self, command, timeout=30):
         return None if help_text is None else _Completed(help_text)
@@ -559,15 +611,15 @@ UNLISTED_CLAUDE = "1.0.0 (Claude Code)"
 
 
 def pretend_claude_version(case, version):
-    from orchestrator.providers.claude import ClaudeProvider
+    from orchestra.providers.claude import ClaudeProvider
 
     case.addCleanup(setattr, ClaudeProvider, "version", ClaudeProvider.version)
     ClaudeProvider.version = lambda self: (version, None)
 
 
 def record_resume_pass(root, version=UNLISTED_CLAUDE, mechanism=None):
-    from orchestrator import verified
-    from orchestrator.providers.claude import READ_ONLY_MECHANISM
+    from orchestra import verified
+    from orchestra.providers.claude import READ_ONLY_MECHANISM
 
     verified.record_pass(
         "claude",
@@ -585,7 +637,7 @@ def spend_the_runtime_budget(workspace, limit=None):
     Written straight onto the ledger because the only other way to get there is
     to actually delegate that much execution.
     """
-    from orchestrator import ledger as ledger_mod
+    from orchestra import ledger as ledger_mod
 
     settings = dict(ledger_mod.DEFAULT_BUDGETS)
     book = ledger_mod.Ledger(workspace, settings)

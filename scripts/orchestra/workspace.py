@@ -1,0 +1,1049 @@
+"""Project workspace helpers: repo root discovery, ``.ai/`` layout, run state."""
+
+from __future__ import annotations
+
+import errno
+import json
+import math
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, TypeGuard, TypeVar, Union
+
+from . import atomic_file
+
+_SECRET_PATTERNS = (
+    re.compile(r"\b(sk-[A-Za-z0-9_\-]{12,})"),
+    re.compile(r"\b(sk-ant-[A-Za-z0-9_\-]{12,})"),
+    re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{16,})"),
+    re.compile(r"\b(ey[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"),
+    re.compile(r"(?i)\bbearer\s+([A-Za-z0-9_\-\.]{12,})"),
+    re.compile(
+        r"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|secret)"
+        r"\s*[:=]\s*[\"']?([A-Za-z0-9_\-\.]{12,})"
+    ),
+)
+
+
+def redact(text: str) -> str:
+    """Strip credential-shaped substrings from anything we log or persist."""
+    if not text:
+        return text
+    cleaned = text
+    for pattern in _SECRET_PATTERNS:
+        cleaned = pattern.sub(lambda m: m.group(0).replace(m.group(1), "[redacted]"), cleaned)
+    return cleaned
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_stamp(value: Any) -> Optional[datetime]:
+    """A timestamp as ``utcnow()`` writes it, in UTC, or None for anything else.
+
+    Any ISO 8601 form is read, offsets and fractional seconds included; a
+    time with no offset is UTC, as every one this tool writes is. One that
+    cannot be read, or that falls outside the range ``datetime`` can hold once
+    moved to UTC, is None rather than an exception in every reader.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            return stamp.replace(tzinfo=timezone.utc)
+        return stamp.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def epoch_of(stamp: Any) -> Optional[float]:
+    """An event's ``at`` as seconds since the epoch, or None if it is not one."""
+    try:
+        return datetime.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def plural(count: int, noun: str) -> str:
+    """``1 task``, ``2 tasks``."""
+    return "%d %s%s" % (count, noun, "" if count == 1 else "s")
+
+
+def is_int(value: Any) -> TypeGuard[int]:
+    """Whether a recorded value is an integer. ``True`` is an ``int``, and is not."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+#: A full git object id: SHA-1, or SHA-256 in a repository that uses it.
+HEX_ID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
+
+
+def is_tree_id(value: Any) -> bool:
+    """Whether ``value`` is a full hex object id, matched in full: safe to pass to git as a revision."""
+    return isinstance(value, str) and bool(HEX_ID.fullmatch(value))
+
+
+def is_number(value: Any, finite: bool = True) -> TypeGuard[Union[int, float]]:
+    """Whether a recorded value is a number. ``True`` is an ``int``, and is not.
+
+    With ``finite`` it must also be finite; an int too large for a float is not.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if not finite:
+        return True
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
+def fmt_int(value: int) -> str:
+    """A count with thousands separators: ``1,234``."""
+    return "{:,}".format(value)
+
+
+def fmt_size(chars: Any) -> str:
+    """A recorded size in chars, or ``size unrecorded`` where it is 0, missing or not an integer.
+
+    A hand-edited report can hold a string or a bool here, and ``{:,}`` raises
+    on the first and prints the second as ``1``.
+    """
+    if is_int(chars) and chars:
+        return fmt_int(chars)
+    return "size unrecorded"
+
+
+def fmt_usd(value: float) -> str:
+    """Dollars to four decimals, as ``tokens show`` prints a run's cost."""
+    return "$%.4f" % value
+
+
+def git(
+    args: Sequence[str],
+    cwd: str,
+    timeout: int = 60,
+    env: Optional[Dict[str, str]] = None,
+) -> "tuple[int, str, str]":
+    """Run git and return (exit code, stdout, stderr).
+
+    ``env`` is merged over the caller's environment rather than replacing it,
+    so a caller can point ``GIT_INDEX_FILE`` at a scratch index without losing
+    the git configuration the user's environment supplies.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, **env} if env else None,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, "", str(exc)
+    return completed.returncode, completed.stdout or "", completed.stderr or ""
+
+
+def git_bytes(
+    args: Sequence[str],
+    cwd: str,
+    timeout: int = 60,
+    env: Optional[Dict[str, str]] = None,
+    input: Optional[bytes] = None,
+) -> "tuple[int, bytes, str]":
+    """Run git and return (exit code, stdout as bytes, stderr).
+
+    For output that names files: decoding it as text would replace a byte
+    that is not UTF-8 and turn a carriage return into a newline, and the
+    name that came back would then name no file. ``env`` is merged as
+    :func:`git` merges it; ``input`` is fed to git's standard input.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            timeout=timeout,
+            # Nothing given is an empty standard input, at its end at once as
+            # DEVNULL would be: `input` and `stdin` may not both be passed.
+            input=input if input is not None else b"",
+            env={**os.environ, **env} if env else None,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, b"", str(exc)
+    stderr = (completed.stderr or b"").decode("utf-8", errors="replace")
+    return completed.returncode, completed.stdout or b"", stderr
+
+
+#: How long each git call that writes a tree may take. An index with no stat
+#: data has every file read and hashed, and on a large repository on a slow
+#: filesystem -- WSL2's /mnt/c, measured at 54-67 s -- that ran past the 60 s
+#: :func:`git` allows by default (#443).
+TREE_TIMEOUT = 600
+
+
+class WrittenTree(NamedTuple):
+    """What :func:`write_tree_or_error` wrote: a tree id, or why there is none."""
+
+    #: The tree id; "" when git could not write it.
+    tree: str
+    #: Why there is no tree, as a phrase for the user; "" when there is one.
+    error: str
+
+
+def write_tree(root: str, excludes: Sequence[str] = ()) -> str:
+    """Record the working tree as a git tree object, or "" if git cannot.
+
+    :func:`write_tree_or_error`, for a caller that has no use for the reason.
+    """
+    return write_tree_or_error(root, excludes).tree
+
+
+def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
+    """Record the working tree as a git tree object, or say why git could not.
+
+    Written through a throwaway index so the user's own index is untouched --
+    the same trick ``git stash create`` uses. Untracked-but-not-ignored files
+    are included, because a new module is usually the most important part of a
+    change and the next round has to be able to diff against it.
+
+    The throwaway index starts as a copy of the repository's own (the
+    worktree's, for a work unit) put back to ``HEAD``, so ``git add`` finds
+    most files unchanged by their stat data instead of reading and hashing
+    every one of them (#443). The tree is the one an empty index would give:
+    see :func:`_seed_index`.
+
+    ``excludes`` are paths relative to ``root`` left out of what is added: a
+    work unit's tree leaves out the workspace and the environment directories
+    linked into its worktree, which an ignore pattern such as ``.venv/`` does
+    not match once they are links.
+
+    The objects this writes are unreferenced, which is fine for the lifetime of
+    a workflow: git does not prune loose objects that recent.
+    """
+    handle, index = tempfile.mkstemp(prefix="dev-orchestra-index-")
+    os.close(handle)
+    # git wants to create the index itself; an existing empty file is not one.
+    try:
+        os.unlink(index)
+    except OSError as exc:
+        return WrittenTree("", "no scratch index could be made (%s)" % exc)
+    env = {"GIT_INDEX_FILE": index}
+    try:
+        if not _seed_index(root, index, env):
+            code, _, err = git(["read-tree", "HEAD"], root, env=env, timeout=TREE_TIMEOUT)
+            if code != 0:
+                # No commits yet: an empty index is the right starting point.
+                code, _, err = git(["read-tree", "--empty"], root, env=env, timeout=TREE_TIMEOUT)
+                if code != 0:
+                    return WrittenTree("", _git_failure("git read-tree", err))
+        # An exclude naming a path git already ignores makes `git add` fail;
+        # the ignore rules leave that one out anyway.
+        if excludes:
+            # One ignored path per line; exit 1 means none of them is ignored.
+            code, out, _ = git(["check-ignore", "--", *excludes], root, timeout=TREE_TIMEOUT)
+            ignored = set(out.splitlines()) if code == 0 else set()
+            excludes = [path for path in excludes if path not in ignored]
+        pathspecs = [":(exclude)%s" % path for path in excludes]
+        code, _, err = git(["add", "-A", "--", ".", *pathspecs], root, env=env, timeout=TREE_TIMEOUT)
+        if code != 0:
+            return WrittenTree("", _git_failure("git add -A", err))
+        code, out, err = git(["write-tree"], root, env=env, timeout=TREE_TIMEOUT)
+        if code != 0 or not out.strip():
+            return WrittenTree("", _git_failure("git write-tree", err))
+        return WrittenTree(out.strip(), "")
+    finally:
+        for leftover in (index, index + ".lock"):
+            _remove_quietly(leftover)
+
+
+def _seed_index(root: str, index: str, env: Dict[str, str]) -> bool:
+    """Fill ``index`` with ``HEAD``, keeping the stat data of the repository's own index.
+
+    False, with ``index`` absent, when that cannot be done: no index yet, no
+    commits yet, or an index git will not read. The caller then starts from
+    an empty index, as every tree was written before #443.
+
+    The copy keeps the original's modification time. git compares each
+    entry's time with it to tell a file changed in the same second the index
+    was written (racy git), and a newer time would trust such an entry's
+    stale hash. ``read-tree --reset`` puts back exactly ``HEAD``, so what the
+    user staged, force-added, removed with ``--cached`` or left in conflict
+    makes no difference to the tree, as it made none when the index started
+    empty; an entry whose content is unchanged keeps its stat data, which is
+    the point.
+
+    What ``read-tree`` keeps as well is each entry's skip-worktree and
+    assume-unchanged bit. A file marked with either would be taken as it is
+    in ``HEAD`` whatever is on disk, where an index that started empty had no
+    such bits, so they are cleared (:func:`_clear_index_bits`).
+    """
+    code, out, _ = git(["rev-parse", "--git-path", "index"], root)
+    source = out.strip()
+    if code != 0 or not source:
+        return False
+    try:
+        shutil.copy2(os.path.join(root, source), index)
+    except OSError:
+        _remove_quietly(index)
+        return False
+    code, _, _ = git(["read-tree", "--reset", "HEAD"], root, env=env, timeout=TREE_TIMEOUT)
+    if code == 0 and _clear_index_bits(root, env):
+        return True
+    _remove_quietly(index)
+    return False
+
+
+def _clear_index_bits(root: str, env: Dict[str, str]) -> bool:
+    """Clear every entry's skip-worktree and assume-unchanged bit; False if git cannot.
+
+    ``ls-files -v`` tags a skip-worktree entry ``S`` and an assume-unchanged
+    one in lower case. The two bits are cleared by separate calls: one
+    ``update-index`` given both options leaves the skip-worktree bit set.
+    """
+    code, out, _ = git_bytes(["ls-files", "-v", "-z"], root, timeout=TREE_TIMEOUT, env=env)
+    if code != 0:
+        return False
+    skipped: List[bytes] = []
+    assumed: List[bytes] = []
+    for entry in out.split(b"\0"):
+        if len(entry) < 3:
+            continue
+        tag, path = entry[:1], entry[2:]
+        if tag in (b"S", b"s"):
+            skipped.append(path)
+        if tag.islower():
+            assumed.append(path)
+    for option, paths in (("--no-skip-worktree", skipped), ("--no-assume-unchanged", assumed)):
+        if not paths:
+            continue
+        code, _, _ = git_bytes(
+            ["update-index", "-z", option, "--stdin"],
+            root,
+            timeout=TREE_TIMEOUT,
+            env=env,
+            input=b"\0".join(paths) + b"\0",
+        )
+        if code != 0:
+            return False
+    return True
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _git_failure(command: str, err: str) -> str:
+    """Why a git call :func:`write_tree_or_error` made gave no tree, as a phrase."""
+    if "timed out" in err:
+        # :func:`git` reports a timeout as its exception's text, which names
+        # every argument; the limit is what the user can act on.
+        return "%s did not finish within %d seconds" % (command, TREE_TIMEOUT)
+    lines = [line.strip() for line in err.splitlines() if line.strip()]
+    return "%s failed: %s" % (command, lines[-1]) if lines else "%s failed" % command
+
+
+def is_git_repo(path: str) -> bool:
+    code, out, _ = git(["rev-parse", "--is-inside-work-tree"], path)
+    return code == 0 and out.strip() == "true"
+
+
+def repo_root(start: Optional[str] = None) -> str:
+    start = os.path.abspath(start or os.getcwd())
+    code, out, _ = git(["rev-parse", "--show-toplevel"], start)
+    if code == 0 and out.strip():
+        return os.path.abspath(out.strip())
+    return start
+
+
+#: Subdirectory of the container holding one directory per workflow. Defined
+#: here rather than in ``workflow`` so that module can import this one without
+#: the import going both ways.
+WORKFLOWS = "workflows"
+
+#: Sub-directory of ``reviews/`` that holds the design review. Its own
+#: directory rather than a prefix on the file names, so it gets its own
+#: consolidated report and therefore its own round counter -- a design round
+#: must never advance, or be refused by, the code review's count.
+DESIGN_REVIEW = "design"
+
+#: The file 2.0 writes into every workflow directory it makes or uses. 1.x
+#: puts its workflows at the same path for the same session, so the directory
+#: alone does not say which version ran; the reply-language hook of 2.0 is
+#: scoped by this file, and 1.x never writes it.
+WORKFLOW_MARKER = ".dev-orchestra2"
+
+
+def write_workflow_marker(directory: str) -> None:
+    """Leave ``WORKFLOW_MARKER`` in a workflow directory, once; an existing one is kept."""
+    try:
+        with open(os.path.join(directory, WORKFLOW_MARKER), "x", encoding="utf-8") as handle:
+            handle.write("written by dev-orchestra 2.0\n")
+    except FileExistsError:
+        pass
+
+
+class Workspace:
+    """Where one workflow's artifacts live, under a project's ``.ai/``.
+
+    ``container`` is the ``.ai/`` directory itself, shared by the project;
+    ``dir`` is this workflow's own directory inside it. Constructed without a
+    workflow the two are the same, which is what a caller that has no workflow
+    to name gets.
+
+    ``review_scope`` narrows only the review artifacts to a sub-directory. The
+    plan, the execution prompts, the run state and the ledger stay where they
+    are: there is one of each per workflow whichever review is being run.
+    """
+
+    def __init__(
+        self,
+        root: str,
+        directory: Optional[str] = None,
+        workflow: str = "",
+        review_scope: str = "",
+    ) -> None:
+        self.root = os.path.abspath(root)
+        self.container = os.path.abspath(directory or os.path.join(self.root, ".ai"))
+        self.workflow = (workflow or "").strip()
+        self.dir = os.path.join(self.container, WORKFLOWS, self.workflow) if self.workflow else self.container
+        self.review_scope = (review_scope or "").strip()
+
+    # -- paths -------------------------------------------------------------
+
+    @property
+    def plan_path(self) -> str:
+        return os.path.join(self.dir, "plan.md")
+
+    @property
+    def decisions_path(self) -> str:
+        """The user's answers to the design questions, rendered from ``state.json``."""
+        return os.path.join(self.dir, "decisions.md")
+
+    @property
+    def execution_dir(self) -> str:
+        return os.path.join(self.dir, "execution")
+
+    @property
+    def reviews_dir(self) -> str:
+        base = os.path.join(self.dir, "reviews")
+        return os.path.join(base, self.review_scope) if self.review_scope else base
+
+    @property
+    def snapshot_path(self) -> str:
+        # A frozen plan is markdown, not a diff, and is named as what it is.
+        name = "review-target.md" if self.review_scope == DESIGN_REVIEW else "review-target.diff"
+        return os.path.join(self.reviews_dir, name)
+
+    @property
+    def full_snapshot_path(self) -> str:
+        """The whole change, kept alongside an incremental round's diff.
+
+        A round that only sends the fix has to leave the reviewer somewhere to
+        look for the change the fix belongs to. Writing it costs a git call and
+        no tokens: it is read only if a reviewer decides it needs the context.
+        """
+        return os.path.join(self.reviews_dir, "review-target-full.diff")
+
+    @property
+    def snapshot_decisions_path(self) -> str:
+        """The decisions a design round reviewed under, frozen beside its plan."""
+        return os.path.join(self.reviews_dir, "review-target-decisions.md")
+
+    @property
+    def snapshot_meta_path(self) -> str:
+        return os.path.join(self.reviews_dir, "review-target.json")
+
+    def read_snapshot_meta(self) -> Any:
+        """The snapshot's metadata, or ``{}`` when there is none to read.
+
+        ``Any``, not a dict: a hand-edited file can hold any JSON, and a
+        non-empty value that is not a mapping is handed back as it was read.
+        """
+        return read_json(self.snapshot_meta_path, {}) or {}
+
+    @property
+    def surrounding_path(self) -> str:
+        """The enclosing symbols frozen with a code snapshot.
+
+        Written only with ``review.context.surrounding: enclosing``, from the
+        same git tree the diff was taken from, so a reviewer is shown the code
+        the diff describes rather than whatever the working tree says later.
+        """
+        return os.path.join(self.reviews_dir, "review-surrounding.json")
+
+    @property
+    def consolidated_md_path(self) -> str:
+        return os.path.join(self.reviews_dir, "consolidated.md")
+
+    @property
+    def consolidated_json_path(self) -> str:
+        return os.path.join(self.reviews_dir, "consolidated.json")
+
+    @property
+    def rounds_dir(self) -> str:
+        """One consolidated report per round, kept after the next round starts.
+
+        The live report is rewritten by every round, and it was the only place
+        a triage decision was written down: the previous round's findings, and
+        what the owner decided about them, went with it.
+        """
+        return os.path.join(self.reviews_dir, "rounds")
+
+    def round_report_path(self, key: "tuple[str, str]") -> str:
+        """Where the round ``(sha12, round_id)`` is archived.
+
+        A report frozen before rounds had an id is filed under its sha alone.
+        The id is cut to twelve characters like the sha: the name only has to
+        tell rounds of one workflow apart, and the full key is inside the file.
+        """
+        sha12, round_id = key
+        name = "%s-%s.json" % (sha12, round_id[:12]) if round_id else "%s.json" % sha12
+        return os.path.join(self.rounds_dir, name)
+
+    @property
+    def state_path(self) -> str:
+        return os.path.join(self.dir, "state.json")
+
+    @property
+    def units_path(self) -> str:
+        """The state of the plan's work units (``units``)."""
+        return os.path.join(self.execution_dir, "units.json")
+
+    @property
+    def units_dir(self) -> str:
+        """Each unit's diff, conflict brief and saved copies."""
+        return os.path.join(self.execution_dir, "units")
+
+    def reviewer_report_path(self, reviewer_id: str) -> str:
+        return os.path.join(self.reviews_dir, "%s.md" % reviewer_id)
+
+    def design_review(self) -> "Workspace":
+        """The same workflow, with the review artifacts scoped to the design."""
+        return Workspace(self.root, self.container, self.workflow, review_scope=DESIGN_REVIEW)
+
+    def relative(self, path: str) -> str:
+        try:
+            return os.path.relpath(path, self.root).replace(os.sep, "/")
+        except ValueError:  # pragma: no cover - different drives on Windows
+            return path
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def ensure(self) -> "Workspace":
+        for directory in (self.container, self.dir, self.execution_dir, self.reviews_dir):
+            os.makedirs(directory, exist_ok=True)
+        ensure_ignore(self.container)
+        if self.workflow:
+            write_workflow_marker(self.dir)
+        return self
+
+    # -- state -------------------------------------------------------------
+
+    def read_state(self) -> Dict[str, Any]:
+        data = read_json(self.state_path, None)
+        if not isinstance(data, dict):
+            return {"version": 1, "runs": []}
+        data.setdefault("runs", [])
+        return data
+
+    def write_state(self, state: Dict[str, Any]) -> None:
+        self.ensure()
+        write_json(self.state_path, state)
+
+    def last_status(self, stage: str) -> str:
+        """The most recent recorded status for one stage, or "".
+
+        Read by the optimization gate, which has to tell "the tests failed"
+        from "nobody said". The empty string is the second of those and is
+        never treated as the first.
+        """
+        events = self.read_state().get("events") or []
+        if not isinstance(events, list):
+            return ""
+        for event in reversed(events):
+            if isinstance(event, dict) and event.get("stage") == stage:
+                return str(event.get("status") or "")
+        return ""
+
+    def record_event(
+        self, stage: str, status: str, detail: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Append one stage outcome to the run log (models included, secrets not).
+
+        Locked, because this rewrites the whole state file to append one line
+        and the ledger lives in that file too. Unlocked it read the state,
+        another process committed a charge, and this wrote its own copy back
+        over it: measured with eight concurrent charges, one of them vanished.
+        The lock is not re-entrant, so a caller already holding it appends with
+        :func:`new_event` instead of calling this.
+        """
+        event = new_event(stage, status, detail)
+        with file_lock(self.state_path):
+            state = self.read_state()
+            append_event(state, event)
+            self.write_state(state)
+        return event
+
+
+def ensure_ignore(container: str) -> None:
+    """Make the workspace ``container`` with its ``*`` ``.gitignore``, if either is missing.
+
+    One ignore file for the container, so every workflow under it -- and
+    every Project's local state -- is covered by the file the project has
+    already seen. An existing one is never written, a symlink included even
+    when it points nowhere: the file is created exclusively, not followed.
+    """
+    os.makedirs(container, exist_ok=True)
+    gitignore = os.path.join(container, ".gitignore")
+    if not os.path.lexists(gitignore):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        for name in ("O_NOFOLLOW", "O_BINARY"):
+            flags |= getattr(os, name, 0)
+        try:
+            descriptor = os.open(gitignore, flags, 0o666)
+        except FileExistsError:
+            return
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(
+                "# Working artifacts produced by dev-orchestra.\n"
+                "# Delete this file if you would rather commit them for team visibility.\n"
+                "*\n"
+            )
+
+
+#: The run-log entry's own fields, which no ``detail`` may set.
+RESERVED_EVENT_FIELDS = ("stage", "status", "at")
+
+
+def new_event(stage: str, status: str, detail: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """One run-log entry, built without touching the disk.
+
+    Split out so a caller that already holds the state lock can append without
+    taking it again -- :meth:`Workspace.record_event` is the same thing plus
+    the read, the append and the write.
+
+    A ``detail`` naming one of :data:`RESERVED_EVENT_FIELDS` is refused
+    (ValueError): it would overwrite what the entry says it is.
+    """
+    clash = [key for key in RESERVED_EVENT_FIELDS if detail and key in detail]
+    if clash:
+        raise ValueError("an event's detail cannot set its own field(s): %s" % ", ".join(clash))
+    event = {"stage": stage, "status": status, "at": utcnow()}
+    if detail:
+        event.update(detail)
+    return event
+
+
+def append_event(state: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
+    """Add ``event`` to ``state``'s run log, in place."""
+    state.setdefault("events", []).append(event)
+    state["updated_at"] = utcnow()
+    return state
+
+
+def write_json(path: str, data: Any) -> None:
+    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+#: Reader patience for a file another process may be rewriting.
+_READ_ATTEMPTS = 6
+
+
+class _NotARegularFile(OSError):
+    """A FIFO, device or socket where a file was expected."""
+
+
+#: Open failures that mean "no file here", so a reader returns at once. The
+#: open decides this, not ``os.path.isfile``: that is a stat which reports any
+#: error as False, and on Windows / Python 3.14 it misses a file for an instant
+#: while a rename replaces it -- which made an existing file read as absent.
+_ABSENT = (FileNotFoundError, IsADirectoryError, NotADirectoryError, _NotARegularFile)
+
+_IS_WINDOWS = sys.platform.startswith("win")
+
+
+def _read_posix(path: str) -> str:
+    """Read a regular file, refusing anything else without blocking on it.
+
+    O_NONBLOCK keeps a FIFO with no writer from hanging the open, and the
+    fstat on the open descriptor -- not a stat of the path, which could race
+    a rename -- keeps a device such as /dev/zero from being read forever.
+    """
+    descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        mode = os.fstat(descriptor).st_mode
+    except BaseException:
+        os.close(descriptor)
+        raise
+    if not stat.S_ISREG(mode):
+        os.close(descriptor)
+        if stat.S_ISDIR(mode):
+            raise IsADirectoryError(errno.EISDIR, "is a directory", path)
+        raise _NotARegularFile(errno.EINVAL, "not a regular file", path)
+    with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+#: The errno Windows derives from each ``CreateFileW`` error a reader expects,
+#: so ``_open_failure`` picks the same subclass where ``winerror`` is ignored.
+_WINERROR_ERRNO = {
+    2: errno.ENOENT,  # file not found
+    3: errno.ENOENT,  # path not found
+    5: errno.EACCES,  # access denied
+    32: errno.EACCES,  # sharing violation
+    267: errno.ENOTDIR,  # a file where a directory was expected
+}
+
+
+def _open_failure(path: str, code: int) -> OSError:
+    """The error for a refused ``CreateFileW`` of ``path`` with Windows error ``code``."""
+    message = "could not open %s for shared reading" % path
+    # Without FILE_FLAG_BACKUP_SEMANTICS a directory is refused, where POSIX
+    # says IsADirectoryError. isdir can only err toward a retry.
+    if code == 5 and os.path.isdir(path):
+        return IsADirectoryError(errno.EISDIR, message, path)
+    # On Windows the winerror decides errno, and with it the subclass:
+    # FileNotFoundError for 2 and 3, PermissionError for 5 and 32.
+    return OSError(_WINERROR_ERRNO.get(code), message, path, code)
+
+
+def _read_shared(path: str) -> str:
+    """Read a file without blocking a concurrent rename over it.
+
+    On Windows a handle opened by ``open()`` does not grant delete sharing, so
+    a reader holding one makes ``os.replace`` fail -- a reader breaking a
+    *writer*, which is worse than the torn read atomic writes were added to
+    prevent. Asking ``CreateFileW`` for FILE_SHARE_DELETE fixes it at the
+    source: renames succeed while we read, and every read sees one whole
+    version of the file.
+
+    Everywhere else a rename is already invisible to an open reader.
+    """
+    if not _IS_WINDOWS:
+        return _read_posix(path)
+
+    # Windows only: msvcrt does not exist on POSIX.
+    import ctypes
+    import msvcrt
+
+    GENERIC_READ = 0x80000000
+    FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004  # read | write | delete
+    OPEN_EXISTING = 3
+    FILE_ATTRIBUTE_NORMAL = 0x80
+    INVALID_HANDLE = ctypes.c_void_p(-1).value
+    FILE_TYPE_DISK = 1
+
+    kernel32 = atomic_file._kernel32()
+    handle = kernel32.CreateFileW(
+        path,
+        GENERIC_READ,
+        FILE_SHARE_ALL,
+        None,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
+    if not handle or handle == INVALID_HANDLE:
+        raise _open_failure(path, ctypes.get_last_error())
+    # A device such as NUL or CON opens like a file, and could block or never end.
+    if kernel32.GetFileType(handle) != FILE_TYPE_DISK:
+        kernel32.CloseHandle(handle)
+        raise _NotARegularFile(errno.EINVAL, "not a regular file", path)
+    # open_osfhandle transfers ownership: closing the fd closes the handle.
+    descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    with os.fdopen(descriptor, "r", encoding="utf-8") as stream:
+        return stream.read()
+
+
+def read_json(path: str, default: Any = None) -> Any:
+    for attempt in range(_READ_ATTEMPTS):
+        try:
+            return json.loads(_read_shared(path))
+        except _ABSENT:
+            return default
+        except (ValueError, OSError):
+            # Writes are atomic, so this is rare -- but silently returning the
+            # default turns "unreadable" into "absent", which is how a live job
+            # once looked like a missing one. Retrying costs milliseconds.
+            # On Windows a reader that lands in the instant a rename replaces
+            # the file is refused outright, an OSError just as passing. A file
+            # deleted meanwhile is caught as absent on the next open.
+            if attempt == _READ_ATTEMPTS - 1:
+                return default
+            time.sleep(0.02 * (attempt + 1))
+    return default
+
+
+def write_text(path: str, text: str) -> None:
+    _atomic_write(path, text)
+
+
+def _atomic_write(path: str, text: str) -> None:
+    """Write via a sibling temp file and one rename.
+
+    The move is one ``atomic_file.rename_over``, so a reader sees either
+    the old content or the new one, never a partial write. Detached workers and
+    their parent share these files, and a reader landing in a truncate window
+    used to get a parse error indistinguishable from "the file is not there".
+    """
+    atomic_file.write(
+        os.path.abspath(path),
+        text,
+        prefix=".tmp-",
+        suffix=".part",
+        replace=atomic_file.replace_with_retry,
+    )
+
+
+class file_lock:  # lowercase: it is used as a context manager, not a value
+    """A best-effort exclusive lock for read-modify-write on a shared file.
+
+    Atomic writes stop a reader seeing half a file; they do not stop two writers
+    from each reading, editing and writing back, losing one of the edits. That
+    became reachable once detached workers started sharing the run state with
+    their parent.
+
+    Deliberately simple: an O_EXCL lock file, a bounded wait, and a stale-lock
+    break. Failing to acquire is not fatal -- proceeding unlocked keeps the tool
+    working at the cost of the guarantee, which beats deadlocking.
+
+    **The wait is bounded per holder, not per caller.** It used to be five
+    seconds in total, which silently made the guarantee depend on how many
+    writers were queued ahead: measured at twelve contenders holding for half a
+    second each, two of them gave up and clobbered each other's edit. A
+    deadline is there to survive a holder that died, and a queue moving along
+    is not that -- so every time the lock visibly changes hands the deadline is
+    pushed out again, and only a lock that sits unchanged runs it down.
+    ``max_wait`` is the backstop for the case that is neither: a holder alive
+    enough to keep the file fresh and stuck enough never to release it.
+
+    Each acquisition writes a token nobody else will repeat, because "the lock
+    changed hands" cannot be read from the pid when the contenders are threads
+    of one process -- which is the ordinary case here.
+    """
+
+    def __init__(
+        self,
+        path: str,
+        timeout: float = 5.0,
+        stale_after: float = 30.0,
+        max_wait: float = 60.0,
+    ) -> None:
+        self.path = os.path.abspath(path) + ".lock"
+        self.timeout = timeout
+        self.stale_after = stale_after
+        self.max_wait = max_wait
+        self.acquired = False
+
+    def _holder(self) -> str:
+        """Who holds the lock, or "" if nobody does.
+
+        Through ``_read_shared``, which is the whole reason that function
+        exists: a plain ``open`` on Windows does not grant delete sharing, so
+        reading the lock file to see whether it moved stopped its holder from
+        unlinking it. The holder then failed to release, every waiter ran its
+        deadline down against a lock that would never move, and a poll meant
+        to detect progress prevented it. Measured at twelve contenders: ten
+        proceeded unlocked.
+        """
+        try:
+            return _read_shared(self.path)[:64]
+        except (OSError, UnicodeDecodeError):
+            return ""
+
+    def __enter__(self) -> "file_lock":
+        started = time.monotonic()
+        deadline = started + self.timeout
+        seen = ""
+        parent = os.path.dirname(self.path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        token = "%d:%s" % (os.getpid(), uuid.uuid4().hex)
+        while True:
+            try:
+                handle = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(handle, token.encode("ascii"))
+                os.close(handle)
+                self.acquired = True
+                return self
+            except FileExistsError:
+                if self._break_if_stale():
+                    continue
+                now = time.monotonic()
+                holder = self._holder()
+                if holder and holder != seen:
+                    # It changed hands, so waiting is getting somewhere.
+                    seen = holder
+                    deadline = now + self.timeout
+                if now >= deadline or now - started >= self.max_wait:
+                    return self
+                time.sleep(0.05)
+            except OSError:
+                # On Windows an O_EXCL open can fail with a sharing or
+                # permission error while another thread is unlinking the same
+                # file. That is contention, not a broken filesystem, so it
+                # waits like contention rather than giving up the guarantee.
+                now = time.monotonic()
+                if now >= deadline or now - started >= self.max_wait:
+                    return self
+                time.sleep(0.05)
+
+    def _break_if_stale(self) -> bool:
+        try:
+            age = time.time() - os.path.getmtime(self.path)
+        except OSError:
+            return True
+        if age <= self.stale_after:
+            return False
+        try:
+            os.unlink(self.path)
+        except OSError:
+            return False
+        return True
+
+    def __exit__(self, *exc_info) -> None:
+        if not self.acquired:
+            return
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
+_Default = TypeVar("_Default")
+
+
+def read_text(path: str, default: _Default = "") -> Union[str, _Default]:
+    """The file's text, or ``default`` when it is absent or unreadable."""
+    try:
+        return _read_shared(path)
+    except _ABSENT:
+        return default
+    except (OSError, UnicodeDecodeError):
+        # Fall back to a tolerant read: report files may contain anything.
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                return handle.read()
+        except OSError:
+            return default
+
+
+def read_text_strict(path: str) -> Optional[str]:
+    """The file's text, ``""`` when it is absent, ``None`` when unreadable.
+
+    For a decision that must not be made on a guess: no ``errors="replace"``
+    fallback, so a corrupted byte cannot turn one file name into another. A
+    refused open is retried the way ``read_json`` retries it, because on
+    Windows it is usually a rename in progress. Only the open decides
+    "absent", never ``os.path.isfile``, which can miss a file mid-rename.
+    """
+    for attempt in range(_READ_ATTEMPTS):
+        try:
+            return _read_shared(path)
+        except _ABSENT:
+            return ""
+        except UnicodeDecodeError:
+            return None
+        except OSError:
+            if attempt == _READ_ATTEMPTS - 1:
+                return None
+            time.sleep(0.02 * (attempt + 1))
+    return None
+
+
+def list_files(directory: str, suffix: str = "") -> List[str]:
+    if not os.path.isdir(directory):
+        return []
+    return sorted(
+        os.path.join(directory, name)
+        for name in os.listdir(directory)
+        if name.endswith(suffix) and os.path.isfile(os.path.join(directory, name))
+    )
+
+
+def is_link(path: str) -> bool:
+    """A symlink, or on Windows any reparse point, which a junction is.
+
+    ``os.path.islink`` is false for a junction before Python 3.12, so it alone
+    would let a walk follow one into the user's tree.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    attributes = getattr(info, "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def repository_parts(relative: str) -> Optional[List[str]]:
+    """The steps of repository-relative ``relative``; None when it could name a path outside.
+
+    No root, no drive, no leading separator (on Windows "/etc" is not
+    absolute, yet joins to the drive's root) and no ``..`` anywhere: one
+    after a link would leave the tree although the path reads as inside. A
+    backslash is a separator on every system, as the same file may be read
+    on Windows. A NUL is refused too: no file can be named with one, and
+    the calls that would look the path up raise on it.
+    """
+    if (
+        not relative
+        or "\0" in relative
+        or relative.startswith(("/", "\\"))
+        or os.path.isabs(relative)
+        or os.path.splitdrive(relative)[0]
+    ):
+        return None
+    parts = [part for part in relative.replace("\\", "/").split("/") if part not in ("", ".")]
+    if not parts or ".." in parts:
+        return None
+    return parts
+
+
+def inside_repository(relative: str) -> bool:
+    """Whether ``relative`` names a path inside the repository (``repository_parts``)."""
+    return repository_parts(relative) is not None
+
+
+def linked_on_path(base: str, parts: Sequence[str]) -> bool:
+    """Whether any of ``parts`` under ``base`` is a link: a path through one could leave the tree.
+
+    ``parts`` are what ``repository_parts`` returned; the caller has already refused a None.
+    A string is refused: walked one character at a time, it would find no link.
+    """
+    if isinstance(parts, str):
+        raise TypeError("linked_on_path takes repository_parts, not a path")
+    path = base
+    for part in parts:
+        path = os.path.join(path, part)
+        if is_link(path):
+            return True
+    return False
+
+
+def unlink_link(path: str) -> None:
+    """Remove the link at ``path`` itself, never what it points at."""
+    info = os.lstat(path)
+    if _IS_WINDOWS and stat.S_ISDIR(info.st_mode):
+        # A junction, or a directory symlink: rmdir removes the link alone.
+        os.rmdir(path)
+    else:
+        os.unlink(path)

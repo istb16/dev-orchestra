@@ -12,8 +12,8 @@ from unittest import mock
 
 from helpers import IsolatedCase, has_git, is_link, make_dir_link, read_file, remove_link
 
-from orchestrator import workspace as ws
-from orchestrator import worktrees
+from orchestra import workspace as ws
+from orchestra import worktrees
 
 
 @unittest.skipUnless(has_git(), "needs git")

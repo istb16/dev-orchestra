@@ -13,9 +13,9 @@ from unittest import mock
 
 from helpers import IsolatedCase, has_git, is_link, make_dir_link, read_file, remove_link
 
-from orchestrator import units as units_mod
-from orchestrator import workspace as ws
-from orchestrator import worktrees
+from orchestra import units as units_mod
+from orchestra import workspace as ws
+from orchestra import worktrees
 
 #: What the CLI hands ``create`` for Claude and a project file (``worktrees.copies_for``).
 COPIES = (".claude/settings.local.json", ".dev-orchestra.yaml")

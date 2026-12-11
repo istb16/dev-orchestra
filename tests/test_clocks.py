@@ -15,7 +15,7 @@ from unittest import mock
 
 from helpers import IsolatedCase
 
-from orchestrator import clocks
+from orchestra import clocks
 
 
 class FakeAwake:
@@ -94,7 +94,7 @@ class TestSuspendedOfAnOutcome(IsolatedCase):
     """What the base charges from an ``execute()`` outcome, or a stand-in for one."""
 
     def of(self, **fields):
-        from orchestrator.providers import base
+        from orchestra.providers import base
 
         return base._suspended_of(SimpleNamespace(**fields))
 

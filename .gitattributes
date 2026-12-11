@@ -12,8 +12,7 @@
 *.yaml text eol=lf
 *.yml text eol=lf
 *.toml text eol=lf
-bin/dev-orchestra text eol=lf
+bin/dev-orchestra2 text eol=lf
 
-# Keep test fixtures and docs out of GitHub's language statistics.
+# Keep test fixtures out of GitHub's language statistics.
 tests/** linguist-language=Python
-references/** linguist-documentation

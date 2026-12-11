@@ -15,12 +15,13 @@ import subprocess
 import time
 import types
 import unittest
+from typing import Any, Dict
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, present, run_cli
+from helpers import IsolatedCase, present
 
-from orchestrator import jobs as jobs_mod
-from orchestrator import workspace as ws
+from orchestra import jobs as jobs_mod
+from orchestra import workspace as ws
 
 
 class JobCase(IsolatedCase):
@@ -121,7 +122,7 @@ class TestCancel(JobCase):
     def cancel_a_stopped_worker(self, note=None):
         """Cancel a job whose worker the kill confirmed gone, after its
         SIGTERM handler wrote ``note`` (None: nothing) beside the record."""
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.record("a-1", pid=4242, pid_started="t0", status="running")
         if note is not None:
@@ -157,7 +158,7 @@ class TestCancel(JobCase):
         import subprocess
         import sys
 
-        from orchestrator import execution_launch, execution_tree
+        from orchestra import execution_launch, execution_tree
 
         child = subprocess.Popen(
             [sys.executable, "-c", "import time\nwhile True: time.sleep(0.05)"],
@@ -181,7 +182,7 @@ class TestCancel(JobCase):
         the job is left unfinished, for `workflow remove` to see."""
         import signal
 
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.record("a-1", pid=4242, pid_started="t0", status="running")
         sent = []
@@ -215,7 +216,7 @@ class TestCancel(JobCase):
     def test_a_worker_that_exits_on_the_first_signal_is_reported_plainly(self):
         import signal
 
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.record("a-1", pid=4242, pid_started="t0", status="running")
         sent = []
@@ -254,7 +255,7 @@ class TestCancel(JobCase):
         kill is not confirmed. Driven as POSIX on every OS."""
         import signal
 
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.record("a-1", pid=4242, status="running")
         sent = []
@@ -316,7 +317,7 @@ class TestReusedPid(JobCase):
     def require_start_times(self):
         """Without a start time to read now, a recorded one cannot be compared
         and the pid is unverified, not someone else's."""
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         if execution_tree.process_started(os.getpid()) is None:
             self.skipTest("no start time to read on this platform")
@@ -339,7 +340,7 @@ class TestReusedPid(JobCase):
         self.assertEqual(ws.read_json(jobs_mod.job_path(self.workspace, "a-1"))["status"], "abandoned")
 
     def test_the_worker_it_was_recorded_for_is_left_running(self):
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         started = execution_tree.process_started(os.getpid())
         if started is None:
@@ -350,7 +351,7 @@ class TestReusedPid(JobCase):
     def cancel_an_unverified_worker(self, stopped, **fields):
         """Cancel a job whose live pid nothing vouches for; the kill answers
         ``stopped``. Returns the job and the ``verified`` each kill was given."""
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.record("a-1", pid=4242, status="running", **fields)
         alive = [True]
@@ -389,7 +390,7 @@ class TestReusedPid(JobCase):
         """Cancel a running job as ``_worker_alive`` answers ``alive``, the kill
         answers ``stopped`` and the pid then reads ``pid_alive``. Returns the
         job and the ``verified`` each kill was given."""
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.record("a-1", pid=4242, pid_started="t0", status="running")
         asked = []
@@ -432,7 +433,7 @@ class TestReusedPid(JobCase):
     def test_a_start_time_that_cannot_be_read_now_is_unverified_not_gone(self):
         """A recorded start and a live pid whose start is unreadable (an
         OpenProcess denied on Windows) is not taken for a reused pid."""
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.record("a-1", pid=4242, pid_started="t0")
         with (
@@ -447,7 +448,7 @@ class TestReusedPid(JobCase):
 
     def test_a_unit_shaped_record_with_a_dead_pid_may_not_still_run(self):
         """``may_still_run`` reads any record that keeps a pid, such as a unit run in the foreground."""
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         record = {"status": "running", "in_place": True, "job": None, "pid": 4242, "pid_started": "t0"}
         with mock.patch.object(execution_tree, "pid_alive", lambda pid: False):
@@ -492,7 +493,7 @@ class TestWriteBackUnderTheLock(JobCase):
         self.assertEqual(job["status"], "succeeded")
 
     def test_a_worker_that_finishes_during_the_check_is_not_marked_abandoned(self):
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.record("a-1", pid=999_999)
         with mock.patch.object(execution_tree, "pid_alive", self.finish_then(False)):
@@ -500,7 +501,7 @@ class TestWriteBackUnderTheLock(JobCase):
         self.assert_succeeded_on_disk(job)
 
     def test_a_worker_that_finishes_as_it_is_cancelled_keeps_its_outcome(self):
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.record("a-1", pid=4242)
         with (
@@ -511,7 +512,7 @@ class TestWriteBackUnderTheLock(JobCase):
         self.assert_succeeded_on_disk(job)
 
     def test_a_record_claimed_by_another_pid_meanwhile_is_left_alone(self):
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.record("a-1", pid=999_999)
         job_file = jobs_mod.job_path(self.workspace, "a-1")
@@ -527,7 +528,7 @@ class TestWriteBackUnderTheLock(JobCase):
 
 class TestProcessStarted(unittest.TestCase):
     def setUp(self):
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.execution = execution_tree
         if execution_tree.process_started(os.getpid()) is None:
@@ -569,7 +570,7 @@ class TestWorkerSide(JobCase):
         """The parent recorded the process it spawned, which on Windows can be
         a launcher in front of the worker; nothing of it may vouch for the
         worker's pid."""
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         self.record("a-1", status="running", pid=4242, pid_started="the launcher's")
         path = jobs_mod.job_path(self.workspace, "a-1")
@@ -579,6 +580,33 @@ class TestWorkerSide(JobCase):
             self.assertEqual(jobs_mod.claim(path)["pid_started"], "w")
         with mock.patch.object(execution_tree, "process_started", lambda pid: None):
             self.assertNotIn("pid_started", jobs_mod.claim(path))
+
+    def test_a_finished_job_is_not_claimed_and_not_written(self):
+        for status in jobs_mod.FINISHED:
+            with self.subTest(status=status):
+                self.record("a-1", status=status)
+                path = jobs_mod.job_path(self.workspace, "a-1")
+                with open(path, "rb") as handle:
+                    before = handle.read()
+                with self.assertRaises(jobs_mod.ClaimRefused):
+                    jobs_mod.claim(path)
+                with open(path, "rb") as handle:
+                    self.assertEqual(handle.read(), before)
+
+    def test_a_job_another_live_worker_claimed_is_not_claimed(self):
+        holder = os.getppid()
+        self.record("a-1", status="running", pid=holder, claimed_at="2026-12-10T00:00:00Z")
+        with self.assertRaisesRegex(jobs_mod.ClaimRefused, "worker pid %d" % holder):
+            jobs_mod.claim(jobs_mod.job_path(self.workspace, "a-1"))
+        self.assertEqual(present(jobs_mod.read_job(self.workspace, "a-1"))["pid"], holder)
+
+    def test_a_claim_left_by_a_dead_worker_is_taken_over(self):
+        from orchestra import execution_tree
+
+        self.record("a-1", status="running", pid=999_999, claimed_at="2026-12-10T00:00:00Z")
+        with mock.patch.object(execution_tree, "pid_alive", lambda pid: False):
+            job = jobs_mod.claim(jobs_mod.job_path(self.workspace, "a-1"))
+        self.assertEqual(job["pid"], os.getpid())
 
     def test_finish_writes_the_outcome_and_the_output(self):
         self.record("a-1")
@@ -657,7 +685,7 @@ class TestStartAgainstAFastWorker(JobCase):
         self.assertEqual((on_disk["status"], on_disk["pid"]), ("running", 4242))
 
     def test_the_spawned_process_is_recorded_with_when_it_started(self):
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         with (
             spawning(_Spawned),
@@ -710,6 +738,107 @@ class TestStartRecordsWhatTheWorkerCannotKnow(JobCase):
         with self.assertRaises(ValueError):
             self.start([*WORKER_ARGV, "--resume-prompt-file", jobs_mod.RESUME_PROMPT_FILE])
 
+    def test_the_deadline_is_recorded_for_the_worker(self):
+        """The worker reads its deadline from the record, not from a flag (#258)."""
+        job = self.start(timeout=120)
+        self.assertEqual(job["timeout_seconds"], 120)
+        self.assertEqual(ws.read_json(jobs_mod.job_path(self.workspace, job["id"]))["timeout_seconds"], 120)
+        self.assertNotIn("--timeout", job["command"])
+        self.assertIsNone(self.start()["timeout_seconds"])
+
+    def test_the_cwd_is_recorded_absolute_and_defaults_to_the_root(self):
+        # Recorded resolved: on macOS the temporary root is reached through /private.
+        root = os.path.realpath(self.workspace.root)
+        self.assertEqual(os.path.realpath(self.start()["cwd"]), root)
+        self.assertTrue(os.path.isabs(self.start()["cwd"]))
+        os.chdir(self.workspace.root)
+        recorded = self.start(cwd=".")["cwd"]
+        self.assertTrue(os.path.isabs(recorded))
+        self.assertEqual(os.path.realpath(recorded), root)
+
+    def test_a_cwd_the_worker_would_refuse_is_refused_before_the_spawn(self):
+        """The same rule the worker applies, raised here, where the caller still is (F12)."""
+        jobs = jobs_mod.jobs_dir(self.workspace)
+        before = sorted(os.listdir(jobs)) if os.path.isdir(jobs) else []
+        os.makedirs(os.path.join(self.workspace.root, "pkg"), exist_ok=True)
+        outside = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(outside, exist_ok=True)
+        for kwargs, said in (
+            ({"cwd": os.path.join(self.workspace.root, "pkg")}, "neither the workspace root"),
+            ({"cwd": outside}, "neither the workspace root"),
+            ({"unit": "u", "worktree": outside, "cwd": outside}, "is not under"),
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError) as caught:
+                    self.start(**kwargs)
+                self.assertIn(said, str(caught.exception))
+        after = sorted(os.listdir(jobs)) if os.path.isdir(jobs) else []
+        self.assertEqual(after, before)
+
+    def test_the_container_and_workflow_are_recorded(self):
+        job = self.start()
+        expected = (self.workspace.container, self.workspace.workflow)
+        self.assertEqual((job["container"], job["workflow"]), expected)
+        job_file = jobs_mod.job_path(self.workspace, job["id"])
+        found = jobs_mod.workspace_of(job_file, job, self.workspace.root)
+        self.assertIsNotNone(found)
+        assert found is not None
+        self.assertEqual(jobs_mod.jobs_dir(found), jobs_mod.jobs_dir(self.workspace))
+
+    def test_workspace_of_refuses_what_is_not_a_job_of_the_root(self):
+        job = self.start()
+        root = self.workspace.root
+        job_file = jobs_mod.job_path(self.workspace, job["id"])
+        elsewhere = ws.Workspace(os.path.join(self.tmp, "other-repo"), workflow=self.workspace.workflow)
+        other_flow = ws.Workspace(root, workflow="other-flow")
+        in_other_flow = os.path.join(jobs_mod.jobs_dir(other_flow), "%s.json" % job["id"])
+        cases = (
+            ("id differs from the file name", job_file, dict(job, id="another-id")),
+            ("relative container", job_file, dict(job, container="relative")),
+            (
+                "container of another repository",
+                jobs_mod.job_path(elsewhere, job["id"]),
+                dict(job, container=elsewhere.container),
+            ),
+            ("workflow ..", job_file, dict(job, workflow="..")),
+            ("workflow with a separator", job_file, dict(job, workflow="a/b")),
+            ("file in another workflow's jobs directory", in_other_flow, dict(job)),
+            ("not a .json file", job_file[: -len(".json")], dict(job)),
+        )
+        for label, path, record in cases:
+            with self.subTest(label):
+                self.assertIsNone(jobs_mod.workspace_of(path, record, root))
+
+    def test_workspace_of_reads_a_record_written_before_the_container_was_kept(self):
+        root = self.workspace.root
+        legacy = {"id": "architect-old", "stage": "architect"}
+        in_flow = ws.Workspace(root, workflow="old-flow")
+        found = jobs_mod.workspace_of(jobs_mod.job_path(in_flow, "architect-old"), dict(legacy), root)
+        assert found is not None
+        self.assertEqual((found.container, found.workflow), (in_flow.container, "old-flow"))
+        plain = ws.Workspace(root)
+        found = jobs_mod.workspace_of(jobs_mod.job_path(plain, "architect-old"), dict(legacy), root)
+        assert found is not None
+        self.assertEqual((found.container, found.workflow), (plain.container, ""))
+
+    def test_a_record_without_a_container_is_found_in_the_configured_one(self):
+        root = self.workspace.root
+        configured = os.path.join(root, "work")
+        legacy = {"id": "architect-old", "stage": "architect"}
+        in_configured = ws.Workspace(root, configured, "old-flow")
+        containers = [ws.Workspace(root).container, configured]
+        job_file = jobs_mod.job_path(in_configured, "architect-old")
+        with mock.patch.object(jobs_mod, "_containers_of", return_value=containers):
+            found = jobs_mod.workspace_of(job_file, dict(legacy), root)
+        assert found is not None
+        self.assertEqual((found.container, found.workflow), (configured, "old-flow"))
+
+    def test_the_workflow_directory_a_job_makes_first_carries_the_marker(self):
+        fresh = ws.Workspace(self.workspace.root, workflow="made-by-a-job")
+        with spawning(_Spawned):
+            jobs_mod.start(fresh, "architect", list(WORKER_ARGV), prompt="F")
+        self.assertTrue(os.path.isfile(os.path.join(fresh.dir, ws.WORKFLOW_MARKER)))
+
 
 class TestRendering(JobCase):
     def test_render_mentions_the_status_and_stage(self):
@@ -723,467 +852,174 @@ class TestRendering(JobCase):
         self.assertIn("still running", jobs_mod.render(job))
 
 
+def worker_argv(mode="plan", provider="mock"):
+    """What a caller hands :func:`jobs.start` for a read-only run of the T1 worker."""
+    return [
+        "__worker",
+        "--mode",
+        mode,
+        "--provider",
+        provider,
+        "--prompt-file",
+        jobs_mod.PROMPT_FILE,
+        "--job-file",
+        jobs_mod.JOB_FILE,
+    ]
+
+
 class TestDetachedRun(IsolatedCase):
-    """The real thing: a worker process, started and reaped through the CLI."""
+    """The real thing: a worker process, started by ``jobs.start`` and waited for."""
 
     def setUp(self):
         super().setUp()
-        from helpers import run_cli
+        self.workspace = self.cli_workspace()
 
-        from orchestrator import execution_tree
+    def start(self, prompt="go", workspace=None, **kwargs):
+        return jobs_mod.start(
+            workspace or self.workspace, "architect", worker_argv(), prompt=prompt, **kwargs
+        )
 
-        self.run_cli = run_cli
+    def _wait_for(self, job, workspace=None, timeout=60):
+        return jobs_mod.wait(workspace or self.workspace, job["id"], timeout=timeout, poll=0.1)
+
+    def run_in_process(self, job, workspace=None):
+        """Run ``job``'s worker in this process: (exit code, the SIGTERM handler mock)."""
+        from orchestra import execution_tree, worker
+
         # A worker run in this process would otherwise install its SIGTERM
         # handler into the test runner.
-        self.installed = self.enterContext(mock.patch.object(execution_tree, "end_children_on_sigterm"))
-        run_cli("config", "setup", "--defaults")
-        run_cli("config", "set", "implementer.provider", "mock")
-
-    def _wait_for(self, job_id, timeout=60):
-        _, out, _ = self.run_cli("jobs", "wait", job_id, "--timeout", str(timeout), "--json")
-        return json.loads(out)
+        with mock.patch.object(execution_tree, "end_children_on_sigterm") as installed:
+            code = worker.main(job["command"], root=(workspace or self.workspace).root)
+        return code, installed
 
     def test_a_detached_run_returns_a_job_immediately_and_completes(self):
-        code, out, _ = self.run_cli("run", "implementer", "--prompt", "go", "--detach", "--json")
-        self.assertEqual(code, 0)
-        job = json.loads(out)
+        job = self.start()
         self.assertIn(job["status"], ("running", "starting", "succeeded"))
-        finished = self._wait_for(job["id"])
-        self.assertEqual(finished["status"], "succeeded")
-        self.assertIn("mock implement response", ws.read_text(str(finished["output_file"])))
+        finished = self._wait_for(job)
+        self.assertEqual(finished["status"], "succeeded", finished)
+        self.assertEqual(finished["exit_code"], 0)
+        self.assertIn("claimed_at", finished)
+        self.assertIn("mock plan response", ws.read_text(str(finished["output_file"])))
 
     def test_the_worker_is_given_the_prompt_it_was_started_with(self):
         """The one thing the mock cannot tell us by answering.
 
-        It ignores the prompt, so every test here passed while the worker was
-        told `--prompt-file -` with its stdin on DEVNULL and delegated an empty
-        prompt. These two ask the provider what it was handed: the mock fails a
-        run whose prompt contains `$DEV_ORCHESTRA_MOCK_FAIL`, and records the
-        prompt's length in the usage it reports.
+        It ignores the prompt, so a worker that delegated an empty prompt would
+        pass every other test here. These two ask the provider what it was
+        handed: the mock fails a run whose prompt contains
+        `$DEV_ORCHESTRA2_MOCK_FAIL`, and traces the prompt's length.
         """
-        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "needle"
-        _, out, _ = self.run_cli(
-            "run", "implementer", "--prompt", "a prompt with a needle in it", "--detach", "--json"
-        )
-        self.assertEqual(self._wait_for(json.loads(out)["id"])["status"], "failed")
+        os.environ["DEV_ORCHESTRA2_MOCK_FAIL"] = "needle"
+        self.assertEqual(self._wait_for(self.start("a prompt with a needle in it"))["status"], "failed")
 
-        del os.environ["DEV_ORCHESTRA_MOCK_FAIL"]
+        del os.environ["DEV_ORCHESTRA2_MOCK_FAIL"]
+        trace = os.path.join(self.tmp, "trace.jsonl")
+        self.set_env("DEV_ORCHESTRA2_MOCK_TRACE", trace)
         prompt = "counted to the character"
-        _, out, _ = self.run_cli("run", "implementer", "--prompt", prompt, "--detach", "--json")
-        self.assertEqual(self._wait_for(json.loads(out)["id"])["status"], "succeeded")
-        report = json.loads(self.run_cli("tokens", "show", "--json")[1])
-        self.assertEqual(report["by_stage"]["implementer"]["prompt_chars"], len(prompt))
-
-    def test_extra_provider_args_do_not_swallow_the_workers_own_options(self):
-        """`--extra` is REMAINDER, so it takes everything after it.
-
-        Both worker options were appended past it, which made them provider
-        arguments: the worker read no prompt, claimed no job, and the run ended
-        `abandoned` after the parent had already spent the attempt.
-        """
-        prompt = "not for the provider to eat"
-        _, out, _ = self.run_cli(
-            "run", "implementer", "--prompt", prompt, "--detach", "--json", "--extra", "--verbose"
-        )
-        finished = self._wait_for(json.loads(out)["id"])
-        self.assertEqual(finished["status"], "succeeded")
-        self.assertIn("claimed_at", finished)
-        report = json.loads(self.run_cli("tokens", "show", "--json")[1])
-        self.assertEqual(report["by_stage"]["implementer"]["prompt_chars"], len(prompt))
+        self.assertEqual(self._wait_for(self.start(prompt))["status"], "succeeded")
+        runs = [json.loads(line) for line in ws.read_text(trace).splitlines()]
+        self.assertEqual([(run["mode"], run["prompt_chars"]) for run in runs], [("plan", len(prompt))])
 
     def test_a_worker_records_why_it_could_not_read_its_prompt(self):
         """Its stderr is DEVNULL, so a complaint left there is a lost cause."""
-        workspace = self.cli_workspace()
-        jobs_mod.write_job(workspace, {"id": "p-1", "stage": "implementer", "status": "running"})
-        with self.assertRaises(SystemExit) as raised:
-            self.run_cli(
-                "run",
-                "implementer",
-                "--force",
-                "--prompt-file",
-                os.path.join(self.project, "gone.md"),
-                "--job-file",
-                jobs_mod.job_path(workspace, "p-1"),
-            )
-        job = jobs_mod.read_job(workspace, "p-1")
-        assert job is not None
-        self.assertEqual(job["status"], "failed")
-        self.assertIn("gone.md", job["error"])
-        self.assertIn("does not exist", job["error"])
-        # Passed through as it was raised: a path is not a credential.
-        self.assertEqual(job["error"], str(raised.exception))
+        with spawning(_Spawned):
+            job = self.start()
+        os.remove(job["prompt_file"])
+        code, _ = self.run_in_process(job)
+        self.assertEqual(code, 1)
+        record = present(jobs_mod.read_job(self.workspace, job["id"]))
+        self.assertEqual(record["status"], "failed")
+        self.assertIn(job["prompt_file"], record["error"])
+        self.assertIn("does not exist", record["error"])
 
     def test_only_a_worker_makes_sigterm_end_its_cli(self):
         """`jobs cancel` reaches a worker's CLI only through this handler; the
-        parent that detached it, or a plain run, keeps the default action."""
-        code, _, err = self.run_cli("run", "implementer", "--prompt", "go")
-        self.assertEqual(code, 0, err)
-        self.installed.assert_not_called()
+        parent that started it keeps the default action."""
+        from orchestra import execution_tree
 
-        code, out, err = self.run_cli("run", "implementer", "--prompt", "go", "--detach", "--json")
-        self.assertEqual(code, 0, err)
-        self.installed.assert_not_called()
-        self._wait_for(json.loads(out)["id"])
-
-        workspace = self.cli_workspace()
-        jobs_mod.write_job(workspace, {"id": "w-1", "stage": "implementer", "status": "running"})
-        job_file = jobs_mod.job_path(workspace, "w-1")
-        code, _, err = self.run_cli("run", "implementer", "--force", "--prompt", "go", "--job-file", job_file)
-        self.assertEqual(code, 0, err)
-        self.installed.assert_called_once_with(jobs_mod.stop_note_path(job_file))
-
-    def test_the_detached_worker_does_not_double_spend_the_budget(self):
-        self.run_cli("config", "set", "budgets.implementer", "5")
-        code, out, _ = self.run_cli("run", "implementer", "--prompt", "go", "--detach", "--json")
+        with spawning(_Spawned), mock.patch.object(execution_tree, "end_children_on_sigterm") as installed:
+            job = self.start()
+        installed.assert_not_called()
+        code, installed = self.run_in_process(job)
         self.assertEqual(code, 0)
-        self._wait_for(json.loads(out)["id"])
-        payload = json.loads(self.run_cli("budget", "show", "--json")[1])
-        self.assertEqual(payload["budgets"]["implementer"]["used"], 1)
+        job_file = jobs_mod.job_path(self.workspace, job["id"])
+        installed.assert_called_once_with(jobs_mod.stop_note_path(job_file))
 
     def test_the_worker_records_into_the_workflow_it_was_started_in(self):
-        """The worker resolves its workflow again; left to itself it picks the
-        environment's or the session's, not the one the parent was told."""
-        self.assertNotEqual(os.environ.get("DEV_ORCHESTRA_WORKFLOW"), "named")
-        code, out, _ = self.run_cli(
-            "--workflow", "named", "run", "implementer", "--prompt", "go", "--detach", "--json"
-        )
-        self.assertEqual(code, 0)
-        job = json.loads(out)
-        code, out, err = self.run_cli(
-            "--workflow", "named", "jobs", "wait", job["id"], "--timeout", "60", "--json"
-        )
-        self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["status"], "succeeded")
-        for workflow, used in (("named", 1), ("", 0)):
-            prefix = ["--workflow", workflow] if workflow else []
-            budget = json.loads(self.run_cli(*prefix, "budget", "show", "--json")[1])
-            self.assertEqual(budget["budgets"]["implementer"]["used"], used, workflow)
-        state = json.loads(self.run_cli("--workflow", "named", "state", "show", "--json")[1])
-        ended = [e for e in state.get("events") or [] if e.get("stage") == "implementer"]
-        self.assertEqual([e.get("status") for e in ended], ["ok"])
-        elsewhere = json.loads(self.run_cli("state", "show", "--json")[1])
-        self.assertEqual([e for e in elsewhere.get("events") or [] if e.get("stage") == "implementer"], [])
-        self.assertEqual(job["command"][:2], ["--cwd", os.getcwd()])
-        self.assertEqual(job["command"][2:5], ["--workflow", "named", "run"])
-
-    @unittest.skipUnless(has_git(), "git is required")
-    def test_a_worker_reads_the_project_file_its_parent_read(self):
-        """From a subdirectory with a file of its own, the worker used to start in
-        the repository root and run the model the root's file names (#282)."""
-        self.run_cli("config", "set", "implementer.model.family", "small")
-        self.init_git_repo()
-        self.write(".dev-orchestra.yaml", "version: 1\nimplementer:\n  model:\n    family: medium\n")
-        self.write("pkg/.dev-orchestra.yaml", "version: 1\nimplementer:\n  model:\n    family: large\n")
-        os.chdir(os.path.join(self.project, "pkg"))
-        code, _, err = self.run_cli("run", "implementer", "--prompt", "go")
-        self.assertEqual(code, 0, err)
-        code, out, err = self.run_cli("run", "implementer", "--prompt", "go", "--detach", "--json")
-        self.assertEqual(code, 0, err)
-        job = json.loads(out)
-        self.assertEqual(job["command"][:2], ["--cwd", os.getcwd()])
-        self.assertEqual(self._wait_for(job["id"])["status"], "succeeded")
-        # A relative --cwd from the root reaches the worker as the directory it names.
-        os.chdir(self.project)
-        # Named before the run: --cwd changes this process's directory too.
-        expected = os.path.join(os.getcwd(), "pkg")
-        code, out, err = self.run_cli(
-            "--cwd", "pkg", "run", "implementer", "--prompt", "go", "--detach", "--json"
-        )
-        self.assertEqual(code, 0, err)
-        job = json.loads(out)
-        self.assertEqual(job["command"][:2], ["--cwd", expected])
-        self.assertEqual(self._wait_for(job["id"])["status"], "succeeded")
-        state = json.loads(self.run_cli("state", "show", "--json")[1])
-        ran = [e.get("model") for e in state.get("events") or [] if e.get("stage") == "implementer"]
-        self.assertEqual(ran, ["large", "large", "large"])
-        # The root's own file is the one a run from the root reads.
-        os.chdir(self.project)
-        code, _, err = self.run_cli("run", "implementer", "--prompt", "go")
-        self.assertEqual(code, 0, err)
-        state = json.loads(self.run_cli("state", "show", "--json")[1])
-        ran = [e.get("model") for e in state.get("events") or [] if e.get("stage") == "implementer"]
-        self.assertEqual(ran, ["large", "large", "large", "medium"])
+        """The worker finds its workflow from its job file, not from the
+        environment or the session."""
+        self.assertNotEqual(os.environ.get("DEV_ORCHESTRA2_WORKFLOW"), "named")
+        named = ws.Workspace(self.workspace.root, self.workspace.container, "named").ensure()
+        job = self.start(workspace=named)
+        self.assertEqual(self._wait_for(job, named)["status"], "succeeded")
+        self.assertEqual([found["id"] for found in jobs_mod.list_jobs(named)], [job["id"]])
+        self.assertEqual(jobs_mod.list_jobs(self.workspace), [])
 
     def test_a_worker_leaves_the_current_workflow_alone(self):
         """The pointer may have moved on since the parent returned."""
-        from orchestrator import workflow as workflow_mod
+        from orchestra import workflow as workflow_mod
 
-        container = self.cli_workspace().container
+        container = self.workspace.container
         workflow_mod.write_pointer(container, "elsewhere", "requested")
-        named = ws.Workspace(self.cli_workspace().root, container, "named").ensure()
-        jobs_mod.write_job(named, {"id": "w-1", "stage": "implementer", "status": "running"})
-        code, _, err = self.run_cli(
-            "--workflow",
-            "named",
-            "run",
-            "implementer",
-            "--force",
-            "--prompt",
-            "go",
-            "--job-file",
-            jobs_mod.job_path(named, "w-1"),
-        )
-        self.assertEqual(code, 0, err)
-        record = jobs_mod.read_job(named, "w-1")
-        assert record is not None
-        self.assertEqual(record["status"], "succeeded")
+        named = ws.Workspace(self.workspace.root, container, "named").ensure()
+        job = self.start(workspace=named)
+        self.assertEqual(self._wait_for(job, named)["status"], "succeeded")
         self.assertEqual(workflow_mod.read_pointer(container), "elsewhere")
 
-    def test_jobs_list_and_show_work_through_the_cli(self):
-        _, out, _ = self.run_cli("run", "implementer", "--prompt", "go", "--detach", "--json")
-        job_id = json.loads(out)["id"]
-        self._wait_for(job_id)
-        self.assertIn(job_id, self.run_cli("jobs", "list")[1])
-        code, shown, _ = self.run_cli("jobs", "show", job_id, "--output")
-        self.assertEqual(code, 0)
-        self.assertIn("mock implement response", shown)
-
-    def test_a_refused_output_write_is_recorded_in_the_job(self):
-        """The worker's stderr goes nowhere, so the job record has to carry it."""
-        target = os.path.join(self.project, "plan.md")
-        with open(target, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("# Plan\n\nevery section, all of it\n")
-        os.environ["DEV_ORCHESTRA_MOCK_RESPONSE"] = "   \n"
-        _, out, _ = self.run_cli(
-            "run", "implementer", "--prompt", "go", "--detach", "--output", target, "--json"
-        )
-        job_id = self._wait_for(json.loads(out)["id"])["id"]
-        record = self._settled(job_id)
-        self.assertFalse(record["output_written"])
-        self.assertEqual(record["output_target"], target)
-        self.assertEqual(ws.read_text(target), "# Plan\n\nevery section, all of it\n")
-        self.assertIn("was not updated", self.run_cli("jobs", "show", job_id)[1])
-        # The run succeeded; the file it was told to fill did not get filled,
-        # and `jobs wait` is how a chained caller learns which one it got.
-        self.assertEqual(self.run_cli("jobs", "wait", job_id)[0], 1)
-
-    def _settled(self, job_id, timeout=10):
-        """The job record once the worker's last write has landed.
-
-        The outcome is recorded before the output is saved -- nothing after the
-        accounting may decide whether the run happened -- so a refusal is a
-        second update, arriving just after the wait can already return.
-        """
-        deadline = time.monotonic() + timeout
-        while True:
-            job = json.loads(self.run_cli("jobs", "show", job_id, "--json")[1])
-            if "output_written" in job or time.monotonic() >= deadline:
-                return job
-            time.sleep(0.1)
-
-    def test_showing_an_unknown_job_fails_cleanly(self):
-        code, _, err = self.run_cli("jobs", "show", "nope")
-        self.assertEqual(code, 2)
-        self.assertIn("no such job", err)
-
-
-class TestDetachedDeadline(IsolatedCase):
-    """The deadline a detached `run` records, by role (#258); no worker is started."""
-
-    def setUp(self):
-        super().setUp()
-        from helpers import run_cli
-
-        self.run_cli = run_cli
-        run_cli("config", "setup", "--defaults")
-        for role in ("architect", "implementer"):
-            run_cli("config", "set", "%s.provider" % role, "mock")
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m1", "--role", "general")
-
-    def recorded(self, *argv):
-        with spawning(_Spawned):
-            code, out, err = self.run_cli("run", *argv, "--prompt", "go", "--detach", "--json")
-        self.assertEqual(code, 0, err)
-        job = json.loads(out)
-        on_disk = ws.read_json(jobs_mod.job_path(self.cli_workspace(), job["id"]))
-        self.assertEqual(on_disk["timeout_seconds"], job["timeout_seconds"])
-        return job
-
-    def test_detached_implementer_records_3600_by_default(self):
-        job = self.recorded("implementer")
-        self.assertEqual(job["timeout_seconds"], 3600)
-        # The worker works it out again from the same key, not from a flag.
-        self.assertNotIn("--timeout", job["command"])
-        self.assertEqual(self.recorded("architect")["timeout_seconds"], 1800)
-
-    def test_run_timeout_key_sets_job_deadline(self):
-        self.run_cli("config", "set", "run.timeout_seconds.architect", "900")
-        self.assertEqual(self.recorded("architect")["timeout_seconds"], 900)
-        self.assertEqual(self.recorded("implementer")["timeout_seconds"], 3600)
-
-    def test_timeout_flag_overrides_key(self):
-        self.run_cli("config", "set", "run.timeout_seconds.implementer", "5000")
-        job = self.recorded("implementer", "--timeout", "120")
-        self.assertEqual(job["timeout_seconds"], 120)
-        self.assertIn("--timeout", job["command"])
-
-    def test_run_reviewer_id_keeps_review_timeout(self):
-        self.run_cli("config", "set", "review.timeout_seconds", "700")
-        self.run_cli("config", "set", "run.timeout_seconds.implementer", "5000")
-        self.assertEqual(self.recorded("m1")["timeout_seconds"], 700)
-
-    def test_review_timeout_no_longer_bounds_run(self):
-        self.run_cli("config", "set", "review.timeout_seconds", "900")
-        self.assertEqual(self.recorded("implementer")["timeout_seconds"], 3600)
-        self.assertEqual(self.recorded("architect")["timeout_seconds"], 1800)
-        self.assertEqual(self.recorded("m1")["timeout_seconds"], 900)
-
-
-class TestDetachedRuntimeCharges(IsolatedCase):
-    """What a worker in another process may charge the ledger it shares.
-
-    Every other test of this lives inside one process, where a token opened and
-    closed by the same code cannot be surprised by a reset between the two.
-    That is precisely the case the epoch stamp exists for, so it is the case
-    worth paying a real worker to exercise.
-    """
-
-    def setUp(self):
-        super().setUp()
-        from helpers import run_cli
-
-        self.run_cli = run_cli
-        run_cli("config", "setup", "--defaults")
-        run_cli("config", "set", "implementer.provider", "mock")
-
-    def _wait_for(self, job_id, timeout=60):
-        _, out, _ = self.run_cli("jobs", "wait", job_id, "--timeout", str(timeout), "--json")
-        return json.loads(out)
-
-    def ledger(self):
-        return self.cli_workspace().read_state().get("ledger") or {}
-
-    def events(self):
-        return self.cli_workspace().read_state().get("events") or []
-
-    def _wait_for_in_flight(self, timeout=30):
-        """Catch the worker while it is running, not after."""
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            in_flight = self.ledger().get("in_flight") or {}
-            if in_flight:
-                return in_flight
-            time.sleep(0.1)
-        self.fail("the worker never registered an in-flight stage")
-
-    def test_a_detached_worker_charges_the_ledger_it_shares_with_its_parent(self):
-        os.environ["DEV_ORCHESTRA_MOCK_DELAY"] = "0.5"
-        _, out, _ = self.run_cli("run", "implementer", "--prompt", "go", "--detach", "--json")
-        finished = self._wait_for(json.loads(out)["id"])
-        self.assertEqual(finished["status"], "succeeded")
-        event = self.events()[-1]
-        self.assertGreater(event["duration_seconds"], 0)
-        self.assertAlmostEqual(event["charged_seconds"], finished["duration_seconds"], places=2)
-        self.assertAlmostEqual(self.ledger()["runtime_seconds"], event["charged_seconds"], places=1)
-        self.assertEqual(self.ledger()["in_flight"], {})
-        payload = json.loads(self.run_cli("budget", "show", "--json")[1])
-        self.assertAlmostEqual(payload["runtime"]["used"], event["charged_seconds"], places=2)
-
-    def test_a_detached_worker_leaves_its_sleep_out_of_the_shared_ledger(self):
-        os.environ["DEV_ORCHESTRA_MOCK_DELAY"] = "0.5"
-        os.environ["DEV_ORCHESTRA_MOCK_SUSPENDED"] = "90"
-        _, out, _ = self.run_cli("run", "implementer", "--prompt", "go", "--detach", "--json")
-        finished = self._wait_for(json.loads(out)["id"])
-        self.assertEqual(finished["status"], "succeeded")
-        self.assertEqual(finished["suspended_seconds"], 90)
-        event = self.events()[-1]
-        self.assertEqual(event["suspended_seconds"], 90)
-        self.assertAlmostEqual(event["charged_seconds"], event["duration_seconds"] - 90, delta=0.02)
-        self.assertAlmostEqual(self.ledger()["runtime_seconds"], event["charged_seconds"], places=1)
-        self.assertEqual(self.ledger()["runtime_suspended_seconds"], 90)
-        payload = json.loads(self.run_cli("budget", "show", "--json")[1])
-        self.assertAlmostEqual(payload["runtime"]["used"], event["charged_seconds"], places=2)
-        self.assertEqual(payload["runtime"]["suspended"], 90)
-
-    def test_a_reset_while_the_worker_runs_leaves_the_new_budget_unbilled(self):
-        os.environ["DEV_ORCHESTRA_MOCK_DELAY"] = "3"
-        _, out, _ = self.run_cli("run", "implementer", "--prompt", "go", "--detach", "--json")
-        self._wait_for_in_flight()
-        self.assertEqual(self.run_cli("budget", "reset")[0], 0)
-        finished = self._wait_for(json.loads(out)["id"])
-        # The run itself is untouched: it succeeded, and it is recorded as
-        # having succeeded. What it lost is the right to bill budgets that were
-        # minted after it started.
-        self.assertEqual(finished["status"], "succeeded")
-        self.assertEqual(self.ledger()["runtime_seconds"], 0)
-        self.assertEqual(self.ledger()["in_flight"], {})
-        event = self.events()[-1]
-        self.assertEqual(event["status"], "ok")
-        self.assertEqual(event["charged_seconds"], 0)
-        self.assertIn("no in-flight entry", event["charge_skipped"])
-
-    def test_a_cancelled_worker_is_charged_nothing(self):
-        """Nobody measured it, so nobody bills it -- however long it ran."""
-        os.environ["DEV_ORCHESTRA_MOCK_DELAY"] = "30"
-        _, out, _ = self.run_cli("run", "implementer", "--prompt", "go", "--detach", "--json")
-        self._wait_for_in_flight()
-        self.assertEqual(self.run_cli("jobs", "cancel", json.loads(out)["id"])[0], 0)
-        # `status` is what buries the entry, and the kill it follows is not
-        # instant on either platform.
+    def test_cancelling_a_running_worker_stops_it(self):
+        os.environ["DEV_ORCHESTRA2_MOCK_DELAY"] = "30"
+        job = self.start()
         deadline = time.monotonic() + 30
-        while True:
-            status = json.loads(self.run_cli("status", "--json")[1])
-            if status["abandoned_stages"] or time.monotonic() >= deadline:
-                break
-            time.sleep(0.2)
-        self.assertEqual(status["abandoned_stages"], ["implementer"])
-        event = self.events()[-1]
-        self.assertEqual(event["status"], "abandoned")
-        self.assertEqual(event["charged_seconds"], 0)
-        self.assertEqual(self.ledger()["runtime_seconds"], 0)
+        while "claimed_at" not in present(jobs_mod.read_job(self.workspace, job["id"])):
+            if time.monotonic() >= deadline:
+                self.fail("the worker never claimed its job")
+            time.sleep(0.1)
+        cancelled = jobs_mod.cancel(self.workspace, job["id"])
+        self.assertEqual(cancelled["status"], "cancelled", cancelled)
+        self.assertEqual(present(jobs_mod.read_job(self.workspace, job["id"]))["status"], "cancelled")
 
 
 class TestWaitForSeveral(JobCase):
-    """``jobs wait`` with several ids; with one, exactly what it always was."""
+    """``jobs.wait_many``; with one id, exactly what ``jobs.wait`` answers."""
 
     def test_jobs_wait_single_id_unchanged(self):
         job = self.record("a-1", status="succeeded", finished_at=ws.utcnow())
-        ws.write_text(job["output_file"], "the answer\n")
-        code, out, _ = run_cli("jobs", "wait", "a-1", "--json")
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out), job)
-        code, out, _ = run_cli("jobs", "wait", "a-1")
-        self.assertEqual(code, 0)
-        self.assertTrue(out.startswith(jobs_mod.render(job) + "\n"))
-        self.assertIn("the answer", out)
-        self.assertNotIn("unit:", out)
-        self.record("b-1", status="failed", finished_at=ws.utcnow())
-        self.assertEqual(run_cli("jobs", "wait", "b-1")[0], 1)
+        self.assertEqual(jobs_mod.wait(self.workspace, "a-1"), job)
+        self.assertEqual(jobs_mod.wait_many(self.workspace, ["a-1"]), [job])
+        self.assertNotIn("unit:", jobs_mod.render(job))
         self.record("c-1", pid=os.getpid())
-        code, out, _ = run_cli("jobs", "wait", "c-1", "--timeout", "0.1", "--poll", "0.1", "--json")
-        self.assertEqual(code, 4)
-        self.assertTrue(json.loads(out)["waited_out"])
-        self.assertNotIn("jobs", json.loads(out))
+        found = jobs_mod.wait(self.workspace, "c-1", timeout=0.1, poll=0.1)
+        self.assertTrue(found["waited_out"])
+        self.assertEqual(jobs_mod.wait_many(self.workspace, ["c-1"], timeout=0.1, poll=0.1), [found])
 
     def test_jobs_wait_many_all_and_any(self):
         self.record("done-1", status="succeeded", finished_at=ws.utcnow())
         self.record("done-2", status="succeeded", finished_at=ws.utcnow())
         self.record("failed-1", status="failed", finished_at=ws.utcnow())
         self.record("running-1", pid=os.getpid())
-        argv = ("--timeout", "0.3", "--poll", "0.1", "--json")
+        short: Dict[str, Any] = {"timeout": 0.3, "poll": 0.1}
         # All of them: the running one keeps the wait to its deadline.
-        code, out, _ = run_cli("jobs", "wait", "done-1", "running-1", *argv)
-        self.assertEqual(code, 4)
-        found = json.loads(out)["jobs"]
+        found = jobs_mod.wait_many(self.workspace, ["done-1", "running-1"], **short)
         self.assertEqual([job["id"] for job in found], ["done-1", "running-1"])
         self.assertFalse(found[0].get("waited_out"))
         self.assertTrue(found[1]["waited_out"])
-        # --any: the first to finish ends the wait at once.
+        # any_: the first to finish ends the wait at once.
         started = time.monotonic()
-        code, out, _ = run_cli("jobs", "wait", "running-1", "done-1", "--any", "--timeout", "30", "--json")
-        self.assertEqual(code, 0)
+        found = jobs_mod.wait_many(self.workspace, ["running-1", "done-1"], any_=True, timeout=30, poll=0.1)
         self.assertLess(time.monotonic() - started, 10)
-        self.assertFalse(any(job.get("waited_out") for job in json.loads(out)["jobs"]))
-        # A finished job that failed.
-        self.assertEqual(run_cli("jobs", "wait", "done-1", "failed-1", *argv)[0], 1)
-        self.assertEqual(run_cli("jobs", "wait", "running-1", "failed-1", "--any", *argv)[0], 1)
+        self.assertFalse(any(job.get("waited_out") for job in found))
+        # A finished job that failed is returned as it finished.
+        found = jobs_mod.wait_many(self.workspace, ["done-1", "failed-1"], **short)
+        self.assertEqual([job["status"] for job in found], ["succeeded", "failed"])
+        found = jobs_mod.wait_many(self.workspace, ["running-1", "failed-1"], any_=True, **short)
+        self.assertEqual([job["status"] for job in found], ["running", "failed"])
         # Every one succeeded.
-        code, out, _ = run_cli("jobs", "wait", "done-1", "done-2")
-        self.assertEqual(code, 0)
-        self.assertIn("done-1  SUCCEEDED", out)
-        self.assertIn("done-2  SUCCEEDED", out)
-        # An unknown id is refused before anything is waited for.
-        self.assertEqual(run_cli("jobs", "wait", "done-1", "nope")[0], 2)
+        found = jobs_mod.wait_many(self.workspace, ["done-1", "done-2"])
+        self.assertIn("done-1  SUCCEEDED", jobs_mod.render(found[0], several=True))
+        self.assertIn("done-2  SUCCEEDED", jobs_mod.render(found[1], several=True))
+        # An unknown id is never taken for finished.
+        found = jobs_mod.wait_many(self.workspace, ["done-1", "nope"], **short)
+        self.assertEqual((found[1]["status"], found[1]["waited_out"]), ("unknown", True))
 
     def running_with_activity(self, job_id: str, count: int) -> None:
         self.record(job_id, pid=os.getpid())
@@ -1197,77 +1033,24 @@ class TestWaitForSeveral(JobCase):
     def test_jobs_wait_any_with_every_job_running_waits_out(self):
         self.running_with_activity("r1", 2)
         self.running_with_activity("r2", 1)
-        argv = ("--any", "--timeout", "0.2", "--poll", "0.1")
-        code, out, _ = run_cli("jobs", "wait", "r1", "r2", *argv, "--json")
-        self.assertEqual(code, 4)
-        found = json.loads(out)["jobs"]
+        found = jobs_mod.wait_many(self.workspace, ["r1", "r2"], any_=True, timeout=0.2, poll=0.1)
         self.assertEqual([(job["id"], job.get("waited_out")) for job in found], [("r1", True), ("r2", True)])
-        code, out, _ = run_cli("jobs", "wait", "r1", "r2", *argv)
-        self.assertEqual(code, 4)
-        self.assertTrue(out.endswith("\nnext: jobs wait r1 r2 --any --since r1=2 --since r2=1\n"), out)
+        for job, cursor in zip(found, ("r1=2", "r2=1"), strict=True):
+            act = present(jobs_mod.read_activity(self.workspace, job))
+            self.assertTrue(jobs_mod.render(job, act, several=True).endswith("--since %s" % cursor))
 
     def test_jobs_wait_several_prints_a_finished_job_s_output_beside_a_running_one(self):
         done = self.record("ok-1", status="succeeded", finished_at=ws.utcnow())
         ws.write_text(done["output_file"], "the answer\n")
         self.running_with_activity("r1", 2)
-        code, out, _ = run_cli("jobs", "wait", "ok-1", "r1", "--timeout", "0.2", "--poll", "0.1")
-        self.assertEqual(code, 4)
-        self.assertIn("ok-1  SUCCEEDED", out)
-        self.assertIn("\nthe answer\n", out)
-        self.assertLess(out.index("the answer"), out.index("r1  RUNNING"))
-        self.assertTrue(out.endswith("\nnext: jobs wait r1 --since r1=2\n"), out)
-
-
-@unittest.skipUnless(has_git(), "needs git")
-class TestCancelUnit(JobCase):
-    def test_jobs_cancel_unit_removes_worktree(self):
-        from orchestrator import execution_tree, worktrees
-        from orchestrator import units as units_mod
-
-        self.init_git_repo()
-        self.write("app.py", "print('hello')\n")
-        self.commit_all("base")
-        record = worktrees.create(self.workspace, "a")
-        self.addCleanup(worktrees.remove, self.project, record, "a")
-        units_mod.update(self.workspace, "a", dict(record, status="running", in_place=False, job="u-1"))
-        self.record("u-1", pid=4242, pid_started="t0", unit="a", worktree=record["worktree"])
-        with (
-            mock.patch.object(execution_tree, "pid_alive", lambda pid: True),
-            mock.patch.object(execution_tree, "process_started", lambda pid: "t0"),
-            mock.patch.object(execution_tree, "kill_tree", lambda pid, grace, verified: True),
-        ):
-            code, out, err = run_cli("jobs", "cancel", "u-1")
-        self.assertEqual(code, 0, err)
-        self.assertIn("unit:     a (%s)" % record["worktree"], out)
-        self.assertFalse(os.path.lexists(record["worktree"]))
-        recorded = units_mod.load_state(self.workspace)["units"]["a"]
-        self.assertEqual(recorded["status"], "cancelled")
-        self.assertIsNone(recorded["worktree"])
-        self.assertEqual(self.git("worktree", "list", "--porcelain").stdout.count("worktree "), 1)
-
-    def test_jobs_cancel_keeps_a_failed_unit_failed(self):
-        from orchestrator import execution_tree, worktrees
-        from orchestrator import units as units_mod
-
-        self.init_git_repo()
-        self.write("app.py", "print('hello')\n")
-        self.commit_all("base")
-        record = worktrees.create(self.workspace, "a")
-        self.addCleanup(worktrees.remove, self.project, record, "a")
-        units_mod.update(self.workspace, "a", dict(record, status="failed", in_place=False, job="u-1"))
-        self.record("u-1", pid=4242, pid_started="t0", unit="a", worktree=record["worktree"])
-        with (
-            mock.patch.object(execution_tree, "pid_alive", lambda pid: True),
-            mock.patch.object(execution_tree, "process_started", lambda pid: "t0"),
-            mock.patch.object(execution_tree, "kill_tree", lambda pid, grace, verified: True),
-        ):
-            code, _, err = run_cli("jobs", "cancel", "u-1")
-        self.assertEqual(code, 0, err)
-        self.assertFalse(os.path.lexists(record["worktree"]))
-        recorded = units_mod.load_state(self.workspace)["units"]["a"]
-        self.assertEqual(recorded["status"], "failed")
-        self.assertNotIn("finished_at", recorded)
-        self.assertIsNone(recorded["worktree"])
+        found = jobs_mod.wait_many(self.workspace, ["ok-1", "r1"], timeout=0.2, poll=0.1)
+        self.assertEqual(
+            [(job["id"], job["status"]) for job in found], [("ok-1", "succeeded"), ("r1", "running")]
+        )
+        self.assertIn("  output:   %s" % done["output_file"], jobs_mod.render(found[0], several=True))
+        self.assertEqual(ws.read_text(found[0]["output_file"]), "the answer\n")
+        act = present(jobs_mod.read_activity(self.workspace, found[1]))
+        self.assertIn("activity: 2 tool uses", jobs_mod.render(found[1], act, several=True))
 
 
 if __name__ == "__main__":

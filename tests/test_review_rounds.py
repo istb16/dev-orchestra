@@ -12,8 +12,8 @@ import unittest
 
 from helpers import IsolatedCase, has_git
 
-from orchestrator import review as review_mod
-from orchestrator import workspace as ws
+from orchestra import review as review_mod
+from orchestra import workspace as ws
 
 SNAPSHOT = "snapshot-one"
 
@@ -276,20 +276,20 @@ class TestUnparseableRunStatus(IsolatedCase):
         return {"id": reviewer_id, "provider": "mock", "model": {"family": "small"}, "role": "general"}
 
     def test_a_reviewer_that_returns_prose_is_not_counted_as_ok(self):
-        os.environ["DEV_ORCHESTRA_MOCK_RESPONSE"] = "Looks good to me.\n"
+        os.environ["DEV_ORCHESTRA2_MOCK_RESPONSE"] = "Looks good to me.\n"
         runs = review_mod.run_reviews([self._reviewer()], self.workspace)
         self.assertEqual(runs[0].status, "unparsed")
         self.assertIn("could not be parsed", runs[0].error)
         self.assertEqual(review_mod.summarise_runs(runs), (0, 1, 0))
 
     def test_a_clean_review_is_still_ok(self):
-        os.environ["DEV_ORCHESTRA_MOCK_RESPONSE"] = "NO_FINDINGS\n"
+        os.environ["DEV_ORCHESTRA2_MOCK_RESPONSE"] = "NO_FINDINGS\n"
         runs = review_mod.run_reviews([self._reviewer()], self.workspace)
         self.assertEqual(runs[0].status, "ok")
         self.assertEqual(runs[0].findings, 0)
 
     def test_the_report_is_still_written_for_inspection(self):
-        os.environ["DEV_ORCHESTRA_MOCK_RESPONSE"] = "Looks good to me.\n"
+        os.environ["DEV_ORCHESTRA2_MOCK_RESPONSE"] = "Looks good to me.\n"
         review_mod.run_reviews([self._reviewer()], self.workspace)
         self.assertIn("Looks good", ws.read_text(self.workspace.reviewer_report_path("r1")))
 

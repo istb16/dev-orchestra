@@ -13,6 +13,8 @@ authors can find it.
 
 ## [Unreleased]
 
+`main` is now dev-orchestra 2.0, under development and not installable; 1.x continues on the `1.x` branch.
+
 ## [1.6.0] - 2026-12-08
 
 ### Added

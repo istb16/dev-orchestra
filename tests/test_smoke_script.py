@@ -36,16 +36,16 @@ from helpers import REPO_ROOT, IsolatedCase, make_dir_link, present, remove_link
 # provider registry -- which would otherwise import the real user's adapters.
 import smoke_live
 
-from orchestrator import config_paths
-from orchestrator.providers import agy as agy_module
-from orchestrator.providers import base
-from orchestrator.providers import claude as claude_module
-from orchestrator.providers import mock as mock_module
-from orchestrator.providers.agy import AgyProvider
-from orchestrator.providers.base import Detection, ResolvedModel, RunResult, Usage
-from orchestrator.providers.claude import ClaudeProvider
-from orchestrator.providers.codex import CodexProvider
-from orchestrator.providers.mock import MockProvider
+from orchestra import config_paths
+from orchestra.providers import agy as agy_module
+from orchestra.providers import base
+from orchestra.providers import claude as claude_module
+from orchestra.providers import mock as mock_module
+from orchestra.providers.agy import AgyProvider
+from orchestra.providers.base import Detection, ResolvedModel, RunResult, Usage
+from orchestra.providers.claude import ClaudeProvider
+from orchestra.providers.codex import CodexProvider
+from orchestra.providers.mock import MockProvider
 
 
 class _FakeProvider(base.Provider):
@@ -1028,7 +1028,7 @@ class TestTheResumeRecord(IsolatedCase):
         self.assertEqual(found["status"], "failed")
 
     def test_a_record_inside_the_checkout_is_refused(self):
-        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".ai", "home")
+        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
         lines = self.record(self.checks())
         self.assertFalse(lines[0].ok)
         self.assertIn("nothing recorded", lines[0].detail)
@@ -1036,7 +1036,7 @@ class TestTheResumeRecord(IsolatedCase):
 
     def test_a_record_inside_the_checkout_is_refused_from_a_subdirectory(self):
         self.init_git_repo()
-        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".ai", "home")
+        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
         subdirectory = os.path.join(self.project, "src")
         os.makedirs(subdirectory)
         os.chdir(subdirectory)
@@ -1089,7 +1089,7 @@ class TestTheLiveCheckRecord(IsolatedCase):
         self.assertFalse(os.path.exists(smoke_live.verified.smoke_record_path("fake")))
 
     def test_a_record_inside_the_checkout_is_a_failed_check(self):
-        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".ai", "home")
+        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
         checks = self.run_provider(_FakeProvider())
         line = verdict(checks, "live check recorded")
         self.assertFalse(line.ok)
@@ -1099,7 +1099,7 @@ class TestTheLiveCheckRecord(IsolatedCase):
     def test_a_record_inside_the_checkout_is_refused_from_a_subdirectory(self):
         """Judged against the checkout, as doctor judges it, not the current directory."""
         self.init_git_repo()
-        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".ai", "home")
+        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
         subdirectory = os.path.join(self.project, "src")
         os.makedirs(subdirectory)
         os.chdir(subdirectory)
@@ -1988,7 +1988,7 @@ class TestUserAdaptersInTheLiveCheck(IsolatedCase):
         patch_symlink(self)
         self.write_user_provider("mycli")
         self.load_user_providers()
-        from orchestrator import providers
+        from orchestra import providers
 
         self.mycli = type(providers.get_provider("mycli"))
 
@@ -2204,10 +2204,10 @@ class TestTheBypassOptions(IsolatedCase):
 
 
 class TestTheOfflineProviders(unittest.TestCase):
-    def test_doctor_and_the_script_share_one_list(self):
-        from orchestrator import doctor
+    def test_the_script_reads_the_registrys_list(self):
+        from orchestra import providers
 
-        self.assertIs(doctor.OFFLINE, smoke_live.OFFLINE)
+        self.assertIs(providers.OFFLINE, smoke_live.OFFLINE)
 
 
 class TestItStaysOutOfTheSuite(unittest.TestCase):

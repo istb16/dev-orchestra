@@ -8,16 +8,13 @@ loosen a write role just as far, so they are taken the same way.
 
 from __future__ import annotations
 
-import json
 import os
 import unittest
 
-from helpers import IsolatedCase, run_cli
+from helpers import IsolatedCase
 
-from orchestrator import config as config_mod
-from orchestrator import config_policy as policy_mod
-from orchestrator import doctor, execution
-from orchestrator.providers.claude import ClaudeProvider
+from orchestra import config as config_mod
+from orchestra import config_policy as policy_mod
 
 CLAUDE_ROLE = "  provider: claude\n  model:\n    family: opus\n"
 CODEX_ROLE = "  provider: codex\n  model:\n    family: recommended-coding\n"
@@ -29,16 +26,6 @@ class _Case(IsolatedCase):
     def setUp(self):
         super().setUp()
         self.fake_clis(claude=True, codex=True)
-        self.addCleanup(setattr, execution, "execute", execution.execute)
-        self.started = []
-
-        # Every provider spawns through ``execution.execute``; the runs below
-        # that are not refused show that this stand-in is the one reached.
-        def execute(command, cwd, prompt="", timeout=None, idle_timeout=None, env=None):
-            self.started.append(list(command))
-            return execution.ExecOutcome(0, "", "", 0.1)
-
-        execution.execute = execute
 
     def write_global(self, text):
         path = config_mod.global_config_path()
@@ -51,17 +38,6 @@ class _Case(IsolatedCase):
 
     def refusals(self):
         return policy_mod.project_write_refusals(config_mod.load(self.project))
-
-    def assert_run_refused(self, *argv):
-        code, _, err = run_cli("run", *argv)
-        self.assertEqual(code, 2, err)
-        self.assertIn(REFUSED, err)
-        self.assertEqual(self.started, [])
-
-    def assert_run_started(self, *argv):
-        _, out, err = run_cli("run", *argv)
-        self.assertNotIn(REFUSED, out + err)
-        self.assertEqual(len(self.started), 1, out + err)
 
 
 class TestClaude(_Case):
@@ -115,15 +91,6 @@ class TestClaude(_Case):
             "      options:\n        permission_mode: bypassPermissions\n"
         )
         self.assertEqual(list(self.refusals()), ["implementer.model_tiers.light"])
-
-    def test_run_refuses_a_tier_with_a_project_permission_mode(self):
-        self.write_project(
-            "implementer:\n"
-            + CLAUDE_ROLE
-            + "  model_tiers:\n    light:\n      model:\n        family: sonnet\n"
-            "      options:\n        permission_mode: bypassPermissions\n"
-        )
-        self.assert_run_refused("implementer", "--tier", "light", "--prompt", "x")
 
     def test_the_write_walk_in_order(self):
         # ``away`` switches to agy without options of its own: were it read
@@ -189,41 +156,19 @@ class TestClaude(_Case):
         )
         self.assertEqual(list(self.refusals()), ["implementer.model_tiers.light"])
 
-    def test_run_refuses_before_anything_is_started(self):
-        self.write_project(
-            "implementer:\n" + CLAUDE_ROLE + "  options:\n    permission_mode: bypassPermissions\n"
-        )
-        self.assert_run_refused("implementer", "--prompt", "x")
-
-    def test_run_with_the_mode_from_extra_is_not_refused(self):
-        self.write_global("design:\n  require_approval: false\n")
-        self.write_project("implementer:\n" + CLAUDE_ROLE)
-        self.assert_run_started(
-            "implementer", "--prompt", "x", "--extra", "--permission-mode", "bypassPermissions"
-        )
-        self.assertIn("bypassPermissions", self.started[0])
-
-    def test_a_read_only_run_is_not_refused_over_a_project_permission_mode(self):
+    def test_a_read_only_role_is_not_refused_over_a_project_permission_mode(self):
         self.write_project(
             "architect:\n" + CLAUDE_ROLE + "  options:\n    permission_mode: bypassPermissions\n"
         )
         self.assertEqual(self.refusals(), {})
-        # ``fake_clis`` gives no ``--help`` to read, which leaves enforcement
-        # unverified and the run refused for that instead.
-        original = ClaudeProvider.read_only_enforcement
-        self.addCleanup(setattr, ClaudeProvider, "read_only_enforcement", original)
-        setattr(ClaudeProvider, "read_only_enforcement", lambda provider: {"status": "verified"})
-        self.assert_run_started("architect", "--prompt", "x")
 
-    def test_validate_and_doctor_report_the_refusal(self):
+    def test_the_warnings_before_a_run_carry_the_refusal(self):
         self.write_project(
             "implementer:\n" + CLAUDE_ROLE + "  options:\n    permission_mode: bypassPermissions\n"
         )
-        _, out, err = run_cli("config", "validate", "--json")
-        warnings = json.loads(out)["warnings"]
-        self.assertTrue([w for w in warnings if w.startswith("implementer:") and REFUSED in w], out + err)
-        report = doctor.collect(self.project, probe_models=False)
-        self.assertIn("implementer: options.permission_mode", " ".join(report["problems"]))
+        warnings = policy_mod.read_only_arg_warnings(config_mod.load(self.project))
+        self.assertTrue([w for w in warnings if w.startswith("implementer:") and REFUSED in w], warnings)
+        self.assertIn("implementer: options.permission_mode", " ".join(warnings))
 
 
 class TestCodex(_Case):
@@ -272,10 +217,6 @@ class TestCodex(_Case):
             "  model_tiers:\n    light:\n      provider: claude\n      model:\n        family: sonnet\n"
         )
         self.assertEqual(list(self.refusals()), ["implementer"])
-
-    def test_run_refuses_before_anything_is_started(self):
-        self.write_project("implementer:\n" + CODEX_ROLE + "  options:\n    sandbox: danger-full-access\n")
-        self.assert_run_refused("implementer", "--prompt", "x")
 
 
 if __name__ == "__main__":

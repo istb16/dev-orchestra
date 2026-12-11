@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import json
-import os
 import unittest
 from typing import Any, ClassVar, Dict, List, Optional
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, run_cli
+from helpers import IsolatedCase, has_git
 
-from orchestrator import config as config_mod
-from orchestrator import units as units_mod
-from orchestrator import units_run
-from orchestrator import workspace as ws
+from orchestra import config as config_mod
+from orchestra import config_common
+from orchestra import units as units_mod
+from orchestra import workspace as ws
 
 
 def plan(entries: List[Dict[str, Any]], sections: Optional[List[str]] = None) -> str:
@@ -40,25 +38,33 @@ class UnitsCase(IsolatedCase):
     def write_plan(self, text: str) -> None:
         ws.write_text(self.workspace.plan_path, text)
 
-    def check(self, text: str):
+    def check(
+        self,
+        text: str,
+        known: Optional[List[str]] = None,
+        implementation: Optional[Dict[str, Any]] = None,
+    ) -> units_mod.Checked:
+        """The plan's units checked with the default ``implementation`` block, or ``implementation``."""
         self.write_plan(text)
-        return run_cli("units", "check")
+        settings = config_common.implementation_settings_of({"implementation": implementation or {}})
+        return units_mod.check(text, settings, known)
+
+    def problems(self, text: str, known: Optional[List[str]] = None) -> str:
+        """The problems ``check`` finds, one per line; it raises for a plan it cannot read."""
+        return "\n".join(self.check(text, known).problems)
 
 
 class TestParse(UnitsCase):
     def test_units_parse_no_units_section(self):
         text = "# Plan\n\n## Goal\nOne thing.\n\n## Implementation Steps\n1. Do it.\n"
         self.assertEqual(units_mod.parse(text), [])
-        code, out, err = self.check(text)
-        self.assertEqual(code, 0, err)
-        self.assertIn("single run", out)
+        self.assertEqual(self.check(text), ([], [], []))
 
     def test_units_check_reads_the_plan_once(self):
         text = plan([{"name": "a", "files": ["scripts/a.py"]}, {"name": "b", "files": ["scripts/b.py"]}])
         with mock.patch.object(units_mod, "parse", wraps=units_mod.parse) as parsed:
-            code, out, err = self.check(text)
-        self.assertEqual(code, 0, err)
-        self.assertIn("2 units in", out)
+            checked = self.check(text)
+        self.assertEqual((len(checked.units), checked.problems), (2, []))
         self.assertEqual(parsed.call_count, 1)
 
     def test_units_parse_reads_entries(self):
@@ -106,23 +112,19 @@ class TestParse(UnitsCase):
             with self.subTest(entry=entry):
                 with self.assertRaises(units_mod.UnitsError):
                     units_mod.parse(plan([entry]))
-                code, _, err = self.check(plan([entry]))
-                self.assertEqual(code, 2, err)
+                with self.assertRaises(units_mod.UnitsError):
+                    self.check(plan([entry]))
 
     def test_units_check_missing_section(self):
-        code, _, err = self.check(plan([{"name": "a", "files": ["x"]}], sections=[]))
-        self.assertEqual(code, 2)
-        self.assertIn("### Unit: a", err)
+        self.assertIn("### Unit: a", self.problems(plan([{"name": "a", "files": ["x"]}], sections=[])))
 
 
 class TestCheck(UnitsCase):
     def test_units_check_unknown_dependency(self):
-        code, _, err = self.check(plan([{"name": "a", "files": ["x"], "depends_on": ["ghost"]}]))
-        self.assertEqual(code, 2)
-        self.assertIn("ghost", err)
+        self.assertIn("ghost", self.problems(plan([{"name": "a", "files": ["x"], "depends_on": ["ghost"]}])))
 
     def test_units_check_cycle(self):
-        code, _, err = self.check(
+        found = self.problems(
             plan(
                 [
                     {"name": "a", "files": ["x"], "depends_on": ["c"]},
@@ -131,24 +133,20 @@ class TestCheck(UnitsCase):
                 ]
             )
         )
-        self.assertEqual(code, 2)
-        self.assertIn("cycle", err)
-        self.assertIn("a -> c -> b -> a", err)
+        self.assertIn("cycle", found)
+        self.assertIn("a -> c -> b -> a", found)
 
     def test_units_check_duplicate_name(self):
-        code, _, err = self.check(plan([{"name": "a", "files": ["x"]}, {"name": "a", "files": ["y"]}]))
-        self.assertEqual(code, 2)
-        self.assertIn("duplicate", err)
+        found = self.problems(plan([{"name": "a", "files": ["x"]}, {"name": "a", "files": ["y"]}]))
+        self.assertIn("duplicate", found)
 
     def test_units_check_parallel_overlap(self):
         pair = [{"name": "a", "files": ["scripts/a.py"]}, {"name": "b", "files": ["scripts/a.py"]}]
-        code, _, err = self.check(plan(pair))
-        self.assertEqual(code, 2)
-        self.assertIn("a and b may run in parallel", err)
+        self.assertIn("a and b may run in parallel", self.problems(plan(pair)))
         chained = [pair[0], dict(pair[1], depends_on=["a"])]
-        code, out, err = self.check(plan(chained))
-        self.assertEqual(code, 0, err)
-        self.assertIn("wave 2: b", out)
+        checked = self.check(plan(chained))
+        self.assertEqual(checked.problems, [])
+        self.assertEqual(units_mod.schedule(checked.units, 2), [["a"], ["b"]])
 
     def test_units_check_glob_overlap(self):
         for first, second in (
@@ -156,11 +154,10 @@ class TestCheck(UnitsCase):
             ("scripts/orchestrator/*.py", "scripts/**"),
         ):
             with self.subTest(first=first, second=second):
-                code, _, err = self.check(
+                found = self.problems(
                     plan([{"name": "a", "files": [first]}, {"name": "b", "files": [second]}])
                 )
-                self.assertEqual(code, 2)
-                self.assertIn("may run in parallel", err)
+                self.assertIn("may run in parallel", found)
         self.assertFalse(units_mod.overlaps("scripts/*.py", "tests/test_a.py"))
         self.assertFalse(units_mod.overlaps("scripts/*.py", "tests/*.py"))
 
@@ -176,7 +173,7 @@ class TestCheck(UnitsCase):
             with self.subTest(first=first, second=second):
                 self.assertTrue(units_mod.overlaps(first, second))
                 self.assertTrue(units_mod.overlaps(second, first))
-        code, _, err = self.check(
+        found = self.problems(
             plan(
                 [
                     {"name": "a", "files": ["scripts/orchestrator"]},
@@ -184,8 +181,7 @@ class TestCheck(UnitsCase):
                 ]
             )
         )
-        self.assertEqual(code, 2)
-        self.assertIn("may run in parallel", err)
+        self.assertIn("may run in parallel", found)
         for first, second in (
             ("tests/a.py", "tests2/b.py"),
             ("tests", "tests2/b.py"),
@@ -202,12 +198,11 @@ class TestCheck(UnitsCase):
             {"name": "b", "files": ["y"]},
             {"name": "glue", "kind": "integration", "files": ["z"], "depends_on": ["a"]},
         ]
-        code, _, err = self.check(plan(entries))
-        self.assertEqual(code, 2)
-        self.assertIn("glue: an integration unit must depend on every other unit", err)
+        self.assertIn(
+            "glue: an integration unit must depend on every other unit", self.problems(plan(entries))
+        )
         entries[2]["depends_on"] = ["a", "b"]
-        code, _, err = self.check(plan(entries))
-        self.assertEqual(code, 0, err)
+        self.assertEqual(self.problems(plan(entries)), "")
 
     def test_units_check_one_integration_unit(self):
         entries = [
@@ -215,27 +210,21 @@ class TestCheck(UnitsCase):
             {"name": "i1", "kind": "integration", "files": ["y"], "depends_on": ["a"]},
             {"name": "i2", "kind": "integration", "files": ["z"], "depends_on": ["a", "i1"]},
         ]
-        code, _, err = self.check(plan(entries))
-        self.assertEqual(code, 2)
-        self.assertIn("more than one integration unit", err)
+        self.assertIn("more than one integration unit", self.problems(plan(entries)))
 
     def test_units_check_hub_path_in_parallel_unit(self):
         entries = [
             {"name": "a", "files": ["scripts/a.py", "CHANGELOG.md"]},
             {"name": "b", "files": ["scripts/b.py"]},
         ]
-        code, _, err = self.check(plan(entries))
-        self.assertEqual(code, 2)
-        self.assertIn("a: CHANGELOG.md is a hub file", err)
+        self.assertIn("a: CHANGELOG.md is a hub file", self.problems(plan(entries)))
         entries[0]["files"] = ["scripts/a.py"]
         entries.append(
             {"name": "glue", "kind": "integration", "files": ["CHANGELOG.md"], "depends_on": ["a", "b"]}
         )
-        code, _, err = self.check(plan(entries))
-        self.assertEqual(code, 0, err)
+        self.assertEqual(self.problems(plan(entries)), "")
         # One unit alone may list a hub file: nothing runs beside it.
-        code, _, err = self.check(plan([{"name": "solo", "files": ["CHANGELOG.md"]}]))
-        self.assertEqual(code, 0, err)
+        self.assertEqual(self.problems(plan([{"name": "solo", "files": ["CHANGELOG.md"]}])), "")
 
     def test_units_check_project_hub_paths(self):
         problems = units_mod.validate(
@@ -281,22 +270,22 @@ class TestCheck(UnitsCase):
         self.write("docs/guides/intro.md", "intro\n")
         self.git("add", "docs/guides/intro.md")
         self.write("pkg/CHANGELOG.md", "untracked\n")
-        code, _, err = self.check(
-            plan([{"name": "a", "files": ["docs/*.md"]}, {"name": "b", "files": ["docs/guides"]}])
-        )
-        self.assertEqual(code, 2)
-        self.assertIn("a and b may run in parallel", err)
-        code, _, err = self.check(plan([{"name": "a", "files": ["pkg"]}, {"name": "b", "files": ["y.py"]}]))
-        self.assertEqual(code, 2)
-        self.assertIn("a: pkg holds hub file pkg/CHANGELOG.md", err)
         known = units_mod.known_files(self.project) or []
         self.assertIn("docs/guides/intro.md", known)
         self.assertIn("pkg/CHANGELOG.md", known)
+        found = self.problems(
+            plan([{"name": "a", "files": ["docs/*.md"]}, {"name": "b", "files": ["docs/guides"]}]), known
+        )
+        self.assertIn("a and b may run in parallel", found)
+        found = self.problems(
+            plan([{"name": "a", "files": ["pkg"]}, {"name": "b", "files": ["y.py"]}]), known
+        )
+        self.assertIn("a: pkg holds hub file pkg/CHANGELOG.md", found)
 
     def test_units_check_warns_on_unlisted_file(self):
-        code, _, err = self.check(plan([{"name": "a", "files": ["scripts/other.py"]}]))
-        self.assertEqual(code, 0, err)
-        self.assertIn("warning: a: scripts/other.py is not in Files to Modify", err)
+        checked = self.check(plan([{"name": "a", "files": ["scripts/other.py"]}]))
+        self.assertEqual(checked.problems, [])
+        self.assertIn("a: scripts/other.py is not in Files to Modify", checked.warnings)
 
     def test_units_check_returns_the_warnings_only_without_problems(self):
         settings = config_mod.Implementation(2, [])
@@ -333,11 +322,12 @@ class TestSchedule(UnitsCase):
         self.assertEqual(units_mod.schedule(found, 8), [["a", "b", "c"], ["d"], ["e"]])
 
     def test_units_check_prints_the_waves_by_max_parallel(self):
-        self.write(".dev-orchestra.yaml", "version: 1\nimplementation:\n  max_parallel: 1\n")
-        code, out, err = self.check(plan([{"name": "a", "files": ["x"]}, {"name": "b", "files": ["y"]}]))
-        self.assertEqual(code, 0, err)
-        self.assertIn("wave 1: a", out)
-        self.assertIn("wave 2: b", out)
+        block = {"max_parallel": 1}
+        checked = self.check(
+            plan([{"name": "a", "files": ["x"]}, {"name": "b", "files": ["y"]}]), None, block
+        )
+        settings = config_common.implementation_settings_of({"implementation": block})
+        self.assertEqual(units_mod.schedule(checked.units, settings.max_parallel), [["a"], ["b"]])
 
 
 class TestInPlace(UnitsCase):
@@ -364,6 +354,19 @@ class TestInPlace(UnitsCase):
         state = {"units": {"a": {"status": "merged"}, "c": {"status": "merged"}}}
         self.assertTrue(units_mod.runs_in_place(found, state, "b"))
 
+    # What the implementer's unit end event recorded as ``in_place`` (#428),
+    # from test_cli_run_units_judge.py, which left with 1.x (#461).
+
+    def test_the_first_of_two_independent_units_runs_in_a_worktree(self):
+        pair = units_mod.parse(plan([{"name": "a", "files": ["a.py"]}, {"name": "b", "files": ["b.py"]}]))
+        self.assertFalse(units_mod.runs_in_place(pair, {"units": {}}, "a"))
+
+    def test_the_first_of_a_chain_runs_in_place(self):
+        chain = units_mod.parse(
+            plan([{"name": "a", "files": ["a.py"]}, {"name": "b", "files": ["b.py"], "depends_on": ["a"]}])
+        )
+        self.assertTrue(units_mod.runs_in_place(chain, {"units": {}}, "a"))
+
 
 class TestStatus(UnitsCase):
     def test_units_status_reports_ready_and_records(self):
@@ -374,21 +377,23 @@ class TestStatus(UnitsCase):
             state["plan_sha256"] = units_mod.pass_key(self.workspace, "implementer")
             state["units"]["a"] = {"status": "failed", "job": "job-1"}
             units_mod.save_state(self.workspace, state)
-        code, out, err = run_cli("units", "status", "--json")
-        self.assertEqual(code, 0, err)
-        data = json.loads(out)
-        self.assertEqual([row["status"] for row in data["units"]], ["failed", "pending"])
-        self.assertEqual(data["ready"], [])
-        self.assertTrue(data["failed"])
-        code, out, _ = run_cli("units", "status")
-        self.assertIn("The implement stage failed", out)
+        entries = self.entries()
+        found = units_mod.parse(text)
+        self.assertEqual([units_mod.status_of(entries, unit.name) for unit in found], ["failed", "pending"])
+        self.assertEqual(units_mod.ready(found, entries), [])
 
     def test_units_status_ignores_records_of_another_plan(self):
-        self.write_plan(plan([{"name": "a", "files": ["x"]}]))
+        text = plan([{"name": "a", "files": ["x"]}])
+        self.write_plan(text)
         ws.write_json(self.workspace.units_path, {"plan_sha256": "old", "units": {"a": {"status": "merged"}}})
-        code, out, err = run_cli("units", "status", "--json")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["ready"], ["a"])
+        self.assertEqual(self.entries(), {})
+        self.assertEqual(units_mod.ready(units_mod.parse(text), self.entries()), ["a"])
+
+    def entries(self) -> Dict[str, Dict[str, Any]]:
+        """The records of the plan as it is now, as a status reads them."""
+        return units_mod.records(
+            units_mod.load_state(self.workspace), units_mod.pass_key(self.workspace, "implementer")
+        )
 
 
 class TestPassKey(UnitsCase):
@@ -404,9 +409,6 @@ class TestPassKey(UnitsCase):
 
 
 class TestJoin(UnitsCase):
-    def architect_used(self) -> int:
-        return json.loads(run_cli("budget", "show", "--json")[1])["budgets"]["architect"]["used"]
-
     def test_units_join_moves_headings_down_as_the_plan_review_reads_them(self):
         part = plan([{"name": "parser", "files": ["scripts/a.py"]}])
         part += "\n   ## Notes ##\nText.\n~~~\n## x\n~~~\n"
@@ -417,48 +419,22 @@ class TestJoin(UnitsCase):
         self.assertIn("Text.", units_mod.section(joined, "parser"))
 
     def test_units_join_builds_plan(self):
-        run_cli("config", "setup", "--defaults")
-        run_cli("config", "set", "architect.provider", "mock")
-        run_cli("config", "set", "budgets.architect", "5")
-        # One design pass: the units' architects take one attempt between them, a rerun another.
-        for name in ("parser", "docs", "parser"):
-            code, _, err = run_cli("run", "architect", "--unit", name, "--prompt", "go")
-            self.assertEqual(code, 0, err)
-        self.assertEqual(self.architect_used(), 2)
-
-        parts = [
-            "parser=" + self.write("parts/parser.md", plan([{"name": "parser", "files": ["scripts/a.py"]}])),
-            "docs="
-            + self.write("parts/docs.md", plan([{"name": "docs", "kind": "docs", "files": ["docs/a.md"]}])),
-        ]
-        code, out, err = run_cli(
-            "units", "join", "--part", parts[0], "--part", parts[1], "--output", self.workspace.plan_path
-        )
-        self.assertEqual(code, 0, err)
-        self.assertIn("joined 2 unit plans", out)
-        joined = ws.read_text(self.workspace.plan_path)
+        parser = plan([{"name": "parser", "files": ["scripts/a.py"]}])
+        docs = plan([{"name": "docs", "kind": "docs", "files": ["docs/a.md"]}])
+        joined = units_mod.join([("parser", parser), ("docs", docs)])
         self.assertEqual([unit.name for unit in units_mod.parse(joined)], ["parser", "docs"])
         self.assertIn("Do parser.", units_mod.section(joined, "parser"))
         self.assertIn("Do docs.", units_mod.section(joined, "docs"))
         self.assertNotIn("Do docs.", units_mod.section(joined, "parser"))
-        code, out, err = run_cli("units", "check")
-        self.assertEqual(code, 0, err)
-        self.assertIn("2 units in 1 waves", out)
+        checked = self.check(joined)
+        self.assertEqual(checked.problems, [])
+        self.assertEqual(units_mod.schedule(checked.units, 2), [["parser", "docs"]])
 
-        # An approval is a new design pass: its first piece spends an attempt.
-        code, _, err = run_cli("design", "approve")
-        self.assertEqual(code, 0, err)
-        code, _, err = run_cli("run", "architect", "--unit", "parser", "--prompt", "go")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.architect_used(), 3)
-
-        # Parts whose units cannot run side by side are refused, and nothing is written.
-        clash = "clash=" + self.write("parts/clash.md", plan([{"name": "clash", "files": ["scripts/a.py"]}]))
-        output = os.path.join(self.project, "clash-plan.md")
-        code, _, err = run_cli("units", "join", "--part", parts[0], "--part", clash, "--output", output)
-        self.assertEqual(code, 2)
-        self.assertIn("may run in parallel", err)
-        self.assertFalse(os.path.exists(output))
+        # Parts whose units cannot run side by side make a plan the check refuses.
+        clash = plan([{"name": "clash", "files": ["scripts/a.py"]}])
+        self.assertIn(
+            "may run in parallel", self.problems(units_mod.join([("parser", parser), ("clash", clash)]))
+        )
 
     def test_units_join_gathers_each_part_s_goal_and_files(self):
         parser = plan([{"name": "parser", "files": ["scripts/a.py"]}])
@@ -478,55 +454,24 @@ class TestJoin(UnitsCase):
         self.assertNotIn("Not the docs section.", units_mod.section(joined, "docs"))
 
     def test_units_join_prints_the_warnings_units_check_gives(self):
-        part = self.write("parts/parser.md", plan([{"name": "parser", "files": ["scripts/other.py"]}]))
-        output = os.path.join(self.project, "joined.md")
-        code, out, err = run_cli("units", "join", "--part", "parser=" + part, "--output", output)
-        self.assertEqual(code, 0, err)
-        self.assertIn("joined 1 unit plans", out)
-        self.assertIn("warning: parser: scripts/other.py is not in Files to Modify", err)
-        self.write_plan(ws.read_text(output))
-        code, _, checked = run_cli("units", "check")
-        self.assertEqual(code, 0, checked)
-        self.assertEqual(
-            [line for line in err.splitlines() if line.startswith("warning: ")],
-            [line for line in checked.splitlines() if line.startswith("warning: ")],
-        )
+        joined = units_mod.join([("parser", plan([{"name": "parser", "files": ["scripts/other.py"]}]))])
+        warned = units_mod.warnings(units_mod.parse(joined), joined)
+        self.assertIn("parser: scripts/other.py is not in Files to Modify", warned)
+        self.assertEqual(warned, self.check(joined).warnings)
 
     def test_units_join_refusals_write_nothing(self):
-        parser = self.write("parts/parser.md", plan([{"name": "parser", "files": ["scripts/a.py"]}]))
-        two = self.write(
-            "parts/two.md", plan([{"name": "a", "files": ["a.py"]}, {"name": "b", "files": ["b.py"]}])
-        )
-        empty = self.write("parts/empty.md", "\n")
-        output = os.path.join(self.project, "joined.md")
+        parser = plan([{"name": "parser", "files": ["scripts/a.py"]}])
+        two = plan([{"name": "a", "files": ["a.py"]}, {"name": "b", "files": ["b.py"]}])
         for parts, said in (
-            (["parser"], "expected NAME=PATH"),
-            (["=" + parser], "expected NAME=PATH"),
-            (["parser="], "expected NAME=PATH"),
-            (["parser=" + empty], "no plan at"),
-            (["parser=" + os.path.join(self.project, "parts", "missing.md")], "no plan at"),
-            (["docs=" + parser], "must hold the one unit docs, not parser"),
-            (["a=" + two], "must hold the one unit a, not a, b"),
-            (["parser=" + parser, "parser=" + parser], "duplicate unit name"),
+            ([("docs", parser)], "must hold the one unit docs, not parser"),
+            ([("a", two)], "must hold the one unit a, not a, b"),
         ):
-            with self.subTest(parts=parts):
-                argv = [arg for part in parts for arg in ("--part", part)]
-                code, _, err = run_cli("units", "join", *argv, "--output", output)
-                self.assertEqual(code, 2)
-                self.assertIn(said, err)
-                self.assertFalse(os.path.exists(output))
-
-    def test_units_clean_unknown_unit_exit_2(self):
-        code, _, err = run_cli("units", "clean", "ghost")
-        self.assertEqual(code, 2)
-        self.assertIn("no unit named ghost has a record", err)
-
-    def test_units_clean_names_an_unknown_unit_by_its_own_error(self):
-        """Not ``KeyError``: one raised by a bug in the loop is not taken for a unit with no record."""
-        with self.assertRaises(units_run.NoSuchUnit) as raised:
-            units_run.clean(self.workspace, "ghost")
-        self.assertNotIsInstance(raised.exception, KeyError)
-        self.assertEqual(str(raised.exception), "no unit named ghost has a record")
+            with self.subTest(parts=parts[0][0]):
+                with self.assertRaisesRegex(units_mod.UnitsError, said):
+                    units_mod.join(parts)
+        self.assertIn(
+            "duplicate unit name", self.problems(units_mod.join([("parser", parser), ("parser", parser)]))
+        )
 
 
 NORYTHIA = """# Plan

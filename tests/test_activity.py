@@ -13,7 +13,7 @@ from unittest import mock
 
 from helpers import IsolatedCase, present
 
-from orchestrator import activity
+from orchestra import activity
 
 PWSH = '"C:\\Program Files\\PowerShell\\7\\pwsh.exe"'
 SET_CONTENT = (

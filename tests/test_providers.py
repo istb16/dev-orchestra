@@ -34,16 +34,16 @@ from helpers import (
     usage_dict,
 )
 
-from orchestrator import activity, execution, execution_tree, providers, verified
-from orchestrator.providers import agy as agy_module
-from orchestrator.providers import base
-from orchestrator.providers import claude as claude_module
-from orchestrator.providers import codex as codex_module
-from orchestrator.providers.agy import AgyProvider
-from orchestrator.providers.claude import READ_ONLY_MECHANISM, ClaudeProvider, _parse_model_aliases
-from orchestrator.providers.codex import CodexProvider
-from orchestrator.providers.mock import MockProvider
-from orchestrator.workspace import redact
+from orchestra import activity, execution, execution_launch, execution_tree, jobs, providers, verified
+from orchestra.providers import agy as agy_module
+from orchestra.providers import base
+from orchestra.providers import claude as claude_module
+from orchestra.providers import codex as codex_module
+from orchestra.providers.agy import AgyProvider
+from orchestra.providers.claude import READ_ONLY_MECHANISM, ClaudeProvider, _parse_model_aliases
+from orchestra.providers.codex import CodexProvider
+from orchestra.providers.mock import MockProvider
+from orchestra.workspace import redact
 
 #: Every adapter module that could decode a run's stdout.
 DECODERS = (base, agy_module, claude_module, codex_module)
@@ -131,8 +131,8 @@ def user_adapter(name: str, body: str = "", build: str = "return Adapter(executa
     """Source for a user module providing ``name``; ``body`` runs at import."""
     template = textwrap.dedent(
         """\
-        import orchestrator.providers as registry
-        from orchestrator.providers.base import Provider, ResolvedModel
+        import orchestra.providers as registry
+        from orchestra.providers.base import Provider, ResolvedModel
 
 
         class Adapter(Provider):
@@ -345,7 +345,7 @@ class TestUserProviders(IsolatedCase):
     def test_a_relative_import_gets_a_hint(self):
         self.write_user_provider("relative", "from .base import Provider\n")
         report = self.load_user_providers()
-        self.assertIn("orchestrator.providers.base", self.errors(report)["relative.py"])
+        self.assertIn("orchestra.providers.base", self.errors(report)["relative.py"])
 
     def test_modules_breaking_the_contract_are_refused(self):
         self.write_user_provider("nobuild", "X = 1\n")
@@ -356,7 +356,7 @@ class TestUserProviders(IsolatedCase):
         report = self.load_user_providers()
         errors = self.errors(report)
         self.assertIn("build_provider", errors["nobuild.py"])
-        self.assertIn("not an orchestrator.providers.base.Provider", errors["notprovider.py"])
+        self.assertIn("not an orchestra.providers.base.Provider", errors["notprovider.py"])
         self.assertIn("not usable", errors["badname.py"])
         self.assertIn("not usable", errors["basename.py"])
         self.assertEqual(providers.available_providers(), ["agy", "claude", "codex", "mock"])
@@ -392,6 +392,14 @@ class TestUserProviders(IsolatedCase):
         self.assertEqual(report["loaded"], [])
         self.assertNotIn("mycli", providers.available_providers())
 
+    def test_the_1x_switch_does_not_disable_loading(self):
+        self.write_user_provider("mycli")
+        os.environ.pop(providers.USER_PROVIDERS_DISABLED_ENV, None)
+        os.environ["DEV_ORCHESTRA_NO_USER_PROVIDERS"] = "1"
+        report = self.load_user_providers()
+        self.assertTrue(report["enabled"])
+        self.assertEqual([item["name"] for item in report["loaded"]], ["mycli"])
+
     def test_loading_again_forgets_a_deleted_module(self):
         path = self.write_user_provider("mycli")
         self.load_user_providers()
@@ -403,7 +411,7 @@ class TestUserProviders(IsolatedCase):
         """Discovery is memoised by module and class name, which an edit keeps."""
         template = textwrap.dedent(
             """\
-            from orchestrator.providers.base import Provider
+            from orchestra.providers.base import Provider
 
 
             class Adapter(Provider):
@@ -443,7 +451,7 @@ class TestUserProviders(IsolatedCase):
             """\
             import sys
 
-            from orchestrator.providers.base import Provider
+            from orchestra.providers.base import Provider
 
 
             class CodexProvider(Provider):
@@ -1161,7 +1169,7 @@ class TestClaudeResume(IsolatedCase):
         self.assertIn("failed the resume check here", support["detail"])
 
     def test_an_unreadable_record_trusts_nothing_newer(self):
-        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".ai", "home")
+        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
         self.provider.version = lambda: ("2.1.286 (Claude Code)", None)
         support = self.provider.resume_support(self.project)
         self.assertEqual(support["status"], "unverified")
@@ -3646,10 +3654,66 @@ class TestMockAdapter(IsolatedCase):
     def test_targeted_failure(self):
         import os
 
-        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "reviewer-b"
+        os.environ["DEV_ORCHESTRA2_MOCK_FAIL"] = "reviewer-b"
         provider = MockProvider()
         self.assertTrue(provider.run("Reviewer id: reviewer-a", base.MODE_REVIEW, self.project).ok)
         self.assertFalse(provider.run("Reviewer id: reviewer-b", base.MODE_REVIEW, self.project).ok)
+
+
+MOCK_SESSION = "0b6f1c3e-8a4d-4f2b-9c1e-2d3f4a5b6c7d"
+
+
+class TestMockResume(IsolatedCase):
+    """A resumed run on the mock adapter, which the 1.x ``run architect --resume``
+    tests drove through the CLI (test_architect_resume.py, test_cli_run.py, #461).
+
+    What the CLI made of the outcome -- the event, the retry, the budget --
+    stayed with it; the run each one asked the adapter for is here.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.trace_path = os.path.join(self.tmp, "trace.jsonl")
+        self.set_env("DEV_ORCHESTRA2_MOCK_TRACE", self.trace_path)
+
+    def trace(self):
+        with open(self.trace_path, encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+
+    def run_plan(self, resume_session=None):
+        return MockProvider().run(
+            "Revise the plan.", base.MODE_PLAN, self.project, resume_session=resume_session
+        )
+
+    def test_a_resumed_run_carries_the_session_it_resumes(self):
+        result = self.run_plan(MOCK_SESSION)
+        self.assertTrue(result.ok, result.stderr)
+        self.assertEqual(result.command[-1], "--resume=%s" % MOCK_SESSION)
+        self.assertEqual(self.trace()[-1]["resume_session"], MOCK_SESSION)
+        fresh = self.run_plan()
+        self.assertNotIn("--resume=%s" % MOCK_SESSION, fresh.command)
+        self.assertIsNone(self.trace()[-1]["resume_session"])
+
+    def test_a_failed_resumed_run_fails_and_a_fresh_one_runs(self):
+        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "1")
+        result = self.run_plan(MOCK_SESSION)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.exit_code, 1)
+        self.assertEqual(self.trace()[-1]["resume_session"], MOCK_SESSION)
+        del os.environ["DEV_ORCHESTRA2_MOCK_FAIL"]
+        self.assertTrue(self.run_plan().ok)
+        self.assertIsNone(self.trace()[-1]["resume_session"])
+
+    def test_a_stalled_resumed_run_stalls_and_a_fresh_one_does_not(self):
+        self.set_env("DEV_ORCHESTRA2_MOCK_RESUME", "stall")
+        result = self.run_plan(MOCK_SESSION)
+        self.assertFalse(result.ok)
+        self.assertTrue(result.stalled)
+        self.assertEqual(result.exit_code, execution.EXIT_IDLE_STALL)
+        # The setting stalls a resumed run only: the next, fresh, run goes through.
+        fresh = self.run_plan()
+        self.assertTrue(fresh.ok, fresh.stderr)
+        self.assertFalse(fresh.stalled)
 
 
 class BrokenReaderProvider(base.Provider):
@@ -3855,6 +3919,43 @@ class TestTheLiveCheckReadings(unittest.TestCase):
     def test_another_warning_is_not_a_denial(self):
         warning = agy_module.NO_ANSWER + agy_module.EMPTY_RESPONSE
         self.assertIsNone(AgyProvider().denied_action_items(warning))
+
+
+class TestPatchesReachTheirCallers(IsolatedCase):
+    def test_pid_alive_and_find_program_patches_reach_their_own_callers(self):
+        """providers/agy.py and jobs.py read ``execution_tree.pid_alive`` and
+        providers/base.py reads ``execution_launch.find_program``, so a patch on
+        the home reaches every one of them."""
+        directory = self.tmp
+        old = time.time() - agy_module.ORPHAN_MIN_AGE_SECONDS - 60
+
+        def orphan(pid):
+            name = "%s%d-abc%s" % (agy_module.PROMPT_PREFIX, pid, agy_module.PROMPT_SUFFIX)
+            path = os.path.join(directory, name)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("in use\n")
+            os.utime(path, (old, old))
+            return path
+
+        # agy's orphan sweep sees execution_tree.pid_alive.
+        kept = orphan(4242)
+        with mock.patch.object(execution_tree, "pid_alive", lambda pid: True):
+            agy_module._remove_orphaned_prompt_files(directory)
+        self.assertTrue(os.path.exists(kept))
+        removed = orphan(4243)
+        with mock.patch.object(execution_tree, "pid_alive", lambda pid: False):
+            agy_module._remove_orphaned_prompt_files(directory)
+        self.assertFalse(os.path.exists(removed))
+
+        # jobs sees the same binding.
+        with mock.patch.object(execution_tree, "pid_alive", lambda pid: False):
+            self.assertFalse(jobs._worker_alive(4242, {}))
+        with mock.patch.object(execution_tree, "pid_alive", lambda pid: True):
+            self.assertIsNone(jobs._worker_alive(4242, {}))
+
+        # base.Provider.which sees execution_launch.find_program.
+        with mock.patch.object(execution_launch, "find_program", lambda name: "/seen/" + name):
+            self.assertEqual(base.Provider("some-cli").which(), "/seen/some-cli")
 
 
 if __name__ == "__main__":

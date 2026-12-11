@@ -8,21 +8,18 @@ is recorded on the snapshot and makes the round high-risk.
 
 from __future__ import annotations
 
-import json
 import os
 import unittest
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, run_cli
-from test_design_review import DesignReviewCase
+from helpers import IsolatedCase, has_git
 
-from orchestrator import config as config_mod
-from orchestrator import instructions, review_fanout, review_snapshot, round_progress
-from orchestrator import optimization as opt
-from orchestrator import review as review_mod
-from orchestrator import workspace as ws
-from orchestrator.providers.mock import MockProvider
-from orchestrator.review_common import DESIGN_ROLE_GUIDANCE, ROLE_GUIDANCE
+from orchestra import config as config_mod
+from orchestra import instructions, review_fanout, review_snapshot
+from orchestra import optimization as opt
+from orchestra import review as review_mod
+from orchestra import workspace as ws
+from orchestra.review_common import DESIGN_ROLE_GUIDANCE, ROLE_GUIDANCE
 
 BLOCK = "## Project instructions\n\nCheck the migrations."
 
@@ -100,219 +97,6 @@ class FanoutTest(IsolatedCase):
             reviewer("r1"), self.workspace, ws.read_text(self.workspace.snapshot_path)
         ).text
         self.assertEqual(built["r1"], expected)
-
-
-def capture_prompts(case):
-    """Record the prompt of every mock run ``case`` makes; the list they go in."""
-    prompts = []
-    original = MockProvider.run
-
-    def recording(provider, prompt, *args, **kwargs):
-        prompts.append(prompt)
-        return original(provider, prompt, *args, **kwargs)
-
-    case.enterContext(mock.patch.object(MockProvider, "run", recording))
-    return prompts
-
-
-@unittest.skipUnless(has_git(), "git is required")
-class ReviewRunTest(IsolatedCase):
-    """The prompt each mock reviewer was given, as ``review run`` built it."""
-
-    MARKER = "Look hard at the migration ordering."
-    SEAT = "Session handling lives in app/auth/."
-
-    def setUp(self):
-        super().setUp()
-        self.init_git_repo()
-        self.write("app.py", "x = 1\n")
-        self.commit_all("init")
-        self.write("app.py", "x = 2\n")
-        run_cli("config", "setup", "--defaults")
-        for seat in ("claude-general", "codex-general", "claude-security", "claude-test"):
-            run_cli("reviewer", "remove", seat)
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m1", "--role", "general")
-        self.prompts = capture_prompts(self)
-
-    def set_global(self, **blocks):
-        data = config_mod.load(self.project).data
-        data.update(blocks)
-        config_mod.write_config_file(config_mod.global_config_path(), data)
-
-    def review(self):
-        run_cli("review", "snapshot")
-        _, out, err = run_cli("review", "run")
-        self.assertIn("1 successful, 0 failed", out, err)
-        (prompt,) = self.prompts
-        return prompt, err
-
-    def test_reviewer_instructions_reach_the_prompt(self):
-        self.set_global(instructions={"reviewers": self.MARKER})
-        prompt, _ = self.review()
-        self.assertIn("## Project instructions", prompt)
-        self.assertIn("Sources: global inline.\n\n" + self.MARKER, prompt)
-
-    def test_a_seat_own_instructions_reach_the_prompt(self):
-        data = config_mod.load(self.project).data
-        seats = data["reviewers"]
-        seats[0]["instructions"] = self.SEAT
-        self.set_global(instructions={"reviewers": self.MARKER}, reviewers=seats)
-        prompt, _ = self.review()
-        self.assertIn(self.MARKER + "\n\n" + self.SEAT, prompt)
-        self.assertIn("Sources: global inline, global inline.", prompt)
-
-    def test_none_set_leaves_the_prompt_alone(self):
-        prompt, _ = self.review()
-        self.assertNotIn("## Project instructions", prompt)
-
-    def test_unread_file_noted_and_review_goes_on(self):
-        self.set_global(instructions={"reviewers": {"file": "docs/missing.md"}})
-        prompt, err = self.review()
-        self.assertIn("note: instructions.reviewers: docs/missing.md: not found; reviewing without it", err)
-        self.assertNotIn("## Project instructions", prompt)
-
-    def test_a_file_two_seats_share_is_noted_once(self):
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m2", "--role", "general")
-        self.set_global(instructions={"reviewers": {"file": "docs/missing.md"}})
-        run_cli("review", "snapshot")
-        # --high-risk keeps the whole panel, which a change this small would shrink to one seat.
-        _, out, err = run_cli("review", "run", "--high-risk")
-        self.assertIn("2 successful, 0 failed", out, err)
-        self.assertEqual(err.count("note: instructions.reviewers: docs/missing.md: not found"), 1, err)
-
-    def test_round_reads_each_seat_once(self):
-        """The notes and the prompts share one reading of each seat's instructions."""
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m2", "--role", "general")
-        self.set_global(instructions={"reviewers": self.MARKER})
-        run_cli("review", "snapshot")
-        with mock.patch.object(instructions, "for_seat", wraps=instructions.for_seat) as for_seat:
-            _, out, err = run_cli("review", "run", "--high-risk")
-        self.assertIn("2 successful, 0 failed", out, err)
-        seats = sorted(call.args[1]["id"] for call in for_seat.call_args_list)
-        self.assertEqual(seats, ["m1", "m2"])
-        self.assertEqual(len(self.prompts), 2)
-        for prompt in self.prompts:
-            self.assertIn(self.MARKER, prompt)
-
-    def test_a_seat_own_unread_file_names_the_seat(self):
-        data = config_mod.load(self.project).data
-        seats = data["reviewers"]
-        seats[0]["instructions"] = {"file": "docs/seat.md"}
-        self.set_global(reviewers=seats)
-        prompt, err = self.review()
-        self.assertIn(
-            "note: reviewer seat m1: instructions: docs/seat.md: not found; reviewing without it", err
-        )
-        self.assertNotIn("instructions.reviewers.m1", err)
-        self.assertNotIn("## Project instructions", prompt)
-
-    def test_project_instructions_warned(self):
-        self.write(".dev-orchestra.yaml", "version: 1\ninstructions:\n  reviewers: %s\n" % self.MARKER)
-        expected = (
-            "instructions.reviewers: the project config (.dev-orchestra.yaml) sets reviewer instructions"
-        )
-        _, err = self.review()
-        self.assertIn("warning: " + expected, err)
-        out = run_cli("config", "validate")[1]
-        self.assertIn("  - " + expected, out)
-        loosened = json.loads(run_cli("doctor", "--fast", "--json")[1])["config"]["loosened"]
-        self.assertTrue(any(line.startswith(expected) for line in loosened), loosened)
-
-
-class DesignRunTest(DesignReviewCase):
-    """``review run --design``: the design reviewers' text and a seat's own, and never the code reviewers'."""
-
-    def setUp(self):
-        super().setUp()
-        self.prompts = capture_prompts(self)
-
-    def test_design_and_seat_instructions_reach_the_prompt(self):
-        self.write(
-            ".dev-orchestra.yaml",
-            "version: 1\n"
-            "instructions:\n  reviewers: CODE-ROLE-TEXT\n  design_reviewers: DESIGN-ROLE-TEXT\n"
-            "reviewers:\n"
-            "  - id: m1\n    provider: mock\n    role: general\n    instructions: SEAT-TEXT\n"
-            "  - id: m2\n    provider: mock\n    role: architecture\n",
-        )
-        self.write_plan()
-        self.write_request()
-        _, out, err = run_cli("review", "run", "--design")
-        self.assertIn("2 successful, 0 failed", out, err)
-        self.assertEqual(len(self.prompts), 2)
-        for prompt in self.prompts:
-            self.assertEqual(prompt.count("## Project instructions"), 1)
-            self.assertIn("DESIGN-ROLE-TEXT", prompt)
-            self.assertNotIn("CODE-ROLE-TEXT", prompt)
-        self.assertEqual(sum("DESIGN-ROLE-TEXT\n\nSEAT-TEXT" in prompt for prompt in self.prompts), 1)
-        self.assertEqual(sum("SEAT-TEXT" in prompt for prompt in self.prompts), 1)
-
-    def test_unread_design_files_are_noted(self):
-        """The design panel's file, once for both seats, and a seat's own, by its seat."""
-        self.write(
-            ".dev-orchestra.yaml",
-            "version: 1\n"
-            "instructions:\n  reviewers: CODE-ROLE-TEXT\n  design_reviewers:\n    file: docs/design.md\n"
-            "reviewers:\n"
-            "  - id: m1\n    provider: mock\n    role: general\n"
-            "    instructions:\n      file: docs/m1.md\n"
-            "  - id: m2\n    provider: mock\n    role: architecture\n",
-        )
-        self.write_plan()
-        self.write_request()
-        _, out, err = run_cli("review", "run", "--design")
-        self.assertIn("2 successful, 0 failed", out, err)
-        self.assertEqual(
-            err.count("note: instructions.design_reviewers: docs/design.md: not found; reviewing without it"),
-            1,
-            err,
-        )
-        self.assertIn("note: design reviewer seat m1: instructions: docs/m1.md: not found", err)
-        self.assertNotIn("note: instructions.reviewers", err)
-        for prompt in self.prompts:
-            self.assertNotIn("CODE-ROLE-TEXT", prompt)
-
-    def test_round_reads_each_design_seat_once(self):
-        """Notes and prompts share one reading of each design seat's instructions, its own file too."""
-        self.write("docs/m1.md", "SEAT-FILE-TEXT\n")
-        self.write(
-            ".dev-orchestra.yaml",
-            "version: 1\n"
-            "instructions:\n  design_reviewers: DESIGN-ROLE-TEXT\n"
-            "reviewers:\n"
-            "  - id: m1\n    provider: mock\n    role: general\n"
-            "    instructions:\n      file: docs/m1.md\n"
-            "  - id: m2\n    provider: mock\n    role: architecture\n",
-        )
-        self.write_plan()
-        self.write_request()
-        with mock.patch.object(instructions, "for_seat", wraps=instructions.for_seat) as for_seat:
-            _, out, err = run_cli("review", "run", "--design")
-        self.assertIn("2 successful, 0 failed", out, err)
-        seats = sorted(call.args[1]["id"] for call in for_seat.call_args_list)
-        self.assertEqual(seats, ["m1", "m2"])
-        self.assertTrue(all(call.kwargs.get("design") is True for call in for_seat.call_args_list))
-        self.assertEqual(len(self.prompts), 2)
-        for prompt in self.prompts:
-            self.assertIn("DESIGN-ROLE-TEXT", prompt)
-        self.assertEqual(sum("DESIGN-ROLE-TEXT\n\nSEAT-FILE-TEXT" in prompt for prompt in self.prompts), 1)
-
-    def test_a_plan_naming_a_watched_path_runs_under_auto(self):
-        self.write("docs/ai/design.md", "Check the rollback.\n")
-        self.write(
-            ".dev-orchestra.yaml",
-            "version: 1\ninstructions:\n  design_reviewers:\n    file: docs/ai/design.md\n",
-        )
-        loaded = config_mod.load(self.project, validate_result=False)
-        for path in ("docs/ai/design.md", ".dev-orchestra.yml"):
-            with self.subTest(path=path):
-                self.write_plan("# Plan\n\n## Files to Modify\n\n- `%s`: reword it.\n" % path)
-                decision = round_progress.design_decision(loaded, self.workspace)
-                self.assertTrue(decision.run, decision.reason)
-                self.assertIn(path, decision.reason)
-                panel = loaded.design_reviewers()
-                plan = round_progress.design_round_plan(loaded, self.workspace, panel, lineage="")
-                self.assertIn(path, [token for token, _ in plan.high_risk])
 
 
 @unittest.skipUnless(has_git(), "git is required")
@@ -425,15 +209,6 @@ class RiskTest(IsolatedCase):
         patterns = opt.risk_patterns(loaded.optimization_settings(), instructions.watched_paths(loaded))
         self.assertIn(".dev-orchestra.yaml", patterns)
 
-    def test_instruction_change_makes_the_round_high_risk(self):
-        loaded = self.loaded()
-        meta = {"files": ["app.py"], "changed_paths": ["app.py"], "condition_paths": ["app.py"]}
-        plain = round_progress.round_plan(loaded, self.workspace, meta, [reviewer("r1")])
-        self.assertFalse([path for path, _ in plain.high_risk if path == ".dev-orchestra.yaml"])
-        meta["instruction_changes"] = [".dev-orchestra.yaml"]
-        plan = round_progress.round_plan(loaded, self.workspace, meta, [reviewer("r1")])
-        self.assertIn(".dev-orchestra.yaml", [path for path, _ in plan.high_risk])
-
     def test_deleting_the_project_file_in_force_is_recorded(self):
         """With it gone the next name is in force, and the deleted one is still watched."""
         self.write(".dev-orchestra.yml", "version: 1\n")
@@ -460,8 +235,10 @@ class RiskTest(IsolatedCase):
         self.write(".dev-orchestra.yaml", "version: 1\nreview: {}\n")
         meta = review_mod.create_snapshot(self.workspace, watched=instructions.watched_paths(loaded))
         self.assertEqual(meta["instruction_changes"], [".dev-orchestra.yaml"])
-        plan = round_progress.round_plan(loaded, self.workspace, meta, [reviewer("r1")])
-        self.assertIn(".dev-orchestra.yaml", [path for path, _ in plan.high_risk])
+        watched = instructions.watched_paths(loaded)
+        patterns = opt.risk_patterns(loaded.optimization_settings(), watched)
+        hits = opt.high_risk_matches(meta["instruction_changes"], patterns)
+        self.assertIn(".dev-orchestra.yaml", [path for path, _ in hits])
 
 
 if __name__ == "__main__":

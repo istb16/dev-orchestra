@@ -19,25 +19,29 @@ import json
 import os
 import subprocess
 import unittest
+from typing import Optional
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, run_cli
+from helpers import IsolatedCase, has_git
 
-from orchestrator import config as config_mod
-from orchestrator import review as review_mod
-from orchestrator import review_snapshot
-from orchestrator import workspace as ws
+from orchestra import config as config_mod
+from orchestra import review as review_mod
+from orchestra import review_snapshot
+from orchestra import workspace as ws
 
-FINDING = """## Finding
-- Severity: high
-- File: service.py
-- Line: 2
-- Category: correctness
-- Problem: op0 multiplies by zero and always returns zero
-- Impact: every caller of op0 gets 0
-- Evidence: return x * 0
-- Recommended fix: keep the addition for the zero case
-"""
+#: The one finding m1 reports on the first round.
+FINDING = {
+    "id": "F1",
+    "severity": "high",
+    "file": "service.py",
+    "line": 2,
+    "category": "correctness",
+    "problem": "op0 multiplies by zero and always returns zero",
+    "impact": "every caller of op0 gets 0",
+    "evidence": "return x * 0",
+    "recommended_fix": "keep the addition for the zero case",
+    "reported_by": ["m1"],
+}
 
 
 def body(operator):
@@ -51,29 +55,25 @@ class RoundCase(IsolatedCase):
         self.init_git_repo()
         self.write("service.py", body("+"))
         self.commit_all("init")
-        mock_dir = os.path.join(self.tmp, "mock")
-        os.makedirs(mock_dir)
-        with open(os.path.join(mock_dir, "review.txt"), "w", encoding="utf-8") as handle:
-            handle.write(FINDING)
-        os.environ["DEV_ORCHESTRA_MOCK_DIR"] = mock_dir
-        run_cli("config", "setup", "--defaults")
-        run_cli("reviewer", "remove", "claude-general")
-        run_cli("reviewer", "remove", "codex-general")
-        run_cli("reviewer", "remove", "claude-security")
-        run_cli("reviewer", "remove", "claude-test")
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m1", "--role", "general")
         self.workspace = self.cli_workspace()
 
     def implement(self):
         """A change that touches a lot, so a second full diff is expensive."""
         self.write("service.py", body("*"))
 
-    def first_round(self, triage=True):
+    def reviewed(self, meta, triage: Optional[str] = "accepted"):
+        """The report a reviewed round leaves: ``meta``'s snapshot, F1 triaged ``triage``.
+
+        ``triage=None`` is a clean round, one with no finding at all.
+        """
+        findings = [] if triage is None else [dict(FINDING, triage=triage)]
+        report = {"iteration": 1, "snapshot": {"sha256": meta["sha256"]}, "findings": findings}
+        ws.write_json(self.workspace.consolidated_json_path, report)
+
+    def first_round(self, triage: Optional[str] = "accepted"):
         self.implement()
         meta = review_mod.create_snapshot(self.workspace)
-        run_cli("review", "run")
-        if triage:
-            run_cli("review", "triage", "F1", "--status", "accepted")
+        self.reviewed(meta, triage)
         return meta
 
     def fix(self):
@@ -233,8 +233,7 @@ class TestIncrementalScope(RoundCase):
         again -- that would duplicate every hunk."""
         self.implement()
         self.write("new_module.py", "print('one')\n")
-        review_mod.create_snapshot(self.workspace)
-        run_cli("review", "run")
+        self.reviewed(review_mod.create_snapshot(self.workspace))
         self.write("new_module.py", "print('two')\n")
         review_mod.create_snapshot(self.workspace)
         diff = ws.read_text(self.workspace.snapshot_path)
@@ -286,9 +285,8 @@ class TestRulesThatMustNotLapseInRoundTwo(RoundCase):
         self.assertIn("大きい.py", meta["changed_paths"])
         self.assertNotIn("####", ws.read_text(self.workspace.snapshot_path))
 
-    def test_untracked_files_git_cannot_measure_stop_the_snapshot_cleanly(self):
-        """Not "no sizes", which would send an oversized file whole, and not a
-        traceback: ``review snapshot`` names the failure and exits 2."""
+    def test_untracked_files_git_cannot_measure_stop_the_snapshot(self):
+        """Not "no sizes", which would send an oversized file whole: the snapshot names the failure."""
         self.first_round()
         self.fix()
         self.write("brand_new.py", "print('new')\n")
@@ -300,10 +298,9 @@ class TestRulesThatMustNotLapseInRoundTwo(RoundCase):
             return original(args, cwd, **kwargs)
 
         with mock.patch.object(ws, "git_bytes", no_sizes):
-            code, out, err = run_cli("review", "snapshot")
-        self.assertEqual(code, 2, out + err)
-        self.assertIn("git ls-tree failed: cannot measure the untracked files", err)
-        self.assertNotIn("Traceback", out + err)
+            with self.assertRaises(review_mod.ReviewError) as raised:
+                review_mod.create_snapshot(self.workspace)
+        self.assertIn("git ls-tree failed: cannot measure the untracked files", str(raised.exception))
 
     def big(self, name):
         self.write(name, "#" * (review_snapshot.MAX_UNTRACKED_BYTES + 1) + "\n" + "line\n" * 5000)
@@ -422,12 +419,7 @@ class TestNarrowingNeedsAPremise(RoundCase):
 
     def clean_round(self):
         """A first round that finds nothing."""
-        os.environ["DEV_ORCHESTRA_MOCK_RESPONSE"] = "NO_FINDINGS\n"
-        os.environ.pop("DEV_ORCHESTRA_MOCK_DIR", None)
-        self.addCleanup(os.environ.pop, "DEV_ORCHESTRA_MOCK_RESPONSE", None)
-        self.implement()
-        review_mod.create_snapshot(self.workspace)
-        run_cli("review", "run")
+        self.first_round(triage=None)
 
     def test_a_round_after_a_clean_review_takes_the_whole_change(self):
         self.clean_round()
@@ -455,9 +447,7 @@ class TestReviewingABranchAgainstABase(RoundCase):
     def test_the_second_round_against_a_base_sees_only_the_fix(self):
         head = self.base()
         self.implement()
-        review_mod.create_snapshot(self.workspace, base=head)
-        run_cli("review", "run")
-        run_cli("review", "triage", "F1", "--status", "accepted")
+        self.reviewed(review_mod.create_snapshot(self.workspace, base=head))
         self.fix()
         meta = review_mod.create_snapshot(self.workspace, base=head)
         self.assertTrue(meta["incremental_from"])
@@ -469,9 +459,7 @@ class TestReviewingABranchAgainstABase(RoundCase):
         beside it."""
         head = self.base()
         self.implement()
-        review_mod.create_snapshot(self.workspace, base=head)
-        run_cli("review", "run")
-        run_cli("review", "triage", "F1", "--status", "accepted")
+        self.reviewed(review_mod.create_snapshot(self.workspace, base=head))
         self.fix()
         meta = review_mod.create_snapshot(self.workspace, base=head)
         self.assertTrue(meta["full_diff"])
@@ -485,9 +473,7 @@ class TestReviewingABranchAgainstABase(RoundCase):
         self.commit_all("second")
         head = self.base()
         self.implement()
-        review_mod.create_snapshot(self.workspace, base=head)
-        run_cli("review", "run")
-        run_cli("review", "triage", "F1", "--status", "accepted")
+        self.reviewed(review_mod.create_snapshot(self.workspace, base=head))
         self.fix()
         meta = review_mod.create_snapshot(self.workspace, base="HEAD~1")
         self.assertFalse(meta["incremental_from"])
@@ -495,9 +481,7 @@ class TestReviewingABranchAgainstABase(RoundCase):
     def test_another_name_for_the_same_commit_is_the_same_base(self):
         head = self.base()
         self.implement()
-        review_mod.create_snapshot(self.workspace, base=head)
-        run_cli("review", "run")
-        run_cli("review", "triage", "F1", "--status", "accepted")
+        self.reviewed(review_mod.create_snapshot(self.workspace, base=head))
         self.fix()
         self.assertTrue(review_mod.create_snapshot(self.workspace, base="HEAD")["incremental_from"])
 
@@ -506,9 +490,7 @@ class TestReviewingABranchAgainstABase(RoundCase):
         against, under the same name."""
         self.git("branch", "basis")
         self.implement()
-        review_mod.create_snapshot(self.workspace, base="basis")
-        run_cli("review", "run")
-        run_cli("review", "triage", "F1", "--status", "accepted")
+        self.reviewed(review_mod.create_snapshot(self.workspace, base="basis"))
         self.fix()
         self.write("notes.txt", "unrelated\n")
         self.git("add", "notes.txt")
@@ -519,9 +501,7 @@ class TestReviewingABranchAgainstABase(RoundCase):
     def test_dropping_the_base_takes_the_whole_change_again(self):
         head = self.base()
         self.implement()
-        review_mod.create_snapshot(self.workspace, base=head)
-        run_cli("review", "run")
-        run_cli("review", "triage", "F1", "--status", "accepted")
+        self.reviewed(review_mod.create_snapshot(self.workspace, base=head))
         self.fix()
         self.assertFalse(review_mod.create_snapshot(self.workspace)["incremental_from"])
 
@@ -543,9 +523,7 @@ class TestTreeIsOnlyWrittenWhenItWillBeUsed(RoundCase):
     def test_the_round_after_one_falls_back_to_the_whole_change(self):
         """No tree to compare against is the safe direction to fail in."""
         self.implement()
-        review_mod.create_snapshot(self.workspace, incremental=False)
-        run_cli("review", "run")
-        run_cli("review", "triage", "F1", "--status", "accepted")
+        self.reviewed(review_mod.create_snapshot(self.workspace, incremental=False))
         self.fix()
         meta = review_mod.create_snapshot(self.workspace)
         self.assertFalse(meta["incremental_from"])
@@ -576,13 +554,6 @@ class TestUnresolvableRevision(RoundCase):
         with self.assertRaises(review_mod.ReviewError) as ctx:
             review_mod.create_snapshot(self.workspace, base="no-such-branch")
         self.assertIn("no-such-branch", str(ctx.exception))
-
-    def test_the_command_exits_two_rather_than_claiming_an_empty_change(self):
-        self.implement()
-        code, out, err = run_cli("review", "snapshot", "--base", "no-such-branch")
-        self.assertEqual(code, 2)
-        self.assertNotIn("nothing to review", out)
-        self.assertIn("no-such-branch", err)
 
     def test_a_repository_with_no_commits_is_still_the_benign_case(self):
         fresh = os.path.join(self.tmp, "empty-repo")
@@ -850,8 +821,7 @@ class TestRereviewPremise(RoundCase):
         """A rejected finding is not part of the brief the fixer worked from --
         and with no brief at all, the round takes the whole change rather than
         sending a fragment with nothing to judge it against."""
-        self.first_round(triage=False)
-        run_cli("review", "triage", "F1", "--status", "rejected")
+        self.first_round(triage="rejected")
         self.fix()
         meta = review_mod.create_snapshot(self.workspace)
         self.assertFalse(meta["incremental_from"])
@@ -882,189 +852,26 @@ class TestRereviewPremise(RoundCase):
         self.assertLess(len(context), 700)
 
 
-# --------------------------------------------------------------------------- cli
+class TestReviewedTree(unittest.TestCase):
+    """``review_snapshot._reviewed_tree``: the previous round's tree, used as a git revision."""
 
+    def reviewed(self, tree):
+        workspace = mock.Mock(root="repo", consolidated_json_path="c.json")
+        workspace.read_snapshot_meta.return_value = {"tree": tree, "sha256": "s"}
+        with (
+            mock.patch.object(review_snapshot, "same_base", return_value=True),
+            mock.patch.object(ws, "read_json", return_value={"snapshot": {"sha256": "s"}}),
+            mock.patch.object(review_snapshot, "accepted_findings", return_value=True),
+        ):
+            return review_snapshot._reviewed_tree(workspace)
 
-class TestSnapshotCommandRounds(RoundCase):
-    def test_the_command_says_the_scope_narrowed(self):
-        """A quieter review has to announce itself, or it looks like a bug."""
-        self.first_round()
-        self.fix()
-        code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 0)
-        self.assertIn("what changed since the last reviewed round", out)
-        self.assertIn("findings the fix was meant to address", out)
+    def test_a_hex_id_is_kept(self):
+        self.assertEqual(self.reviewed("a" * 40), "a" * 40)
 
-    def test_full_forces_the_whole_change(self):
-        self.first_round()
-        self.fix()
-        payload = json.loads(run_cli("review", "snapshot", "--full", "--json")[1])
-        self.assertFalse(payload["incremental_from"])
-        self.assertIn("op59", ws.read_text(self.workspace.snapshot_path))
-
-    def test_the_setting_turns_it_off_for_a_project(self):
-        self.first_round()
-        self.fix()
-        run_cli("config", "set", "review.incremental_rounds", "false")
-        payload = json.loads(run_cli("review", "snapshot", "--json")[1])
-        self.assertFalse(payload["incremental_from"])
-
-    def test_review_run_snapshots_the_same_way(self):
-        self.first_round()
-        self.fix()
-        os.remove(self.workspace.snapshot_path)
-        run_cli("review", "run")
-        meta = ws.read_json(self.workspace.snapshot_meta_path, {})
-        self.assertTrue(meta["incremental_from"])
-
-
-class TestRecheckSnapshotTakesWhole(RoundCase):
-    """After a clean fix-only round, a plain snapshot goes back to the whole change."""
-
-    def clean_fix_round(self, enabled):
-        run_cli("config", "set", "review.whole_change_recheck", "true" if enabled else "false")
-        self.first_round()
-        self.fix()
-        run_cli("review", "snapshot")
-        low = FINDING.replace("Severity: high", "Severity: low").replace("Line: 2", "Line: 3")
-        path = os.path.join(os.environ["DEV_ORCHESTRA_MOCK_DIR"], "review.txt")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(low)
-        run_cli("review", "run")
-        for finding in json.loads(run_cli("review", "show", "--json")[1])["findings"]:
-            run_cli("review", "triage", finding["id"], "--status", "accepted")
-        text = ws.read_text(os.path.join(self.project, "service.py"))
-        self.write("service.py", text.replace("return x * 1", "return x + 1", 1))
-
-    def test_the_snapshot_takes_the_whole_change(self):
-        self.clean_fix_round(enabled=True)
-        code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 0)
-        self.assertIn("scope:    whole change (review.whole_change_recheck)", out)
-        self.assertNotIn("what changed since the last reviewed round", out)
-        meta = ws.read_json(self.workspace.snapshot_meta_path, {})
-        self.assertFalse(meta["incremental_from"])
-        self.assertEqual((meta["scope"], meta["recheck"]), ("whole", True))
-        self.assertIn("op59", ws.read_text(self.workspace.snapshot_path))
-
-    def test_a_retaken_snapshot_is_still_the_recheck(self):
-        """A whole-change snapshot retaken before review keeps its spare round."""
-        self.clean_fix_round(enabled=True)
-        run_cli("review", "snapshot")
-        run_cli("review", "snapshot")
-        meta = ws.read_json(self.workspace.snapshot_meta_path, {})
-        self.assertEqual((meta["scope"], meta["recheck"]), ("whole", True))
-
-    def test_review_run_takes_it_the_same_way(self):
-        self.clean_fix_round(enabled=True)
-        os.remove(self.workspace.snapshot_path)
-        _, _, err = run_cli("review", "run")
-        self.assertIn("whole change (review.whole_change_recheck)", err)
-        meta = ws.read_json(self.workspace.snapshot_meta_path, {})
-        self.assertEqual((meta["scope"], meta["recheck"]), ("whole", True))
-
-    def test_with_the_option_off_it_stays_the_fix(self):
-        self.clean_fix_round(enabled=False)
-        code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 0)
-        self.assertNotIn("review.whole_change_recheck", out)
-        meta = ws.read_json(self.workspace.snapshot_meta_path, {})
-        self.assertTrue(meta["incremental_from"])
-        self.assertEqual((meta["scope"], meta["recheck"]), ("fix", False))
-
-
-class TestCoverageSurvivesTheNarrowing(RoundCase):
-    """The narrowing is exactly what would launder an unread first round.
-
-    Round 1 goes over the inline limit and is handed to the reviewer as a
-    file. Its finding is real, gets accepted and gets fixed -- and round 2,
-    by design, shows the reviewer the fix and nothing else. So round 2 inlines
-    its whole change body, answers NO_FINDINGS and is a clean round, while
-    four fifths of the change has still never been read by anybody. Only the
-    whole change's own state, carried forward, says so.
-    """
-
-    #: The inline limit this case configures -- the old default, which is
-    #: small enough that git can produce a diff over it in the time a test
-    #: has. The rule under test is the same one whatever the limit is set to.
-    INLINE_LIMIT = 120_000
-
-    def setUp(self):
-        super().setUp()
-        # Four rounds below, each from a new snapshot, so each advances the
-        # counter. The budget being spent is a different test.
-        run_cli("config", "set", "review.max_review_iterations", "9")
-        # What this test needs is a round handed over as a file, and the
-        # shipped 400,000 would want a diff three times the size of this one.
-        run_cli("config", "set", "review.context.inline_chars", str(self.INLINE_LIMIT))
-
-    def bulk(self, lines):
-        return "".join('BULK_%04d = "%s"\n' % (index, "y" * 100) for index in range(lines))
-
-    def oversize(self):
-        """More change than fits in a prompt. 1,200 lines of ~115 characters
-        clears `INLINE_LIMIT` with room to spare, and stays a diff git can
-        produce in the time a test has."""
-        self.write("bulk.py", self.bulk(1200))
-
-    def clean_answers(self):
-        os.environ["DEV_ORCHESTRA_MOCK_RESPONSE"] = "NO_FINDINGS\n"
-        os.environ.pop("DEV_ORCHESTRA_MOCK_DIR", None)
-
-    def coverage(self):
-        return json.loads(run_cli("review", "show", "--json")[1])["coverage"]
-
-    def test_a_fix_only_round_cannot_launder_a_first_round_nobody_read(self):
-        # 1. A change too large to inline. The reviewer is handed a path.
-        self.implement()
-        self.oversize()
-        review_mod.create_snapshot(self.workspace)
-        code, out, _ = run_cli("review", "run")
-        self.assertEqual(code, 1)
-        self.assertIn("PARTIAL", out)
-        first = self.coverage()
-        self.assertEqual(first["round"], "unverified")
-        self.assertEqual(first["change"], "unverified")
-        self.assertEqual(first["unverified_since"], 1)
-        self.assertGreater(first["change_chars"], self.INLINE_LIMIT)
-        self.assertEqual(first["inline_chars"], self.INLINE_LIMIT)
-
-        # 2. Its finding is real: triage it, fix it. The next snapshot narrows
-        #    to the fix, which is the whole point of an incremental round.
-        run_cli("review", "triage", "F1", "--status", "accepted")
-        self.fix()
-        meta = review_mod.create_snapshot(self.workspace)
-        self.assertTrue(meta["incremental_from"])
-        self.assertNotIn("BULK_0500", ws.read_text(self.workspace.snapshot_path))
-
-        # 3. The fix inlines, the reviewer finds nothing, the round is clean --
-        #    and the change is still unverified from round 1.
-        self.clean_answers()
-        code, _, _ = run_cli("review", "run")
-        self.assertEqual(code, 0)
-        second = self.coverage()
-        self.assertEqual(second["round"], "complete")
-        self.assertEqual(second["change"], "unverified")
-        self.assertEqual(second["unverified_since"], 1)
-        status = json.loads(run_cli("review", "status", "--json")[1])
-        self.assertEqual(status["coverage"]["change"], "unverified")
-        self.assertIn("--full", run_cli("review", "status")[1])
-
-        # 4. --full re-sends the whole change, which still does not fit. The
-        #    mark stays where it was rather than moving to this round.
-        run_cli("review", "snapshot", "--full")
-        self.assertEqual(run_cli("review", "run")[0], 1)
-        third = self.coverage()
-        self.assertEqual(third["round"], "unverified")
-        self.assertEqual(third["unverified_since"], 1)
-
-        # 5. Narrow the change until it fits, and one --full round clears it.
-        self.write("bulk.py", self.bulk(2))
-        run_cli("review", "snapshot", "--full")
-        self.assertEqual(run_cli("review", "run")[0], 0)
-        fourth = self.coverage()
-        self.assertEqual(fourth["change"], "complete")
-        self.assertIsNone(fourth["unverified_since"])
+    def test_anything_else_is_no_tree(self):
+        for tree in ("--output=x", "a" * 40 + "\n", "HEAD"):
+            with self.subTest(tree=tree):
+                self.assertEqual(self.reviewed(tree), "")
 
 
 class TestIncrementalConfiguration(IsolatedCase):

@@ -1,4 +1,4 @@
-"""What `jobs wait` and `jobs show` say about a job that is still working."""
+"""What a job that is still working says about itself: its activity, and how it reads."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ import unittest
 from typing import Any, Dict, List
 from unittest import mock
 
-from helpers import IsolatedCase, run_cli
+from helpers import IsolatedCase, present
 
-from orchestrator import activity, execution_tree
-from orchestrator import jobs as jobs_mod
-from orchestrator import workspace as ws
+from orchestra import activity
+from orchestra import jobs as jobs_mod
+from orchestra import workspace as ws
 
 #: Keys whose values differ between two identical runs.
 _VOLATILE = re.compile(
@@ -28,6 +28,10 @@ def normalised(value: Any) -> Any:
     if isinstance(value, list):
         return [normalised(item) for item in value]
     return value
+
+
+def tool_lines(text: str) -> List[str]:
+    return [line.strip().split("  ", 1)[1] for line in text.splitlines() if "Read " in line]
 
 
 class TestRenderingWithoutActivity(IsolatedCase):
@@ -54,10 +58,8 @@ class TestRenderingWithoutActivity(IsolatedCase):
         )
         self.assertEqual(jobs_mod.render(job), expected)
         self.assertEqual(jobs_mod.render(job, None), expected)
-        code, out, _ = run_cli("jobs", "show", "a-1", "--json")
-        self.assertEqual(code, 0)
-        self.assertNotIn("activity", json.loads(out))
-        self.assertEqual(json.loads(out), job)
+        self.assertIsNone(jobs_mod.read_activity(workspace, job))
+        self.assertEqual(jobs_mod.read_job(workspace, "a-1"), job)
 
     def test_elapsed_for_a_running_job(self):
         job = {"id": "a-1", "stage": "implementer", "status": "running", "claimed_at": ws.utcnow()}
@@ -136,6 +138,8 @@ class TestElapsed(unittest.TestCase):
 
 
 class TestFlags(IsolatedCase):
+    """The cursor and the line count ``read_activity`` takes, as a wait passes them."""
+
     def running_job_with_activity(self, count=3, job_id="a-1", name="Read %d.py"):
         workspace = self.cli_workspace()
         job = {"id": job_id, "stage": "implementer", "status": "running", "claimed_at": ws.utcnow()}
@@ -144,80 +148,52 @@ class TestFlags(IsolatedCase):
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             for n in range(1, count + 1):
                 handle.write(json.dumps({"n": n, "s": float(n), "line": name % n, "tokens": None}) + "\n")
+        return workspace, job
 
     def test_several_jobs_each_read_from_their_own_cursor(self):
-        self.running_job_with_activity(3, "a-1", "Read a%d.py")
-        self.running_job_with_activity(5, "b-1", "Read b%d.py")
-        wait = ("--timeout", "0.1", "--poll", "0.1")
-        code, out, err = run_cli("jobs", "wait", "a-1", "b-1", "--since", "a-1=2", "--since", "b-1=4", *wait)
-        self.assertEqual(code, 4, err)
-        self.assertEqual(
-            [line.strip().split("  ", 1)[1] for line in out.splitlines() if "Read " in line],
-            ["Read a3.py", "Read b5.py"],
-        )
-        self.assertIn("  next:     --since a-1=3\n", out)
-        self.assertIn("  next:     --since b-1=5\n", out)
-        self.assertIn("\nnext: jobs wait a-1 b-1 --since a-1=3 --since b-1=5\n", out)
+        workspace, a = self.running_job_with_activity(3, "a-1", "Read a%d.py")
+        _, b = self.running_job_with_activity(5, "b-1", "Read b%d.py")
+        shown = [
+            jobs_mod.render(job, present(jobs_mod.read_activity(workspace, job, since)), several=True)
+            for job, since in ((a, 2), (b, 4))
+        ]
+        self.assertEqual([tool_lines(text) for text in shown], [["Read a3.py"], ["Read b5.py"]])
+        self.assertIn("  next:     --since a-1=3", shown[0])
+        self.assertIn("  next:     --since b-1=5", shown[1])
         # A job not named starts from 0.
-        code, out, _ = run_cli("jobs", "wait", "a-1", "b-1", "--since", "b-1=4", "--json", *wait)
-        self.assertEqual(code, 4)
-        shown = [job["activity"] for job in json.loads(out)["jobs"]]
-        self.assertEqual([len(act["lines"]) for act in shown], [3, 1])
-        self.assertEqual([act["count"] for act in shown], [3, 5])
-
-    def test_a_bare_cursor_with_several_jobs_is_refused(self):
-        self.running_job_with_activity(3, "a-1")
-        self.running_job_with_activity(5, "b-1")
-        code, _, err = run_cli("jobs", "wait", "a-1", "b-1", "--since", "2", "--timeout", "0.1")
-        self.assertEqual(code, 2)
-        self.assertIn("--since ID=N", err)
-        code, _, err = run_cli("jobs", "wait", "a-1", "b-1", "--since", "c-1=2", "--timeout", "0.1")
-        self.assertEqual(code, 2)
-        self.assertIn("c-1 is not one of the jobs", err)
+        acts = [
+            present(jobs_mod.read_activity(workspace, a)),
+            present(jobs_mod.read_activity(workspace, b, 4)),
+        ]
+        self.assertEqual([len(act["lines"]) for act in acts], [3, 1])
+        self.assertEqual([act["count"] for act in acts], [3, 5])
 
     def test_one_job_reads_as_it_always_did(self):
-        self.running_job_with_activity()
-        code, out, _ = run_cli("jobs", "wait", "a-1", "--since", "1", "--timeout", "0.1", "--poll", "0.1")
-        self.assertEqual(code, 4)
-        self.assertEqual(
-            [line.strip().split("  ", 1)[1] for line in out.splitlines() if "Read " in line],
-            ["Read 2.py", "Read 3.py"],
-        )
-        self.assertTrue(out.endswith("  next:     jobs wait a-1 --since 3\n"), out)
-        self.assertNotIn("\nnext:", out)
+        workspace, job = self.running_job_with_activity()
+        out = jobs_mod.render(job, present(jobs_mod.read_activity(workspace, job, 1)))
+        self.assertEqual(tool_lines(out), ["Read 2.py", "Read 3.py"])
+        self.assertTrue(out.endswith("  next:     jobs wait a-1 --since 3"), out)
 
     def test_the_boundary_values_are_accepted(self):
-        self.running_job_with_activity()
-        for argv in (
-            ("--since", "0"),
-            ("--since", str(activity.SINCE_MAX)),
-            ("--activity", "0"),
-            ("--activity", str(activity.LATEST_MAX)),
-        ):
-            for command in ("show", "wait"):
-                extra = ("--timeout", "0.1", "--poll", "0.1") if command == "wait" else ()
-                with self.subTest(argv=argv, command=command):
-                    code, out, err = run_cli("jobs", command, "a-1", *argv, *extra)
-                    self.assertEqual(code, 4 if command == "wait" else 0, err)
-                    self.assertIn("  activity: 3 tool uses\n", out)
+        workspace, job = self.running_job_with_activity()
+        for since, latest in ((0, 10), (activity.SINCE_MAX, 10), (0, 0), (0, activity.LATEST_MAX)):
+            with self.subTest(since=since, latest=latest):
+                act = present(jobs_mod.read_activity(workspace, job, since, latest))
+                self.assertIn("  activity: 3 tool uses\n", jobs_mod.render(job, act) + "\n")
 
     def test_activity_zero_lists_no_lines_but_keeps_the_summary_and_cursor(self):
-        self.running_job_with_activity()
-        for command in ("show", "wait"):
-            extra = ("--timeout", "0.1", "--poll", "0.1") if command == "wait" else ()
-            with self.subTest(command=command):
-                _, out, _ = run_cli("jobs", command, "a-1", "--activity", "0", *extra)
-                self.assertIn("  activity: 3 tool uses\n", out)
-                self.assertIn("    (3 earlier lines not shown)\n", out)
-                self.assertIn("  next:     jobs wait a-1 --since 3", out)
-                self.assertNotIn("Read ", out)
-                _, out, _ = run_cli("jobs", command, "a-1", "--activity", "0", "--json", *extra)
-                shown = json.loads(out)["activity"]
-                self.assertEqual((shown["count"], shown["lines"], shown["omitted"]), (3, [], 3))
-        _, out, _ = run_cli("jobs", "show", "a-1", "--activity", str(activity.LATEST_MAX))
-        self.assertEqual(out.count("Read "), 3)
-        _, out, _ = run_cli("jobs", "show", "a-1", "--since", str(activity.SINCE_MAX))
+        workspace, job = self.running_job_with_activity()
+        act = present(jobs_mod.read_activity(workspace, job, 0, 0))
+        self.assertEqual((act["count"], act["lines"], act["omitted"]), (3, [], 3))
+        out = jobs_mod.render(job, act)
+        self.assertIn("  activity: 3 tool uses\n", out)
+        self.assertIn("    (3 earlier lines not shown)\n", out)
+        self.assertIn("  next:     jobs wait a-1 --since 3", out)
         self.assertNotIn("Read ", out)
+        act = present(jobs_mod.read_activity(workspace, job, 0, activity.LATEST_MAX))
+        self.assertEqual(jobs_mod.render(job, act).count("Read "), 3)
+        act = present(jobs_mod.read_activity(workspace, job, activity.SINCE_MAX))
+        self.assertNotIn("Read ", jobs_mod.render(job, act))
 
 
 class TestQuiet(IsolatedCase):
@@ -330,40 +306,29 @@ class TestQuiet(IsolatedCase):
         entry = {"n": 1, "s": 1.0, "t": time.time() - 1000, "line": "Read a.py", "tokens": None}
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(json.dumps(entry) + "\n")
-        for since in ("0", "1"):
-            code, out, err = run_cli(
-                "jobs", "wait", "a-1", "--since", since, "--timeout", "0.1", "--poll", "0.1"
-            )
-            self.assertEqual(code, 4, err)
+        for since in (0, 1):
+            act = present(jobs_mod.read_activity(workspace, job, since, 10, 600))
+            self.assertTrue(act["may_be_stuck"])
             self.assertRegex(
-                out, r"\n  note:     may be stuck: no new tool line for 16m[4-5]\ds\n  next:     "
+                jobs_mod.render(job, act) + "\n",
+                r"\n  note:     may be stuck: no new tool line for 16m[4-5]\ds\n  next:     ",
             )
-        code, out, _ = run_cli("jobs", "show", "a-1", "--json")
-        self.assertTrue(json.loads(out)["activity"]["may_be_stuck"])
-        self.assertEqual(run_cli("config", "set", "progress.quiet_notice_seconds", "0")[0], 0)
-        _, out, _ = run_cli("jobs", "show", "a-1")
-        self.assertNotIn("may be stuck", out)
+        act = present(jobs_mod.read_activity(workspace, job, 0, 10, 0))
+        self.assertNotIn("may be stuck", jobs_mod.render(job, act))
 
-    def test_wait_defaults_to_the_configured_interval(self):
-        workspace = self.cli_workspace()
-        job = {"id": "a-1", "stage": "implementer", "status": "running", "claimed_at": ws.utcnow()}
-        jobs_mod.write_job(workspace, job)
-        # `--timeout 0` is "look once", not "no timeout given".
-        for argv, expected in (((), 180), (("--timeout", "5"), 5), (("--timeout", "0"), 0)):
-            with mock.patch.object(jobs_mod, "wait", return_value=dict(job, waited_out=True)) as wait:
-                self.assertEqual(run_cli("jobs", "wait", "a-1", *argv)[0], 4)
-            with self.subTest(argv=argv):
-                self.assertEqual(wait.call_args.kwargs["timeout"], expected)
-        self.assertEqual(run_cli("config", "set", "progress.interval_seconds", "45")[0], 0)
-        with mock.patch.object(jobs_mod, "wait", return_value=dict(job, waited_out=True)) as wait:
-            run_cli("jobs", "wait", "a-1")
-        self.assertEqual(wait.call_args.kwargs["timeout"], 45)
-        # A value `validate` refuses is the default, not an error.
-        self.write(".dev-orchestra.yaml", "version: 1\nprogress:\n  interval_seconds: 10\n")
-        with mock.patch.object(jobs_mod, "wait", return_value=dict(job, waited_out=True)) as wait:
-            code, _, err = run_cli("jobs", "wait", "a-1")
-        self.assertEqual(code, 4, err)
-        self.assertEqual(wait.call_args.kwargs["timeout"], 180)
+
+def worker_argv():
+    return [
+        "__worker",
+        "--mode",
+        "plan",
+        "--provider",
+        "mock",
+        "--prompt-file",
+        jobs_mod.PROMPT_FILE,
+        "--job-file",
+        jobs_mod.JOB_FILE,
+    ]
 
 
 class TestDetachedActivity(IsolatedCase):
@@ -371,30 +336,23 @@ class TestDetachedActivity(IsolatedCase):
 
     def setUp(self):
         super().setUp()
-        # A worker run in this process would otherwise install its SIGTERM
-        # handler into the test runner.
-        self.enterContext(mock.patch.object(execution_tree, "end_children_on_sigterm"))
-        run_cli("config", "setup", "--defaults")
-        run_cli("config", "set", "implementer.provider", "mock")
+        self.workspace = self.cli_workspace()
         self.started: List[str] = []
 
     def tearDown(self):
-        # Before the base tearDown leaves the project: a cleanup would run
-        # after it, from another directory.
+        # Before the base tearDown removes the project the jobs live in.
         for job_id in self.started:
-            run_cli("jobs", "cancel", job_id)
+            jobs_mod.cancel(self.workspace, job_id)
         super().tearDown()
 
-    def start(self) -> str:
-        code, out, err = run_cli("run", "implementer", "--prompt", "go", "--detach", "--json")
-        self.assertEqual(code, 0, err)
-        job_id = json.loads(out)["id"]
-        self.started.append(job_id)
-        return job_id
+    def start(self) -> Dict[str, Any]:
+        job = jobs_mod.start(self.workspace, "architect", worker_argv(), prompt="go")
+        self.started.append(job["id"])
+        return job
 
     def entries(self, job_id: str, count: int, timeout: float = 30) -> List[Dict[str, Any]]:
         """The job's activity entries, once there are ``count`` of them."""
-        path = jobs_mod.activity_path(jobs_mod.job_path(self.cli_workspace(), job_id))
+        path = jobs_mod.activity_path(jobs_mod.job_path(self.workspace, job_id))
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -407,69 +365,65 @@ class TestDetachedActivity(IsolatedCase):
             self.assertLess(time.monotonic(), deadline, "the worker never wrote %d entries" % count)
             time.sleep(0.1)
 
+    def claimed(self, job_id: str, timeout: float = 30) -> Dict[str, Any]:
+        deadline = time.monotonic() + timeout
+        while True:
+            job = present(jobs_mod.read_job(self.workspace, job_id))
+            if "claimed_at" in job:
+                return job
+            self.assertLess(time.monotonic(), deadline, "the worker never claimed its job")
+            time.sleep(0.1)
+
     def test_a_running_job_shows_its_tool_uses(self):
-        os.environ["DEV_ORCHESTRA_MOCK_ACTIVITY"] = "Read a.py|Bash: pytest"
-        os.environ["DEV_ORCHESTRA_MOCK_DELAY"] = "30"
-        job_id = self.start()
+        os.environ["DEV_ORCHESTRA2_MOCK_ACTIVITY"] = "Read a.py|Bash: pytest"
+        os.environ["DEV_ORCHESTRA2_MOCK_DELAY"] = "30"
+        job_id = self.start()["id"]
         self.assertEqual([entry["line"] for entry in self.entries(job_id, 2)], ["Read a.py", "Bash: pytest"])
 
-        code, out, _ = run_cli("jobs", "wait", job_id, "--timeout", "0.5", "--poll", "0.1")
-        self.assertEqual(code, 4)
+        job = jobs_mod.wait(self.workspace, job_id, timeout=0.5, poll=0.1)
+        self.assertTrue(job["waited_out"])
+        out = jobs_mod.render(job, present(jobs_mod.read_activity(self.workspace, job)))
         self.assertRegex(out, r"\n  elapsed:  \d+m\d\ds\n")
         self.assertIn("  activity: 2 tool uses\n", out)
         self.assertIn("Read a.py", out)
         self.assertIn("  next:     jobs wait %s --since 2" % job_id, out)
 
-        code, out, _ = run_cli("jobs", "wait", job_id, "--timeout", "0.1", "--since", "1")
-        self.assertEqual(code, 4)
+        out = jobs_mod.render(job, present(jobs_mod.read_activity(self.workspace, job, 1)))
         self.assertIn("Bash: pytest", out)
         self.assertNotIn("Read a.py", out)
 
-        code, out, _ = run_cli("jobs", "show", job_id, "--json")
-        self.assertEqual(code, 0)
-        shown = json.loads(out)["activity"]
+        shown = present(jobs_mod.read_activity(self.workspace, job))
         self.assertEqual(shown["count"], 2)
         self.assertEqual([line["line"] for line in shown["lines"]], ["Read a.py", "Bash: pytest"])
         self.assertIsInstance(shown["elapsed_seconds"], int)
         self.assertFalse(shown["dropped"])
-        # Only the output gains the key: the record on disk is as it was.
-        record = ws.read_json(jobs_mod.job_path(self.cli_workspace(), job_id))
+        # The activity is kept beside the record, never in it.
+        record = ws.read_json(jobs_mod.job_path(self.workspace, job_id))
         self.assertNotIn("activity", record)
 
     def test_before_its_first_tool_use_a_job_shows_only_how_long_it_has_run(self):
-        os.environ["DEV_ORCHESTRA_MOCK_DELAY"] = "30"
-        job_id = self.start()
-        code, out, _ = run_cli("jobs", "wait", job_id, "--timeout", "0.5", "--poll", "0.1")
-        self.assertEqual(code, 4)
+        os.environ["DEV_ORCHESTRA2_MOCK_DELAY"] = "30"
+        job = self.claimed(self.start()["id"])
+        out = jobs_mod.render(job, jobs_mod.read_activity(self.workspace, job))
         self.assertIn("  elapsed:  ", out)
         self.assertNotIn("activity:", out)
-        self.assertNotIn("activity", json.loads(run_cli("jobs", "show", job_id, "--json")[1]))
+        self.assertIsNone(jobs_mod.read_activity(self.workspace, job))
 
     def test_activity_changes_nothing_a_run_records(self):
-        workspace = self.cli_workspace()
-
         def finished_run():
-            before = len(workspace.read_state().get("events") or [])
-            code, out, err = run_cli("run", "implementer", "--prompt", "go", "--detach", "--json")
-            self.assertEqual(code, 0, err)
-            job_id = json.loads(out)["id"]
-            _, out, _ = run_cli("jobs", "wait", job_id, "--timeout", "60", "--json")
-            job = json.loads(out)
+            job = jobs_mod.wait(self.workspace, self.start()["id"], timeout=60, poll=0.1)
             self.assertEqual(job["status"], "succeeded")
             with open(job["output_file"], "rb") as handle:
                 output = handle.read()
-            events = (workspace.read_state().get("events") or [])[before:]
-            return job, output, events
+            return job, output, jobs_mod.read_activity(self.workspace, job)
 
         plain = finished_run()
-        os.environ["DEV_ORCHESTRA_MOCK_ACTIVITY"] = "Read a.py|Bash: pytest"
+        os.environ["DEV_ORCHESTRA2_MOCK_ACTIVITY"] = "Read a.py|Bash: pytest"
         reporting = finished_run()
-        self.assertNotIn("activity", plain[0])
-        self.assertIn("activity", reporting[0])
+        self.assertIsNone(plain[2])
+        self.assertIsNotNone(reporting[2])
         self.assertEqual(reporting[1], plain[1])
-        records = [normalised(dict(job, activity=None)) for job in (plain[0], reporting[0])]
-        self.assertEqual(records[1], records[0])
-        self.assertEqual(normalised(reporting[2]), normalised(plain[2]))
+        self.assertEqual(normalised(reporting[0]), normalised(plain[0]))
 
 
 if __name__ == "__main__":

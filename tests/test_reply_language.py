@@ -17,22 +17,23 @@ import unittest
 from typing import Any, Dict, List, Optional
 from unittest import mock
 
-from helpers import REPO_ROOT, SCRIPTS_DIR, IsolatedCase, fixture_path, fixture_text, run_cli
+from helpers import REPO_ROOT, SCRIPTS_DIR, IsolatedCase, fixture_path, fixture_text
 
-from orchestrator import claude_hooks, doctor, workflow
-from orchestrator import config as config_mod
-from orchestrator import reply_language as rl
+from orchestra import claude_hooks, workflow
+from orchestra import config as config_mod
+from orchestra import reply_language as rl
+from orchestra import workspace as ws
 
-HOOK_SCRIPT = os.path.join(SCRIPTS_DIR, "hooks", "reply_language.py")
+HOOK_SCRIPT = os.path.join(SCRIPTS_DIR, "hooks", "orchestra_reply_language.py")
 SESSION = "5f0c3a52-0000-4000-8000-000000000254"
 
-#: Run in a child under -I: which ``orchestrator`` modules a Stop hook imports.
+#: Run in a child under -I: which ``orchestra`` modules a Stop hook imports.
 IMPORT_PROBE = """\
 import json, sys
 sys.path.insert(0, %r)
-from orchestrator import reply_language as rl
+from orchestra import reply_language as rl
 out = rl.run("stop", sys.stdin.buffer.read(), {})
-names = sorted(name for name in sys.modules if name.startswith("orchestrator"))
+names = sorted(name for name in sys.modules if name.startswith("orchestra"))
 print(json.dumps([bool(out), names]))
 """
 
@@ -60,12 +61,13 @@ def tool_use(name: str, **tool_input: Any) -> Dict[str, Any]:
     return {"type": "tool_use", "id": "t", "name": name, "input": tool_input}
 
 
-SKILL_LOAD = assistant(tool_use("Skill", skill="dev-orchestra:dev-orchestra"))
+#: A 2.0 command run in the session: what marks it as one of ours.
+CLI_RUN = assistant(tool_use("Bash", command="bin/dev-orchestra2 --version"))
 
 
 def english_turn() -> List[Dict[str, Any]]:
-    """A session that loaded the skill and then answered in English."""
-    return [user("go"), SKILL_LOAD, assistant(text(fixture("en_reply.md")))]
+    """A session that ran dev-orchestra2 and then answered in English."""
+    return [user("go"), CLI_RUN, assistant(text(fixture("en_reply.md")))]
 
 
 def hook_env() -> Dict[str, str]:
@@ -535,8 +537,8 @@ class TestTranscript(IsolatedCase):
         subagent = assistant(text("English"), sidechain=True)
         path = self.write_transcript([user("go"), assistant(text("本当の返答です。")), subagent])
         self.assertEqual(rl.last_reply(path), "本当の返答です。")
-        skill = assistant(tool_use("Skill", skill="dev-orchestra"), sidechain=True)
-        self.assertFalse(rl.transcript_marks_session(self.write_transcript([user("go"), skill])))
+        run = assistant(tool_use("Bash", command="dev-orchestra2 --version"), sidechain=True)
+        self.assertFalse(rl.transcript_marks_session(self.write_transcript([user("go"), run])))
 
     def test_a_missing_transcript_marks_nothing(self):
         self.assertFalse(rl.transcript_marks_session(os.path.join(self.tmp, "absent.jsonl")))
@@ -551,24 +553,27 @@ class TestTranscript(IsolatedCase):
 
     def test_the_scope_scan_reads_only_the_last_window(self):
         filler = assistant(text("x" * 500))
-        path = self.write_transcript([user("go"), SKILL_LOAD] + [filler] * 20)
+        path = self.write_transcript([user("go"), CLI_RUN] + [filler] * 20)
         self.assertTrue(rl.transcript_marks_session(path))
         with mock.patch.object(rl, "SCOPE_SCAN_BYTES", len(json.dumps(filler)) * 5):
             self.assertFalse(rl.transcript_marks_session(path))
 
     def test_lines_that_only_carry_the_name_in_cwd_are_not_parsed(self):
-        cwd = "/" + "/".join(("home", "me", "src", "dev-orchestra"))
-        entries = [dict(user("hello"), cwd=cwd), dict(assistant(text("dev-orchestra is a plugin.")), cwd=cwd)]
+        cwd = "/" + "/".join(("home", "me", "src", "dev-orchestra2"))
+        entries = [dict(user("hello"), cwd=cwd), dict(assistant(text("dev-orchestra2 is a tool.")), cwd=cwd)]
         path = self.write_transcript(entries * 50)
         with mock.patch.object(rl.json, "loads", wraps=json.loads) as loads:
             self.assertFalse(rl.transcript_marks_session(path))
         self.assertEqual(loads.call_count, 0)
-        path = self.write_transcript(entries * 50 + [dict(SKILL_LOAD, cwd=cwd)])
+        path = self.write_transcript(entries * 50 + [dict(CLI_RUN, cwd=cwd)])
         self.assertTrue(rl.transcript_marks_session(path))
 
-    def test_typed_command_after_leading_whitespace_marks_the_session(self):
+    def test_the_1x_skill_and_typed_command_are_not_2_0_markers(self):
+        """Those are 1.x's hook's to answer; both answering reminds a 1.x session twice (N14)."""
         for content in ("  /dev-orchestra go", "\n/dev-orchestra:dev-orchestra go", [text("/dev-orchestra")]):
-            self.assertTrue(rl.transcript_marks_session(self.write_transcript([user(content)])), content)
+            self.assertFalse(rl.transcript_marks_session(self.write_transcript([user(content)])), content)
+        skill = assistant(tool_use("Skill", skill="dev-orchestra:dev-orchestra"))
+        self.assertFalse(rl.transcript_marks_session(self.write_transcript([user("go"), skill])))
 
 
 class HookCase(IsolatedCase):
@@ -614,69 +619,94 @@ class HookCase(IsolatedCase):
         """Where a dev-orchestra command run in this session puts its workflow."""
         return workflow.workflow_dir(os.path.join(self.project, ".ai"), workflow.from_session(SESSION))
 
+    def mark_workflow(self, directory: Optional[str] = None) -> str:
+        """The workflow directory as 2.0 leaves it: made, with 2.0's marker in it."""
+        directory = directory or self.workflow_dir()
+        os.makedirs(directory, exist_ok=True)
+        ws.write_workflow_marker(directory)
+        return directory
+
 
 class TestScope(HookCase):
     def setUp(self) -> None:
         super().setUp()
         self.configure("ja")
 
-    def test_skill_load_marks_session(self):
-        self.set_transcript([user("doctor を見て"), SKILL_LOAD])
+    def test_a_2_0_run_marks_session(self):
+        self.set_transcript([user("doctor を見て"), CLI_RUN])
         self.assertIsNotNone(self.hook("prompt", prompt="続けて"))
 
-    def test_dev_orchestra_command_marks_session(self):
-        script = tool_use("Bash", command='python "/p/scripts/dev_orchestra.py" doctor')
-        wrapper = tool_use("PowerShell", command="& C:\\p\\bin\\dev-orchestra.ps1 status")
-        for entries in (
-            [user("<command-name>/dev-orchestra:dev-orchestra</command-name>")],
-            [user("/dev-orchestra implement #254")],
-            [user("go"), assistant(script)],
-            [user("go"), assistant(wrapper)],
-        ):
-            self.set_transcript(entries)
-            self.assertIsNotNone(self.hook("prompt", prompt="next"), entries)
-        # Typed in this very prompt, before the transcript has it.
-        self.set_transcript([])
-        self.assertIsNotNone(self.hook("prompt", prompt="/dev-orchestra:dev-orchestra fix the bug"))
-
     def test_running_the_cli_marks_the_session_however_it_is_started(self):
-        for command in (
-            "cd /r && python3 -I scripts/dev_orchestra.py status",
-            '& "C:\\Program Files\\p\\bin\\dev-orchestra.ps1" doctor',
-            "DEV_ORCHESTRA_WORKFLOW=x bin/dev-orchestra doctor",
-            'py -3 "C:\\p\\scripts\\dev_orchestra.py" doctor',
-            "git status; /usr/bin/python3.12 /p/scripts/dev_orchestra.py review run",
-            "/p/.venv/bin/python /p/scripts/dev_orchestra.py doctor 2>&1 | tail -5",
+        for tool, command in (
+            ("Bash", "cd /r && bin/dev-orchestra2 status"),
+            ("Bash", "sh /p/bin/dev-orchestra2 status"),
+            ("Bash", "DEV_ORCHESTRA2_WORKFLOW=x dev-orchestra2 doctor"),
+            ("Bash", "git status; /p/bin/dev-orchestra2 review run"),
+            ("Bash", "dev-orchestra2 doctor 2>&1 | tail -5"),
+            ("PowerShell", '& "C:\\Program Files\\p\\bin\\dev-orchestra2.ps1" doctor'),
+            ("PowerShell", "& C:\\p\\bin\\dev-orchestra2.ps1 status"),
         ):
-            self.set_transcript([user("go"), assistant(tool_use("Bash", command=command))])
+            self.set_transcript([user("go"), assistant(tool_use(tool, command=command))])
             self.assertIsNotNone(self.hook("prompt", prompt="next"), command)
 
     def test_naming_the_cli_without_running_it_is_not_a_marker(self):
         for command in (
-            "cat bin/dev-orchestra",
-            "git diff scripts/dev_orchestra.py",
-            "rg dev_orchestra.py",
-            "grep -n main scripts/dev_orchestra.py",
-            "ruff check scripts/dev_orchestra.py && git add bin/dev-orchestra",
-            'echo "see bin/dev-orchestra"',
+            "cat bin/dev-orchestra2",
+            "git diff bin/dev-orchestra2",
+            "rg dev-orchestra2",
+            "ruff check scripts && git add bin/dev-orchestra2",
+            'echo "see bin/dev-orchestra2"',
+            "bin/dev-orchestra2-old doctor",
         ):
             self.set_transcript([user("go"), assistant(tool_use("Bash", command=command))])
             self.assertIsNone(self.hook("prompt", prompt="next"), command)
 
-    def test_only_the_dev_orchestra_skill_marks_the_session(self):
-        for skill, marks in (
-            ("dev-orchestra", True),
-            ("/dev-orchestra:dev-orchestra", True),
-            ("x-dev-orchestra", False),
-            ("my-plugin:not-dev-orchestra", False),
+    def test_a_path_through_a_directory_of_that_name_is_not_a_marker(self):
+        """A checkout called ``dev-orchestra2`` is not the 2.0 CLI."""
+        for tool, command in (
+            ("Bash", "python ../dev-orchestra2/tests/run_parallel.py -p test_x.py"),
+            ("Bash", '"C:/src/dev-orchestra2/x.sh" go'),
+            ("Bash", "/srv/dev-orchestra2/bin/tool status"),
+            ("PowerShell", "& C:\\src\\dev-orchestra2\\run.ps1"),
+            ("Bash", "sh 'dev-orchestra2/install.sh'"),
         ):
-            self.set_transcript([user("go"), assistant(tool_use("Skill", skill=skill))])
-            self.assertEqual(self.hook("prompt", prompt="next") is not None, marks, skill)
+            self.set_transcript([user("go"), assistant(tool_use(tool, command=command))])
+            self.assertIsNone(self.hook("prompt", prompt="next"), command)
+
+    def test_the_1x_skill_and_cli_do_not_mark_the_session(self):
+        """With both hooks installed, a 1.x session is 1.x's hook's (N14)."""
+        for entries in (
+            [user("<command-name>/dev-orchestra:dev-orchestra</command-name>")],
+            [user("/dev-orchestra implement #254")],
+            [user("go"), assistant(tool_use("Skill", skill="dev-orchestra:dev-orchestra"))],
+            [user("go"), assistant(tool_use("Bash", command='python "/p/scripts/dev_orchestra.py" doctor'))],
+            [user("go"), assistant(tool_use("Bash", command="bin/dev-orchestra doctor"))],
+            [user("go"), assistant(tool_use("PowerShell", command="& C:\\p\\bin\\dev-orchestra.ps1 status"))],
+        ):
+            self.set_transcript(entries)
+            self.assertIsNone(self.hook("prompt", prompt="next"), entries)
+        self.set_transcript([])
+        self.assertIsNone(self.hook("prompt", prompt="/dev-orchestra:dev-orchestra fix the bug"))
 
     def test_workflow_dir_for_session_hash_marks_session(self):
-        os.makedirs(self.workflow_dir())
+        self.mark_workflow()
         self.assertIsNotNone(self.hook("prompt", prompt="next"))
         self.assertIsNone(self.hook("prompt", prompt="next", session_id="another-session"))
+
+    def test_a_workflow_dir_1x_made_does_not_mark_the_session(self):
+        """1.x makes the same directory for the same session; only 2.0's marker counts (N14)."""
+        os.makedirs(self.workflow_dir())
+        self.write(os.path.join(os.path.relpath(self.workflow_dir(), self.project), "state.json"), "{}")
+        self.assertIsNone(self.hook("prompt", prompt="next"))
+        self.assertIsNone(self.hook("stop", last_assistant_message=fixture("en_reply.md")))
+        self.mark_workflow()
+        self.assertIsNotNone(self.hook("prompt", prompt="next"))
+
+    def test_the_workspace_writes_the_marker_the_hook_reads(self):
+        """The marker is what 2.0's own workspace leaves, not a test's invention."""
+        self.assertIsNone(self.hook("prompt", prompt="next"))
+        ws.Workspace(self.project, workflow=workflow.from_session(SESSION)).ensure()
+        self.assertIsNotNone(self.hook("prompt", prompt="next"))
 
     def test_workflow_dir_follows_workspace_dir(self):
         config_mod.write_config_file(
@@ -684,10 +714,10 @@ class TestScope(HookCase):
             {"version": 1, "language": {"reply": "ja"}, "workspace": {"dir": "work"}},
             "project",
         )
-        os.makedirs(self.workflow_dir())  # under .ai/, which is no longer the container
+        self.mark_workflow()  # under .ai/, which is no longer the container
         self.assertIsNone(self.hook("prompt", prompt="next"))
         digest = os.path.basename(self.workflow_dir())
-        os.makedirs(os.path.join(self.project, "work", "workflows", digest))
+        self.mark_workflow(os.path.join(self.project, "work", "workflows", digest))
         self.assertIsNotNone(self.hook("prompt", prompt="next"))
 
     def test_session_without_any_marker_is_out_of_scope(self):
@@ -716,12 +746,12 @@ class TestHookOutput(HookCase):
     def test_a_reply_in_the_configured_language_is_not_blocked(self):
         for tag, name in (("ja", "ja_identifiers.md"), ("ko", "ko_reply.md"), ("ru", "ru_reply.md")):
             self.configure(tag)
-            self.set_transcript([user("go"), SKILL_LOAD, assistant(text(fixture(name)))])
+            self.set_transcript([user("go"), CLI_RUN, assistant(text(fixture(name)))])
             self.assertIsNone(self.hook("stop"), tag)
 
     def test_additional_context_shape_per_event(self):
         self.configure("ko", scope="global")
-        self.set_transcript([user("go"), SKILL_LOAD])
+        self.set_transcript([user("go"), CLI_RUN])
         for event, name in (("prompt", "UserPromptSubmit"), ("session-start", "SessionStart")):
             expected = {"hookEventName": name, "additionalContext": rl.reminder("ko")}
             output = self.hook(event, prompt="next", source="compact")
@@ -729,7 +759,7 @@ class TestHookOutput(HookCase):
 
     def test_the_event_must_match_the_command_line(self):
         self.configure("ja")
-        self.set_transcript([user("go"), SKILL_LOAD])
+        self.set_transcript([user("go"), CLI_RUN])
         raw = json.dumps(self.payload("stop")).encode("utf-8")
         self.assertEqual(rl.run("prompt", raw, {}), "")
         self.assertEqual(rl.run("unknown", raw, {}), "")
@@ -737,7 +767,7 @@ class TestHookOutput(HookCase):
     def test_the_project_file_wins_over_the_global_one(self):
         self.configure("ko", scope="global")
         self.configure("ja", scope="project")
-        self.set_transcript([user("go"), SKILL_LOAD])
+        self.set_transcript([user("go"), CLI_RUN])
         output = self.hook("prompt", prompt="x")
         self.assertIn("Japanese (日本語)", output["hookSpecificOutput"]["additionalContext"])
 
@@ -752,7 +782,7 @@ class TestHookOutput(HookCase):
     def test_last_assistant_message_field_preferred(self):
         self.configure("ja")
         japanese, english = fixture("ja_identifiers.md"), fixture("en_reply.md")
-        self.set_transcript([user("go"), SKILL_LOAD, assistant(text(japanese))])
+        self.set_transcript([user("go"), CLI_RUN, assistant(text(japanese))])
         self.assertIsNotNone(self.hook("stop", last_assistant_message=english))
         self.set_transcript(english_turn())
         self.assertIsNone(self.hook("stop", last_assistant_message=japanese))
@@ -772,7 +802,7 @@ class TestFailingOpen(HookCase):
 
     def test_missing_transcript_silent(self):
         self.configure("ja")
-        os.makedirs(self.workflow_dir())
+        self.mark_workflow()
         self.assertIsNone(self.hook("stop", transcript_path=os.path.join(self.tmp, "absent.jsonl")))
         self.assertIsNone(self.hook("stop", transcript_path=None))
 
@@ -789,14 +819,14 @@ class TestFailingOpen(HookCase):
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
 
     def test_an_invalid_setting_is_unset(self):
-        self.set_transcript([user("go"), SKILL_LOAD])
+        self.set_transcript([user("go"), CLI_RUN])
         for value in ("japanese", "日本語", 1, True):
             self.configure(value)
             self.assertIsNone(self.hook("prompt", prompt="x"), value)
 
     def test_unset_language_prints_nothing_for_every_event(self):
         self.set_transcript(english_turn())
-        os.makedirs(self.workflow_dir())
+        self.mark_workflow()
         for event in rl.EVENTS:
             self.assertIsNone(self.hook(event, prompt="x"), event)
         self.configure(None)
@@ -822,7 +852,7 @@ class TestFailingOpen(HookCase):
         )
         blocked, modules = json.loads(result.stdout)
         self.assertTrue(blocked)
-        self.assertEqual([name for name in modules if name.startswith("orchestrator.providers")], [])
+        self.assertEqual([name for name in modules if name.startswith("orchestra.providers")], [])
 
     def test_end_to_end_subprocess_within_the_hook_timeout(self):
         """A 20 MB transcript with the only marker near its end: the whole scan, then the tail.
@@ -856,96 +886,6 @@ class TestFailingOpen(HookCase):
         # The whole timeout, not a share of it: this includes a cold interpreter
         # start through the relay, which a loaded runner can stretch.
         self.assertLess(elapsed, claude_hooks.HOOK_TIMEOUT)
-
-
-class TestDoctorLanguage(IsolatedCase):
-    def set_language(self, path: str, value: str) -> None:
-        code, _, err = run_cli("config", "set", path, value, "--scope", "global")
-        self.assertEqual(code, 0, err)
-
-    def test_doctor_reports_language_and_hosts(self):
-        _, out, _ = run_cli("doctor", "--fast")
-        self.assertIn("Reply language: not set", out)
-        os.makedirs(self.claude_dir)
-        self.set_language("language.reply", "ko")
-        where = doctor._home_relative(claude_hooks.settings_path())
-        _, out, _ = run_cli("doctor", "--fast")
-        self.assertIn(
-            "Reply language: ko (global) -- Claude Code: Stop-hook rewrite + reminder (hooks in %s); "
-            "Codex, Antigravity: rule 11 only" % where,
-            out,
-        )
-        self.set_language("language.rewrite", "false")
-        _, out, _ = run_cli("doctor", "--fast")
-        self.assertIn("Reply language: ko (global) -- Claude Code: reminder only (hooks in %s);" % where, out)
-
-    def test_doctor_json_language_block(self):
-        self.set_language("language.reply", "fr")
-        report = json.loads(run_cli("doctor", "--fast", "--json")[1])
-        language = dict(report["language"], hosts=dict(report["language"]["hosts"]))
-        claude = language["hosts"].pop("claude")
-        hosts = {"codex": {"status": "not-enforced"}, "agy": {"status": "not-enforced"}}
-        expected = {"reply": "fr", "rewrite": True, "layer": "global", "check": "words", "hosts": hosts}
-        self.assertEqual(language, expected)
-        self.assertEqual(claude, claude_hooks.status(REPO_ROOT))
-        self.assertEqual(claude["status"], "not-installed")
-        notes = " ".join(report["notes"])
-        self.assertIn("tells English, Spanish, French, German, Portuguese, Italian apart", notes)
-        self.set_language("language.reply", "nl")
-        report = json.loads(run_cli("doctor", "--fast", "--json")[1])
-        self.assertEqual(report["language"]["check"], "latin")
-        self.assertIn("cannot tell one Latin-script language", " ".join(report["notes"]))
-        self.set_language("language.reply", "tlh")
-        report = json.loads(run_cli("doctor", "--fast", "--json")[1])
-        self.assertEqual(report["language"]["check"], "none")
-        self.assertIn("tlh is not a language the Stop-hook check knows", " ".join(report["notes"]))
-
-    def test_language_line_explains_each_unenforced_case(self):
-        base = {"reply": "ja", "rewrite": True, "layer": "project", "check": "script"}
-        where = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
-
-        def line(**claude: Any) -> str:
-            return doctor._language_line(dict(base, hosts={"claude": dict(claude, settings_path=where)}))
-
-        tail = "; Codex, Antigravity: rule 11 only"
-        lead = "ja (project) -- Claude Code: "
-        self.assertEqual(
-            line(status="not-installed"),
-            lead + "rule 11 only (no hooks installed -- run: dev-orchestra hooks install)" + tail,
-        )
-        self.assertEqual(
-            line(status="stale", reasons=["python-differs"]),
-            lead + "hooks out of date (python-differs) -- run: dev-orchestra hooks install" + tail,
-        )
-        self.assertEqual(
-            line(status="unreadable"), lead + "rule 11 only (its settings file does not parse)" + tail
-        )
-        self.assertEqual(
-            line(status="installed", hooks_disabled=True),
-            lead + "rule 11 only (disableAllHooks is set)" + tail,
-        )
-        self.assertEqual(
-            line(status="installed"),
-            lead + "Stop-hook rewrite + reminder (hooks in ~/.claude/settings.json)" + tail,
-        )
-
-    def test_a_project_setting_is_reported_as_the_project_layer(self):
-        self.set_language("language.reply", "ko")
-        code, _, err = run_cli("config", "set", "language.reply", "ja", "--scope", "project")
-        self.assertEqual(code, 0, err)
-        _, out, _ = run_cli("doctor", "--fast")
-        self.assertIn("Reply language: ja (project) -- Claude Code:", out)
-        code, _, err = run_cli("config", "set", "language.reply", "null", "--scope", "project")
-        self.assertEqual(code, 0, err)
-        report = json.loads(run_cli("doctor", "--fast", "--json")[1])
-        self.assertEqual((report["language"]["reply"], report["language"]["layer"]), (None, "project"))
-
-    def test_config_show_names_the_reply_language(self):
-        _, out, _ = run_cli("config", "show")
-        self.assertIn("Reply language: not set  (language.reply)", out)
-        self.set_language("language.reply", "zh-TW")
-        _, out, _ = run_cli("config", "show")
-        self.assertIn("Reply language: zh-TW  (language.reply)", out)
 
 
 if __name__ == "__main__":

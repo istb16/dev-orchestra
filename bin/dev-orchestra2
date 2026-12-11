@@ -1,0 +1,29 @@
+#!/usr/bin/env sh
+# Development wrapper for dev-orchestra 2.0, so the entry can be put on PATH
+# beside the 1.x `dev-orchestra`. Resolves the repository root relative to this
+# script, then defers to Python.
+set -eu
+
+script_path=$0
+# Follow symlinks (POSIX-safe, no readlink -f dependency).
+while [ -L "$script_path" ]; do
+  link=$(ls -ld -- "$script_path" | sed 's/.*-> //')
+  case $link in
+    /*) script_path=$link ;;
+    *) script_path=$(dirname -- "$script_path")/$link ;;
+  esac
+done
+here=$(cd -- "$(dirname -- "$script_path")" && pwd)
+root=$(dirname -- "$here")
+
+# A name that runs an older Python is passed over rather than run: the other
+# name may well be a newer one (a system python3 next to a pyenv python).
+for candidate in python3 python; do
+  if command -v "$candidate" >/dev/null 2>&1 &&
+    "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+    exec "$candidate" "$root/scripts/dev_orchestra2.py" "$@"
+  fi
+done
+
+echo "dev-orchestra2: no Python 3.11+ was found on PATH" >&2
+exit 127

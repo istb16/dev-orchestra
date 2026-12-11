@@ -14,21 +14,19 @@ accepted finding re-reported as pre-existing keeps its triage.
 
 from __future__ import annotations
 
-import json
 import unittest
 from typing import Any, Dict, List
 
-from helpers import IsolatedCase, has_git, run_cli
+from helpers import IsolatedCase
 
-from orchestrator import review_consolidation, review_loop
-from orchestrator import workspace as ws
-from orchestrator.review_common import (
+from orchestra import review_consolidation
+from orchestra.review_common import (
     DESIGN_REVIEW_PROMPT_TEMPLATE,
     PRE_EXISTING_CATEGORIES,
     REVIEW_PROMPT_TEMPLATE,
 )
-from orchestrator.review_parsing import parse_findings
-from orchestrator.review_round_context import render_round_context
+from orchestra.review_parsing import parse_findings
+from orchestra.review_round_context import render_round_context
 
 BLOCKING = ("critical", "high")
 #: The util.py finding in other words, as a reviewer may put it on a later round.
@@ -156,11 +154,8 @@ class TestSevereStaysInTriage(unittest.TestCase):
 
     def test_severe_is_not_a_clean_round(self):
         data = build([by_file("db.py")], scope="whole")
-        decision = review_loop.decide(True, data, {}, BLOCKING, 1, 2)
-        self.assertFalse(decision.finish)
-        self.assertEqual([f["file"] for f in decision.wanted], ["db.py"])
-        decision = review_loop.decide(False, data, {}, BLOCKING, 1, 2)
-        self.assertEqual([f["file"] for f in decision.wanted], ["db.py"])
+        blocking = review_consolidation.unresolved_blocking(data, BLOCKING)
+        self.assertEqual([f["file"] for f in blocking], ["db.py"])
 
     def test_severe_reaches_the_fix_brief_once_accepted(self):
         data = build([by_file("db.py")])
@@ -191,9 +186,6 @@ class TestEarlierTriage(unittest.TestCase):
         self.assertEqual(entry["triage_note"], "noted")
         self.assertIn("triage_set_at", entry)
         self.assertEqual(review_consolidation.accepted_findings(data), [entry])
-        decision = review_loop.decide(True, data, {}, BLOCKING, 1, 2)
-        self.assertFalse(decision.finish)
-        self.assertEqual(decision.wanted, [entry])
 
     def test_untriaged_is_kept(self):
         data = build([by_file("util.py")], last=self.last_with("needs-investigation"))
@@ -236,7 +228,6 @@ class TestEarlierTriage(unittest.TestCase):
         self.assertEqual(entry["triage"], "accepted")
         self.assertEqual(entry["triage_note"], "noted")
         self.assertIn("util.py:7", review_consolidation.render_fix_brief(data))
-        self.assertFalse(review_loop.decide(True, data, {}, BLOCKING, 1, 2).finish)
 
     def test_new_words_at_the_same_place(self):
         """A reviewer seldom repeats its words: the same file and nearby lines keep it in triage.
@@ -253,7 +244,6 @@ class TestEarlierTriage(unittest.TestCase):
         self.assertNotIn("triage_set_at", entry)
         self.assertEqual(review_consolidation.accepted_findings(data), [])
         self.assertNotIn(REWORDED, review_consolidation.render_fix_brief(data))
-        self.assertFalse(review_loop.decide(True, data, {}, BLOCKING, 1, 2).finish)
 
     def test_duplicate_nearby_does_not_hide_a_new_report(self):
         reworded = dict(by_file("util.py"), line="9", problem=REWORDED)
@@ -641,6 +631,16 @@ class TestNotTriageMaterial(unittest.TestCase):
         self.assertIn("Nothing to fix", brief)
         self.assertNotIn("util.py", brief)
 
+    def test_a_p_id_cannot_be_triaged(self):
+        """What `review triage P1` was refused by, from its TestCli, which left with 1.x (#461)."""
+        data = build(parsed())
+        before = [dict(entry) for entry in data["pre_existing"]]
+        with self.assertRaises(review_consolidation.ReviewError) as raised:
+            review_consolidation.set_triage(data, "P1", "rejected")
+        self.assertIn("no finding with id 'P1'", str(raised.exception))
+        self.assertEqual(data["pre_existing"], before)
+        self.assertNotIn("triage", data["pre_existing"][0])
+
     def test_signature_matches_a_round_without_them(self):
         with_pre = build(parsed())
         without = build([f for f in parsed() if f["file"] not in ("util.py", "names.py")])
@@ -652,16 +652,15 @@ class TestNotTriageMaterial(unittest.TestCase):
 
 class TestOnlyPreExistingRoundIsClean(unittest.TestCase):
     def test_only_pre_existing_round_is_clean(self):
-        whole = build(mild_pre_existing(), scope="whole")
-        decision = review_loop.decide(True, whole, {}, BLOCKING, 1, 2)
-        self.assertTrue(decision.finish)
-        self.assertEqual(decision.wanted, [])
-
-        fix = build(mild_pre_existing(), scope="fix")
-        decision = review_loop.decide(True, fix, {}, BLOCKING, 1, 2)
-        self.assertTrue(decision.recheck_next)
-        self.assertEqual(decision.next_review, "whole")
-        self.assertEqual(decision.wanted, [])
+        for scope in ("whole", "fix"):
+            with self.subTest(scope=scope):
+                data = build(mild_pre_existing(), scope=scope)
+                self.assertEqual(data["findings"], [])
+                self.assertEqual(review_consolidation.unresolved_blocking(data, BLOCKING), [])
+                self.assertEqual(review_consolidation.accepted_findings(data), [])
+                self.assertEqual(
+                    review_consolidation.findings_signature(data), review_consolidation.NO_FINDINGS_SIGNATURE
+                )
 
 
 class TestMarkdownSection(unittest.TestCase):
@@ -712,101 +711,6 @@ class TestFixRoundContext(IsolatedCase):
         text = render_round_context(workspace, {"incremental_from": "a" * 64})
         self.assertIn('"this change" means the whole change, not this fix', text)
         self.assertNotIn("this change", render_round_context(workspace, {}))
-
-
-class TestCli(IsolatedCase):
-    """``review triage`` and ``review show`` over a report with ``pre_existing``."""
-
-    def setUp(self):
-        super().setUp()
-        self.workspace = self.cli_workspace()
-        self.data = build(parsed())
-        ws.write_json(self.workspace.consolidated_json_path, self.data)
-
-    def stored(self) -> Dict[str, Any]:
-        return ws.read_json(self.workspace.consolidated_json_path, {})
-
-    def test_a_p_id_cannot_be_triaged(self):
-        code, _, err = run_cli("review", "triage", "P1", "--status", "rejected")
-        self.assertNotEqual(code, 0)
-        self.assertIn("no finding with id 'P1'", err)
-        self.assertEqual(self.stored()["pre_existing"], self.data["pre_existing"])
-        self.assertNotIn("triage", self.stored()["pre_existing"][0])
-
-    def test_show_accepted_leaves_pre_existing(self):
-        code, _, err = run_cli("review", "triage", "F1", "--status", "rejected")
-        self.assertEqual(code, 0, err)
-        code, out, err = run_cli("review", "show", "--accepted", "--json")
-        self.assertEqual(code, 0, err)
-        shown = json.loads(out)
-        self.assertEqual(shown["findings"], [])
-        self.assertEqual(shown["pre_existing"], self.data["pre_existing"])
-
-    def test_legacy_report_shows_and_triages(self):
-        legacy = dict(self.data)
-        del legacy["pre_existing"]
-        ws.write_json(self.workspace.consolidated_json_path, legacy)
-        code, out, err = run_cli("review", "show")
-        self.assertEqual(code, 0, err)
-        self.assertIn("## Findings", out)
-        self.assertNotIn("Pre-existing", out)
-        code, out, err = run_cli("review", "show", "--json")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("pre_existing", json.loads(out))
-        code, _, err = run_cli("review", "triage", "F1", "--status", "rejected", "--note", "intended")
-        self.assertEqual(code, 0, err)
-        stored = self.stored()
-        self.assertEqual(stored["findings"][0]["triage"], "rejected")
-        self.assertNotIn("pre_existing", stored)
-
-
-@unittest.skipUnless(has_git(), "git is required")
-class TestConsolidateCli(IsolatedCase):
-    """``review consolidate --json`` over a real report: ``pre_existing`` beside ``findings``."""
-
-    def test_consolidate_json(self):
-        self.init_git_repo()
-        self.write("app.py", "x = 1\n")
-        self.commit_all("init")
-        self.write("app.py", "x = 2\n")
-        run_cli("config", "setup", "--defaults")
-        for seat in ("claude-general", "codex-general", "claude-security", "claude-test"):
-            run_cli("reviewer", "remove", seat)
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m1", "--role", "general")
-        code, _, err = run_cli("review", "snapshot")
-        self.assertEqual(code, 0, err)
-        workspace = self.cli_workspace()
-        ws.write_text(workspace.reviewer_report_path("m1"), REPORT)
-        code, out, err = run_cli("review", "consolidate", "--json")
-        self.assertEqual(code, 0, err)
-        data = json.loads(out)
-        self.assertEqual({f["file"] for f in data["findings"]}, {"app.py", "db.py", "auth.py"})
-        self.assertEqual(
-            [(f["id"], f["file"]) for f in data["pre_existing"]], [("P1", "util.py"), ("P2", "names.py")]
-        )
-        self.assertEqual(data["counts"]["findings_total"], 3)
-        stored = ws.read_json(workspace.consolidated_json_path, {})
-        self.assertEqual(stored["pre_existing"], data["pre_existing"])
-
-    def test_configured_blocking_reaches_consolidate(self):
-        """``review.re_review_severities`` naming medium keeps a medium pre-existing finding in triage."""
-        self.init_git_repo()
-        self.write("app.py", "x = 1\n")
-        self.commit_all("init")
-        self.write("app.py", "x = 2\n")
-        run_cli("config", "setup", "--defaults")
-        run_cli("config", "set", "review.re_review_severities", "[critical, high, medium]")
-        for seat in ("claude-general", "codex-general", "claude-security", "claude-test"):
-            run_cli("reviewer", "remove", seat)
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m1", "--role", "general")
-        code, _, err = run_cli("review", "snapshot")
-        self.assertEqual(code, 0, err)
-        ws.write_text(self.cli_workspace().reviewer_report_path("m1"), REPORT)
-        code, out, err = run_cli("review", "consolidate", "--json")
-        self.assertEqual(code, 0, err)
-        data = json.loads(out)
-        self.assertIn("util.py", {f["file"] for f in data["findings"]})
-        self.assertEqual([f["file"] for f in data["pre_existing"]], ["names.py"])
 
 
 if __name__ == "__main__":

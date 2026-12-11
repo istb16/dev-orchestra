@@ -11,7 +11,7 @@ from unittest import mock
 
 from helpers import IsolatedCase
 
-from orchestrator import atomic_file
+from orchestra import atomic_file
 
 
 class AtomicFileCase(IsolatedCase):

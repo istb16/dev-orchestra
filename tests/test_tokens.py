@@ -16,45 +16,24 @@ and one of the more expensive things to pay for twice.
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 import unittest
 
-from helpers import IsolatedCase, has_git, present, run_cli
+from helpers import IsolatedCase, present
 
-from orchestrator import ledger as ledger_mod
-from orchestrator.providers import Usage
-from orchestrator.providers.claude import parse_stream_usage
-from orchestrator.providers.codex import parse_usage_text
-
-FINDING = """## Finding
-- Severity: high
-- File: app.py
-- Line: 2
-- Category: correctness
-- Problem: subtraction was used where addition was intended
-- Impact: every caller gets the wrong total
-- Evidence: return a - b
-- Recommended fix: restore the addition
-"""
+from orchestra import ledger as ledger_mod
+from orchestra.providers import Usage
+from orchestra.providers.claude import parse_stream_usage
+from orchestra.providers.codex import parse_usage_text
 
 
 def stream(*events):
     return "".join(json.dumps(event) + "\n" for event in events)
 
 
-def _row(out, name):
-    """One row of the `tokens show` table, split into its columns."""
-    for line in out.splitlines():
-        columns = line.split()
-        if columns and columns[0] == name:
-            return columns
-    raise AssertionError("no row for %r in:\n%s" % (name, out))
-
-
 def _uninstalled():
-    from orchestrator.providers import Detection
+    from orchestra.providers import Detection
 
     return Detection(installed=False, error="not installed")
 
@@ -156,8 +135,8 @@ class TestClaudeUsage(unittest.TestCase):
         The subtraction, and the non-cumulative path that keeps the figure, are
         covered in ``test_architect_resume``.
         """
-        from orchestrator.providers.base import Provider
-        from orchestrator.providers.claude import ClaudeProvider
+        from orchestra.providers.base import Provider
+        from orchestra.providers.claude import ClaudeProvider
 
         self.assertTrue(ClaudeProvider.resume_cost_cumulative)
         self.assertFalse(Provider.resume_cost_cumulative)
@@ -241,7 +220,7 @@ class TestNothingRanIsNotAFailureToReport(IsolatedCase):
     def test_a_missing_cli_produces_a_run_that_was_never_invoked(self):
         """The mock provider overrides run() wholesale, so this exercises the
         real adapter path rather than the double."""
-        from orchestrator.providers.claude import ClaudeProvider
+        from orchestra.providers.claude import ClaudeProvider
 
         provider = ClaudeProvider()
         original = ClaudeProvider.detect
@@ -255,7 +234,7 @@ class TestNothingRanIsNotAFailureToReport(IsolatedCase):
         self.assertFalse(result.usage.measured)
 
     def test_a_run_that_reached_the_cli_is_marked_invoked(self):
-        from orchestrator.providers import get_provider
+        from orchestra.providers import get_provider
 
         result = get_provider("mock").run("prompt", "review", self.project)
         self.assertTrue(result.invoked)
@@ -591,212 +570,6 @@ class TestTheAccountSurvivesAReset(IsolatedCase):
 
         fresh["tokens"]["by_stage"]["architect"]["input_tokens"] = 999
         self.assertEqual(old["tokens"]["by_stage"]["architect"]["input_tokens"], 100)
-
-
-# --------------------------------------------------------------------------- cli
-
-
-class TestTokensCommand(IsolatedCase):
-    def setUp(self):
-        super().setUp()
-        run_cli("config", "setup", "--defaults")
-        run_cli("config", "set", "implementer.provider", "mock")
-        run_cli("config", "set", "implementer.model.family", "large")
-
-    def test_nothing_recorded_says_so(self):
-        code, out, _ = run_cli("tokens", "show")
-        self.assertEqual(code, 0)
-        self.assertIn("No delegated runs", out)
-
-    def test_a_run_lands_in_the_account(self):
-        run_cli("run", "implementer", "--prompt", "go")
-        code, out, _ = run_cli("tokens", "show")
-        self.assertEqual(code, 0)
-        self.assertIn("implementer", out)
-        payload = json.loads(run_cli("tokens", "show", "--json")[1])
-        self.assertEqual(payload["by_stage"]["implementer"]["runs"], 1)
-        self.assertGreater(payload["totals"]["billed_tokens"], 0)
-
-    def test_the_cost_column_says_when_it_is_a_floor(self):
-        """The tokens can be complete while the money is not, and the two
-        caveats are different sentences."""
-        book = ledger_mod.Ledger(self.cli_workspace(), dict(ledger_mod.DEFAULT_BUDGETS))
-        book.record_usage("review", Usage(source="t", input_tokens=100).to_dict())
-        _, out, _ = run_cli("tokens", "show")
-        self.assertIn("no cost", out)
-        self.assertNotIn("reported no usage", out)
-
-    def test_the_prompt_we_composed_is_counted_separately(self):
-        """It is the only part of the input this repository can shorten."""
-        run_cli("run", "implementer", "--prompt", "a prompt of a known length")
-        payload = json.loads(run_cli("tokens", "show", "--json")[1])
-        self.assertEqual(
-            payload["by_stage"]["implementer"]["prompt_chars"], len("a prompt of a known length")
-        )
-
-    def test_a_failed_run_is_still_recorded(self):
-        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "1"
-        self.assertEqual(run_cli("run", "implementer", "--prompt", "go")[0], 1)
-        payload = json.loads(run_cli("tokens", "show", "--json")[1])
-        self.assertEqual(payload["by_stage"]["implementer"]["runs"], 1)
-        # The mock fails without reporting anything, which is exactly the case
-        # that must not read as a free run.
-        self.assertEqual(payload["by_stage"]["implementer"]["measured_runs"], 0)
-        self.assertFalse(payload["complete"])
-
-    def test_an_incomplete_account_says_the_totals_are_a_floor(self):
-        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "1"
-        run_cli("run", "implementer", "--prompt", "go")
-        _, out, _ = run_cli("tokens", "show")
-        self.assertIn("floor", out)
-
-    def test_a_run_that_never_started_a_cli_is_not_in_the_account(self):
-        """A failed run is recorded because it spent something. A run that
-        never started one spent nothing, and counting it as unreported would
-        make the account call itself a floor over a run with nothing to
-        report."""
-        run_cli("config", "set", "implementer.model.family", "unresolvable")
-        self.assertEqual(run_cli("run", "implementer", "--prompt", "go")[0], 2)
-        payload = json.loads(run_cli("tokens", "show", "--json")[1])
-        self.assertEqual(payload["totals"]["runs"], 0)
-
-    def test_a_real_run_alongside_one_that_never_started_stays_complete(self):
-        """The "totals are a floor" caveat must fire on missing data, not on
-        a run there was never any data for."""
-        run_cli("run", "implementer", "--prompt", "go")
-        run_cli("config", "set", "implementer.model.family", "unresolvable")
-        run_cli("run", "implementer", "--prompt", "go")
-        payload = json.loads(run_cli("tokens", "show", "--json")[1])
-        self.assertEqual(payload["totals"]["runs"], 1)
-        self.assertTrue(payload["complete"])
-
-    def test_a_measured_zero_prints_zero_and_an_unreported_run_prints_a_dash(self):
-        """The two columns the existing `num()` could not render: it prints `-`
-        for a zero, which is right for tokens -- a run that billed nothing did
-        not happen -- and wrong for a reviewer that opened no files."""
-        book = ledger_mod.Ledger(self.cli_workspace(), dict(ledger_mod.DEFAULT_BUDGETS))
-        book.record_usage(
-            "review",
-            Usage(source="claude", input_tokens=10, tool_uses=0, tool_output_chars=0).to_dict(),
-        )
-        book.record_usage("implementer", Usage(source="codex", input_tokens=10).to_dict())
-        _, out, _ = run_cli("tokens", "show")
-        self.assertEqual(_row(out, "review")[-2:], ["0", "0"])
-        self.assertEqual(_row(out, "implementer")[-2:], ["-", "-"])
-
-    def test_the_footer_says_how_many_runs_the_tool_columns_cover(self):
-        book = ledger_mod.Ledger(self.cli_workspace(), dict(ledger_mod.DEFAULT_BUDGETS))
-        book.record_usage("review", Usage(source="claude", tool_uses=4, tool_output_chars=80).to_dict())
-        book.record_usage("review", Usage(source="codex", input_tokens=10).to_dict())
-        _, out, _ = run_cli("tokens", "show")
-        self.assertIn("1 of 2 run(s) reported no tool activity", out)
-        self.assertIn("not source read", out)
-
-    def test_an_account_without_tool_reported_runs_is_shown_as_no_tool_activity(self):
-        book = ledger_mod.Ledger(self.cli_workspace(), dict(ledger_mod.DEFAULT_BUDGETS))
-        book.record_usage("review", Usage(source="claude", tool_uses=4).to_dict())
-        state = self.cli_workspace().read_state()
-        del state["ledger"]["tokens"]["by_stage"]["review"]["tool_reported_runs"]
-        self.cli_workspace().write_state(state)
-        _, out, _ = run_cli("tokens", "show")
-        self.assertEqual(_row(out, "review")[-2:], ["-", "-"])
-        self.assertIn("1 of 1 run(s) reported no tool activity", out)
-        self.assertNotIn("predate tool counting", out)
-        payload = json.loads(run_cli("tokens", "show", "--json")[1])
-        for account in (payload["totals"], payload["by_stage"]["review"]):
-            for key in ("tool_unknown_runs", "priced_known", "tool_known"):
-                self.assertNotIn(key, account)
-
-    def test_a_real_run_through_the_pipeline_reports_its_tools(self):
-        run_cli("run", "implementer", "--prompt", "go")
-        payload = json.loads(run_cli("tokens", "show", "--json")[1])
-        account = payload["by_stage"]["implementer"]
-        self.assertEqual(account["tool_reported_runs"], 1)
-        self.assertEqual(account["tool_uses"], 0)
-
-    def test_status_reports_the_account_without_acting_on_it(self):
-        run_cli("run", "implementer", "--prompt", "go")
-        payload = json.loads(run_cli("status", "--json")[1])
-        self.assertGreater(payload["tokens"]["totals"]["billed_tokens"], 0)
-        # Cost is reported, never enforced: it may not change the verdict.
-        self.assertEqual(payload["verdict"], "continue")
-
-    def test_summary_shows_what_the_workflow_spent(self):
-        run_cli("run", "implementer", "--prompt", "go")
-        code, out, _ = run_cli("summary")
-        self.assertEqual(code, 0)
-        self.assertIn("Tokens:", out)
-
-
-@unittest.skipUnless(has_git(), "git is required for review snapshots")
-class TestReviewAccounting(IsolatedCase):
-    """Reviewers are the most duplicated cost in the pipeline: same diff, once
-    per reviewer, once per round. Their accounting is per reviewer for that
-    reason -- a per-round total cannot show which reviewer to drop."""
-
-    def setUp(self):
-        super().setUp()
-        self.init_git_repo()
-        self.write("app.py", "def add(a, b):\n    return a + b\n")
-        self.commit_all("init")
-        self.write("app.py", "def add(a, b):\n    return a - b\n")
-
-        mock_dir = os.path.join(self.tmp, "mock")
-        os.makedirs(mock_dir)
-        with open(os.path.join(mock_dir, "review.txt"), "w", encoding="utf-8") as handle:
-            handle.write(FINDING)
-        os.environ["DEV_ORCHESTRA_MOCK_DIR"] = mock_dir
-
-        run_cli("config", "setup", "--defaults")
-        run_cli("reviewer", "remove", "claude-general")
-        run_cli("reviewer", "remove", "codex-general")
-        run_cli("reviewer", "remove", "claude-security")
-        run_cli("reviewer", "remove", "claude-test")
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m1", "--role", "general")
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m2", "--role", "security")
-        # The duplication is the subject here, so keep both reviewers: at
-        # `balanced` a change this small is reduced to one, which is the point
-        # of that setting and the end of this measurement.
-        run_cli("config", "set", "optimization.level", "quality")
-
-    def test_every_reviewer_is_accounted_for_by_name(self):
-        run_cli("review", "snapshot")
-        self.assertEqual(run_cli("review", "run")[0], 0)
-        payload = json.loads(run_cli("tokens", "show", "--json")[1])
-        self.assertEqual(payload["by_stage"]["review"]["runs"], 2)
-        self.assertEqual(sorted(payload["by_label"]), ["m1", "m2"])
-        for label in ("m1", "m2"):
-            self.assertGreater(payload["by_label"][label]["input_tokens"], 0)
-
-    def test_the_diff_is_charged_once_per_reviewer(self):
-        """The duplication this measures is the point of measuring it."""
-        run_cli("review", "snapshot")
-        run_cli("review", "run")
-        payload = json.loads(run_cli("tokens", "show", "--json")[1])
-        stage = payload["by_stage"]["review"]["prompt_chars"]
-        one = payload["by_label"]["m1"]["prompt_chars"]
-        self.assertGreater(one, 0)
-        # Two reviewers, two near-identical prompts: the stage total is about
-        # twice one reviewer's, and that ratio is the cost of independence.
-        self.assertGreater(stage, one * 1.5)
-
-    def test_a_reviewer_that_failed_still_appears(self):
-        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "m2"
-        run_cli("review", "snapshot")
-        run_cli("review", "run")
-        payload = json.loads(run_cli("tokens", "show", "--json")[1])
-        self.assertEqual(sorted(payload["by_label"]), ["m1", "m2"])
-        self.assertEqual(payload["by_label"]["m2"]["runs"], 1)
-
-    def test_a_second_round_adds_to_the_account_rather_than_replacing_it(self):
-        run_cli("review", "snapshot")
-        run_cli("review", "run")
-        first = json.loads(run_cli("tokens", "show", "--json")[1])["by_stage"]["review"]["runs"]
-        self.write("app.py", "def add(a, b):\n    return b - a\n")
-        run_cli("review", "snapshot")
-        run_cli("review", "run")
-        second = json.loads(run_cli("tokens", "show", "--json")[1])["by_stage"]["review"]["runs"]
-        self.assertEqual((first, second), (2, 4))
 
 
 if __name__ == "__main__":

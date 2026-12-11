@@ -65,11 +65,11 @@ from typing import Any, Dict, List, Optional, Tuple, cast
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from orchestrator import config as config_mod
-from orchestrator import verified
-from orchestrator import workspace as ws
-from orchestrator.cli_common import tolerate_console_encoding
-from orchestrator.providers import (
+from orchestra import config as config_mod
+from orchestra import verified
+from orchestra import workspace as ws
+from orchestra.console import tolerate_console_encoding
+from orchestra.providers import (
     MODE_IMPLEMENT,
     MODE_PLAN,
     MODE_REVIEW,
@@ -1059,7 +1059,7 @@ def record_resume(
         path = verified.record_pass(name, version, mechanism, ok_checks, model, root)
     except verified.VerifiedRecordError:
         detail = (
-            "the verification record would land inside this checkout (DEV_ORCHESTRA_HOME); nothing recorded"
+            "the verification record would land inside this checkout (DEV_ORCHESTRA2_HOME); nothing recorded"
         )
         return [Check(name, label, False, detail)]
     check = Check(name, label, True, "recorded %s in %s" % (version, config_mod.shown_location(path)))
@@ -1094,7 +1094,7 @@ def record_smoke(name: str, version: str, checks: List[Check]) -> List[Check]:
         verified.record_smoke(name, version, failed, skipped, checkout_root(), observed=observed or None)
     except verified.VerifiedRecordError:
         detail = (
-            "the live-check record would land inside this checkout (DEV_ORCHESTRA_HOME); nothing recorded"
+            "the live-check record would land inside this checkout (DEV_ORCHESTRA2_HOME); nothing recorded"
         )
         return [Check(name, label, False, detail)]
     except OSError as exc:

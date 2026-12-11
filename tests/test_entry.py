@@ -1,0 +1,96 @@
+"""The 2.0 entry: ``--version``, the worker, and nothing else until T2 (N13)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import unittest
+
+from helpers import SCRIPTS_DIR, IsolatedCase, blocker_bootstrap, load_entry, run_entry
+
+from orchestra import __version__
+
+ENTRY = os.path.join(SCRIPTS_DIR, "dev_orchestra2.py")
+
+#: What a 1.x user may still type; every one is refused with the same note.
+ONE_X_COMMANDS = (
+    ("doctor",),
+    ("doctor", "--fast", "--json"),
+    ("run", "architect", "--prompt-file", "p.md"),
+    ("review", "run"),
+    ("review", "snapshot"),
+    ("config", "show"),
+    ("config", "set", "language.reply", "ja"),
+    ("hooks", "install"),
+    ("status",),
+    ("jobs", "wait"),
+    ("units", "merge", "a"),
+    ("project", "list"),
+    ("--json", "status"),
+    ("--help",),
+    ("-h",),
+    ("--version", "extra"),
+    (),
+)
+
+
+class TestTheEntry(IsolatedCase):
+    def test_version(self):
+        self.assertEqual(__version__, "2.0.0.dev0")
+        code, out, err = run_entry("--version")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.strip(), "dev-orchestra2 2.0.0.dev0")
+
+    def test_every_1x_command_exits_2_and_writes_nothing(self):
+        before = sorted(os.listdir(self.project))
+        for argv in ONE_X_COMMANDS:
+            with self.subTest(argv=argv):
+                code, out, err = run_entry(*argv)
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertIn(load_entry().UNDER_DEVELOPMENT, err)
+        self.assertEqual(sorted(os.listdir(self.project)), before)
+
+    def test_the_worker_is_routed_to_the_worker(self):
+        code, _, err = run_entry("__worker", "--job-file", os.path.join(self.tmp, "absent.json"))
+        self.assertEqual(code, 2)
+        self.assertIn("worker:", err)
+        self.assertNotIn(load_entry().UNDER_DEVELOPMENT, err)
+
+
+class TestAsAProcess(IsolatedCase):
+    def run_script(self, *argv: str, prelude: str = "") -> subprocess.CompletedProcess:
+        code = (
+            blocker_bootstrap()
+            + prelude
+            + (
+                "import runpy, sys\nsys.argv = [%r, *%r]\nrunpy.run_path(%r, run_name='__main__')\n"
+                % (ENTRY, list(argv), ENTRY)
+            )
+        )
+        return subprocess.run(
+            [sys.executable, "-I", "-c", code], capture_output=True, text=True, cwd=self.project, timeout=60
+        )
+
+    def test_version_from_a_fresh_interpreter_with_the_old_package_blocked(self):
+        result = self.run_script("--version")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "dev-orchestra2 2.0.0.dev0")
+
+    def test_a_1x_command_exits_2(self):
+        result = self.run_script("doctor")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("under development", result.stderr)
+
+    def test_python_below_3_11_is_refused_before_the_package_is_read(self):
+        result = self.run_script(
+            "--version", prelude="import sys\nsys.version_info = (3, 10, 14, 'final', 0)\n"
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("needs Python 3.11 or later; this is Python 3.10", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

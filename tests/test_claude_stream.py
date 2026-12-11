@@ -17,13 +17,13 @@ from typing import Any, ClassVar, Dict
 
 from helpers import CLAUDE_HELP, IsolatedCase, count_decoding, fixture_text, present, usage_dict
 
-from orchestrator import execution
-from orchestrator.execution import ExecOutcome
-from orchestrator.providers import agy as agy_module
-from orchestrator.providers import base
-from orchestrator.providers import claude as claude_module
-from orchestrator.providers import codex as codex_module
-from orchestrator.providers.claude import (
+from orchestra import execution
+from orchestra.execution import ExecOutcome
+from orchestra.providers import agy as agy_module
+from orchestra.providers import base
+from orchestra.providers import claude as claude_module
+from orchestra.providers import codex as codex_module
+from orchestra.providers.claude import (
     ClaudeProvider,
     parse_stream_json,
     parse_stream_tools,
