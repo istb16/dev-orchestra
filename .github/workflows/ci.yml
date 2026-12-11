@@ -143,5 +143,5 @@ jobs:
           python-version: "3.11"
       - name: The entry prints its version
         run: |
-          python scripts/dev_orchestra.py --version
+          python scripts/dev_orchestra2.py --version
           ./bin/dev-orchestra2 --version

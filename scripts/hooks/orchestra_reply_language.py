@@ -17,7 +17,7 @@ import sys
 def main(argv: list) -> int:
     try:
         # -I leaves the script's own directory off sys.path; the package is
-        # one level up, next to dev_orchestra.py.
+        # one level up, next to dev_orchestra2.py.
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         from orchestra import reply_language
 

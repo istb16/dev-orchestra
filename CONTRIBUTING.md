@@ -8,7 +8,7 @@ most of them exist to keep it working as the underlying CLIs change.
 `main` is dev-orchestra 2.0, under development. It is not installable: the
 plugin manifests, the skill and the installers are gone from it until 2.0
 brings them back. The package is `scripts/orchestra/`, the entry is
-`python scripts/dev_orchestra.py` (or `bin/dev-orchestra2`), and until the
+`python scripts/dev_orchestra2.py` (or `bin/dev-orchestra2`), and until the
 stage commands arrive it knows only `--version`. 2.0 keeps its own config
 home (`dev-orchestra2`, moved by `DEV_ORCHESTRA2_HOME`; the global file is
 named by `DEV_ORCHESTRA2_CONFIG`), its own hook relay and its own settings
@@ -41,7 +41,7 @@ git clone https://github.com/istb16/dev-orchestra.git
 cd dev-orchestra
 git switch main
 python -m unittest discover -s tests -t tests
-python scripts/dev_orchestra.py --version
+python scripts/dev_orchestra2.py --version
 ```
 
 No dependencies to install. Python 3.11+ and `git` are enough. Commands here
@@ -228,7 +228,7 @@ keeps where is under "1.x only" below.
 
 | Change | Location |
 | --- | --- |
-| The entry (`--version`, and the commands as they arrive) | `scripts/dev_orchestra.py`; `bin/dev-orchestra2` and `bin/dev-orchestra2.ps1` find a Python and run it |
+| The entry (`--version`, and the commands as they arrive) | `scripts/dev_orchestra2.py`; `bin/dev-orchestra2` and `bin/dev-orchestra2.ps1` find a Python and run it |
 | The name 2.0 is run as | `PROGRAM` in `scripts/orchestra/__init__.py`, which the entry, the worker and the hooks print |
 | Detached jobs and what the worker runs | `jobs.py`; the T1 worker, which runs reading modes only, in `worker.py` |
 | Console output that survives an unencodable character | `console.py` (`out`, `err`, `emit_json`) |

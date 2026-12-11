@@ -199,6 +199,8 @@ class TestEndToEnd(Hook2Case):
             ("Bash", "cd /r && /p/bin/dev-orchestra2 --version"),
             ("PowerShell", "& C:\\p\\bin\\dev-orchestra2.ps1 status"),
             ("PowerShell", "dev-orchestra2.ps1 doctor"),
+            ("Bash", "python scripts/dev_orchestra2.py --version"),
+            ("PowerShell", "& py C:\\p\\scripts\\dev_orchestra2.py --version"),
         ):
             with self.subTest(command=command):
                 self.ran(tool, command)
@@ -215,6 +217,8 @@ class TestEndToEnd(Hook2Case):
             ("PowerShell", "& C:\\p\\bin\\dev-orchestra.ps1 status"),
             ("Bash", "dev-orchestra20 doctor"),
             ("Bash", "python scripts/dev_orchestra.py --version"),
+            ("Bash", "python scripts/dev_orchestra20.py --version"),
+            ("Bash", "cat scripts/dev_orchestra2.py"),
             ("Bash", "python ../dev-orchestra2/tests/run_parallel.py"),
         ):
             with self.subTest(command=command):

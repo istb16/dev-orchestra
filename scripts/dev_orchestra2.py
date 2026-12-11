@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Entry point of dev-orchestra 2.0, under development on main.
 
-Runnable directly (``python scripts/dev_orchestra.py --version``) without
+Runnable directly (``python scripts/dev_orchestra2.py --version``) without
 installing anything: it puts its own directory on ``sys.path`` first. Until
 the stage commands arrive (T2) it knows two things: ``--version``, and the
 ``__worker`` a detached job is started with. Everything else exits 2.

@@ -64,7 +64,7 @@ class TestTheEntryPointChecksTheVersion(unittest.TestCase):
     run directly: an interpreter older than 3.11 has to be turned away by name
     before the package is imported, not by a syntax error inside it."""
 
-    ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra.py")
+    ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra2.py")
 
     def run_as(self, version):
         import io
@@ -86,7 +86,7 @@ class TestTheEntryPointChecksTheVersion(unittest.TestCase):
     def test_the_check_is_written_for_an_older_parser(self):
         """No syntax newer than the check itself, above it: the point is to be
         read by the interpreter it refuses."""
-        source = read("scripts/dev_orchestra.py")
+        source = read("scripts/dev_orchestra2.py")
         head = source[: source.index("sys.path.insert")]
         self.assertNotIn('f"', head)
         self.assertNotIn(":=", head)
@@ -183,7 +183,7 @@ class TestWhatWeTellOtherPeopleToType(unittest.TestCase):
 class TestTheBytecodeCache(unittest.TestCase):
     """A host that turns bytecode writing off still gets its modules cached, elsewhere."""
 
-    ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra.py")
+    ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra2.py")
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="devorchestra-pyc-")

@@ -154,6 +154,20 @@ class TestItRunsItsJob(WorkerCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.recorded(job)["status"], "succeeded")
 
+    def test_a_second_job_file_writes_nothing(self):
+        """Two ``--job-file``: argparse would take the last, the lock the first."""
+        job, argv = self.job()
+        job_file = jobs_mod.job_path(self.workspace, job["id"])
+        argv = [*argv, "--job-file", job_file]
+        jobs_mod.write_job(self.workspace, dict(job, command=list(argv)))
+        with open(job_file, "rb") as handle:
+            raw = handle.read()
+        code, err = self.run_worker(argv)
+        self.assertEqual(code, 2)
+        self.assertIn("nothing was written", err)
+        with open(job_file, "rb") as handle:
+            self.assertEqual(handle.read(), raw)
+
     def test_the_runs_warnings_are_recorded_with_its_outcome(self):
         def run(*_a: Any, **_k: Any):
             sink = activity.current()

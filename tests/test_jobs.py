@@ -821,6 +821,18 @@ class TestStartRecordsWhatTheWorkerCannotKnow(JobCase):
         assert found is not None
         self.assertEqual((found.container, found.workflow), (plain.container, ""))
 
+    def test_a_record_without_a_container_is_found_in_the_configured_one(self):
+        root = self.workspace.root
+        configured = os.path.join(root, "work")
+        legacy = {"id": "architect-old", "stage": "architect"}
+        in_configured = ws.Workspace(root, configured, "old-flow")
+        containers = [ws.Workspace(root).container, configured]
+        job_file = jobs_mod.job_path(in_configured, "architect-old")
+        with mock.patch.object(jobs_mod, "_containers_of", return_value=containers):
+            found = jobs_mod.workspace_of(job_file, dict(legacy), root)
+        assert found is not None
+        self.assertEqual((found.container, found.workflow), (configured, "old-flow"))
+
     def test_the_workflow_directory_a_job_makes_first_carries_the_marker(self):
         fresh = ws.Workspace(self.workspace.root, workflow="made-by-a-job")
         with spawning(_Spawned):

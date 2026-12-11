@@ -563,12 +563,12 @@ def run_entry(*argv: str) -> Tuple[int, str, str]:
 
 
 def load_entry() -> ModuleType:
-    """``scripts/dev_orchestra.py`` as a module, loaded once."""
+    """``scripts/dev_orchestra2.py`` as a module, loaded once."""
     loaded = sys.modules.get("dev_orchestra_entry")
     if loaded is not None:
         return loaded
     spec = importlib.util.spec_from_file_location(
-        "dev_orchestra_entry", os.path.join(SCRIPTS_DIR, "dev_orchestra.py")
+        "dev_orchestra_entry", os.path.join(SCRIPTS_DIR, "dev_orchestra2.py")
     )
     if spec is None or spec.loader is None:
         raise ImportError("cannot load the entry")

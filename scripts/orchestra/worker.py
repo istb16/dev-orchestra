@@ -1,6 +1,6 @@
 """The T1 worker: one read-only provider run for a job :func:`jobs.start` recorded.
 
-Started as ``dev_orchestra.py __worker --mode plan|review --provider P --model F
+Started as ``dev_orchestra2.py __worker --mode plan|review --provider P --model F
 --prompt-file <PROMPT_FILE> --job-file <JOB_FILE>`` in the workspace root, the
 argv the caller handed to :func:`jobs.start`. It runs reading modes only:
 writing roles stay refused until the stage runner of T2.
@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import argparse
 import os
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from . import PROGRAM, activity, execution_tree
 from . import jobs as jobs_mod
@@ -77,13 +77,18 @@ def _same_path(a: str, b: str) -> bool:
 
 
 def _job_file_arg(argv: Sequence[str]) -> Optional[str]:
-    """The value of ``--job-file``, read before anything else is trusted."""
+    """The value of ``--job-file``, read before anything else is trusted.
+
+    None unless it is given exactly once: argparse would take the last of
+    two, and the file locked and marked must be the one the arguments name.
+    """
+    found: List[str] = []
     for index, word in enumerate(argv):
         if word == "--job-file" and index + 1 < len(argv):
-            return argv[index + 1]
-        if word.startswith("--job-file="):
-            return word.split("=", 1)[1]
-    return None
+            found.append(argv[index + 1])
+        elif word.startswith("--job-file="):
+            found.append(word.split("=", 1)[1])
+    return found[0] if len(found) == 1 else None
 
 
 def check(argv: Sequence[str], job: Dict[str, Any], workspace: ws.Workspace) -> argparse.Namespace:

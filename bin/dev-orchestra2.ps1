@@ -9,12 +9,12 @@
 [CmdletBinding()]
 param(
     [Parameter(ValueFromRemainingArguments = $true)]
-    [string[]]$Args
+    [string[]]$Rest
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$entry = Join-Path $root 'scripts/dev_orchestra.py'
+$entry = Join-Path $root 'scripts/dev_orchestra2.py'
 
 # `python` before `python3` here, which is the opposite of the POSIX
 # wrapper: on Windows a `python3` on PATH is usually the Store's app execution
@@ -40,5 +40,5 @@ if (-not $python) {
     exit 127
 }
 
-& $python $entry @Args
+& $python $entry @Rest
 exit $LASTEXITCODE

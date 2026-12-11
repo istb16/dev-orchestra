@@ -81,10 +81,10 @@ def workspace_of(job_file: str, job: Dict[str, Any], root: str) -> Optional[ws.W
     configuration resolves to (:func:`_containers_of`). A record that names
     another container, as a job of another repository does, is refused, and
     so is one without a container (written before it was kept) when its file
-    is not in such a container. The workflow is the recorded one, or for an
-    old record the one its directory names. Only ``<id>.json`` directly in
-    that workspace's :func:`jobs_dir`, with the id the record holds, is a
-    job of it.
+    is not in such a container. A record without a container is tried in
+    each of them. The workflow is the recorded one, or for an old record the
+    one its directory names. Only ``<id>.json`` directly in that workspace's
+    :func:`jobs_dir`, with the id the record holds, is a job of it.
     """
     if not job_file or not job_file.endswith(".json"):
         return None
@@ -94,11 +94,20 @@ def workspace_of(job_file: str, job: Dict[str, Any], root: str) -> Optional[ws.W
     allowed = _containers_of(root)
     container = job.get("container")
     if container is None:
-        container = allowed[0]
+        for each in allowed:
+            found = _workspace_in(directory, job, root, each)
+            if found is not None:
+                return found
+        return None
     if not isinstance(container, str) or not os.path.isabs(container):
         return None
     if not any(_same_path(container, each) for each in allowed):
         return None
+    return _workspace_in(directory, job, root, container)
+
+
+def _workspace_in(directory: str, job: Dict[str, Any], root: str, container: str) -> Optional[ws.Workspace]:
+    """The workspace of ``root`` in ``container`` whose jobs directory is ``directory``, or None."""
     workflow = job.get("workflow")
     if workflow is None:
         parent = os.path.dirname(directory)
@@ -428,7 +437,7 @@ def start(
 
 
 def _entry_point() -> str:
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dev_orchestra.py")
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dev_orchestra2.py")
 
 
 #: The longest a wait sleeps between polls while ``until`` watches the jobs:

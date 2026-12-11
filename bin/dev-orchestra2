@@ -21,7 +21,7 @@ root=$(dirname -- "$here")
 for candidate in python3 python; do
   if command -v "$candidate" >/dev/null 2>&1 &&
     "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
-    exec "$candidate" "$root/scripts/dev_orchestra.py" "$@"
+    exec "$candidate" "$root/scripts/dev_orchestra2.py" "$@"
   fi
 done
 

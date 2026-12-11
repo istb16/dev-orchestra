@@ -18,7 +18,7 @@ SCANNED = (
     os.path.join(SCRIPTS_DIR, "orchestra"),
     os.path.join(REPO_ROOT, "tests"),
     os.path.join(SCRIPTS_DIR, "hooks"),
-    os.path.join(SCRIPTS_DIR, "dev_orchestra.py"),
+    os.path.join(SCRIPTS_DIR, "dev_orchestra2.py"),
     os.path.join(SCRIPTS_DIR, "smoke_live.py"),
 )
 
@@ -250,7 +250,7 @@ def _grouped(found: List[str]) -> str:
 PACKAGE_SOURCES = (
     os.path.join(SCRIPTS_DIR, "orchestra"),
     os.path.join(SCRIPTS_DIR, "hooks"),
-    os.path.join(SCRIPTS_DIR, "dev_orchestra.py"),
+    os.path.join(SCRIPTS_DIR, "dev_orchestra2.py"),
 )
 
 #: A command of 1.x written out, as a message would tell the user to run it:

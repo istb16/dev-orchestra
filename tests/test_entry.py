@@ -11,7 +11,7 @@ from helpers import SCRIPTS_DIR, IsolatedCase, blocker_bootstrap, load_entry, ru
 
 from orchestra import __version__
 
-ENTRY = os.path.join(SCRIPTS_DIR, "dev_orchestra.py")
+ENTRY = os.path.join(SCRIPTS_DIR, "dev_orchestra2.py")
 
 #: What a 1.x user may still type; every one is refused with the same note.
 ONE_X_COMMANDS = (

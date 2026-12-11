@@ -624,16 +624,17 @@ SCOPE_SCAN_BYTES = 64 * 1024 * 1024
 REPLY_TAIL_BYTES = 256 * 1024
 REPLY_TAIL_MAX_BYTES = 4 * 1024 * 1024
 
-_MARKERS = (b"dev-orchestra2",)
+_MARKERS = (b"dev-orchestra2", b"dev_orchestra2")
 _SHELL_TOOLS = ("Bash", "PowerShell")
 #: A line holding a marker is parsed only if it also names a shell tool, the
 #: one shape ``_marks_session`` accepts: every entry carries ``cwd``, so in a
 #: checkout whose path names the tool the bare name is on every line.
 _RE_CANDIDATE_LINE = re.compile(rb'"(?:%s)"' % b"|".join(name.encode("ascii") for name in _SHELL_TOOLS))
-#: The 2.0 command: ``bin/dev-orchestra2``, its ``.ps1``, or ``dev-orchestra2``
-#: on PATH. Not ``dev_orchestra.py``, which is 1.x's entry's name as well, and
-#: not a path through a directory of that name (``../dev-orchestra2/x.py``).
-_CLI = r"(?<![\w.-])dev-orchestra2(?:\.ps1)?(?![\w.\\/-])"
+#: The 2.0 command: ``bin/dev-orchestra2``, its ``.ps1``, ``dev-orchestra2``
+#: on PATH, or the entry ``scripts/dev_orchestra2.py`` run directly. Not
+#: ``dev_orchestra.py``, which is 1.x's entry, and not a path through a
+#: directory of that name (``../dev-orchestra2/x.py``).
+_CLI = r"(?<![\w.-])(?:dev-orchestra2(?:\.ps1)?|dev_orchestra2\.py)(?![\w.\\/-])"
 _INTERPRETER = r"(?:python[\d.]*|py|sh|bash|zsh|pwsh|powershell)(?:\.exe)?"
 #: The CLI as the command a shell runs: first in the line or after ``;``,
 #: ``&``, ``|`` or ``(``, past any ``NAME=value`` and an interpreter with its
