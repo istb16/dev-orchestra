@@ -458,7 +458,7 @@ class TestFileKinds(MergeCase):
         def vendor_is_a_link(path: str) -> bool:
             # The working tree's vendor only: theirs/vendor, where the unit's
             # version is kept, is a real directory.
-            return os.path.normcase(path) == vendor or real(path)
+            return os.path.normcase(os.path.realpath(path)) == vendor or real(path)
 
         with mock.patch.object(ws, "is_link", vendor_is_a_link):
             self.assertEqual(len(self.conflicts(self.merge("two"))), 1)

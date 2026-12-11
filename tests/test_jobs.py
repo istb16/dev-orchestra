@@ -747,9 +747,14 @@ class TestStartRecordsWhatTheWorkerCannotKnow(JobCase):
         self.assertIsNone(self.start()["timeout_seconds"])
 
     def test_the_cwd_is_recorded_absolute_and_defaults_to_the_root(self):
-        self.assertEqual(self.start()["cwd"], os.path.abspath(self.workspace.root))
+        # Recorded resolved: on macOS the temporary root is reached through /private.
+        root = os.path.realpath(self.workspace.root)
+        self.assertEqual(os.path.realpath(self.start()["cwd"]), root)
+        self.assertTrue(os.path.isabs(self.start()["cwd"]))
         os.chdir(self.workspace.root)
-        self.assertEqual(self.start(cwd=".")["cwd"], os.path.abspath(self.workspace.root))
+        recorded = self.start(cwd=".")["cwd"]
+        self.assertTrue(os.path.isabs(recorded))
+        self.assertEqual(os.path.realpath(recorded), root)
 
     def test_a_cwd_the_worker_would_refuse_is_refused_before_the_spawn(self):
         """The same rule the worker applies, raised here, where the caller still is (F12)."""
