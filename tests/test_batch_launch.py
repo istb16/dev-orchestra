@@ -17,9 +17,9 @@ from unittest import mock
 
 from helpers import IsolatedCase
 
-from orchestrator import execution, execution_launch
-from orchestrator.providers import base as provider_base
-from orchestrator.providers.claude import ClaudeProvider
+from orchestra import execution, execution_launch
+from orchestra.providers import base as provider_base
+from orchestra.providers.claude import ClaudeProvider
 
 NPM_SHIM = r"""@ECHO off
 GOTO start

@@ -28,8 +28,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from helpers import CLAUDE_HELP, IsolatedCase, usage_dict
 
-from orchestrator import execution, providers, verified
-from orchestrator.providers import base
+from orchestra import execution, providers, verified
+from orchestra.providers import base
 
 
 class _Completed:

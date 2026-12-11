@@ -7,8 +7,8 @@ from unittest import mock
 
 from helpers import IsolatedCase
 
-from orchestrator import miniyaml
-from orchestrator.miniyaml import _emit, _parse_node, _read_lines
+from orchestra import miniyaml
+from orchestra.miniyaml import _emit, _parse_node, _read_lines
 
 try:  # compared against where it is installed; the bundled parser is tested either way
     import yaml

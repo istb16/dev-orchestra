@@ -16,7 +16,7 @@ from unittest import mock
 
 from helpers import IsolatedCase, has_git
 
-from orchestrator import workspace as ws
+from orchestra import workspace as ws
 
 
 def tree_from_empty_index(root: str, excludes=()) -> str:

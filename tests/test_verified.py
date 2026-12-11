@@ -8,9 +8,9 @@ from unittest import mock
 
 from helpers import CLAUDE_HELP, IsolatedCase, present
 
-from orchestrator import config, verified
-from orchestrator import workspace as ws
-from orchestrator.providers.claude import READ_ONLY_MECHANISM, ClaudeProvider
+from orchestra import config, verified
+from orchestra import workspace as ws
+from orchestra.providers.claude import READ_ONLY_MECHANISM, ClaudeProvider
 
 VERSION = "1.0.0 (Claude Code)"
 MECHANISM = "--flags that hold it"
@@ -83,11 +83,11 @@ class TestRecordPath(IsolatedCase):
     def test_it_follows_the_config_home_only(self):
         self.assertTrue(verified.record_path("claude").startswith(config.global_config_dir()))
         other = os.path.join(self.tmp, "elsewhere")
-        os.environ["DEV_ORCHESTRA_HOME"] = other
+        os.environ["DEV_ORCHESTRA2_HOME"] = other
         expected = os.path.join(other, "verified", "claude-resume.json")
         self.assertEqual(verified.record_path("claude"), expected)
         before = verified.record_path("claude")
-        os.environ["DEV_ORCHESTRA_CONFIG"] = os.path.join(self.project, "config.yaml")
+        os.environ["DEV_ORCHESTRA2_CONFIG"] = os.path.join(self.project, "config.yaml")
         os.chdir(self.tmp)
         self.assertEqual(verified.record_path("claude"), before)
 
@@ -99,7 +99,7 @@ class TestOutside(IsolatedCase):
         self.assertFalse(verified.outside(os.path.join(self.project, "sub", "x.json"), self.project))
 
     def test_a_relative_home_resolves_inside(self):
-        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(".ai", "home")
+        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(".ai", "home")
         self.assertFalse(verified.outside(verified.record_path("claude"), self.project))
 
     def test_a_symlink_into_the_workspace_is_inside(self):
@@ -112,7 +112,7 @@ class TestOutside(IsolatedCase):
 
     def test_a_record_inside_is_neither_read_nor_written(self):
         record_pass(self.project)
-        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".ai", "home")
+        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
         with self.assertRaises(verified.VerifiedRecordError):
             record_pass(self.project)
         with self.assertRaises(verified.VerifiedRecordError):
@@ -175,7 +175,7 @@ class TestSmokeRecord(IsolatedCase):
 
     def test_a_record_inside_is_neither_read_nor_written(self):
         self.record(VERSION)
-        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".ai", "home")
+        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
         with self.assertRaises(verified.VerifiedRecordError):
             self.record(VERSION)
         self.assertFalse(os.path.exists(verified.smoke_record_path("claude")))
@@ -368,7 +368,7 @@ class TestResumeTrust(IsolatedCase):
         self.assert_newer(found, "2.1.285", "built-in")
 
     def test_a_record_inside_the_workspace_trusts_only_an_exact_built_in_version(self):
-        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".ai", "home")
+        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
         table = {"2.1.285": entry()}
         found = self.trust("2.1.285", table)
         self.assertEqual(found["status"], "passed")
@@ -396,7 +396,7 @@ class TestClaudeReadsTheRecord(IsolatedCase):
         inside = os.path.join(self.project, ".ai", "home")
         path = os.path.join(inside, "verified", "claude-resume.json")
         os.makedirs(os.path.dirname(path))
-        from orchestrator import workspace as ws
+        from orchestra import workspace as ws
 
         ws.write_json(
             path,
@@ -413,12 +413,12 @@ class TestClaudeReadsTheRecord(IsolatedCase):
                 "failed": {},
             },
         )
-        os.environ["DEV_ORCHESTRA_HOME"] = inside
+        os.environ["DEV_ORCHESTRA2_HOME"] = inside
         support = self.provider().resume_support(self.project)
         self.assertEqual(support["status"], "unverified")
         self.assertIn("inside the workspace", support["detail"])
 
-        os.environ["DEV_ORCHESTRA_HOME"] = self.config_home
+        os.environ["DEV_ORCHESTRA2_HOME"] = self.config_home
         record_pass(self.project, mechanism=READ_ONLY_MECHANISM)
         self.assertEqual(self.provider().resume_support(self.project)["status"], "verified")
 

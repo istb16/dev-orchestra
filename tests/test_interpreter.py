@@ -1,13 +1,11 @@
-"""Which Python the CLI is started with.
+"""Which Python the 2.0 entry is started with.
 
 Reported from real use: `python` is not a name every machine has. Recent Linux
 distributions and Homebrew install the interpreter as `python3` only, so
-anything that hardcodes `python` -- a wrapper, an installer's pointer block, a
-skill telling an agent what to type -- is a "command not found" there.
+anything that hardcodes `python` is a "command not found" there.
 
-The wrappers in `bin/` resolve the name themselves. Everything that *writes* or
-*prints* an invocation -- an installer's pointer block, the skill, the agent
-manifest -- has to agree with them, which is what these tests hold.
+The development wrappers in `bin/` resolve the name themselves, as the 1.x
+ones do, and the entry turns an interpreter older than 3.11 away by name.
 """
 
 from __future__ import annotations
@@ -22,9 +20,8 @@ import unittest
 
 from helpers import REPO_ROOT, present
 
-from orchestrator import miniyaml
-
-POSIX_WRAPPER = os.path.join(REPO_ROOT, "bin", "dev-orchestra")
+POSIX_WRAPPER = os.path.join(REPO_ROOT, "bin", "dev-orchestra2")
+WINDOWS_WRAPPER = "bin/dev-orchestra2.ps1"
 SH = shutil.which("sh")
 
 #: POSIX first tries the name that exists where only one of them does.
@@ -41,29 +38,24 @@ def read(relative):
 
 class TestTheWrappers(unittest.TestCase):
     def test_the_posix_wrapper_prefers_python3(self):
-        self.assertIn("for candidate in %s; do" % " ".join(POSIX_ORDER), read("bin/dev-orchestra"))
+        self.assertIn("for candidate in %s; do" % " ".join(POSIX_ORDER), read("bin/dev-orchestra2"))
 
     def test_the_windows_wrapper_avoids_the_store_alias_first(self):
         listed = ", ".join("'%s'" % name for name in WINDOWS_ORDER)
-        self.assertIn("foreach ($candidate in @(%s))" % listed, read("bin/dev-orchestra.ps1"))
+        self.assertIn("foreach ($candidate in @(%s))" % listed, read(WINDOWS_WRAPPER))
 
     def test_a_machine_with_no_interpreter_is_told_so(self):
         """Rather than a shell error naming a command nobody typed."""
-        for relative in ("bin/dev-orchestra", "bin/dev-orchestra.ps1"):
+        for relative in ("bin/dev-orchestra2", WINDOWS_WRAPPER):
             text = read(relative)
-            self.assertIn("no Python 3.11+ was found on PATH", text)
+            self.assertIn("dev-orchestra2: no Python 3.11+ was found on PATH", text)
             self.assertIn("127", text)
 
     def test_every_candidate_is_asked_its_version(self):
         """An older `python3` ahead of a newer `python` must not win just by
         being first -- the entry point would then refuse to run."""
         probe = "import sys; sys.exit(sys.version_info < (3, 11))"
-        for relative in (
-            "bin/dev-orchestra",
-            "bin/dev-orchestra.ps1",
-            "install/install.sh",
-            "install/install.ps1",
-        ):
+        for relative in ("bin/dev-orchestra2", WINDOWS_WRAPPER):
             self.assertIn(probe, read(relative), relative)
 
 
@@ -183,42 +175,9 @@ class TestThePosixWrapperPicks(unittest.TestCase):
 
 
 class TestWhatWeTellOtherPeopleToType(unittest.TestCase):
-    """An installer's pointer block and the skill are read by an agent, which
-    will type exactly what they say."""
-
-    def test_the_posix_installer_resolves_the_interpreter(self):
-        script = read("install/install.sh")
-        self.assertIn("for candidate in python3 python; do", script)
-        self.assertIn('"$python_cmd"', script)
-        self.assertNotIn("    printf '    python %s/scripts", script)
-
-    def test_the_windows_installer_resolves_the_interpreter(self):
-        script = read("install/install.ps1")
-        for name in WINDOWS_ORDER:
-            self.assertIn("'%s'" % name, script)
-        self.assertIn("\"    $PythonCmd '$([System.Management.Automation.Language.CodeGeneration]::", script)
-
-    def test_the_skill_names_the_fallback(self):
-        """It hands the agent one literal command line; the agent has no other
-        way to learn that the name differs on its machine."""
-        self.assertIn("python3", read("skills/dev-orchestra/SKILL.md"))
-
-    def test_the_agent_manifest_lists_the_candidates(self):
-        """The manifest is one list for every host, so it cannot encode both
-        orders -- it leads with the POSIX one and names the wrappers, which do
-        know which platform they are on."""
-        entrypoint = miniyaml.loads(read("agents/openai.yaml"))["entrypoint"]
-        self.assertEqual(entrypoint["command_candidates"][:2], list(POSIX_ORDER))
-        self.assertIn("py", entrypoint["command_candidates"])
-        self.assertTrue(entrypoint["wrappers"]["posix"].endswith("bin/dev-orchestra"))
-
     def test_both_readmes_mention_it(self):
         for relative in ("README.md", "README.ja.md"):
             self.assertIn("python3", read(relative), relative)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestTheBytecodeCache(unittest.TestCase):
@@ -244,7 +203,7 @@ class TestTheBytecodeCache(unittest.TestCase):
             name
             for _, _, files in os.walk(root)
             for name in files
-            if name.startswith("cli.") and name.endswith(".pyc")
+            if name.startswith("console.") and name.endswith(".pyc")
         ]
 
     def test_the_modules_are_cached_under_the_user_cache(self):
@@ -256,3 +215,7 @@ class TestTheBytecodeCache(unittest.TestCase):
         self.run_entry(PYTHONPYCACHEPREFIX=mine)
         self.assertTrue(self.compiled(mine))
         self.assertFalse(os.path.isdir(os.path.join(self.tmp, "dev-orchestra")))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,8 +33,8 @@ from helpers import (
     remove_link,
 )
 
-from orchestrator import execution
-from orchestrator.providers.claude import ClaudeProvider
+from orchestra import execution
+from orchestra.providers.claude import ClaudeProvider
 
 REFUSAL = "never start a real AI CLI"
 

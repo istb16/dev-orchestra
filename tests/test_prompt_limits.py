@@ -17,14 +17,12 @@ every field the parser reads, and the structure of the finding block.
 
 from __future__ import annotations
 
-import json
-import os
 import unittest
 
-from helpers import IsolatedCase, has_git, run_cli
+from helpers import IsolatedCase
 
-from orchestrator import config as config_mod
-from orchestrator import review as review_mod
+from orchestra import config as config_mod
+from orchestra import review as review_mod
 
 
 def reviewer(reviewer_id, role="general"):
@@ -262,89 +260,6 @@ class TestConfiguringTheCap(IsolatedCase):
 
     def test_a_string_is_rejected(self):
         self.assertTrue(any("max_findings" in p for p in self.check("6")), self.check("6"))
-
-
-@unittest.skipUnless(has_git(), "git is required")
-class TestTheCapInTheRunningPipeline(IsolatedCase):
-    def setUp(self):
-        super().setUp()
-        self.init_git_repo()
-        self.write("app.py", "def add(a, b):\n    return a + b\n")
-        self.commit_all("init")
-        self.write("app.py", "def add(a, b):\n    return a - b\n")
-
-        self.mock_dir = os.path.join(self.tmp, "mock")
-        os.makedirs(self.mock_dir)
-        self.respond("".join(finding(i) for i in range(1, 4)))
-        os.environ["DEV_ORCHESTRA_MOCK_DIR"] = self.mock_dir
-
-        run_cli("config", "setup", "--defaults")
-        run_cli("reviewer", "remove", "claude-general")
-        run_cli("reviewer", "remove", "codex-general")
-        run_cli("reviewer", "remove", "claude-security")
-        run_cli("reviewer", "remove", "claude-test")
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m1", "--role", "general")
-
-    def respond(self, body):
-        with open(os.path.join(self.mock_dir, "review.txt"), "w", encoding="utf-8") as handle:
-            handle.write(body)
-
-    def set_cap(self, value):
-        data = config_mod.load(self.project).data
-        data.setdefault("review", {})["max_findings"] = value
-        config_mod.write_config_file(config_mod.global_config_path(), data)
-
-    def test_the_configured_cap_is_what_the_reviewer_is_asked_for(self):
-        """Asserted through the mock's fail marker, which matches on the prompt
-        the provider actually received rather than one rebuilt by the test."""
-        self.set_cap(2)
-        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "Max 2 findings"
-        run_cli("review", "snapshot")
-        _, out, _ = run_cli("review", "run")
-        self.assertIn("0 successful, 1 failed", out)
-
-    def test_the_default_cap_is_not_silently_something_else(self):
-        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "Max %d findings" % review_mod.DEFAULT_MAX_FINDINGS
-        run_cli("review", "snapshot")
-        _, out, _ = run_cli("review", "run")
-        self.assertIn("0 successful, 1 failed", out)
-
-    def test_a_reviewer_over_the_cap_keeps_every_finding(self):
-        """The reviewer ignored the instruction. Dropping its extra findings to
-        enforce the number would be this layer deciding which bug to discard."""
-        self.set_cap(2)
-        run_cli("review", "snapshot")
-        code, _, _ = run_cli("review", "run")
-        self.assertEqual(code, 0)
-        data = json.loads(run_cli("review", "show", "--json")[1])
-        self.assertEqual(data["counts"]["findings_total"], 3)
-
-    def test_a_reviewer_over_the_cap_is_reported(self):
-        self.set_cap(2)
-        run_cli("review", "snapshot")
-        _, _, err = run_cli("review", "run")
-        self.assertIn("against a cap of 2", err)
-
-    def test_a_reviewer_within_the_cap_says_nothing(self):
-        self.set_cap(6)
-        run_cli("review", "snapshot")
-        _, _, err = run_cli("review", "run")
-        self.assertNotIn("cap of", err)
-
-    def test_no_cap_never_reports(self):
-        self.set_cap(0)
-        run_cli("review", "snapshot")
-        _, _, err = run_cli("review", "run")
-        self.assertNotIn("cap of", err)
-
-    def test_an_unset_cap_falls_back_to_the_default(self):
-        """``max_findings:`` with nothing after it passes validation and arrives
-        as None, which must not reach the ``>`` that reports an overshoot."""
-        self.set_cap(None)
-        run_cli("review", "snapshot")
-        code, _, err = run_cli("review", "run")
-        self.assertEqual(code, 0)
-        self.assertNotIn("cap of", err)
 
 
 if __name__ == "__main__":

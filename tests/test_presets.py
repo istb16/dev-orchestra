@@ -8,10 +8,10 @@ from typing import Any, List, Tuple
 
 from helpers import IsolatedCase, user_adapter_source
 
-from orchestrator import config as config_mod
-from orchestrator import doctor, optimization, presets
-from orchestrator import providers as providers_mod
-from orchestrator.providers import get_provider
+from orchestra import config as config_mod
+from orchestra import optimization, presets
+from orchestra import providers as providers_mod
+from orchestra.providers import get_provider
 
 BOTH = ["claude", "codex"]
 ENVIRONMENTS = {"both": BOTH, "claude": ["claude"], "codex": ["codex"], "neither": []}
@@ -417,6 +417,30 @@ class TestInstalledProviders(IsolatedCase):
         self.assertNotIn("mycli", config_mod.referenced_providers(loaded.data))
 
 
+class TestPresetHelpers(IsolatedCase):
+    """From test_suggest_roles.py, which left with 1.x (#461): the helpers are presets'."""
+
+    def test_suggestion_provider(self):
+        self.assertEqual(presets.suggestion_provider(["claude", "codex"]), "claude")
+        self.assertEqual(presets.suggestion_provider(["codex"]), "codex")
+        self.assertIsNone(presets.suggestion_provider(["agy"]))
+        self.assertIsNone(presets.suggestion_provider([]))
+
+    def test_a_user_adapter_that_may_take_a_seat(self):
+        declared = 'preset_family = "big"'
+        self.write_user_provider("seated", user_adapter_source("seated", declared, "verified"))
+        self.write_user_provider("writer", user_adapter_source("writer", declared))
+        self.load_user_providers()
+        self.assertEqual(presets.suggestion_provider(["agy", "writer", "seated"]), "seated")
+        self.assertIsNone(presets.suggestion_provider(["writer"]))
+        self.assertEqual(presets.cheap_family("seated"), "big")
+
+    def test_cheap_family(self):
+        self.assertEqual(presets.cheap_family("claude"), "sonnet")
+        self.assertEqual(presets.cheap_family("codex"), "recommended-coding")
+        self.assertEqual(presets.cheap_family("nobody"), config_mod.default_reviewer_family("nobody"))
+
+
 #: A declaration that opts in, with the family the minimal adapter resolves.
 OPTED_IN = 'preset_family = "default"\n'
 
@@ -447,11 +471,11 @@ class TestUserAdaptersInPresets(IsolatedCase):
     def adapter(self, attributes=OPTED_IN, enforcement=None, on_path=True):
         self.adapters(("mycli", attributes, enforcement), on_path=on_path)
 
-    def fit_line(self):
-        """The doctor report, and its ``Preset fitting:`` lines."""
-        report = doctor.collect(self.project, probe_models=False)
-        lines = [line for line in doctor.render(report).splitlines() if line.startswith("  Preset fitting:")]
-        return report, lines
+    def fit_line(self, name="mycli"):
+        """The fit of ``name``, and the ``Preset fitting:`` line its note makes."""
+        fit = presets.user_fit(get_provider(name))
+        lines = ["  Preset fitting: %s" % fit.note] if fit.note else []
+        return fit, lines
 
     def assert_write_roles_only(self, name="mycli", family="default"):
         self.assertEqual(presets.installed_providers(), [name])
@@ -500,14 +524,12 @@ class TestUserAdaptersInPresets(IsolatedCase):
                 data = config_mod.compose({"preset": preset}, {}, ["mycli"])[0]
                 self.assertEqual(config_mod.validate(data), [])
                 assert_resolves_offline(data)
-        report, lines = self.fit_line()
-        self.assertTrue(report["providers"]["mycli"]["preset_fit"]["seats"])
-        self.assertEqual(report["providers"]["mycli"]["preset_fit"]["family"], "default")
+        fitted, lines = self.fit_line()
+        self.assertTrue(fitted.seats)
+        self.assertEqual(fitted.family, "default")
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("takes the read-only roles and reviewer seats when neither Claude nor Codex", lines[0])
         self.assertIn("(read-only is partial)", lines[0])
-        rendered = doctor.render(report)
-        self.assertIn("  Read-only runs: enforced by --read-only; shell commands still run", rendered)
 
     def test_verified_is_as_good_as_partial(self):
         self.adapter(enforcement="verified")
@@ -549,12 +571,10 @@ class TestUserAdaptersInPresets(IsolatedCase):
         )
         self.adapter(attributes)
         self.assert_write_roles_only()
-        report, lines = self.fit_line()
+        _, lines = self.fit_line()
         self.assertIn("its read-only report is not static (static_enforcement = False)", lines[0])
-        # doctor --fast and the config warnings agree with the fit: the report
-        # is not a constant, so none of them asks it.
-        entry = report["providers"]["mycli"]
-        self.assertEqual(entry["read_only_enforcement"], {"status": "not-checked"})
+        # The config warnings agree with the fit: the report is not a
+        # constant, so they do not ask it.
         self.assertIsNone(providers_mod.warned_enforcement("mycli"))
 
     def test_a_static_report_may_be_any_mapping(self):
@@ -581,18 +601,10 @@ class TestUserAdaptersInPresets(IsolatedCase):
         )
         self.adapter(attributes)
         self.assert_write_roles_only()
-        report, lines = self.fit_line()
+        fitted, lines = self.fit_line()
         self.assertIn("read_only_enforcement() raised RuntimeError: no report today", lines[0])
-        entry = report["providers"]["mycli"]
-        self.assertTrue(entry["installed"])
-        self.assertEqual(entry["read_only_enforcement"]["status"], "error")
-        self.assertIn("preset_fit", entry)
-        raised = [problem for problem in report["problems"] if "read_only_enforcement()" in problem]
-        self.assertEqual(len(raised), 1, report["problems"])
-        self.assertTrue(raised[0].startswith("provider mycli (user module "), raised[0])
-        rendered = doctor.render(report)
-        self.assertIn("  Read-only runs: adapter error -- RuntimeError: no report today", rendered)
-        self.assertIn("  Preset fitting: ", rendered)
+        self.assertEqual(fitted.family, "default")
+        self.assertFalse(fitted.seats)
 
     def test_a_which_that_raises_is_not_installed(self):
         raising = OPTED_IN + "def which(self):\n    raise RuntimeError('no PATH today')\n"
@@ -770,7 +782,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
 
     def test_turning_user_adapters_off_turns_them_out_of_the_fit(self):
         self.adapter(enforcement="partial")
-        os.environ["DEV_ORCHESTRA_NO_USER_PROVIDERS"] = "1"
+        os.environ["DEV_ORCHESTRA2_NO_USER_PROVIDERS"] = "1"
         self.load_user_providers()
         self.assertEqual(presets.installed_providers(), [])
 

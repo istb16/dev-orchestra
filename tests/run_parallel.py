@@ -67,7 +67,7 @@ TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 if TESTS_DIR not in sys.path:
     sys.path.insert(0, TESTS_DIR)
 
-# Before anything from `orchestrator`, in the parent and in every worker (which
+# Before anything from `orchestra`, in the parent and in every worker (which
 # re-imports this module); see the note at the top of helpers.py.
 import helpers  # noqa: E402
 
@@ -80,11 +80,7 @@ SERIAL_CLASSES = ()
 #: enough to set the length of the whole run. Every test in them makes its own
 #: temp dir and none has a class or module fixture. ``--split`` adds to it; a
 #: class that is also serial is not split.
-SPLIT_CLASSES = (
-    "test_installers.TestAntigravityInstallers",
-    "test_installers.TestClaudeInstallers",
-    "test_installers.TestCodexInstallers",
-)
+SPLIT_CLASSES: Tuple[str, ...] = ()
 
 JOBS_ENV = "DEV_ORCHESTRA_TEST_JOBS"
 

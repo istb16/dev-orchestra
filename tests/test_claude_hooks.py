@@ -19,13 +19,12 @@ import unittest
 from typing import Any, Dict, List, Optional
 from unittest import mock
 
-from helpers import REPO_ROOT, IsolatedCase, fixture_text, make_dir_link, run_cli
+from helpers import REPO_ROOT, IsolatedCase, fixture_text, make_dir_link
 
-from orchestrator import atomic_file, cli_hooks, config_paths, doctor, hosts
-from orchestrator import claude_hooks as ch
-from orchestrator import config as config_mod
-from orchestrator import wizard as wizard_mod
-from orchestrator.execution import DELEGATED_ENV
+from orchestra import atomic_file, config_paths
+from orchestra import claude_hooks as ch
+from orchestra import config as config_mod
+from orchestra.execution import DELEGATED_ENV
 
 SESSION = "5f0c3a52-0000-4000-8000-000000000256"
 #: The environment of a command run from Claude Code's Bash tool.
@@ -62,11 +61,6 @@ class HooksCase(IsolatedCase):
 
     def desired(self) -> Dict[str, Dict[str, Any]]:
         return ch.desired_entries(ch.python_command(), slashes(ch.relay_path()))
-
-    def set_global_language(self, tag: str, *flags: str) -> str:
-        code, out, err = run_cli("config", "set", "language.reply", tag, "--scope", "global", *flags)
-        self.assertEqual(code, 0, err)
-        return out
 
 
 class TestSettingsEditing(HooksCase):
@@ -105,14 +99,11 @@ class TestSettingsEditing(HooksCase):
         self.assertEqual((change.added, change.removed, change.relay_files), ([], [], []))
         self.assertEqual(self.read_bytes(), written)
         self.assertFalse(os.path.exists(self.settings + ch.BACKUP_SUFFIX))
-        code, out, _ = run_cli("hooks", "install")
-        self.assertEqual(code, 0)
-        self.assertIn("Claude Code hooks already installed in %s" % self.settings, out)
 
     def test_install_replaces_stale_entries_from_old_home(self):
         ch.install(REPO_ROOT)
         old_relay = slashes(ch.relay_path())
-        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.tmp, "moved")
+        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.tmp, "moved")
         change = ch.install(REPO_ROOT)
         self.assertTrue(change.changed)
         for event in ("UserPromptSubmit", "SessionStart", "Stop"):
@@ -125,7 +116,8 @@ class TestSettingsEditing(HooksCase):
 
     def test_uninstall_removes_only_ours_and_empty_containers(self):
         user_hook = {"type": "command", "command": "notify-send done"}
-        old_relay = "C:\\Old\\Hooks\\Dev_Orchestra_Hook.py"
+        # 2.0's own relay from an older home; a 1.x relay is not ours (test_hook2).
+        old_relay = "C:\\Old\\Hooks\\Dev_Orchestra2_Hook.py"
         stale = {"type": "command", "command": "py", "args": ["-I", old_relay, "stop"]}
         self.write_settings(
             {"x": 1, "hooks": {"Stop": [{"hooks": [user_hook, stale]}], "Other": [{"hooks": []}]}}
@@ -154,10 +146,10 @@ class TestSettingsEditing(HooksCase):
         self.assertEqual(self.read_bytes(), raw)
         self.assertFalse(os.path.lexists(ch.relay_path()))
         self.assertEqual(os.listdir(self.claude_dir), ["settings.json"])
-        code, _, err = run_cli("hooks", "install")
-        self.assertEqual(code, 2)
-        self.assertIn("it was not changed", err)
-        self.assertEqual(run_cli("hooks", "uninstall")[0], 2)
+        self.assertIn("it was not changed", str(caught.exception))
+        with self.assertRaises(ch.HooksError):
+            ch.uninstall()
+        self.assertEqual(self.read_bytes(), raw)
 
     def test_refuses_non_object_hooks_or_event(self):
         for label, data, problem in (
@@ -191,9 +183,7 @@ class TestSettingsEditing(HooksCase):
         self.assertTrue(installed.endswith(b"}\n"))
         change = ch.uninstall()
         self.assertEqual(self.read_bytes(change.backup), installed)
-        code, out, _ = run_cli("hooks", "install")
-        self.assertEqual(code, 0)
-        self.assertIn("previous file kept as %s" % (self.settings + ch.BACKUP_SUFFIX), out)
+        self.assertEqual(ch.install(REPO_ROOT).backup, self.settings + ch.BACKUP_SUFFIX)
 
     def test_atomic_write_leaves_no_temp_file(self):
         ch.install(REPO_ROOT)
@@ -244,17 +234,11 @@ class TestSettingsEditing(HooksCase):
         self.assertEqual(self.read_bytes(), raw)
         self.assertFalse(os.path.lexists(ch.hooks_dir()))
         self.assertEqual(os.listdir(self.claude_dir), ["settings.json"])
-        code, out, _ = run_cli("hooks", "install", "--dry-run")
-        self.assertEqual(code, 0)
-        self.assertIn("Would install the reply-language hooks in %s" % self.settings, out)
-        self.assertIn("  + Stop: %s -I %s stop" % (ch.python_command(), slashes(ch.relay_path())), out)
-        self.assertIn("would be kept as %s" % (self.settings + ch.BACKUP_SUFFIX), out)
-        self.assertNotIn(cli_hooks.RESTART_NOTE, out)
-        self.assertEqual(self.read_bytes(), raw)
         ch.install(REPO_ROOT)
         installed = self.read_bytes()
-        code, out, _ = run_cli("hooks", "uninstall", "--dry-run")
-        self.assertIn("Would remove the reply-language hooks from %s" % self.settings, out)
+        change = ch.uninstall(dry_run=True)
+        self.assertTrue(change.changed)
+        self.assertEqual(len(change.removed), 3)
         self.assertEqual(self.read_bytes(), installed)
         self.assertTrue(os.path.isfile(ch.relay_path()))
 
@@ -280,7 +264,8 @@ class TestSettingsEditing(HooksCase):
             with self.assertRaises(ch.HooksError) as caught:
                 ch.install(REPO_ROOT)
             self.assertIn("Microsoft Store", str(caught.exception))
-            self.assertEqual(run_cli("hooks", "install")[0], 2)
+            self.assertIn("python.org", str(caught.exception))
+            self.assertNotIn("dry-run", str(caught.exception))
         self.assertFalse(os.path.lexists(self.claude_dir))
         self.assertFalse(os.path.lexists(ch.hooks_dir()))
 
@@ -545,12 +530,26 @@ class TestRelay(HooksCase):
             timeout=60,
         )
 
+    def marked_transcript(self) -> str:
+        """A transcript of a session that ran dev-orchestra2."""
+        transcript = os.path.join(self.tmp, "session.jsonl")
+        command = {"command": "bin/dev-orchestra2 --version"}
+        run = {"type": "tool_use", "id": "t", "name": "Bash", "input": command}
+        with open(transcript, "w", encoding="utf-8", newline="\n") as handle:
+            for entry in (
+                {"type": "user", "message": {"role": "user", "content": "go"}},
+                {"type": "assistant", "message": {"role": "assistant", "content": [run]}},
+            ):
+                handle.write(json.dumps(entry) + "\n")
+        return transcript
+
     def prompt_payload(self) -> Dict[str, Any]:
         return {
             "hook_event_name": "UserPromptSubmit",
             "session_id": SESSION,
+            "transcript_path": self.marked_transcript(),
             "cwd": self.project,
-            "prompt": "/dev-orchestra:dev-orchestra go",
+            "prompt": "go",
         }
 
     def write_project_language(self, tag: str) -> None:
@@ -564,14 +563,7 @@ class TestRelay(HooksCase):
     def test_relay_runs_hook_and_prints_block(self):
         self.write_project_language("ja")
         ch.write_relay(REPO_ROOT)
-        transcript = os.path.join(self.tmp, "session.jsonl")
-        skill = {"type": "tool_use", "id": "t", "name": "Skill", "input": {"skill": "dev-orchestra"}}
-        with open(transcript, "w", encoding="utf-8", newline="\n") as handle:
-            for entry in (
-                {"type": "user", "message": {"role": "user", "content": "go"}},
-                {"type": "assistant", "message": {"role": "assistant", "content": [skill]}},
-            ):
-                handle.write(json.dumps(entry) + "\n")
+        transcript = self.marked_transcript()
         payload = {
             "hook_event_name": "Stop",
             "session_id": SESSION,
@@ -618,14 +610,14 @@ class TestRelay(HooksCase):
         home = slashes(other)
         self.write_record(dict(ch.desired_record(REPO_ROOT), home=home, config=home + "/config.yaml"))
         # The process itself names a config home with no language at all.
-        result = self.run_relay("prompt", self.prompt_payload(), {"DEV_ORCHESTRA_HOME": self.config_home})
+        result = self.run_relay("prompt", self.prompt_payload(), {"DEV_ORCHESTRA2_HOME": self.config_home})
         self.assertEqual(result.returncode, 0, result.stderr)
         context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("language.reply: ko.", context)
 
     def fake_checkout(self, body: str) -> str:
         root = os.path.join(self.tmp, "fake-checkout")
-        script = os.path.join(root, "scripts", "hooks", "reply_language.py")
+        script = os.path.join(root, "scripts", "hooks", "orchestra_reply_language.py")
         os.makedirs(os.path.dirname(script))
         with open(script, "w", encoding="utf-8") as handle:
             handle.write(body)
@@ -702,10 +694,10 @@ class TestRefresh(HooksCase):
         self.assertEqual(self.read_bytes(ch.relay_path()), ch.RELAY_TEXT.encode("utf-8"))
 
     def test_refresh_keeps_the_recorded_config(self):
-        """A one-off DEV_ORCHESTRA_CONFIG does not repoint the hooks."""
+        """A one-off DEV_ORCHESTRA2_CONFIG does not repoint the hooks."""
         ch.write_relay(self.old)
         recorded = self.record()
-        os.environ["DEV_ORCHESTRA_CONFIG"] = os.path.join(self.project, "tmp.yaml")
+        os.environ["DEV_ORCHESTRA2_CONFIG"] = os.path.join(self.project, "tmp.yaml")
         ch.refresh(self.new, IN_CLAUDE_CODE)
         record = self.record()
         self.assertEqual((record["home"], record["config"]), (recorded["home"], recorded["config"]))
@@ -732,27 +724,6 @@ class TestRefresh(HooksCase):
         ch.refresh(self.new, {**IN_CLAUDE_CODE, DELEGATED_ENV: "1"})
         self.assertEqual(self.record()["plugin_root"], slashes(os.path.abspath(self.old)))
 
-    def test_every_command_refreshes_inside_claude_code(self):
-        ch.write_relay(self.old)
-        os.environ[ch.SESSION_ENV] = SESSION
-        with mock.patch.object(hosts, "PLUGIN_ROOT", self.new):
-            self.assertEqual(run_cli("config", "path")[0], 0)
-        self.assertEqual(self.record(), ch.desired_record(self.new))
-
-    def test_hooks_commands_do_not_refresh(self):
-        """`hooks status` and the dry runs report what is there, and write nothing."""
-        ch.write_relay(self.old)
-        written = self.read_bytes(ch.record_path())
-        os.environ[ch.SESSION_ENV] = SESSION
-        with mock.patch.object(hosts, "PLUGIN_ROOT", self.new):
-            for argv in (
-                ["hooks", "status"],
-                ["hooks", "install", "--dry-run"],
-                ["hooks", "uninstall", "--dry-run"],
-            ):
-                self.assertEqual(run_cli(*argv)[0], 0, argv)
-                self.assertEqual(self.read_bytes(ch.record_path()), written, argv)
-
     def test_refresh_errors_never_fail_command(self):
         ch.write_relay(self.old)
         with mock.patch.object(ch, "write_relay", side_effect=OSError("disk full")):
@@ -762,11 +733,6 @@ class TestRefresh(HooksCase):
         os.makedirs(ch.record_path())
         ch.refresh(self.new, IN_CLAUDE_CODE)
         self.assertTrue(os.path.isdir(ch.record_path()))
-        os.environ[ch.SESSION_ENV] = SESSION
-        with mock.patch.object(ch, "refresh", side_effect=RuntimeError("boom")):
-            code, out, err = run_cli("config", "path")
-        self.assertEqual(code, 0, err)
-        self.assertIn("global:", out)
 
 
 class TestStatus(HooksCase):
@@ -821,9 +787,9 @@ class TestStatus(HooksCase):
 
     def test_record_differs_is_not_a_plugin_root_difference(self):
         ch.install(REPO_ROOT)
-        os.environ["DEV_ORCHESTRA_CONFIG"] = os.path.join(self.tmp, "elsewhere.yaml")
+        os.environ["DEV_ORCHESTRA2_CONFIG"] = os.path.join(self.tmp, "elsewhere.yaml")
         self.assertEqual(ch.status(REPO_ROOT)["reasons"], ["record-differs"])
-        del os.environ["DEV_ORCHESTRA_CONFIG"]
+        del os.environ["DEV_ORCHESTRA2_CONFIG"]
         os.remove(ch.record_path())
         self.assertEqual(ch.status(REPO_ROOT)["reasons"], ["record-differs"])
 
@@ -888,291 +854,10 @@ class TestStatus(HooksCase):
 
     def test_status_hooks_disabled(self):
         self.write_settings({"disableAllHooks": True})
-        code, _, err = run_cli("hooks", "install")
-        self.assertEqual(code, 0)
-        self.assertIn("sets disableAllHooks", err)
+        self.assertTrue(ch.install(REPO_ROOT).changed)
+        self.assertIs(self.read_settings()["disableAllHooks"], True)
         report = ch.status(REPO_ROOT)
         self.assertEqual((report["status"], report["hooks_disabled"]), ("installed", True))
-        code, out, _ = run_cli("hooks", "status")
-        self.assertIn("note: disableAllHooks is set", out)
-
-
-class TestCommands(HooksCase):
-    def status(self) -> str:
-        return json.loads(run_cli("hooks", "status", "--json")[1])["status"]
-
-    def global_layer(self) -> Dict[str, Any]:
-        return config_mod.read_config_file(config_mod.global_config_path())
-
-    def test_hooks_install_uninstall_status_json(self):
-        self.assertEqual(self.status(), "not-installed")
-        code, out, err = run_cli("hooks", "install")
-        self.assertEqual(code, 0, err)
-        self.assertIn("Installed the reply-language hooks in %s" % self.settings, out)
-        self.assertIn("  + Stop: %s -I %s stop" % (ch.python_command(), slashes(ch.relay_path())), out)
-        self.assertIn(cli_hooks.RESTART_NOTE, out)
-        self.assertIn("note: %s" % cli_hooks.SILENT_NOTE, out)
-        report = json.loads(run_cli("hooks", "status", "--json")[1])
-        self.assertEqual(report, json.loads(json.dumps(ch.status(doctor.PLUGIN_ROOT))))
-        self.assertEqual(report["status"], "installed")
-        code, out, _ = run_cli("hooks", "status")
-        self.assertIn("Status: installed", out)
-        self.assertIn("they stay silent; `dev-orchestra hooks uninstall` removes them", out)
-        code, out, _ = run_cli("hooks", "uninstall")
-        self.assertEqual(code, 0)
-        self.assertIn("Removed the reply-language hooks from %s" % self.settings, out)
-        self.assertEqual(self.status(), "not-installed")
-        self.assertIn("No reply-language hooks to remove", run_cli("hooks", "uninstall")[1])
-
-    def test_hooks_status_names_the_fix_when_a_language_is_set(self):
-        self.set_global_language("ja", "--no-hooks")
-        code, out, _ = run_cli("hooks", "status")
-        self.assertEqual(code, 0)
-        self.assertIn("Status: not-installed", out)
-        self.assertIn("language.reply is ja; run: dev-orchestra hooks install", out)
-
-    def test_config_set_language_installs_when_claude_dir_exists(self):
-        os.makedirs(self.claude_dir)
-        out = self.set_global_language("ja")
-        self.assertIn("Installed the reply-language hooks in %s" % self.settings, out)
-        self.assertEqual(self.status(), "installed")
-        # Already installed: nothing more is said.
-        self.assertNotIn("hooks", self.set_global_language("ko"))
-
-    def test_config_set_language_skips_without_claude_dir(self):
-        out = self.set_global_language("ja")
-        self.assertIn("note: Claude Code settings not found; `dev-orchestra hooks install` creates them", out)
-        self.assertFalse(os.path.lexists(self.claude_dir))
-        self.assertFalse(os.path.lexists(ch.hooks_dir()))
-
-    def test_config_set_no_hooks(self):
-        os.makedirs(self.claude_dir)
-        out = self.set_global_language("ja", "--no-hooks")
-        self.assertNotIn("hooks", out)
-        self.assertEqual(os.listdir(self.claude_dir), [])
-        self.assertEqual(self.global_layer()["language"], {"reply": "ja"})
-
-    def test_config_set_null_uninstalls_with_note(self):
-        os.makedirs(self.claude_dir)
-        self.set_global_language("ja")
-        out = self.set_global_language("null")
-        self.assertIn("Removed the reply-language hooks from %s" % self.settings, out)
-        self.assertIn("note: %s" % cli_hooks.OTHER_PROJECTS_NOTE, out)
-        self.assertEqual(self.status(), "not-installed")
-        self.assertFalse(os.path.lexists(ch.relay_path()))
-
-    def test_config_set_null_keeps_hooks_when_the_other_layer_still_sets(self):
-        os.makedirs(self.claude_dir)
-        os.makedirs(os.path.join(self.project, ".git"))
-        self.set_global_language("ja")
-        code, _, err = run_cli("config", "set", "language.reply", "ko", "--scope", "project")
-        self.assertEqual(code, 0, err)
-        out = self.set_global_language("null")
-        self.assertNotIn("Removed", out)
-        self.assertEqual(self.status(), "installed")
-        self.set_global_language("ja")
-        code, out, _ = run_cli("config", "reset", "--scope", "project")
-        self.assertEqual(code, 0)
-        self.assertNotIn("Removed the reply-language hooks", out)
-        self.assertEqual(self.status(), "installed")
-
-    def test_config_setup_preset_with_language_installs(self):
-        os.makedirs(self.claude_dir)
-        code, out, err = run_cli("config", "setup", "--preset", "standard", "--language", "JA")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.global_layer()["language"], {"reply": "ja"})
-        self.assertEqual(self.global_layer()["preset"], "standard")
-        self.assertIn("Installed the reply-language hooks", out)
-        self.assertEqual(self.status(), "installed")
-
-    def test_config_setup_defaults_with_language(self):
-        code, out, err = run_cli("config", "setup", "--defaults", "--language", "zh-TW")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.global_layer(), {"version": 1, "language": {"reply": "zh-TW"}})
-        self.assertIn("Claude Code settings not found", out)
-        code, _, err = run_cli("config", "setup", "--defaults", "--language", "chinese")
-        self.assertEqual(code, 2)
-        self.assertIn("--language: 'chinese' is not a language tag", err)
-        self.assertEqual(self.global_layer()["language"], {"reply": "zh-TW"})
-        os.makedirs(self.claude_dir)
-        self.assertEqual(run_cli("hooks", "install")[0], 0)
-        code, out, _ = run_cli("config", "setup", "--defaults")
-        self.assertEqual(code, 0)
-        self.assertIn("Removed the reply-language hooks", out)
-        self.assertEqual(self.status(), "not-installed")
-        code, out, _ = run_cli("config", "setup", "--defaults", "--language", "ko", "--no-hooks")
-        self.assertEqual(code, 0)
-        self.assertEqual(self.status(), "not-installed")
-
-    def test_config_reset_uninstalls(self):
-        os.makedirs(self.claude_dir)
-        self.set_global_language("ja")
-        code, out, _ = run_cli("config", "reset", "--scope", "global")
-        self.assertEqual(code, 0)
-        self.assertIn("Removed the reply-language hooks", out)
-        self.assertEqual(self.status(), "not-installed")
-        self.set_global_language("ja")
-        code, out, _ = run_cli("config", "reset", "--scope", "global", "--delete")
-        self.assertIn("Removed the reply-language hooks", out)
-        self.assertEqual(self.status(), "not-installed")
-
-    def test_hooks_error_is_warning_config_still_saved(self):
-        raw = self.write_settings(b"{not json")
-        code, _, err = run_cli("config", "set", "language.reply", "ja", "--scope", "global")
-        self.assertEqual(code, 0, err)
-        self.assertIn("warning: %s is not valid JSON" % self.settings, err)
-        self.assertIn("warning: the configuration is saved; run `dev-orchestra hooks install`", err)
-        self.assertEqual(self.global_layer()["language"], {"reply": "ja"})
-        self.assertEqual(self.read_bytes(), raw)
-
-    def write_project_language(self, tag: Optional[str]) -> None:
-        os.makedirs(os.path.join(self.project, ".git"), exist_ok=True)
-        path = os.path.join(self.project, ".dev-orchestra.yaml")
-        config_mod.write_config_file(path, {"version": 1, "language": {"reply": tag}}, "project")
-
-    def test_project_null_keeps_the_hooks_the_global_file_needs(self):
-        """A project opting out undoes the global tag for that project only."""
-        os.makedirs(self.claude_dir)
-        os.makedirs(os.path.join(self.project, ".git"))
-        self.set_global_language("ja")
-        for value in ("ko", "null"):
-            code, out, err = run_cli("config", "set", "language.reply", value, "--scope", "project")
-            self.assertEqual(code, 0, err)
-            self.assertNotIn("Removed", out)
-        self.assertEqual(ch.configured_reply(self.project), (True, None))
-        self.assertEqual(self.status(), "installed")
-        code, out, _ = run_cli("config", "reset", "--scope", "project")
-        self.assertNotIn("Removed", out)
-        self.assertEqual(self.status(), "installed")
-
-    def test_a_project_file_is_no_consent_to_install(self):
-        """A cloned repository's language.reply never edits the user's settings."""
-        os.makedirs(self.claude_dir)
-        self.write_project_language("ja")
-        self.set_global_language("null")
-        self.assertEqual(run_cli("config", "reset", "--scope", "global")[0], 0)
-        self.assertEqual(run_cli("config", "setup", "--defaults")[0], 0)
-        code, _, err = run_cli("config", "set", "language.rewrite", "false", "--scope", "global")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(os.listdir(self.claude_dir), [])
-        self.assertFalse(os.path.lexists(ch.hooks_dir()))
-
-    def test_no_hooks_choice_holds_when_the_language_changes(self):
-        os.makedirs(self.claude_dir)
-        self.set_global_language("ja", "--no-hooks")
-        out = self.set_global_language("ko")
-        self.assertIn("note: %s" % cli_hooks.LEFT_OUT_NOTE, out)
-        self.assertNotIn("Installed", out)
-        self.assertEqual(os.listdir(self.claude_dir), [])
-        self.assertNotIn("note:", self.set_global_language("ko"))
-        # Cleared and set again, it is newly set: that installs.
-        self.set_global_language("null")
-        self.assertIn("Installed the reply-language hooks", self.set_global_language("ja"))
-
-    def test_config_set_repairs_stale_hooks(self):
-        os.makedirs(self.claude_dir)
-        self.set_global_language("ja")
-        data = self.read_settings()
-        data["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 1
-        self.write_settings(data)
-        self.assertEqual(self.status(), "stale")
-        out = self.set_global_language("ko")
-        self.assertIn("Installed the reply-language hooks", out)
-        self.assertEqual(self.status(), "installed")
-
-    def test_other_language_keys_leave_the_settings_alone(self):
-        os.makedirs(self.claude_dir)
-        self.set_global_language("ja")
-        data = self.read_settings()
-        data["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 1
-        stale = self.write_settings(data)
-        for value in ("false", "true"):
-            code, out, err = run_cli("config", "set", "language.rewrite", value, "--scope", "global")
-            self.assertEqual(code, 0, err)
-            self.assertNotIn("hooks", out, value)
-            self.assertEqual(self.read_bytes(), stale, value)
-
-    def test_unparseable_config_never_touches_settings(self):
-        os.makedirs(self.claude_dir)
-        os.makedirs(os.path.join(self.project, ".git"))
-        with open(config_mod.global_config_path(), "w", encoding="utf-8") as handle:
-            handle.write("- not\n- a mapping\n")
-        code, _, err = run_cli("config", "set", "language.reply", "ja", "--scope", "project")
-        self.assertTrue(code != 0 or "warning" in err, (code, err))
-        self.assertEqual(os.listdir(self.claude_dir), [])
-        self.assertFalse(os.path.lexists(ch.hooks_dir()))
-
-    def test_interactive_setup_offers_language_and_installs(self):
-        os.makedirs(self.claude_dir)
-        seen: Dict[str, Any] = {}
-
-        def fake_run(prompter, existing=None, base=None, scope="global", **kwargs):
-            seen.update(kwargs, scope=scope)
-            return {"version": 1, "language": {"reply": "ja"}}, True
-
-        with mock.patch.object(wizard_mod, "run", fake_run):
-            code, out, err = run_cli("config", "setup", "--force", "--language", "JA")
-        self.assertEqual(code, 0, err)
-        self.assertEqual((seen["reply"], seen["scope"]), ("ja", "global"))
-        self.assertEqual(self.global_layer()["language"], {"reply": "ja"})
-        self.assertIn("Installed the reply-language hooks", out)
-        self.assertEqual(self.status(), "installed")
-
-    def test_delegated_config_set_never_touches_settings(self):
-        os.makedirs(self.claude_dir)
-        os.environ[DELEGATED_ENV] = "1"
-        os.environ[ch.SESSION_ENV] = SESSION
-        self.set_global_language("ja")
-        self.assertEqual(os.listdir(self.claude_dir), [])
-        self.assertFalse(os.path.lexists(ch.hooks_dir()))
-        self.assertEqual(self.global_layer()["language"], {"reply": "ja"})
-
-
-class TestDoctor(HooksCase):
-    def doctor_json(self) -> Dict[str, Any]:
-        return json.loads(run_cli("doctor", "--fast", "--json")[1])
-
-    def test_doctor_reports_installed_hooks(self):
-        os.makedirs(self.claude_dir)
-        self.set_global_language("ja")
-        _, out, _ = run_cli("doctor", "--fast")
-        self.assertIn(
-            "Reply language: ja (global) -- Claude Code: Stop-hook rewrite + reminder (hooks in %s); "
-            "Codex, Antigravity: rule 11 only" % doctor._home_relative(self.settings),
-            out,
-        )
-        self.assertNotIn("reply-language hooks", " ".join(self.doctor_json()["notes"]))
-
-    def test_doctor_stale_hooks_note_with_fix_command(self):
-        self.set_global_language("ja")
-        notes = " ".join(self.doctor_json()["notes"])
-        missing = "the reply-language hooks are not in %s; run: dev-orchestra hooks install" % self.settings
-        self.assertIn(missing, notes)
-        self.assertEqual(run_cli("hooks", "install")[0], 0)
-        other = os.path.join(self.tmp, "another-checkout")
-        with mock.patch.object(doctor, "PLUGIN_ROOT", other):
-            _, out, _ = run_cli("doctor", "--fast")
-            notes = " ".join(self.doctor_json()["notes"])
-        self.assertIn(
-            "Claude Code: hooks out of date (plugin-root-differs) -- run: dev-orchestra hooks install;", out
-        )
-        self.assertIn("are out of date (plugin-root-differs); run: dev-orchestra hooks install", notes)
-        self.set_global_language("null", "--no-hooks")
-        notes = " ".join(self.doctor_json()["notes"])
-        self.assertIn("no language.reply is set: they stay silent; `dev-orchestra hooks uninstall`", notes)
-
-    def test_doctor_json_language_block(self):
-        self.write_settings({"disableAllHooks": True})
-        self.set_global_language("ja")
-        report = self.doctor_json()
-        claude = report["language"]["hosts"]["claude"]
-        self.assertEqual(claude, json.loads(json.dumps(ch.status(doctor.PLUGIN_ROOT))))
-        self.assertEqual((claude["status"], claude["hooks_disabled"]), ("installed", True))
-        self.assertIn("sets disableAllHooks", " ".join(report["notes"]))
-        self.write_settings(b"{not json")
-        report = self.doctor_json()
-        self.assertEqual(report["language"]["hosts"]["claude"]["status"], "unreadable")
-        self.assertIn("is not valid JSON", " ".join(report["notes"]))
 
 
 if __name__ == "__main__":

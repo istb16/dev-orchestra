@@ -12,9 +12,20 @@ from unittest import mock
 
 from helpers import IsolatedCase, make_dir_link, present, remove_link
 
-from orchestrator import config as config_mod
-from orchestrator import config_paths, config_validation, providers, summary
-from orchestrator import config_policy as policy_mod
+from orchestra import config as config_mod
+from orchestra import (
+    config_keys,
+    config_layers,
+    config_paths,
+    config_reviewers,
+    config_seats,
+    config_trust,
+    config_validation,
+    providers,
+)
+from orchestra import config_policy as policy_mod
+from orchestra import ledger as ledger_mod
+from orchestra import presets as presets_mod
 
 DESIGN_DEFAULTS = {
     "require_approval": "auto",
@@ -39,7 +50,7 @@ class TestDefaults(IsolatedCase):
         self.assertEqual(len(loaded.reviewers()), 4)
 
     def test_defaults_never_pin_a_dated_model_id(self):
-        from orchestrator import presets
+        from orchestra import presets
 
         text = str(config_mod.default_config())
         self.assertNotIn("id", config_mod.default_config()["implementer"]["model"])
@@ -102,9 +113,6 @@ class TestDefaults(IsolatedCase):
         loaded = config_mod.load(self.project)
         self.assertEqual(config_mod.validate(loaded.data), [])
         self.assertEqual(loaded.design_settings(), DESIGN_DEFAULTS)
-        self.assertTrue(summary._approval_mode({"design": {"require_approval": None}}).startswith("auto"))
-        self.assertEqual(summary._approval_mode({"design": {"require_approval": True}}), "required")
-        self.assertEqual(summary._approval_mode({"design": {"require_approval": False}}), "not required")
 
     def test_the_approval_setting_must_be_a_boolean(self):
         data = config_mod.default_config()
@@ -547,9 +555,10 @@ class TestValidation(IsolatedCase):
     def test_an_unknown_provider_says_when_user_adapters_are_switched_off(self):
         data = config_mod.default_config()
         data["implementer"]["provider"] = "mycli"
-        os.environ["DEV_ORCHESTRA_NO_USER_PROVIDERS"] = "1"
+        os.environ["DEV_ORCHESTRA2_NO_USER_PROVIDERS"] = "1"
         problems = config_mod.validate(data)
-        self.assertTrue(any("(disabled by DEV_ORCHESTRA_NO_USER_PROVIDERS)" in p for p in problems), problems)
+        disabled = "(disabled by DEV_ORCHESTRA2_NO_USER_PROVIDERS)"
+        self.assertTrue(any(disabled in p for p in problems), problems)
 
     def test_referenced_providers_covers_roles_tiers_and_reviewers(self):
         data = config_mod.default_config()
@@ -600,7 +609,7 @@ class TestValidation(IsolatedCase):
 
     def test_a_refused_re_review_severities_still_blocks_on_the_default(self):
         """Commands load unvalidated, so the gate reads the default rather than nothing."""
-        from orchestrator import review as review_mod
+        from orchestra import review as review_mod
 
         finding = {"id": "F1", "severity": "critical", "triage": "accepted"}
         for value, expected in (
@@ -1104,7 +1113,7 @@ class TestValidateOrder(IsolatedCase):
         )
 
     def test_each_section_wrong_type_in_order(self):
-        from orchestrator import presets
+        from orchestra import presets
 
         data = config_mod.default_config()
         data["version"] = 2
@@ -1135,6 +1144,25 @@ class TestValidateOrder(IsolatedCase):
                 "workspace: must be a mapping",
             ],
         )
+
+    def test_a_panel_that_is_not_a_list_of_mappings_is_named(self):
+        """What `review consolidate` refused a panel for in 1.x, from validate."""
+        for panel, problem in (
+            ([3, {"id": "ok", "provider": "mock"}], "reviewers[0]: must be a mapping"),
+            ([3], "reviewers[0]: must be a mapping"),
+            ("x", "reviewers: must be a list (use [] for none)"),
+            ({"id": "a", "provider": "mock"}, "reviewers: must be a list (use [] for none)"),
+        ):
+            with self.subTest(panel=panel):
+                data = config_mod.default_config()
+                data["reviewers"] = panel
+                self.assertIn(problem, config_mod.validate(data))
+        for panel in ([], [{"id": "valid", "provider": "mock"}]):
+            data = config_mod.default_config()
+            data["reviewers"] = panel
+            self.assertFalse(
+                [p for p in config_mod.validate(data) if p.startswith(("reviewers:", "reviewers["))]
+            )
 
     def test_a_valid_panel_keeps_its_rules_before_the_extras(self):
         data = config_mod.default_config()
@@ -1250,7 +1278,7 @@ class TestValidateOrder(IsolatedCase):
                     self.assertEqual(config_mod.validate(data), ["%s: %s" % (path, message)])
 
     def test_every_known_preset_validates(self):
-        from orchestrator import presets
+        from orchestra import presets
 
         for name in presets.NAMES:
             with self.subTest(preset=name):
@@ -1259,7 +1287,7 @@ class TestValidateOrder(IsolatedCase):
                 self.assertEqual(config_mod.validate(data), [])
 
     def test_a_preset_that_is_not_a_string_is_unknown(self):
-        from orchestrator import presets
+        from orchestra import presets
 
         # A list is unhashable: it must be reported, not raise on the lookup.
         for preset in (3, ["quality"]):
@@ -1470,7 +1498,7 @@ class TestReviewerConditions(IsolatedCase):
         self.assertNotIn("reviewers[1].when.paths[0]", " ".join(problems))
 
     def test_what_validation_refuses_is_what_reads_as_always(self):
-        from orchestrator import optimization as opt
+        from orchestra import optimization as opt
 
         for value in ({}, {"paths": []}, {"paths": [""]}, {"paths": ["*.sql", 42]}, {"paths": "*.sql"}):
             with self.subTest(value=value):
@@ -1525,7 +1553,7 @@ class TestReviewerConditions(IsolatedCase):
         self.assertEqual(config_mod.default_config()["optimization"]["extra_high_risk_paths"], [])
 
     def test_the_extra_patterns_are_added_to_the_list_in_force(self):
-        from orchestrator import optimization as opt
+        from orchestra import optimization as opt
 
         self.assertEqual(
             opt.risk_patterns({"high_risk_paths": ["*auth*"], "extra_high_risk_paths": ["*/providers/*"]}),
@@ -1659,17 +1687,6 @@ class TestPathEditing(IsolatedCase):
 class TestLanguage(IsolatedCase):
     """``language.reply`` and ``language.rewrite`` (#254)."""
 
-    def run_cli(self, *argv):
-        import io
-        from contextlib import redirect_stderr, redirect_stdout
-
-        from orchestrator import cli
-
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            code = cli.main(list(argv))
-        return code, out.getvalue(), err.getvalue()
-
     def problems(self, language):
         data = config_mod.default_config()
         data["language"] = language
@@ -1717,76 +1734,11 @@ class TestLanguage(IsolatedCase):
         self.assertEqual(settings({"language": {"rewrite": "false"}})["rewrite"], True)
         self.assertEqual(config_mod.load(self.project).language_settings(), {"reply": None, "rewrite": True})
 
-    def test_config_set_language_reply(self):
-        code, _, err = self.run_cli("config", "set", "language.reply", "ko")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("language", err)
-        self.assertEqual(config_mod.load(self.project).language_settings()["reply"], "ko")
-        code, _, err = self.run_cli("config", "set", "language.reply", "korean")
-        self.assertEqual(code, 0)
-        self.assertIn("warning: language.reply: must be a language tag", err)
-        code, _, err = self.run_cli("config", "set", "language.reply", "null")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("language", err)
-        self.assertIsNone(config_mod.load(self.project).language_settings()["reply"])
-
-    def test_config_set_keeps_norwegian_a_tag(self):
-        """`no` is a language tag, not YAML's false (#281); `true` still is not a tag."""
-        code, _, err = self.run_cli("config", "set", "language.reply", "no")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("warning", err)
-        layer = config_mod.read_config_file(config_mod.global_config_path())
-        self.assertEqual(layer["language"], {"reply": "no"})
-        self.assertEqual(config_mod.load(self.project).language_settings()["reply"], "no")
-        code, _, err = self.run_cli("config", "set", "language.reply", "true")
-        self.assertEqual(code, 0)
-        self.assertIn("warning: language.reply: must be a language tag", err)
-
-    def test_config_set_keeps_norwegian_a_tag_in_any_case_and_scope(self):
-        """`No`, `NO` and ` no ` are the tag too, stored as typed less the blanks; so is `--raw no`."""
-        cases = (
-            (("No",), "No"),
-            (("NO",), "NO"),
-            ((" no ",), "no"),
-            (("--raw", "no"), "no"),
-        )
-        for scope in ("global", "project"):
-            path = (
-                config_mod.global_config_path()
-                if scope == "global"
-                else os.path.join(self.project, ".dev-orchestra.yaml")
-            )
-            for argv, stored in cases:
-                with self.subTest(scope=scope, argv=argv):
-                    code, _, err = self.run_cli("config", "set", "--scope", scope, "language.reply", *argv)
-                    self.assertEqual(code, 0, err)
-                    self.assertNotIn("warning", err)
-                    self.assertEqual(config_mod.read_config_file(path)["language"], {"reply": stored})
-                    self.assertEqual(config_mod.load(self.project).language_settings()["reply"], "no")
-
-    def test_config_set_other_yaml_booleans_are_not_tags(self):
-        """Only `no` is kept as a tag: `off`, `yes`, `on` are booleans, and warned about."""
-        # Claude Code settings exist, so a tag would install the reply-language hooks.
-        os.makedirs(self.claude_dir)
-        settings = os.path.join(self.claude_dir, "settings.json")
-        with open(settings, "w", encoding="utf-8") as handle:
-            handle.write("{}\n")
-        for word, value in (("off", False), ("OFF", False), ("yes", True), ("on", True), ("true", True)):
-            with self.subTest(word=word):
-                code, _, err = self.run_cli("config", "set", "language.reply", word)
-                self.assertEqual(code, 0)
-                self.assertIn("warning: language.reply: must be a language tag", err)
-                layer = config_mod.read_config_file(config_mod.global_config_path())
-                self.assertIs(layer["language"]["reply"], value)
-                self.assertIsNone(config_mod.language_settings_of(layer)["reply"])
-                with open(settings, encoding="utf-8") as handle:
-                    self.assertNotIn("hooks", handle.read())
-
     def test_a_project_null_undoes_a_global_reply_language(self):
-        code, _, err = self.run_cli("config", "set", "language.reply", "ja", "--scope", "global")
-        self.assertEqual(code, 0, err)
-        code, _, err = self.run_cli("config", "set", "language.reply", "null", "--scope", "project")
-        self.assertEqual(code, 0, err)
+        global_path = config_mod.global_config_path()
+        os.makedirs(os.path.dirname(global_path), exist_ok=True)
+        config_mod.write_config_file(global_path, {"version": 1, "language": {"reply": "ja"}}, "global")
+        self.write(".dev-orchestra.yaml", "version: 1\nlanguage:\n  reply: null\n")
         loaded = config_mod.load(self.project)
         self.assertIsNone(loaded.language_settings()["reply"])
         self.assertEqual(loaded.layer_of("language.reply"), "project")
@@ -1800,17 +1752,6 @@ class TestLanguage(IsolatedCase):
 
 class TestProgress(IsolatedCase):
     """``progress.updates``, ``interval_seconds`` and ``quiet_notice_seconds`` (#330)."""
-
-    def run_cli(self, *argv):
-        import io
-        from contextlib import redirect_stderr, redirect_stdout
-
-        from orchestrator import cli
-
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            code = cli.main(list(argv))
-        return code, out.getvalue(), err.getvalue()
 
     def problems(self, progress):
         data = config_mod.default_config()
@@ -1902,81 +1843,13 @@ class TestProgress(IsolatedCase):
             config_mod.load(self.project).progress_settings(), config_mod.Progress("on", 3600, 600, 570)
         )
 
-    def test_config_set_round_trips(self):
-        for value, stored, mode in (("false", False, "off"), ("true", True, "on"), ("auto", "auto", "auto")):
-            code, _, err = self.run_cli("config", "set", "progress.updates", value)
-            self.assertEqual(code, 0, err)
-            self.assertNotIn("progress", err)
-            loaded = config_mod.load(self.project)
-            with self.subTest(value=value):
-                self.assertEqual(config_mod.get_path(loaded.data, "progress.updates"), stored)
-                self.assertEqual(loaded.progress_settings().updates, mode)
-
-    def test_wait_seconds_round_trips_and_shows_in_status(self):
-        import json
-
-        self.cli_workspace()
-        for value, stored, effective in (("500", 500, 500), ("null", None, 180)):
-            code, _, err = self.run_cli("config", "set", "progress.wait_seconds", value)
-            self.assertEqual(code, 0, err)
-            self.assertNotIn("progress", err)
-            loaded = config_mod.load(self.project)
-            with self.subTest(value=value):
-                self.assertEqual(config_mod.get_path(loaded.data, "progress.wait_seconds"), stored)
-                self.assertEqual(loaded.progress_settings().wait_seconds, effective)
-        # Null resolved: 540 under `false`, carried by `status --json` and on
-        # the `Progress:` line since it differs from the interval.
-        self.assertEqual(self.run_cli("config", "set", "progress.updates", "false")[0], 0)
-        code, out, err = self.run_cli("status", "--json")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["progress"]["wait_seconds"], 540)
-        code, out, err = self.run_cli("status")
-        self.assertEqual(code, 0, err)
-        self.assertIn("Progress: off, every 180s, stuck notice after 600s, wait 540s (progress.*)\n", out)
-
-    def test_config_set_warns_about_a_value_validate_refuses(self):
-        # As for every other key: saved, warned about with the validation
-        # message, and read back as the default until it is fixed.
-        path = os.path.join(self.project, ".dev-orchestra.yaml")
-        cases = (
-            (
-                "interval_seconds",
-                "10",
-                10,
-                "progress.interval_seconds: must be an integer from 30 to 3600 or null",
-            ),
-            (
-                "quiet_notice_seconds",
-                "-1",
-                -1,
-                "progress.quiet_notice_seconds: must be a non-negative integer or null (0 = off)",
-            ),
-            ("updates", "maybe", "maybe", "progress.updates: must be true, false or auto, or null"),
-            ("wait_seconds", "29", 29, "progress.wait_seconds: must be an integer from 30 to 570 or null"),
-        )
-        for key, value, stored, problem in cases:
-            with self.subTest(key=key, value=value):
-                code, _, err = self.run_cli("config", "set", "--scope", "project", "progress." + key, value)
-                self.assertEqual(code, 0, err)
-                self.assertIn("warning: %s" % problem, err)
-                self.assertEqual(config_mod.read_config_file(path)["progress"][key], stored)
-                loaded = config_mod.load(self.project, validate_result=False)
-                self.assertEqual(loaded.progress_settings(), config_mod.Progress("auto", 180, 600, 180))
-                config_mod.write_config_file(path, {"version": 1}, "project")
-        # `yes` is YAML's true, so it is `on`, not a typo.
-        code, _, err = self.run_cli("config", "set", "--scope", "project", "progress.updates", "yes")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("progress", err)
-        self.assertIs(config_mod.read_config_file(path)["progress"]["updates"], True)
-        self.assertEqual(config_mod.load(self.project).progress_settings().updates, "on")
-
     def test_a_project_block_merges_over_the_global_one(self):
-        for scope, key, value in (
-            ("global", "interval_seconds", "60"),
-            ("project", "quiet_notice_seconds", "30"),
-        ):
-            code, _, err = self.run_cli("config", "set", "--scope", scope, "progress." + key, value)
-            self.assertEqual(code, 0, err)
+        global_path = config_mod.global_config_path()
+        os.makedirs(os.path.dirname(global_path), exist_ok=True)
+        config_mod.write_config_file(
+            global_path, {"version": 1, "progress": {"interval_seconds": 60}}, "global"
+        )
+        self.write(".dev-orchestra.yaml", "version: 1\nprogress:\n  quiet_notice_seconds: 30\n")
         self.assertEqual(
             config_mod.read_config_file(os.path.join(self.project, ".dev-orchestra.yaml"))["progress"],
             {"quiet_notice_seconds": 30},
@@ -2025,17 +1898,6 @@ class TestImplementationSettings(IsolatedCase):
 
 class TestRunTimeout(IsolatedCase):
     """``run.timeout_seconds.<role>``, the total deadline of one `run` (#258)."""
-
-    def run_cli(self, *argv):
-        import io
-        from contextlib import redirect_stderr, redirect_stdout
-
-        from orchestrator import cli
-
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            code = cli.main(list(argv))
-        return code, out.getvalue(), err.getvalue()
 
     def write_global(self, text):
         path = config_mod.global_config_path()
@@ -2100,30 +1962,11 @@ class TestRunTimeout(IsolatedCase):
 
     def test_run_timeout_is_not_governed(self):
         self.fake_clis(claude=True, codex=True)
-        self.write_global("run:\n  timeout_seconds:\n    architect: 900\n")
-        code, _, err = self.run_cli("config", "setup", "--preset", "fast")
-        self.assertEqual(code, 0, err)
+        self.write_global("preset: fast\nrun:\n  timeout_seconds:\n    architect: 900\n")
         loaded = config_mod.load(self.project)
         self.assertEqual(loaded.preset, "fast")
         self.assertEqual(config_mod.run_timeout(loaded, "architect"), (900, "global"))
         self.assertFalse(any("not fitted" in note for note in loaded.preset_notes), loaded.preset_notes)
-
-    def test_config_set_run_timeout_role(self):
-        code, _, err = self.run_cli(
-            "config", "set", "run.timeout_seconds.architect", "900", "--scope", "project"
-        )
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("warning", err)
-        loaded = config_mod.load(self.project)
-        self.assertEqual(config_mod.run_timeout(loaded, "architect"), (900, "project"))
-        self.assertEqual(config_mod.run_timeout(loaded, "implementer"), (3600, "default"))
-        self.assertEqual(loaded.project_layer["run"], {"timeout_seconds": {"architect": 900}})
-        self.assertEqual(
-            config_mod.validate(
-                loaded.data, project_layer=loaded.project_layer, global_layer=loaded.global_layer
-            ),
-            [],
-        )
 
 
 class TestRiskJudgeConfig(IsolatedCase):
@@ -2249,7 +2092,7 @@ class TestRiskJudgeConfig(IsolatedCase):
         self.assertNotIn("risk_judge", config_mod.default_config()["run"]["timeout_seconds"])
 
     def test_ledger_budget_is_shown_only_once_used(self):
-        from orchestrator import ledger as ledger_mod
+        from orchestra import ledger as ledger_mod
 
         self.assertEqual(ledger_mod.DEFAULT_BUDGETS["risk_judge"], 4)
         self.assertIn("risk_judge", ledger_mod.BUDGETED_STAGES)
@@ -2312,7 +2155,7 @@ class TestPruneLayer(IsolatedCase):
 class TestPaths(IsolatedCase):
     def test_env_override_wins(self):
         explicit = os.path.join(self.tmp, "explicit.yaml")
-        os.environ["DEV_ORCHESTRA_CONFIG"] = explicit
+        os.environ["DEV_ORCHESTRA2_CONFIG"] = explicit
         self.assertEqual(config_mod.global_config_path(), explicit)
 
     def test_user_providers_live_in_the_config_directory(self):
@@ -2320,11 +2163,11 @@ class TestPaths(IsolatedCase):
         self.assertEqual(config_mod.user_providers_dir(), expected)
         # A config file named explicitly may sit in a project checkout; the
         # code beside it is not imported.
-        os.environ["DEV_ORCHESTRA_CONFIG"] = os.path.join(self.tmp, "elsewhere", "explicit.yaml")
+        os.environ["DEV_ORCHESTRA2_CONFIG"] = os.path.join(self.tmp, "elsewhere", "explicit.yaml")
         self.assertEqual(config_mod.user_providers_dir(), expected)
 
     def test_global_dir_is_platform_appropriate(self):
-        os.environ.pop("DEV_ORCHESTRA_HOME")
+        os.environ.pop("DEV_ORCHESTRA2_HOME")
         directory = config_mod.global_config_dir()
         self.assertTrue(directory.endswith(config_mod.APP_DIR_NAME))
         self.assertTrue(os.path.isabs(directory))
@@ -2334,6 +2177,167 @@ class TestPaths(IsolatedCase):
         data = config_mod.default_config()
         config_mod.write_config_file(path, data)
         self.assertEqual(config_mod.read_config_file(path), data)
+
+
+UNITS_JUDGE_YAML = "units_judge:\n  provider: claude\n  model:\n    family: haiku\n    version: latest\n"
+
+
+class TestUnitsJudgeConfig(IsolatedCase):
+    """Moved from test_units_judge_config.py, which left with 1.x (#461)."""
+
+    ROLE: ClassVar[Dict[str, Any]] = {"provider": "claude", "model": {"family": "haiku", "version": "latest"}}
+
+    def problems(self, role: Any) -> list:
+        data = config_mod.default_config()
+        data["units_judge"] = role
+        return config_mod.validate(data)
+
+    def test_valid_block_validates(self):
+        self.assertEqual(self.problems(self.ROLE), [])
+        self.write(".dev-orchestra.yaml", "version: 1\n" + UNITS_JUDGE_YAML)
+        loaded = config_mod.load(self.project)
+        self.assertEqual((loaded.units_judge_spec() or {}).get("provider"), "claude")
+        layer = {
+            "units_judge": dict(self.ROLE, options={"effort": "low"}),
+            "run": {"timeout_seconds": {"units_judge": 60}},
+            "budgets": {"units_judge": 2},
+        }
+        self.assertEqual(config_validation.unknown_keys(layer), [])
+        self.assertIn("units_judge", config_mod.READ_ONLY_BLOCKS)
+        self.assertIn("units_judge", [seat.label for seat in config_mod.read_only_seats(loaded.data)])
+
+    def test_bad_provider_refused(self):
+        problems = self.problems({"provider": "no-such-cli", "model": self.ROLE["model"]})
+        unknown = "units_judge: unknown provider 'no-such-cli'"
+        self.assertTrue(any(p.startswith(unknown) for p in problems), problems)
+        self.assertIn("units_judge: provider is required", self.problems({"model": self.ROLE["model"]}))
+        self.assertEqual(self.problems("claude"), ["units_judge: must be a mapping with provider and model"])
+
+    def test_units_judge_rejects_model_tiers_and_mode(self):
+        tiered = dict(self.ROLE, model_tiers={"light": {"model": {"family": "sonnet", "version": "latest"}}})
+        self.assertEqual(
+            self.problems(tiered), ["units_judge.model_tiers: not supported; the judge runs one model"]
+        )
+        self.assertEqual(
+            self.problems(dict(self.ROLE, mode="record")),
+            ["units_judge.mode: not supported; the role block alone turns the judge on"],
+        )
+
+    def test_unused_budget_hidden(self):
+        self.assertIn("units_judge", ledger_mod.BUDGETED_STAGES)
+        book = ledger_mod.Ledger(self.cli_workspace(), dict(ledger_mod.DEFAULT_BUDGETS))
+        self.assertNotIn("units_judge", book.summary()["budgets"])
+        book.consume("units_judge")
+        self.assertEqual(book.summary()["budgets"]["units_judge"], {"used": 1, "limit": 4, "remaining": 3})
+
+    def test_units_judge_defaults_budget4_timeout300(self):
+        self.assertEqual(ledger_mod.DEFAULT_BUDGETS["units_judge"], 4)
+        loaded = config_mod.load(self.project)
+        self.assertEqual(config_mod.run_timeout(loaded, "units_judge"), (300, "default"))
+        self.assertEqual(config_mod.UNITS_JUDGE_TIMEOUT, 300)
+        # The default configuration's deadlines stay the run roles' alone.
+        self.assertNotIn("units_judge", config_mod.default_config()["run"]["timeout_seconds"])
+        self.write(
+            ".dev-orchestra.yaml",
+            "version: 1\n" + UNITS_JUDGE_YAML + "run:\n  timeout_seconds:\n    units_judge: 90\n",
+        )
+        loaded = config_mod.load(self.project)
+        self.assertEqual(config_mod.run_timeout(loaded, "units_judge"), (90, "project"))
+        data = config_mod.default_config()
+        data["run"]["timeout_seconds"]["units_judge"] = 0
+        refused = ["run.timeout_seconds.units_judge: must be a positive integer"]
+        self.assertEqual(config_mod.validate(data), refused)
+
+    def test_a_provider_only_the_judge_uses_is_referenced(self):
+        data = {"units_judge": {"provider": "judge-cli", "model": {"family": "small"}}}
+        self.assertEqual(config_mod.referenced_providers(data), ["judge-cli"])
+
+
+class TestTheWizardsBase(IsolatedCase):
+    """Moved from test_wizard.py, which left with 1.x (#461)."""
+
+    def test_the_global_base_reads_the_preset_name_as_load_does(self):
+        """No name, or `null`, means `standard`; an unknown one -- `""`
+        included -- fits nothing, and the wizard's base must not read it as
+        `standard`."""
+        self.addCleanup(setattr, presets_mod, "installed_providers", presets_mod.installed_providers)
+        setattr(presets_mod, "installed_providers", lambda: ["codex"])
+        self.addCleanup(setattr, config_layers, "global_file", config_layers.global_file)
+        default = config_mod.default_config()["implementer"]["provider"]
+        standard = presets_mod.expand("standard", ["codex"]).values["implementer"]["provider"]
+        self.assertNotEqual(default, standard)
+        for layer, expected in (
+            ({"version": 1}, standard),
+            ({"version": 1, "preset": None}, standard),
+            ({"version": 1, "preset": "standard"}, standard),
+            ({"version": 1, "preset": ""}, default),
+            ({"version": 1, "preset": "nope"}, default),
+        ):
+            with self.subTest(layer=layer):
+                setattr(config_layers, "global_file", lambda layer=layer: layer)
+                base = config_layers.fitted_base("global")
+                self.assertEqual(base, config_mod.compose({"preset": layer.get("preset")}, {}, ["codex"])[0])
+                self.assertEqual(base["implementer"]["provider"], expected)
+
+
+class TestWithin(unittest.TestCase):
+    """Moved from test_project_store.py, which left with 1.x (#461)."""
+
+    def test_a_sibling_with_a_longer_name_is_outside(self):
+        base = os.path.join(os.sep, "r", "repo")
+        self.assertFalse(config_trust.within(base, os.path.join(os.sep, "r", "repo-evil")))
+        self.assertTrue(config_trust.within(base, os.path.join(base, "x")))
+        self.assertTrue(config_trust.within(base, base))
+
+    def test_another_drive_is_outside(self):
+        with mock.patch.object(os.path, "commonpath", side_effect=ValueError("drives")):
+            self.assertFalse(config_trust.within("C:\\r", "D:\\r"))
+
+
+class TestTheConfigModulesHoldTheirNames(unittest.TestCase):
+    """``config`` re-exports what its helper modules define, and each name has one home.
+
+    From test_skill.py's test_moved_names_live_in_their_new_home, which left
+    with 1.x (#461): the configuration part of it, called on the modules.
+    """
+
+    def test_the_seat_walk_lives_in_config_seats(self):
+        for name, value in (
+            ("merge_tier", config_seats.merge_tier),
+            ("SeatRun", config_seats.SeatRun),
+            ("role_seats", config_seats.role_seats),
+            ("reviewer_seats", config_seats.reviewer_seats),
+            ("read_only_seats", config_seats.read_only_seats),
+        ):
+            self.assertEqual(value.__module__, "orchestra.config_seats", name)
+            self.assertIs(getattr(config_mod, name), value, name)
+        self.assertEqual(config_mod.WRITE_ROLES, ("implementer", "review_fixer"))
+
+    def test_the_reviewer_helpers_live_in_config_reviewers(self):
+        family = config_reviewers.default_reviewer_family
+        self.assertEqual(family.__module__, "orchestra.config_reviewers")
+        self.assertIs(config_mod.default_reviewer_family, family)
+        self.assertIs(config_mod.make_reviewer, config_reviewers.make_reviewer)
+        self.assertFalse(hasattr(policy_mod, "default_reviewer_family"))
+
+    def test_dotted_paths_live_in_config_keys(self):
+        data: Dict[str, Any] = {}
+        config_keys.set_path(data, "review.code.max_iterations", 3)
+        self.assertEqual(data, {"review": {"code": {"max_iterations": 3}}})
+        self.assertEqual(config_keys.get_path(data, "review.code.max_iterations"), 3)
+        config_keys.pop_path(data, "review.code.max_iterations")
+        self.assertEqual(data, {})
+        self.assertEqual(config_keys.split_path("reviewers[0].role"), ["reviewers", 0, "role"])
+        self.assertEqual(
+            config_keys.current_name("review.max_review_iterations"), "review.code.max_iterations"
+        )
+        for name, value in (
+            ("set_path", config_keys.set_path),
+            ("get_path", config_keys.get_path),
+            ("coerce_scalar", config_keys.coerce_scalar),
+        ):
+            self.assertEqual(value.__module__, "orchestra.config_keys", name)
+            self.assertIs(getattr(config_mod, name), value, name)
 
 
 class TestStoredElsewhere(IsolatedCase):
@@ -2369,7 +2373,7 @@ class TestStoredElsewhere(IsolatedCase):
         self.assertTrue(config_mod.user_providers_hint().startswith(expected))
 
     def test_a_redirected_anchor_is_caught_by_the_packages_folder(self):
-        """DEV_ORCHESTRA_HOME outside the profile, under a folder that is
+        """DEV_ORCHESTRA2_HOME outside the profile, under a folder that is
         itself redirected: the anchor moves with the file, so only the
         Packages signal sees it."""
         self.windows()
@@ -2377,7 +2381,7 @@ class TestStoredElsewhere(IsolatedCase):
         self.set_env("USERPROFILE", os.path.join(self.tmp, "profile"))
         local = os.path.join(self.tmp, "elsewhere", "AppData", "Local")
         home = os.path.join(local, "dev-orchestra")
-        os.environ["DEV_ORCHESTRA_HOME"] = home
+        os.environ["DEV_ORCHESTRA2_HOME"] = home
         packages = os.path.join(local, "Packages", "X", "LocalCache", "Local")
 
         def fake(path):
@@ -2394,7 +2398,7 @@ class TestStoredElsewhere(IsolatedCase):
         self.set_env("HOME", os.path.join(self.tmp, "profile"))
         self.set_env("USERPROFILE", os.path.join(self.tmp, "profile"))
         explicit = os.path.join(self.tmp, "outside", "explicit.yaml")
-        os.environ["DEV_ORCHESTRA_CONFIG"] = explicit
+        os.environ["DEV_ORCHESTRA2_CONFIG"] = explicit
         with mock.patch.object(config_paths, "real_location", lambda path: path):
             self.assertIsNone(config_paths.stored_elsewhere(config_mod.global_config_path()))
         moved = os.path.join(self.tmp, "moved", "explicit.yaml")
@@ -2466,7 +2470,7 @@ class TestStoredElsewhereOnDisk(IsolatedCase):
         self.link(link, target)
         self.set_env("HOME", os.path.join(link, "profile"))
         self.set_env("USERPROFILE", os.path.join(link, "profile"))
-        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(link, "profile", "dev-orchestra")
+        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(link, "profile", "dev-orchestra")
         path = config_mod.global_config_path()
         config_mod.write_config_file(path, config_mod.default_config())
         self.assertIsNone(config_paths.stored_elsewhere(path))
@@ -2493,7 +2497,7 @@ class TestStoredElsewhereOnDisk(IsolatedCase):
         self.set_env("USERPROFILE", short)
         for base in (short, long):
             with self.subTest(base):
-                os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(base, "cfg")
+                os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(base, "cfg")
                 path = config_mod.global_config_path()
                 config_mod.write_config_file(path, config_mod.default_config())
                 self.assertIsNone(config_paths.stored_elsewhere(path))
@@ -2617,17 +2621,6 @@ class TestPresetLayering(IsolatedCase):
 class TestWhatValidateUsedToMiss(IsolatedCase):
     """``workspace.dir`` of the wrong type, and keys nothing reads (#281)."""
 
-    def run_cli(self, *argv):
-        import io
-        from contextlib import redirect_stderr, redirect_stdout
-
-        from orchestrator import cli
-
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            code = cli.main(list(argv))
-        return code, out.getvalue(), err.getvalue()
-
     def test_workspace_dir_must_be_a_non_empty_string(self):
         for value in (".ai", "work/.ai", os.path.join(self.tmp, "abs"), None):
             data = config_mod.default_config()
@@ -2708,87 +2701,6 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
         self.assertEqual(config_mod.unknown_keys(layer), [])
         self.assertEqual(config_mod.unknown_keys(config_mod.default_config()), [])
 
-    def test_config_validate_warns_and_still_answers_valid(self):
-        self.write(".dev-orchestra.yaml", "version: 1\nreveiw:\n  max_review_iterations: 3\n")
-        code, out, err = self.run_cli("config", "validate")
-        self.assertEqual(code, 0, out + err)
-        self.assertIn("Configuration is valid.", out)
-        self.assertIn(
-            "reveiw in the project file: unknown key, ignored (did you mean review?)",
-            out.split("Warnings:")[1],
-        )
-        import json
-
-        code, out, _ = self.run_cli("config", "validate", "--json")
-        payload = json.loads(out)
-        self.assertTrue(payload["valid"])
-        self.assertEqual(payload["problems"], [])
-        self.assertIn(
-            "reveiw in the project file: unknown key, ignored (did you mean review?)", payload["warnings"]
-        )
-
-    def test_doctor_notes_an_unknown_key_without_making_it_a_problem(self):
-        from orchestrator import doctor as doctor_mod
-
-        self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  timout_seconds: 60\n")
-        report = doctor_mod.collect(self.project, probe_models=False)
-        expected = (
-            "review.timout_seconds in the project file: unknown key, ignored "
-            "(did you mean review.timeout_seconds?)"
-        )
-        self.assertIn(expected, report["notes"])
-        self.assertNotIn(expected, report["problems"])
-
-    def test_config_set_warns_about_the_key_it_wrote(self):
-        self.write(".dev-orchestra.yaml", "version: 1\nworkspace:\n  zzz: 1\n")
-        code, _, err = self.run_cli("config", "set", "--scope", "project", "implementer.provder", "codex")
-        self.assertEqual(code, 0, err)
-        self.assertIn(
-            "warning: implementer.provder is not a key dev-orchestra reads; it was saved but is ignored "
-            "(did you mean implementer.provider?)",
-            err,
-        )
-        # The file's other unknown keys are config validate's to list.
-        self.assertNotIn("zzz", err)
-        code, _, err = self.run_cli("config", "set", "--scope", "project", "review.max_findings", "3")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("not a key", err)
-
-    def test_config_set_warns_about_a_typo_in_the_block_or_under_the_key_it_wrote(self):
-        """A block holding a typo, a path beneath an unknown key, an indexed path, either scope."""
-        self.write(
-            ".dev-orchestra.yaml",
-            "version: 1\nworkspace:\n  zzz: 1\nreviewers_extra:\n"
-            "  - id: x\n    provider: claude\n    model:\n      family: opus\n",
-        )
-        cases = (
-            (("review", "timout_seconds: 5\n"), "review.timout_seconds", "review.timeout_seconds"),
-            (("reveiw.max_review_iterations", "3"), "reveiw", "review"),
-            (
-                ("reviewers_extra[0].relevence", "test"),
-                "reviewers_extra[0].relevence",
-                "reviewers_extra[0].relevance",
-            ),
-        )
-        for scope in ("project", "global"):
-            for argv, key, close in cases:
-                if scope == "global" and argv[0].startswith("reviewers_extra["):
-                    continue  # the global file holds no extra to index
-                with self.subTest(scope=scope, path=argv[0]):
-                    code, _, err = self.run_cli("config", "set", "--scope", scope, *argv)
-                    self.assertEqual(code, 0, err)
-                    self.assertIn(
-                        "warning: %s is not a key dev-orchestra reads; it was saved but is ignored "
-                        "(did you mean %s?)" % (key, close),
-                        err,
-                    )
-                    # The file's other unknown keys, a sibling's included, are not named.
-                    self.assertNotIn("zzz", err)
-        # The block the first case wrote holds the typo; the sibling written earlier is not warned about.
-        code, _, err = self.run_cli("config", "set", "--scope", "project", "review.max_findings", "3")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("not a key", err)
-
     def test_an_unknown_key_in_high_risk_model_is_found(self):
         """`high_risk_model` is a model block: a misspelt family would otherwise be ignored."""
         seat = {"id": "a", "provider": "claude", "high_risk_model": {"famly": "opus", "provider": "codex"}}
@@ -2806,153 +2718,27 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
         # The provider in it is validate's to refuse, so it is not also an unknown key.
         problems = config_mod.validate(dict(config_mod.default_config(), reviewers=[seat]))
         self.assertTrue(any("high_risk_model.provider: not allowed" in p for p in problems), problems)
-        self.write(
-            ".dev-orchestra.yaml",
-            "version: 1\nreviewers_extra:\n  - id: x\n    provider: claude\n"
-            "    model:\n      family: opus\n    high_risk_model:\n      famly: opus\n",
-        )
-        code, out, err = self.run_cli("config", "validate")
-        self.assertEqual(code, 0, out + err)
+        project = {
+            "reviewers_extra": [{"id": "x", "provider": "claude", "high_risk_model": {"famly": "opus"}}]
+        }
         self.assertIn(
             "reviewers_extra[0].high_risk_model.famly in the project file: unknown key, ignored "
             "(did you mean reviewers_extra[0].high_risk_model.family?)",
-            out,
+            config_mod.unknown_key_warnings({}, project),
         )
 
-    def test_config_set_refuses_a_block_it_cannot_read(self):
-        """An alias or a tab in the indentation: exit 2 naming the key, not a traceback."""
+    def test_a_block_that_cannot_be_read_names_the_key(self):
+        """An alias or a tab in the indentation: an error naming the key, not a traceback."""
         for value in ("- *.sql\n", "a:\n\tb: 1\n"):
-            with self.subTest(value=value):
-                code, _, err = self.run_cli("config", "set", "review.exclude", value)
-                self.assertEqual(code, 2, err)
-                self.assertIn("review.exclude: ", err)
-                self.assertIsNone(config_mod.get_path(config_mod.load(self.project).global_layer, "review"))
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(config_mod.ConfigError, r"^review\.exclude: "),
+            ):
+                config_mod.coerce_scalar(value, "review.exclude")
         with self.assertRaisesRegex(config_mod.ConfigError, r"^review\.exclude: "):
             config_mod.coerce_scalar("- *.sql\n", "review.exclude")
         # On one line it is still the text it was typed as.
         self.assertEqual(config_mod.coerce_scalar("*.sql", "review.exclude"), "*.sql")
-
-    def test_status_reads_a_refused_workspace_dir_as_the_default(self):
-        """`status` used to crash in os.path.isabs on `dir: 5`."""
-        self.write(".dev-orchestra.yaml", "version: 1\nworkspace:\n  dir: 5\n")
-        code, out, err = self.run_cli("status", "--json")
-        self.assertEqual(code, 0, out + err)
-        self.assertTrue(os.path.isdir(os.path.join(self.project, ".ai")))
-        self.assertFalse(os.path.exists(os.path.join(self.project, "5")))
-
-    def test_status_still_blocks_on_a_critical_finding_over_refused_severities(self):
-        """`status` and `review status` read the file unvalidated: a scalar `critical`
-        or `[crit]` blocks as the default pair does, not on nothing (#277)."""
-        import json
-
-        from orchestrator import workspace as ws
-
-        finding = {"id": "F1", "severity": "critical", "title": "t", "file": "a.py"}
-        ws.write_json(self.cli_workspace().consolidated_json_path, {"iteration": 1, "findings": [finding]})
-        for value in ("critical", "[crit]", "5"):
-            with self.subTest(value=value):
-                self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  re_review_severities: %s\n" % value)
-                code, out, err = self.run_cli("status", "--json")
-                self.assertEqual(code, 0, out + err)
-                self.assertEqual(json.loads(out)["review"]["blocking"], ["F1"])
-                code, out, err = self.run_cli("review", "status", "--json")
-                self.assertEqual(code, 0, out + err)
-                self.assertEqual(json.loads(out)["blocking"], ["F1"])
-                code, out, err = self.run_cli("review", "status")
-                self.assertEqual(code, 0, out + err)
-                self.assertIn("blocking (critical/high): 1 F1", out)
-
-
-#: Set to regenerate ``tests/fixtures/project_storage/`` from the code as it is.
-REGEN_GOLDEN = "DEV_ORCHESTRA_REGEN_GOLDEN"
-
-
-class TestOutputWithoutProjects(IsolatedCase):
-    """``config show``, ``doctor --json`` and ``status`` print what they printed before
-    Projects existed (#434): with no Project and no ``projects.dir``, nothing changes.
-
-    The fixtures were generated from the code before the storage layer was
-    added. What varies by machine or run is masked, each field by name below;
-    a field that newly varies fails the comparison rather than passing it.
-    """
-
-    #: The commands captured, and the fixture each is compared with.
-    COMMANDS = (
-        (("config", "show"), "config-show.txt"),
-        (("doctor", "--json"), "doctor.json"),
-        (("status",), "status.txt"),
-    )
-
-    def setUp(self):
-        super().setUp()
-        role = {"provider": "mock", "model": {"family": "small", "version": "latest"}}
-        data = config_mod.default_config()
-        data.update(orchestrator=role, architect=role, implementer=role, review_fixer=role)
-        data["reviewers"] = [config_mod.make_reviewer("mock-general", "mock", "small")]
-        config_mod.write_config_file(config_mod.global_config_path(), data)
-
-    def masked(self, text: str) -> str:
-        """``text`` with what varies between machines and runs replaced by a name.
-
-        - ``<ROOT>``: the fixture repository (``self.project``), as written and JSON-escaped
-        - ``<HOME>``: the config home (``DEV_ORCHESTRA_HOME``)
-        - ``<OSHOME>``: the home directory ``doctor`` looks in
-        - ``<TMP>``: the test's temporary directory, anything else under it
-        - ``<CHECKOUT>``: this checkout, ``doctor``'s ``antigravity.root``
-        - ``<PYTHON>``: the interpreter's path; ``<PYVERSION>`` its version
-        - ``<TIME>``: an ISO 8601 timestamp
-        - ``<VERSION>``: the tool's version
-        - ``doctor``'s ``platform.system`` and ``platform.release``
-        - the separators in a path under any of the above, written ``/``
-        """
-        import json
-        import platform
-        import re
-
-        from helpers import REPO_ROOT
-
-        from orchestrator import __version__
-
-        replacements = (
-            (self.project, "<ROOT>"),
-            (self.config_home, "<HOME>"),
-            (self.os_home, "<OSHOME>"),
-            (self.tmp, "<TMP>"),
-            (REPO_ROOT, "<CHECKOUT>"),
-            (sys.executable, "<PYTHON>"),
-        )
-        for path, name in replacements:
-            for form in (json.dumps(path)[1:-1], path, path.replace("\\", "/")):
-                text = text.replace(form, name)
-        text = re.sub(
-            r"<(?:ROOT|HOME|OSHOME|TMP|CHECKOUT)>(?:(?:\\\\|\\|/)[\w.\-]+)*",
-            lambda match: re.sub(r"\\\\|\\", "/", match.group(0)),
-            text,
-        )
-        text = re.sub(r'("(?:system|release)": )"[^"]*"', r'\1"<PLATFORM>"', text)
-        text = re.sub(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?", "<TIME>", text)
-        text = text.replace(platform.python_version(), "<PYVERSION>")
-        return text.replace(__version__, "<VERSION>")
-
-    def test_output_is_unchanged(self):
-        from helpers import fixture_path, run_cli
-
-        regen = bool(os.environ.get(REGEN_GOLDEN))
-        for argv, name in self.COMMANDS:
-            with self.subTest(command=" ".join(argv)):
-                code, out, err = run_cli(*argv)
-                got = "exit %d\n--- stdout\n%s--- stderr\n%s" % (code, self.masked(out), self.masked(err))
-                path = fixture_path("project_storage", name)
-                # A missing or empty fixture is written and the test fails: it has compared nothing.
-                if regen or not os.path.exists(path) or not os.path.getsize(path):
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-                        handle.write(got)
-                    if not regen:
-                        self.fail("%s was missing and has been written; check it and run again" % name)
-                    continue
-                with open(path, encoding="utf-8") as handle:
-                    self.assertEqual(got, handle.read())
 
 
 if __name__ == "__main__":

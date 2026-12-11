@@ -27,6 +27,12 @@ and ``os.startfile`` are guarded. Not covered: ``_winapi.CreateProcess`` and
 other direct system calls, and a Python process started with ``-I``, ``-E``
 or ``-S``, or with an environment that drops ``PYTHONPATH``, which never loads
 this file. Standard library only.
+
+It also blocks the 1.x package: ``import orchestrator`` and any of its
+submodules fails with ``ModuleNotFoundError`` wherever this is installed, so
+nothing in the 2.0 suite can pass by reaching the 1.x code (another checkout's,
+say, earlier on ``sys.path``). :func:`blocker_bootstrap` installs the same
+blocker in a child started with ``-I``.
 """
 
 from __future__ import annotations
@@ -43,7 +49,8 @@ import shutil
 import subprocess
 import sys
 import threading
-from importlib.machinery import PathFinder
+from importlib.abc import MetaPathFinder
+from importlib.machinery import ModuleSpec, PathFinder
 from typing import Any, Callable, Iterable, List, Optional, Sequence, Set, Tuple
 
 #: The executables of the built-in adapters.
@@ -85,6 +92,56 @@ _MAX_DEPTH = 8
 
 #: Every start refused in this process: the command it would have run.
 refused: List[List[str]] = []
+
+#: The top-level packages no test may import: the 1.x package stays on ``1.x``.
+BLOCKED_PACKAGES = ("orchestrator",)
+
+
+class ImportBlocker(MetaPathFinder):
+    """A ``sys.meta_path`` finder that refuses :data:`BLOCKED_PACKAGES`."""
+
+    #: Marks the blocker, so it is installed once whichever copy installs it.
+    blocks_old_package = True
+
+    def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> Optional[ModuleSpec]:
+        if fullname.split(".", 1)[0] in BLOCKED_PACKAGES:
+            raise ModuleNotFoundError(
+                "%s is the 1.x package, which the 2.0 suite may not import (blocked by tests/cli_guard)"
+                % fullname,
+                name=fullname,
+            )
+        return None
+
+
+def install_import_blocker() -> None:
+    """Put :class:`ImportBlocker` first on ``sys.meta_path`` and drop what it blocks; once per process."""
+    if not any(getattr(finder, "blocks_old_package", False) for finder in sys.meta_path):
+        sys.meta_path.insert(0, ImportBlocker())
+    for name in list(sys.modules):
+        if name.split(".", 1)[0] in BLOCKED_PACKAGES:
+            del sys.modules[name]
+
+
+_BOOTSTRAP_TEMPLATE = """\
+import sys
+class _Blocker:
+    blocks_old_package = True
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.', 1)[0] in BLOCKED:
+            raise ModuleNotFoundError(fullname + ' is blocked', name=fullname)
+        return None
+sys.meta_path.insert(0, _Blocker())
+sys.path.insert(0, SCRIPTS)
+"""
+
+
+def blocker_bootstrap(scripts_dir: str) -> str:
+    """The blocker as source, for a child started with ``python -I -c``, which
+    loads no sitecustomize; it also puts ``scripts_dir`` first on ``sys.path``."""
+    return _BOOTSTRAP_TEMPLATE.replace("BLOCKED", repr(BLOCKED_PACKAGES)).replace(
+        "SCRIPTS", repr(scripts_dir)
+    )
+
 
 _inside = threading.local()
 
@@ -724,6 +781,7 @@ def _load_the_next_sitecustomize() -> None:
 
 
 install()
+install_import_blocker()
 
 if __name__ == "sitecustomize":
     _load_the_next_sitecustomize()

@@ -6,6 +6,13 @@
 
 [English](README.md) | **日本語**
 
+> [!IMPORTANT]
+> **ここは dev-orchestra 2.0 を開発している `main` で、インストールできません。**
+> 使うときは 1.x を入れてください。下のコマンドは既定のブランチ
+> [`1.x`](https://github.com/istb16/dev-orchestra/tree/1.x) から入れます。
+> この先の説明は 1.x のものです。2.0 の設計は [`docs/v2/design.md`](docs/v2/design.md) に、
+> 2つの系統の進め方は [CONTRIBUTING](CONTRIBUTING.md) にあります。
+
 **AI に、自分のコードをレビューさせない。**
 
 Claude が作り、Codex が疑い、dev-orchestra がまとめる。
@@ -16,7 +23,7 @@ Claude が作り、Codex が疑い、dev-orchestra がまとめる。
 
 Claude Code、Codex、Antigravity で動きます。始めるだけなら Claude Code ひとつで足ります。
 
-![実際の実行を短く再生したアニメーション。「ログイン API にレート制限を入れて」という1文の依頼が、設計、設計レビュー、承認、実装、テスト、Claude と Codex の4つの独立したレビュー、トリアージ、修正を経て最終報告になる様子。テスト37件成功、指摘12件のうち採用5、却下3、重複4](docs/images/demo-ja.gif)
+![実際の実行を短く再生したアニメーション。「ログイン API にレート制限を入れて」という1文の依頼が、設計、設計レビュー、承認、実装、テスト、Claude と Codex の4つの独立したレビュー、トリアージ、修正を経て最終報告になる様子。テスト37件成功、指摘12件のうち採用5、却下3、重複4](https://raw.githubusercontent.com/istb16/dev-orchestra/1.x/docs/images/demo-ja.gif)
 
 ## すぐ試す
 
@@ -71,7 +78,7 @@ flowchart LR
 
 どのロールにも、対応する CLI とモデルの family を自由に割り当てられます。構成は
 `dev-orchestra config setup` で選べ、使える family は `dev-orchestra model list` で分かります。
-詳しくは[設定](docs/ja/references/configuration.md)にあります。
+詳しくは[設定](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/configuration.md)にあります。
 
 ## 必要なもの
 
@@ -80,7 +87,7 @@ flowchart LR
 - **ログイン済みの CLI のどれか**: [Claude Code](https://claude.com/claude-code)（`claude`）、
   [Codex CLI](https://developers.openai.com/codex/cli)（`codex`）、Antigravity CLI（`agy`）。
   `agy` には読み取り専用のモードがないので、担当するのは implementer と review fixer です
-  （[providers](docs/ja/references/providers.md)）
+  （[providers](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/providers.md)）
 
 Linux、macOS、Windows（ネイティブ）で CI を回しています。認証情報は要求も保存も出力もしません。
 
@@ -107,26 +114,26 @@ cd dev-orchestra
 リンクで入れるとチェックアウトの今のブランチがそのまま読み込まれるので、信頼できないブランチを
 見るときは `--copy` か別の worktree を使ってください。ほかの入れ方（`agy plugin install`、
 `plugins.json` のエントリ、Plugin 以前のインストーラ）は
-[Skill のチェックアウトからのインストール](docs/ja/references/workflow.md#installing-from-a-skill-checkout)にあります。
+[Skill のチェックアウトからのインストール](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/workflow.md#installing-from-a-skill-checkout)にあります。
 
 ## もっと知る
 
-工程を自分で 1 つずつ動かすときのコマンドは [workflow](docs/ja/references/workflow.md) にあります。
+工程を自分で 1 つずつ動かすときのコマンドは [workflow](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/workflow.md) にあります。
 `dev-orchestra doctor` で CLI、設定、モデルの family を確かめられます。
 
 英語版はオーケストレーターのモデルも読むドキュメントで、こちらが正です。日本語版は人が読むための訳です。
 
 | 日本語版 | 英語版 | 答えている問い |
 | --- | --- | --- |
-| [workflow.md](docs/ja/references/workflow.md) | [references/workflow.md](references/workflow.md) | 各工程で何をするかとそのコマンド、`.ai/` の成果物、ワークフローの例、チェックアウトからの導入 |
-| [configuration.md](docs/ja/references/configuration.md) | [references/configuration.md](references/configuration.md) | プリセット、ウィザード、全フィールド、モデルの family と tier、返答の言語、設定例 |
-| [providers.md](docs/ja/references/providers.md) | [references/providers.md](references/providers.md) | Claude と Codex と agy、自分の CLI の追加方法 |
-| [reviews.md](docs/ja/references/reviews.md) | [references/reviews.md](references/reviews.md) | スナップショット、送らないファイル、修正だけを見る2巡目、重複統合、トリアージ |
-| [architecture.md](docs/ja/references/architecture.md) | [references/architecture.md](references/architecture.md) | 構成要素のつながりと、セキュリティ |
-| [limits.md](docs/ja/references/limits.md) | [references/limits.md](references/limits.md) | stall、タイムアウト、予算、大量の入力、実行コスト |
-| [cli.md](docs/ja/references/cli.md) | [references/cli.md](references/cli.md) | 全コマンドとフラグ、トラブルシューティング |
-| [json.md](docs/ja/references/json.md) | [references/json.md](references/json.md) | 各コマンドが `--json` で出すもの |
-| [project.md](docs/ja/references/project.md) | [references/project.md](references/project.md) | Project の進め方: タスク、人の判断、受け入れ（試験的） |
+| [workflow.md](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/workflow.md) | [references/workflow.md](https://github.com/istb16/dev-orchestra/blob/1.x/references/workflow.md) | 各工程で何をするかとそのコマンド、`.ai/` の成果物、ワークフローの例、チェックアウトからの導入 |
+| [configuration.md](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/configuration.md) | [references/configuration.md](https://github.com/istb16/dev-orchestra/blob/1.x/references/configuration.md) | プリセット、ウィザード、全フィールド、モデルの family と tier、返答の言語、設定例 |
+| [providers.md](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/providers.md) | [references/providers.md](https://github.com/istb16/dev-orchestra/blob/1.x/references/providers.md) | Claude と Codex と agy、自分の CLI の追加方法 |
+| [reviews.md](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/reviews.md) | [references/reviews.md](https://github.com/istb16/dev-orchestra/blob/1.x/references/reviews.md) | スナップショット、送らないファイル、修正だけを見る2巡目、重複統合、トリアージ |
+| [architecture.md](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/architecture.md) | [references/architecture.md](https://github.com/istb16/dev-orchestra/blob/1.x/references/architecture.md) | 構成要素のつながりと、セキュリティ |
+| [limits.md](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/limits.md) | [references/limits.md](https://github.com/istb16/dev-orchestra/blob/1.x/references/limits.md) | stall、タイムアウト、予算、大量の入力、実行コスト |
+| [cli.md](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/cli.md) | [references/cli.md](https://github.com/istb16/dev-orchestra/blob/1.x/references/cli.md) | 全コマンドとフラグ、トラブルシューティング |
+| [json.md](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/json.md) | [references/json.md](https://github.com/istb16/dev-orchestra/blob/1.x/references/json.md) | 各コマンドが `--json` で出すもの |
+| [project.md](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/project.md) | [references/project.md](https://github.com/istb16/dev-orchestra/blob/1.x/references/project.md) | Project の進め方: タスク、人の判断、受け入れ（試験的） |
 
 ## アップグレード
 
@@ -140,7 +147,7 @@ codex plugin add dev-orchestra@dev-orchestra   # so add it again to install it
 マーケットプレイスを更新するまでは、`claude plugin update` だけを実行しても「すでに最新」と表示されます。
 逆にマーケットプレイスの更新だけでは、入っている版は変わりません。両方を実行してください。
 
-チェックアウト導入は `git pull` で更新します（[詳細](docs/ja/references/workflow.md#installing-from-a-skill-checkout)）。
+チェックアウト導入は `git pull` で更新します（[詳細](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/workflow.md#installing-from-a-skill-checkout)）。
 Antigravity はチェックアウトで `git pull` し、Antigravity を再起動します。コピーで入れた場合
 （`--copy`、`agy plugin install`、`ln -s` がコピーになる Git Bash での `install.sh`）はチェックアウトに
 追従しないので、`git pull` のあとに入れたときと同じコマンドをもう一度実行します。
@@ -175,37 +182,37 @@ Antigravity は `./install/uninstall.sh --antigravity`（Windows は `-Antigravi
   すべてのキーと、それが受け付ける値。キーは追加されることがありますが、消したり、名前を変えたり、
   意味や型を変えたりはせず、検証を通るファイルは通り続けます。built-in の既定値はマイナー
   バージョンで変わることがあり、そのときは Changed に旧い値と新しい値を書きます。
-- **`dev-orchestra` のコマンド、そのフラグと終了コード**（[cli](docs/ja/references/cli.md)）。
+- **`dev-orchestra` のコマンド、そのフラグと終了コード**（[cli](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/cli.md)）。
   コマンド、フラグ、終了コードは追加されることがありますが、消えたり意味が変わったりはしません。
   スキルが自分の進み具合を記録するコマンド（`state record`、`budget consume`、
   `progress record`）も含みます。
 - **環境変数** `DEV_ORCHESTRA_CONFIG`、`DEV_ORCHESTRA_HOME`、`DEV_ORCHESTRA_WORKFLOW`、
   `DEV_ORCHESTRA_SESSION`、`DEV_ORCHESTRA_NO_USER_PROVIDERS`。
-- **すべてのコマンドの `--json` 出力**（各コマンドのキーと値は [json](docs/ja/references/json.md) に
+- **すべてのコマンドの `--json` 出力**（各コマンドのキーと値は [json](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/json.md) に
   あります）: キーは追加されることがありますが、消したり、名前を
   変えたり、意味や型を変えたりはしません。決まった値のどれかを取るフィールド（`status`、
   `coverage`、`resume.reason`）の、文書に書かれた値は保ちます。`notes` と `warnings` の中の
   文は文章であり、対象外です。
 - **`.ai/` の成果物の形式**: dev-orchestra が `.ai/workflows/<id>/` と `.ai/current.json` に
-  書くもの。[workflow](docs/ja/references/workflow.md#artifacts) の「形式の変え方」の決まりに
+  書くもの。[workflow](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/workflow.md#artifacts) の「形式の変え方」の決まりに
   従います。レビュアーや architect のレポートはモデル自身の文章なので、置き場所は対象、文面は
   対象外です。
 - **built-in のアダプタがすること**（claude、codex、agy、mock）: モード、読み取り専用の強制、
   再開、実行が記録するもの。各 CLI に渡すフラグは対象外です。
-- **ユーザーのアダプタが頼るもの**（[providers](docs/ja/references/providers.md#interface-stability)）:
+- **ユーザーのアダプタが頼るもの**（[providers](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/providers.md#interface-stability)）:
   読み込みの決まり -- `<設定ディレクトリ>/providers/`（`DEV_ORCHESTRA_HOME` を設定したときは
   `$DEV_ORCHESTRA_HOME/providers/`）にある各 `<name>.py` が、`Provider` を返す
   `build_provider(executable=None)` を定義すること、名前が `^[a-z0-9][a-z0-9._-]*$` に合い
   `base` ではないこと、built-in の名前は断られること、並べた順で最初のファイルが勝つこと、
   読み込みの失敗は `doctor` が報告し、止まりはしないこと、`DEV_ORCHESTRA_NO_USER_PROVIDERS` で
   すべてを読み飛ばせること。さらに、import の場所 `orchestrator.providers.base` と、
-  [providers](docs/ja/references/providers.md#the-contract) の最小の例がそこから使うもの
+  [providers](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/providers.md#the-contract) の最小の例がそこから使うもの
   （`Provider`、`ModelCandidate`、`ResolvedModel`、`ModelResolutionError`、`READ_ONLY_MODES`
   を例と同じ呼び方で）、そして例が定義するか呼ぶメンバー（`name`、`display_name`、
   `executable`、`fallback_models`、`fallback_updated`、`option_keys`（ロールがそのアダプタに
   設定できる `options` のキーで、`validate_options` がロールの `options` をこれで確かめます）、
   `resolve_latest`、`build_command`、`option_args`）。
-- **返答の言語のフックがすること**（[返答の言語のフック](docs/ja/references/architecture.md#reply-language-hooks)）:
+- **返答の言語のフックがすること**（[返答の言語のフック](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/architecture.md#reply-language-hooks)）:
   dev-orchestra がこれを Claude Code のユーザー設定に加えるのは、`language.reply` を設定したときか
   `hooks install` を実行したときだけです。そこでは自分のエントリだけを変え、`hooks uninstall` か
   `language.reply` を消したときに外します。フックは `language.reply` が設定されているときだけ、
@@ -218,7 +225,7 @@ Antigravity は `./install/uninstall.sh --antigravity`（Windows は `-Antigravi
 対象外で、マイナーバージョンで変わることがあるもの:
 
 - **`Provider` 基底クラスの残りの部分**とその周辺の型
-  （[providers](docs/ja/references/providers.md#interface-stability)）: 再開、ライブチェックの
+  （[providers](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/providers.md#interface-stability)）: 再開、ライブチェックの
   メンバー、`around_launch` と `Launch`、`_capture`、実行の出力を読むフック、モデルの探索。
   この変更は `CHANGELOG.md` で **User adapters** から始まる項目に書きます。
 - **すべてのコマンドの人向けの出力**。プログラムから使うときは `--json` を読んでください。
@@ -240,7 +247,7 @@ Antigravity は `./install/uninstall.sh --antigravity`（Windows は `-Antigravi
 - **`--json` の `notes` と `warnings` の文面**（上のとおり）。
 - **試験的な間の Project**: `projects.dir` の設定、`project` のコマンドとその `--json`、
   ワークスペースの `projects/`（各 Project の `state.json` を含みます。
-  [project](docs/ja/references/project.md) は結果の要約のためにこれを読むだけです）と
+  [project](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/project.md) は結果の要約のためにこれを読むだけです）と
   `project-active.json`。
 - **試験的な間のエージェント**: `agent` のコマンドとその `--json`。
 

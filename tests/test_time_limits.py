@@ -1,108 +1,39 @@
 """Deadlines and poll intervals are numbers of seconds above zero (#272).
 
 Every one of them used to pass whatever it was given: ``0`` or a negative
-stalled a run at once, ``true`` was one second, a word ended ``run`` on a
-traceback with its in-flight entry left open, and ``jobs wait --poll -1``
-was a traceback of its own.
+stalled a run at once, ``true`` was one second, and a word ended a run on a
+traceback with its in-flight entry left open. How the 1.x command line read
+them stayed with it (#461); the check it read them with is here.
 """
 
 from __future__ import annotations
 
-import argparse
-import io
-import json
-import os
-import time
 import unittest
-from contextlib import redirect_stderr
-from typing import Tuple
 
-from helpers import IsolatedCase, run_cli
+from helpers import IsolatedCase
 
-from orchestrator import cli, clocks
-from orchestrator import config as config_mod
-from orchestrator import jobs as jobs_mod
-from orchestrator import ledger as ledger_mod
-from orchestrator.providers.base import Provider
-from orchestrator.providers.claude import ClaudeProvider
+from orchestra import clocks
+from orchestra import config as config_mod
+from orchestra.providers.base import Provider
+from orchestra.providers.claude import ClaudeProvider
 
 
-def parse(*argv: str) -> argparse.Namespace:
-    return cli.build_parser().parse_args(list(argv))
+class TestTheSecondsCheck(unittest.TestCase):
+    def test_only_a_finite_number_above_zero_and_under_the_cap_is_seconds(self):
+        for value in (0, -5, "abc", True, False, None, float("nan"), float("inf"), 10**400, 1e22):
+            with self.subTest(value=value):
+                self.assertFalse(clocks.is_seconds(value))
+        for value in (1, 90, 2.5, clocks.MAX_SECONDS):
+            with self.subTest(value=value):
+                self.assertTrue(clocks.is_seconds(value))
+        self.assertFalse(clocks.is_seconds(clocks.MAX_SECONDS + 1))
 
-
-def refusal(*argv: str) -> Tuple[object, str]:
-    """The exit code and stderr of parsing ``argv``; (None, "") if it was accepted."""
-    err = io.StringIO()
-    with redirect_stderr(err):
-        try:
-            cli.build_parser().parse_args(list(argv))
-        except SystemExit as exc:
-            return exc.code, err.getvalue()
-    return None, ""
-
-
-class TestTheArgumentsAreChecked(IsolatedCase):
-    def assert_refused(self, *argv):
-        code, err = refusal(*argv)
-        self.assertEqual(code, 2, "%s was accepted" % (argv,))
-        self.assertIn("seconds", err)
-
-    def test_run_and_review_deadlines_refuse_what_is_not_a_positive_number(self):
-        for command in (["run", "implementer"], ["review", "run"]):
-            for value in ("0", "-5", "abc", "1.5", "nan"):
-                with self.subTest(command=command, timeout=value):
-                    self.assert_refused(*command, "--timeout", value)
-            for value in ("0", "-1", "abc", "nan", "inf"):
-                with self.subTest(command=command, idle=value):
-                    self.assert_refused(*command, "--idle-timeout", value)
-
-    def test_run_and_review_deadlines_take_a_positive_number(self):
-        for command in (["run", "implementer"], ["review", "run"]):
-            args = parse(*command, "--timeout", "90", "--idle-timeout", "2.5")
-            self.assertEqual((args.timeout, args.idle_timeout), (90, 2.5))
-
-    def test_jobs_wait_refuses_a_poll_that_cannot_be_slept(self):
-        for value in ("0", "-1", "abc", "inf", "nan"):
-            with self.subTest(poll=value):
-                self.assert_refused("jobs", "wait", "j1", "--poll", value)
-        for value in ("-1", "inf", "nan", "abc"):
-            with self.subTest(timeout=value):
-                self.assert_refused("jobs", "wait", "j1", "--timeout", value)
-
-    def test_a_number_too_large_to_wait_for_is_a_usage_error(self):
-        """A 400-digit deadline was an OverflowError, and 1e22 one in ``time.sleep``."""
-        huge = "9" * 400
-        for argv in (
-            ("run", "implementer", "--timeout", huge),
-            ("run", "implementer", "--idle-timeout", huge),
-            ("review", "run", "--timeout", "1000000001"),
-            ("jobs", "wait", "j1", "--timeout", "1e22"),
-            ("jobs", "wait", "j1", "--poll", "1e22"),
-        ):
-            with self.subTest(argv=argv[:-1]):
-                code, err = refusal(*argv)
-                self.assertEqual(code, 2)
-                self.assertIn(str(clocks.MAX_SECONDS), err)
-                self.assertNotIn(huge, err)
-        self.assertEqual(parse("run", "implementer", "--timeout", str(clocks.MAX_SECONDS)).timeout, 10**9)
-
-    def test_jobs_wait_may_look_once(self):
-        args = parse("jobs", "wait", "j1", "--timeout", "0", "--poll", "0.25")
-        self.assertEqual((args.timeout, args.poll), (0.0, 0.25))
-
-    def test_jobs_wait_with_no_time_looks_once_and_returns(self):
-        """A running job, looked at once: exit 4, at once, not a wait or a traceback."""
-        workspace = self.cli_workspace()
-        # This process stands in for the worker, so the job is not abandoned.
-        jobs_mod.write_job(
-            workspace, {"id": "j1", "stage": "implementer", "status": "running", "pid": os.getpid()}
-        )
-        started = time.monotonic()
-        code, out, err = run_cli("jobs", "wait", "j1", "--timeout", "0", "--poll", "30")
-        self.assertEqual(code, 4, err)
-        self.assertLess(time.monotonic() - started, 10)
-        self.assertIn("running", out)
+    def test_zero_is_seconds_only_where_it_is_allowed(self):
+        """A wait may look once; a deadline of nothing is a mistake."""
+        self.assertFalse(clocks.is_seconds(0))
+        self.assertTrue(clocks.is_seconds(0, allow_zero=True))
+        self.assertTrue(clocks.is_seconds(0.0, allow_zero=True))
+        self.assertFalse(clocks.is_seconds(-1, allow_zero=True))
 
 
 class TestClaudeIdleTimeoutOption(IsolatedCase):
@@ -189,62 +120,6 @@ class TestConfiguredDeadlinesAreChecked(IsolatedCase):
         self.write(".dev-orchestra.yaml", "version: 1\nrun:\n  timeout_seconds:\n    architect: 1000000000\n")
         loaded = config_mod.load(self.project, validate_result=False)
         self.assertEqual(config_mod.run_timeout(loaded, "architect"), (10**9, "project"))
-
-
-class TestAnUnexpectedErrorClosesTheRun(IsolatedCase):
-    def setUp(self):
-        super().setUp()
-        run_cli("config", "setup", "--defaults")
-        run_cli("config", "set", "implementer.provider", "mock")
-        from orchestrator.providers import mock as mock_mod
-
-        original = mock_mod.MockProvider.run
-
-        def broken(provider, *args, **kwargs):
-            raise ValueError("could not convert string to float: 'abc'")
-
-        setattr(mock_mod.MockProvider, "run", broken)
-        self.addCleanup(setattr, mock_mod.MockProvider, "run", original)
-
-    def test_an_interrupt_closes_the_entry_too(self):
-        from orchestrator.providers import mock as mock_mod
-
-        def interrupted(provider, *args, **kwargs):
-            raise KeyboardInterrupt
-
-        original = mock_mod.MockProvider.run
-        setattr(mock_mod.MockProvider, "run", interrupted)
-        self.addCleanup(setattr, mock_mod.MockProvider, "run", original)
-        code, _, err = run_cli("run", "implementer", "--prompt", "go")
-        self.assertEqual(code, 130)
-        self.assertIn("interrupted", err)
-        book = ledger_mod.Ledger(self.cli_workspace(), dict(ledger_mod.DEFAULT_BUDGETS))
-        self.assertEqual(book.summary()["in_flight"], {})
-        events = json.loads(run_cli("state", "show", "--json")[1])["events"]
-        self.assertEqual(events[-1]["status"], "failed")
-        self.assertIn("KeyboardInterrupt", events[-1]["error"])
-
-    def test_a_detached_worker_fails_its_job(self):
-        workspace = self.cli_workspace()
-        jobs_mod.write_job(workspace, {"id": "w-1", "stage": "implementer", "status": "starting"})
-        job_file = jobs_mod.job_path(workspace, "w-1")
-        with self.assertRaises(ValueError):
-            run_cli("run", "implementer", "--prompt", "go", "--job-file", job_file)
-        job = jobs_mod.read_job(workspace, "w-1") or {}
-        self.assertEqual(job.get("status"), "failed")
-        self.assertIn("ValueError", job.get("error", ""))
-        book = ledger_mod.Ledger(workspace, dict(ledger_mod.DEFAULT_BUDGETS))
-        self.assertEqual(book.summary()["in_flight"], {})
-
-    def test_the_in_flight_entry_is_ended_and_the_error_still_surfaces(self):
-        with self.assertRaises(ValueError):
-            run_cli("run", "implementer", "--prompt", "go")
-        book = ledger_mod.Ledger(self.cli_workspace(), dict(ledger_mod.DEFAULT_BUDGETS))
-        self.assertEqual(book.summary()["in_flight"], {})
-        events = json.loads(run_cli("state", "show", "--json")[1])["events"]
-        self.assertEqual(events[-1]["stage"], "implementer")
-        self.assertEqual(events[-1]["status"], "failed")
-        self.assertIn("ValueError", events[-1]["error"])
 
 
 if __name__ == "__main__":

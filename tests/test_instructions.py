@@ -14,11 +14,11 @@ from unittest import mock
 
 from helpers import IsolatedCase, make_dir_link, remove_link
 
-from orchestrator import config as config_mod
-from orchestrator import config_policy as policy_mod
-from orchestrator import instructions
-from orchestrator import optimization as opt
-from orchestrator import workspace as ws
+from orchestra import config as config_mod
+from orchestra import config_policy as policy_mod
+from orchestra import instructions
+from orchestra import optimization as opt
+from orchestra import workspace as ws
 
 
 class _Case(IsolatedCase):

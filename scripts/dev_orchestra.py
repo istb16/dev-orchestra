@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Entry point for the ``dev-orchestra`` command.
+"""Entry point of dev-orchestra 2.0, under development on main.
 
-Runnable directly (``python scripts/dev_orchestra.py doctor``) without
-installing anything: it puts its own directory on ``sys.path`` first.
+Runnable directly (``python scripts/dev_orchestra.py --version``) without
+installing anything: it puts its own directory on ``sys.path`` first. Until
+the stage commands arrive (T2) it knows two things: ``--version``, and the
+``__worker`` a detached job is started with. Everything else exits 2.
 """
 
 import os
@@ -17,6 +19,12 @@ if sys.version_info < (3, 11):
         % (sys.version_info[0], sys.version_info[1], sys.executable)
     )
     raise SystemExit(2)
+
+#: What every command other than ``--version`` and the worker is told.
+UNDER_DEVELOPMENT = (
+    "dev-orchestra 2.0 is under development on main; stage commands arrive in T2. "
+    "Install 1.x from the default branch."
+)
 
 
 def _keep_bytecode():
@@ -44,8 +52,24 @@ def _keep_bytecode():
 _keep_bytecode()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# Imported last: the version check and the bytecode cache have to come first.
-from orchestrator.cli import main  # noqa: E402
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Imported here: the version check and the bytecode cache have to come first.
+    from orchestra import PROGRAM, __version__
+    from orchestra.console import err, out, tolerate_console_encoding
+
+    tolerate_console_encoding()
+    if argv == ["--version"]:
+        out("%s %s" % (PROGRAM, __version__))
+        return 0
+    if argv and argv[0] == "__worker":
+        from orchestra import worker
+
+        return worker.main(argv)
+    err(UNDER_DEVELOPMENT)
+    return 2
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

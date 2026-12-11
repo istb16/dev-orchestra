@@ -10,22 +10,18 @@ off nothing changes at all: the prompt is the bytes it always was.
 
 from __future__ import annotations
 
-import argparse
-import hashlib
 import json
 import os
 import subprocess
 import unittest
-from unittest import mock
 
-from helpers import IsolatedCase, has_git, run_cli
+from helpers import IsolatedCase, has_git
 
-from orchestrator import cli_common, review_fanout, review_snapshot
-from orchestrator import config as config_mod
-from orchestrator import context as context_mod
-from orchestrator import optimization_report as opt_report
-from orchestrator import review as review_mod
-from orchestrator import workspace as ws
+from orchestra import config as config_mod
+from orchestra import context as context_mod
+from orchestra import review as review_mod
+from orchestra import review_snapshot
+from orchestra import workspace as ws
 
 
 def reviewer(reviewer_id, provider="mock", role="general"):
@@ -781,18 +777,11 @@ class GitCase(IsolatedCase):
         self.init_git_repo()
         self.write("app.py", APP)
         self.commit_all("init")
-        run_cli("config", "setup", "--defaults")
-        run_cli("reviewer", "remove", "claude-general")
-        run_cli("reviewer", "remove", "codex-general")
-        run_cli("reviewer", "remove", "claude-security")
-        run_cli("reviewer", "remove", "claude-test")
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m1", "--role", "general")
         self.workspace = self.cli_workspace()
 
-    def enable(self, **settings):
-        run_cli("config", "set", "review.context.surrounding", "enclosing")
-        for key, value in settings.items():
-            run_cli("config", "set", "review.context.%s" % key, str(value))
+    def snapshot(self, incremental=True):
+        """A snapshot with the surrounding context frozen, as `surrounding: enclosing` takes it."""
+        return review_mod.create_snapshot(self.workspace, surrounding="enclosing", incremental=incremental)
 
     def edit_add(self, body="return a * b"):
         self.write("app.py", APP.replace("return a + b", body))
@@ -803,241 +792,21 @@ class GitCase(IsolatedCase):
     def meta(self):
         return ws.read_json(self.workspace.snapshot_meta_path, {})
 
-    def consolidated(self):
-        return ws.read_json(self.workspace.consolidated_json_path, {})
-
-    def report(self):
-        return ws.read_text(self.workspace.consolidated_md_path)
-
-    def last_review_event(self):
-        events = self.workspace.read_state().get("events") or []
-        return [event for event in events if event.get("stage") == "review"][-1]
-
-    def prompts_of(self, *argv):
-        """Run `review run` and return every code-review prompt it built."""
-        built = []
-        original = review_mod.build_review_prompt
-
-        def spy(*args, **kwargs):
-            result = original(*args, **kwargs)
-            built.append(result.text)
-            return result
-
-        with mock.patch.object(review_fanout, "build_review_prompt", side_effect=spy):
-            code, out, err = run_cli("review", "run", *argv)
-        return code, out, err, built
-
-
-class TestEndToEnd(GitCase):
-    def test_on_from_snapshot_to_status(self):
-        self.enable()
-        self.edit_add()
-        code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 0)
-        self.assertIn("  context:  enclosing -- 1 symbol(s)", out)
-        self.assertIn("adopted at review run within review.context.surrounding_chars (15,000)", out)
-        meta, frozen = self.meta(), self.frozen()
-        self.assertEqual(frozen["sha256"], meta["sha256"])
-        self.assertRegex(frozen["tree"], r"^[0-9a-f]{40}$")
-        self.assertEqual(meta["surrounding"]["tree"], frozen["tree"])
-        relative = self.workspace.relative(self.workspace.surrounding_path)
-        self.assertEqual(meta["surrounding"]["path"], relative)
-        self.assertEqual([c["symbol"] for c in frozen["candidates"]], ["add"])
-
-        code, out, _, built = self.prompts_of()
-        self.assertEqual(code, 0)
-        self.assertIn("Surrounding context: 1 symbol(s)", out)
-        self.assertIn("### app.py:1-2 add (function,", built[0])
-        self.assertIn("def add(a, b):\n    return a * b\n```", built[0])
-
-        data = self.consolidated()
-        self.assertTrue(data["surrounding"]["shared"])
-        self.assertEqual([c["symbol"] for c in data["surrounding"]["adopted"]], ["add"])
-        self.assertEqual(data["reviewers"][0]["surrounding"]["adopted"][0]["symbol"], "add")
-        self.assertIn("- Surrounding context: enclosing -- 1 symbol(s)", self.report())
-        self.assertIn("## Surrounding context\n\nShown to every reviewer (1 symbol(s)", self.report())
-        self.assertIn("- app.py:1-2 add (function,", self.report())
-
-        self.assertIn("surrounding context: enclosing,", run_cli("review", "status")[1])
-        status = json.loads(run_cli("review", "status", "--json")[1])
-        self.assertTrue(status["surrounding"]["shared"])
-
-        event = self.last_review_event()
-        self.assertEqual(event["surrounding"]["adopted"], 1)
-        self.assertGreater(event["surrounding"]["adopted_chars"], 0)
-
-    def test_the_symbols_are_found_by_the_name_on_disk_and_recorded_as_shown(self):
-        """The diff names a file as it is on disk; ``meta["files"]`` records it
-        escaped. Extraction goes by the first, the frozen file records the second."""
-        self.enable()
-        self.edit_add()
-        original = review_snapshot._shown_name
-        with mock.patch.object(review_snapshot, "_shown_name", lambda name: "<%s>" % original(name)):
-            code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.meta()["files"], ["<app.py>"])
-        frozen = self.frozen()
-        self.assertEqual([(c["path"], c["symbol"]) for c in frozen["candidates"]], [("<app.py>", "add")])
-        self.assertEqual(frozen["skipped"], [])
-
-    def test_skipped_renamed_and_untracked_files_are_recorded_as_shown_too(self):
-        """Every entry, skipped or not, tracked, renamed or new, is looked up
-        by its name on disk and recorded by its shown name."""
-        self.enable()
-        self.write("bad.py", "def ok():\n    return 1\n")
-        self.write("old.py", "def moved(x):\n    y = x + 1\n    return y\n")
-        self.commit_all("more")
-        self.edit_add()
-        self.write("bad.py", "def ok(:\n    return 2\n")
-        subprocess.run(["git", "mv", "old.py", "new.py"], cwd=self.project, check=True, capture_output=True)
-        self.write("new.py", "def moved(x):\n    y = x + 2\n    return y\n")
-        self.write("fresh.py", "def fresh():\n    return 1\n")
-        original = review_snapshot._shown_name
-        with mock.patch.object(review_snapshot, "_shown_name", lambda name: "<%s>" % original(name)):
-            code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 0, out)
-        frozen = self.frozen()
-        self.assertEqual(
-            sorted((c["path"], c["symbol"]) for c in frozen["candidates"]),
-            [("<app.py>", "add"), ("<new.py>", "moved")],
-        )
-        skipped = {entry["path"]: entry["reason"] for entry in frozen["skipped"]}
-        self.assertEqual(skipped.get("<bad.py>"), "syntax error")
-        self.assertIn("<fresh.py>", skipped)
-        self.assertTrue(all(path.startswith("<") for path in skipped), skipped)
-
-    @unittest.skipIf(os.name == "nt", "Windows does not allow a control character in a file name")
-    def test_a_python_file_with_a_control_character_in_its_name_gets_its_symbols(self):
-        self.enable()
-        name = "esc\x1b[31mred.py"
-        try:
-            self.write(name, APP)
-        except OSError:
-            self.skipTest("this file system refuses this name")
-        # Committed first: a file new to the diff has nothing around it to freeze.
-        self.commit_all("named")
-        self.write(name, APP.replace("return a + b", "return a * b"))
-        code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 0, out)
-        frozen = self.frozen()
-        # Read by its name on disk, recorded as it is shown.
-        self.assertIn(("esc\\x1b[31mred.py", "add"), [(c["path"], c["symbol"]) for c in frozen["candidates"]])
-        self.assertNotIn("\x1b", json.dumps(frozen, ensure_ascii=False))
-
-    def test_a_round_whose_every_reviewer_failed_first_is_not_a_round_with_context(self):
-        self.enable()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        with mock.patch.object(review_fanout, "get_provider", side_effect=RuntimeError("no provider")):
-            run_cli("review", "run")
-        event = self.last_review_event()
-        self.assertEqual([run["status"] for run in event["reviewers"]], ["failed"])
-        self.assertNotIn("surrounding", event)
-        self.assertFalse(opt_report._with_context(event))
-
-    def test_a_file_not_extracted_is_named_in_the_report_and_status(self):
-        self.write("bad.py", "def ok():\n    return 1\n")
-        self.commit_all("bad")
-        self.write("bad.py", "def ok(:\n    return 2\n")
-        self.enable()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        self.assertIn({"path": "bad.py", "reason": "syntax error"}, self.frozen()["skipped"])
-        run_cli("review", "run")
-        self.assertIn("Not extracted (1 file(s)):\n- `bad.py` -- syntax error", self.report())
-        self.assertIn("  not extracted: bad.py -- syntax error", run_cli("review", "status")[1])
-
-    def test_off_writes_nothing_new_anywhere(self):
-        self.edit_add()
-        code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 0)
-        self.assertNotIn("context:", out)
-        self.assertFalse(os.path.isfile(self.workspace.surrounding_path))
-        self.assertNotIn("surrounding", self.meta())
-        self.assertNotIn("surrounding", json.loads(run_cli("review", "snapshot", "--json")[1]))
-        _, out, _, built = self.prompts_of()
-        self.assertNotIn("Surrounding context", out)
-        self.assertNotIn("Surrounding context", built[0])
-        data = self.consolidated()
-        self.assertNotIn("surrounding", data)
-        self.assertNotIn("surrounding", data["reviewers"][0])
-        self.assertNotIn("Surrounding", self.report())
-        self.assertNotIn("surrounding", json.loads(run_cli("review", "status", "--json")[1]))
-        self.assertNotIn("surrounding", self.last_review_event())
-        self.assertNotIn("measurement", data)
-        self.assertNotIn("measurement", self.last_review_event())
-
-    def test_off_with_incremental_off_writes_no_tree(self):
-        run_cli("config", "set", "review.incremental_rounds", "false")
-        self.edit_add()
-        with mock.patch.object(review_snapshot, "_write_tree", side_effect=AssertionError("wrote a tree")):
-            code, _, err = run_cli("review", "snapshot")
-        self.assertEqual(code, 0, err)
-
-    def test_turning_it_off_removes_an_older_frozen_file(self):
-        self.enable()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        self.assertTrue(os.path.isfile(self.workspace.surrounding_path))
-        run_cli("config", "set", "review.context.surrounding", "off")
-        run_cli("review", "snapshot")
-        self.assertFalse(os.path.isfile(self.workspace.surrounding_path))
-
-    def test_off_in_yaml_means_none(self):
-        run_cli("config", "set", "review.context.surrounding", "off")
-        loaded = config_mod.load(self.project)
-        self.assertEqual(context_mod.surrounding_mode(loaded.context_settings()["surrounding"]), "none")
-        problems = [p for p in config_mod.validate(loaded.data) if "review.context" in p]
-        self.assertEqual(problems, [])
-
-    def test_a_snapshot_taken_with_it_off_is_not_frozen(self):
-        self.edit_add()
-        run_cli("review", "snapshot")
-        self.enable()
-        _, out, _, built = self.prompts_of()
-        self.assertIn("Surrounding context: nothing adopted -- not frozen", out)
-        self.assertIn("nothing was added -- not frozen", built[0])
-        self.assertEqual(self.consolidated()["surrounding"]["adopted"], [])
-
-    def test_the_design_review_is_left_alone(self):
-        self.enable()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        design = review_mod.build_design_review_prompt(reviewer("r1"), self.workspace.design_review(), "plan")
-        self.assertNotIn("Surrounding context", design.text)
-
 
 class TestFrozenAtTheSnapshot(GitCase):
-    def test_editing_after_the_snapshot_changes_nothing_a_reviewer_sees(self):
-        self.enable()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        self.edit_add("later = 1\n    return a * b")
-        _, _, _, built = self.prompts_of()
-        self.assertNotIn("later = 1", built[0])
-        self.assertIn("return a * b", built[0])
-        self.assertNotIn("later = 1", json.dumps(self.frozen()))
-
     def test_an_untracked_new_file_is_named_and_nothing_drifts(self):
-        for incremental in ("true", "false"):
-            run_cli("config", "set", "review.incremental_rounds", incremental)
-            self.enable()
+        for incremental in (True, False):
             self.edit_add()
             self.write("new.py", "def one():\n    return 1\n\n\ndef two():\n    return 2\n")
-            run_cli("review", "snapshot")
+            self.snapshot(incremental=incremental)
             meta, frozen = self.meta(), self.frozen()
             self.assertIn("new.py", meta["untracked_included"])
             self.assertIn({"path": "new.py", "reason": context_mod.NEW_FILE}, frozen["skipped"])
             self.assertEqual([c["path"] for c in frozen["candidates"]], ["app.py"])
             self.assertFalse(any(entry["reason"] == context_mod.DRIFTED for entry in frozen["skipped"]))
-            if incremental == "false":
+            if not incremental:
                 self.assertEqual(meta["tree"], "")
                 self.assertRegex(meta["surrounding"]["tree"], r"^[0-9a-f]{40}$")
-            self.write("new.py", "def one():\n    return 3\n")
-            self.edit_add("return a // b")
-            _, _, _, built = self.prompts_of()
-            self.assertIn("return a * b", built[-1])
-            self.assertNotIn("return a // b", built[-1])
 
     def test_a_file_edited_between_the_tree_and_the_hash_is_dropped(self):
         self.write("lib.py", "def mul(a, b):\n    return a * b\n")
@@ -1057,8 +826,7 @@ class TestFrozenAtTheSnapshot(GitCase):
         self.commit_all("two")
         self.write("x.py", "def top_level():\n    return 2\n")
         self.write("b/x.py", "def nested_one():\n    return 2\n")
-        self.enable()
-        run_cli("review", "snapshot")
+        self.snapshot()
         by_path = {c["path"]: c for c in self.frozen()["candidates"]}
         self.assertEqual(by_path["x.py"]["symbol"], "top_level")
         self.assertIn("return 2", by_path["x.py"]["text"])
@@ -1070,8 +838,7 @@ class TestFrozenAtTheSnapshot(GitCase):
         self.commit_all("old")
         self.git("mv", "old.py", "new.py")
         self.write("new.py", body.replace("return 3\n", "return 33\n"))
-        self.enable()
-        run_cli("review", "snapshot")
+        self.snapshot()
         self.assertIn("new.py", self.meta()["files"])
         self.assertEqual([(c["path"], c["symbol"]) for c in self.frozen()["candidates"]], [("new.py", "f3")])
 
@@ -1094,97 +861,12 @@ class TestFrozenAtTheSnapshot(GitCase):
             self.skipTest("git here does not record symlinks as symlinks")
         os.unlink(link)
         os.symlink(os.path.join(outside, "two.py"), link)
-        self.enable()
-        run_cli("review", "snapshot")
+        self.snapshot()
         self.assertIn({"path": "link.py", "reason": "symlink"}, self.frozen()["skipped"])
-        _, _, _, built = self.prompts_of()
-        for text in (json.dumps(self.frozen()), built[0]):
-            self.assertNotIn("SECRET", text)
-
-
-class TestBudgetAndDelivery(GitCase):
-    def test_a_trimmed_symbol_is_named_everywhere(self):
-        # The method made the larger of the two, so the one left out is known.
-        shut = '"%s"' % ("shut" * 100)
-        self.write("app.py", APP.replace("return a + b", "return a * b").replace('"open"', shut))
-        self.enable()
-        run_cli("review", "snapshot")
-        self.assertEqual(len(self.frozen()["candidates"]), 2)
-        both = context_mod.adopt(self.workspace, self.meta(), "enclosing", 60_000, 0, 0, 0, "inline")
-        self.assertEqual(len(both.adopted), 2)
-        run_cli("config", "set", "review.context.surrounding_chars", str(both.context_chars - 1))
-        _, out, _, built = self.prompts_of()
-        data = self.consolidated()
-        self.assertEqual(len(data["surrounding"]["adopted"]), 1)
-        (left,) = data["surrounding"]["trimmed"]
-        self.assertEqual(left["reason"], "budget")
-        name = "%s:%s-%s %s" % (left["path"], left["start"], left["end"], left["symbol"])
-        self.assertIn("1 left out (budget)", out)
-        self.assertIn("Left out (over review.context.surrounding_chars", built[0])
-        self.assertIn(name, built[0])
-        self.assertIn("Left out (budget):\n- %s" % name, self.report())
-        self.assertIn("  left out: %s" % name, run_cli("review", "status")[1])
-        run = data["reviewers"][0]
-        self.assertEqual(run["budget_chars"], run["change_chars"] + data["surrounding"]["context_chars"])
-        self.assertGreater(data["surrounding"]["context_chars"], data["surrounding"]["adopted_chars"])
-        self.assertFalse(run["over_budget"])
-        self.assertEqual(data["coverage"]["round"], "complete")
-
-    def test_everything_trimmed_is_still_a_complete_round(self):
-        self.edit_add()
-        self.enable(surrounding_chars=1)
-        run_cli("review", "snapshot")
-        run_cli("review", "run")
-        data = self.consolidated()
-        self.assertEqual(data["surrounding"]["adopted"], [])
-        self.assertEqual(len(data["surrounding"]["trimmed"]), 1)
-        self.assertEqual(data["coverage"]["round"], "complete")
-        self.assertEqual(data["reviewers"][0]["status"], "ok")
-
-    def test_a_file_delivery_adds_nothing_and_names_it_all(self):
-        self.edit_add()
-        self.enable(inline_chars=10)
-        run_cli("review", "snapshot")
-        _, _, _, built = self.prompts_of()
-        self.assertIn("nothing was added -- the change body is handed over as a file", built[0])
-        self.assertIn("Left out (file delivery): read these yourself", built[0])
-        self.assertIn("app.py:1-2 add", built[0])
-        data = self.consolidated()
-        self.assertEqual(data["surrounding"]["trimmed"][0]["reason"], "file delivery")
-        self.assertEqual([run["status"] for run in data["reviewers"]], ["partial"])
-        self.assertEqual(data["coverage"]["round"], "unverified")
-        self.assertIn("Left out (file delivery):\n- app.py:1-2 add", self.report())
-        self.assertIn("  left out: app.py:1-2 add", run_cli("review", "status")[1])
+        self.assertNotIn("SECRET", json.dumps(self.frozen()))
 
 
 class TestReviewersThatDisagree(GitCase):
-    def setUp(self):
-        super().setUp()
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m2", "--role", "general")
-
-    def test_a_rerun_with_another_setting_is_reported_per_reviewer(self):
-        self.enable()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        run_cli("review", "run")
-        self.assertTrue(self.consolidated()["surrounding"]["shared"])
-        run_cli("config", "set", "review.context.surrounding_chars", "1")
-        run_cli("review", "run", "--only", "m2")
-        surrounding = self.consolidated()["surrounding"]
-        self.assertFalse(surrounding["shared"])
-        self.assertEqual(sorted(surrounding["by_reviewer"]), ["m1", "m2"])
-        self.assertIn("- Surrounding context: differs by reviewer -- ", self.report())
-        self.assertIn("### m1", self.report())
-        self.assertIn("### m2", self.report())
-        out = run_cli("review", "status")[1]
-        self.assertIn("surrounding context (m1):", out)
-        self.assertIn("surrounding context (m2):", out)
-
-        run_cli("config", "set", "review.context.surrounding", "none")
-        run_cli("review", "run", "--only", "m2")
-        self.assertIsNone(self.consolidated()["surrounding"]["by_reviewer"]["m2"])
-        self.assertIn("None (ran with review.context.surrounding none).", self.report())
-
     def test_a_reviewer_that_failed_before_its_prompt_is_not_counted(self):
         self.edit_add()
         review_mod.create_snapshot(self.workspace, surrounding="enclosing")
@@ -1205,346 +887,6 @@ class TestReviewersThatDisagree(GitCase):
         self.assertIn("## Surrounding context", text)
         self.assertNotIn("### m2", text)
         self.assertIn("FAILED [general] m2", text)
-
-
-FINDING = """## Finding
-- Severity: high
-- File: app.py
-- Line: 2
-- Category: correctness
-- Problem: add multiplies
-- Impact: every caller gets a product
-- Evidence: return a * b
-- Recommended fix: add them
-"""
-
-
-class TestTheFixRound(GitCase):
-    def test_a_fix_round_gets_the_symbol_around_the_fix_as_frozen(self):
-        mock_dir = os.path.join(self.tmp, "mock")
-        os.makedirs(mock_dir)
-        with open(os.path.join(mock_dir, "review.txt"), "w", encoding="utf-8") as handle:
-            handle.write(FINDING)
-        os.environ["DEV_ORCHESTRA_MOCK_DIR"] = mock_dir
-        self.enable()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        run_cli("review", "run")
-        run_cli("review", "triage", "F1", "--status", "accepted")
-        self.edit_add("return a + b + 0")
-        run_cli("review", "snapshot")
-        self.assertTrue(self.meta()["incremental_from"])
-        self.assertEqual([c["symbol"] for c in self.frozen()["candidates"]], ["add"])
-        self.edit_add("return 42")
-        _, _, _, built = self.prompts_of()
-        self.assertIn("return a + b + 0", built[0])
-        self.assertNotIn("return 42", built[0])
-
-
-HEADING = "Surrounding context (review.context.surrounding: enclosing)"
-
-
-class MeasuringCase(GitCase):
-    """`review run --surrounding`: one snapshot reviewed with and without the context."""
-
-    def use_finding(self):
-        mock_dir = os.path.join(self.tmp, "mock")
-        os.makedirs(mock_dir, exist_ok=True)
-        with open(os.path.join(mock_dir, "review.txt"), "w", encoding="utf-8") as handle:
-            handle.write(FINDING)
-        os.environ["DEV_ORCHESTRA_MOCK_DIR"] = mock_dir
-
-    def review_events(self):
-        events = self.workspace.read_state().get("events") or []
-        return [event for event in events if event.get("stage") == "review"]
-
-    def ledger(self):
-        return self.workspace.read_state().get("ledger") or {}
-
-    def assert_refused_before_any_cost(self, argv, expected):
-        before = len(self.review_events())
-        code, _, err = run_cli("review", "run", *argv)
-        self.assertEqual(code, 2, err)
-        self.assertIn(expected, err)
-        self.assertEqual(len(self.review_events()), before)
-        self.assertEqual(self.ledger().get("in_flight") or {}, {})
-        return err
-
-    def without_block(self, prompt, context_chars):
-        """The prompt with the adopted context block and its separator cut out."""
-        start = prompt.index(HEADING) - len("\n\n")
-        return prompt[:start] + prompt[start + context_chars :]
-
-
-class TestOnePairOnOneSnapshot(MeasuringCase):
-    def test_the_snapshot_flag_freezes_with_the_setting_off(self):
-        self.edit_add()
-        code, out, _ = run_cli("review", "snapshot", "--surrounding", "enclosing")
-        self.assertEqual(code, 0)
-        self.assertIn("  context:  enclosing -- 1 symbol(s)", out)
-        self.assertEqual(self.meta()["surrounding"]["tree"], self.frozen()["tree"])
-        loaded = config_mod.load(self.project)
-        self.assertEqual(context_mod.surrounding_mode(loaded.context_settings()["surrounding"]), "none")
-
-    def test_none_then_enclosing(self):
-        self.use_finding()
-        self.edit_add()
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        code, out, err, without = self.prompts_of("--surrounding", "none")
-        self.assertEqual(code, 0, err)
-        self.assertIn("Surrounding context: none (--surrounding none for this run;", out)
-        self.assertEqual(self.consolidated()["iteration"], 1)
-        first = self.last_review_event()["measurement"]
-        self.assertFalse(first["rerun"])
-        self.assertEqual(first["surrounding"], "none")
-        signature = review_mod.findings_signature(self.consolidated())
-
-        code, out, err, with_ = self.prompts_of("--surrounding", "enclosing")
-        self.assertEqual(code, 0, err)
-        self.assertIn("(--surrounding enclosing for this run)", out)
-        self.assertNotIn("same findings as the previous round", err)
-        data = self.consolidated()
-        self.assertEqual(data["iteration"], 1)
-        self.assertIn(HEADING, with_[0])
-        self.assertNotIn("Surrounding context", without[0])
-        # Nothing but the context block differs between the two prompts.
-        chars = data["reviewers"][0]["surrounding"]["context_chars"]
-        self.assertEqual(self.without_block(with_[0], chars), without[0])
-
-        second = self.last_review_event()["measurement"]
-        self.assertTrue(second["rerun"])
-        self.assertEqual(second["workflow"], self.workspace.workflow)
-        self.assertEqual(
-            second["epoch"], cli_common._ledger(argparse.Namespace(), self.workspace).workflow_id()
-        )
-        self.assertEqual(second["snapshot"], self.meta()["sha256"])
-        self.assertEqual(second["tree"], self.meta()["surrounding"]["tree"])
-        self.assertEqual(second["inputs"], first["inputs"])
-        stored = self.ledger()["signatures"]["review"]
-        self.assertEqual((stored["value"], stored["repeats"]), (signature, 1))
-        self.assertEqual(data["measurement"]["surrounding"], "enclosing")
-        self.assertTrue(data["measurement"]["rerun"])
-        blank = {"triage": "needs-triage", "triage_note": ""}
-        undecided = {entry["key"]: blank for entry in data["findings"]}
-        self.assertEqual(data["measurement"]["triage_at_build"], undecided)
-        self.assertTrue(data["findings"])
-
-        report = json.loads(run_cli("optimization", "report", "--json")[1])["paired"]
-        (pair,) = report["pairs"]
-        self.assertTrue(pair["counted"])
-        self.assertEqual(pair["workflow"], self.workspace.workflow)
-        self.assertEqual((pair["panel"][0]["id"], pair["panel"][0]["provider"]), ("m1", "mock"))
-        self.assertGreater(pair["delta"]["billed_per_run"], 0)
-        self.assertEqual(pair["delta"]["tool_uses_per_run"], 0.0)
-        self.assertIn("Paired on one snapshot", run_cli("optimization", "report")[1])
-
-    def test_enclosing_then_none(self):
-        self.edit_add()
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        code, _, err, with_ = self.prompts_of("--surrounding", "enclosing")
-        self.assertEqual(code, 0, err)
-        chars = self.consolidated()["reviewers"][0]["surrounding"]["context_chars"]
-        self.assertFalse(self.last_review_event()["measurement"]["rerun"])
-        code, _, err, without = self.prompts_of("--surrounding", "none")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("Surrounding context", without[0])
-        self.assertEqual(self.without_block(with_[0], chars), without[0])
-        self.assertTrue(self.last_review_event()["measurement"]["rerun"])
-        self.assertEqual(self.consolidated()["iteration"], 1)
-        self.assertEqual(self.ledger()["signatures"]["review"]["repeats"], 1)
-
-    def test_the_next_round_registers_its_signature_as_usual(self):
-        # A finding, because a round that found nothing is never a repeat.
-        self.use_finding()
-        self.edit_add()
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        run_cli("review", "run", "--surrounding", "none")
-        run_cli("review", "run", "--surrounding", "enclosing")
-        self.assertEqual(self.ledger()["signatures"]["review"]["repeats"], 1)
-        self.edit_add("return a - b + 0")
-        run_cli("review", "snapshot")
-        code, _, err = run_cli("review", "run")
-        self.assertEqual(code, 0, err)
-        data = self.consolidated()
-        self.assertEqual(data["iteration"], 2)
-        self.assertNotIn("measurement", data)
-        self.assertNotIn("measurement", self.last_review_event())
-        # The same findings as the pair's first run: counted once more,
-        # and only once -- the pair's second run registered nothing.
-        self.assertEqual(self.ledger()["signatures"]["review"]["repeats"], 2)
-
-    def test_an_explicit_iteration_naming_another_round_is_no_rerun(self):
-        self.use_finding()
-        self.edit_add()
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        run_cli("review", "run", "--surrounding", "none")
-        code, _, err = run_cli("review", "run", "--surrounding", "enclosing", "--iteration", "2")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.consolidated()["iteration"], 2)
-        self.assertFalse(self.last_review_event()["measurement"]["rerun"])
-        self.assertIn("same findings as the previous round", err)
-        self.assertEqual(self.ledger()["signatures"]["review"]["repeats"], 2)
-
-    def test_an_explicit_iteration_naming_the_same_round_is_a_rerun(self):
-        self.edit_add()
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        run_cli("review", "run", "--surrounding", "none")
-        code, _, err = run_cli("review", "run", "--surrounding", "enclosing", "--iteration", "1")
-        self.assertEqual(code, 0, err)
-        self.assertTrue(self.last_review_event()["measurement"]["rerun"])
-
-    def test_the_flag_builds_the_prompt_the_setting_does(self):
-        self.enable()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        _, _, _, configured = self.prompts_of()
-        run_cli("config", "set", "review.context.surrounding", "none")
-        code, _, err, flagged = self.prompts_of("--surrounding", "enclosing")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(configured[0], flagged[0])
-
-    def test_none_overrides_the_setting(self):
-        self.enable()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        code, _, err, flagged = self.prompts_of("--surrounding", "none")
-        self.assertEqual(code, 0, err)
-        event = self.last_review_event()
-        self.assertNotIn("surrounding", event)
-        self.assertEqual(event["measurement"]["surrounding"], "none")
-        run_cli("config", "set", "review.context.surrounding", "none")
-        _, _, _, off = self.prompts_of()
-        self.assertEqual(flagged[0], off[0])
-
-    def test_the_other_prompt_inputs_are_recorded(self):
-        self.edit_add()
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        run_cli("review", "run", "--surrounding", "none", "--context", "x")
-        event = self.last_review_event()
-        inputs = event["measurement"]["inputs"]
-        self.assertEqual(inputs["context_sha256"], hashlib.sha256(b"x").hexdigest())
-        self.assertEqual(inputs["max_findings"], event["optimization"]["max_findings"])
-        settings = config_mod.load(self.project).context_settings()
-        self.assertEqual(inputs["inline_chars"], settings["inline_chars"])
-        self.assertEqual(inputs["max_chars"], settings["max_chars"])
-        self.assertFalse(inputs["force"])
-        code, out, _ = run_cli("review", "run", "--surrounding", "enclosing", "--json")
-        self.assertEqual(code, 0)
-        payload = json.loads(out)
-        self.assertEqual(payload["measurement"]["inputs"]["context_sha256"], "")
-        self.assertTrue(payload["measurement"]["rerun"])
-
-    def test_a_design_round_takes_no_override(self):
-        code, _, err = run_cli("review", "run", "--design", "--surrounding", "enclosing")
-        self.assertEqual(code, 2)
-        self.assertIn("--surrounding applies to the code review only", err)
-
-    def test_an_unknown_mode_is_refused_by_the_parser(self):
-        with self.assertRaises(SystemExit) as raised:
-            run_cli("review", "run", "--surrounding", "bad")
-        self.assertEqual(raised.exception.code, 2)
-
-
-class TestWhatIsRefusedBeforeAnyCost(MeasuringCase):
-    def test_an_incremental_round_is_refused_on_either_run(self):
-        self.use_finding()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        run_cli("review", "run")
-        run_cli("review", "triage", "F1", "--status", "accepted")
-        self.edit_add("return a + b + 0")
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        self.assertTrue(self.meta()["incremental_from"])
-        for mode in ("none", "enclosing"):
-            self.assert_refused_before_any_cost(["--surrounding", mode], "incremental round")
-
-    def test_nothing_frozen_is_refused(self):
-        self.edit_add()
-        run_cli("review", "snapshot")
-        err = self.assert_refused_before_any_cost(["--surrounding", "enclosing"], "nothing would be adopted")
-        self.assertIn("review snapshot --surrounding enclosing", err)
-
-    def test_no_candidates_is_refused(self):
-        self.write("notes.txt", "one\n")
-        self.commit_all("notes")
-        self.write("notes.txt", "two\n")
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        err = self.assert_refused_before_any_cost(["--surrounding", "enclosing"], context_mod.NO_CANDIDATES)
-        self.assertIn("Measuring what surrounding context does", err)
-
-    def test_a_file_delivery_is_refused(self):
-        run_cli("config", "set", "review.context.inline_chars", "10")
-        self.edit_add()
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        self.assert_refused_before_any_cost(["--surrounding", "enclosing"], context_mod.FILE_DELIVERY)
-
-    def test_a_decision_made_since_the_first_run_is_protected(self):
-        self.use_finding()
-        self.edit_add()
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        run_cli("review", "run", "--surrounding", "none")
-        run_cli("review", "triage", "F1", "--status", "accepted")
-        self.assert_refused_before_any_cost(["--surrounding", "enclosing"], "triaged since its last run")
-        self.assertEqual(self.consolidated()["findings"][0]["triage"], "accepted")
-
-    def test_a_note_added_since_the_first_run_is_protected(self):
-        self.use_finding()
-        self.edit_add()
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        run_cli("review", "run", "--surrounding", "none")
-        run_cli("review", "triage", "F1", "--status", "needs-triage", "--note", "ask the author")
-        self.assert_refused_before_any_cost(["--surrounding", "enclosing"], "triaged since its last run")
-        self.assertEqual(self.consolidated()["findings"][0]["triage_note"], "ask the author")
-
-    def test_a_budget_reset_between_the_runs_still_protects_the_decision(self):
-        """The reset makes the second run no rerun, but it rebuilds the same findings."""
-        self.use_finding()
-        self.edit_add()
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        run_cli("review", "run", "--surrounding", "none")
-        run_cli("review", "triage", "F1", "--status", "accepted")
-        self.assertEqual(run_cli("budget", "reset")[0], 0)
-        self.assert_refused_before_any_cost(["--surrounding", "enclosing"], "triaged since its last run")
-        self.assertEqual(self.consolidated()["findings"][0]["triage"], "accepted")
-
-    def test_a_budget_reset_before_triage_still_forms_a_pair(self):
-        self.use_finding()
-        self.edit_add()
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        run_cli("review", "run", "--surrounding", "none")
-        self.assertEqual(run_cli("budget", "reset")[0], 0)
-        code, _, err = run_cli("review", "run", "--surrounding", "enclosing")
-        self.assertEqual(code, 0, err)
-        self.assertFalse(self.last_review_event()["measurement"]["rerun"])
-
-    def test_a_decision_carried_in_from_an_earlier_round_is_not_refused(self):
-        self.use_finding()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        run_cli("review", "run")
-        run_cli("review", "triage", "F1", "--status", "rejected")
-        # Nothing accepted, so the next snapshot is the whole change again.
-        self.edit_add("return a * b * 1")
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        self.assertFalse(self.meta()["incremental_from"])
-        code, _, err = run_cli("review", "run", "--surrounding", "none")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.consolidated()["findings"][0]["triage"], "rejected")
-        code, _, err = run_cli("review", "run", "--surrounding", "enclosing")
-        self.assertEqual(code, 0, err)
-        self.assertTrue(self.last_review_event()["measurement"]["rerun"])
-        self.assertEqual(self.consolidated()["findings"][0]["triage"], "rejected")
-
-    def test_a_report_without_the_record_counts_every_decision(self):
-        self.use_finding()
-        self.edit_add()
-        run_cli("review", "snapshot")
-        run_cli("review", "run")
-        run_cli("review", "triage", "F1", "--status", "accepted")
-        sha = self.meta()["sha256"]
-        run_cli("review", "snapshot", "--surrounding", "enclosing")
-        self.assertEqual(self.meta()["sha256"], sha)
-        self.assert_refused_before_any_cost(["--surrounding", "none"], "triaged since its last run")
 
 
 if __name__ == "__main__":

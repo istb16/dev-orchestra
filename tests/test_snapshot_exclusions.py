@@ -21,12 +21,12 @@ import unittest
 from typing import Optional
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, remove_tree, run_cli
+from helpers import IsolatedCase, has_git, remove_tree
 
-from orchestrator import config as config_mod
-from orchestrator import review as review_mod
-from orchestrator import review_snapshot
-from orchestrator import workspace as ws
+from orchestra import config as config_mod
+from orchestra import review as review_mod
+from orchestra import review_snapshot
+from orchestra import workspace as ws
 
 LOCKFILE = json.dumps({"packages": {"p%d" % i: {"version": "1.0.%d" % i} for i in range(200)}}, indent=2)
 LOCKFILE_BUMPED = json.dumps(
@@ -330,13 +330,11 @@ class TestUntrackedFileNames(IsolatedCase):
 
     def test_the_snapshot_command_names_the_reason(self):
         self.write("big.bin", "#" * (review_snapshot.MAX_UNTRACKED_BYTES + 1))
-        code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 1)  # nothing else changed, so nothing to review
-        self.assertIn("withheld: 1 file(s) not read, lines not counted", out)
-        self.assertNotIn("changed line(s)", out)
-        self.assertIn("big.bin (over 512,000 bytes, not read)", out)
-        self.assertNotIn("--no-exclude", out)
-        self.assertIn("reviewed by hand", out)
+        meta = review_mod.create_snapshot(self.workspace, incremental=False)
+        self.assertTrue(meta["empty"])  # nothing else changed, so nothing to review
+        note = review_mod.render_withheld(meta["withheld"])
+        self.assertIn("big.bin (over 512,000 bytes, not read)", note)
+        self.assertNotIn("--no-exclude", note)
         with self.assertRaises(review_mod.ReviewError) as ctx:
             review_mod.run_reviews([{"id": "r", "provider": "mock"}], self.workspace)
         self.assertIn(
@@ -348,15 +346,11 @@ class TestUntrackedFileNames(IsolatedCase):
         """--no-exclude brings back what a pattern withheld, never what was not read."""
         self.write("big.bin", "#" * (review_snapshot.MAX_UNTRACKED_BYTES + 1))
         self.write("yarn.lock", "# resolved\n" * 3)
-        code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 1)
-        self.assertIn(
-            "withheld: 2 file(s), 3 changed line(s) not sent to reviewers (1 not read, lines not counted)",
-            out,
+        meta = review_mod.create_snapshot(self.workspace, incremental=False)
+        self.assertEqual(
+            sorted((entry["path"], entry.get("reason", "")) for entry in meta["withheld"]),
+            [("big.bin", "over 512,000 bytes, not read"), ("yarn.lock", "")],
         )
-        self.assertIn("--no-exclude sends the pattern-matched ones in full", out)
-        self.assertIn("re-run with --no-exclude to review the pattern-matched ones", out)
-        self.assertIn("the 1 file(s) not read have to be reviewed by hand", out)
         with self.assertRaises(review_mod.ReviewError) as ctx:
             review_mod.run_reviews([{"id": "r", "provider": "mock"}], self.workspace)
         message = str(ctx.exception)
@@ -383,9 +377,6 @@ class TestUntrackedFileNames(IsolatedCase):
         self.assertEqual(meta["withheld"], [])
         for key in ("files", "changed_paths", "condition_paths"):
             self.assertEqual(meta[key], [], key)
-        code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 1)
-        self.assertIn("the snapshot is empty -- there is nothing to review", out)
 
     def test_only_a_gitlink_the_user_does_not_track_is_left_out_of_a_tree_diff(self):
         """What ``git add -A`` wrote into both trees of a re-review (#414): left
@@ -575,14 +566,13 @@ class TestUntrackedFileNames(IsolatedCase):
             self.assertIn("latin\ufffd.py", meta["untracked_included"])
 
     def unread(self, name):
-        """The snapshot's entry for ``name``, and what ``review snapshot`` prints."""
+        """The snapshot's entry for ``name``, and the note that names what was withheld."""
         meta = review_mod.create_snapshot(self.workspace, incremental=False)
         entries = [entry for entry in meta["withheld"] if entry["path"] == name]
         self.assertEqual(len(entries), 1, meta["withheld"])
         self.assertNotIn(name, meta["untracked_included"])
         self.assertIn(name, meta["changed_paths"])
-        _, out, _ = run_cli("review", "snapshot")
-        return entries[0], out
+        return entries[0], review_mod.render_withheld(meta["withheld"])
 
     def symlink(self, target, name):
         try:
@@ -645,14 +635,13 @@ class TestUntrackedFileNames(IsolatedCase):
         name = "evil\x1b]0;owned\x07\nfake.py"
         with mock.patch.object(review_snapshot, "_list_untracked", return_value=[name]):
             meta = review_mod.create_snapshot(self.workspace, incremental=False)
-            _, out, _ = run_cli("review", "snapshot")
         shown = "evil\\x1b]0;owned\\x07\\x0afake.py"
         self.assertEqual([entry["path"] for entry in meta["withheld"]], [shown])
         self.assertEqual(meta["withheld"][0]["reason"], "not a regular file")
         self.assertIn(shown, meta["changed_paths"])
-        self.assertIn("    %s (not a regular file)" % shown, out)
         note = review_mod.render_withheld(meta["withheld"])
-        for text in (out, note, json.dumps(meta)):
+        self.assertIn("%s (not a regular file)" % shown, note)
+        for text in (note, json.dumps(meta)):
             self.assertNotIn("\x1b", text)
             self.assertNotIn("\x07", text)
         self.assertEqual(len(note.splitlines()), 3)
@@ -875,48 +864,6 @@ class TestExcludeConfiguration(IsolatedCase):
         data = config_mod.default_config()
         data["review"]["exclude"] = ["  "]
         self.assertTrue(any("review.exclude[0]" in problem for problem in config_mod.validate(data)))
-
-
-@unittest.skipUnless(has_git(), "git is required for review snapshots")
-class TestSnapshotCommand(IsolatedCase):
-    def setUp(self):
-        super().setUp()
-        self.init_git_repo()
-        self.write("app.py", "def add(a, b):\n    return a + b\n")
-        self.write("package-lock.json", LOCKFILE)
-        self.commit_all("init")
-        run_cli("config", "setup", "--defaults")
-        self.write("app.py", "def add(a, b):\n    return a - b\n")
-        self.write("package-lock.json", LOCKFILE_BUMPED)
-
-    def test_the_command_names_what_it_withheld(self):
-        code, out, _ = run_cli("review", "snapshot")
-        self.assertEqual(code, 0)
-        self.assertIn("withheld", out)
-        self.assertIn("package-lock.json", out)
-        self.assertIn("--no-exclude", out)
-
-    def test_no_exclude_sends_everything(self):
-        _, withheld, _ = run_cli("review", "snapshot", "--json")
-        _, everything, _ = run_cli("review", "snapshot", "--no-exclude", "--json")
-        self.assertEqual(json.loads(everything)["withheld"], [])
-        self.assertLess(json.loads(withheld)["bytes"] * 10, json.loads(everything)["bytes"])
-
-    def test_the_configured_list_is_what_the_command_applies(self):
-        run_cli("config", "set", "--raw", "review.exclude", "[]")
-        payload = json.loads(run_cli("review", "snapshot", "--json")[1])
-        self.assertEqual(payload["withheld"], [])
-
-    def test_review_run_snapshots_with_the_same_exclusions(self):
-        """The implicit snapshot must not review more than the explicit one."""
-        run_cli("reviewer", "remove", "claude-general")
-        run_cli("reviewer", "remove", "codex-general")
-        run_cli("reviewer", "remove", "claude-security")
-        run_cli("reviewer", "remove", "claude-test")
-        run_cli("reviewer", "add", "--provider", "mock", "--id", "m1", "--role", "general")
-        run_cli("review", "run")
-        meta = ws.read_json(self.cli_workspace().snapshot_meta_path, {})
-        self.assertIn("package-lock.json", [entry["path"] for entry in meta["withheld"]])
 
 
 if __name__ == "__main__":

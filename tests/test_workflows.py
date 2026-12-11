@@ -16,16 +16,15 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import unittest
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, present, run_cli
+from helpers import IsolatedCase
 
-from orchestrator import workflow as wf
-from orchestrator import workspace as ws
+from orchestra import workflow as wf
+from orchestra import workspace as ws
 
 
 class TestTheId(unittest.TestCase):
@@ -60,7 +59,7 @@ class TestMayStillRun(unittest.TestCase):
     STARTED = "2026-10-01T00:00:00Z"
 
     def may_still_run(self, after=None, **job: Any) -> bool:
-        from orchestrator import jobs as jobs_mod
+        from orchestra import jobs as jobs_mod
 
         begun = datetime(2026, 10, 1, tzinfo=timezone.utc).timestamp()
         return jobs_mod.may_still_run(job, now=None if after is None else begun + after)
@@ -74,7 +73,7 @@ class TestMayStillRun(unittest.TestCase):
         self.assertFalse(self.may_still_run(0, status="starting", started_at="2026-10-01 00:00:00"))
 
     def test_a_start_blocks_for_exactly_the_grace(self):
-        from orchestrator import jobs as jobs_mod
+        from orchestra import jobs as jobs_mod
 
         grace = jobs_mod.STARTING_GRACE_SECONDS
         for after, expected in ((0, True), (grace - 1, True), (grace, False), (grace + 1, False)):
@@ -82,8 +81,8 @@ class TestMayStillRun(unittest.TestCase):
                 self.assertIs(self.may_still_run(after, status="starting", started_at=self.STARTED), expected)
 
     def test_a_job_with_a_live_pid_blocks_however_old(self):
-        from orchestrator import execution_tree
-        from orchestrator import jobs as jobs_mod
+        from orchestra import execution_tree
+        from orchestra import jobs as jobs_mod
 
         late = jobs_mod.STARTING_GRACE_SECONDS * 100
         with mock.patch.object(execution_tree, "pid_alive", return_value=True):
@@ -91,7 +90,7 @@ class TestMayStillRun(unittest.TestCase):
             self.assertTrue(self.may_still_run(late, status="running", pid=4242))
 
     def test_a_job_whose_pid_is_dead_does_not_block(self):
-        from orchestrator import execution_tree
+        from orchestra import execution_tree
 
         with mock.patch.object(execution_tree, "pid_alive", return_value=False):
             self.assertFalse(self.may_still_run(0, status="running", pid=4242, started_at=self.STARTED))
@@ -99,8 +98,8 @@ class TestMayStillRun(unittest.TestCase):
 
     def test_a_live_pid_whose_owner_is_unknown_blocks(self):
         """``_worker_alive`` is None: the pid runs, and nothing says whose it is."""
-        from orchestrator import execution_tree
-        from orchestrator import jobs as jobs_mod
+        from orchestra import execution_tree
+        from orchestra import jobs as jobs_mod
 
         late = jobs_mod.STARTING_GRACE_SECONDS * 100
         with (
@@ -112,8 +111,8 @@ class TestMayStillRun(unittest.TestCase):
             self.assertTrue(self.may_still_run(late, **job))
 
     def test_a_pid_that_is_not_one_is_judged_by_the_grace(self):
-        from orchestrator import execution_tree
-        from orchestrator import jobs as jobs_mod
+        from orchestra import execution_tree
+        from orchestra import jobs as jobs_mod
 
         grace = jobs_mod.STARTING_GRACE_SECONDS
         with mock.patch.object(execution_tree, "pid_alive", return_value=True) as alive:
@@ -125,7 +124,7 @@ class TestMayStillRun(unittest.TestCase):
         alive.assert_not_called()
 
     def test_a_finished_job_never_blocks(self):
-        from orchestrator import jobs as jobs_mod
+        from orchestra import jobs as jobs_mod
 
         for status in sorted(jobs_mod.FINISHED):
             with self.subTest(status=status):
@@ -191,90 +190,6 @@ class TestTheLayout(IsolatedCase):
         """A caller with no workflow to name still gets a usable workspace."""
         workspace = ws.Workspace(self.project)
         self.assertEqual(workspace.dir, workspace.container)
-
-
-class TestStrayTopLevelFiles(IsolatedCase):
-    """Files directly in `.ai/` belong to no workflow, and are left alone."""
-
-    PLAN = "# the plan"
-
-    STATE = '{"version": 1, "runs": []}'
-
-    def test_commands_run_and_leave_them_untouched(self):
-        """Reading, writing and removing a workflow; none of it names the old layout."""
-        run_cli("config", "setup", "--defaults")
-        run_cli("config", "set", "implementer.provider", "mock")
-        run_cli("config", "set", "implementer.model.family", "large")
-        container = os.path.join(self.project, ".ai")
-        self.write(os.path.join(".ai", "plan.md"), self.PLAN)
-        self.write(os.path.join(".ai", "state.json"), self.STATE)
-        os.makedirs(os.path.join(container, "reviews"))
-        os.makedirs(os.path.join(container, "jobs"))
-        # A finished workflow beside the one this session is in, to remove.
-        os.makedirs(os.path.join(container, "workflows", "w1"))
-        for command in (
-            ("state", "show"),
-            ("workflow", "list"),
-            ("workflow", "use", "w1"),
-            ("run", "implementer", "--prompt", "go"),
-            ("workflow", "remove", "w1", "--yes"),
-        ):
-            with self.subTest(command=command):
-                code, out, err = run_cli(*command)
-                self.assertEqual(code, 0, out + err)
-                self.assertNotIn("before 0.4.0", err)
-        with open(os.path.join(container, "plan.md"), encoding="utf-8") as handle:
-            self.assertEqual(handle.read(), self.PLAN)
-        with open(os.path.join(container, "state.json"), encoding="utf-8") as handle:
-            self.assertEqual(handle.read(), self.STATE)
-        self.assertTrue(os.path.isdir(os.path.join(container, "reviews")))
-        self.assertEqual(os.listdir(os.path.join(container, "jobs")), [])
-
-
-class TestAStrayExecutionDirectory(IsolatedCase):
-    """``.ai/execution/`` written by hand is a stray beside the workflows (#283).
-
-    An orchestrator that writes ``.ai/execution/<request>.md`` itself -- or
-    redirects a log there -- puts it beside the workflow directories, since
-    only command arguments are rewritten.
-    """
-
-    def setUp(self):
-        super().setUp()
-        self.container = os.path.join(self.project, ".ai")
-        self.write(os.path.join(".ai", "execution", "design-request.md"), "plan it\n")
-
-    def test_commands_still_run(self):
-        for command in (("status",), ("state", "show"), ("workflow", "use", "w1")):
-            with self.subTest(command=command):
-                code, out, err = run_cli(*command)
-                self.assertEqual(code, 0, out + err)
-
-    def test_a_prompt_file_written_there_says_where_it_belongs(self):
-        """The argument resolves into the workflow; the file is not there."""
-        with self.assertRaises(SystemExit) as raised:
-            run_cli("run", "architect", "--prompt-file", ".ai/execution/design-request.md")
-        message = str(raised.exception)
-        self.assertIn("prompt file does not exist", message)
-        # Compared once both are resolved: the temporary directory has other
-        # spellings -- /var and /private/var on macOS, RUNNER~1 and its long
-        # name on Windows -- and the message may use either.
-        named = re.search(r"resolved to (.+?)\);", message)
-        self.assertIsNotNone(named, message)
-        expected = os.path.join(
-            self.container, "workflows", os.environ[wf.WORKFLOW_ENV], "execution", "design-request.md"
-        )
-        self.assertEqual(
-            os.path.normcase(os.path.realpath(present(named).group(1))),
-            os.path.normcase(os.path.realpath(expected)),
-        )
-        self.assertIn("write the file at the resolved path", message)
-
-    def test_no_hint_when_the_file_is_nowhere(self):
-        os.remove(os.path.join(self.container, "execution", "design-request.md"))
-        with self.assertRaises(SystemExit) as raised:
-            run_cli("run", "architect", "--prompt-file", ".ai/execution/design-request.md")
-        self.assertNotIn("resolved path", str(raised.exception))
 
 
 class TestSayingTheTreeIsStillShared(IsolatedCase):
@@ -415,6 +330,29 @@ class TestNotingWorkflowsThatWentQuiet(StaleCase):
         self.assertTrue(wf.create_dir(self.container, "w1"))
         self.assertFalse(wf.create_dir(self.container, "w1"))
 
+    def test_create_dir_leaves_the_marker_whether_or_not_it_created_the_directory(self):
+        marker = os.path.join(wf.workflow_dir(self.container, "w1"), ws.WORKFLOW_MARKER)
+        wf.create_dir(self.container, "w1")
+        self.assertTrue(os.path.isfile(marker))
+        with open(marker, "w", encoding="utf-8") as handle:
+            handle.write("mine\n")
+        wf.create_dir(self.container, "w1")
+        with open(marker, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "mine\n")
+        os.remove(marker)
+        self.assertFalse(wf.create_dir(self.container, "w1"))
+        self.assertTrue(os.path.isfile(marker))
+
+    def test_the_listing_the_note_sends_the_user_to_names_the_quiet_ones(self):
+        """`workflow list` printed no note of its own: it is where the note
+        sends the user, and it lists every quiet workflow with its date. From
+        test_workflow_list_says_nothing, whose CLI left with 1.x (#461)."""
+        self.seed("old", updated_at=stamp(40))
+        self.seed("older", updated_at=stamp(80))
+        listed = {entry["workflow"]: entry["updated_at"] for entry in wf.listing(self.container)}
+        self.assertEqual(listed, {"old": stamp(40), "older": stamp(80)})
+        self.assertEqual(self.stale(), ["older", "old"])
+
     def test_listing_reads_a_malformed_state_as_nothing_recorded(self):
         """A behaviour change for `workflow list`: a row, not a traceback."""
         self.seed_raw("listed", "[1]")
@@ -422,321 +360,6 @@ class TestNotingWorkflowsThatWentQuiet(StaleCase):
         self.assertEqual(entry["workflow"], "listed")
         self.assertEqual((entry["updated_at"], entry["started_at"], entry["in_flight"]), ("", "", []))
         self.assertEqual(entry["runs"], 0)
-
-
-class TestTheStaleNoteThroughTheCli(StaleCase):
-    def ago(self, days):
-        return stamp(days, datetime.now(timezone.utc))
-
-    def config(self, days):
-        self.write(".dev-orchestra.yaml", "version: 1\nworkspace:\n  stale_notice_days: %s\n" % days)
-
-    def test_the_first_command_of_a_new_workflow_notes_the_quiet_ones(self):
-        self.seed("old", updated_at=self.ago(40))
-        code, _, err = run_cli("--workflow", "fresh", "state", "record", "architect", "ok")
-        self.assertEqual(code, 0)
-        self.assertIn("note: 1 workflow has not been active for 30 days or more (old)", err)
-        self.assertIn('"workflow list"', err)
-        self.assertIn('"workflow remove <id> --yes"', err)
-        self.assertTrue(os.path.isdir(wf.workflow_dir(self.container, "old")))
-
-    def test_it_is_said_once(self):
-        self.seed("old", updated_at=self.ago(40))
-        run_cli("--workflow", "fresh", "state", "record", "architect", "ok")
-        _, _, err = run_cli("--workflow", "fresh", "state", "record", "architect", "ok")
-        self.assertNotIn("note:", err)
-
-    def test_zero_silences_it(self):
-        self.config(0)
-        self.seed("old", updated_at=self.ago(40))
-        _, _, err = run_cli("--workflow", "fresh", "state", "record", "architect", "ok")
-        self.assertNotIn("note:", err)
-
-    def test_a_higher_threshold_leaves_a_younger_workflow_out(self):
-        self.config(200)
-        self.seed("old", updated_at=self.ago(100))
-        _, _, err = run_cli("--workflow", "fresh", "state", "record", "architect", "ok")
-        self.assertNotIn("note:", err)
-
-    def test_a_lower_threshold_names_a_younger_workflow(self):
-        self.config(5)
-        self.seed("old", updated_at=self.ago(10))
-        _, _, err = run_cli("--workflow", "fresh", "state", "record", "architect", "ok")
-        self.assertIn("note: 1 workflow has not been active for 5 days or more (old)", err)
-
-    def test_json_output_stays_clean(self):
-        self.seed("old", updated_at=self.ago(40))
-        code, out, err = run_cli("--workflow", "fresh", "state", "show", "--json")
-        self.assertEqual(code, 0)
-        json.loads(out)
-        self.assertIn("note:", err)
-
-    def test_at_most_five_are_named(self):
-        for number in range(6):
-            self.seed("old%d" % number, updated_at=self.ago(60 - number))
-        _, _, err = run_cli("--workflow", "fresh", "state", "record", "architect", "ok")
-        self.assertIn("note: 6 workflows have not been active", err)
-        self.assertIn("(old0, old1, old2, old3, old4, ...)", err)
-        self.assertNotIn("old5", err)
-
-    def test_workflow_list_says_nothing(self):
-        """It is where the note sends the user, so it must not repeat it."""
-        self.seed("old", updated_at=self.ago(40))
-        self.seed("older", updated_at=self.ago(80))
-        code, _, err = run_cli("--workflow", "fresh", "workflow", "list")
-        self.assertEqual(code, 0)
-        self.assertNotIn("note:", err)
-
-    def test_a_corrupt_sibling_does_not_stop_the_command(self):
-        self.seed_raw("bad", "[1]")
-        self.seed("old", updated_at=self.ago(40))
-        code, _, err = run_cli("--workflow", "fresh", "state", "record", "architect", "ok")
-        self.assertEqual(code, 0)
-        state = ws.read_json(os.path.join(wf.workflow_dir(self.container, "fresh"), "state.json"), {})
-        self.assertEqual([event["stage"] for event in state["events"]], ["architect"])
-        self.assertTrue(os.path.isfile(os.path.join(self.container, ".gitignore")))
-        self.assertIn("(old)", err)
-        self.assertNotIn("bad", err)
-
-    def test_a_corrupt_sibling_does_not_stop_the_readers_of_every_workflow(self):
-        # Not "[]": an empty list is falsy and already reads as nothing.
-        self.seed_raw("bad", "[1]")
-        self.seed("old", updated_at=self.ago(40))
-        run_cli("--workflow", "fresh", "state", "record", "architect", "ok")
-        for command in (("workflow", "list"), ("optimization", "report")):
-            with self.subTest(command=command):
-                # No --workflow: that is when the report reads every workflow.
-                code, out, err = run_cli(*command)
-                self.assertEqual(code, 0, out + err)
-
-    def test_an_out_of_range_threshold_falls_back_to_the_default(self):
-        self.config(1000000000)
-        self.seed("old", updated_at=self.ago(31))
-        code, _, err = run_cli("--workflow", "fresh", "state", "record", "architect", "ok")
-        self.assertEqual(code, 0)
-        self.assertIn("note: 1 workflow has not been active for 30 days or more (old)", err)
-        _, out, _ = run_cli("config", "validate")
-        self.assertIn("workspace.stale_notice_days: must be 36500 or less (100 years)", out)
-
-
-@unittest.skipUnless(has_git(), "git is required")
-class TestThroughTheCli(IsolatedCase):
-    def setUp(self):
-        super().setUp()
-        self.init_git_repo()
-        self.write("app.py", "a = 1\n")
-        self.commit_all("init")
-        run_cli("config", "setup", "--defaults")
-
-    def workflow_dir(self, workflow):
-        """The path, without creating it -- `cli_workspace` ensures."""
-        return wf.workflow_dir(os.path.join(self.project, ".ai"), workflow)
-
-    def test_the_snapshot_lands_in_this_workflow(self):
-        run_cli("--workflow", "w1", "review", "snapshot")
-        self.assertTrue(os.path.isfile(self.cli_workspace("w1").snapshot_path))
-
-    def test_another_workflow_does_not_see_it(self):
-        run_cli("--workflow", "w1", "review", "snapshot")
-        self.assertFalse(os.path.isfile(self.cli_workspace("w2").snapshot_path))
-
-    def test_show_reports_the_id_and_where_it_came_from(self):
-        code, out, _ = run_cli("--workflow", "w1", "workflow", "show")
-        self.assertEqual(code, 0)
-        self.assertIn("w1", out)
-        self.assertIn("requested", out)
-
-    def test_list_marks_the_current_one(self):
-        run_cli("--workflow", "w1", "review", "snapshot")
-        run_cli("--workflow", "w2", "review", "snapshot")
-        code, out, _ = run_cli("--workflow", "w1", "workflow", "list")
-        self.assertEqual(code, 0)
-        self.assertIn("w1", out)
-        self.assertIn("w2", out)
-        self.assertIn("current", out)
-
-    def test_list_as_json_names_the_current_one(self):
-        run_cli("--workflow", "w1", "review", "snapshot")
-        _, out, _ = run_cli("--workflow", "w1", "workflow", "list", "--json")
-        self.assertEqual(json.loads(out)["current"], "w1")
-
-    def test_an_invalid_id_is_refused_rather_than_written(self):
-        code, _, err = run_cli("--workflow", "../escape", "review", "snapshot")
-        self.assertEqual(code, 2)
-        self.assertIn("invalid workflow id", err)
-
-    def test_use_pins_an_id_for_hosts_without_a_session(self):
-        run_cli("workflow", "use", "pinned")
-        self.assertEqual(wf.read_pointer(os.path.join(self.project, ".ai")), "pinned")
-
-    def test_remove_needs_consent(self):
-        run_cli("--workflow", "w1", "review", "snapshot")
-        code, _, err = run_cli("--workflow", "w2", "workflow", "remove", "w1")
-        self.assertEqual(code, 2)
-        self.assertIn("--yes", err)
-        self.assertTrue(os.path.isdir(self.workflow_dir("w1")))
-
-    def test_remove_deletes_the_directory(self):
-        run_cli("--workflow", "w1", "review", "snapshot")
-        code, _, _ = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes")
-        self.assertEqual(code, 0)
-        self.assertFalse(os.path.isdir(self.workflow_dir("w1")))
-
-    def test_removing_the_workflow_you_are_in_is_refused(self):
-        """It would delete the report the next command is about to read."""
-        run_cli("--workflow", "w1", "review", "snapshot")
-        code, _, _ = run_cli("--workflow", "w1", "workflow", "remove", "w1", "--yes")
-        self.assertEqual(code, 2)
-        self.assertTrue(os.path.isdir(self.workflow_dir("w1")))
-
-    def busy(self, workflow, in_flight=None, last_activity=1.0):
-        """``workflow`` with these ledger marks, as a running stage leaves them."""
-        run_cli("--workflow", workflow, "review", "snapshot")
-        workspace = self.cli_workspace(workflow)
-        state = workspace.read_state()
-        state["ledger"] = {"last_activity_monotonic": last_activity, "in_flight": in_flight or {}}
-        workspace.write_state(state)
-
-    def test_removing_a_workflow_with_a_stage_in_flight_is_refused(self):
-        """A detached worker finishing after the delete would write its state
-        back, and leave a workflow with an empty record and no reports."""
-        self.busy("w1", {"implementer-1a2b3c4d": {"stage": "implementer", "pid": 1}})
-        code, _, err = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes")
-        self.assertEqual(code, 2)
-        self.assertIn("in flight there (implementer-1a2b3c4d)", err)
-        self.assertIn("--force", err)
-        self.assertTrue(os.path.isdir(self.workflow_dir("w1")))
-
-    def test_a_workflow_finished_a_moment_ago_can_be_removed(self):
-        """Recent activity alone writes nothing late; only what still runs does."""
-        import time
-
-        self.busy("w1", last_activity=time.time())
-        code, _, err = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes")
-        self.assertEqual(code, 0, err)
-        self.assertFalse(os.path.isdir(self.workflow_dir("w1")))
-
-    def job(self, workflow, job_id, **fields):
-        """A detached job recorded in ``workflow``, as ``run --detach`` leaves it."""
-        from orchestrator import jobs as jobs_mod
-
-        record = {
-            "id": job_id,
-            "stage": "implementer",
-            "status": "running",
-            "started_at": "2026-01-01T00:00:00Z",
-        }
-        record.update(fields)
-        jobs_mod.write_job(self.cli_workspace(workflow), record)
-
-    def test_removing_a_workflow_with_an_unfinished_job_is_refused(self):
-        run_cli("--workflow", "w1", "review", "snapshot")
-        # This process stands in for a worker that is still running.
-        self.job("w1", "implementer-1", pid=os.getpid())
-        code, _, err = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes")
-        self.assertEqual(code, 2)
-        self.assertIn("a detached job has not finished there (implementer-1)", err)
-        self.assertIn("--force", err)
-        self.assertTrue(os.path.isdir(self.workflow_dir("w1")))
-
-    def test_finished_and_abandoned_jobs_do_not_block_the_remove(self):
-        from unittest import mock
-
-        from orchestrator import execution_tree
-
-        run_cli("--workflow", "w1", "review", "snapshot")
-        self.job("w1", "implementer-1", status="succeeded")
-        # Its worker is gone: reconciled to abandoned, not counted as running.
-        self.job("w1", "implementer-2", pid=4242)
-        with mock.patch.object(execution_tree, "pid_alive", lambda pid: False):
-            code, _, err = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes")
-        self.assertEqual(code, 0, err)
-        self.assertFalse(os.path.isdir(self.workflow_dir("w1")))
-
-    def test_a_job_just_starting_blocks_the_remove(self):
-        """No pid is recorded until the spawn returns, moments later."""
-        run_cli("--workflow", "w1", "review", "snapshot")
-        self.job("w1", "implementer-1", status="starting", started_at=ws.utcnow())
-        code, _, err = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes")
-        self.assertEqual(code, 2)
-        self.assertIn("a detached job has not finished there (implementer-1)", err)
-
-    def test_a_start_that_never_recorded_a_pid_stops_blocking_the_remove(self):
-        """A spawn that crashed part way leaves a job no worker will ever
-        finish; only --force could remove its workflow otherwise."""
-        from orchestrator import jobs as jobs_mod
-
-        run_cli("--workflow", "w1", "review", "snapshot")
-        long_ago = datetime.now(timezone.utc) - timedelta(seconds=jobs_mod.STARTING_GRACE_SECONDS + 60)
-        stamp = long_ago.strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.job("w1", "implementer-1", status="starting", started_at=stamp)
-        code, _, err = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes")
-        self.assertEqual(code, 0, err)
-        self.assertFalse(os.path.isdir(self.workflow_dir("w1")))
-
-    def test_an_unreadable_job_file_does_not_block_the_remove(self):
-        """A record nothing can read names no worker to wait for."""
-        from orchestrator import jobs as jobs_mod
-
-        run_cli("--workflow", "w1", "review", "snapshot")
-        workspace = self.cli_workspace("w1")
-        os.makedirs(jobs_mod.jobs_dir(workspace), exist_ok=True)
-        with open(jobs_mod.job_path(workspace, "implementer-1"), "w", encoding="utf-8") as handle:
-            handle.write("{not json")
-        code, _, err = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes")
-        self.assertEqual(code, 0, err)
-        self.assertFalse(os.path.isdir(self.workflow_dir("w1")))
-
-    def test_a_job_whose_cancel_did_not_stop_its_worker_still_blocks_the_remove(self):
-        """Its pid is alive and nothing says whose it is, so it may still write."""
-        from unittest import mock
-
-        from orchestrator import execution_tree
-
-        run_cli("--workflow", "w1", "review", "snapshot")
-        self.job("w1", "implementer-1", pid=4242)
-        with (
-            mock.patch.object(execution_tree, "pid_alive", lambda pid: True),
-            mock.patch.object(execution_tree, "kill_tree", lambda pid, grace, verified: False),
-        ):
-            code, out, _ = run_cli("--workflow", "w1", "jobs", "cancel", "implementer-1")
-            self.assertEqual(code, 1)
-            self.assertIn("not cancelled", out)
-            code, _, err = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes")
-        self.assertEqual(code, 2)
-        self.assertIn("a detached job has not finished there (implementer-1)", err)
-
-    def test_force_removes_a_workflow_with_an_unfinished_job(self):
-        run_cli("--workflow", "w1", "review", "snapshot")
-        self.job("w1", "implementer-1", pid=os.getpid())
-        code, _, _ = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes", "--force")
-        self.assertEqual(code, 0)
-        self.assertFalse(os.path.isdir(self.workflow_dir("w1")))
-
-    def test_force_removes_a_workflow_left_marked_in_flight(self):
-        """The mark outlives a crashed stage, so it cannot be the last word."""
-        self.busy("w1", {"implementer-1a2b3c4d": {"stage": "implementer", "pid": 1}})
-        code, _, _ = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes", "--force")
-        self.assertEqual(code, 0)
-        self.assertFalse(os.path.isdir(self.workflow_dir("w1")))
-
-    def test_a_delete_stopped_part_way_says_what_is_left(self):
-        """Windows refuses to delete a file another process holds open."""
-        from unittest import mock
-
-        run_cli("--workflow", "w1", "review", "snapshot")
-
-        def held_open(path):
-            raise PermissionError(13, "The process cannot access the file", os.path.join(path, "state.json"))
-
-        with mock.patch("orchestrator.cli_workflow.shutil.rmtree", side_effect=held_open):
-            code, out, err = run_cli("--workflow", "w2", "workflow", "remove", "w1", "--yes")
-        self.assertEqual(code, 1)
-        self.assertEqual(out, "")
-        self.assertIn("Could not finish deleting", err)
-        self.assertIn("file(s) are left under", err)
-        self.assertNotIn("Traceback", err)
-        self.assertTrue(os.path.isdir(self.workflow_dir("w1")))
 
 
 if __name__ == "__main__":

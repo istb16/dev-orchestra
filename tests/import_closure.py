@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""The import closure of the 2.0 import base, computed from the actual imports.
+
+Section 1 of the T1 plan: starting from the seeds -- the "as is" rows of the
+design's section 9, the provider adapters, ``config_layers``,
+``config_policy`` and ``instructions`` -- every module they import is
+followed, breadth first, until nothing new is found. Every ``Import`` and
+``ImportFrom`` node counts, at any depth: top level, lazy (inside a function)
+and under ``TYPE_CHECKING``. ``from .``, ``from ..`` and ``from . import a, b``
+are resolved against the importing file's package.
+
+    python tests/import_closure.py                  # the move list, one module per line
+    python tests/import_closure.py --check          # and fail unless the package holds exactly it
+    python tests/import_closure.py --package DIR --name NAME   # another package
+
+``--check`` compares the closure, plus :data:`CARRIED` and the modules 2.0
+added (:data:`ADDED`), with the ``.py`` files of the package, and reports any
+import the closure could not resolve. Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import os
+import sys
+from collections import deque
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PACKAGE_DIR = os.path.join(REPO_ROOT, "scripts", "orchestra")
+PACKAGE_NAME = "orchestra"
+
+#: The "as is" rows of design section 9, the provider adapters, and the three
+#: modules the config v2 core and the instructions read; dotted, relative to
+#: the package, with the package itself as "__init__".
+SEEDS: Tuple[str, ...] = (
+    "__init__",
+    "providers.__init__",
+    "providers.base",
+    "providers.claude",
+    "providers.codex",
+    "providers.mock",
+    "providers.agy",
+    "review_snapshot",
+    "worktrees",
+    "units_merge",
+    "execution",
+    "execution_common",
+    "execution_launch",
+    "execution_drain",
+    "execution_tree",
+    "jobs",
+    "activity",
+    "ledger",
+    "atomic_file",
+    "clocks",
+    "miniyaml",
+    "verified",
+    "review_parsing",
+    "review_consolidation",
+    "review_coverage",
+    "plan_text",
+    "claude_hooks",
+    "reply_language",
+    "config_layers",
+    "config_policy",
+    "instructions",
+)
+
+#: Moved although no seed imports it: the re-export facade T2 owns (open question 1).
+CARRIED: Tuple[str, ...] = ("review",)
+
+#: The modules 2.0 added to the package in T1.
+ADDED: Tuple[str, ...] = ("console", "worker")
+
+
+class Unresolved(Exception):
+    pass
+
+
+def module_files(package_dir: str) -> Dict[str, str]:
+    """Every module of the package: dotted name relative to it -> file."""
+    found: Dict[str, str] = {}
+    for directory, dirs, files in os.walk(package_dir):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__" and not d.startswith("."))
+        for name in sorted(files):
+            if not name.endswith(".py"):
+                continue
+            relative = os.path.relpath(os.path.join(directory, name), package_dir)
+            dotted = relative[: -len(".py")].replace(os.sep, ".")
+            found[dotted] = os.path.join(directory, name)
+    return found
+
+
+def _package_of(dotted: str) -> List[str]:
+    """The package parts a module's relative imports resolve against."""
+    parts = dotted.split(".")
+    if parts[-1] == "__init__":
+        return parts[:-1]
+    return parts[:-1]
+
+
+def _resolve(name: str, modules: Dict[str, str]) -> Optional[str]:
+    """``name`` (dotted, relative to the package; "" is the package) as a module key."""
+    if name == "":
+        return "__init__"
+    if name in modules:
+        return name
+    if name + ".__init__" in modules:
+        return name + ".__init__"
+    return None
+
+
+def imports_of(
+    dotted: str, path: str, modules: Dict[str, str], package_name: str
+) -> Tuple[Set[str], List[str]]:
+    """The package modules ``dotted`` imports, at any depth, and what could not be resolved."""
+    with open(path, encoding="utf-8") as handle:
+        tree = ast.parse(handle.read(), filename=path)
+    found: Set[str] = set()
+    unresolved: List[str] = []
+    package = _package_of(dotted)
+
+    def add(name: str, where: int) -> None:
+        resolved = _resolve(name, modules)
+        if resolved is None:
+            unresolved.append("%s:%d imports %s" % (dotted, where, name or "<package>"))
+        else:
+            found.add(resolved)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                if parts[0] != package_name:
+                    continue
+                # `import pkg.a.b` imports pkg, pkg.a and pkg.a.b.
+                for end in range(1, len(parts) + 1):
+                    add(".".join(parts[1:end]), node.lineno)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = package[: len(package) - (node.level - 1)] if node.level - 1 <= len(package) else None
+                if base is None:
+                    unresolved.append("%s:%d goes above the package" % (dotted, node.lineno))
+                    continue
+                target = base + (node.module.split(".") if node.module else [])
+            elif node.module and node.module.split(".")[0] == package_name:
+                target = node.module.split(".")[1:]
+            else:
+                continue
+            # The package path down to the target is imported too.
+            for end in range(0, len(target) + 1):
+                add(".".join(target[:end]), node.lineno)
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                # `from . import a`: a submodule when there is one, else a name.
+                candidate = ".".join([*target, alias.name])
+                if _resolve(candidate, modules) is not None:
+                    add(candidate, node.lineno)
+    return found, unresolved
+
+
+def closure(
+    seeds: Iterable[str], modules: Dict[str, str], package_name: str = PACKAGE_NAME
+) -> Tuple[List[str], List[str]]:
+    """Breadth first from ``seeds``: (every module reached, sorted; unresolved imports)."""
+    seen: Set[str] = set()
+    unresolved: List[str] = []
+    queue = deque()
+    for seed in seeds:
+        resolved = _resolve(seed, modules)
+        if resolved is None:
+            unresolved.append("seed %s is not in the package" % seed)
+            continue
+        if resolved not in seen:
+            seen.add(resolved)
+            queue.append(resolved)
+    while queue:
+        current = queue.popleft()
+        found, missing = imports_of(current, modules[current], modules, package_name)
+        unresolved += missing
+        for name in sorted(found - seen):
+            seen.add(name)
+            queue.append(name)
+    return sorted(seen), unresolved
+
+
+def check(package_dir: str, package_name: str, seeds: Sequence[str] = SEEDS) -> List[str]:
+    """What is wrong with the package as the move list: [] when it is exactly the closure."""
+    modules = module_files(package_dir)
+    reached, unresolved = closure(seeds, modules, package_name)
+    problems = list(unresolved)
+    expected = set(reached) | {_resolve(name, modules) or name for name in (*CARRIED, *ADDED)}
+    for name in sorted(set(modules) - expected):
+        problems.append("%s is in the package but outside the closure" % name)
+    for name in sorted(expected - set(modules)):
+        problems.append("%s is expected but missing" % name)
+    # What the added and carried modules import must stay inside the package too.
+    for name in (*CARRIED, *ADDED):
+        resolved = _resolve(name, modules)
+        if resolved is None:
+            continue
+        found, missing = imports_of(resolved, modules[resolved], modules, package_name)
+        problems += missing
+        for imported in sorted(found - expected):
+            problems.append("%s imports %s, which is outside the closure" % (name, imported))
+    return problems
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    parser.add_argument(
+        "--package", default=PACKAGE_DIR, help="the package directory (default: scripts/orchestra)"
+    )
+    parser.add_argument("--name", default=PACKAGE_NAME, help="its import name (default: orchestra)")
+    parser.add_argument(
+        "--check", action="store_true", help="fail unless the package is exactly the move list"
+    )
+    args = parser.parse_args(argv)
+    modules = module_files(args.package)
+    reached, unresolved = closure(SEEDS, modules, args.name)
+    for name in reached:
+        sys.stdout.write("%s\n" % name)
+    sys.stdout.write("# %d modules in the closure, %d carried\n" % (len(reached), len(CARRIED)))
+    problems = check(args.package, args.name) if args.check else unresolved
+    for problem in problems:
+        sys.stderr.write("import_closure: %s\n" % problem)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

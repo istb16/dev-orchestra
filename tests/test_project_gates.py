@@ -15,11 +15,11 @@ import subprocess
 import unittest
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, make_dir_link, remove_link, run_cli
+from helpers import IsolatedCase, make_dir_link, remove_link
 
-from orchestrator import config as config_mod
-from orchestrator import config_policy as policy_mod
-from orchestrator import config_trust, doctor, reply_language
+from orchestra import config as config_mod
+from orchestra import config_policy as policy_mod
+from orchestra import config_trust, reply_language
 
 
 class _Case(IsolatedCase):
@@ -169,8 +169,6 @@ class TestGlobalOnly(_Case):
                 self.assertIn("workspace.dir: %s is set in the project config" % value, line)
                 self.assertIn("where a link takes it outside the repository", line)
                 self.assertIn("so .ai is used", line)
-                report = doctor.collect(self.project, probe_models=False)
-                self.assertTrue(any("workspace.dir: %s" % value in line for line in report["problems"]))
                 settings = reply_language.file_settings(self.project)
                 self.assertEqual(config_mod.workspace_dir_of(settings), ".ai")
 
@@ -235,53 +233,25 @@ class TestGlobalOnly(_Case):
         self.write_project("workspace:\n  dir: %s\n" % json.dumps(os.path.join(self.tmp, "elsewhere")))
         self.assertNotIn("dir", reply_language.file_settings(self.project).get("workspace", {}))
 
-    def test_config_validate_and_doctor_report_it(self):
+    def test_the_ignored_warnings_report_it(self):
         self.write_project("design:\n  require_approval: false\n")
-        code, out, _ = run_cli("config", "validate", "--json")
-        self.assertEqual(code, 0)
-        self.assertTrue(any("design.require_approval" in line for line in json.loads(out)["warnings"]))
-        report = doctor.collect(self.project, probe_models=False)
-        self.assertTrue(any("design.require_approval" in line for line in report["problems"]))
+        self.assertTrue(any("design.require_approval" in line for line in self.ignored()))
 
     def test_a_project_auto_over_a_global_true_loosens(self):
         self.write_global("design:\n  require_approval: true\n")
         self.write_project("design:\n  require_approval: auto\n")
-        report = doctor.collect(self.project, probe_models=False)
-        self.assertTrue(any("design.require_approval" in line for line in report["problems"]))
+        note = policy_mod.approval_ignored_note(self.loaded())
+        self.assertIn("design.require_approval: auto in the project config", note)
         self.assertIs(self.loaded().design_settings()["require_approval"], True)
 
-    def test_doctor_notes_an_ignored_value_that_changes_nothing(self):
-        """Only a value that would loosen what is in force fails `doctor --strict`."""
-        cases = (
-            ("", "design:\n  require_approval: true\n"),
-            ("design:\n  require_approval: false\n", "design:\n  require_approval: false\n"),
-            ("design:\n  require_approval: false\n", "design:\n  require_approval: true\n"),
-        )
-        for global_text, project_text in cases:
-            with self.subTest(global_text=global_text, project_text=project_text):
-                self.write_global(global_text)
-                self.write_project(project_text)
-                report = doctor.collect(self.project, probe_models=False)
-                key = "design.require_approval"
-                self.assertFalse(any(key in line for line in report["problems"]))
-                self.assertFalse(any(key in line for line in report["config"]["warnings"]))
-                self.assertTrue(any(key in line for line in report["notes"]))
-                code, out, _ = run_cli("config", "validate", "--json")
-                self.assertEqual(code, 0)
-                self.assertTrue(any(key in line for line in json.loads(out)["warnings"]))
-
     def test_only_a_project_value_asking_less_often_loosens(self):
-        """``false`` < ``auto`` < ``true``, for both `doctor` and the refusal's note."""
+        """``false`` < ``auto`` < ``true``, for the refusal's note."""
         for in_force in ("false", "auto", "true"):
             for value in ("false", "auto", "true"):
                 loosens = ("false", "auto", "true").index(value) < ("false", "auto", "true").index(in_force)
                 with self.subTest(in_force=in_force, value=value):
                     self.write_global("design:\n  require_approval: %s\n" % in_force)
                     self.write_project("design:\n  require_approval: %s\n" % value)
-                    report = doctor.collect(self.project, probe_models=False)
-                    line = "design.require_approval: %s is set in the project config" % value
-                    self.assertIs(any(line in problem for problem in report["problems"]), loosens)
-                    self.assertIs(any(line in note for note in report["notes"]), not loosens)
                     note = policy_mod.approval_ignored_note(self.loaded())
                     if loosens:
                         self.assertIn("design.require_approval: %s in the project config" % value, note)
@@ -295,54 +265,6 @@ class TestGlobalOnly(_Case):
         self.write_project("workspace:\n  dir: ../elsewhere\n")
         [line] = self.ignored()
         self.assertIn("so .ai is used", line)
-
-    def test_config_set_writes_it_to_the_global_file(self):
-        self.write_project("review:\n  max_review_iterations: 2\n")
-        code, _, err = run_cli("config", "set", "design.require_approval", "false")
-        self.assertEqual(code, 0, err)
-        self.assertIs(self.loaded().design_settings()["require_approval"], False)
-        project = config_mod.read_config_file(os.path.join(self.project, ".dev-orchestra.yaml"))
-        self.assertNotIn("design", project)
-
-    def test_config_set_refuses_the_project_scope(self):
-        self.write_project("review:\n  max_review_iterations: 2\n")
-        cases = (("design.require_approval", "false"), ("workspace.dir", "../elsewhere"))
-        for key, value in cases:
-            with self.subTest(key=key):
-                code, _, err = run_cli("config", "set", "--scope", "project", key, value)
-                self.assertEqual(code, 2)
-                self.assertIn("taken only from the global config", err)
-                self.assertIn("config set --scope global %s %s" % (key, value), err)
-        path = os.path.join(self.project, ".dev-orchestra.yaml")
-        unchanged = {"version": 1, "review": {"max_review_iterations": 2}}
-        self.assertEqual(config_mod.read_config_file(path), unchanged)
-        code, _, err = run_cli("config", "set", "--scope", "project", "workspace.dir", ".agent-work")
-        self.assertEqual(code, 0, err)
-
-    def test_config_set_refuses_a_whole_block_holding_one(self):
-        """`design` or `workspace` written as a block is the same write as the key in it."""
-        self.write_project("review:\n  max_review_iterations: 2\n")
-        cases = (
-            ("design", "require_approval: false\n", "design.require_approval false"),
-            ("workspace", "dir: ../elsewhere\n", "workspace.dir ../elsewhere"),
-        )
-        for key, value, suggested in cases:
-            with self.subTest(key=key):
-                code, _, err = run_cli("config", "set", "--scope", "project", key, value)
-                self.assertEqual(code, 2, err)
-                self.assertIn("taken only from the global config", err)
-                self.assertIn("config set --scope global %s" % suggested, err)
-        path = os.path.join(self.project, ".dev-orchestra.yaml")
-        unchanged = {"version": 1, "review": {"max_review_iterations": 2}}
-        self.assertEqual(config_mod.read_config_file(path), unchanged)
-        # Without a scope it goes to the global file, as the key alone does.
-        code, _, err = run_cli("config", "set", "design", "require_approval: false\n")
-        self.assertEqual(code, 0, err)
-        self.assertIs(self.loaded().design_settings()["require_approval"], False)
-        self.assertEqual(config_mod.read_config_file(path), unchanged)
-        # A block that keeps inside the rules is written.
-        code, _, err = run_cli("config", "set", "--scope", "project", "workspace", "dir: .agent-work\n")
-        self.assertEqual(code, 0, err)
 
 
 class TestProjectsDir(_Case):
@@ -412,7 +334,7 @@ class TestProjectsDir(_Case):
         self.assertIsNone(self.loaded().projects_dir(self.project))
         self.assertEqual(self.loaded().workspace_origin(self.project), "default")
 
-    def test_a_project_value_outside_is_reported_by_doctor_and_validate(self):
+    def test_a_project_value_outside_is_reported(self):
         self.write_project("projects:\n  dir: ../x\n")
         self.assertIsNone(self.loaded().projects_dir(self.project))
         [line] = self.ignored()
@@ -420,14 +342,9 @@ class TestProjectsDir(_Case):
             line,
             "projects.dir: ../x is set in the project config (.dev-orchestra.yaml) and is ignored; a "
             "projects.dir outside the repository is taken only from the global config, so the definitions "
-            "stay in the workspace -- if this is intended, run `dev-orchestra config set --scope global "
+            "stay in the workspace -- if this is intended, run `dev-orchestra2 config set --scope global "
             "projects.dir ../x` and remove it from .dev-orchestra.yaml",
         )
-        report = doctor.collect(self.project, probe_models=False)
-        self.assertTrue(any(problem.startswith("projects.dir: ../x") for problem in report["problems"]))
-        code, out, _ = run_cli("config", "validate", "--json")
-        self.assertEqual(code, 0)
-        self.assertIn(line, json.loads(out)["warnings"])
 
     def test_a_project_value_a_link_takes_outside_is_reported(self):
         """A real link at ``docs/p``: the text stays inside, the folder does not."""
@@ -440,7 +357,7 @@ class TestProjectsDir(_Case):
                 "projects.dir: docs/p is set in the project config (.dev-orchestra.yaml), where a link takes "
                 "it outside the repository, and is ignored; a projects.dir outside the repository is taken "
                 "only from the global config, so the definitions stay in the workspace -- if this is "
-                "intended, run `dev-orchestra config set --scope global projects.dir docs/p` and remove it "
+                "intended, run `dev-orchestra2 config set --scope global projects.dir docs/p` and remove it "
                 "from .dev-orchestra.yaml"
             ],
         )
@@ -456,18 +373,13 @@ class TestProjectsDir(_Case):
         )
         self.assertEqual(self.ignored(), [])
 
-    def test_a_global_value_is_shown_and_not_reported(self):
+    def test_a_global_value_is_used_and_not_reported(self):
         self.write_global("projects:\n  dir: ../shared\n")
-        code, out, err = run_cli("config", "show", "--json")
-        self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out)["config"]["projects"], {"dir": "../shared"})
+        self.assertEqual(self.loaded().data["projects"], {"dir": "../shared"})
         self.assertEqual(self.ignored(), [])
-        code, out, _ = run_cli("config", "validate", "--json")
-        self.assertEqual(code, 0)
-        self.assertFalse(any("projects" in line for line in json.loads(out)["warnings"]))
 
     def test_validate_refuses_a_value_of_the_wrong_type(self):
-        from orchestrator import config_validation
+        from orchestra import config_validation
 
         self.assertEqual(config_validation._validate_projects({"dir": None}), [])
         self.assertEqual(config_validation._validate_projects({"dir": "p"}), [])
@@ -482,37 +394,16 @@ class TestProjectsDir(_Case):
         line = (
             "workspace.dir: ../elsewhere is set in the project config (.dev-orchestra.yaml) and is "
             "ignored; a workspace outside the repository is taken only from the global config, so .ai "
-            "is used -- if this is intended, run `dev-orchestra config set --scope global workspace.dir "
+            "is used -- if this is intended, run `dev-orchestra2 config set --scope global workspace.dir "
             "../elsewhere` and remove it from .dev-orchestra.yaml"
         )
         self.assertEqual(self.ignored(), [line])
         refusal = (
             "a workspace.dir outside the repository is taken only from the global config: the project "
-            "config (the project file) can come with the branch under review -- run `dev-orchestra "
+            "config (the project file) can come with the branch under review -- run `dev-orchestra2 "
             "config set --scope global workspace.dir ../elsewhere` instead"
         )
         self.assertEqual(policy_mod.global_only_write("workspace.dir", "../elsewhere"), refusal)
-
-    def test_config_set_refuses_the_project_scope(self):
-        self.write_project("review:\n  max_review_iterations: 2\n")
-        absolute = os.path.join(self.tmp, "abs")
-        code, _, err = run_cli("config", "set", "--scope", "project", "projects.dir", absolute)
-        self.assertEqual(code, 2)
-        self.assertIn("a projects.dir outside the repository is taken only from the global config", err)
-        code, _, err = run_cli(
-            "config", "set", "--scope", "project", "projects", "dir: %s\n" % json.dumps(absolute)
-        )
-        self.assertEqual(code, 2, err)
-        path = os.path.join(self.project, ".dev-orchestra.yaml")
-        unchanged = {"version": 1, "review": {"max_review_iterations": 2}}
-        self.assertEqual(config_mod.read_config_file(path), unchanged)
-        # Without a scope it goes to the global file.
-        code, _, err = run_cli("config", "set", "projects.dir", absolute)
-        self.assertEqual(code, 0, err)
-        self.assertEqual(
-            config_mod.read_config_file(config_mod.global_config_path())["projects"], {"dir": absolute}
-        )
-        self.assertEqual(config_mod.read_config_file(path), unchanged)
 
 
 class TestLoosened(_Case):
@@ -694,74 +585,6 @@ class TestLoosened(_Case):
     def test_no_project_file_reports_nothing(self):
         self.write_global("review:\n  max_review_iterations: 0\n")
         self.assertEqual(self.notices(), [])
-
-    def test_doctor_notes_them_without_failing(self):
-        self.write_project("review:\n  max_review_iterations: 0\n")
-        report = doctor.collect(self.project, probe_models=False)
-        [line] = report["config"]["loosened"]
-        self.assertIn(line, report["notes"])
-        self.assertNotIn(line, report["problems"])
-
-    def test_config_validate_warns_without_failing(self):
-        self.write_project('review:\n  exclude: ["src/*"]\n')
-        code, out, _ = run_cli("config", "validate")
-        self.assertEqual(code, 0, out)
-        self.assertIn("Warnings:", out)
-        self.assertIn("review.exclude: the project config", out)
-
-    def test_review_run_warns(self):
-        self.write_project("review:\n  max_review_iterations: 0\n  re_review_severities: [critical]\n")
-        _, _, err = run_cli("review", "run")
-        self.assertIn("warning: review.code.max_iterations: the project config", err)
-        self.assertIn("warning: review.re_review_severities: the project config", err)
-
-
-class TestOnTheMock(_Case):
-    """`doctor --strict` and `review run` where nothing else is wrong: every seat on the mock."""
-
-    def setUp(self):
-        super().setUp()
-        role = {"provider": "mock", "model": {"family": "small", "version": "latest"}}
-        data = config_mod.default_config()
-        data.update(orchestrator=role, architect=role, implementer=role, review_fixer=role)
-        data["reviewers"] = [config_mod.make_reviewer("mock-general", "mock", "small")]
-        config_mod.write_config_file(config_mod.global_config_path(), data)
-
-    def test_doctor_strict_fails_only_on_an_ignored_value_that_would_loosen(self):
-        self.assertEqual(run_cli("doctor", "--fast", "--strict")[0], 0)
-        cases = (
-            ("review:\n  max_review_iterations: 0\n", 0),
-            ("reveiw:\n  max_review_iterations: 3\n", 0),
-            ("design:\n  require_approval: true\n", 0),
-            ("design:\n  require_approval: false\n", 1),
-        )
-        for text, expected in cases:
-            with self.subTest(text=text):
-                self.write_project(text)
-                code, out, err = run_cli("doctor", "--fast", "--strict")
-                self.assertEqual(code, expected, out + err)
-
-    @unittest.skipUnless(has_git(), "git is required")
-    def test_review_run_warns_before_the_round_and_the_values_still_apply(self):
-        self.init_git_repo()
-        self.write("app.py", "x = 1\n")
-        self.commit_all("init")
-        self.write("app.py", "x = 2\n")
-        self.write_project("design:\n  require_approval: false\nreview:\n  max_review_iterations: 0\n")
-        code, _, err = run_cli("review", "snapshot")
-        self.assertEqual(code, 0, err)
-        code, _, err = run_cli("review", "run")
-        lines = err.splitlines()
-        self.assertTrue(
-            lines[0].startswith("warning: design.require_approval: false is set in the project config"), err
-        )
-        self.assertTrue(lines[1].startswith("warning: review.code.max_iterations: the project config"), err)
-        # The loosened value applies: a budget of 0 rounds refuses the first.
-        self.assertEqual(code, 3, err)
-        self.assertIn("refusing to run review round 1", err)
-        self.assertGreater(err.index("refusing to run"), err.index("warning: review.code.max_iterations"))
-        # The ignored one does not: plan approval stays required.
-        self.assertEqual(self.loaded().design_settings()["require_approval"], "auto")
 
 
 if __name__ == "__main__":

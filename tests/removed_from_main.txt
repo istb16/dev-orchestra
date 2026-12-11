@@ -1,0 +1,427 @@
+# Tests that left main with 1.x (#461), checked by tests/port_accounting.py
+# against the release they came from.
+#
+# <id>	<rule>	<subject>	<retargeted id or ->
+#
+# id: tests/<file>.py, tests/<file>.py::<Class>, tests/<file>.py::<Class>::<test>
+#     or tests/<file>.py::<test>; a file or a class stands for every test in it.
+# rule a: the test runs a CLI command (run_cli, or cli.main) whose subject
+#         module, from tests/command_subjects.txt, is not on main.
+# rule b: the test refers to a module that is not on main.
+# rule ab: either; for a file or a class that left whole.
+# rule f: the test reads a repository file that is not on main (the skill, an
+#         installer, a manifest, a reference); the subject is its path.
+# rule m: the test moved, unchanged in what it checks, to the retargeted id.
+# subject: the command or the deleted module; "any" lets the checker find it.
+# retargeted id: a test on main. Required when the 1.x test also imports or
+#     patches a moved module, and for rule m.
+tests/test_review.py::TestFanOut::test_review_run_fails_a_project_reviewer_with_raw_arguments	a	review run	tests/test_config.py::TestReadOnlyRawArgs
+tests/test_config.py::TestLanguage::test_config_set_language_reply	a	config set	tests/test_config.py::TestLanguage::test_language_validation
+tests/test_config.py::TestLanguage::test_config_set_keeps_norwegian_a_tag	a	config set	tests/test_config.py::TestLanguage::test_language_validation
+tests/test_config.py::TestLanguage::test_config_set_keeps_norwegian_a_tag_in_any_case_and_scope	a	config set	tests/test_config.py::TestLanguage::test_language_validation
+tests/test_config.py::TestLanguage::test_config_set_other_yaml_booleans_are_not_tags	a	config set	tests/test_config.py::TestLanguage::test_language_settings_fill_in_and_normalise
+tests/test_config.py::TestProgress::test_config_set_round_trips	a	config set	tests/test_config.py::TestProgress::test_the_reader_falls_back_to_the_defaults
+tests/test_config.py::TestProgress::test_wait_seconds_round_trips_and_shows_in_status	a	status	tests/test_config.py::TestProgress::test_the_reader_falls_back_to_the_defaults
+tests/test_config.py::TestProgress::test_config_set_warns_about_a_value_validate_refuses	a	config set	tests/test_config.py::TestProgress::test_the_interval_is_bounded
+tests/test_config.py::TestRunTimeout::test_config_set_run_timeout_role	a	config set	tests/test_config.py::TestRunTimeout::test_run_timeout_project_overrides_global
+tests/test_config.py::TestWhatValidateUsedToMiss::test_config_validate_warns_and_still_answers_valid	a	config validate	tests/test_config.py::TestWhatValidateUsedToMiss::test_unknown_keys_are_found_with_the_key_they_resemble
+tests/test_config.py::TestWhatValidateUsedToMiss::test_doctor_notes_an_unknown_key_without_making_it_a_problem	b	doctor	tests/test_config.py::TestWhatValidateUsedToMiss::test_unknown_keys_are_found_with_the_key_they_resemble
+tests/test_config.py::TestWhatValidateUsedToMiss::test_config_set_warns_about_the_key_it_wrote	a	config set	tests/test_config.py::TestWhatValidateUsedToMiss::test_unknown_keys_are_found_with_the_key_they_resemble
+tests/test_config.py::TestWhatValidateUsedToMiss::test_config_set_warns_about_a_typo_in_the_block_or_under_the_key_it_wrote	a	config set	tests/test_config.py::TestWhatValidateUsedToMiss::test_unknown_keys_are_found_with_the_key_they_resemble
+tests/test_config.py::TestWhatValidateUsedToMiss::test_config_set_refuses_a_block_it_cannot_read	a	config set	tests/test_config.py::TestWhatValidateUsedToMiss::test_a_block_that_cannot_be_read_names_the_key
+tests/test_config.py::TestWhatValidateUsedToMiss::test_status_reads_a_refused_workspace_dir_as_the_default	a	status	tests/test_config.py::TestWhatValidateUsedToMiss::test_a_refused_workspace_dir_reads_as_the_default
+tests/test_config.py::TestWhatValidateUsedToMiss::test_status_still_blocks_on_a_critical_finding_over_refused_severities	a	status	tests/test_config.py::TestValidation
+tests/test_config.py::TestOutputWithoutProjects	a	any	tests/test_config.py::TestDefaults::test_no_config_falls_back_to_builtin_defaults
+tests/test_snapshot_exclusions.py::TestSnapshotCommand	a	any	tests/test_snapshot_exclusions.py::TestSnapshotExclusions
+tests/test_cli_review.py::TestReviewPipeline::test_a_fix_only_round_leaves_out_a_nested_worktree_as_round_1_does	a	any	tests/test_snapshot_exclusions.py::TestUntrackedFileNames::test_only_a_gitlink_the_user_does_not_track_is_left_out_of_a_tree_diff
+tests/test_cli_review.py::TestReviewPipeline::test_a_fix_only_round_keeps_a_tracked_submodule_that_moved	a	any	tests/test_snapshot_exclusions.py::TestUntrackedFileNames
+tests/test_cli_review.py::TestReviewPipeline::test_a_fix_only_round_keeps_the_deletion_of_a_tracked_submodule	a	any	tests/test_snapshot_exclusions.py::TestUntrackedFileNames
+tests/test_cli_review.py::TestReviewPipeline::test_a_fix_only_round_reviews_a_nested_repository_that_became_a_directory	a	any	tests/test_snapshot_exclusions.py::TestUntrackedFileNames
+tests/test_cli_review.py	a	any	tests/test_review.py
+tests/test_cli_review.py::TestSnapshotPaths	b	round_progress	-
+tests/test_cli_run_units.py::TestWorktreeRuns::test_run_unit_whose_result_tree_could_not_be_written_is_failed	a	any	tests/test_write_tree.py::TestWhyNoTree::test_a_timeout_says_how_long_git_had
+tests/test_review_tests.py::TestStartBeforeTests::test_a_snapshot_git_cannot_write_the_tree_of_is_refused	a	any	tests/test_write_tree.py::TestWhyNoTree::test_a_timeout_says_how_long_git_had
+tests/test_review_tests.py::TestStartBeforeTests::test_an_earlier_diff_that_cannot_be_removed_keeps_the_git_reason	a	any	tests/test_write_tree.py::TestWhyNoTree::test_a_git_error_gives_its_last_line
+tests/test_review_tests.py::TestStartBeforeTests::test_a_failed_snapshot_leaves_no_earlier_diff_for_review_run	a	any	tests/test_write_tree.py::TestWhyNoTree::test_add_is_given_the_tree_timeout_and_its_failure_is_said
+tests/test_jobs.py::TestDetachedRun::test_extra_provider_args_do_not_swallow_the_workers_own_options	a	run	tests/test_jobs.py::TestDetachedRun::test_the_worker_is_given_the_prompt_it_was_started_with
+tests/test_jobs.py::TestDetachedRun::test_the_detached_worker_does_not_double_spend_the_budget	a	run	tests/test_ledger.py
+tests/test_jobs.py::TestDetachedRun::test_a_worker_reads_the_project_file_its_parent_read	a	run	tests/test_jobs.py::TestStartRecordsWhatTheWorkerCannotKnow::test_the_cwd_is_recorded_absolute_and_defaults_to_the_root
+tests/test_jobs.py::TestDetachedRun::test_jobs_list_and_show_work_through_the_cli	a	run	tests/test_jobs.py::TestJobRecords
+tests/test_jobs.py::TestDetachedRun::test_a_refused_output_write_is_recorded_in_the_job	a	run	tests/test_jobs.py::TestRendering
+tests/test_jobs.py::TestDetachedRun::test_showing_an_unknown_job_fails_cleanly	a	config setup	tests/test_jobs.py::TestJobRecords::test_an_unknown_job_is_none
+tests/test_jobs.py::TestDetachedDeadline	a	any	tests/test_jobs.py::TestStartRecordsWhatTheWorkerCannotKnow::test_the_deadline_is_recorded_for_the_worker
+tests/test_jobs.py::TestDetachedRuntimeCharges	a	any	tests/test_ledger.py
+tests/test_jobs.py::TestCancelUnit	a	jobs cancel	tests/test_jobs.py::TestCancel
+tests/test_job_activity.py::TestFlags::test_a_bare_cursor_with_several_jobs_is_refused	a	jobs wait	tests/test_job_activity.py::TestFlags::test_several_jobs_each_read_from_their_own_cursor
+tests/test_job_activity.py::TestQuiet::test_wait_defaults_to_the_configured_interval	a	any	tests/test_config.py::TestProgress
+tests/test_console_encoding.py::TestTheConsoleTolerance	m	-	tests/test_console.py::TestTheConsoleTolerance
+tests/test_console_encoding.py::TestAWindowsPipeIsWrittenInUtf8	m	-	tests/test_console.py::TestAWindowsPipeIsWrittenInUtf8
+tests/test_console_encoding.py::TestAStreamThatCannotBeReconfigured	m	-	tests/test_console.py::TestAStreamThatCannotBeReconfigured
+tests/test_console_encoding.py::TestEveryOutputPathOnACp932Console	a	any	tests/test_console.py::TestTheConsoleTolerance
+tests/test_console_encoding.py::TestTheBooksAreClosedBeforeAnythingIsPrinted	a	run	tests/test_ledger.py
+tests/test_interpreter.py::TestWhatWeTellOtherPeopleToType::test_the_posix_installer_resolves_the_interpreter	f	install/install.sh	-
+tests/test_interpreter.py::TestWhatWeTellOtherPeopleToType::test_the_windows_installer_resolves_the_interpreter	f	install/install.ps1	-
+tests/test_interpreter.py::TestWhatWeTellOtherPeopleToType::test_the_skill_names_the_fallback	f	skills/dev-orchestra/SKILL.md	-
+tests/test_interpreter.py::TestWhatWeTellOtherPeopleToType::test_the_agent_manifest_lists_the_candidates	f	agents/openai.yaml	tests/test_interpreter.py::TestTheWrappers
+tests/test_claude_hooks.py::TestRefresh::test_every_command_refreshes_inside_claude_code	b	hosts	tests/test_claude_hooks.py::TestRefresh::test_refresh_updates_plugin_root
+tests/test_claude_hooks.py::TestRefresh::test_hooks_commands_do_not_refresh	b	hosts	tests/test_claude_hooks.py::TestRefresh::test_refresh_skipped_outside_claude_code
+tests/test_claude_hooks.py::TestCommands	a	any	tests/test_claude_hooks.py::TestSettingsEditing
+tests/test_claude_hooks.py::TestCommands::test_hooks_install_uninstall_status_json	b	any	tests/test_claude_hooks.py::TestStatus::test_status_installed
+tests/test_claude_hooks.py::TestDoctor	b	doctor	tests/test_claude_hooks.py::TestStatus
+tests/test_reply_language.py::TestDoctorLanguage	a	any	tests/test_reply_language.py::TestJudgement::test_check_kind_follows_the_tag
+tests/test_reply_language.py::TestDoctorLanguage::test_language_line_explains_each_unenforced_case	b	doctor	tests/test_reply_language.py::TestJudgement::test_check_kind_follows_the_tag
+tests/test_units.py::TestJoin::test_units_clean_unknown_unit_exit_2	a	units clean	tests/test_units.py::TestStatus
+tests/test_units.py::TestJoin::test_units_clean_names_an_unknown_unit_by_its_own_error	b	units_run	tests/test_units.py::TestStatus
+tests/test_jobs_wait_default.py::TestStuckEndsTheWait	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_returns_early_when_job_turns_stuck
+tests/test_jobs_wait_default.py::TestSettings::test_describe_progress_shows_wait_only_when_different	b	summary	tests/test_jobs_wait_default.py::TestSettings::test_unusable_values_read_as_null
+tests/test_jobs_wait_default.py::TestUntil::test_turning_stuck_ends_the_wait	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_returns_early_when_job_turns_stuck
+tests/test_jobs_wait_default.py::TestUntil::test_already_stuck_does_not_cut_wait	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_returns_early_when_job_turns_stuck
+tests/test_jobs_wait_default.py::TestUntil::test_stuck_at_the_start_then_recovered_then_stuck_again_ends_the_wait	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_returns_early_when_job_turns_stuck
+tests/test_jobs_wait_default.py::TestUntil::test_two_jobs_are_watched_apart	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_returns_early_when_job_turns_stuck
+tests/test_jobs_wait_default.py::TestUntil::test_the_activity_is_read_at_most_every_ten_seconds	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_a_long_poll_is_capped_while_until_watches
+tests/test_jobs_wait_default.py::TestUntil::test_no_stuck_notice_means_no_early_return	b	cli_state	tests/test_jobs_wait_default.py::TestDefaultWait::test_no_stuck_notice_hands_no_until
+tests/test_agy_gates.py::TestProjectSeatRefusals::test_run_refuses_a_project_tier_on_agy	a	run	tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_tier_that_names_agy_in_the_project_is_refused_alone
+tests/test_agy_gates.py::TestSeatWalks::test_doctor_on_the_same_files	b	doctor	tests/test_agy_gates.py::TestSeatWalks::test_every_walk_in_order
+tests/test_agy_gates.py::TestSeatWalks::test_doctor_on_a_role_that_is_not_a_mapping	b	doctor	tests/test_agy_gates.py::TestSeatWalks
+tests/test_agy_gates.py::TestProjectWriteRefusals::test_a_project_bypass_is_refused_by_run_before_anything_is_started	a	run	tests/test_agy_gates.py::TestProjectWriteRefusals::test_the_bypass_from_the_project_is_refused
+tests/test_agy_gates.py::TestProjectScopeWrites	a	any	tests/test_agy_gates.py::TestProjectSeatRefusals
+tests/test_agy_gates.py::TestLiveUnenforcedFromTheProject	a	any	tests/test_agy_gates.py::TestProjectSeatRefusals
+tests/test_agy_gates.py::TestRunChecksEnforcementInOrder	a	any	tests/test_agy_gates.py::TestProjectSeatRefusals
+tests/test_agy_gates.py::TestEnforcementWarningIsSaidOnce	a	any	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_every_fitted_seat_is_warned
+tests/test_agy_gates.py::TestPrintCommand	a	run	tests/test_providers.py
+tests/test_agy_gates.py::TestModelList	a	model list	tests/test_providers.py
+tests/test_agy_gates.py::TestDoctor	b	doctor	tests/test_agy_gates.py::TestProjectSeatRefusals
+tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_config_validate_and_show_carry_the_suffix_for_the_units_judge_only	a	config show	tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_the_suffix_is_carried_for_the_units_judge_only
+tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_doctor_makes_a_problem_of_the_units_judge_and_a_note_of_the_risk_judge	b	doctor	tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_the_gate_refuses_the_units_judge_and_warns_the_risk_judge
+tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_config_show_warns_about_every_fitted_seat	a	config show	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_every_fitted_seat_is_warned
+tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_config_validate_warns_about_the_same_seats	a	config validate	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_every_fitted_seat_is_warned
+tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_doctor_notes_the_seats_and_finds_no_problem	b	doctor	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_every_fitted_seat_is_warned
+tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_review_run_warns_about_the_fitted_reviewer	a	review run	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_every_fitted_seat_is_warned
+tests/test_agy_gates.py::TestSeedingTheFittedPanel	a	any	tests/test_agy_gates.py::TestTheFitOnAgyAlone
+tests/test_cli_doctor.py::TestDoctor	a	any	tests/test_config.py
+tests/test_cli_doctor.py::TestDoctorDefaultPatternsNote	a	any	tests/test_config.py
+tests/test_cli_doctor.py::TestDoctorLiveCheck	a	any	tests/test_verified.py
+tests/test_cli_doctor.py::TestDoctorReadOnlyEnforcement	a	any	tests/test_providers.py
+tests/test_cli_doctor.py::TestSeatEnforcement	b	doctor	tests/test_agy_gates.py::TestStrictUnitsJudgeSeat
+tests/test_cli_doctor.py::TestUserProviders::test_doctor_names_where_each_provider_comes_from	a	doctor	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_doctor_json_reports_origins_and_load_errors	a	doctor	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_strict_doctor_fails_on_a_broken_user_module_alone	a	doctor	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_doctor_says_when_there_is_no_directory	a	doctor	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_an_unknown_provider_mentions_modules_that_failed_to_load	a	doctor	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_an_adapter_raising_in_detect_is_reported_not_raised	a	doctor	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_a_factory_raising_after_loading_is_reported_not_raised	a	doctor	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_an_adapter_raising_in_list_models_is_reported_by_a_full_doctor	a	doctor	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_an_adapter_raising_while_resolving_is_an_adapter_error	a	doctor	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_reviewer_add_accepts_a_user_provider	a	any	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_config_show_names_where_each_provider_comes_from	a	any	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_config_show_points_an_unknown_provider_at_the_directory	a	config show	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_model_list_reports_a_failing_adapter_and_lists_the_rest	a	model list	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_model_list_succeeds_for_a_provider_that_works	a	model list	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_config_set_warns_when_a_user_adapter_raises_while_resolving	a	config set	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_config_set_warns_when_a_user_adapter_raises_a_value_error	a	config set	tests/test_cli_doctor.py::TestUserProviders
+tests/test_cli_doctor.py::TestUserProviders::test_config_show_says_when_user_adapters_are_switched_off	a	any	tests/test_cli_doctor.py::TestUserProviders
+tests/test_design_panel.py::TestReviewerCommands	a	any	tests/test_design_panel.py::TestComposition
+tests/test_design_panel.py::TestDesignEditsInAProjectFile	a	any	tests/test_design_panel.py::TestRefusalsPerPanel
+tests/test_design_panel.py::TestShowingIt	ab	any	tests/test_design_panel.py::TestValidation
+tests/test_design_panel.py::TestTheWizard	b	wizard	tests/test_design_panel.py::TestComposition
+tests/test_design_panel.py::TestRefusalsPerPanel::test_validate_warns_about_the_global_design_seat	a	config validate	tests/test_design_panel.py::TestRefusalsPerPanel::test_a_global_design_seat_copying_a_refused_project_agy_seat_is_warned
+tests/test_design_panel.py::TestDecidingADesignRound	b	optimization_design	tests/test_design_panel.py::TestDesignRisk
+tests/test_design_panel.py::TestRunningADesignRound	ab	any	tests/test_review.py
+tests/test_design_panel.py::TestCodeRoundHighRiskModel	a	any	tests/test_design_panel.py::TestRiskModel
+tests/test_reviewers_extra.py::TestLayering::test_after_an_add_the_base_follows_what_is_installed_and_the_extra_stays	a	reviewer add	tests/test_reviewers_extra.py::TestLayering::test_the_fit_then_the_global_extras_then_the_project_extras
+tests/test_reviewers_extra.py::TestCollisions::test_a_base_seeded_beside_an_extra_with_the_same_id_stays_valid	a	any	tests/test_reviewers_extra.py::TestCollisions
+tests/test_reviewers_extra.py::TestAnIdANewSeatTook::test_editing_it_by_its_old_id_is_refused_and_writes_nothing	a	any	tests/test_reviewers_extra.py::TestAnIdANewSeatTook::test_it_runs_renamed_and_the_fitted_seat_keeps_the_id
+tests/test_reviewers_extra.py::TestAnIdANewSeatTook::test_it_is_removed_in_place_by_the_id_it_runs_under	a	reviewer remove	tests/test_reviewers_extra.py::TestAnIdANewSeatTook::test_it_runs_renamed_and_the_fitted_seat_keeps_the_id
+tests/test_reviewers_extra.py::TestValidation::test_a_panel_of_conditional_reviewers_is_refused_before_writing	a	reviewer add	tests/test_reviewers_extra.py::TestValidateDraft::test_a_project_layer_kept_valid_by_the_global_panel
+tests/test_reviewers_extra.py::TestPreWriteCheck	a	any	tests/test_reviewers_extra.py::TestValidateDraft
+tests/test_reviewers_extra.py::TestProjectRefusals::test_the_writers_refuse_agy_in_the_project_file	a	any	tests/test_reviewers_extra.py::TestProjectRefusals::test_a_project_extra_on_agy_is_refused
+tests/test_reviewers_extra.py::TestProjectRefusals::test_review_run_refuses_a_project_extra_on_agy	a	review run	tests/test_reviewers_extra.py::TestProjectRefusals::test_a_project_extra_on_agy_is_refused
+tests/test_reviewers_extra.py::TestProjectRefusals::test_a_denied_agy_reviewer_is_not_a_clean_review	a	review run	tests/test_claude_stream.py
+tests/test_reviewers_extra.py::TestProjectRefusals::test_a_non_success_agy_reviewer_fails	a	review run	tests/test_claude_stream.py
+tests/test_reviewers_extra.py::TestGlobalAgyExtraFromProjectScope	a	any	tests/test_reviewers_extra.py::TestProjectRefusals
+tests/test_reviewers_extra.py::TestWriters	a	any	tests/test_reviewers_extra.py::TestLayering
+tests/test_reviewers_extra.py::TestTheWizard	b	wizard	tests/test_reviewers_extra.py::TestLayering
+tests/test_reviewers_extra.py::TestTheOtherCommands	ab	any	tests/test_reviewers_extra.py::TestLayering
+tests/test_design_questions.py::TestTheDefault	a	any	tests/test_design_questions.py::TestRecordingAndAnswering::test_the_state_a_plan_run_is_gated_on
+tests/test_design_questions.py::TestTheDefault::test_the_budget_is_its_own	m	-	tests/test_design_questions.py::TestValidation::test_the_questions_run_has_a_budget_of_its_own
+tests/test_design_questions.py::TestRecording::test_a_malformed_file_records_nothing	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_a_malformed_block_records_nothing
+tests/test_design_questions.py::TestRecording::test_a_missing_file_is_refused	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_a_text_without_a_block_is_no_round
+tests/test_design_questions.py::TestRecording::test_no_questions_is_a_round	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_an_architect_round_with_no_questions_is_a_round
+tests/test_design_questions.py::TestRecording::test_ids_continue_and_rounds_count	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_ids_continue_and_rounds_count
+tests/test_design_questions.py::TestRecording::test_decisions_md_is_rendered	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_decisions_md_is_rendered
+tests/test_design_questions.py::TestRecording::test_an_orchestrator_with_nothing_to_ask_records_nothing	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_a_text_without_a_block_is_no_round
+tests/test_design_questions.py::TestRecording::test_the_cap_is_checked_again_under_the_lock	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_the_cap_is_checked_again_under_the_lock
+tests/test_design_questions.py::TestRecording::test_stdin	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_ids_continue_and_rounds_count
+tests/test_design_questions.py::TestAnswering::test_an_option	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_an_option_the_users_words_and_a_delegation
+tests/test_design_questions.py::TestAnswering::test_the_users_words	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_an_option_the_users_words_and_a_delegation
+tests/test_design_questions.py::TestAnswering::test_delegating_several	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_delegating_several_at_once
+tests/test_design_questions.py::TestAnswering::test_several_ids_need_delegate	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_delegating_several_at_once
+tests/test_design_questions.py::TestAnswering::test_exactly_one_kind	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_an_option_the_users_words_and_a_delegation
+tests/test_design_questions.py::TestAnswering::test_revising	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_revising_keeps_the_history
+tests/test_design_questions.py::TestAnswering::test_unknown_ids_and_options	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_what_an_answer_refuses_writes_nothing
+tests/test_design_questions.py::TestAnswering::test_an_id_given_twice_counts_once	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_an_id_given_twice_counts_once
+tests/test_design_questions.py::TestAnswering::test_an_answer_is_one_line	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_an_answer_is_one_line
+tests/test_design_questions.py::TestAnswering::test_every_write_is_an_event	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_every_write_is_an_event
+tests/test_design_questions.py::TestAnswering::test_show	m	-	tests/test_design_questions.py::TestRecordingAndAnswering::test_the_records_show_reads
+tests/test_design_questions.py::TestTheGate	a	any	tests/test_design_questions.py::TestRecordingAndAnswering::test_the_state_a_plan_run_is_gated_on
+tests/test_design_questions.py::TestUnattended	a	any	tests/test_design_questions.py::TestRecordingAndAnswering::test_open_questions_left_to_the_architect_are_known_as_such
+tests/test_design_questions.py::TestUnattendedUnderAuto	a	any	tests/test_design_questions.py::TestRecordingAndAnswering::test_open_questions_left_to_the_architect_are_known_as_such
+tests/test_design_questions.py::TestAlwaysAsk	a	any	tests/test_design_questions.py::TestRecordingAndAnswering::test_the_state_a_plan_run_is_gated_on
+tests/test_design_questions.py::TestGrill	a	any	tests/test_design_questions.py::TestValidation::test_the_modes
+tests/test_design_questions.py::TestGrill::test_ask_questions_mode_shown	m	-	tests/test_design_questions.py::TestValidation::test_ask_questions_mode_shown
+tests/test_design_questions.py::TestTheRoundCap	a	any	tests/test_design_questions.py::TestRecordingAndAnswering::test_the_cap_refuses_a_round_unless_forced
+tests/test_design_questions.py::TestTheQuestionsRun	a	any	tests/test_design_questions.py::TestRecordingAndAnswering
+tests/test_design_questions.py::TestApproval	a	any	tests/test_design_questions.py::TestRecordingAndAnswering
+tests/test_design_questions.py::TestDesignReview	ab	any	tests/test_review.py::TestDesignReviewPrompt
+tests/test_design_questions.py::TestProjectConfig	ab	any	tests/test_design_questions.py::TestValidation
+tests/test_design_questions.py::TestStatusAndDoctor	ab	any	tests/test_design_questions.py::TestRecordingAndAnswering::test_the_state_a_plan_run_is_gated_on
+tests/test_design_questions.py::TestProgressLines	ab	any	tests/test_config.py::TestProgress
+tests/test_design_approval.py::TestTheGate	a	any	tests/test_design_approval.py::TestTheModule::test_pending_then_approved_then_stale_when_the_plan_changes
+tests/test_design_approval.py::TestTheWorker	a	any	tests/test_design_approval.py::TestTheModule
+tests/test_design_approval.py::TestApproving	a	any	tests/test_design_approval.py::TestTheModule
+tests/test_design_approval.py::TestStatus	a	any	tests/test_design_approval.py::TestTheModule
+tests/test_design_approval.py::TestDesignRounds	a	any	tests/test_design_approval.py::TestTheModule
+tests/test_design_approval.py::TestWorkflowsFromBeforeTheGate	a	any	tests/test_design_approval.py::TestTheModule
+tests/test_design_approval.py::TestTheUnitsCheck	a	any	tests/test_units.py
+tests/test_design_approval.py::TestTheModule::test_the_refusal_names_the_command	b	approval_auto	tests/test_design_approval.py::TestTheModule
+tests/test_optimization.py::TestRoundPlanReReview	ab	any	tests/test_optimization.py::TestReReviewPanel
+tests/test_optimization.py::TestRecordingATestResult	ab	any	tests/test_optimization.py::TestRecordedStages
+tests/test_optimization.py::TestTheGateInThePipeline	ab	any	tests/test_optimization.py::TestTheGate
+tests/test_optimization.py::TestThePanelInThePipeline	ab	any	tests/test_optimization.py::TestReducingThePanel
+tests/test_optimization.py::TestConditionalReviewersInThePipeline	ab	any	tests/test_optimization.py::TestDecidingTheConditionalPanel
+tests/test_optimization.py::TestPathScopedReviewersInThePipeline	ab	any	tests/test_optimization.py::TestDecidingThePathScopedPanel
+tests/test_optimization.py::TestTheReport	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestConditionalCounters	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestToolActivityInTheReport	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestOutputCharsPerRun	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestTheReportCommand	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestRoundsWithAndWithoutContext	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestPairedOnOneSnapshot	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestThePairedBlockInTheReport	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestMatchingEventsToRounds	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestCountingFindingsOnce	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestFoundAlone	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestScorecardFigures	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestScorecardLeftOutRounds	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestScorecardModelSlots	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestArchitectRevisions	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestArchitectRevisionsReport	ab	any	tests/test_optimization.py
+tests/test_optimization.py::TestDecideDesign	ab	any	tests/test_design_panel.py::TestDesignRisk
+tests/test_optimization.py::TestTheSplit::test_the_split_partitions_the_old_module	b	any	tests/test_optimization.py::TestTheSplit::test_the_deciding_half_stands_alone
+tests/test_project_write_options.py::TestClaude::test_run_refuses_a_tier_with_a_project_permission_mode	a	any	tests/test_project_write_options.py::TestClaude::test_a_project_tier_option_is_refused_too
+tests/test_project_write_options.py::TestClaude::test_run_refuses_before_anything_is_started	a	any	tests/test_project_write_options.py::TestClaude::test_a_project_permission_mode_is_refused_whatever_its_value
+tests/test_project_write_options.py::TestClaude::test_run_with_the_mode_from_extra_is_not_refused	a	any	tests/test_project_write_options.py::TestClaude::test_the_global_permission_mode_is_allowed
+tests/test_project_write_options.py::TestClaude::test_a_read_only_run_is_not_refused_over_a_project_permission_mode	a	any	tests/test_project_write_options.py::TestClaude::test_a_read_only_role_is_not_refused_over_a_project_permission_mode
+tests/test_project_write_options.py::TestClaude::test_validate_and_doctor_report_the_refusal	a	any	tests/test_project_write_options.py::TestClaude::test_the_warnings_before_a_run_carry_the_refusal
+tests/test_project_write_options.py::TestCodex::test_run_refuses_before_anything_is_started	a	any	tests/test_project_write_options.py::TestCodex::test_a_project_sandbox_or_approve_is_refused
+tests/test_review_instructions.py::ReviewRunTest	ab	any	tests/test_review_instructions.py::FanoutTest
+tests/test_review_instructions.py::DesignRunTest	ab	any	tests/test_review_instructions.py::PromptTest::test_design_prompt_appends_after_guidance
+tests/test_review_instructions.py::RiskTest::test_instruction_change_makes_the_round_high_risk	b	round_progress	tests/test_review_instructions.py::RiskTest::test_snapshot_records_what_round_plan_reads
+tests/test_review_pinning.py::TestDesignRoundPinning	ab	any	tests/test_review_pinning.py::TestFanoutEntries
+tests/test_review_pinning.py::TestCodeRoundPinning	ab	any	tests/test_review_pinning.py::TestFanoutEntries
+tests/test_review_pinning.py::TestStatusPinning	ab	any	tests/test_review_pinning.py::TestFanoutEntries
+tests/test_review_pinning.py::TestStatusFinalPassPinning	ab	any	tests/test_review_pinning.py::TestFanoutEntries
+tests/test_review_pre_existing.py::TestCli	a	any	tests/test_review_pre_existing.py::TestSplit
+tests/test_review_pre_existing.py::TestConsolidateCli	a	any	tests/test_review_pre_existing.py::TestConfiguredBlocking
+tests/test_review_progress.py::TestReviewProgress	a	any	tests/test_review_progress.py::TestFanOutSinks
+tests/test_review_progress.py::TestDesignReviewProgress	ab	any	tests/test_review_progress.py::TestFanOutSinks
+tests/test_review_progress.py::TestQuietNotice	b	cli_review_round	tests/test_review_progress.py::TestFanOutSinks
+tests/test_review_progress.py::TestRoundWatcher	ab	any	tests/test_review_progress.py::TestFanOutSinks
+tests/test_smoke_script.py::TestTheOfflineProviders::test_doctor_and_the_script_share_one_list	b	doctor	tests/test_smoke_script.py::TestTheOfflineProviders::test_the_script_reads_the_registrys_list
+tests/test_time_limits.py::TestTheArgumentsAreChecked	ab	any	tests/test_time_limits.py::TestTheSecondsCheck
+tests/test_time_limits.py::TestAnUnexpectedErrorClosesTheRun	a	any	tests/test_worker.py
+tests/test_tokens.py::TestTokensCommand	a	any	tests/test_tokens.py::TestLedgerAccount
+tests/test_tokens.py::TestReviewAccounting	a	any	tests/test_tokens.py::TestLedgerAccount
+tests/test_value_helpers.py::TestFormatHelpers::test_per_run_figure	b	optimization_render	tests/test_value_helpers.py::TestFormatHelpers::test_fmt_int
+tests/test_value_helpers.py::TestLoadLenient	b	cli_common	tests/test_config.py
+tests/test_value_helpers.py::TestTokenTable	b	cli_state	tests/test_tokens.py::TestLedgerAccount
+tests/test_value_helpers.py::TestOptimizationReportFigures	b	optimization_render	tests/test_value_helpers.py::TestFormatHelpers
+tests/test_value_helpers.py::TestTheReportCommand	a	any	tests/test_value_helpers.py::TestFormatHelpers
+tests/test_value_helpers.py::TestTokenLines	a	any	tests/test_tokens.py::TestLedgerAccount
+tests/test_value_helpers.py::TestRefusalReason	b	cli_workflow	tests/test_value_helpers.py::TestFormatHelpers::test_fmt_size
+tests/test_value_helpers.py::TestStopReasons	b	cli_workflow	tests/test_value_helpers.py::TestCoverageAdvice
+tests/test_value_helpers.py::TestReviewCommandFigures	b	cli_review	tests/test_value_helpers.py::TestContextWords
+tests/test_value_helpers.py::TestSnapshotWarning	a	any	tests/test_value_helpers.py::TestWithheldLines
+tests/test_value_helpers.py::TestSurroundingWords::test_status_lines_shared	b	cli_review_status	tests/test_value_helpers.py::TestSurroundingWords
+tests/test_value_helpers.py::TestSurroundingWords::test_status_lines_by_reviewer	b	cli_review_status	tests/test_value_helpers.py::TestSurroundingWords
+tests/test_value_helpers.py::TestSurroundingWords::test_status_lines_with_nothing_adopted	b	cli_review_status	tests/test_value_helpers.py::TestSurroundingWords
+tests/test_value_helpers.py::TestSuggestRender	b	suggest	tests/test_value_helpers.py::TestFormatHelpers
+tests/test_value_helpers.py::TestBrokenConfiguration	a	any	tests/test_config.py
+tests/test_workflows.py::TestStrayTopLevelFiles	a	any	tests/test_workflows.py::TestTheLayout
+tests/test_workflows.py::TestAStrayExecutionDirectory	a	any	tests/test_workflows.py::TestResolution
+tests/test_workflows.py::TestTheStaleNoteThroughTheCli	ab	any	tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet
+tests/test_workflows.py::TestThroughTheCli	ab	any	tests/test_workflows.py::TestMayStillRun
+tests/test_concurrency.py::TestConcurrentTriage::test_the_review_commands_save_the_report_only_under_its_lock	b	cli_review	tests/test_concurrency.py::TestConcurrentTriage::test_no_writer_can_save_over_a_report_it_did_not_read_under_the_lock
+tests/test_concurrency.py::TestConcurrentTriage::test_a_triage_made_while_a_round_is_built_survives_it	b	cli_review	tests/test_concurrency.py::TestConcurrentTriage::test_no_writer_can_save_over_a_report_it_did_not_read_under_the_lock
+tests/test_review_brief.py::ReviewBriefTest	a	any	tests/test_review_brief.py::TestTheBrief
+tests/test_prompt_limits.py::TestTheCapInTheRunningPipeline	a	any	tests/test_prompt_limits.py::TestConfiguringTheCap
+tests/test_project_gates.py::TestGlobalOnly::test_config_validate_and_doctor_report_it	a	any	tests/test_project_gates.py::TestGlobalOnly::test_the_ignored_warnings_report_it
+tests/test_project_gates.py::TestGlobalOnly::test_doctor_notes_an_ignored_value_that_changes_nothing	a	any	tests/test_project_gates.py::TestGlobalOnly::test_only_a_project_value_asking_less_often_loosens
+tests/test_project_gates.py::TestGlobalOnly::test_config_set_writes_it_to_the_global_file	a	any	tests/test_project_gates.py::TestGlobalOnly
+tests/test_project_gates.py::TestGlobalOnly::test_config_set_refuses_the_project_scope	a	any	tests/test_project_gates.py::TestGlobalOnly
+tests/test_project_gates.py::TestGlobalOnly::test_config_set_refuses_a_whole_block_holding_one	a	any	tests/test_project_gates.py::TestGlobalOnly
+tests/test_project_gates.py::TestProjectsDir::test_a_project_value_outside_is_reported_by_doctor_and_validate	a	any	tests/test_project_gates.py::TestProjectsDir::test_a_project_value_outside_is_reported
+tests/test_project_gates.py::TestProjectsDir::test_a_global_value_is_shown_and_not_reported	a	any	tests/test_project_gates.py::TestProjectsDir::test_a_global_value_is_used_and_not_reported
+tests/test_project_gates.py::TestProjectsDir::test_config_set_refuses_the_project_scope	a	any	tests/test_project_gates.py::TestProjectsDir::test_the_workspace_wording_is_unchanged
+tests/test_project_gates.py::TestLoosened::test_doctor_notes_them_without_failing	b	doctor	tests/test_project_gates.py::TestLoosened
+tests/test_project_gates.py::TestLoosened::test_config_validate_warns_without_failing	a	any	tests/test_project_gates.py::TestLoosened
+tests/test_project_gates.py::TestLoosened::test_review_run_warns	a	any	tests/test_project_gates.py::TestLoosened
+tests/test_project_gates.py::TestOnTheMock	ab	any	tests/test_project_gates.py::TestLoosened
+tests/test_model_tiers.py::TestItIsVisible	b	summary	tests/test_model_tiers.py::TestApplyingATier
+tests/test_model_tiers.py::TestRunningOnATier	ab	any	tests/test_model_tiers.py::TestApplyingATier
+tests/test_round_counter.py::TestTheCounterInThePipeline	a	any	tests/test_round_counter.py::TestNextIteration
+tests/test_role_relevance.py::TestLevels::test_quality_configured_still_skips_unneeded_role_design	b	optimization_design	tests/test_role_relevance.py::TestLevels::test_quality_configured_still_skips_unneeded_role_code
+tests/test_role_relevance.py::TestLevels::test_high_risk_hit_keeps_every_role_design	b	optimization_design	tests/test_role_relevance.py::TestLevels::test_high_risk_hit_keeps_every_role_code
+tests/test_role_relevance.py::TestInteractions::test_empty_panel_guard_on_a_design_round	b	optimization_design	tests/test_role_relevance.py::TestInteractions::test_empty_panel_guard_keeps_general_first
+tests/test_role_relevance.py::TestSummarisingRounds	b	any	tests/test_role_relevance.py::TestInteractions
+tests/test_role_relevance.py::TestCodeRoundsThroughTheCli	ab	any	tests/test_role_relevance.py::TestSecurityCode
+tests/test_role_relevance.py::TestDesignRoundsThroughTheCli	ab	any	tests/test_role_relevance.py::TestSecurityDesign
+tests/test_incremental_rounds.py::TestRulesThatMustNotLapseInRoundTwo::test_untracked_files_git_cannot_measure_stop_the_snapshot_cleanly	a	any	tests/test_incremental_rounds.py::TestRulesThatMustNotLapseInRoundTwo::test_untracked_files_git_cannot_measure_stop_the_snapshot
+tests/test_incremental_rounds.py::TestUnresolvableRevision::test_the_command_exits_two_rather_than_claiming_an_empty_change	a	any	tests/test_incremental_rounds.py::TestUnresolvableRevision::test_a_revision_git_cannot_resolve_is_reported_not_swallowed
+tests/test_incremental_rounds.py::TestSnapshotCommandRounds	a	any	tests/test_incremental_rounds.py::TestIncrementalScope::test_the_feature_can_be_turned_off
+tests/test_incremental_rounds.py::TestRecheckSnapshotTakesWhole	a	any	tests/test_incremental_rounds.py::TestIncrementalScope
+tests/test_incremental_rounds.py::TestCoverageSurvivesTheNarrowing	a	any	tests/test_incremental_rounds.py::TestIncrementalScope
+tests/test_sparse_config.py::TestSparseWriters::test_setup_defaults_overrides_nothing	a	any	tests/test_sparse_config.py::TestSparseWriters::test_a_default_improved_later_reaches_a_config_written_today
+tests/test_sparse_config.py::TestSparseWriters::test_setup_defaults_overrides_nothing_in_a_project_either	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestSparseWriters::test_the_first_set_writes_only_that_value	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestSparseWriters::test_turning_plan_approval_off_writes_only_that_value	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestSparseWriters::test_a_value_equal_to_the_default_is_still_recorded	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestSparseWriters::test_a_project_value_equal_to_the_default_overrules_the_global_layer	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestSparseWriters::test_a_json_project_file_is_written_back_as_json	a	any	tests/test_sparse_config.py::TestSparseWriters::test_a_json_file_is_written_over_in_place
+tests/test_sparse_config.py::TestSparseWriters::test_adding_a_reviewer_writes_the_reviewer_and_nothing_else	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestSparseWriters::test_reset_clears_the_overrides	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestSparseWriters::test_setup_says_what_the_file_does_not_hold	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestSparseWriters::test_the_help_no_longer_advertises_the_old_reset	b	cli	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestVersionIsAlwaysWritten	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestGlobalWritesWithAProjectLayer	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestResetAgainstDelete	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestIndexedListEditing	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestShowingOneLayer	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestSetupPassesTheLayerBase	ab	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestTheFileHeader	a	any	tests/test_sparse_config.py::TestSparseWriters
+tests/test_sparse_config.py::TestTheCliReference	f	references/cli.md	tests/test_sparse_config.py::TestSparseWriters
+tests/test_json_keys.py::TestTheListIsCovered	f	references	tests/test_review_brief.py::TestTheBrief
+tests/test_review_tests.py::TestReviewedTree	m	-	tests/test_incremental_rounds.py::TestReviewedTree
+tests/test_surrounding.py::TestEndToEnd	a	any	tests/test_surrounding.py::TestFrozenAtTheSnapshot
+tests/test_surrounding.py::TestFrozenAtTheSnapshot::test_editing_after_the_snapshot_changes_nothing_a_reviewer_sees	a	any	tests/test_surrounding.py::TestFrozenAtTheSnapshot::test_a_file_edited_between_the_tree_and_the_hash_is_dropped
+tests/test_surrounding.py::TestBudgetAndDelivery	a	any	tests/test_surrounding.py::TestAdopt
+tests/test_surrounding.py::TestReviewersThatDisagree::test_a_rerun_with_another_setting_is_reported_per_reviewer	a	any	tests/test_surrounding.py::TestReviewersThatDisagree::test_a_reviewer_that_failed_before_its_prompt_is_not_counted
+tests/test_surrounding.py::TestTheFixRound	a	any	tests/test_surrounding.py::TestFrozenAtTheSnapshot
+tests/test_surrounding.py::TestOnePairOnOneSnapshot	ab	any	tests/test_surrounding.py::TestRenderSurrounding
+tests/test_surrounding.py::TestWhatIsRefusedBeforeAnyCost	a	any	tests/test_surrounding.py::TestAdopt
+tests/test_skill.py::TestValidator	f	scripts/validate_skill.py	-
+tests/test_skill.py::TestSkillDocument	f	scripts/validate_skill.py	-
+tests/test_skill.py::TestImportLayering::test_the_shared_execution_constants_have_one_definition	m	-	tests/test_execution.py::TestSharedConstants::test_the_shared_execution_constants_have_one_definition
+tests/test_skill.py::TestImportLayering::test_pid_alive_and_find_program_patches_reach_their_own_callers	m	-	tests/test_providers.py::TestPatchesReachTheirCallers::test_pid_alive_and_find_program_patches_reach_their_own_callers
+tests/test_skill.py::TestImportLayering::test_the_registry_stays_unloaded	m	-	tests/test_import_layering.py::TestImportLayering::test_the_registry_stays_unloaded
+tests/test_skill.py::TestImportLayering::test_a_user_adapter_loads_on_every_entry_path	m	-	tests/test_import_layering.py::TestImportLayering::test_a_user_adapter_loads_on_every_entry_path
+tests/test_skill.py::TestImportLayering::test_presets_reaches_the_policy_only_for_a_user_adapter	m	-	tests/test_import_layering.py::TestImportLayering::test_presets_reaches_the_policy_only_for_a_user_adapter
+tests/test_skill.py::TestImportLayering::test_no_cycle_at_module_level	m	-	tests/test_import_layering.py::TestImportLayering::test_no_cycle_at_module_level
+tests/test_skill.py::TestImportLayering::test_lazy_and_late_imports_are_accounted_for	m	-	tests/test_import_layering.py::TestImportLayering::test_lazy_and_late_imports_are_accounted_for
+tests/test_skill.py::TestImportCheckers	m	-	tests/test_import_layering.py::TestImportCheckers
+tests/test_skill.py::TestDocumentation::test_readme_covers_every_required_section	m	-	tests/test_repository.py::TestReadme::test_readme_covers_every_required_section
+tests/test_skill.py::TestDocumentation::test_both_readmes_document_the_recommended_lineup	m	-	tests/test_repository.py::TestReadme::test_both_readmes_document_the_recommended_lineup
+tests/test_skill.py::TestDocumentation::test_readme_has_an_architecture_diagram	m	-	tests/test_repository.py::TestReadme::test_readme_has_an_architecture_diagram
+tests/test_skill.py::TestDocumentation::test_stage_by_stage_use_is_one_link_from_both_readmes	f	references	-
+tests/test_skill.py::TestDocumentation::test_bulk_input_is_one_link_from_both_readmes	f	references	-
+tests/test_skill.py::TestDocumentation::test_example_config_parses_and_is_valid	f	examples	tests/test_miniyaml.py
+tests/test_skill.py::TestDocumentation::test_example_project_override_parses	f	examples	tests/test_miniyaml.py
+tests/test_skill.py::TestDocumentation::test_agent_manifest_parses_and_points_at_skill_md	f	agents	tests/test_miniyaml.py
+tests/test_skill.py::TestDocumentation::test_agent_manifest_is_checked_against_the_cli	f	scripts/validate_skill.py	-
+tests/test_skill.py::TestDocumentation::test_changelog_documents_the_current_version	f	scripts/validate_skill.py	-
+tests/test_skill.py::TestPortability	f	install	-
+tests/test_skill.py::TestPortability::test_skill_md_is_not_duplicated_anywhere	f	scripts/validate_skill.py	-
+tests/test_skill.py::TestPortability::test_doctor_never_sees_the_real_home_in_a_test	b	doctor	-
+tests/test_skill.py::TestLinksInTheTree::test_is_link_sees_the_link_and_not_the_directory	m	-	tests/test_repository.py::TestLinksInTheTree::test_is_link_sees_the_link_and_not_the_directory
+tests/test_skill.py::TestLinksInTheTree::test_the_walks_do_not_follow_it	m	-	tests/test_repository.py::TestLinksInTheTree::test_the_walks_do_not_follow_it
+tests/test_skill.py::TestLinksInTheTree::test_gitignore_keeps_local_config_and_artifacts_out	m	-	tests/test_repository.py::TestLinksInTheTree::test_gitignore_keeps_local_config_and_artifacts_out
+tests/test_skill.py::TestLinksInTheTree::test_repository_contains_no_absolute_local_paths	m	-	tests/test_repository.py::TestLinksInTheTree::test_repository_contains_no_absolute_local_paths
+tests/test_docs.py::TestDocumentedYaml::test_the_shipped_examples_parse_too	f	examples	tests/test_miniyaml.py
+tests/test_docs.py::TestDocumentedYaml::test_the_agent_manifest_parses_too	f	agents	tests/test_miniyaml.py
+tests/test_docs.py::TestDocumentedYaml::test_the_release_steps_say_to_update_the_resume_table	m	-	tests/test_repository.py::TestContributing::test_the_release_steps_say_to_update_the_resume_table
+tests/test_docs.py::TestCompatibilityPromise::test_the_promise_names_what_it_leaves_out	m	-	tests/test_repository.py::TestReadme::test_the_promise_names_what_it_leaves_out
+tests/test_plugin.py::TestInstalledLayout::test_the_copying_installer_ships_the_manifests	f	install	-
+tests/test_plugin.py::TestInstalledLayout::test_the_copy_does_not_follow_a_link_in_the_tree	m	-	tests/test_repository.py::TestLinksInTheTree::test_the_copy_does_not_follow_a_link_in_the_tree
+tests/test_plugin.py::TestPluginDocumentation::test_both_readmes_document_every_plugin_install	m	-	tests/test_repository.py::TestReadme::test_both_readmes_document_every_plugin_install
+tests/test_plugin.py::TestPluginDocumentation::test_the_other_antigravity_routes_and_their_caveat_are_documented	f	references	-
+tests/test_plugin.py::TestPluginDocumentation::test_the_checkout_install_covers_antigravity	f	references	-
+tests/test_architect_resume.py::TestATrustedVersion::test_it_resumes_and_records_the_trust_without_a_version	m	-	tests/test_providers.py::TestClaudeResume::test_a_newer_version_is_trusted_and_says_it_was_not_checked
+tests/test_architect_resume.py::TestATrustedVersion::test_an_exactly_verified_run_records_no_trust	m	-	tests/test_providers.py::TestClaudeResume::test_the_built_in_table_is_used_as_it_stands
+tests/test_architect_resume.py::TestTheAdapterJudgesTheResumedRun::test_an_unconfirmed_sandbox_fails_the_run_and_the_next_goes_fresh	m	-	tests/test_providers.py::TestCodexResume::test_a_workspace_write_fork_fails
+tests/test_architect_resume.py::TestFailuresAreNotRetried::test_a_failed_resumed_run_is_reported_and_the_next_goes_fresh	m	-	tests/test_providers.py::TestMockResume::test_a_failed_resumed_run_fails_and_a_fresh_one_runs
+tests/test_architect_resume.py::TestFailuresAreNotRetried::test_a_stalled_resumed_run_is_reported_and_the_next_goes_fresh	m	-	tests/test_providers.py::TestMockResume::test_a_stalled_resumed_run_stalls_and_a_fresh_one_does_not
+tests/test_cli_run.py::TestRunJsonInTheForeground::test_resume_is_reported_when_it_was_asked_for	m	-	tests/test_providers.py::TestMockResume::test_a_resumed_run_carries_the_session_it_resumes
+tests/test_cli_run_units_judge.py::TestImplementerInPlace::test_implementer_unit_end_event_has_in_place_false_in_a_worktree	m	-	tests/test_units.py::TestInPlace::test_the_first_of_two_independent_units_runs_in_a_worktree
+tests/test_cli_run_units_judge.py::TestImplementerInPlace::test_implementer_unit_end_event_has_in_place_true_for_a_chain	m	-	tests/test_units.py::TestInPlace::test_the_first_of_a_chain_runs_in_place
+tests/test_project_store.py::TestWithin	m	-	tests/test_config.py::TestWithin
+tests/test_review_decisions.py::PlanSectionTest	m	-	tests/test_review.py::PlanSectionTest
+tests/test_review_decisions.py::FanoutWiringTest	m	-	tests/test_review.py::FanoutWiringTest
+tests/test_review_decisions.py::ParseStampTest	m	-	tests/test_workspace.py::ParseStampTest
+tests/test_review_loop.py::TestScopeRecorded	m	-	tests/test_review.py::TestScopeRecorded
+tests/test_review_pre_existing.py::TestCli::test_a_p_id_cannot_be_triaged	m	-	tests/test_review_pre_existing.py::TestNotTriageMaterial::test_a_p_id_cannot_be_triaged
+tests/test_review_tests.py::TestStartBeforeTests	ab	any	tests/test_incremental_rounds.py::TestReviewedTree
+tests/test_stdin_prompt.py::TestReadingStdin::test_the_console_code_page_is_what_garbled_it	m	-	tests/test_console.py::TestAWindowsPipeIsWrittenInUtf8::test_the_console_code_page_is_what_garbled_it
+tests/test_suggest_roles.py::TestPresetHelpers	m	-	tests/test_presets.py::TestPresetHelpers
+tests/test_units_judge_config.py::TestUnitsJudgeConfig	m	-	tests/test_config.py::TestUnitsJudgeConfig
+tests/test_wizard.py::TestTheWizardsBase	m	-	tests/test_config.py::TestTheWizardsBase
+tests/test_workflows.py::TestTheStaleNoteThroughTheCli::test_workflow_list_says_nothing	m	-	tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_the_listing_the_note_sends_the_user_to_names_the_quiet_ones
+#
+# Files that left with 1.x whole (class C of the plan).
+tests/test_skill.py	ab	any	tests/test_orchestra_imports.py
+tests/test_doctor_antigravity.py	ab	any	tests/test_agy_gates.py
+tests/test_store_python.py	ab	any	tests/test_config.py
+tests/test_run_instructions.py	ab	any	tests/test_worker.py
+tests/test_instructions_visibility.py	a	any	tests/test_review_instructions.py
+tests/test_json_keys.py	ab	any	tests/test_review_brief.py::TestTheBrief
+tests/test_review_tests.py	b	review_tests	tests/test_incremental_rounds.py::TestReviewedTree
+tests/test_acceptance.py	ab	any	tests/test_workspace.py
+tests/test_agent_cli.py	ab	any	tests/test_providers.py
+tests/test_agent_main.py	ab	any	tests/test_providers.py
+tests/test_agent_registry.py	ab	any	tests/test_providers.py
+tests/test_approval_auto.py	ab	any	tests/test_review.py
+tests/test_architect_resume.py	ab	any	tests/test_providers.py::TestClaudeResume
+tests/test_auto_tier.py	ab	any	tests/test_config.py
+tests/test_cli_config.py	ab	any	tests/test_config.py
+tests/test_cli_parser.py	ab	any	tests/test_config.py
+tests/test_cli_project.py	ab	any	tests/test_workspace.py
+tests/test_cli_resume.py	ab	any	tests/test_providers.py::TestResumeSupportShape
+tests/test_cli_run.py	ab	any	tests/test_worker.py
+tests/test_cli_run_units.py	ab	any	tests/test_units.py
+tests/test_context_budget.py	ab	any	tests/test_review.py
+tests/test_cli_project_decide.py	ab	any	tests/test_workspace.py
+tests/test_cli_project_task.py	ab	any	tests/test_workspace.py
+tests/test_cli_run_units_judge.py	ab	any	tests/test_units.py
+tests/test_design_review.py	ab	any	tests/test_review.py
+tests/test_docs.py	f	references	tests/test_miniyaml.py
+tests/test_installers.py	f	install	-
+tests/test_judge_common.py	ab	any	tests/test_units.py
+tests/test_optimization_report.py	ab	any	tests/test_optimization.py
+tests/test_plugin.py	f	scripts/validate_skill.py	-
+tests/test_project_decide.py	ab	any	tests/test_workspace.py
+tests/test_project_drift.py	ab	any	tests/test_workspace.py
+tests/test_project_guide.py	ab	any	tests/test_workspace.py
+tests/test_project_metrics.py	ab	any	tests/test_workspace.py
+tests/test_project_run.py	ab	any	tests/test_workspace.py
+tests/test_project_state.py	ab	any	tests/test_workspace.py
+tests/test_project_store.py	ab	any	tests/test_workspace.py
+tests/test_project_view.py	ab	any	tests/test_workspace.py
+tests/test_project_workflows.py	ab	any	tests/test_workspace.py
+tests/test_renderers.py	ab	any	tests/test_review.py
+tests/test_resume_line.py	ab	any	tests/test_providers.py
+tests/test_review_decisions.py	ab	any	tests/test_review.py
+tests/test_review_loop.py	ab	any	tests/test_review.py
+tests/test_risk_judge.py	ab	any	tests/test_config.py
+tests/test_stdin_prompt.py	ab	any	tests/test_providers.py
+tests/test_suggest_roles.py	ab	any	tests/test_presets.py
+tests/test_units_judge.py	ab	any	tests/test_units.py
+tests/test_units_judge_config.py	ab	any	tests/test_units.py
+tests/test_units_judge_flow.py	ab	any	tests/test_units.py
+tests/test_units_judge_status.py	ab	any	tests/test_units.py
+tests/test_wizard.py	ab	any	tests/test_config.py
+tests/test_docs.py::TestReadmeLinks::test_every_relative_link_in_the_readmes_resolves	m	any	tests/test_repository.py::TestReadmeLinks::test_every_relative_link_in_the_readmes_resolves
+# F16 of the PR 1 review: the 2.0 hook no longer treats the 1.x skill and CLI
+# as its markers; these 1.x marker tests are replaced by the inverse checks.
+tests/test_reply_language.py::TestScope::test_dev_orchestra_command_marks_session	m	any	tests/test_reply_language.py::TestScope::test_the_1x_skill_and_cli_do_not_mark_the_session
+tests/test_reply_language.py::TestScope::test_only_the_dev_orchestra_skill_marks_the_session	m	any	tests/test_reply_language.py::TestScope::test_the_1x_skill_and_cli_do_not_mark_the_session
+tests/test_reply_language.py::TestScope::test_skill_load_marks_session	m	any	tests/test_reply_language.py::TestScope::test_a_2_0_run_marks_session
+tests/test_reply_language.py::TestTranscript::test_typed_command_after_leading_whitespace_marks_the_session	m	any	tests/test_reply_language.py::TestTranscript::test_the_1x_skill_and_typed_command_are_not_2_0_markers

@@ -7,6 +7,7 @@ pipe, a wedged child producing no output) cannot be faked with a stub.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import errno
 import io
@@ -22,7 +23,7 @@ from unittest import mock
 
 from helpers import SCRIPTS_DIR, IsolatedCase
 
-from orchestrator import clocks, execution, execution_drain, execution_launch, execution_tree
+from orchestra import clocks, execution, execution_drain, execution_launch, execution_tree
 
 #: Sleeps forever without ever writing anything: a wedged agent.
 SILENT_HANG = "import time\nwhile True: time.sleep(0.05)\n"
@@ -155,7 +156,7 @@ LEADER = (
 FAKE_WORKER = (
     "import sys\n"
     "sys.path.insert(0, sys.argv[1])\n"
-    "from orchestrator import execution, execution_tree\n"
+    "from orchestra import execution, execution_tree\n"
     "execution_tree.end_children_on_sigterm()\n"
     "execution.execute([sys.executable, '-c', sys.argv[2], sys.argv[3]], cwd=sys.argv[4], timeout=60)\n"
 )
@@ -165,7 +166,7 @@ FAKE_WORKER = (
 IDLE_WORKER = (
     "import os, sys, time\n"
     "sys.path.insert(0, sys.argv[1])\n"
-    "from orchestrator import execution_tree\n"
+    "from orchestra import execution_tree\n"
     "execution_tree.end_children_on_sigterm()\n"
     "with open(sys.argv[2] + '.tmp', 'w') as f: f.write(str(os.getpid()))\n"
     "os.replace(sys.argv[2] + '.tmp', sys.argv[2])\n"
@@ -1820,6 +1821,48 @@ class TestSuspendedTime(IsolatedCase):
         self.assertGreaterEqual(outcome.duration, 1.5)
         self.assertAlmostEqual(outcome.suspended, 1.2, delta=0.05)
         self.assertEqual(outcome.to_dict()["suspended_seconds"], round(outcome.suspended, 2))
+
+
+class TestSharedConstants(unittest.TestCase):
+    def test_the_shared_execution_constants_have_one_definition(self):
+        """``execution_common`` alone assigns ``IS_WINDOWS`` and ``_POLL_SECONDS``;
+        every other module imports them by name, so each has a binding of its
+        own, and a patch on one module reaches only the code in that module."""
+        from orchestra import execution_common
+
+        package = os.path.join(SCRIPTS_DIR, "orchestra")
+        shared = ("IS_WINDOWS", "_POLL_SECONDS")
+        assigned = set()
+        for dirpath, dirnames, filenames in os.walk(package):
+            dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+            for name in sorted(filenames):
+                if not name.endswith(".py"):
+                    continue
+                path = os.path.join(dirpath, name)
+                with open(path, encoding="utf-8") as handle:
+                    tree = ast.parse(handle.read(), path)
+                relative = os.path.relpath(path, package).replace(os.sep, "/")
+                for node in tree.body:
+                    targets = (
+                        node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+                    )
+                    for target in targets:
+                        if isinstance(target, ast.Name) and target.id in shared:
+                            assigned.add((relative, target.id))
+        self.assertEqual(assigned, {("execution_common.py", name) for name in shared})
+        readers = {
+            execution: shared,
+            execution_drain: ("_POLL_SECONDS",),
+            execution_launch: ("IS_WINDOWS",),
+            execution_tree: shared,
+        }
+        for module, names in readers.items():
+            for name in names:
+                self.assertIs(getattr(module, name), getattr(execution_common, name), (module.__name__, name))
+        self.assertIs(execution.IS_WINDOWS, execution_common.IS_WINDOWS)
+        self.assertIs(execution_tree._POLL_SECONDS, execution_common._POLL_SECONDS)
+        self.assertFalse(hasattr(execution_drain, "IS_WINDOWS"))
+        self.assertFalse(hasattr(execution_launch, "_POLL_SECONDS"))
 
 
 if __name__ == "__main__":
