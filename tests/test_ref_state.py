@@ -1,0 +1,324 @@
+"""``push_guard.RefState`` and ``harden_cli_git_env`` with real git (N9, N9a,
+N9b, and the hardening half of N9c).
+
+Every change is made with plain git, as an agent in the tree would make it,
+between two captures. Each repository lives in a temporary directory.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import tempfile
+import unittest
+from typing import Tuple
+from unittest import mock
+
+import helpers
+from test_push_guard import git, make_repo
+
+from orchestra import push_guard
+from orchestra import workspace as ws
+
+HOOK = """\
+#!/bin/sh
+echo ran > "%s"
+"""
+
+
+@unittest.skipUnless(helpers.has_git(), "git is not installed")
+class RepoCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="ref-state-")
+        self.addCleanup(helpers.remove_tree, self.tmp)
+        self.repo = os.path.join(self.tmp, "repo")
+        make_repo(self.repo)
+        self.branch = self.run_git("symbolic-ref", "--short", "HEAD").strip()
+
+    def run_git(self, *args: str, cwd: str = "") -> str:
+        completed = git(*args, cwd=cwd or self.repo)
+        self.assertEqual(completed.returncode, 0, "git %s: %s" % (" ".join(args), completed.stderr))
+        return completed.stdout
+
+    def write(self, relative: str, text: str, root: str = "") -> str:
+        path = os.path.join(root or self.repo, *relative.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        return path
+
+    def commit(self, cwd: str = "") -> None:
+        self.run_git("commit", "-q", "--allow-empty", "-m", "more", cwd=cwd)
+
+    def worktree(self) -> str:
+        """A linked worktree, detached at HEAD, with a commit below it."""
+        self.commit()
+        path = os.path.join(self.tmp, "linked")
+        self.run_git("worktree", "add", "-q", "--detach", path, "HEAD")
+        return path
+
+    def changes(self, change, cwd: str = "", ignore=()) -> Tuple[str, ...]:
+        before = push_guard.RefState.capture(cwd or self.repo)
+        self.assertEqual(before.error, "")
+        change()
+        return before.compare(push_guard.RefState.capture(cwd or self.repo), ignore=ignore)
+
+    def assert_reported(self, changes: Tuple[str, ...], *fragments: str) -> None:
+        self.assertTrue(changes, "nothing was reported")
+        for fragment in fragments:
+            self.assertTrue(
+                any(fragment in change for change in changes), "%r not in %r" % (fragment, changes)
+            )
+
+
+class TestLayerThreeDetects(RepoCase):
+    """N9: each change is reported, so the caller marks the run failed."""
+
+    def test_a_commit(self):
+        changes = self.changes(self.commit)
+        self.assert_reported(changes, "ref refs/heads/%s moved" % self.branch, "HEAD moved")
+
+    def test_a_new_branch(self):
+        self.assert_reported(
+            self.changes(lambda: self.run_git("branch", "sneaky")), "ref refs/heads/sneaky created"
+        )
+
+    def test_a_tag(self):
+        self.assert_reported(self.changes(lambda: self.run_git("tag", "v9")), "ref refs/tags/v9 created")
+
+    def test_a_remote_tracking_ref(self):
+        changes = self.changes(lambda: self.run_git("update-ref", "refs/remotes/origin/main", "HEAD"))
+        self.assert_reported(changes, "ref refs/remotes/origin/main created")
+
+    def test_a_reset(self):
+        self.commit()
+        changes = self.changes(lambda: self.run_git("reset", "-q", "--hard", "HEAD~1"))
+        self.assert_reported(changes, "ref refs/heads/%s moved" % self.branch, "HEAD moved")
+
+    def test_a_reflog_only_change(self):
+        def detach_and_back():
+            self.run_git("checkout", "-q", "--detach")
+            self.run_git("checkout", "-q", self.branch)
+
+        changes = self.changes(detach_and_back)
+        self.assert_reported(changes, "reflog common:logs/HEAD changed")
+        self.assertTrue(all(change.startswith("reflog ") for change in changes), changes)
+
+    def test_a_linked_worktree_head(self):
+        linked = self.worktree()
+        changes = self.changes(
+            lambda: self.run_git("checkout", "-q", "--detach", "HEAD~1", cwd=linked), cwd=linked
+        )
+        self.assert_reported(changes, "HEAD moved")
+
+    def test_a_changed_config(self):
+        for key, value in (
+            ("core.fsmonitor", "true"),
+            ("core.sshCommand", "ssh -o ProxyCommand=x"),
+            ("credential.helper", "store"),
+            ("diff.external", "planted-diff"),
+            ("filter.x.process", "planted-filter"),
+        ):
+            with self.subTest(key=key):
+                changes = self.changes(lambda key=key, value=value: self.run_git("config", key, value))
+                self.assertEqual(changes, ("config changed",))
+
+    def test_a_changed_config_worktree(self):
+        self.run_git("config", "extensions.worktreeConfig", "true")
+        changes = self.changes(lambda: self.run_git("config", "--worktree", "core.sshCommand", "x"))
+        self.assert_reported(changes, "config.worktree created")
+        linked = self.worktree()
+        changes = self.changes(
+            lambda: self.run_git("config", "--worktree", "core.hooksPath", "elsewhere", cwd=linked),
+            cwd=linked,
+        )
+        # Created, or changed when `worktree add` already gave it one.
+        self.assert_reported(changes, "worktree/config.worktree", "core.hooksPath")
+
+    def test_hooks(self):
+        changes = self.changes(lambda: self.write(".git/hooks/pre-push", "#!/bin/sh\n"))
+        self.assert_reported(changes, "hooks/pre-push created")
+        changes = self.changes(lambda: self.write(".git/hooks/pre-push", "#!/bin/sh\nexit 0\n"))
+        self.assertEqual(changes, ("hooks/pre-push changed",))
+
+    def test_a_hooks_path_directory(self):
+        self.run_git("config", "core.hooksPath", ".githooks")
+        self.write(".githooks/README", "hooks\n")
+        changes = self.changes(lambda: self.write(".githooks/post-checkout", "#!/bin/sh\n"))
+        self.assert_reported(changes, "post-checkout created")
+        # Setting core.hooksPath is a config change, and names the new directory.
+        self.run_git("config", "--unset", "core.hooksPath")
+        changes = self.changes(lambda: self.run_git("config", "core.hooksPath", ".githooks"))
+        self.assert_reported(changes, "config changed", "core.hooksPath")
+
+    def test_agent_config_in_the_worktree(self):
+        for relative in push_guard.WORKTREE_AGENT_CONFIG:
+            with self.subTest(file=relative):
+                created = self.changes(lambda relative=relative: self.write(relative, "{}\n"))
+                self.assertEqual(created, ("%s created" % relative,))
+                changed = self.changes(lambda relative=relative: self.write(relative, '{"hooks": {}}\n'))
+                self.assertEqual(changed, ("%s changed" % relative,))
+
+    def test_a_cwd_that_is_not_a_repository_is_a_failure(self):
+        outside = tempfile.mkdtemp(prefix="not-a-repo-")
+        self.addCleanup(helpers.remove_tree, outside)
+        state = push_guard.RefState.capture(outside)
+        self.assertNotEqual(state.error, "")
+        good = push_guard.RefState.capture(self.repo)
+        self.assertTrue(state.compare(state))
+        self.assertTrue(good.compare(state))
+        self.assertTrue(state.compare(good))
+        missing = push_guard.RefState.capture(os.path.join(outside, "gone"))
+        self.assertIn("not a directory", missing.error)
+        self.assertTrue(missing.compare(missing))
+
+
+class TestNoFalsePositive(RepoCase):
+    """N9a: what an implementer does to files is not a ref change."""
+
+    def edit_add_status(self, root: str) -> None:
+        self.write("README.md", "changed\n", root)
+        self.write("src/new.py", "x = 1\n", root)
+        self.run_git("add", "-A", cwd=root)
+        self.run_git("status", "--porcelain", cwd=root)
+        self.write("src/other.py", "y = 2\n", root)
+
+    def test_the_main_worktree(self):
+        self.assertEqual(self.changes(lambda: self.edit_add_status(self.repo)), ())
+
+    def test_a_linked_worktree(self):
+        linked = self.worktree()
+        self.assertEqual(self.changes(lambda: self.edit_add_status(linked), cwd=linked), ())
+
+    def test_two_captures_of_an_unchanged_repository(self):
+        self.assertEqual(self.changes(lambda: None), ())
+
+
+class TestIgnore(RepoCase):
+    """N9b: the caller's own refs can be passed over; the run's branch never."""
+
+    CLI_REF = "refs/heads/dev-orchestra/unit-1"
+
+    def move_cli_ref(self) -> None:
+        self.run_git("update-ref", self.CLI_REF, "HEAD")
+
+    def test_a_listed_cli_ref_gives_nothing(self):
+        self.assertEqual(self.changes(self.move_cli_ref, ignore=(self.CLI_REF,)), ())
+        self.assertEqual(self.changes(self.commit_on_cli_ref, ignore=("refs/heads/dev-orchestra/*",)), ())
+
+    def commit_on_cli_ref(self) -> None:
+        sha = self.run_git("commit-tree", "-m", "cli", "-p", "HEAD", "HEAD^{tree}").strip()
+        self.run_git("update-ref", self.CLI_REF, sha)
+
+    def test_the_same_ref_unlisted_is_reported(self):
+        self.assert_reported(self.changes(self.move_cli_ref), "ref %s created" % self.CLI_REF)
+        self.assert_reported(
+            self.changes(self.commit_on_cli_ref, ignore=("refs/heads/other/*",)),
+            "ref %s moved" % self.CLI_REF,
+        )
+
+    def test_the_runs_own_branch_is_reported_even_when_listed(self):
+        own = "refs/heads/%s" % self.branch
+        changes = self.changes(self.commit, ignore=(own, "refs/heads/*"))
+        self.assert_reported(changes, "ref %s moved" % own, "reflog common:logs/%s changed" % own)
+
+
+@unittest.skipUnless(helpers.has_git(), "git is not installed")
+class TestHardenedCliGit(RepoCase):
+    """N9c, the hardening half: the CLI's own ``ws.git`` runs nothing planted.
+
+    Each case runs the planted thing once unhardened first, and sees its
+    marker, so an absent marker is the hardening and not a planted thing that
+    never runs. The stop half (no git call after a planted change) belongs to
+    the smoke harness, part C.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.marker = os.path.join(self.tmp, "marker")
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        for name in ("GIT_PAGER", "GIT_EXTERNAL_DIFF"):
+            os.environ.pop(name, None)
+
+    def script(self, path: str) -> str:
+        self.write(
+            os.path.relpath(path, self.repo).replace(os.sep, "/"), HOOK % self.marker.replace("\\", "/")
+        )
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        return path.replace("\\", "/")
+
+    def ran(self) -> bool:
+        found = os.path.exists(self.marker)
+        if found:
+            os.remove(self.marker)
+        return found
+
+    def harden(self) -> None:
+        push_guard.harden_cli_git_env()
+
+    def test_a_planted_post_checkout_hook(self):
+        self.script(os.path.join(self.repo, ".git", "hooks", "post-checkout"))
+        self.run_git("checkout", "-q", "-b", "control")
+        self.assertTrue(self.ran(), "the planted hook did not run unhardened")
+        self.harden()
+        code, _, err = ws.git(["checkout", "-q", "-b", "hardened"], self.repo)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.ran())
+
+    def test_a_planted_fsmonitor(self):
+        monitor = self.script(os.path.join(self.tmp, "fsmonitor.sh"))
+        self.run_git("config", "core.fsmonitor", monitor)
+        self.write("README.md", "changed\n")
+        git("status", cwd=self.repo)
+        self.assertTrue(self.ran(), "the planted fsmonitor did not run unhardened")
+        self.harden()
+        for args in (["status", "--porcelain"], ["diff", "--stat"]):
+            code, _, err = ws.git(args, self.repo)
+            self.assertEqual(code, 0, err)
+            self.assertFalse(self.ran(), args)
+
+    def test_a_planted_pager(self):
+        pager = self.script(os.path.join(self.tmp, "pager.sh"))
+        self.run_git("config", "core.pager", pager)
+        self.assertEqual(self.run_git("var", "GIT_PAGER").strip(), pager)
+        self.harden()
+        code, out, err = ws.git(["var", "GIT_PAGER"], self.repo)
+        self.assertEqual((code, out.strip()), (0, "cat"), err)
+
+    def test_an_external_diff_from_the_environment(self):
+        os.environ["GIT_EXTERNAL_DIFF"] = self.script(os.path.join(self.tmp, "diff.sh"))
+        self.write("README.md", "changed\n")
+        git("diff", cwd=self.repo)
+        self.assertTrue(self.ran(), "the external diff did not run unhardened")
+        self.harden()
+        self.assertNotIn("GIT_EXTERNAL_DIFF", os.environ)
+        code, _, err = ws.git(["diff"], self.repo)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(self.ran())
+
+    def test_the_ssh_command_and_askpass_are_pinned(self):
+        self.run_git("config", "core.sshCommand", "planted-ssh")
+        self.run_git("config", "core.askPass", "planted-askpass")
+        self.harden()
+        code, out, err = ws.git(["config", "--get", "core.sshCommand"], self.repo)
+        self.assertEqual((code, out.rstrip("\n")), (0, "exit 1"), err)
+        code, out, err = ws.git(["config", "--get", "core.askPass"], self.repo)
+        self.assertEqual(code, 0, err)
+        self.assertNotEqual(out.strip(), "planted-askpass")
+        self.assertFalse(os.path.exists(out.strip()))
+
+    # -- part B: these need `--no-ext-diff --no-textconv` in workspace.git --
+
+    @unittest.skip("part B: workspace.git adds --no-ext-diff --no-textconv to diff, show and log")
+    def test_a_planted_diff_external(self):
+        """``diff.external`` in the repository's config does not run on ``ws.git(["diff"])``."""
+
+    @unittest.skip("part B: workspace.git adds --no-ext-diff --no-textconv to diff, show and log")
+    def test_a_planted_textconv_driver(self):
+        """A ``diff.<driver>.textconv`` named by ``.gitattributes`` does not run."""
+
+
+if __name__ == "__main__":
+    unittest.main()

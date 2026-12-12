@@ -1,0 +1,29 @@
+{
+  "argv": {
+    "cli-default": [
+      "agy",
+      "--output-format",
+      "stream-json",
+      "--settings",
+      "{\"agentMode\":\"\"}",
+      "-p",
+      "Read the file .ai/agy-prompt-<pid>-<random>.md in the current directory and carry out the instructions in it exactly; it is your whole task."
+    ],
+    "model": [
+      "agy",
+      "--output-format",
+      "stream-json",
+      "--settings",
+      "{\"agentMode\":\"\"}",
+      "--model",
+      "golden-model",
+      "-p",
+      "Read the file .ai/agy-prompt-<pid>-<random>.md in the current directory and carry out the instructions in it exactly; it is your whole task."
+    ]
+  },
+  "cwd": "<CWD>",
+  "mode": "review",
+  "model": "golden-model",
+  "provider": "agy",
+  "version": "agy 1.5.7"
+}

@@ -71,8 +71,10 @@ SEEDS: Tuple[str, ...] = (
 #: Moved although no seed imports it: the re-export facade T2 owns (open question 1).
 CARRIED: Tuple[str, ...] = ("review",)
 
-#: The modules 2.0 added to the package in T1.
-ADDED: Tuple[str, ...] = ("console", "worker")
+#: The modules 2.0 added to the package in T1. ``roles`` is reached from
+#: ``providers.base`` as well; ``push_guard`` is not imported by any seed until
+#: the providers are wired to it (T1 PR 2, part B).
+ADDED: Tuple[str, ...] = ("console", "worker", "roles", "push_guard")
 
 
 class Unresolved(Exception):

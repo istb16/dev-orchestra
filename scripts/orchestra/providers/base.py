@@ -17,15 +17,12 @@ import subprocess
 from typing import Any, Callable, ClassVar, Dict, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
 
 from .. import activity, clocks, execution, execution_launch, verified
+from ..roles import MODE_IMPLEMENT, MODE_PLAN, MODE_REVIEW, READ_ONLY_MODES
 from ..workspace import redact
 
-# Execution modes shared by every adapter.
-MODE_PLAN = "plan"  # investigate / design, must not modify files
-MODE_IMPLEMENT = "implement"  # allowed to modify the working tree
-MODE_REVIEW = "review"  # read-only, produces a review report
-
+# The execution modes shared by every adapter are owned by ``roles`` and
+# re-exported here, where adapters (user adapters included) import them.
 MODES = (MODE_PLAN, MODE_IMPLEMENT, MODE_REVIEW)
-READ_ONLY_MODES = (MODE_PLAN, MODE_REVIEW)
 
 #: What ``Provider.read_only_enforcement`` may report. ``verified``: the CLI
 #: itself stops writes and external side effects. ``partial``: it stops

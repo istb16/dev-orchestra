@@ -1,0 +1,33 @@
+{
+  "argv": {
+    "cli-default": [
+      "codex",
+      "exec",
+      "--skip-git-repo-check",
+      "--color",
+      "never",
+      "-C",
+      "<CWD>",
+      "-s",
+      "read-only"
+    ],
+    "model": [
+      "codex",
+      "exec",
+      "--skip-git-repo-check",
+      "--color",
+      "never",
+      "-C",
+      "<CWD>",
+      "-s",
+      "read-only",
+      "-m",
+      "golden-model"
+    ]
+  },
+  "cwd": "<CWD>",
+  "mode": "review",
+  "model": "golden-model",
+  "provider": "codex",
+  "version": "codex-cli 0.156.1"
+}

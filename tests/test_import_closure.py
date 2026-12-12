@@ -97,6 +97,8 @@ class TestTheClosure(unittest.TestCase):
             files["providers/%s.py" % name] = ""
         files["review.py"] = ""
         files["console.py"] = ""
+        files["roles.py"] = ""
+        files["push_guard.py"] = "from . import roles\n"
         files["worker.py"] = "from . import stray\n"
         files["stray.py"] = ""
         files["left_over.py"] = ""
@@ -105,6 +107,7 @@ class TestTheClosure(unittest.TestCase):
         self.assertIn("left_over is in the package but outside the closure", problems)
         self.assertIn("stray is in the package but outside the closure", problems)
         self.assertIn("worker imports stray, which is outside the closure", problems)
+        self.assertFalse([problem for problem in problems if "roles" in problem or "push_guard" in problem])
         os.remove(os.path.join(self.directory, "console.py"))
         self.assertIn("console is expected but missing", ic.check(self.directory, "pkg"))
 
