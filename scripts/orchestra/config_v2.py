@@ -24,10 +24,10 @@ reading seat whose provider came with the project file and cannot be held
 to reading is refused, and ``judge_units`` refuses such a provider from any
 file; a writing seat whose local-only options or raw arguments came with the
 project file is refused (``config_policy.project_write_refusals``, which
-looks at ``roles.implementer`` and ``roles.fixer`` as well as the 1.x
-blocks). A writing seat (the implementer, the fixer) is also held to the
-adapter's writing-role allowlist when it is built, by the check the run
-makes (``providers.base.static_writing_problems``): an adapter with no
+looks at the 1.x blocks: a ``roles:`` entry has no options). A writing seat
+(the implementer, the fixer) is also held to the adapter's writing-role
+allowlist when it is built, by the check the run makes
+(``providers.base.static_writing_problems``): an adapter with no
 ``push_guard_sandbox`` is refused, and so is an option the allowlist does
 not take (codex ``sandbox: danger-full-access``, a raw argument). Nothing
 here starts a CLI.
@@ -156,7 +156,10 @@ def _named(loaded: LoadedConfig, role: str) -> Optional[Seat]:
     if not isinstance(spec, dict):
         return None
     label = "%s.%s" % (ROLES_KEY, role)
-    seat = _spec_seat(role, spec, label, loaded.layer_of([ROLES_KEY, role, "provider"]))
+    # An entry is only ``{provider, model}`` (``ROLES_ENTRY_KEYS``): anything
+    # else is validate's to refuse, not a seat's to carry.
+    entry = {key: value for key, value in spec.items() if key != "options"}
+    seat = _spec_seat(role, entry, label, loaded.layer_of([ROLES_KEY, role, "provider"]))
     return seat._replace(strict=seat.strict or role in STRICT_V2_ROLES)
 
 

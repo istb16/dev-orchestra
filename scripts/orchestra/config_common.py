@@ -23,7 +23,7 @@ CONFIG_VERSION = 2
 #: sets ``roles:`` (:func:`stamp_version`). 1.x reads the same project file
 #: name and requires version 1, so until T10 no v2 mark goes into a file
 #: that does not need one (T1 plan, Risks R6). A file a writer edits keeps
-#: its own (``prune_layer`` and ``config_layers`` only ``setdefault`` it).
+#: its own unless the edit gave it ``roles:`` (:func:`finish_layer`).
 WRITE_VERSION = 1
 
 #: The versions a configuration file may say, each file checked on its own
@@ -44,6 +44,28 @@ def stamp_version(layer: Dict[str, Any]) -> int:
     """The version a writer puts on ``layer`` when it says none:
     :data:`ROLES_VERSION` for a file that sets ``roles:``, else :data:`WRITE_VERSION`."""
     return ROLES_VERSION if layer.get(ROLES_KEY) is not None else WRITE_VERSION
+
+
+def _is_write_version(version: Any) -> bool:
+    """``version`` is :data:`WRITE_VERSION` itself: an int, not ``True`` or ``"1"``."""
+    return type(version) is int and version == WRITE_VERSION
+
+
+def finish_layer(layer: Dict[str, Any]) -> Dict[str, Any]:
+    """``layer`` with the version it is saved under, decided after the edit.
+
+    Every writer calls this last, on the layer as edited: whether it needs
+    :data:`ROLES_VERSION` depends on whether it sets ``roles:``, which only
+    the edit settles. A file with no version gets :func:`stamp_version`; one
+    at :data:`WRITE_VERSION` that the edit gave ``roles:`` is raised to
+    :data:`ROLES_VERSION`, as validation requires. Any other version is the
+    file's own and is kept, for validation to judge.
+    """
+    if "version" not in layer:
+        layer["version"] = stamp_version(layer)
+    elif layer.get(ROLES_KEY) is not None and _is_write_version(layer["version"]):
+        layer["version"] = ROLES_VERSION
+    return layer
 
 
 #: The keys a ``roles.<role>`` entry may have.

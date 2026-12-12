@@ -204,21 +204,64 @@ class TestLayerThreeDetects(RepoCase):
             "%06o %s" % (os.lstat(path).st_mode, push_guard.file_sha256(path)),
         )
 
-    def test_a_hooks_path_outside_the_repository_is_named_not_walked(self):
+    def test_a_hooks_path_outside_the_repository_records_its_hooks_without_walking(self):
         outside = tempfile.mkdtemp(prefix="outside-hooks-")
         self.addCleanup(helpers.remove_tree, outside)
-        self.write("post-checkout", "#!/bin/sh\n", root=outside)
+        hook = self.write("post-checkout", "#!/bin/sh\n", root=outside)
+        self.write("README", "not a hook\n", root=outside)
+        self.write("nested/pre-push", "#!/bin/sh\n", root=outside)
         self.run_git("config", "core.hooksPath", outside)
         with mock.patch.object(push_guard, "_tree_hashes", wraps=push_guard._tree_hashes) as walked:
             state = push_guard.RefState.capture(self.repo)
         label = "core.hooksPath " + os.path.normpath(outside)
         self.assertEqual(state.files[label], "configured")
-        self.assertFalse([key for key in state.files if key.startswith(label + "/")])
+        self.assertEqual(
+            [key for key in state.files if key.startswith(label + "/")], [label + "/post-checkout"]
+        )
+        self.assertEqual(state.files[label + "/post-checkout"], push_guard.entry_state(hook))
         self.assertNotIn(os.path.normpath(outside), [call.args[0] for call in walked.call_args_list])
+        # F5: a hook git would run from there, changed or planted, is reported...
+        changes = self.changes(lambda: self.write("post-checkout", "#!/bin/sh\nexit 1\n", root=outside))
+        self.assertEqual(changes, ("%s/post-checkout changed" % label,))
+        changes = self.changes(lambda: self.write("pre-push", "#!/bin/sh\n", root=outside))
+        self.assertEqual(changes, ("%s/pre-push created" % label,))
+        # ...and nothing below it, which is never walked.
+        self.assertEqual(self.changes(lambda: self.write("nested/pre-push", "x\n", root=outside)), ())
         # Pointing it elsewhere is still reported.
         other = os.path.join(outside, "other")
         changes = self.changes(lambda: self.run_git("config", "core.hooksPath", other))
         self.assert_reported(changes, "config changed", "core.hooksPath " + os.path.normpath(other))
+
+    @unittest.skipIf(os.name == "nt", "Windows has no executable bit")
+    def test_an_outside_hook_made_executable_is_reported(self):
+        outside = tempfile.mkdtemp(prefix="outside-hooks-")
+        self.addCleanup(helpers.remove_tree, outside)
+        hook = self.write("pre-commit", "#!/bin/sh\n", root=outside)
+        os.chmod(hook, 0o644)
+        self.run_git("config", "core.hooksPath", outside)
+        label = "core.hooksPath " + os.path.normpath(outside)
+        changes = self.changes(lambda: os.chmod(hook, 0o755))
+        self.assertEqual(changes, ("%s/pre-commit changed" % label,))
+
+    def test_a_hooks_path_inside_the_repository_is_walked(self):
+        """F9: ``_inside``'s positive branch, for the top and for the git dir."""
+        for relative in (".githooks", ".git/my-hooks"):
+            with self.subTest(hooks_path=relative):
+                self.run_git("config", "core.hooksPath", relative)
+                self.write(relative + "/pre-commit", "#!/bin/sh\n")
+                label = "core.hooksPath " + os.path.normpath(os.path.join(self.repo, relative))
+                hook, helper = relative + "/pre-commit", relative + "/lib/helper.sh"
+                changes = self.changes(lambda hook=hook: self.write(hook, "#!/bin/sh\nexit 1\n"))
+                self.assertEqual(changes, ("%s/pre-commit changed" % label,))
+                # Walked whole: a file that is no hook name, deeper down, too.
+                changes = self.changes(lambda helper=helper: self.write(helper, "x\n"))
+                self.assertEqual(changes, ("%s/lib/helper.sh created" % label,))
+
+    def test_a_relative_hooks_path_with_dots_inside_the_repository(self):
+        self.run_git("config", "core.hooksPath", "sub/../.githooks")
+        label = "core.hooksPath " + os.path.normpath(os.path.join(self.repo, ".githooks"))
+        changes = self.changes(lambda: self.write(".githooks/pre-push", "#!/bin/sh\n"))
+        self.assertEqual(changes, ("%s/pre-push created" % label,))
 
     def test_agent_config_in_the_worktree(self):
         for relative in push_guard.WORKTREE_AGENT_CONFIG:
@@ -240,6 +283,122 @@ class TestLayerThreeDetects(RepoCase):
         missing = push_guard.RefState.capture(os.path.join(outside, "gone"))
         self.assertIn("not a directory", missing.error)
         self.assertTrue(missing.compare(missing))
+
+
+def _can_symlink() -> bool:
+    probe = tempfile.mkdtemp(prefix="symlink-probe-")
+    try:
+        os.symlink(probe, os.path.join(probe, "link"), target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        return False
+    finally:
+        helpers.remove_tree(probe)
+
+
+_SYMLINKS = _can_symlink()
+
+
+@unittest.skipUnless(_SYMLINKS, "symbolic links cannot be made here")
+class TestHookLinks(RepoCase):
+    """F8: a hook that is a link is reported when it is retargeted, broken,
+    or is a directory link."""
+
+    def targets(self) -> Tuple[str, str]:
+        first = self.write("first.sh", "#!/bin/sh\n", root=self.tmp)
+        second = self.write("second.sh", "#!/bin/sh\nexit 1\n", root=self.tmp)
+        return first, second
+
+    def link(self, target: str, relative: str, directory: bool = False) -> str:
+        path = os.path.join(self.repo, *relative.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.symlink(target, path, target_is_directory=directory)
+        return path
+
+    def relink(self, target: str, relative: str, directory: bool = False) -> None:
+        path = os.path.join(self.repo, *relative.split("/"))
+        if directory and os.name == "nt":
+            os.rmdir(path)
+        else:
+            os.remove(path)
+        os.symlink(target, path, target_is_directory=directory)
+
+    def test_a_file_link_retargeted(self):
+        first, second = self.targets()
+        path = self.link(first, ".git/hooks/pre-push")
+        self.assertTrue(push_guard.entry_state(path).startswith("link "), push_guard.entry_state(path))
+        changes = self.changes(lambda: self.relink(second, ".git/hooks/pre-push"))
+        self.assertEqual(changes, ("hooks/pre-push changed",))
+
+    def test_a_link_whose_target_changes(self):
+        first, _second = self.targets()
+        self.link(first, ".git/hooks/pre-push")
+        changes = self.changes(lambda: self.write("first.sh", "#!/bin/sh\nexit 2\n", root=self.tmp))
+        self.assertEqual(changes, ("hooks/pre-push changed",))
+
+    def test_a_dangling_link(self):
+        first, _second = self.targets()
+        path = self.link(first, ".git/hooks/pre-push")
+        changes = self.changes(lambda: os.remove(first))
+        self.assertEqual(changes, ("hooks/pre-push changed",))
+        self.assertTrue(push_guard.entry_state(path).endswith(" (dangling)"), push_guard.entry_state(path))
+
+    def test_a_directory_link(self):
+        one = os.path.join(self.tmp, "one")
+        two = os.path.join(self.tmp, "two")
+        os.makedirs(one)
+        os.makedirs(two)
+        path = self.link(one, ".git/hooks/linked", directory=True)
+        state = push_guard.RefState.capture(self.repo)
+        self.assertEqual(state.files["hooks/linked"], push_guard.entry_state(path))
+        self.assertTrue(state.files["hooks/linked"].endswith(" (directory)"), state.files["hooks/linked"])
+        changes = self.changes(lambda: self.relink(two, ".git/hooks/linked", directory=True))
+        self.assertEqual(changes, ("hooks/linked changed",))
+
+    def test_a_planted_directory_link(self):
+        one = os.path.join(self.tmp, "one")
+        os.makedirs(one)
+        changes = self.changes(lambda: self.link(one, ".git/hooks/linked", directory=True))
+        self.assertEqual(changes, ("hooks/linked created",))
+
+
+class TestInside(unittest.TestCase):
+    """F9: ``_inside`` on its own."""
+
+    def setUp(self) -> None:
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="inside-"))
+        self.addCleanup(helpers.remove_tree, self.tmp)
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(os.path.join(self.repo, ".githooks"))
+
+    def test_the_root_and_below_it(self):
+        self.assertTrue(push_guard._inside(self.repo, [self.repo]))
+        self.assertTrue(push_guard._inside(os.path.join(self.repo, ".githooks"), [self.repo]))
+        self.assertTrue(push_guard._inside(os.path.join(self.repo, "a", "..", ".githooks"), [self.repo]))
+        self.assertFalse(push_guard._inside(self.tmp, [self.repo]))
+        self.assertFalse(push_guard._inside(self.repo + "-sibling", [self.repo]))
+        self.assertTrue(push_guard._inside(self.tmp, ["/nowhere-at-all", self.tmp]))
+
+    def test_another_drive_is_outside(self):
+        with mock.patch.object(push_guard.os.path, "commonpath", side_effect=ValueError("different drives")):
+            self.assertFalse(push_guard._inside(os.path.join(self.repo, ".githooks"), [self.repo]))
+        if os.name == "nt":
+            drive = os.path.splitdrive(self.repo)[0].upper()
+            other = "Z:\\hooks" if drive != "Z:" else "Y:\\hooks"
+            self.assertFalse(push_guard._inside(other, [self.repo]))
+
+    @unittest.skipUnless(_SYMLINKS, "symbolic links cannot be made here")
+    def test_a_link_escaping_the_repository_is_outside(self):
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        escape = os.path.join(self.repo, "escape")
+        os.symlink(outside, escape, target_is_directory=True)
+        self.assertFalse(push_guard._inside(escape, [self.repo]))
+        self.assertFalse(push_guard._inside(os.path.join(escape, "hooks"), [self.repo]))
+        # And a link from outside into the repository is inside.
+        inward = os.path.join(self.tmp, "inward")
+        os.symlink(self.repo, inward, target_is_directory=True)
+        self.assertTrue(push_guard._inside(os.path.join(inward, ".githooks"), [self.repo]))
 
 
 class TestNoFalsePositive(RepoCase):

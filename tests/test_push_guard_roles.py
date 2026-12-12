@@ -442,6 +442,26 @@ class TestAdaptersWithoutASandbox(RoleCase):
         self.assertTrue(base.Provider._passes_role(MockProvider()))
         self.assertTrue(base.Provider._passes_role(_UserAdapter()))
 
+    def test_a_writing_role_on_an_adapter_that_cannot_carry_it_is_refused(self):
+        """F4: fail closed. The gate passed the launch as the writing role, so
+        one that would drop it is refused; a reading role still falls back."""
+
+        class Sandboxed(_ForwardingLaunch):
+            push_guard_sandbox = True
+
+        class OldSandboxed(_OldLaunch):
+            push_guard_sandbox = True
+
+        for adapter in (Sandboxed, OldSandboxed):
+            with self.subTest(adapter=adapter.__name__):
+                self.assertFalse(base.Provider._passes_role(adapter()))
+                for role in ("implementer", None):
+                    result = self.probing_run(adapter(), role, base.MODE_IMPLEMENT)
+                    self.assert_refused(result, "role implementer", "cannot carry the writing role")
+                reading = adapter().run("prompt", base.MODE_REVIEW, self.project, role="code_reviewer")
+                self.assertTrue(reading.ok, reading.stderr)
+                self.assertEqual(reading.command, ["mine", base.MODE_REVIEW])
+
 
 _MODEL = base.ResolvedModel("mine", "x", "latest", None, "default", "cli-default")
 
@@ -671,6 +691,63 @@ class TestClassifyAuth(unittest.TestCase):
                 self.assertIn("model overloaded", found.detail)
         found = claude().classify_auth(self.result(stderr="API Error: 401 Unauthorized"))
         self.assertEqual(found.status, base.AUTH_REJECTED)
+
+    def test_each_401_wording_on_its_own(self):
+        """F7/F15: every alternative of claude's 401 pattern, one at a time."""
+        rejected = (
+            "status: 401",
+            "error 401",
+            "API Error - 401",
+            "401 unauthorized",
+            "401 Unauthorised",
+            "status code 401",
+            "Request failed with status code 401",
+            "HTTP 401",
+            "HTTP/1.1 401",
+            "HTTP/2 401",
+        )
+        for line in rejected:
+            with self.subTest(line=line):
+                self.assertEqual(claude().classify_auth(self.result(stderr=line)).status, base.AUTH_REJECTED)
+        for line in ("401 files", "read 401 files", "line 401", "took 401 ms"):
+            with self.subTest(line=line):
+                self.assertEqual(claude().classify_auth(self.result(stderr=line)).status, base.AUTH_ERROR)
+
+    def test_codex_401_wordings(self):
+        """codex keeps its own patterns: a 401 only with ``unauthorized``."""
+        for line, status in (
+            ("Error: unexpected status 401 Unauthorized", base.AUTH_REJECTED),
+            ("read 401 files", base.AUTH_ERROR),
+            ("status code 401", base.AUTH_ERROR),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(codex().classify_auth(self.result(stderr=line)).status, status)
+
+    def test_a_key_across_the_clip_is_redacted_before_it_is_cut(self):
+        """F12: a key that straddles character 200 is not left half visible."""
+        # The clip keeps 200 characters: the key's first 8 fall inside it.
+        for result in (
+            self.result(stderr="Error: " + "x" * 184 + " " + self.KEY),
+            self.result(invoked=False, exit_code=2, stderr="x" * 191 + " " + self.KEY),
+        ):
+            with self.subTest(invoked=result.invoked):
+                detail = claude().classify_auth(result).detail
+                self.assertNotIn(self.KEY[:8], detail)
+                self.assertIn("[redact", detail)
+
+    def test_an_exception_in_the_probe_is_redacted(self):
+        """F7: ``auth_probe``'s exception path redacts its detail."""
+        provider = claude()
+        setattr(provider, "auth_status", lambda: ("present", "store"))
+
+        def explode(*_args: Any, **_kwargs: Any) -> base.RunResult:
+            raise RuntimeError("could not start with %s" % self.KEY)
+
+        setattr(provider, "_launch", explode)
+        probe = provider.auth_probe(timeout=5)
+        self.assertEqual(probe.status, base.AUTH_ERROR)
+        self.assertNotIn(self.KEY, probe.detail)
+        self.assertIn("[redacted]", probe.detail)
 
     def test_every_detail_is_redacted(self):
         provider = claude()

@@ -148,10 +148,10 @@ def same_run(reviewer: Any, other: Any) -> bool:
     return same_provider and reviewer.get("options") == other.get("options")
 
 
-def v2_role_seats(data: Dict[str, Any], writing: bool = False) -> List[SeatRun]:
+def v2_role_seats(data: Dict[str, Any]) -> List[SeatRun]:
     """One ``v2_role`` seat per mapping entry of ``roles:`` that names a
-    launched role: the reading roles (``read_only_seats``), or with
-    ``writing`` the writing ones (``config_policy.project_write_refusals``).
+    launched reading role (``read_only_seats``). A writing role there has
+    no options for the project-file policy to look at (``ROLES_ENTRY_KEYS``).
 
     Broken entries and unknown names are skipped: ``validate`` reports those.
     """
@@ -159,7 +159,7 @@ def v2_role_seats(data: Dict[str, Any], writing: bool = False) -> List[SeatRun]:
     seats: List[SeatRun] = []
     for name, spec in block.items() if isinstance(block, dict) else ():
         row = roles_mod.ROLES.get(name) if isinstance(name, str) else None
-        if row is None or not row.launched or row.writes != writing or not isinstance(spec, dict):
+        if row is None or not row.launched or row.writes or not isinstance(spec, dict):
             continue
         seats.append(SeatRun("v2_role", "%s.%s" % (ROLES_KEY, name), "role %s" % name, "", spec, role=name))
     return seats

@@ -60,6 +60,7 @@ from .config_common import (  # noqa: F401 - re-exported
     ask_questions_mode_shown,
     default_config,
     design_review_mode,
+    finish_layer,
     implementation_settings_of,
     is_valid_reviewer_id,
     join_projects_dir,
@@ -966,7 +967,7 @@ def prune_layer(layer: Dict[str, Any], base: Dict[str, Any]) -> Tuple[Dict[str, 
     ``base`` is what would be in force without this layer. Lists are dropped
     only when equal whole, because that is the unit ``deep_merge`` replaces.
     ``version`` identifies the file format rather than configuring anything,
-    so it survives -- and is supplied when the layer has none.
+    so it survives -- and is decided on the pruned layer (``finish_layer``).
     """
     dropped: List[Dict[str, Any]] = []
 
@@ -995,8 +996,7 @@ def prune_layer(layer: Dict[str, Any], base: Dict[str, Any]) -> Tuple[Dict[str, 
         return kept
 
     pruned = walk(layer, base if isinstance(base, dict) else {}, "")
-    pruned.setdefault("version", stamp_version(pruned))
-    return pruned, dropped
+    return finish_layer(pruned), dropped
 
 
 def mentions(layer: Dict[str, Any], key: str) -> bool:

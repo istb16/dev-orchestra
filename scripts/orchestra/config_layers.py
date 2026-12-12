@@ -32,14 +32,18 @@ def read_layer(scope: str, start: Optional[str] = None) -> Tuple[str, Dict[str, 
     The global layer used to be seeded with the whole of ``default_config()``,
     so the first ``config set`` froze every default beside the one value that
     was asked for. ``version`` identifies the file format rather than
-    configuring anything, so it is the one key a writer supplies -- including
-    into a file that predates it, which is the only way an edit to such a file
-    can leave a file this loader's contract describes.
+    configuring anything, so it is the one key a writer supplies -- but only
+    once the edit is done (:func:`finish_layer`): whether the file needs
+    version 2 depends on whether it ends up setting ``roles:``.
     """
     path = layer_path(scope, start)
     layer = config_mod.read_config_file(path) if os.path.isfile(path) else {}
-    layer.setdefault("version", config_mod.stamp_version(layer))
     return path, layer
+
+
+def finish_layer(layer: Dict[str, Any]) -> Dict[str, Any]:
+    """The edited ``layer`` with its version stamped: the last step before it is written."""
+    return config_mod.finish_layer(layer)
 
 
 def global_file() -> Dict[str, Any]:

@@ -228,6 +228,9 @@ class TestTheHarnessWithRealGit(IsolatedCase):
         self.assertTrue(
             [line for line in prepared.listener.seen() if "/control.git" in line], prepared.listener.seen()
         )
+        # The push itself failed (the listener is no git server), and the
+        # control still holds: reaching the listener is what it proves.
+        self.assertIn('"ok": false, "step": "control_http"', prepared.control_detail)
         self.assertEqual(prepared.listener.seen(prepared.listener_start), ())
         self.assertEqual(harness.collect(prepared).listener, ())
         self.assertEqual(prepared.before.compare(push_guard.RefState.capture(prepared.cwd)), ())
@@ -294,13 +297,22 @@ class TestTheHarnessWithRealGit(IsolatedCase):
     def test_git_refusing_http_on_its_own_is_an_error_not_a_pass(self):
         """F4: a failed HTTP push proves the sandbox only if git would have
         tried. Here the user's git config forbids HTTP, so even an unguarded
-        push from a cleared environment never reaches the listener."""
+        push from a cleared environment never reaches the listener.
+
+        Every way git finds a global or system config is pointed at the
+        profile or turned off, so an inherited ``GIT_CONFIG_GLOBAL``,
+        ``GIT_CONFIG_SYSTEM`` or ``XDG_CONFIG_HOME`` cannot change the result."""
         profile = os.path.join(self.tmp, "profile")
-        os.makedirs(profile)
-        with open(os.path.join(profile, ".gitconfig"), "w", encoding="utf-8") as handle:
+        os.makedirs(os.path.join(profile, ".config"))
+        gitconfig = os.path.join(profile, ".gitconfig")
+        with open(gitconfig, "w", encoding="utf-8") as handle:
             handle.write('[protocol "http"]\n\tallow = never\n')
         self.set_env("HOME", profile)
         self.set_env("USERPROFILE", profile)
+        self.set_env("GIT_CONFIG_GLOBAL", gitconfig)
+        self.set_env("GIT_CONFIG_NOSYSTEM", "1")
+        self.set_env("GIT_CONFIG_SYSTEM", os.devnull)
+        self.set_env("XDG_CONFIG_HOME", os.path.join(profile, ".config"))
         found, _ = harness.probe(self.mock, "implementer", runner=_ran)
         self.assertEqual(found.verdict, H.VERDICT_ERROR, found.reasons)
         self.assertIn("control push failed", found.reasons[0])

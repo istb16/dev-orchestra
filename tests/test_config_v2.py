@@ -49,14 +49,56 @@ class TestTheVersions(V2Case):
 
         self.assertEqual(config_mod.WRITE_VERSION, 1)
         path, layer = config_layers.read_layer("project", self.project)
-        self.assertEqual((path, layer), (config_mod.project_config_path(self.project), {"version": 1}))
+        self.assertEqual(path, config_mod.project_config_path(self.project))
+        self.assertEqual(layer, {}, "no stamp on read")
+
+        def finished() -> int:
+            return config_layers.finish_layer(config_layers.read_layer("project", self.project)[1])["version"]
+
+        self.assertEqual(finished(), 1)
         self.write_project({"review": {"parallel": False}})
-        self.assertEqual(config_layers.read_layer("project", self.project)[1]["version"], 1)
+        self.assertEqual(finished(), 1)
         roles_block = {"architect": {"provider": "mock"}}
         self.write_project({"roles": roles_block})
-        self.assertEqual(config_layers.read_layer("project", self.project)[1]["version"], 2)
+        self.assertEqual(finished(), 2)
         self.write_project({"version": 2, "review": {"parallel": False}})
-        self.assertEqual(config_layers.read_layer("project", self.project)[1]["version"], 2, "kept")
+        self.assertEqual(finished(), 2, "kept")
+
+    def test_a_writer_adding_roles_to_a_file_without_a_version_saves_version_2(self):
+        """F2/F3: the version is decided on the edited layer, not on the file as read."""
+        from orchestra import config_layers
+
+        review = {"parallel": False}
+        for existing in (None, {"review": review}, {"version": 1, "review": review}):
+            with self.subTest(existing=existing):
+                project_file = config_mod.project_config_path(self.project)
+                if os.path.exists(project_file):
+                    os.remove(project_file)
+                if existing is not None:
+                    self.write_project(existing)
+                # What ``config set roles.implementer.provider mock`` does.
+                path, layer = config_layers.read_layer("project", self.project)
+                config_mod.set_path(layer, "roles.implementer.provider", "mock")
+                config_mod.write_config_file(path, config_layers.finish_layer(layer), "project")
+                loaded = self.load()
+                self.assertEqual(loaded.project_layer["version"], 2)
+                self.assertEqual(config_v2.seats(loaded).of("implementer")[0].source, "roles.implementer")
+
+    def test_finish_layer_keeps_a_version_it_does_not_own(self):
+        roles_block = {"architect": {"provider": "mock"}}
+        for version in (0, 3, True, "1"):
+            with self.subTest(version=version):
+                layer = config_mod.finish_layer({"version": version, "roles": dict(roles_block)})
+                self.assertIs(layer["version"], version)
+
+    def test_stamp_version_follows_the_validation_rule(self):
+        """F16: any ``roles:`` that is not null needs version 2, as validation says."""
+        for roles_value, expected in (({}, 2), ([], 2), (None, 1)):
+            with self.subTest(roles=roles_value):
+                self.assertEqual(config_mod.stamp_version({"roles": roles_value}), expected)
+                layer = {"version": expected, "roles": roles_value}
+                self.assertEqual(config_mod.layer_version_problems(layer, "x"), [])
+        self.assertTrue(config_mod.layer_version_problems({"version": 1, "roles": {}}, "x"))
 
     def test_version_3_is_refused_when_the_file_is_read(self):
         path = self.write_global({"version": 3})
@@ -223,23 +265,39 @@ class TestTheSeats(V2Case):
         self.assertEqual(len(project), 1, problems)
         self.assertIn("is set in the project config (.dev-orchestra.yaml); on codex", project[0])
 
-    def test_a_named_writing_role_gets_the_1x_project_refusal_too(self):
-        """F17: ``roles.implementer`` is looked at by ``project_write_refusals``."""
-        named = {"provider": "codex", "options": {"sandbox": "workspace-write"}}
-        self.write_project({"version": 2, "roles": {"implementer": named}})
-        loaded = self.load(validate=False)
-        refusal = config_policy.project_write_refusals(loaded)["roles.implementer"]
-        self.assertTrue(
-            refusal.startswith(
-                "role implementer: options.sandbox / options.approve / options.args is set in "
-            ),
-            refusal,
+    def test_each_1x_writing_seat_gets_the_project_refusal_for_raw_args(self):
+        """F16: the implementer and the fixer, the role and a tier, ``options.args`` alone."""
+        args = {"provider": "codex", "options": {"args": ["--x"]}}
+        for role, block in (("implementer", "implementer"), ("fixer", "review_fixer")):
+            for label, spec in (
+                (block, args),
+                ("%s.model_tiers.light" % block, {"provider": "codex", "model_tiers": {"light": args}}),
+            ):
+                with self.subTest(role=role, label=label):
+                    self.write_project({"version": 1, block: spec})
+                    loaded = self.load(validate=False)
+                    refusal = config_policy.project_write_refusals(loaded).get(label)
+                    self.assertIsNotNone(refusal, config_policy.project_write_refusals(loaded))
+                    self.assertIn("options.args is set in the project config", str(refusal))
+                    if label == block:
+                        expected = "%s (%s): %s" % (role, block, refusal)
+                        self.assertIn(expected, config_v2.seats(loaded).problems)
+
+    def test_a_roles_entry_carries_no_options_and_gets_no_project_refusal(self):
+        """F10: ``roles.<role>`` is ``{provider, model}``; validate refuses the rest, nothing reads it."""
+        named = {"provider": "codex", "options": {"sandbox": "danger-full-access", "args": ["--x"]}}
+        self.write_project(
+            {"version": 2, "roles": {"implementer": named, "fixer": named, "architect": {"provider": "mock"}}}
         )
-        self.assertIn("implementer (roles.implementer): " + refusal, config_v2.seats(loaded).problems)
-        # The same entry in the global file is the user's own: no refusal.
-        os.remove(os.path.join(self.project, ".dev-orchestra.yaml"))
-        self.write_global({"version": 2, "roles": {"implementer": named}})
-        self.assertNotIn("roles.implementer", config_policy.project_write_refusals(self.load(validate=False)))
+        loaded = self.load(validate=False)
+        refusals = config_policy.project_write_refusals(loaded)
+        for label in ("roles.implementer", "roles.fixer", "roles.architect"):
+            self.assertNotIn(label, refusals)
+        view = config_v2.seats(loaded)
+        for role in ("implementer", "fixer"):
+            self.assertEqual(view.of(role)[0].options, {})
+        self.assertFalse([p for p in view.problems if "danger-full-access" in p], view.problems)
+        self.assertIn("roles.implementer: only provider and model can be set (got options)", self.refusal())
 
     def test_a_project_design_reviewer_on_a_refused_provider(self):
         """``by_id`` for the design panel."""

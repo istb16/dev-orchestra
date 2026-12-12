@@ -182,8 +182,9 @@ _AUTH_REJECTIONS = (
     r"authentication_error",
     r"oauth token (has )?expired",
     r"not logged in",
-    # A 401 only as a status, never a count ("read 401 files").
-    r"\b(api error|status|error)\W{0,3}401\b",
+    # A 401 only as a status, never a count ("read 401 files"): after an
+    # error or status word ("status code 401", "HTTP/1.1 401", "error 401").
+    r"\b(api error|error|status(\s+code)?|http(/\d(\.\d)?)?)\W{0,3}401\b",
     r"\b401\W+unauthori[sz]ed\b",
 )
 
@@ -974,7 +975,7 @@ class ClaudeProvider(Provider):
             ]
             if missing:
                 problems.append("claude --help does not list %s" % ", ".join(missing))
-        return problems + self.writing_option_problems(role, options, extra_args)
+        return problems
 
     def writing_option_problems(
         self, role: str, options: Optional[Dict[str, Any]] = None, extra_args: Sequence[str] = ()

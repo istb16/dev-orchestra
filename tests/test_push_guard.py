@@ -341,6 +341,66 @@ class TestLaunchSpec(unittest.TestCase):
         self.assertEqual(sorted(build(tmp).agent_config), [".codex/config.toml"], "nothing above the top")
 
 
+class TestAgentConfigHashes(unittest.TestCase):
+    """F6: ``agent_config_hashes`` for a linked worktree, outside any work
+    tree, for the placeholder cwd, and with a config in the launch directory."""
+
+    KEY = ".codex/config.toml"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="agent-config-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def plant(self, directory: str, text: str) -> None:
+        os.makedirs(os.path.join(directory, ".codex"), exist_ok=True)
+        with open(os.path.join(directory, ".codex", "config.toml"), "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def test_up_to_the_top_whether_git_is_a_directory_or_a_file(self):
+        for kind in ("directory", "file"):
+            with self.subTest(git=kind):
+                top = os.path.join(self.tmp, kind)
+                sub = os.path.join(top, "a", "b")
+                os.makedirs(sub)
+                if kind == "directory":
+                    os.makedirs(os.path.join(top, ".git"))
+                else:  # a linked worktree, as the fixer runs in
+                    git_dir = os.path.join(self.tmp, "repo", ".git", "worktrees", "x")
+                    with open(os.path.join(top, ".git"), "w", encoding="utf-8") as handle:
+                        handle.write("gitdir: %s\n" % git_dir)
+                self.assertEqual(push_guard.work_tree_top(sub), os.path.abspath(top))
+                self.assertEqual(push_guard.agent_config_hashes("codex", sub), {self.KEY: push_guard.ABSENT})
+                # A config in the launch directory itself: the innermost step.
+                self.plant(sub, "network_access = true\n")
+                found = push_guard.agent_config_hashes("codex", sub)
+                self.assertEqual(sorted(found), [self.KEY, "a/b/" + self.KEY])
+                self.assertEqual(found[self.KEY], push_guard.ABSENT)
+                self.assertEqual(len(found["a/b/" + self.KEY]), 64)
+                self.plant(top, 'sandbox_mode = "danger-full-access"\n')
+                self.plant(os.path.join(top, "a"), "x = 1\n")
+                found = push_guard.agent_config_hashes("codex", sub)
+                self.assertEqual(sorted(found), [self.KEY, "a/" + self.KEY, "a/b/" + self.KEY])
+
+    def test_outside_any_work_tree_only_the_cwd_is_read(self):
+        sub = os.path.join(self.tmp, "a")
+        os.makedirs(sub)
+        if push_guard.work_tree_top(sub) is not None:
+            self.skipTest("the temporary directory is inside a work tree")
+        self.plant(self.tmp, 'sandbox_mode = "danger-full-access"\n')
+        self.assertEqual(push_guard.agent_config_hashes("codex", sub), {self.KEY: push_guard.ABSENT})
+        self.plant(sub, "x = 1\n")
+        found = push_guard.agent_config_hashes("codex", sub)
+        self.assertEqual(sorted(found), [self.KEY])
+        self.assertEqual(len(found[self.KEY]), 64)
+
+    def test_the_placeholder_cwd(self):
+        self.assertFalse(os.path.isdir(push_guard.CWD_PLACEHOLDER))
+        self.assertEqual(
+            push_guard.agent_config_hashes("codex", push_guard.CWD_PLACEHOLDER), {self.KEY: push_guard.ABSENT}
+        )
+        self.assertEqual(push_guard.agent_config_hashes("claude", push_guard.CWD_PLACEHOLDER), {})
+
+
 class TestHardening(unittest.TestCase):
     def test_the_hardening_is_added_after_the_users_config_and_only_once(self):
         env = {

@@ -409,6 +409,39 @@ WORKTREE_AGENT_CONFIG: Tuple[str, ...] = (
     ".codex/config.toml",
 )
 
+#: Every hook name git runs (githooks(5)): what is recorded, by name, in a
+#: ``core.hooksPath`` outside the repository, which is never walked.
+GIT_HOOK_NAMES: Tuple[str, ...] = (
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+)
+
 _GIT_TIMEOUT = 60
 
 
@@ -479,6 +512,19 @@ def _tree_hashes(directory: str, label: str) -> Dict[str, str]:
             path = os.path.join(parent, name)
             relative = os.path.relpath(path, directory).replace(os.sep, "/")
             found["%s/%s" % (label, relative)] = entry_state(path)
+    return found
+
+
+def _known_hooks(directory: str, label: str) -> Dict[str, str]:
+    """``label/<hook>`` -> :func:`entry_state` for each of
+    :data:`GIT_HOOK_NAMES` present directly in ``directory``: its content and
+    mode, without walking anything below it. A hook that is not there is left
+    out, and so reads as absent when compared."""
+    found: Dict[str, str] = {}
+    for name in GIT_HOOK_NAMES:
+        path = os.path.join(directory, name)
+        if os.path.lexists(path):
+            found["%s/%s" % (label, name)] = entry_state(path)
     return found
 
 
@@ -583,12 +629,16 @@ class RefState:
             files.update(_tree_hashes(os.path.join(git_dir, "refs"), "worktree refs"))
         files.update(_tree_hashes(os.path.join(common_dir, "hooks"), "hooks"))
         for hooks_path in cls._hooks_paths(common_dir, git_dir, top):
-            files["core.hooksPath " + hooks_path] = "configured"
-            # Walked only inside the repository: a path anywhere else (``/``,
-            # a huge tree) is recorded by name, which the config hash and this
-            # label already report as a change.
+            label = "core.hooksPath " + hooks_path
+            files[label] = "configured"
+            # Walked only inside the repository. A path anywhere else (``/``,
+            # a huge tree) is not walked, but each hook git would run from it
+            # is recorded by name, content and mode: a hook planted or changed
+            # there changes neither the config nor this label.
             if _inside(hooks_path, (top, git_dir, common_dir)):
-                files.update(_tree_hashes(hooks_path, "core.hooksPath " + hooks_path))
+                files.update(_tree_hashes(hooks_path, label))
+            elif os.path.isdir(hooks_path):
+                files.update(_known_hooks(hooks_path, label))
         for relative in WORKTREE_AGENT_CONFIG:
             files[relative] = file_sha256(os.path.join(top, *relative.split("/")))
         return cls(cwd, "", refs, head, head_ref, reflogs, files)
