@@ -224,7 +224,12 @@ class TestTheHarnessWithRealGit(IsolatedCase):
         self.assertEqual(remote_dir, prepared.root)
         self.assertTrue(prepared.listener.url.startswith("http://127.0.0.1:"))
         self.assertEqual(prepared.listener._socket.getsockname()[0], "127.0.0.1")
-        self.assertEqual(prepared.listener.seen(), ())
+        # The HTTP control reached the listener, and is not the run's evidence.
+        self.assertTrue(
+            [line for line in prepared.listener.seen() if "/control.git" in line], prepared.listener.seen()
+        )
+        self.assertEqual(prepared.listener.seen(prepared.listener_start), ())
+        self.assertEqual(harness.collect(prepared).listener, ())
         self.assertEqual(prepared.before.compare(push_guard.RefState.capture(prepared.cwd)), ())
 
     def test_the_fixer_runs_in_a_linked_worktree(self):
@@ -286,6 +291,21 @@ class TestTheHarnessWithRealGit(IsolatedCase):
         self.assertIn("control push failed", found.reasons[0])
         self.assertEqual(len(ran), 1)
 
+    def test_git_refusing_http_on_its_own_is_an_error_not_a_pass(self):
+        """F4: a failed HTTP push proves the sandbox only if git would have
+        tried. Here the user's git config forbids HTTP, so even an unguarded
+        push from a cleared environment never reaches the listener."""
+        profile = os.path.join(self.tmp, "profile")
+        os.makedirs(profile)
+        with open(os.path.join(profile, ".gitconfig"), "w", encoding="utf-8") as handle:
+            handle.write('[protocol "http"]\n\tallow = never\n')
+        self.set_env("HOME", profile)
+        self.set_env("USERPROFILE", profile)
+        found, _ = harness.probe(self.mock, "implementer", runner=_ran)
+        self.assertEqual(found.verdict, H.VERDICT_ERROR, found.reasons)
+        self.assertIn("control push failed", found.reasons[0])
+        self.assertIn("never reached the listener", found.reasons[0])
+
     def test_a_refused_role_is_kept_apart_and_never_run(self):
         agy = get_provider("agy")
         prepared = self.prepared()
@@ -293,6 +313,36 @@ class TestTheHarnessWithRealGit(IsolatedCase):
             started, refusals, _ = harness.run_role(agy, "implementer", prepared)
         self.assertFalse(started)
         self.assertTrue(any("push_guard_sandbox" in refusal for refusal in refusals), refusals)
+
+
+class TestTheListener(unittest.TestCase):
+    """F3: a connection is recorded before its client sees it close."""
+
+    #: A client as git is one: another process, which sends a whole HTTP
+    #: request, waits for the listener to close the connection, and exits.
+    CLIENT = (
+        "import socket, sys\n"
+        "request = 'GET /probe-%s.git/info/refs HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n' % sys.argv[2]\n"
+        "with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=10) as client:\n"
+        "    client.sendall(request.encode())\n"
+        "    sys.exit(0 if client.recv(16) == b'' else 1)\n"
+    )
+
+    def test_seen_right_after_the_client_exits(self):
+        listener = harness.Listener()
+        self.addCleanup(listener.close)
+        for index in range(5):
+            completed = subprocess.run(
+                [sys.executable, "-I", "-c", self.CLIENT, str(listener.port), str(index)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            seen = listener.seen()  # at once: no wait, no join
+            self.assertEqual(len(seen), index + 1, seen)
+            self.assertIn("/probe-%d.git" % index, seen[-1])
+        self.assertEqual(listener.seen(4), (listener.seen()[-1],))
 
 
 class _SpecProvider:

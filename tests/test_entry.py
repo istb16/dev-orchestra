@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from helpers import SCRIPTS_DIR, IsolatedCase, blocker_bootstrap, load_entry, run_entry
 
@@ -51,6 +52,24 @@ class TestTheEntry(IsolatedCase):
                 self.assertEqual(out, "")
                 self.assertIn(load_entry().UNDER_DEVELOPMENT, err)
         self.assertEqual(sorted(os.listdir(self.project)), before)
+
+    def test_git_is_hardened_before_anything_else(self):
+        """F5: the entry hardens the CLI's git before the worker (or anything) runs one."""
+        from orchestra import push_guard, worker
+
+        order = mock.Mock()
+        order.worker.return_value = 0
+        with (
+            mock.patch.object(push_guard, "harden_cli_git_env", order.harden),
+            mock.patch.object(worker, "main", order.worker),
+        ):
+            code, _, err = run_entry("__worker", "--job-file", os.path.join(self.tmp, "job.json"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual([call[0] for call in order.mock_calls], ["harden", "worker"])
+        order.harden.assert_called_once_with()
+        with mock.patch.object(push_guard, "harden_cli_git_env") as harden:
+            self.assertEqual(run_entry("--version")[0], 0)
+        harden.assert_called_once_with()
 
     def test_the_worker_is_routed_to_the_worker(self):
         code, _, err = run_entry("__worker", "--job-file", os.path.join(self.tmp, "absent.json"))

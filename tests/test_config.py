@@ -676,6 +676,24 @@ class TestValidation(IsolatedCase):
             data["version"] = accepted
             self.assertEqual(config_mod.validate(data), [])
 
+    def test_the_version_of_data_validated_without_layers(self):
+        roles_block = {"architect": {"provider": "mock"}}
+        cases = (
+            ({"version": True}, ["version must be 1 or 2 (got True)"]),
+            ({"version": "2"}, ["version must be 1 or 2 (got '2')"]),
+            ({"version": None}, ["version must be 1 or 2 (got None)"]),
+            ({"version": 1, "roles": roles_block}, ["roles: needs version: 2 (got 1)"]),
+            ({"version": 2, "roles": roles_block}, []),
+        )
+        for changes, expected in cases:
+            with self.subTest(changes=changes):
+                data = config_mod.default_config()
+                data.update(changes)
+                if changes["version"] is None:
+                    del data["version"]
+                problems = [p for p in config_mod.validate(data) if p.startswith(("version", "roles"))]
+                self.assertEqual(problems, expected)
+
     def test_a_non_boolean_design_switch_is_rejected(self):
         def problems(value):
             data = config_mod.default_config()
@@ -2154,7 +2172,10 @@ class TestPruneLayer(IsolatedCase):
         kept, _ = config_mod.prune_layer({"version": 1}, config_mod.default_config())
         self.assertEqual(kept, {"version": 1}, "an existing file keeps its own version")
         supplied, _ = config_mod.prune_layer({}, config_mod.default_config())
-        self.assertEqual(supplied, {"version": 2})
+        self.assertEqual(supplied, {"version": 1}, "no v2 mark on a file that does not need one (R6)")
+        roles_block = {"architect": {"provider": "mock"}}
+        with_roles, _ = config_mod.prune_layer({"roles": roles_block}, config_mod.default_config())
+        self.assertEqual(with_roles, {"roles": roles_block, "version": 2})
 
 
 class TestPaths(IsolatedCase):

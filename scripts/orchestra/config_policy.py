@@ -30,6 +30,7 @@ from .config import (
     read_only_seats,
     reviewer_seats,
     role_seats,
+    v2_role_seats,
     with_current_names,
     workspace_dir_in,
 )
@@ -424,12 +425,18 @@ def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
     write role is honoured: neither one of those options, named whatever its
     value, nor any raw argument, whatever it is. No flag spelling is looked
     at, so none can slip past.
+
+    The 1.x write roles and their tiers are looked at, and so is each
+    writing role ``roles:`` names (``roles.implementer``, ``roles.fixer``),
+    by its own path.
     """
     name = os.path.basename(loaded.project_path or "") or "the project file"
     refused: Dict[str, str] = {}
-    for seat in role_seats(loaded.data, WRITE_ROLES):
-        if seat.kind == "role":
-            options_path: List[Any] = [seat.role, "options"]
+    for seat in role_seats(loaded.data, WRITE_ROLES) + v2_role_seats(loaded.data, writing=True):
+        if seat.kind == "v2_role":
+            options_path: List[Any] = [ROLES_KEY, seat.role, "options"]
+        elif seat.kind == "role":
+            options_path = [seat.role, "options"]
         # A tier's ``options`` replaces the role's whole; one that changes
         # provider without any has none at all.
         elif "options" in (seat.entry or {}):

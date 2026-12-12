@@ -311,6 +311,35 @@ class TestLaunchSpec(unittest.TestCase):
             push_guard.LaunchSpec.build("claude", "implementer", ["claude"], tmp).agent_config, {}
         )
 
+    def test_a_launch_in_a_subdirectory_reads_the_config_up_to_the_work_tree_top(self):
+        """R8: the top's config, and any between it and the launch directory."""
+        tmp = tempfile.mkdtemp(prefix="launch-spec-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        os.makedirs(os.path.join(tmp, ".git"))
+        sub = os.path.join(tmp, "a", "b")
+        os.makedirs(sub)
+
+        def build(cwd: str) -> push_guard.LaunchSpec:
+            return push_guard.LaunchSpec.build("codex", "implementer", ["codex", "-C", cwd], cwd)
+
+        def plant(directory: str, text: str) -> None:
+            os.makedirs(os.path.join(directory, ".codex"), exist_ok=True)
+            with open(os.path.join(directory, ".codex", "config.toml"), "w", encoding="utf-8") as handle:
+                handle.write(text)
+
+        at_top, below = build(tmp), build(sub)
+        self.assertEqual(below.agent_config, {".codex/config.toml": push_guard.ABSENT})
+        self.assertEqual(below.sha256(), at_top.sha256(), "no config anywhere: the same spec")
+        plant(tmp, 'sandbox_mode = "danger-full-access"\n')
+        self.assertEqual(len(build(sub).agent_config[".codex/config.toml"]), 64)
+        self.assertNotEqual(build(sub).sha256(), below.sha256())
+        top_only = build(sub)
+        plant(os.path.join(tmp, "a"), "network_access = true\n")
+        between = build(sub)
+        self.assertEqual(sorted(between.agent_config), [".codex/config.toml", "a/.codex/config.toml"])
+        self.assertNotEqual(between.sha256(), top_only.sha256())
+        self.assertEqual(sorted(build(tmp).agent_config), [".codex/config.toml"], "nothing above the top")
+
 
 class TestHardening(unittest.TestCase):
     def test_the_hardening_is_added_after_the_users_config_and_only_once(self):

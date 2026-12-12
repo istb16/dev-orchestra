@@ -151,6 +151,75 @@ class TestLayerThreeDetects(RepoCase):
         changes = self.changes(lambda: self.run_git("config", "core.hooksPath", ".githooks"))
         self.assert_reported(changes, "config changed", "core.hooksPath")
 
+    def test_a_loose_replace_ref_without_a_reflog(self):
+        """Written as a file, as an agent could, with no reflog and no packed-refs change."""
+        self.commit()
+        head = self.run_git("rev-parse", "HEAD").strip()
+        parent = self.run_git("rev-parse", "HEAD~1").strip()
+        changes = self.changes(lambda: self.write(".git/refs/replace/%s" % head, parent + "\n"))
+        self.assertEqual(changes, ("ref refs/replace/%s created at %s" % (head, parent),))
+
+    def test_notes_and_any_other_namespace(self):
+        changes = self.changes(lambda: self.run_git("notes", "add", "-m", "planted"))
+        self.assert_reported(changes, "ref refs/notes/commits created")
+        changes = self.changes(lambda: self.run_git("update-ref", "refs/anything/else", "HEAD"))
+        self.assert_reported(changes, "ref refs/anything/else created")
+
+    def test_alternates_and_grafts(self):
+        objects = os.path.join(self.tmp, "other-objects")
+        os.makedirs(objects)
+        head = self.run_git("rev-parse", "HEAD").strip()
+        for relative, text in (
+            ("objects/info/alternates", objects.replace("\\", "/") + "\n"),
+            ("info/grafts", head + "\n"),
+        ):
+            with self.subTest(file=relative):
+                changes = self.changes(
+                    lambda relative=relative, text=text: self.write(".git/" + relative, text)
+                )
+                self.assertEqual(changes, ("%s created" % relative,))
+
+    def test_a_linked_worktrees_own_refs(self):
+        linked = self.worktree()
+        changes = self.changes(
+            lambda: self.run_git("update-ref", "refs/bisect/bad", "HEAD", cwd=linked), cwd=linked
+        )
+        self.assert_reported(changes, "worktree refs/bisect/bad created")
+
+    @unittest.skipIf(os.name == "nt", "Windows has no executable bit")
+    def test_a_hook_made_executable_with_its_content_unchanged(self):
+        path = self.write(".git/hooks/pre-push", "#!/bin/sh\n")
+        os.chmod(path, 0o644)
+
+        def make_executable() -> None:
+            os.chmod(path, 0o755)
+
+        self.assertEqual(self.changes(make_executable), ("hooks/pre-push changed",))
+
+    def test_a_hook_records_its_mode(self):
+        path = self.write(".git/hooks/pre-push", "#!/bin/sh\n")
+        state = push_guard.RefState.capture(self.repo)
+        self.assertEqual(
+            state.files["hooks/pre-push"],
+            "%06o %s" % (os.lstat(path).st_mode, push_guard.file_sha256(path)),
+        )
+
+    def test_a_hooks_path_outside_the_repository_is_named_not_walked(self):
+        outside = tempfile.mkdtemp(prefix="outside-hooks-")
+        self.addCleanup(helpers.remove_tree, outside)
+        self.write("post-checkout", "#!/bin/sh\n", root=outside)
+        self.run_git("config", "core.hooksPath", outside)
+        with mock.patch.object(push_guard, "_tree_hashes", wraps=push_guard._tree_hashes) as walked:
+            state = push_guard.RefState.capture(self.repo)
+        label = "core.hooksPath " + os.path.normpath(outside)
+        self.assertEqual(state.files[label], "configured")
+        self.assertFalse([key for key in state.files if key.startswith(label + "/")])
+        self.assertNotIn(os.path.normpath(outside), [call.args[0] for call in walked.call_args_list])
+        # Pointing it elsewhere is still reported.
+        other = os.path.join(outside, "other")
+        changes = self.changes(lambda: self.run_git("config", "core.hooksPath", other))
+        self.assert_reported(changes, "config changed", "core.hooksPath " + os.path.normpath(other))
+
     def test_agent_config_in_the_worktree(self):
         for relative in push_guard.WORKTREE_AGENT_CONFIG:
             with self.subTest(file=relative):

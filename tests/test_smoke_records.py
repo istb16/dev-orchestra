@@ -4,7 +4,8 @@
 code only while every launched role passed on a declared supported platform
 and each ``LaunchSpec`` hash is still what the code computes from the
 recorded inputs and help text. While a provider's record is absent its test
-skips, saying how to make one. Every way a record can fail is checked here on
+skips, saying how to make one -- and fails on CI (``CI`` set), where a skip
+would leave N19 checking nothing. Every way a record can fail is checked here on
 synthetic records in temporary directories; nothing launches a CLI.
 """
 
@@ -32,17 +33,29 @@ CLI_VERSION = "2.1.0"
 OS_ID = "linux-x86_64"
 
 
+def missing_records_fail(environ: Optional[Dict[str, str]] = None) -> bool:
+    """Whether a missing committed record fails rather than skips: on CI
+    (``CI`` set to anything but empty, ``0`` or ``false``)."""
+    value = (os.environ if environ is None else environ).get("CI", "").strip().lower()
+    return value not in ("", "0", "false")
+
+
 class TestTheCommittedRecords(unittest.TestCase):
     """N19 on the records the live runs committed."""
 
     def check(self, provider: str) -> None:
         path = smoke_records.record_path(provider)
         if not os.path.isfile(path):
-            self.skipTest(
+            message = (
                 "no live smoke record for %s at %s yet: run `python scripts/smoke_live.py --provider %s "
                 "--role all --write-record` on Linux or macOS and commit what it writes"
                 % (provider, path, provider)
             )
+            # On CI a missing record fails: N19 is the backstop of the
+            # unconfirmed flags and keys, and a skip there checks nothing.
+            if missing_records_fail():
+                self.fail(message)
+            self.skipTest(message)
         with open(path, encoding="utf-8") as handle:
             record = json.load(handle)
         self.assertEqual(smoke_records.check_record(record), [])
@@ -52,6 +65,27 @@ class TestTheCommittedRecords(unittest.TestCase):
 
     def test_codex(self):
         self.check("codex")
+
+    def test_a_missing_record_fails_on_ci_and_skips_elsewhere(self):
+        missing = os.path.join(tempfile.gettempdir(), "no-such-dir", "absent.json")
+        for environ, fails in (
+            ({"CI": "true"}, True),
+            ({"CI": "1"}, True),
+            ({}, False),
+            ({"CI": "false"}, False),
+        ):
+            with self.subTest(environ=environ):
+                self.assertEqual(missing_records_fail(environ), fails)
+                with (
+                    mock.patch.dict(os.environ, environ, clear=False),
+                    mock.patch.object(smoke_records, "record_path", return_value=missing),
+                ):
+                    if "CI" not in environ:
+                        os.environ.pop("CI", None)
+                    expected = self.failureException if fails else unittest.SkipTest
+                    with self.assertRaises(expected) as caught:
+                        self.check("claude")
+                    self.assertIn("no live smoke record for claude", str(caught.exception))
 
 
 def _fake(cls: type, help_text: str) -> type:

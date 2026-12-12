@@ -86,7 +86,7 @@ import shutil
 import tempfile
 from typing import Any, Callable, Dict, List, Optional, Sequence, cast
 
-from .. import activity, roles
+from .. import activity
 from ..execution import ExecOutcome
 from .base import (
     MODE_IMPLEMENT,
@@ -104,6 +104,7 @@ from .base import (
     json_lines,
     stdout_events,
     token_count,
+    writing_role,
 )
 
 _ALIAS_RE = re.compile(r"'([a-z][a-z0-9.\-]*)'")
@@ -181,7 +182,9 @@ _AUTH_REJECTIONS = (
     r"authentication_error",
     r"oauth token (has )?expired",
     r"not logged in",
-    r"\b401\b",
+    # A 401 only as a status, never a count ("read 401 files").
+    r"\b(api error|status|error)\W{0,3}401\b",
+    r"\b401\W+unauthori[sz]ed\b",
 )
 
 #: Versions whose resumed sessions were measured to stay read-only, by the
@@ -903,7 +906,7 @@ class ClaudeProvider(Provider):
                 command.append(_PARTIAL_MESSAGES_FLAG)
         if resolved.argument:
             command += ["--model", resolved.argument]
-        if _writing(role):
+        if writing_role(role):
             # Layer 2, pinned. ``run`` has refused every raw argument and
             # every option outside the allowlist; ``--tools`` takes several
             # values, so the boolean flag after it closes the list.
@@ -945,7 +948,7 @@ class ClaudeProvider(Provider):
         settings_file: Optional[str] = None,
     ) -> List[str]:
         """The base command, with the settings file one writing-role launch wrote."""
-        if resume_session is not None or not _writing(role):
+        if resume_session is not None or not writing_role(role):
             return super().command_line(mode, resolved, cwd, extra_args, options, resume_session, role=role)
         return self.build_command(
             mode, resolved, cwd, extra_args, options, role=role, settings_file=settings_file
@@ -1007,7 +1010,7 @@ class ClaudeProvider(Provider):
 
     def role_options(self, role: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         found = super().role_options(role, options)
-        if not _writing(role):
+        if not writing_role(role):
             return found
         kept = {key: value for key, value in found.items() if key in _WRITING_OPTION_KEYS}
         kept.pop("permission_mode", None)  # pinned
@@ -1015,10 +1018,10 @@ class ClaudeProvider(Provider):
         return kept
 
     def role_settings(self, role: str) -> Any:
-        return json.loads(json.dumps(WRITING_SETTINGS)) if _writing(role) else None
+        return json.loads(json.dumps(WRITING_SETTINGS)) if writing_role(role) else None
 
     def role_command_kwargs(self, role: str, settings_path: str) -> Dict[str, Any]:
-        return {"settings_file": settings_path} if _writing(role) else {}
+        return {"settings_file": settings_path} if writing_role(role) else {}
 
     def _writing_tools(self, options: Optional[Dict[str, Any]]) -> List[str]:
         requested = (options or {}).get("tools")
@@ -1030,7 +1033,7 @@ class ClaudeProvider(Provider):
         """A writing role's settings file, in a temporary directory of this
         launch alone, removed when the run ends; two parallel launches never
         share one. Passed with the call, never on the instance."""
-        if not _writing(launch.role):
+        if not writing_role(launch.role):
             return super().around_launch(launch, proceed)
         directory = tempfile.mkdtemp(prefix="dev-orchestra2-claude-")
         try:
@@ -1376,11 +1379,6 @@ def _permission_args(mode: str, requested: Optional[str] = None) -> List[str]:
     if mode == MODE_IMPLEMENT:
         return ["--permission-mode", requested or "acceptEdits"]
     return []
-
-
-def _writing(role: Optional[str]) -> bool:
-    """Whether ``role`` is a writing role, held to layer 2."""
-    return role is not None and roles.role(role).sandbox == roles.SANDBOX_WRITE_NO_NETWORK
 
 
 def _default_write_tools() -> List[str]:

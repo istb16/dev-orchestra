@@ -25,7 +25,7 @@ import sys
 import unittest
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
-from typing import Any, Optional, Sequence
+from typing import Any, List, Optional, Sequence
 from unittest import mock
 
 from helpers import REPO_ROOT, IsolatedCase, make_dir_link, present, remove_link
@@ -578,6 +578,24 @@ class TestTheCommandLine(IsolatedCase):
         original = smoke_live.check_provider
         smoke_live.check_provider = lambda name, root, model_spec=None, record=True: list(checks)
         self.addCleanup(setattr, smoke_live, "check_provider", original)
+
+    def test_git_is_hardened_before_any_check_runs(self):
+        """F5: what a check's agent planted must not run from smoke_live's own git calls."""
+        order: List[str] = []
+
+        def check(name, root, model_spec=None, record=True):
+            order.append("check")
+            return [smoke_live.Check(name, "installed", True, "1")]
+
+        with (
+            mock.patch.object(smoke_live, "check_provider", check),
+            mock.patch.object(smoke_live.push_guard, "harden_cli_git_env") as harden,
+        ):
+            harden.side_effect = lambda: order.append("harden")
+            code, _, _ = self.run_main("--provider", "claude")
+        self.assertEqual(code, 0)
+        harden.assert_called_once_with()
+        self.assertEqual(order, ["harden", "check"])
 
     def test_a_skipped_check_keeps_the_run_from_reading_all_green(self):
         self.fake_checks(

@@ -19,11 +19,15 @@ role                                                       seated from
 =========================================================  =======================
 
 A role ``roles:`` names is taken from there, whole, and the 1.x block is not
-read for it. The 1.x policy applies to every seat: a reading seat whose
-provider came with the project file and cannot be held to reading is
-refused, and ``judge_units`` refuses such a provider from any file. A
-writing seat (the implementer, the fixer) is held to the adapter's
-writing-role allowlist when it is built: an adapter with no
+read for it. The 1.x policy applies to every seat, from either source: a
+reading seat whose provider came with the project file and cannot be held
+to reading is refused, and ``judge_units`` refuses such a provider from any
+file; a writing seat whose local-only options or raw arguments came with the
+project file is refused (``config_policy.project_write_refusals``, which
+looks at ``roles.implementer`` and ``roles.fixer`` as well as the 1.x
+blocks). A writing seat (the implementer, the fixer) is also held to the
+adapter's writing-role allowlist when it is built, by the check the run
+makes (``providers.base.static_writing_problems``): an adapter with no
 ``push_guard_sandbox`` is refused, and so is an option the allowlist does
 not take (codex ``sandbox: danger-full-access``, a raw argument). Nothing
 here starts a CLI.
@@ -45,6 +49,7 @@ from .config_policy import (
     reviewer_raw_arg_refusals,
 )
 from .providers import get_provider, unenforced_warning, warned_enforcement
+from .providers.base import static_writing_problems
 
 #: The 1.x block each role is seated from when ``roles:`` does not name it.
 DERIVED_FROM: Mapping[str, str] = MappingProxyType(
@@ -160,18 +165,15 @@ def writing_seat_problems(
 ) -> List[str]:
     """Why ``provider_name`` may not take the writing ``role`` with
     ``options``: an adapter without ``push_guard_sandbox``, or what its
-    writing-role allowlist refuses. Reads no ``--help``: that is the run's."""
+    writing-role allowlist refuses, by the same check the run makes
+    (``providers.base.static_writing_problems``). Reads no ``--help``: that
+    is the run's."""
     try:
         provider = get_provider(provider_name)
     except Exception as exc:
         return ["provider %r cannot be loaded: %s" % (provider_name, exc)]
-    if getattr(type(provider), "push_guard_sandbox", False) is not True:
-        return [
-            "the %s adapter declares no push_guard_sandbox, so it is refused for the writing role %s"
-            % (provider_name, role)
-        ]
     try:
-        return list(provider.writing_option_problems(role, dict(options or {})))
+        return static_writing_problems(provider, role, dict(options or {}))
     except Exception as exc:  # a broken adapter must not hide the rest of the report
         return ["the writing-role allowlist could not be checked: %s" % exc]
 

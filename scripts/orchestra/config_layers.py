@@ -38,7 +38,7 @@ def read_layer(scope: str, start: Optional[str] = None) -> Tuple[str, Dict[str, 
     """
     path = layer_path(scope, start)
     layer = config_mod.read_config_file(path) if os.path.isfile(path) else {}
-    layer.setdefault("version", config_mod.CONFIG_VERSION)
+    layer.setdefault("version", config_mod.stamp_version(layer))
     return path, layer
 
 

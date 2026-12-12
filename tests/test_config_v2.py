@@ -35,13 +35,28 @@ class V2Case(IsolatedCase):
 
 
 class TestTheVersions(V2Case):
-    def test_writers_stamp_2_and_both_versions_load(self):
+    def test_the_format_is_2_and_both_versions_load(self):
         self.assertEqual(config_mod.CONFIG_VERSION, 2)
         self.assertEqual(config_mod.ACCEPTED_VERSIONS, (1, 2))
         for version in (1, 2):
             with self.subTest(version=version):
                 self.write_global({"version": version, "review": {"parallel": False}})
                 self.assertFalse(self.load().review_settings()["parallel"])
+
+    def test_writers_stamp_1_unless_the_file_sets_roles(self):
+        """R6: 1.x reads the same project file and requires version 1."""
+        from orchestra import config_layers
+
+        self.assertEqual(config_mod.WRITE_VERSION, 1)
+        path, layer = config_layers.read_layer("project", self.project)
+        self.assertEqual((path, layer), (config_mod.project_config_path(self.project), {"version": 1}))
+        self.write_project({"review": {"parallel": False}})
+        self.assertEqual(config_layers.read_layer("project", self.project)[1]["version"], 1)
+        roles_block = {"architect": {"provider": "mock"}}
+        self.write_project({"roles": roles_block})
+        self.assertEqual(config_layers.read_layer("project", self.project)[1]["version"], 2)
+        self.write_project({"version": 2, "review": {"parallel": False}})
+        self.assertEqual(config_layers.read_layer("project", self.project)[1]["version"], 2, "kept")
 
     def test_version_3_is_refused_when_the_file_is_read(self):
         path = self.write_global({"version": 3})
@@ -97,6 +112,24 @@ class TestTheRolesBlock(V2Case):
     def test_the_model_is_the_1x_shape(self):
         message = self.problems_of({"architect": {"provider": "claude", "model": {"version": "newest"}}})
         self.assertIn("roles.architect: model.version must be 'latest' or 'pinned'", message)
+
+    def test_a_block_that_is_not_a_mapping(self):
+        self.assertIn(
+            "roles: must be a mapping of role to {provider, model}", self.problems_of(["architect"])
+        )
+
+    def test_an_entry_that_is_not_a_mapping(self):
+        self.assertIn(
+            "roles.architect: must be a mapping with provider and model",
+            self.problems_of({"architect": "claude"}),
+        )
+
+    def test_a_role_name_that_is_not_a_string(self):
+        data = config_mod.default_config()
+        data.update(version=2, roles={1: {"provider": "mock"}})
+        problems = [p for p in config_mod.validate(data) if p.startswith("roles")]
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("roles.1: unknown role 1 (known: "), problems)
 
     def test_every_launched_role_is_a_known_key(self):
         block = {name: {"provider": "mock"} for name in roles.LAUNCHED}
@@ -171,6 +204,58 @@ class TestTheSeats(V2Case):
             "refused for the writing role implementer",
             problems,
         )
+
+    def test_a_project_writing_seat_gets_the_1x_project_refusal(self):
+        """``write_refused``: a local-only option of a writing seat set in the project file."""
+        loose = {"provider": "codex", "options": {"sandbox": "danger-full-access"}}
+        self.write_project({"version": 1, "implementer": loose})
+        problems = config_v2.seats(self.load(validate=False)).problems
+        self.assertIn(
+            "implementer (implementer): options.sandbox 'danger-full-access' is refused for a writing role "
+            "(only workspace-write)",
+            problems,
+        )
+        project = [
+            problem
+            for problem in problems
+            if problem.startswith("implementer (implementer): implementer: options.sandbox / options.approve")
+        ]
+        self.assertEqual(len(project), 1, problems)
+        self.assertIn("is set in the project config (.dev-orchestra.yaml); on codex", project[0])
+
+    def test_a_named_writing_role_gets_the_1x_project_refusal_too(self):
+        """F17: ``roles.implementer`` is looked at by ``project_write_refusals``."""
+        named = {"provider": "codex", "options": {"sandbox": "workspace-write"}}
+        self.write_project({"version": 2, "roles": {"implementer": named}})
+        loaded = self.load(validate=False)
+        refusal = config_policy.project_write_refusals(loaded)["roles.implementer"]
+        self.assertTrue(
+            refusal.startswith(
+                "role implementer: options.sandbox / options.approve / options.args is set in "
+            ),
+            refusal,
+        )
+        self.assertIn("implementer (roles.implementer): " + refusal, config_v2.seats(loaded).problems)
+        # The same entry in the global file is the user's own: no refusal.
+        os.remove(os.path.join(self.project, ".dev-orchestra.yaml"))
+        self.write_global({"version": 2, "roles": {"implementer": named}})
+        self.assertNotIn("roles.implementer", config_policy.project_write_refusals(self.load(validate=False)))
+
+    def test_a_project_design_reviewer_on_a_refused_provider(self):
+        """``by_id`` for the design panel."""
+        self.fake_clis(claude=True, agy=True)
+        reviewers = [
+            config_mod.make_reviewer("d1", "mock", "small", "general"),
+            config_mod.make_reviewer("gem", "agy", "default"),
+        ]
+        self.write_project({"version": 1, "review": {"design": {"reviewers": reviewers}}})
+        loaded = self.load(validate=False)
+        refusal = config_policy.reviewer_raw_arg_refusals(loaded, "design")["gem"]
+        problems = [p for p in config_v2.seats(loaded).problems if p.startswith("design_reviewer (")]
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].endswith("): " + refusal), problems)
+        self.assertIn("reviewers on agy are taken only from the global config", refusal)
+        self.assertFalse([p for p in config_v2.seats(loaded).problems if p.startswith("code_reviewer (")])
 
     def test_the_allowlist_reads_no_help(self):
         self.write_global({"version": 2, "roles": {"implementer": {"provider": "claude"}}})

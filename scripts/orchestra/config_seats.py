@@ -150,7 +150,8 @@ def same_run(reviewer: Any, other: Any) -> bool:
 
 def v2_role_seats(data: Dict[str, Any], writing: bool = False) -> List[SeatRun]:
     """One ``v2_role`` seat per mapping entry of ``roles:`` that names a
-    launched role: the reading roles, or with ``writing`` the writing ones.
+    launched role: the reading roles (``read_only_seats``), or with
+    ``writing`` the writing ones (``config_policy.project_write_refusals``).
 
     Broken entries and unknown names are skipped: ``validate`` reports those.
     """

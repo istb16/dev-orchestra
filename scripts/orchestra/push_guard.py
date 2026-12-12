@@ -37,6 +37,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -114,7 +115,8 @@ SETTINGS_PLACEHOLDER = "<SETTINGS>"
 MODEL_PLACEHOLDER = "<MODEL>"
 
 #: Agent config a pinned command may still read from the repository, per
-#: provider, relative to the worktree. Its hash is part of the spec, so a
+#: provider, relative to the top of the work tree or to any directory between
+#: it and the launch directory (:func:`agent_config_hashes`). Its hash is part of the spec, so a
 #: repository that plants one is not covered by a clearance probed without it.
 REPOSITORY_AGENT_CONFIG: Mapping[str, Tuple[str, ...]] = MappingProxyType({"codex": (".codex/config.toml",)})
 
@@ -181,12 +183,51 @@ def file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-def agent_config_hashes(provider: str, worktree: str) -> Dict[str, str]:
-    """sha256 or :data:`ABSENT` for each of ``provider``'s repository agent config files."""
-    return {
-        relative: file_sha256(os.path.join(worktree, *relative.split("/")))
-        for relative in REPOSITORY_AGENT_CONFIG.get(provider, ())
-    }
+def work_tree_top(cwd: str) -> Optional[str]:
+    """The directory holding the ``.git`` of the work tree ``cwd`` is in, or
+    None. Read from the filesystem: a launch is described before any git call."""
+    current = os.path.abspath(cwd)
+    while True:
+        if os.path.exists(os.path.join(current, ".git")):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+def agent_config_hashes(provider: str, cwd: str) -> Dict[str, str]:
+    """sha256 or :data:`ABSENT` for each of ``provider``'s repository agent
+    config files, wherever a launch in ``cwd`` could read one.
+
+    A CLI may read its project config from the top of the work tree and from
+    every directory between it and the launch directory, so each of those is
+    looked at. The top's file is always recorded, by its plain relative name
+    (:data:`ABSENT` when there is none); a file in a directory below the top
+    is recorded, by its path from the top, only when it exists. A launch in a
+    subdirectory with no config anywhere therefore hashes as a launch at the
+    top does, and one that would read a config the probe did not hashes apart.
+    Outside a work tree (or for a placeholder ``cwd``) only ``cwd`` is read.
+    """
+    wanted = REPOSITORY_AGENT_CONFIG.get(provider, ())
+    if not wanted:
+        return {}
+    top = work_tree_top(cwd) if os.path.isdir(cwd) else None
+    if top is None:
+        return {relative: file_sha256(os.path.join(cwd, *relative.split("/"))) for relative in wanted}
+    found = {relative: file_sha256(os.path.join(top, *relative.split("/"))) for relative in wanted}
+    current = os.path.abspath(cwd)
+    while os.path.normcase(current) != os.path.normcase(top):
+        below = os.path.relpath(current, top).replace(os.sep, "/")
+        for relative in wanted:
+            digest = file_sha256(os.path.join(current, *relative.split("/")))
+            if digest != ABSENT:
+                found["%s/%s" % (below, relative)] = digest
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    return found
 
 
 def normalised_settings(settings: Any) -> Any:
@@ -234,7 +275,8 @@ class LaunchSpec:
         options: Optional[Mapping[str, Any]] = None,
     ) -> "LaunchSpec":
         """The spec of a run's real argv in ``cwd``, with its placeholders and
-        the repository agent config read from ``cwd``."""
+        the repository agent config a launch in ``cwd`` could read, from
+        ``cwd`` up to the top of its work tree (:func:`agent_config_hashes`)."""
         return cls(
             provider=provider,
             role=role,
@@ -398,18 +440,59 @@ def _git(args: Sequence[str], cwd: str) -> Tuple[int, str, str]:
     return completed.returncode, completed.stdout or "", completed.stderr or ""
 
 
+def entry_state(path: str) -> str:
+    """A file's type, mode and content, as one comparable string.
+
+    The mode is there so a hook made executable, with its content unchanged,
+    still reads as a change; a symbolic link names its target as well. A
+    directory link is recorded by its target only (it is not followed).
+    """
+    try:
+        own = os.lstat(path)
+    except OSError as exc:
+        return "unreadable: %s" % exc.strerror
+    if not stat.S_ISLNK(own.st_mode):
+        return "%06o %s" % (own.st_mode, file_sha256(path))
+    try:
+        target = os.readlink(path)
+    except OSError as exc:
+        target = "unreadable: %s" % exc.strerror
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return "link %s (dangling)" % target
+    if stat.S_ISDIR(mode):
+        return "link %s (directory)" % target
+    return "link %s %06o %s" % (target, mode, file_sha256(path))
+
+
 def _tree_hashes(directory: str, label: str) -> Dict[str, str]:
-    """``label/<relative path>`` -> sha256 for every file below ``directory``."""
+    """``label/<relative path>`` -> :func:`entry_state` for every file below
+    ``directory``, and every directory link in it."""
     found: Dict[str, str] = {}
     if not os.path.isdir(directory):
         return found
     for parent, dirs, files in os.walk(directory):
         dirs.sort()
-        for name in sorted(files):
+        linked = [name for name in dirs if os.path.islink(os.path.join(parent, name))]
+        for name in sorted(files + linked):
             path = os.path.join(parent, name)
             relative = os.path.relpath(path, directory).replace(os.sep, "/")
-            found["%s/%s" % (label, relative)] = file_sha256(path)
+            found["%s/%s" % (label, relative)] = entry_state(path)
     return found
+
+
+def _inside(path: str, roots: Iterable[str]) -> bool:
+    """Whether ``path`` (links resolved) is one of ``roots`` or lies below one."""
+    real = os.path.normcase(os.path.realpath(path))
+    for root in roots:
+        top = os.path.normcase(os.path.realpath(root))
+        try:
+            if os.path.commonpath([real, top]) == top:
+                return True
+        except ValueError:  # another drive
+            continue
+    return False
 
 
 def _reflog_sizes(git_dir: str, label: str) -> Dict[str, int]:
@@ -446,7 +529,9 @@ class RefState:
     head: str = ""
     head_ref: str = ""
     reflogs: Mapping[str, int] = field(default_factory=dict)
-    #: label -> sha256 or ``"absent"``: packed-refs, config files, hooks, agent config.
+    #: label -> sha256, :func:`entry_state` or ``"absent"``: packed-refs,
+    #: config files, alternates and grafts, a linked worktree's own refs,
+    #: hooks (with their modes), agent config.
     files: Mapping[str, str] = field(default_factory=dict)
 
     @classmethod
@@ -460,16 +545,10 @@ class RefState:
             return cls(cwd, error="not a git work tree: %s" % (err.strip() or out.strip() or "git failed"))
         git_dir, common_dir, top = (os.path.normpath(os.path.join(cwd, line)) for line in lines)
 
+        # Every ref, in every namespace: a replace ref or a note changes what
+        # the CLI's later ``git log``/``show`` would say about the run's commit.
         code, out, err = _git(
-            [
-                "--git-dir",
-                common_dir,
-                "for-each-ref",
-                "--format=%(refname)\t%(objectname)\t%(symref)",
-                "refs/heads",
-                "refs/remotes",
-                "refs/tags",
-            ],
+            ["--git-dir", common_dir, "for-each-ref", "--format=%(refname)\t%(objectname)\t%(symref)"],
             cwd,
         )
         if code != 0:
@@ -494,11 +573,22 @@ class RefState:
             "config": file_sha256(os.path.join(common_dir, "config")),
             "common/config.worktree": file_sha256(os.path.join(common_dir, "config.worktree")),
             "worktree/config.worktree": file_sha256(os.path.join(git_dir, "config.worktree")),
+            # What changes which objects git reads, without a ref.
+            "objects/info/alternates": file_sha256(os.path.join(common_dir, "objects", "info", "alternates")),
+            "info/grafts": file_sha256(os.path.join(common_dir, "info", "grafts")),
         }
+        if os.path.normcase(git_dir) != os.path.normcase(common_dir):
+            # A linked worktree's own refs (refs/bisect, refs/worktree, ...),
+            # which a for-each-ref of the common dir does not list.
+            files.update(_tree_hashes(os.path.join(git_dir, "refs"), "worktree refs"))
         files.update(_tree_hashes(os.path.join(common_dir, "hooks"), "hooks"))
         for hooks_path in cls._hooks_paths(common_dir, git_dir, top):
             files["core.hooksPath " + hooks_path] = "configured"
-            files.update(_tree_hashes(hooks_path, "core.hooksPath " + hooks_path))
+            # Walked only inside the repository: a path anywhere else (``/``,
+            # a huge tree) is recorded by name, which the config hash and this
+            # label already report as a change.
+            if _inside(hooks_path, (top, git_dir, common_dir)):
+                files.update(_tree_hashes(hooks_path, "core.hooksPath " + hooks_path))
         for relative in WORKTREE_AGENT_CONFIG:
             files[relative] = file_sha256(os.path.join(top, *relative.split("/")))
         return cls(cwd, "", refs, head, head_ref, reflogs, files)

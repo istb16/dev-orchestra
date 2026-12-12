@@ -50,6 +50,7 @@ from .config_common import (  # noqa: F401 - re-exported
     UNITS_JUDGE_TIMEOUT,
     WRITE_ROLES,
     WRITE_RUN_IDLE_TIMEOUT_SECONDS,
+    WRITE_VERSION,
     ConfigError,
     Implementation,
     Progress,
@@ -69,6 +70,7 @@ from .config_common import (  # noqa: F401 - re-exported
     progress_updates_mode,
     projects_dir_in,
     projects_dir_of,
+    stamp_version,
     trusted_project_layer,
     whole_seconds,
     workspace_dir_in,
@@ -124,6 +126,7 @@ from .config_seats import (  # noqa: F401 - re-exported
     reviewer_seats,
     role_seats,
     same_run,
+    v2_role_seats,
 )
 from .config_validation import (  # noqa: F401 - re-exported
     file_label,
@@ -992,7 +995,7 @@ def prune_layer(layer: Dict[str, Any], base: Dict[str, Any]) -> Tuple[Dict[str, 
         return kept
 
     pruned = walk(layer, base if isinstance(base, dict) else {}, "")
-    pruned.setdefault("version", CONFIG_VERSION)
+    pruned.setdefault("version", stamp_version(pruned))
     return pruned, dropped
 
 

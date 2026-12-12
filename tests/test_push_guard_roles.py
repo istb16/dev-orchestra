@@ -207,6 +207,21 @@ class TestClaudeWritingRole(RoleCase):
         self.assertEqual(push_guard.normalised_settings(seen["text"]), WRITING_SETTINGS)
         self.assertFalse(seen["path"].startswith(os.path.abspath(self.project)))
 
+    def test_the_settings_file_is_removed_when_the_launch_fails(self):
+        executed = _Execute(self, stdout="done")
+        seen: Dict[str, str] = {}
+
+        def during(command: List[str]) -> None:
+            seen["path"] = command[command.index("--settings") + 1]
+            raise RuntimeError("the launch broke")
+
+        executed.during = during
+        with self.assertRaisesRegex(RuntimeError, "^the launch broke$"):
+            self.probing_run(claude(), "implementer", base.MODE_IMPLEMENT)
+        self.assertTrue(seen["path"])
+        self.assertFalse(os.path.exists(seen["path"]))
+        self.assertFalse(os.path.exists(os.path.dirname(seen["path"])))
+
     def test_two_parallel_launches_get_different_files(self):
         """N7e: one adapter instance, two runs at once."""
         executed = _Execute(self, stdout="done")
@@ -330,6 +345,21 @@ class TestCodexWritingRole(RoleCase):
         self.assertIn(push_guard.CWD_PLACEHOLDER, planted.argv)
         self.assertNotIn(self.project, planted.argv)
 
+    def test_a_launch_in_a_subdirectory_hashes_the_config_at_the_work_tree_top(self):
+        top = os.path.join(self.tmp, "tree")
+        sub = os.path.join(top, "pkg")
+        os.makedirs(os.path.join(top, ".git"))
+        os.makedirs(sub)
+        provider = codex()
+        empty = provider.role_launch("implementer", sub)
+        self.assertEqual(empty.sha256(), provider.role_launch("implementer", top).sha256())
+        os.makedirs(os.path.join(top, ".codex"))
+        with open(os.path.join(top, ".codex", "config.toml"), "w", encoding="utf-8") as handle:
+            handle.write('sandbox_mode = "danger-full-access"\n')
+        planted = provider.role_launch("implementer", sub)
+        self.assertEqual(len(planted.agent_config[".codex/config.toml"]), 64)
+        self.assertNotEqual(empty.sha256(), planted.sha256())
+
 
 # -- N8b: agy and user adapters --------------------------------------------------
 
@@ -399,6 +429,66 @@ class TestAdaptersWithoutASandbox(RoleCase):
         result = _UserAdapter().run("prompt", base.MODE_REVIEW, self.project, role="code_reviewer")
         self.assertTrue(result.invoked, result.stderr)
         self.assertEqual(executed.calls[0]["command"], ["mine", base.MODE_REVIEW])
+
+    def test_an_adapter_overriding_launch_with_a_command_line_from_before_roles(self):
+        """The role reaches only a ``command_line`` that takes it, on every path."""
+        for adapter in (_ForwardingLaunch, _OldLaunch):
+            with self.subTest(adapter=adapter.__name__):
+                result = adapter().run("prompt", base.MODE_REVIEW, self.project, role="code_reviewer")
+                self.assertTrue(result.ok, result.stderr)
+                self.assertEqual(result.command, ["mine", base.MODE_REVIEW])
+        self.assertFalse(base.Provider._passes_role(_ForwardingLaunch()))
+        self.assertFalse(base.Provider._passes_role(_OldLaunch()))
+        self.assertTrue(base.Provider._passes_role(MockProvider()))
+        self.assertTrue(base.Provider._passes_role(_UserAdapter()))
+
+
+_MODEL = base.ResolvedModel("mine", "x", "latest", None, "default", "cli-default")
+
+
+class _ForwardingLaunch(_UserAdapter):
+    """Overrides ``_launch`` and forwards ``command_kwargs`` to a
+    ``command_line`` written before roles existed."""
+
+    def command_line(self, mode, resolved, cwd, extra_args=(), options=None, resume_session=None):  # pyright: ignore[reportIncompatibleMethodOverride]
+        return ["mine", mode]
+
+    def _launch(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self,
+        prompt,
+        mode,
+        cwd,
+        model_spec=None,
+        timeout=1800,
+        extra_args=(),
+        env=None,
+        options=None,
+        idle_timeout=None,
+        resume_session=None,
+        command_kwargs=None,
+    ):
+        command = self.command_line(
+            mode, _MODEL, cwd, extra_args, options, resume_session, **(command_kwargs or {})
+        )
+        return base.RunResult(True, 0, "ok", "", command, 0.0)
+
+
+class _OldLaunch(_ForwardingLaunch):
+    """Overrides ``_launch`` with the signature it had before ``command_kwargs``."""
+
+    def _launch(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self,
+        prompt,
+        mode,
+        cwd,
+        model_spec=None,
+        timeout=1800,
+        extra_args=(),
+        env=None,
+        options=None,
+        idle_timeout=None,
+    ):
+        return base.RunResult(True, 0, "ok", "", self.command_line(mode, _MODEL, cwd), 0.0)
 
 
 # -- N16: the run guards -----------------------------------------------------
@@ -539,6 +629,61 @@ class TestAuthProbe(RoleCase):
         provider = claude(None)
         setattr(provider, "auth_status", lambda: ("present", "store"))
         self.assertEqual(provider.auth_probe(timeout=5).status, base.AUTH_ERROR)
+
+
+class TestClassifyAuth(unittest.TestCase):
+    """``classify_auth`` on finished runs, every branch."""
+
+    KEY = "sk-ant-" + "a1b2c3d4e5f6g7h8i9"
+
+    def result(self, **fields: Any) -> base.RunResult:
+        stdout, stderr = fields.pop("stdout", ""), fields.pop("stderr", "")
+        found = base.RunResult(False, fields.pop("exit_code", 1), "", "", ["claude"], 0.1, **fields)
+        # Set after the constructor, which redacts: classify_auth must not rely on it.
+        found.stdout, found.stderr = stdout, stderr
+        return found
+
+    def test_a_timeout(self):
+        provider = claude()
+        plain = provider.classify_auth(self.result(timed_out=True, exit_code=-1))
+        self.assertEqual(plain, base.AuthProbe(base.AUTH_ERROR, "the request did not finish in time"))
+        stalled = provider.classify_auth(self.result(stalled=True, exit_code=-1, stderr="working"))
+        self.assertEqual(stalled.status, base.AUTH_ERROR)
+        # A rejection printed before the CLI hung retrying is still a rejection.
+        rejected = provider.classify_auth(
+            self.result(timed_out=True, exit_code=-1, partial_output="API Error: 401 authentication_error")
+        )
+        self.assertEqual(rejected.status, base.AUTH_REJECTED)
+        self.assertIn("401", rejected.detail)
+
+    def test_a_cli_that_was_not_started(self):
+        provider = claude()
+        said = provider.classify_auth(self.result(invoked=False, exit_code=2, stderr="claude: not found"))
+        self.assertEqual(said, base.AuthProbe(base.AUTH_ERROR, "claude: not found"))
+        silent = provider.classify_auth(self.result(invoked=False, exit_code=2))
+        self.assertEqual(silent, base.AuthProbe(base.AUTH_ERROR, "the CLI was not started"))
+
+    def test_a_401_that_is_not_a_status_is_no_rejection(self):
+        for provider in (claude(), codex()):
+            with self.subTest(provider=provider.name):
+                found = provider.classify_auth(self.result(stderr="read 401 files\nError: model overloaded"))
+                self.assertEqual(found.status, base.AUTH_ERROR)
+                self.assertIn("model overloaded", found.detail)
+        found = claude().classify_auth(self.result(stderr="API Error: 401 Unauthorized"))
+        self.assertEqual(found.status, base.AUTH_REJECTED)
+
+    def test_every_detail_is_redacted(self):
+        provider = claude()
+        cases = (
+            self.result(stderr="Invalid API key: %s" % self.KEY),
+            self.result(stderr="Error: bad request with %s" % self.KEY),
+            self.result(invoked=False, exit_code=2, stderr="cannot start with %s" % self.KEY),
+        )
+        for result in cases:
+            with self.subTest(stderr=result.stderr):
+                found = provider.classify_auth(result)
+                self.assertNotIn(self.KEY, found.detail)
+                self.assertIn("[redacted]", found.detail)
 
 
 if __name__ == "__main__":

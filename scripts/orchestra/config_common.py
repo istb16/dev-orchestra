@@ -15,9 +15,16 @@ from . import optimization as opt_mod
 from .clocks import MAX_SECONDS, is_seconds
 from .review_common import DEFAULT_EXCLUDE
 
-#: The version a writer stamps on a file it creates. A file it edits keeps
-#: its own (``prune_layer`` and ``config_layers`` only ``setdefault`` it).
+#: The version of the configuration format this code reads and composes.
+#: Not what a writer stamps: see :data:`WRITE_VERSION`.
 CONFIG_VERSION = 2
+
+#: The version a writer stamps on a file that says none, unless that file
+#: sets ``roles:`` (:func:`stamp_version`). 1.x reads the same project file
+#: name and requires version 1, so until T10 no v2 mark goes into a file
+#: that does not need one (T1 plan, Risks R6). A file a writer edits keeps
+#: its own (``prune_layer`` and ``config_layers`` only ``setdefault`` it).
+WRITE_VERSION = 1
 
 #: The versions a configuration file may say, each file checked on its own
 #: when it is read (T1 plan section 9). Version 1 is read so the configuration
@@ -31,6 +38,13 @@ ROLES_KEY = "roles"
 #: The version a file must say to set :data:`ROLES_KEY`: the file that sets
 #: it, whatever another layer says.
 ROLES_VERSION = 2
+
+
+def stamp_version(layer: Dict[str, Any]) -> int:
+    """The version a writer puts on ``layer`` when it says none:
+    :data:`ROLES_VERSION` for a file that sets ``roles:``, else :data:`WRITE_VERSION`."""
+    return ROLES_VERSION if layer.get(ROLES_KEY) is not None else WRITE_VERSION
+
 
 #: The keys a ``roles.<role>`` entry may have.
 ROLES_ENTRY_KEYS = ("provider", "model")

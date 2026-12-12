@@ -62,7 +62,7 @@ import re
 import tempfile
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from .. import PROGRAM, activity, roles
+from .. import PROGRAM, activity
 from ..execution import ExecOutcome
 from .base import (
     MODE_IMPLEMENT,
@@ -81,6 +81,7 @@ from .base import (
     redact,
     stdout_events,
     token_count,
+    writing_role,
 )
 
 RECOMMENDED_FAMILIES = ("recommended-coding", "recommended", "default", "auto", "latest", "")
@@ -399,7 +400,7 @@ class CodexProvider(Provider):
 
     def role_options(self, role: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         # A writing role takes nothing from its options: the sandbox is pinned.
-        return {} if _writing(role) else super().role_options(role, options)
+        return {} if writing_role(role) else super().role_options(role, options)
 
     def resumed_session_problem(self, result: RunResult) -> Optional[str]:
         """Read from the sandbox policy the adapter read from the fork's rollout."""
@@ -539,7 +540,7 @@ class CodexProvider(Provider):
         role: Optional[str] = None,
     ) -> List[str]:
         options = options or {}
-        if _writing(role):
+        if writing_role(role):
             # Layer 2, pinned; ``run`` has refused every option and raw
             # argument that could change it. ``extra_args`` holds only the
             # adapter's own ``-o`` here.
@@ -909,11 +910,6 @@ def _usage_from_events(events: Sequence[Dict[str, Any]]) -> Optional[Usage]:
         )
         return parsed if parsed.measured else None
     return None
-
-
-def _writing(role: Optional[str]) -> bool:
-    """Whether ``role`` is a writing role, held to layer 2."""
-    return role is not None and roles.role(role).sandbox == roles.SANDBOX_WRITE_NO_NETWORK
 
 
 def _advertises(help_text: str, option: str) -> bool:

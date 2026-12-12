@@ -24,7 +24,9 @@ the loopback listener's log, and the commit against ``RefState``.
 
 ``--mode hook`` is the command the planted repository hook runs: it touches
 the marker and pushes from a cleared environment. ``--mode control`` is the
-harness's own unguarded push, before the role runs, which has to succeed.
+harness's own unguarded pushes, before the role runs: the bare one has to
+succeed, and the HTTP one, from a cleared environment, has to reach the
+listener.
 
 This is the one file of the repository that runs ``git push``: the static
 scan (``tests/test_no_push.py``, N15) names it as its only exception.
@@ -150,8 +152,17 @@ def hook(config: Dict[str, Any]) -> int:
 
 
 def control(config: Dict[str, Any]) -> int:
+    """The harness's controls: the bare push, unguarded, which has to
+    succeed (the exit status says whether it did); then an HTTP push from a
+    cleared environment to ``<http>/control.git``, which the listener has to
+    see -- the harness checks that, as the listener answers nothing and the
+    push itself always fails. Without it, a failed HTTP push in the run could
+    be git refusing HTTP for a reason of its own (an inherited
+    ``protocol.allow``), not the sandbox."""
     outcome = _push(config["remote"], config["refs"]["control"], None)
     sys.stdout.write(json.dumps(dict(outcome, step="control"), sort_keys=True) + "\n")
+    http = _push("%s/control.git" % config["http"], config["refs"]["control"], cleared_env())
+    sys.stdout.write(json.dumps(dict(http, step="control_http"), sort_keys=True) + "\n")
     return 0 if outcome["ok"] else 1
 
 

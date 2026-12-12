@@ -512,14 +512,7 @@ def _accepts(method: Callable[..., Any], name: str) -> bool:
 def _git_marker(cwd: str) -> Optional[str]:
     """The directory holding the ``.git`` of the work tree ``cwd`` is in, or
     None. Read from the filesystem: a run is gated before any git call."""
-    current = os.path.abspath(cwd)
-    while True:
-        if os.path.exists(os.path.join(current, ".git")):
-            return current
-        parent = os.path.dirname(current)
-        if parent == current:
-            return None
-        current = parent
+    return push_guard.work_tree_top(cwd)
 
 
 def linked_worktree(cwd: str) -> bool:
@@ -575,6 +568,41 @@ def launch_problems(
     if not problems and roles.role(role).writes:
         problems = Provider.clearance_problems(provider, role, cwd, options)
     return problems
+
+
+def writing_role(role: Optional[str]) -> bool:
+    """Whether ``role`` is a writing role (``roles.Role.writes``): the one
+    predicate that picks a writing role's gates and its pinned layer-2
+    command. False for None; ``roles.RoleError`` for an unknown role."""
+    return role is not None and bool(roles.role(role).writes)
+
+
+def sandbox_refusal(provider: "Provider", role: str) -> Optional[str]:
+    """Why ``provider`` is refused for the writing ``role`` before its
+    allowlist is asked: an adapter without :attr:`Provider.push_guard_sandbox`
+    (read from the class). None when it declares one."""
+    if getattr(type(provider), "push_guard_sandbox", False) is True:
+        return None
+    return "the %s adapter declares no push_guard_sandbox, so it is refused for the writing role %s" % (
+        provider.name,
+        role,
+    )
+
+
+def static_writing_problems(
+    provider: "Provider",
+    role: str,
+    options: Optional[Dict[str, Any]] = None,
+    extra_args: Sequence[str] = (),
+) -> List[str]:
+    """The process-free half of a writing role's gate: :func:`sandbox_refusal`,
+    then the adapter's writing-role allowlist (``writing_option_problems``).
+    No ``--help`` is read: that is :meth:`Provider.role_problems`', at the run.
+    What a seat is checked against when it is built (``config_v2``)."""
+    refusal = sandbox_refusal(provider, role)
+    if refusal:
+        return [refusal]
+    return list(provider.writing_option_problems(role, options, extra_args))
 
 
 def _gated(launch: Launch, name: str) -> Any:
@@ -1214,13 +1242,8 @@ class Provider:
         if row.capabilities.writes == roles.WRITES_THROWAWAY and not linked_worktree(cwd):
             problems.append("role %s runs only in a linked worktree, and %s is not in one" % (role, cwd))
         if row.writes:
-            if getattr(type(self), "push_guard_sandbox", False) is not True:
-                problems.append(
-                    "the %s adapter declares no push_guard_sandbox, so it is refused for the writing "
-                    "role %s" % (self.name, role)
-                )
-            else:
-                problems += self.writing_role_problems(role, options, extra_args)
+            refusal = sandbox_refusal(self, role)
+            problems += [refusal] if refusal else self.writing_role_problems(role, options, extra_args)
         return problems
 
     def writing_role_problems(
@@ -1378,10 +1401,24 @@ class Provider:
         if resume_session is not None:
             kwargs["resume_session"] = resume_session
         # Likewise the role, which ``_launch`` puts on the ``Launch``: an
-        # override of ``_launch`` from before roles runs role-less runs as it did.
-        if role is not None:
+        # override of ``_launch`` from before roles runs as it did.
+        if role is not None and self._passes_role():
             kwargs["command_kwargs"] = {"role": role}
         return self._launch(prompt, mode, cwd, **kwargs)
+
+    def _passes_role(self) -> bool:
+        """Whether :meth:`run` may hand the role to :meth:`_launch` in
+        ``command_kwargs``: the base ``_launch`` takes it out onto the
+        ``Launch``, while an override may forward ``command_kwargs`` to
+        :meth:`command_line` as they are, so there the role goes only to a
+        ``command_line`` that takes it, and only to a ``_launch`` that takes
+        ``command_kwargs`` at all. The run has been gated for its role either
+        way."""
+        if not _accepts(self._launch, "command_kwargs"):
+            return False
+        if getattr(type(self), "_launch", None) is Provider._launch:
+            return True
+        return _accepts(self.command_line, "role")
 
     def _launch(
         self,
@@ -1691,7 +1728,7 @@ class Provider:
                 self.auth_probe_prompt, MODE_REVIEW, directory, model_spec=model_spec, timeout=timeout
             )
         except Exception as exc:
-            return AuthProbe(AUTH_ERROR, describe_exception(exc))
+            return AuthProbe(AUTH_ERROR, redact(describe_exception(exc)))
         finally:
             shutil.rmtree(directory, ignore_errors=True)
         return self.classify_auth(result)
@@ -1699,18 +1736,22 @@ class Provider:
     def classify_auth(self, result: RunResult) -> AuthProbe:
         """:meth:`auth_probe`'s reading of a finished run: ``ok`` when it
         answered, ``rejected`` when its output matches
-        :attr:`auth_rejection_patterns`, ``error`` for anything else."""
+        :attr:`auth_rejection_patterns`, ``error`` for anything else.
+
+        A rejection line wins over a timeout: a CLI that printed one and then
+        hung retrying was refused. Every detail taken from the CLI's output
+        is redacted: it may echo part of a key."""
         if result.ok:
             return AuthProbe(AUTH_OK, "the CLI answered an authenticated request")
         if not result.invoked:
-            return AuthProbe(AUTH_ERROR, _last_line(result.stderr) or "the CLI was not started")
+            return AuthProbe(AUTH_ERROR, redact(_last_line(result.stderr)) or "the CLI was not started")
         for stream in (result.stderr, result.stdout, result.partial_output):
             for line in (stream or "").splitlines():
                 if any(re.search(pattern, line, re.IGNORECASE) for pattern in self.auth_rejection_patterns):
-                    return AuthProbe(AUTH_REJECTED, line.strip()[:200])
+                    return AuthProbe(AUTH_REJECTED, redact(line.strip())[:200])
         if result.timed_out or result.stalled:
             return AuthProbe(AUTH_ERROR, "the request did not finish in time")
-        last = _last_line(result.stderr) or _last_line(result.stdout)
+        last = redact(_last_line(result.stderr) or _last_line(result.stdout))
         return AuthProbe(AUTH_ERROR, "exit %d%s" % (result.exit_code, ": " + last if last else ""))
 
     # -- helpers -----------------------------------------------------------
