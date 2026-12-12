@@ -16,6 +16,7 @@ from . import PROGRAM, config_trust, instructions
 from . import optimization as opt_mod
 from .config import (
     ASK_QUESTIONS_MODES,
+    ROLES_KEY,
     STRICT_READ_ONLY_BLOCKS,
     WRITE_ROLES,
     LoadedConfig,
@@ -89,6 +90,11 @@ def read_only_raw_args(loaded: LoadedConfig) -> List[RawArgs]:
             else:
                 layer = loaded.layer_of("%s.options.args" % seat.role)
             provider_layer = loaded.layer_of(_tier_provider_path(seat.role, seat.tier, entry))
+        elif seat.kind == "v2_role":
+            # ``roles.<role>`` is {provider, model}: no raw arguments, and the
+            # provider is the file's that names it.
+            layer = "default"
+            provider_layer = loaded.layer_of([ROLES_KEY, seat.role, "provider"])
         else:
             if seat.panel == "design":
                 origin = loaded.design_reviewer_origin(seat.position)

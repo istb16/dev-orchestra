@@ -671,7 +671,10 @@ class TestValidation(IsolatedCase):
     def test_wrong_version_is_rejected(self):
         data = config_mod.default_config()
         data["version"] = 99
-        self.assertTrue(any("version must be 1" in p for p in config_mod.validate(data)))
+        self.assertIn("version must be 1 or 2 (got 99)", config_mod.validate(data))
+        for accepted in config_mod.ACCEPTED_VERSIONS:
+            data["version"] = accepted
+            self.assertEqual(config_mod.validate(data), [])
 
     def test_a_non_boolean_design_switch_is_rejected(self):
         def problems(value):
@@ -1116,7 +1119,7 @@ class TestValidateOrder(IsolatedCase):
         from orchestra import presets
 
         data = config_mod.default_config()
-        data["version"] = 2
+        data["version"] = 3  # the merged version is no file's, and is not checked
         data["preset"] = "nope"
         del data["architect"]
         data["reviewers"] = "x"
@@ -1124,13 +1127,13 @@ class TestValidateOrder(IsolatedCase):
             data[key] = 3
         problems = config_mod.validate(
             data,
-            project_layer={"preset": "quality", "reviewers_extra": 3},
+            project_layer={"version": 3, "preset": "quality", "reviewers_extra": 3},
             global_layer={"reviewers_extra": 3},
         )
         self.assertEqual(
             problems,
             [
-                "version must be 1 (got 2)",
+                "version in the project file must be 1 or 2 (got 3)",
                 "preset: unknown 'nope' (known: %s)" % ", ".join(presets.NAMES),
                 "preset: only the global file can name a preset for now",
                 "architect: missing role definition",
@@ -2143,13 +2146,15 @@ class TestPruneLayer(IsolatedCase):
 
     def test_the_default_panel_is_dropped_like_any_other_list(self):
         pruned, _ = config_mod.prune_layer(config_mod.default_config(), config_mod.default_config())
-        self.assertEqual(pruned, {"version": 1})
+        self.assertEqual(pruned, {"version": config_mod.CONFIG_VERSION})
 
     def test_version_survives_and_is_supplied(self):
         kept, _ = config_mod.prune_layer({"version": 0}, config_mod.default_config())
         self.assertEqual(kept, {"version": 0})
+        kept, _ = config_mod.prune_layer({"version": 1}, config_mod.default_config())
+        self.assertEqual(kept, {"version": 1}, "an existing file keeps its own version")
         supplied, _ = config_mod.prune_layer({}, config_mod.default_config())
-        self.assertEqual(supplied, {"version": 1})
+        self.assertEqual(supplied, {"version": 2})
 
 
 class TestPaths(IsolatedCase):

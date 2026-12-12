@@ -73,8 +73,9 @@ CARRIED: Tuple[str, ...] = ("review",)
 
 #: The modules 2.0 added to the package in T1. ``roles`` is reached from
 #: ``providers.base`` as well; ``push_guard`` is not imported by any seed until
-#: the providers are wired to it (T1 PR 2, part B).
-ADDED: Tuple[str, ...] = ("console", "worker", "roles", "push_guard")
+#: the providers are wired to it (T1 PR 2, part B). ``config_v2`` is the 2.0
+#: view of a configuration (part C), imported by no seed until T2's stages.
+ADDED: Tuple[str, ...] = ("console", "worker", "roles", "push_guard", "config_v2")
 
 
 class Unresolved(Exception):

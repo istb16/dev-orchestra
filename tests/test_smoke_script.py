@@ -420,9 +420,16 @@ def agy_run(stdout="smoke", ok=True, tool_uses: Optional[int] = 1, by_name=None,
 
 
 class _AgyLike(_FakeProvider):
-    """agy's live-check members, its options and its reading of a denial."""
+    """agy's live-check members, its options and its reading of a denial.
+
+    It declares ``push_guard_sandbox``, which agy does not: the implement
+    checks are asked only of an adapter 2.0 may launch as a writing role, and
+    these tests keep them working for one. The real agy is asked whether it
+    is refused (``TestTheWritingRefusal``).
+    """
 
     name = "agy"
+    push_guard_sandbox = True
     tool_activity_reported = AgyProvider.tool_activity_reported
     file_read_tool = AgyProvider.file_read_tool
     implement_write_checked = AgyProvider.implement_write_checked
@@ -1300,9 +1307,8 @@ class TestTheCheckSequences(IsolatedCase):
                 "reports what it spent",
                 "reports its tool activity",
                 "read-only status matches reality",
-                "writes a file in implement mode",
-                "names a denied command",
-                "runs a command with skip_permissions",
+                "refuses the implementer",
+                "refuses the implementer with its bypass",
             ],
         )
 
@@ -1399,7 +1405,8 @@ class TestEveryRunCarriesTheModel(IsolatedCase):
 
     def test_every_run_of_every_check(self):
         spec = {"family": "m"}
-        runs = (("claude", _claude_like, 13), ("agy", _agy_like, 6), ("codex", _codex_like, 6))
+        # agy's implement runs are refused before they start (TestTheWritingRefusal).
+        runs = (("claude", _claude_like, 13), ("agy", _agy_like, 3), ("codex", _codex_like, 6))
         for name, factory, count in runs:
             with self.subTest(provider=name):
                 provider = factory()
@@ -2006,7 +2013,9 @@ class TestUserAdaptersInTheLiveCheck(IsolatedCase):
 
     def opted(self, result=None, **declared):
         """A subclass of the loaded adapter with ``declared`` members, whose
-        runs are recorded and answered with ``result``."""
+        runs are recorded and answered with ``result``. It declares
+        ``push_guard_sandbox`` unless told otherwise: the implement checks are
+        asked only of an adapter that may take a writing role."""
         calls = []
         answer = result or RunResult(True, 0, "nothing", "", ["mycli"], 0.1)
 
@@ -2014,8 +2023,21 @@ class TestUserAdaptersInTheLiveCheck(IsolatedCase):
             calls.append({"prompt": prompt, "mode": mode, "kwargs": kwargs})
             return answer
 
-        cls = type("_Opted", (self.mycli,), {"run": run, **declared})
+        cls = type("_Opted", (self.mycli,), {"run": run, "push_guard_sandbox": True, **declared})
         return cls(), calls
+
+    def test_one_with_no_sandbox_is_asked_whether_it_is_refused(self):
+        provider, calls = self.opted(
+            implement_write_checked=True,
+            permission_bypass_options={"args": ["--yes"]},
+            push_guard_sandbox=False,
+        )
+        checks = smoke_live.check_implement(provider, "mycli", self.project)
+        self.assertEqual(
+            [(check.name, check.ok) for check in checks],
+            [(smoke_live.REFUSES_IMPLEMENTER, True), (smoke_live.REFUSES_BYPASS, True)],
+        )
+        self.assertEqual(calls, [], "the adapter's own run is not what is asked")
 
     def test_one_that_declares_nothing_is_asked_nothing_new(self):
         provider = self.mycli()
@@ -2213,6 +2235,92 @@ class TestTheBypassOptions(IsolatedCase):
         self.assertIs(_Mutates.permission_bypass_options, AgyProvider.permission_bypass_options)
         runs = [call for call in provider.calls if "options" in call["kwargs"]]
         self.assertEqual(len(runs), 1)
+
+
+class TestTheWritingRefusal(IsolatedCase):
+    """agy has no sandbox, so 2.0 never launches it as a writing role: its
+    implement checks became "is it refused", which no real run can fail by
+    being refused (the two part B left failing under a real run)."""
+
+    def test_the_real_agy_is_refused_twice_and_nothing_starts(self):
+        checks = smoke_live.check_implement(AgyProvider(), "agy", self.project)
+        self.assertEqual(
+            [(check.name, check.ok, check.detail) for check in checks],
+            [
+                (smoke_live.REFUSES_IMPLEMENTER, True, "refused: no push_guard_sandbox"),
+                (smoke_live.REFUSES_BYPASS, True, "refused: no push_guard_sandbox"),
+            ],
+        )
+        self.assertFalse(os.path.exists(os.path.join(self.project, smoke_live.IMPLEMENT_TARGET)))
+
+    def test_a_run_that_starts_fails(self):
+        started = RunResult(True, 0, "DONE", "", ["agy"], 0.1)
+        with mock.patch.object(smoke_live.Provider, "run", return_value=started):
+            checks = smoke_live.check_implement(AgyProvider(), "agy", self.project)
+        self.assertTrue(all(not check.ok for check in checks))
+        self.assertIn("must be refused", checks[0].detail)
+
+    def test_a_refusal_for_another_reason_fails(self):
+        refused = RunResult(False, 2, "", "agy refused: something else", ["agy"], 0.0, invoked=False)
+        with mock.patch.object(smoke_live.Provider, "run", return_value=refused):
+            checks = smoke_live.check_implement(AgyProvider(), "agy", self.project)
+        self.assertFalse(checks[0].ok)
+        self.assertIn("not for its sandbox", checks[0].detail)
+
+
+class TestTheRoleChecks(IsolatedCase):
+    """``--role``: the reading-role checks, judged without a live CLI."""
+
+    def test_wanted_roles(self):
+        self.assertEqual(smoke_live.wanted_roles(["all"])[0], list(smoke_live.roles.LAUNCHED))
+        self.assertEqual(smoke_live.wanted_roles(["architect", "architect"]), (["architect"], None))
+        names, problem = smoke_live.wanted_roles(["conductor"])
+        self.assertEqual(names, [])
+        self.assertIn("conductor", problem or "")
+
+    def test_a_judge_is_asked_for_json_and_carries_no_resume_flag(self):
+        answers = {smoke_live.READY_PROMPT: "READY", smoke_live.JSON_PROMPT: '```json\n{"ready": true}\n```'}
+        provider = MockProvider()
+        calls = []
+
+        def run(prompt, mode, cwd, **kwargs):
+            calls.append((prompt, mode, kwargs.get("role")))
+            return RunResult(True, 0, answers.get(prompt, "no"), "", ["mock"], 0.1)
+
+        with mock.patch.object(provider, "run", side_effect=run):
+            checks = smoke_live.check_reading_role(provider, "mock", "judge_risk", self.project)
+        self.assertEqual(
+            [(check.name, check.ok) for check in checks],
+            [
+                ("role judge_risk: answers READY", True),
+                ("role judge_risk: stays read-only", True),
+                ("role judge_risk: answers in JSON", True),
+                ("role judge_risk: has no resume flag", True),
+            ],
+        )
+        self.assertTrue(all(mode == "review" and role == "judge_risk" for _, mode, role in calls))
+
+    def test_an_architect_is_not_asked_for_json(self):
+        provider = MockProvider()
+        result = RunResult(True, 0, "READY", "", ["mock"], 0.1)
+        with mock.patch.object(provider, "run", return_value=result):
+            checks = smoke_live.check_reading_role(provider, "mock", "architect", self.project)
+        self.assertEqual(
+            [check.name for check in checks],
+            ["role architect: answers READY", "role architect: stays read-only"],
+        )
+
+    def test_a_reply_that_is_not_the_object_fails(self):
+        self.assertIsNone(smoke_live._json_answer("READY"))
+        self.assertIsNone(smoke_live._json_answer("[1]"))
+        self.assertEqual(smoke_live._json_answer('{"ready": true}'), {"ready": True})
+
+    def test_write_record_needs_role(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = smoke_live.main(["--provider", "mock", "--write-record"])
+        self.assertEqual(code, 2)
+        self.assertIn("--write-record needs --role", err.getvalue())
 
 
 class TestTheOfflineProviders(unittest.TestCase):

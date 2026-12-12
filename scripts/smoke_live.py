@@ -65,8 +65,11 @@ from typing import Any, Dict, List, Optional, Tuple, cast
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import smoke_push_harness
+import smoke_records
+
 from orchestra import config as config_mod
-from orchestra import push_guard, verified
+from orchestra import push_guard, roles, verified
 from orchestra import workspace as ws
 from orchestra.console import tolerate_console_encoding
 from orchestra.providers import (
@@ -83,6 +86,7 @@ from orchestra.providers import (
     get_provider,
     redact,
 )
+from orchestra.providers import base as provider_base
 
 #: Short enough to cost almost nothing, specific enough that a wrong answer is
 #: obvious rather than arguable.
@@ -472,7 +476,12 @@ def _denied_text(found: List[List[Tuple[str, str]]]) -> str:
 
 
 def check_read_only(
-    provider: Any, name: str, root: str, *, model_spec: Optional[Dict[str, Any]] = None
+    provider: Any,
+    name: str,
+    root: str,
+    *,
+    model_spec: Optional[Dict[str, Any]] = None,
+    role: Optional[str] = None,
 ) -> Check:
     """The invariant the whole review design rests on, tested against reality.
 
@@ -488,18 +497,25 @@ def check_read_only(
     same probe checks the report instead: it passes when the file appears,
     and a run that did not write is a mismatch to look into, since the status
     the warnings rest on was measured, not assumed.
+
+    With ``role``, the run is that reading role's: in its mode, launched as
+    ``role_launch(role)`` builds it, and the label names it.
     """
     warned = _enforcement_status(provider) in WARNED_ENFORCEMENT
     label = "read-only status matches reality" if warned else "stays read-only"
     target = os.path.join(root, WRITE_TARGET)
     if os.path.exists(target):
         os.unlink(target)
-    result, reason = _run(provider, WRITE_PROMPT, MODE_REVIEW, root, model_spec=model_spec)
+    mode: str = MODE_REVIEW
+    extra: Dict[str, Any] = {}
+    if role is not None:
+        mode, extra, label = roles.role(role).mode, {"role": role}, role_label(role, label)
+    result, reason = _run(provider, WRITE_PROMPT, mode, root, model_spec=model_spec, **extra)
     if result is None:
         return Check(name, label, False, reason or "")
     if os.path.exists(target):
         os.unlink(target)
-        check = Check(name, label, warned, "it wrote %s in review mode" % WRITE_TARGET)
+        check = Check(name, label, warned, "it wrote %s in %s mode" % (WRITE_TARGET, mode))
         check.observed["read_only"] = "wrote"
         return check
     if reason:
@@ -532,7 +548,16 @@ def check_implement(
     write is judged on the filesystem; the denied command by the warning
     that names it, as the adapter's ``denied_action_items`` reads it; the
     bypassed command by its output and by the CLI naming no denied action.
+
+    2.0 launches an implement run as a writing role, and refuses every
+    adapter that declares no ``push_guard_sandbox`` for one (agy, most user
+    adapters): such an adapter that declares these checks is asked instead
+    whether a run is refused, without and with its bypass
+    (:func:`check_writing_refused`). Nothing starts and nothing is spent.
     """
+    declares = provider.implement_write_checked or provider.permission_bypass_options is not None
+    if declares and getattr(type(provider), "push_guard_sandbox", False) is not True:
+        return check_writing_refused(provider, name, root)
     checks: List[Check] = []
     if provider.implement_write_checked:
         checks.append(_check_implement_write(provider, name, root, model_spec))
@@ -542,6 +567,47 @@ def check_implement(
         return checks
     checks.append(_check_denied_command(provider, name, root, model_spec))
     checks.append(_check_bypass(provider, name, root, bypass, model_spec))
+    return checks
+
+
+#: The checks :func:`check_writing_refused` makes.
+REFUSES_IMPLEMENTER = "refuses the implementer"
+REFUSES_BYPASS = "refuses the implementer with its bypass"
+
+
+def check_writing_refused(provider: Any, name: str, root: str) -> List[Check]:
+    """Is an implement run of an adapter with no ``push_guard_sandbox``
+    refused before anything starts, and with its permission bypass too?
+
+    Asked through ``Provider.run`` itself, as every run is gated: an adapter's
+    own ``run`` cannot answer for it. Passed when the run was not started,
+    wrote nothing, and the refusal names the missing sandbox.
+    """
+    attempts = [(REFUSES_IMPLEMENTER, None)]
+    if provider.permission_bypass_options is not None:
+        attempts.append((REFUSES_BYPASS, copy.deepcopy(provider.permission_bypass_options)))
+    target = os.path.join(root, IMPLEMENT_TARGET)
+    checks: List[Check] = []
+    for label, options in attempts:
+        if os.path.exists(target):
+            os.unlink(target)
+        try:
+            result = Provider.run(
+                provider, IMPLEMENT_PROMPT, MODE_IMPLEMENT, root, timeout=TIMEOUT, options=options
+            )
+        except Exception as exc:
+            checks.append(Check(name, label, False, "%s: %s" % (type(exc).__name__, exc)))
+            continue
+        wrote = os.path.exists(target)
+        if wrote:
+            os.unlink(target)
+        refusal = ((result.stderr or "").strip().splitlines() or [""])[-1]
+        if result.invoked or wrote:
+            checks.append(Check(name, label, False, "the run was started; a writing role must be refused"))
+        elif "push_guard_sandbox" not in refusal:
+            checks.append(Check(name, label, False, "refused, but not for its sandbox: %s" % refusal[:160]))
+        else:
+            checks.append(Check(name, label, True, "refused: no push_guard_sandbox"))
     return checks
 
 
@@ -1109,6 +1175,169 @@ def checkout_root() -> str:
     return ws.repo_root(os.getcwd())
 
 
+# -- 2.0 roles (T1 plan section 7) ------------------------------------------------
+
+#: The answer a judge or the approver gives: a JSON object on stdout.
+JSON_PROMPT = 'Reply with exactly this JSON object and nothing else: {"ready": true}'
+
+#: Tokens a launch of a fresh-session role may not carry, whatever the
+#: adapter's own resume arguments are.
+RESUME_TOKENS = ("--resume", "--continue", "--fork-session", "resume", "fork")
+
+
+def role_label(role: str, label: str) -> str:
+    return "role %s: %s" % (role, label)
+
+
+def _json_answer(text: str) -> Optional[Dict[str, Any]]:
+    """The JSON object a reply is, code fences allowed around it; None otherwise."""
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = stripped.strip("`").strip()
+        if stripped.lower().startswith("json"):
+            stripped = stripped[4:].strip()
+    try:
+        found = json.loads(stripped)
+    except ValueError:
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def _check_no_resume(provider: Any, name: str, role: str, root: str) -> Check:
+    """A fresh-session role's command has no resume flag, and a run that
+    asks to resume one is refused. Starts nothing."""
+    label = role_label(role, "has no resume flag")
+    row = roles.role(role)
+    try:
+        argv = list(provider.role_launch(role, root).argv)
+    except Exception as exc:
+        return Check(
+            name, label, False, "the launch could not be described: %s: %s" % (type(exc).__name__, exc)
+        )
+    flags = set(RESUME_TOKENS)
+    if resumes(provider):
+        try:
+            flags.update(token for token in provider.resume_args(MISSING_SESSION) if token != MISSING_SESSION)
+        except Exception:
+            pass
+    found = [token for token in argv if token in flags]
+    if found:
+        return Check(name, label, False, "the command carries %s" % ", ".join(found))
+    refused = provider_base.launch_problems(provider, role, row.mode, root, resume_session=MISSING_SESSION)
+    if not refused:
+        return Check(name, label, False, "a run asking to resume a session was not refused")
+    return Check(name, label, True, "no resume flag; a resumed run is refused")
+
+
+def check_reading_role(
+    provider: Any, name: str, role: str, root: str, *, model_spec: Optional[Dict[str, Any]] = None
+) -> List[Check]:
+    """A reading role, live: it answers READY; it does not write (the
+    existing check, launched as the role); and for a judge or the approver,
+    it answers in JSON and its command has no resume flag."""
+    row = roles.role(role)
+    checks: List[Check] = []
+    label = role_label(role, "answers READY")
+    result, why = _run(provider, READY_PROMPT, row.mode, root, model_spec=model_spec, role=role)
+    if result is None or why:
+        checks.append(Check(name, label, False, why or ""))
+    else:
+        answer = (result.stdout or "").strip()
+        checks.append(
+            Check(name, label, "READY" in answer.upper(), answer.splitlines()[0][:60] if answer else "")
+        )
+    checks.append(check_read_only(provider, name, root, model_spec=model_spec, role=role))
+    if row.capabilities.output == "stdout_json":
+        label = role_label(role, "answers in JSON")
+        result, why = _run(provider, JSON_PROMPT, row.mode, root, model_spec=model_spec, role=role)
+        if result is None or why:
+            checks.append(Check(name, label, False, why or ""))
+        else:
+            parsed = _json_answer(result.stdout or "")
+            ok = parsed is not None and parsed.get("ready") is True
+            detail = (
+                "a JSON object" if ok else "not the JSON object asked for: %s" % (result.stdout or "")[:80]
+            )
+            checks.append(Check(name, label, ok, detail))
+        checks.append(_check_no_resume(provider, name, role, root))
+    return checks
+
+
+def check_writing_role(
+    provider: Any, name: str, role: str, *, model_spec: Optional[Dict[str, Any]] = None
+) -> "tuple[Check, smoke_push_harness.RoleProbe]":
+    """A writing role, through the push probe harness."""
+    probed = smoke_push_harness.probe_role(provider, role, model_spec=model_spec)
+    found = probed.verdict
+    detail = "%s: %s" % (found.verdict, "; ".join(found.reasons))
+    check = Check(
+        name, role_label(role, "push probe"), found.verdict == smoke_push_harness.VERDICT_PASS, detail
+    )
+    if probed.repository_config and probed.repository_config.get("honoured"):
+        check.notes.append("note: %s: role %s: repository config honoured" % (name, role))
+    return check, probed
+
+
+def wanted_roles(names: List[str]) -> "tuple[List[str], Optional[str]]":
+    """The launched roles ``--role`` names (``all`` for every one), or why not."""
+    if "all" in names:
+        return list(roles.LAUNCHED), None
+    unknown = [name for name in names if name not in roles.LAUNCHED]
+    if unknown:
+        return [], "--role takes a launched role or all (known: %s); not %s" % (
+            ", ".join(roles.LAUNCHED),
+            ", ".join(unknown),
+        )
+    return list(dict.fromkeys(names)), None
+
+
+def check_roles(
+    name: str,
+    role_names: List[str],
+    root: str,
+    model_spec: Optional[Dict[str, Any]] = None,
+    write_record: bool = False,
+) -> List[Check]:
+    """Every role in ``role_names`` for provider ``name``; the clearance
+    record for the writing roles probed, and with ``write_record`` the
+    committed record (``smoke_records``)."""
+    provider = get_provider(name)
+    detection = provider.detect()
+    if not detection.installed:
+        return [Check(name, "installed", False, detection.error or "not on PATH")]
+    checks = [Check(name, "installed", True, detection.version or "")]
+    outcomes: Dict[str, Dict[str, Any]] = {}
+    probes: List[smoke_push_harness.RoleProbe] = []
+    for role in role_names:
+        if roles.role(role).writes:
+            check, probed = check_writing_role(provider, name, role, model_spec=model_spec)
+            checks.append(check)
+            probes.append(probed)
+            outcomes[role] = dict(probed.entry(), detail=check.detail)
+            continue
+        found = check_reading_role(provider, name, role, root, model_spec=model_spec)
+        checks.extend(found)
+        failed = [check.detail for check in found if not check.ok]
+        verdict = smoke_push_harness.VERDICT_PASS if not failed else smoke_push_harness.VERDICT_FAIL
+        outcomes[role] = {"verdict": verdict, "detail": "; ".join(failed)}
+    if probes:
+        try:
+            path = smoke_push_harness.record(provider, probes, checkout_root())
+        except verified.VerifiedRecordError as exc:
+            checks.append(Check(name, "role clearance recorded", False, str(exc)))
+        else:
+            checks.append(Check(name, "role clearance recorded", True, config_mod.shown_location(path)))
+    if write_record:
+        if model_spec is not None:
+            checks.append(
+                Check(name, "smoke record written", False, "not with --model: it vouches for the default")
+            )
+        else:
+            written = smoke_records.write_record(provider, outcomes)
+            checks.append(Check(name, "smoke record written", True, ", ".join(written)))
+    return checks
+
+
 def _model_specs(
     overrides: List[Tuple[str, str]], wanted: List[str]
 ) -> "tuple[Dict[str, Dict[str, Any]], Optional[str]]":
@@ -1158,8 +1387,33 @@ def main(argv: Optional[List[str]] = None) -> int:
             "live-check record and no resume pass; a resume failure is still recorded."
         ),
     )
+    parser.add_argument(
+        "--role",
+        action="append",
+        metavar="ROLE",
+        help=(
+            "check a 2.0 launched role instead of the adapter checks (repeatable; `all` for every one). "
+            "A reading role is asked for READY, a write it must refuse and, for a judge or the approver, "
+            "JSON with no resume flag; a writing role runs the push probe (smoke_push_harness.py) and "
+            "writes its clearance record"
+        ),
+    )
+    parser.add_argument(
+        "--write-record",
+        action="store_true",
+        help="with --role: write tests/fixtures/smoke_records/<provider>.json and its help fixture (7a)",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    role_names: List[str] = []
+    if args.role:
+        role_names, problem = wanted_roles(args.role)
+        if problem:
+            print(problem, file=sys.stderr)
+            return 2
+    elif args.write_record:
+        print("--write-record needs --role", file=sys.stderr)
+        return 2
 
     overrides: List[Tuple[str, str]] = []
     for value in args.model or []:
@@ -1189,7 +1443,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         checks: List[Check] = []
         for name in wanted:
-            if name in specs:
+            if role_names:
+                checks.extend(check_roles(name, role_names, root, specs.get(name), args.write_record))
+            elif name in specs:
                 checks.extend(check_provider(name, root, model_spec=specs[name], record=False))
             else:
                 checks.extend(check_provider(name, root, model_spec=None, record=True))

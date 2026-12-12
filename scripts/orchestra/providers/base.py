@@ -1229,7 +1229,16 @@ class Provider:
         """Layer 2 for a writing role: what this adapter refuses in the
         role's options and raw arguments, and the flags its CLI must
         advertise. Asked only of an adapter with :attr:`push_guard_sandbox`;
-        nothing here, which a sandboxing adapter overrides."""
+        here only :meth:`writing_option_problems`, which a sandboxing adapter
+        extends with the flags its ``--help`` must list."""
+        return self.writing_option_problems(role, options, extra_args)
+
+    def writing_option_problems(
+        self, role: str, options: Optional[Dict[str, Any]] = None, extra_args: Sequence[str] = ()
+    ) -> List[str]:
+        """The writing-role allowlist alone: what this adapter refuses in the
+        role's options and raw arguments. Starts no process, so a seat is
+        checked against it when it is built (``config_v2``). Nothing here."""
         return []
 
     def role_options(self, role: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

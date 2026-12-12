@@ -807,7 +807,8 @@ class TestUserAdaptersInPresets(IsolatedCase):
 
 class TestWithPreset(unittest.TestCase):
     def test_a_fresh_layer_is_only_the_name(self):
-        self.assertEqual(presets.with_preset(None, "fast"), {"version": 1, "preset": "fast"})
+        # A new file is stamped with the version writers write (2 from T1 PR 2).
+        self.assertEqual(presets.with_preset(None, "fast"), {"version": 2, "preset": "fast"})
 
     def test_what_a_preset_governs_goes_and_the_rest_stays(self):
         layer = {

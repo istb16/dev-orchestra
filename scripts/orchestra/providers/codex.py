@@ -370,6 +370,12 @@ class CodexProvider(Provider):
             missing = [flag for flag in _WRITING_FLAGS if not _advertises(text, flag)]
             if missing:
                 problems.append("codex exec fork --help does not list %s" % ", ".join(missing))
+        return problems + self.writing_option_problems(role, options, extra_args)
+
+    def writing_option_problems(
+        self, role: str, options: Optional[Dict[str, Any]] = None, extra_args: Sequence[str] = ()
+    ) -> List[str]:
+        problems: List[str] = []
         for key, value in (options or {}).items():
             if key == "args":
                 problems += [

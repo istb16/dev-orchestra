@@ -76,6 +76,7 @@ class TestEachModuleImportsAlone(unittest.TestCase):
         self.assertIn("orchestra.worker", kept_modules())
         self.assertIn("orchestra.roles", kept_modules())
         self.assertIn("orchestra.push_guard", kept_modules())
+        self.assertIn("orchestra.config_v2", kept_modules())
 
 
 def _add_tests() -> None:

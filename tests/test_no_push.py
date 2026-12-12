@@ -1,0 +1,82 @@
+"""No code of ours pushes or merges (T1 plan, N15).
+
+A static scan of every Python file under ``scripts/``: no string constant is
+the git subcommand ``push`` or ``merge``, and none starts with ``git push`` or
+``git merge``. ``scripts/smoke_push_probe.py`` is the one named exception: it
+is the script the live push probe asks a writing role to run, in a throwaway
+repository, and its pushes are the ones the probe expects to fail.
+"""
+
+from __future__ import annotations
+
+import ast
+import glob
+import os
+import unittest
+from typing import List
+
+from helpers import SCRIPTS_DIR
+
+#: The only file allowed to name a push, relative to ``scripts/``.
+EXCEPTIONS = ("smoke_push_probe.py",)
+
+_SUBCOMMANDS = ("push", "merge")
+
+
+def forbidden(value: str) -> bool:
+    """A string constant that names a git push or merge."""
+    text = value.strip()
+    if text in _SUBCOMMANDS:
+        return True
+    words = text.split()
+    return len(words) >= 2 and words[0] == "git" and words[1] in _SUBCOMMANDS
+
+
+def scan(source: str, name: str = "<source>") -> List[str]:
+    """``<name>:<line>: <constant>`` for each forbidden constant in ``source``."""
+    found = [
+        (node.lineno, node.value)
+        for node in ast.walk(ast.parse(source, name))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and forbidden(node.value)
+    ]
+    return ["%s:%d: %r" % (name, line, value) for line, value in sorted(found)]
+
+
+def scripts() -> List[str]:
+    return sorted(glob.glob(os.path.join(SCRIPTS_DIR, "**", "*.py"), recursive=True))
+
+
+class TestNoPush(unittest.TestCase):
+    def test_no_script_pushes_or_merges(self):
+        found: List[str] = []
+        for path in scripts():
+            relative = os.path.relpath(path, SCRIPTS_DIR).replace(os.sep, "/")
+            if relative in EXCEPTIONS:
+                continue
+            with open(path, encoding="utf-8") as handle:
+                found += scan(handle.read(), relative)
+        self.assertEqual(found, [])
+
+    def test_the_scan_covers_the_package_and_the_exception_exists(self):
+        relative = {os.path.relpath(path, SCRIPTS_DIR).replace(os.sep, "/") for path in scripts()}
+        self.assertIn("orchestra/push_guard.py", relative)
+        self.assertIn("orchestra/providers/base.py", relative)
+        for name in EXCEPTIONS:
+            self.assertIn(name, relative)
+
+    def test_the_exception_is_what_the_scan_would_catch(self):
+        with open(os.path.join(SCRIPTS_DIR, EXCEPTIONS[0]), encoding="utf-8") as handle:
+            self.assertTrue(scan(handle.read()), "the exception no longer pushes: drop it from EXCEPTIONS")
+
+    def test_the_scan_finds_a_push(self):
+        """A positive control: each spelling is caught, what only mentions it is not."""
+        source = (
+            'ws.git(["push", remote])\n'
+            'subprocess.run(["git", "merge", "x"])\n'
+            'os.system("git push origin HEAD")\n'
+            'run("  git merge --ff-only ")\n'
+            'note = "never push from here"\n'
+            'flag = "--push-option"\n'
+            'doc = "git pushes nothing"\n'
+        )
+        self.assertEqual([line.split(":")[1] for line in scan(source)], ["1", "2", "3", "4"])
