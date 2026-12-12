@@ -239,6 +239,9 @@ class TestHardenedCliGit(RepoCase):
         environ = mock.patch.dict(os.environ)
         environ.start()
         self.addCleanup(environ.stop)
+        # Unhardened to begin with, whatever ran before in this process.
+        for name in [name for name in os.environ if name.upper().startswith("GIT_CONFIG_")]:
+            del os.environ[name]
         for name in ("GIT_PAGER", "GIT_EXTERNAL_DIFF"):
             os.environ.pop(name, None)
 
@@ -309,15 +312,62 @@ class TestHardenedCliGit(RepoCase):
         self.assertNotEqual(out.strip(), "planted-askpass")
         self.assertFalse(os.path.exists(out.strip()))
 
-    # -- part B: these need `--no-ext-diff --no-textconv` in workspace.git --
+    # -- `--no-ext-diff --no-textconv` in workspace.git ------------------
 
-    @unittest.skip("part B: workspace.git adds --no-ext-diff --no-textconv to diff, show and log")
     def test_a_planted_diff_external(self):
         """``diff.external`` in the repository's config does not run on ``ws.git(["diff"])``."""
+        self.run_git("config", "diff.external", self.script(os.path.join(self.tmp, "external.sh")))
+        self.write("README.md", "changed\n")
+        git("diff", cwd=self.repo)
+        self.assertTrue(self.ran(), "the planted external diff did not run unhardened")
+        self.harden()
+        for args in (["diff"], ["diff", "--stat"], ["-c", "color.ui=never", "diff"]):
+            code, _, err = ws.git(args, self.repo)
+            self.assertEqual(code, 0, err)
+            self.assertFalse(self.ran(), args)
+        code, out, err = ws.git_bytes(["diff"], self.repo)
+        self.assertEqual(code, 0, err)
+        self.assertIn(b"changed", out)
+        self.assertFalse(self.ran())
 
-    @unittest.skip("part B: workspace.git adds --no-ext-diff --no-textconv to diff, show and log")
     def test_a_planted_textconv_driver(self):
         """A ``diff.<driver>.textconv`` named by ``.gitattributes`` does not run."""
+        self.write(".gitattributes", "*.txt diff=planted\n")
+        self.write("a.txt", "one\n")
+        self.run_git("add", "-A")
+        self.run_git("commit", "-q", "-m", "a")
+        self.write("a.txt", "two\n")
+        self.run_git("commit", "-q", "-am", "b")
+        self.write("a.txt", "three\n")
+        self.run_git("config", "diff.planted.textconv", self.script(os.path.join(self.tmp, "conv.sh")))
+        for control in (["diff"], ["show", "HEAD"], ["log", "-p", "-1"]):
+            git(*control, cwd=self.repo)
+            self.assertTrue(self.ran(), "the planted textconv did not run unhardened: %s" % control)
+        self.harden()
+        for args in (["diff"], ["show", "HEAD"], ["log", "-p", "-1"]):
+            code, out, err = ws.git(args, self.repo)
+            self.assertEqual(code, 0, err)
+            self.assertFalse(self.ran(), args)
+            self.assertIn("three" if args == ["diff"] else "two", out)
+
+
+class TestDiffingArguments(unittest.TestCase):
+    """Where ``workspace.git`` puts ``--no-ext-diff --no-textconv``."""
+
+    def test_after_diff_show_and_log_only(self):
+        cases = [
+            (["diff", "--stat"], ["diff", "--no-ext-diff", "--no-textconv", "--stat"]),
+            (["show", "HEAD:a"], ["show", "--no-ext-diff", "--no-textconv", "HEAD:a"]),
+            (["log", "-1"], ["log", "--no-ext-diff", "--no-textconv", "-1"]),
+            (["-C", "x", "diff"], ["-C", "x", "diff", "--no-ext-diff", "--no-textconv"]),
+            (["-c", "a=b", "--no-pager", "log"], ["-c", "a=b", "--no-pager", "log", *ws.NO_DIFF_DRIVERS]),
+            (["status", "diff"], ["status", "diff"]),
+            (["diff-tree", "HEAD"], ["diff-tree", "HEAD"]),
+            ([], []),
+        ]
+        for args, expected in cases:
+            with self.subTest(args=args):
+                self.assertEqual(ws._hardened_args(args), expected)
 
 
 if __name__ == "__main__":

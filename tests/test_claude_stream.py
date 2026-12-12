@@ -713,7 +713,12 @@ class TestRecordedRuns(IsolatedCase):
 
     def run_recording(self, mode, stdout, exit_code=0, stderr="", resume_session=None):
         executed = _Execute(self, stdout, exit_code, stderr)
-        result = self.provider.run("prompt", mode, self.project, resume_session=resume_session)
+        if mode == base.MODE_IMPLEMENT:
+            # A role-less launch past ``run``'s gates: an implement run through
+            # ``run`` is the implementer, held to the push guard (test_push_guard_roles).
+            result = self.provider._launch("prompt", mode, self.project)
+        else:
+            result = self.provider.run("prompt", mode, self.project, resume_session=resume_session)
         self.assertTrue(result.invoked)
         self.assertEqual(len(executed.commands), 1)
         return result

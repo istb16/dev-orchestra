@@ -66,7 +66,7 @@ from typing import Any, Dict, List, Optional, Tuple, cast
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from orchestra import config as config_mod
-from orchestra import verified
+from orchestra import push_guard, verified
 from orchestra import workspace as ws
 from orchestra.console import tolerate_console_encoding
 from orchestra.providers import (
@@ -1142,6 +1142,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     # The checks spend tokens before anything is printed, so a detail the
     # console cannot encode must not throw the finished run away.
     tolerate_console_encoding()
+    # Before any git call: the throwaway repositories a check makes are ones
+    # an agent wrote to.
+    push_guard.harden_cli_git_env()
     parser = argparse.ArgumentParser(description=cast(str, __doc__).splitlines()[0])
     parser.add_argument("--provider", action="append", help="only this provider (repeatable)")
     parser.add_argument(

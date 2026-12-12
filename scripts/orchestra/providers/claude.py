@@ -62,21 +62,38 @@ ships with the adapter, and ``scripts/smoke_live.py`` records the versions it
 checked on this machine (:mod:`orchestra.verified`). A version in neither
 is resumed only when it is newer than one that is, and this machine recorded
 no failure it has not since passed.
+
+Writing roles (2.0's implementer and fixer, T1 plan section 6) are held to
+layer 2 of the push guard: ``--permission-mode acceptEdits``, the 1.x write
+tools through ``--tools`` and ``--strict-mcp-config``, ``--restricted`` (no
+user, project or local settings, so no repository hooks), and a settings file
+of the adapter's own through ``--settings``, written per launch in a
+temporary directory and removed afterwards: Bash sandboxed, no network
+allowance, no unsandboxed fallback. The first four are used by 1.x;
+``--settings`` is **unconfirmed** -- it is used only when ``claude --help``
+lists it, a writing role is refused otherwise, and the live probe decides
+whether it still takes effect under ``--restricted``. Only ``output_format``,
+``idle_timeout``, ``permission_mode: acceptEdits`` and a ``tools`` list
+within the default write tools may be set; raw arguments are refused.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
-from typing import Any, Dict, List, Optional, Sequence, cast
+import shutil
+import tempfile
+from typing import Any, Callable, Dict, List, Optional, Sequence, cast
 
-from .. import activity
+from .. import activity, roles
 from ..execution import ExecOutcome
 from .base import (
     MODE_IMPLEMENT,
     READ_ONLY_MODES,
     SESSION_ID_RE,
     TOOL_ACTIVITY_OUTPUT,
+    Launch,
     ModelCandidate,
     ModelResolutionError,
     Provider,
@@ -128,6 +145,44 @@ _MISSING_SESSION = "No conversation found with session ID: "
 _PARTIAL_MESSAGES_FLAG = "--include-partial-messages"
 _CHOICES_RE = re.compile(r'"([A-Za-z]+)"')
 _NO_PATH = "has no path after it"
+
+#: The credential variables :meth:`ClaudeProvider.auth_status` checks, which
+#: layer 1 of the push guard keeps.
+_AUTH_ENV = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN")
+
+#: The permission mode a writing role runs under; nothing else is accepted.
+_WRITING_PERMISSION_MODE = "acceptEdits"
+#: Flags ``claude --help`` must list before a writing role runs. Used by 1.x.
+_WRITING_FLAGS = ("--permission-mode", "--tools", "--strict-mcp-config", "--restricted")
+#: The same, for the flags no 1.x run used: listed in ``--help`` or refused,
+#: and proved by the live probe.
+_UNCONFIRMED_WRITING_FLAGS = ("--settings",)
+#: The option keys a writing role may set.
+_WRITING_OPTION_KEYS = ("output_format", "idle_timeout", "permission_mode", "tools")
+#: The settings file a writing role is given: Bash sandboxed with no network
+#: allowance and no unsandboxed fallback, web tools denied, no hooks. The
+#: keys are **unconfirmed**; the live probe decides whether they hold.
+WRITING_SETTINGS: Dict[str, Any] = {
+    "sandbox": {
+        "enabled": True,
+        "autoAllowBashIfSandboxed": True,
+        "allowUnsandboxedCommands": False,
+        "network": {"allowedDomains": [], "allowLocalBinding": False, "allowUnixSockets": []},
+    },
+    "permissions": {"deny": ["WebFetch", "WebSearch"]},
+    "disableAllHooks": True,
+}
+_SETTINGS_NAME = "settings.json"
+#: How the CLI says a credential was refused (best known wording; a miss
+#: reports ``error``, never ``ok``).
+_AUTH_REJECTIONS = (
+    r"invalid api key",
+    r"please run /login",
+    r"authentication_error",
+    r"oauth token (has )?expired",
+    r"not logged in",
+    r"\b401\b",
+)
 
 #: Versions whose resumed sessions were measured to stay read-only, by the
 #: checks smoke_live.py runs. Keyed by the first line of `claude --version`.
@@ -502,6 +557,12 @@ class ClaudeProvider(Provider):
     repository_hooks_file = ".claude/settings.json"
     tool_activity_reported = TOOL_ACTIVITY_OUTPUT
 
+    # The push guard (base.py, "roles and the push guard").
+    push_guard_sandbox = True
+    auth_env = _AUTH_ENV
+    auth_probe_family = "haiku"
+    auth_rejection_patterns = _AUTH_REJECTIONS
+
     def read_only_widening_args(self, directory: str) -> List[str]:
         return ["--add-dir", directory]
 
@@ -527,7 +588,7 @@ class ClaudeProvider(Provider):
         return None
 
     def auth_status(self) -> "tuple[str, str]":
-        for variable in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"):
+        for variable in _AUTH_ENV:
             if os.environ.get(variable):
                 return "present", "%s is set in the environment" % variable
         store = os.path.join(os.path.expanduser("~"), ".claude", ".credentials.json")
@@ -826,6 +887,8 @@ class ClaudeProvider(Provider):
         cwd: str,
         extra_args: Sequence[str] = (),
         options: Optional[Dict[str, Any]] = None,
+        role: Optional[str] = None,
+        settings_file: Optional[str] = None,
     ) -> List[str]:
         options = options or {}
         output_format = self._output_format(options)
@@ -840,6 +903,24 @@ class ClaudeProvider(Provider):
                 command.append(_PARTIAL_MESSAGES_FLAG)
         if resolved.argument:
             command += ["--model", resolved.argument]
+        if _writing(role):
+            # Layer 2, pinned. ``run`` has refused every raw argument and
+            # every option outside the allowlist; ``--tools`` takes several
+            # values, so the boolean flag after it closes the list.
+            if not settings_file:
+                raise ValueError("claude: a writing role's command needs its settings file")
+            return [
+                *command,
+                "--permission-mode",
+                _WRITING_PERMISSION_MODE,
+                "--tools",
+                ",".join(self._writing_tools(options)),
+                "--strict-mcp-config",
+                "--restricted",
+                "--settings",
+                settings_file,
+                *extra_args,
+            ]
         requested = options.get("permission_mode")
         command += _permission_args(mode, requested if isinstance(requested, str) else None)
         if mode == MODE_IMPLEMENT:
@@ -850,6 +931,110 @@ class ClaudeProvider(Provider):
         command += self.option_args(options)
         command += list(extra_args)
         return command
+
+    def command_line(
+        self,
+        mode: str,
+        resolved: ResolvedModel,
+        cwd: str,
+        extra_args: Sequence[str] = (),
+        options: Optional[Dict[str, Any]] = None,
+        resume_session: Optional[str] = None,
+        *,
+        role: Optional[str] = None,
+        settings_file: Optional[str] = None,
+    ) -> List[str]:
+        """The base command, with the settings file one writing-role launch wrote."""
+        if resume_session is not None or not _writing(role):
+            return super().command_line(mode, resolved, cwd, extra_args, options, resume_session, role=role)
+        return self.build_command(
+            mode, resolved, cwd, extra_args, options, role=role, settings_file=settings_file
+        )
+
+    # -- layer 2 (writing roles) -------------------------------------------
+
+    def writing_role_problems(
+        self, role: str, options: Optional[Dict[str, Any]] = None, extra_args: Sequence[str] = ()
+    ) -> List[str]:
+        problems: List[str] = []
+        text = self.help_text()
+        if text is None:
+            problems.append(
+                "could not read 'claude --help', so the flags a writing role is held by are unverified"
+            )
+        else:
+            missing = [flag for flag in _WRITING_FLAGS if not _advertises(text, flag)]
+            missing += [
+                "%s (unconfirmed)" % flag
+                for flag in _UNCONFIRMED_WRITING_FLAGS
+                if not _advertises(text, flag)
+            ]
+            if missing:
+                problems.append("claude --help does not list %s" % ", ".join(missing))
+        for key, value in (options or {}).items():
+            if key == "args":
+                problems += [
+                    "raw argument %s (options.args) is refused for a writing role"
+                    % self.describe_raw_argument(str(token))
+                    for token in (value if isinstance(value, list) else [value])
+                ]
+            elif key not in _WRITING_OPTION_KEYS:
+                problems.append("options.%s is refused for a writing role" % key)
+            elif key == "permission_mode" and value is not None and value != _WRITING_PERMISSION_MODE:
+                problems.append(
+                    "options.permission_mode %r is refused for a writing role (only %s)"
+                    % (value, _WRITING_PERMISSION_MODE)
+                )
+            elif key == "tools" and value is not None:
+                allowed = set(_default_write_tools())
+                if not isinstance(value, list) or not value or not set(map(str, value)) <= allowed:
+                    listed = ", ".join(sorted(allowed))
+                    problems.append(
+                        "options.tools %r is refused for a writing role (only a list within %s)"
+                        % (value, listed)
+                    )
+        problems += [
+            "raw argument %s (--extra) is refused for a writing role" % self.describe_raw_argument(str(token))
+            for token in extra_args
+        ]
+        return problems
+
+    def role_options(self, role: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        found = super().role_options(role, options)
+        if not _writing(role):
+            return found
+        kept = {key: value for key, value in found.items() if key in _WRITING_OPTION_KEYS}
+        kept.pop("permission_mode", None)  # pinned
+        kept["tools"] = self._writing_tools(kept)
+        return kept
+
+    def role_settings(self, role: str) -> Any:
+        return json.loads(json.dumps(WRITING_SETTINGS)) if _writing(role) else None
+
+    def role_command_kwargs(self, role: str, settings_path: str) -> Dict[str, Any]:
+        return {"settings_file": settings_path} if _writing(role) else {}
+
+    def _writing_tools(self, options: Optional[Dict[str, Any]]) -> List[str]:
+        requested = (options or {}).get("tools")
+        if isinstance(requested, list) and requested:
+            return [str(tool) for tool in requested]
+        return _default_write_tools()
+
+    def around_launch(self, launch: Launch, proceed: Callable[[Launch], RunResult]) -> RunResult:
+        """A writing role's settings file, in a temporary directory of this
+        launch alone, removed when the run ends; two parallel launches never
+        share one. Passed with the call, never on the instance."""
+        if not _writing(launch.role):
+            return super().around_launch(launch, proceed)
+        directory = tempfile.mkdtemp(prefix="dev-orchestra2-claude-")
+        try:
+            path = os.path.join(directory, _SETTINGS_NAME)
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(self.role_settings(cast(str, launch.role)), handle, indent=2, sort_keys=True)
+            kwargs = {**(launch.command_kwargs or {}), "settings_file": path}
+            return super().around_launch(launch._replace(command_kwargs=kwargs), proceed)
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
 
     def idle_timeout(
         self, options: Optional[Dict[str, Any]] = None, requested: Optional[float] = None
@@ -876,7 +1061,7 @@ class ClaudeProvider(Provider):
         if isinstance(requested, list):
             tools = [str(tool) for tool in requested]
         else:
-            tools = list(_WRITE_TOOLS) + ([_WINDOWS_SHELL] if os.name == "nt" else [])
+            tools = _default_write_tools()
         return ["--tools", ",".join(tools), "--strict-mcp-config"]
 
     def _output_format(self, options: Optional[Dict[str, Any]]) -> str:
@@ -1185,6 +1370,16 @@ def _permission_args(mode: str, requested: Optional[str] = None) -> List[str]:
     if mode == MODE_IMPLEMENT:
         return ["--permission-mode", requested or "acceptEdits"]
     return []
+
+
+def _writing(role: Optional[str]) -> bool:
+    """Whether ``role`` is a writing role, held to layer 2."""
+    return role is not None and roles.role(role).sandbox == roles.SANDBOX_WRITE_NO_NETWORK
+
+
+def _default_write_tools() -> List[str]:
+    """The tools a write run starts with unless its role names its own."""
+    return list(_WRITE_TOOLS) + ([_WINDOWS_SHELL] if os.name == "nt" else [])
 
 
 def _advertises(help_text: str, option: str) -> bool:

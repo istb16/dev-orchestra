@@ -997,6 +997,11 @@ class TestClaudeReadOnlyRun(IsolatedCase):
     def run_claude(self, mode=base.MODE_REVIEW, **kwargs):
         return self.provider.run("prompt", mode, self.project, model_spec={"family": "opus"}, **kwargs)
 
+    def launch_claude(self, mode, **kwargs):
+        """A role-less launch past ``run``'s gates: an implement run through
+        ``run`` is the implementer, held to the push guard (test_push_guard_roles)."""
+        return self.provider._launch("prompt", mode, self.project, model_spec={"family": "opus"}, **kwargs)
+
     def test_a_refused_argument_starts_nothing_and_is_not_echoed(self):
         result = self.run_claude(options={"args": ["--tools", "default"]})
         self.assertFalse(result.ok)
@@ -1016,7 +1021,7 @@ class TestClaudeReadOnlyRun(IsolatedCase):
         self.assertIn("--restricted", command)
 
     def test_implement_forwards_raw_arguments_untouched(self):
-        self.run_claude(base.MODE_IMPLEMENT, options={"args": ["--tools", "default"]})
+        self.launch_claude(base.MODE_IMPLEMENT, options={"args": ["--tools", "default"]})
         self.assertEqual(self.recorder.commands[0][-2:], ["--tools", "default"])
 
     def test_help_is_read_once_for_every_question(self):
@@ -1058,7 +1063,7 @@ class TestClaudeReadOnlyRun(IsolatedCase):
 
     def test_implement_is_not_held_to_read_only_support(self):
         self.help(None)
-        self.assertTrue(self.run_claude(base.MODE_IMPLEMENT).ok)
+        self.assertTrue(self.launch_claude(base.MODE_IMPLEMENT).ok)
         self.assertEqual(len(self.recorder.commands), 1)
 
     def test_a_missing_cli_is_reported_as_missing_not_unverified(self):
@@ -1565,6 +1570,11 @@ class _CodexHome(IsolatedCase):
     def run_codex(self, mode=base.MODE_PLAN, family="gpt-6-sol", **kwargs):
         return self.provider.run("prompt", mode, self.project, model_spec={"family": family}, **kwargs)
 
+    def launch_codex(self, mode, family="gpt-6-sol", **kwargs):
+        """A role-less launch past ``run``'s gates: an implement run through
+        ``run`` is the implementer, held to the push guard (test_push_guard_roles)."""
+        return self.provider._launch("prompt", mode, self.project, model_spec={"family": family}, **kwargs)
+
     def fork(self, **kwargs):
         return self.run_codex(resume_session=CODEX_PARENT, **kwargs)
 
@@ -1920,7 +1930,7 @@ class TestCodexRecordedRuns(_CodexHome):
 
     def test_an_implement_run_that_changed_a_file(self):
         stdout = codex_fixture("exec-json-file-change.jsonl")
-        result = self.recorded(lambda: self.run_codex(base.MODE_IMPLEMENT), stdout)
+        result = self.recorded(lambda: self.launch_codex(base.MODE_IMPLEMENT), stdout)
         self.assert_parsed(result, "22222222-2222-4222-8222-222222222222", usage_dict())
 
     def test_a_fork_is_a_parsed_run(self):
@@ -1962,7 +1972,7 @@ class TestCodexRecordedRuns(_CodexHome):
         stdout = codex_fixture("exec-json-file-change.jsonl")
         with contextlib.ExitStack() as stack:
             calls = count_decoding(stack, stdout, DECODERS)
-            self.recorded(lambda: self.run_codex(base.MODE_IMPLEMENT), stdout)
+            self.recorded(lambda: self.launch_codex(base.MODE_IMPLEMENT), stdout)
         self.assertLessEqual(len(calls), 1)
 
     def test_a_fork_decodes_its_stream_once(self):
@@ -1982,7 +1992,7 @@ class TestCodexAroundTheRun(_CodexHome):
 
     def test_o_follows_the_callers_arguments_and_is_removed(self):
         executed = _CodexExecute(self)
-        self.run_codex(base.MODE_IMPLEMENT, extra_args=["--x"])
+        self.launch_codex(base.MODE_IMPLEMENT, extra_args=["--x"])
         command = executed.commands[0]
         self.assertEqual(command[-3:-1], ["--x", "-o"])
         self.assertFalse(os.path.exists(command[-1]))
@@ -2661,7 +2671,7 @@ class TestAgyRoleOptions(_AgyCase):
         """Through run(), with the child replaced: the flag reaches the argv."""
         self.installed()
         self.answer()
-        result = self.provider.run(
+        result = self.provider._launch(
             "do it", base.MODE_IMPLEMENT, self.project, options={"skip_permissions": True}
         )
         self.assertTrue(result.ok)
@@ -2773,7 +2783,7 @@ class TestAgyPromptFile(_AgyCase):
     def test_the_prompt_is_read_from_a_file_that_is_gone_afterwards(self):
         self.installed()
         self.answer(observe=self.observe)
-        result = self.provider.run(LONG_PROMPT, base.MODE_IMPLEMENT, self.project)
+        result = self.provider._launch(LONG_PROMPT, base.MODE_IMPLEMENT, self.project)
         self.assertTrue(result.ok)
         self.assertEqual(self.during["text"], LONG_PROMPT)
         self.assertIn("carry out the instructions in it exactly", self.seen["command"][-1])
@@ -2875,11 +2885,11 @@ class TestAgyPromptFile(_AgyCase):
 
         execution.execute = execute
         with self.assertRaises(RuntimeError):
-            self.provider.run(LONG_PROMPT, base.MODE_IMPLEMENT, self.project)
+            self.provider._launch(LONG_PROMPT, base.MODE_IMPLEMENT, self.project)
         self.assertFalse(os.path.exists(self.during["path"]))
 
     def test_a_missing_cli_writes_nothing(self):
-        result = self.provider.run(LONG_PROMPT, base.MODE_IMPLEMENT, self.project)
+        result = self.provider._launch(LONG_PROMPT, base.MODE_IMPLEMENT, self.project)
         self.assertEqual(result.exit_code, 127)
         self.assertEqual(sorted(os.listdir(self.ai)), ["agy-prompt-stale.md", "keep.md"])
 
@@ -2924,7 +2934,9 @@ class TestAgyOutput(_AgyCase):
         self.installed()
 
     def run_agy(self, mode=base.MODE_IMPLEMENT):
-        return self.provider.run("prompt", mode, self.project)
+        # Past ``run``'s gates: agy is refused for the writing roles an
+        # implement run is launched as (test_push_guard_roles).
+        return self.provider._launch("prompt", mode, self.project)
 
     def test_denied_actions_are_a_warning_on_success_too(self):
         denied = [{"action": "run_command", "display_name": "Run command"}]
@@ -3006,7 +3018,9 @@ class TestAgyRecordedRuns(_AgyCase):
 
     def recorded(self, stdout, mode, ok=True, exit_code=0):
         self.answer(stdout, exit_code=exit_code)
-        result = self.provider.run("prompt", mode, self.project)
+        # Past ``run``'s gates: agy is refused for the writing roles an
+        # implement run is launched as (test_push_guard_roles).
+        result = self.provider._launch("prompt", mode, self.project)
         self.assertTrue(result.invoked)
         self.assertIn("command", self.seen)
         self.assertEqual((result.ok, result.exit_code), (ok, exit_code))
@@ -3125,7 +3139,7 @@ class TestAgyRecordedRuns(_AgyCase):
 
     def test_a_killed_stream_has_tools_and_no_tokens(self):
         self.answer(agy_lines(AGY_TOOLS, 1, 30), exit_code=execution.EXIT_TOTAL_TIMEOUT, timed_out=True)
-        result = self.provider.run("prompt", base.MODE_IMPLEMENT, self.project)
+        result = self.provider._launch("prompt", base.MODE_IMPLEMENT, self.project)
         self.assertFalse(result.ok)
         self.assertEqual(result.exit_code, 124)
         self.assertFalse(result.usage.measured)
@@ -3342,7 +3356,7 @@ class TestAgyRecordedRuns(_AgyCase):
     def test_a_missing_cli_is_left_alone(self):
         base.clear_discovery_cache()
         self.provider.which = lambda: None
-        result = self.provider.run("prompt", base.MODE_IMPLEMENT, self.project)
+        result = self.provider._launch("prompt", base.MODE_IMPLEMENT, self.project)
         self.assertEqual((result.exit_code, result.invoked), (127, False))
         self.assertEqual(result.stderr, "agy not found on PATH")
 
@@ -3473,7 +3487,7 @@ class TestAgyAroundTheRun(_AgyCase):
 
     def test_the_child_gets_no_stdin_and_the_files_name(self):
         self.answer()
-        self.provider.run("prompt", base.MODE_IMPLEMENT, self.project)
+        self.provider._launch("prompt", base.MODE_IMPLEMENT, self.project)
         self.assertEqual(self.seen["stdin"], "")
         self.assertRegex(self.seen["command"][-1], _AGY_PROMPT_FILE)
 
@@ -3481,7 +3495,8 @@ class TestAgyAroundTheRun(_AgyCase):
         received = []
 
         class Marked(AgyProvider):
-            def command_line(
+            # Written before roles existed, as a user's subclass may be.
+            def command_line(  # pyright: ignore[reportIncompatibleMethodOverride]
                 self,
                 mode,
                 resolved,
@@ -3515,7 +3530,7 @@ class TestAgyAroundTheRun(_AgyCase):
         self.provider = Unreadable()
         self.installed()
         self.answer()
-        result = self.provider.run("prompt", base.MODE_IMPLEMENT, self.project)
+        result = self.provider._launch("prompt", base.MODE_IMPLEMENT, self.project)
         self.assertFalse(result.ok)
         self.assertIsNone(result.usage.prompt_chars)
 
@@ -3536,7 +3551,7 @@ class TestAgyAroundTheRun(_AgyCase):
             during["there"] = os.path.exists(during["path"])
 
         self.answer(observe=observe)
-        result = self.provider.run("prompt", base.MODE_IMPLEMENT, self.project)
+        result = self.provider._launch("prompt", base.MODE_IMPLEMENT, self.project)
         self.assertTrue(result.ok)
         self.assertEqual(sum("agy-prompt-" in token for token in self.seen["command"]), 1)
         self.assertTrue(during["there"])
@@ -3563,7 +3578,7 @@ class TestAgyAroundTheRun(_AgyCase):
                 during["text"] = handle.read()
 
         self.answer(observe=observe)
-        result = self.provider.run(LONG_PROMPT, base.MODE_IMPLEMENT, self.project)
+        result = self.provider._launch(LONG_PROMPT, base.MODE_IMPLEMENT, self.project)
         self.assertTrue(result.ok)
         self.assertEqual(seen, [LONG_PROMPT])
         self.assertEqual(during["text"], LONG_PROMPT)

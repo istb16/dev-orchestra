@@ -557,7 +557,12 @@ def run_entry(*argv: str) -> Tuple[int, str, str]:
     # (see the top of this file).
     entry = load_entry()
     out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    # The entry hardens git through os.environ; that stays in this call.
+    with (
+        contextlib.redirect_stdout(out),
+        contextlib.redirect_stderr(err),
+        mock.patch.dict(os.environ),
+    ):
         code = entry.main(list(argv))
     return code, out.getvalue(), err.getvalue()
 

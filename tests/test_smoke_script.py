@@ -47,6 +47,18 @@ from orchestra.providers.claude import ClaudeProvider
 from orchestra.providers.codex import CodexProvider
 from orchestra.providers.mock import MockProvider
 
+#: ``smoke_live.main`` hardens git through os.environ; the module's tests call
+#: it in this process, so what it sets is put back when they are done.
+_ENVIRON = mock.patch.dict(os.environ)
+
+
+def setUpModule() -> None:
+    _ENVIRON.start()
+
+
+def tearDownModule() -> None:
+    _ENVIRON.stop()
+
 
 class _FakeProvider(base.Provider):
     """An adapter that never starts a process. Every live-check member is

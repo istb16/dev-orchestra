@@ -118,15 +118,15 @@ class TestAgainstOneSix(unittest.TestCase):
         ]
         self.assertEqual(outside, [], "differs from 1.6.0 outside layer 1")
 
-    # -- part B: every reading role -------------------------------------
+    # -- every reading role ----------------------------------------------
     #
-    # Once ``command_line`` takes ``role`` (``run(role=)`` through
-    # ``command_kwargs``), each reading role's argv must equal the same 1.6.0
-    # fixture as role=None: 1.x had no roles, and a reading role changes
-    # nothing about its command. Remove the skip and the test below runs.
+    # ``command_line`` takes ``role`` (``run(role=)`` passes it through
+    # ``command_kwargs``), and each reading role's argv must equal the same
+    # 1.6.0 fixture as role=None: 1.x had no roles, and a reading role
+    # changes nothing about its command. Its environment is layer 1 only.
 
-    @unittest.skip("part B: command_line takes role= once run(role=) is wired")
     def test_every_reading_role_builds_the_fixtures(self):
+        fixture = _load("env.json")
         for name in roles.LAUNCHED:
             row = roles.role(name)
             if row.writes:
@@ -136,6 +136,7 @@ class TestAgainstOneSix(unittest.TestCase):
                 key = "%s-%s" % (provider, row.mode)
                 with self.subTest(role=name, provider=provider):
                     self.assertEqual(found[key]["argv"], _load(key + ".json")["argv"])
+                    self.assert_layer_one_only(fixture["env-%s" % provider], found["env-%s" % provider])
 
 
 if __name__ == "__main__":

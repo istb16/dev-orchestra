@@ -56,10 +56,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # Imported here: the version check and the bytecode cache have to come first.
-    from orchestra import PROGRAM, __version__
+    from orchestra import PROGRAM, __version__, push_guard
     from orchestra.console import err, out, tolerate_console_encoding
 
     tolerate_console_encoding()
+    # Before any git call: what an agent planted in a repository (hooks, an
+    # fsmonitor, a pager, an SSH command) must not run from the CLI's own.
+    push_guard.harden_cli_git_env()
     if argv == ["--version"]:
         out("%s %s" % (PROGRAM, __version__))
         return 0

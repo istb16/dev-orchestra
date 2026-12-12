@@ -128,6 +128,28 @@ def fmt_usd(value: float) -> str:
     return "$%.4f" % value
 
 
+#: Subcommands that can run a repository's external diff or textconv driver.
+_DIFFING = ("diff", "show", "log")
+#: What :func:`_hardened_args` puts after one of them.
+NO_DIFF_DRIVERS = ("--no-ext-diff", "--no-textconv")
+#: git's own options before the subcommand that take a separate value.
+_GIT_OPTIONS_WITH_VALUE = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path")
+
+
+def _hardened_args(args: Sequence[str]) -> List[str]:
+    """``args`` with :data:`NO_DIFF_DRIVERS` right after a ``diff``, ``show``
+    or ``log`` subcommand: a repository an agent wrote to may name an
+    external diff or a textconv driver, and the CLI's own git calls must not
+    run it (T1 plan section 6, with ``push_guard.harden_cli_git_env``)."""
+    found = [str(arg) for arg in args]
+    index = 0
+    while index < len(found) and found[index].startswith("-"):
+        index += 2 if found[index] in _GIT_OPTIONS_WITH_VALUE else 1
+    if index < len(found) and found[index] in _DIFFING:
+        found[index + 1 : index + 1] = list(NO_DIFF_DRIVERS)
+    return found
+
+
 def git(
     args: Sequence[str],
     cwd: str,
@@ -138,11 +160,12 @@ def git(
 
     ``env`` is merged over the caller's environment rather than replacing it,
     so a caller can point ``GIT_INDEX_FILE`` at a scratch index without losing
-    the git configuration the user's environment supplies.
+    the git configuration the user's environment supplies. ``diff``, ``show``
+    and ``log`` never run an external diff or a textconv driver.
     """
     try:
         completed = subprocess.run(
-            ["git", *args],
+            ["git", *_hardened_args(args)],
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -170,10 +193,11 @@ def git_bytes(
     that is not UTF-8 and turn a carriage return into a newline, and the
     name that came back would then name no file. ``env`` is merged as
     :func:`git` merges it; ``input`` is fed to git's standard input.
+    ``diff``, ``show`` and ``log`` are hardened as in :func:`git`.
     """
     try:
         completed = subprocess.run(
-            ["git", *args],
+            ["git", *_hardened_args(args)],
             cwd=cwd,
             capture_output=True,
             timeout=timeout,
