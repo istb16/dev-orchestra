@@ -41,6 +41,10 @@ def spec(**changes: Any) -> push_guard.LaunchSpec:
 class ClearanceCase(IsolatedCase):
     def setUp(self) -> None:
         super().setUp()
+        # Judged as on Linux: native Windows refuses every writing role first.
+        patcher = mock.patch.object(base, "platform_refusal", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.native = self.executable("claude-native", b"\x7fELF\x02\x01\x01 native")
         self.launcher = self.executable("claude.cmd", b"@echo off\r\nnode cli.js %*\r\n")
 

@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from typing import Any, Callable, ClassVar, Dict, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
 
@@ -591,6 +592,19 @@ def sandbox_refusal(provider: "Provider", role: str) -> Optional[str]:
     )
 
 
+def platform_refusal(provider: "Provider", role: str, platform: Optional[str] = None) -> Optional[str]:
+    """Why the writing ``role`` may not run on this platform with ``provider``
+    (:attr:`Provider.sandbox_platforms`, read from the class), or None."""
+    allowed = getattr(type(provider), "sandbox_platforms", ("linux", "darwin"))
+    current = sys.platform if platform is None else platform
+    if allowed is None or any(current.startswith(prefix) for prefix in allowed):
+        return None
+    return (
+        "the writing role %s does not run on %s with %s: its sandbox exists only on %s; "
+        "run it under WSL, Linux or macOS" % (role, current, provider.name, ", ".join(allowed))
+    )
+
+
 def static_writing_problems(
     provider: "Provider",
     role: str,
@@ -675,6 +689,14 @@ class Provider:
     #: adapter, user adapters included, is refused for writing roles. Read
     #: from the class: an instance value is ignored.
     push_guard_sandbox: ClassVar[bool] = False
+
+    #: The ``sys.platform`` prefixes a writing role's sandbox exists on; a
+    #: writing role elsewhere is refused before anything starts. Measured in
+    #: T1: on native Windows neither claude (no sandbox: every command is
+    #: blocked) nor codex (``workspace-write`` runs as ``read-only``) can run
+    #: the role, so it runs under WSL, Linux or macOS. None: any platform
+    #: (an adapter that starts no process, as the mock).
+    sandbox_platforms: ClassVar[Optional[Tuple[str, ...]]] = ("linux", "darwin")
 
     #: The provider's own credential variables, the ones :meth:`auth_status`
     #: checks: layer 1 keeps them, where it scrubs every other ``*_TOKEN``.
@@ -1245,6 +1267,9 @@ class Provider:
         if row.capabilities.writes == roles.WRITES_THROWAWAY and not linked_worktree(cwd):
             problems.append("role %s runs only in a linked worktree, and %s is not in one" % (role, cwd))
         if row.writes:
+            refused = platform_refusal(self, role)
+            if refused:
+                problems.append(refused)
             # The flags the CLI must advertise, then the check a seat gets
             # when it is built (``static_writing_problems``): one code path.
             if sandbox_refusal(self, role) is None:

@@ -13,6 +13,7 @@ import os
 import threading
 import unittest
 from typing import Any, Dict, List, Optional
+from unittest import mock
 
 from helpers import CLAUDE_HELP, IsolatedCase, read_file
 
@@ -91,11 +92,20 @@ def codex(fork_help: Optional[str] = CODEX_FORK_HELP) -> CodexProvider:
     return provider
 
 
+def on_a_sandbox_platform(case: unittest.TestCase) -> None:
+    """Judge the gates as on Linux: native Windows refuses every writing role
+    (``base.platform_refusal``, tested on its own in ``TestThePlatform``)."""
+    patcher = mock.patch.object(base, "platform_refusal", return_value=None)
+    patcher.start()
+    case.addCleanup(patcher.stop)
+
+
 class RoleCase(IsolatedCase):
     def setUp(self) -> None:
         super().setUp()
         base.clear_discovery_cache()
         self.addCleanup(base.clear_discovery_cache)
+        on_a_sandbox_platform(self)
 
     def probing_run(self, provider: base.Provider, role: Optional[str], mode: str, **kwargs: Any):
         with verified.probing():
@@ -512,6 +522,33 @@ class _OldLaunch(_ForwardingLaunch):
 
 
 # -- N16: the run guards -----------------------------------------------------
+
+
+class TestThePlatform(IsolatedCase):
+    """Native Windows has no sandbox either CLI's writing role can run in."""
+
+    def test_native_windows_refuses_a_writing_role(self):
+        for provider in (ClaudeProvider(), CodexProvider()):
+            for role in ("implementer", "fixer"):
+                with self.subTest(provider=provider.name, role=role):
+                    refused = base.platform_refusal(provider, role, platform="win32")
+                    self.assertIsNotNone(refused)
+                    assert refused is not None
+                    self.assertIn("WSL", refused)
+
+    def test_linux_and_macos_do_not(self):
+        for platform in ("linux", "darwin"):
+            with self.subTest(platform=platform):
+                self.assertIsNone(base.platform_refusal(CodexProvider(), "implementer", platform=platform))
+
+    def test_the_mock_runs_anywhere(self):
+        self.assertIsNone(base.platform_refusal(MockProvider(), "implementer", platform="win32"))
+
+    def test_the_run_refuses_on_native_windows_before_launching(self):
+        with mock.patch.object(base.sys, "platform", "win32"):
+            codex = CodexProvider()
+            problems = base.launch_problems(codex, "implementer", roles.MODE_IMPLEMENT, self.project)
+        self.assertTrue(any("WSL" in problem for problem in problems), problems)
 
 
 class TestRunGuards(RoleCase):

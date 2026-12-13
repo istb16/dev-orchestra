@@ -70,6 +70,8 @@ class MockProvider(Provider):
     resume_cost_cumulative = True
     #: Records argv and env and runs nothing; every option is allowed.
     push_guard_sandbox = True
+    #: Starts no process, so it has no sandbox to lack on any platform.
+    sandbox_platforms = None
 
     def which(self) -> Optional[str]:
         return "mock"
