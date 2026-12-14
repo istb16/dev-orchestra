@@ -36,6 +36,8 @@ TESTS_COMMANDS = "tests.commands"
 TESTS_GUARD = "tests.guard"
 #: Every ``tests.*`` key, each taken from the global config alone.
 TESTS_KEYS = (TESTS_COMMANDS, TESTS_GUARD)
+#: A project ``tests`` that is not a mapping at all: the whole block is left out.
+TESTS = "tests"
 
 
 def outside_repository(directory: Any) -> bool:
@@ -96,7 +98,8 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
     (``linked_outside``); without, only the text is read. ``projects.dir``,
     where a Project's definition is kept, follows the same rules. Every
     ``tests.*`` value is one, whatever it says; a null means the default
-    and is not.
+    and is not. A non-null ``tests`` that is not a mapping is one as a whole
+    (:data:`TESTS`): merged, it would replace the global block.
     """
     found: List[Tuple[str, Any]] = []
     design = project_layer.get("design")
@@ -108,6 +111,8 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
             name = key.partition(".")[2]
             if tests.get(name) is not None:
                 found.append((key, tests[name]))
+    elif tests is not None:
+        found.append((TESTS, tests))
     for key in (WORKSPACE_DIR, PROJECTS_DIR):
         block_name, _, name = key.partition(".")
         block = project_layer.get(block_name)
@@ -125,6 +130,9 @@ def without_ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -
     kept = dict(project_layer)
     for key in keys:
         block, _, name = key.partition(".")
+        if not name:
+            kept.pop(block, None)  # a whole block (TESTS)
+            continue
         kept[block] = {k: v for k, v in kept[block].items() if k != name}
     return kept
 

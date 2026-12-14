@@ -687,8 +687,8 @@ class Ledger:
         detail: Optional[Dict[str, Any]] = None,
         charged_seconds: float = 0.0,
         suspended_seconds: float = 0.0,
-    ) -> None:
-        """Close an in-flight stage and charge what its run was measured to take.
+    ) -> Dict[str, Any]:
+        """Close an in-flight stage and charge what its run was measured to take; the event appended.
 
         ``charged_seconds`` is the caller's own measurement -- ``result.duration``
         less ``result.suspended`` for a run, the sum over the panel for a review
@@ -761,8 +761,10 @@ class Ledger:
             status = event.pop("status")
 
             state["ledger"] = ledger
-            ws.append_event(state, ws.new_event(str(stage), status, event))
+            appended = ws.new_event(str(stage), status, event)
+            ws.append_event(state, appended)
             self.workspace.write_state(state)
+        return appended
 
     def in_flight(self) -> Dict[str, Any]:
         return dict(self.load().get("in_flight") or {})

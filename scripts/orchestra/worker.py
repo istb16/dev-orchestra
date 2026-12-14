@@ -41,14 +41,14 @@ import argparse
 import os
 from typing import Any, Dict, List, Optional, Sequence
 
-from . import PROGRAM, activity, execution_tree, push_guard, roles
+from . import PROGRAM, WORKER_COMMAND, activity, execution_tree, push_guard, roles
 from . import jobs as jobs_mod
 from . import workspace as ws
 from .console import err
 from .providers import HELD_ENFORCEMENT, READ_ONLY_MODES, UnknownProviderError, get_provider
 
-#: The first word of a worker's argv, which the entry routes here.
-COMMAND = "__worker"
+#: The first word of a worker's argv, which the entry routes here (``orchestra.WORKER_COMMAND``).
+COMMAND = WORKER_COMMAND
 
 # The read-only enforcement a provider must report for the worker to run it is
 # ``HELD_ENFORCEMENT``. ``unenforced`` (agy: measured to write in plan mode) and

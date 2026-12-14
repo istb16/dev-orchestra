@@ -26,9 +26,9 @@ from . import cast as cast_mod
 from . import home_state, stage_gate
 from . import jobs as jobs_mod
 from . import questions as questions_mod
-from . import stages_design as stages
 from . import workspace as ws
 from .console import emit_json, err, out
+from .stage_context import Context
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -41,7 +41,7 @@ SHOWN_STAGES = ("start", "architect_questions", "architect", "design_review", ap
 # --------------------------------------------------------------------------- status
 
 
-def _cast_section(ctx: stages.Context) -> Tuple[Optional[Dict[str, Any]], str]:
+def _cast_section(ctx: Context) -> Tuple[Optional[Dict[str, Any]], str]:
     """The cast, or None and why it does not load."""
     if ctx.store is None:
         return None, "the 2.0 home cannot be opened"
@@ -60,7 +60,7 @@ def _done(state: Dict[str, Any]) -> Dict[str, str]:
     return {stage: last[stage] for stage in SHOWN_STAGES if stage in last}
 
 
-def report(ctx: stages.Context) -> Dict[str, Any]:
+def report(ctx: Context) -> Dict[str, Any]:
     """What ``status`` shows, as one dict (``--json`` prints it as it is)."""
     workspace, loaded = ctx.workspace, ctx.loaded
     state = workspace.read_state()
@@ -80,7 +80,7 @@ def report(ctx: stages.Context) -> Dict[str, Any]:
         "cast": None
         if cast is None
         else {
-            stage: [stages.seat_label(seat) for seat in cast_mod.seats(cast, stage)]
+            stage: [cast_mod.seat_label(seat) for seat in cast_mod.seats(cast, stage)]
             for stage in cast_mod.STAGES
         },
         "cast_problem": cast_problem or None,
@@ -112,7 +112,7 @@ def report(ctx: stages.Context) -> Dict[str, Any]:
     }
 
 
-def status(ctx: stages.Context) -> int:
+def status(ctx: Context) -> int:
     """``status``: exit 2 when there is no workflow here to report on, else 0."""
     workspace = ctx.workspace
     has_any = (
@@ -199,7 +199,35 @@ def job_exit(job: Dict[str, Any]) -> int:
     return EXIT_OK if job.get("status") == "succeeded" else EXIT_FAILED
 
 
-def jobs_list(ctx: stages.Context) -> int:
+def job_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
+    """A job's output, read only where ``jobs.start`` puts it; None, said, when the record points elsewhere.
+
+    The job record is a file in the repository, which a role can write: its
+    ``output_file`` is never opened as it stands. The path is built again from
+    the job's id (one path step), must be the one recorded, and must still
+    resolve inside the jobs directory once links are followed -- so a planted
+    record cannot have ``jobs wait`` print a file from anywhere else.
+    """
+    recorded = job.get("output_file")
+    if not recorded:
+        return ""
+    job_id = str(job.get("id") or "")
+    jobs_dir = jobs_mod.jobs_dir(workspace)
+    expected = jobs_mod.output_path(workspace, job_id)
+    plain_id = bool(job_id) and job_id not in (".", "..") and os.path.basename(job_id) == job_id
+    plain_id = plain_id and not any(sep in job_id for sep in ("/", "\\", ":", "\0"))
+    same = plain_id and os.path.normcase(os.path.abspath(str(recorded))) == os.path.normcase(
+        os.path.abspath(expected)
+    )
+    real_dir = os.path.normcase(os.path.realpath(jobs_dir))
+    real = os.path.normcase(os.path.realpath(expected))
+    if not same or os.path.dirname(real) != real_dir:
+        err("job %s: its output_file is not the job's own output; it was not read" % (job_id or "?"))
+        return None
+    return ws.read_text(expected)
+
+
+def jobs_list(ctx: Context) -> int:
     found = jobs_mod.list_jobs(ctx.workspace)
     if ctx.as_json:
         emit_json(found)
@@ -215,9 +243,7 @@ def jobs_list(ctx: stages.Context) -> int:
     return EXIT_OK
 
 
-def jobs_show(
-    ctx: stages.Context, job_id: str, since: int = 0, latest: int = 10, output: bool = False
-) -> int:
+def jobs_show(ctx: Context, job_id: str, since: int = 0, latest: int = 10, output: bool = False) -> int:
     workspace = ctx.workspace
     job = jobs_mod.read_job(workspace, job_id)
     if job is None:
@@ -230,8 +256,11 @@ def jobs_show(
         return EXIT_OK
     out(jobs_mod.render(job, act))
     if output and job.get("output_file"):
+        text = job_output(workspace, job)
+        if text is None:
+            return EXIT_REFUSED
         out("")
-        out(ws.read_text(str(job["output_file"])))
+        out(text)
     return EXIT_OK
 
 
@@ -290,7 +319,7 @@ def cursors_of(
 
 
 def jobs_wait(
-    ctx: stages.Context,
+    ctx: Context,
     job_ids: Sequence[str],
     any_: bool = False,
     timeout: Optional[float] = None,
@@ -329,7 +358,7 @@ def jobs_wait(
                 out("")
             out(jobs_mod.render(job, act, several=several))
             if job.get("output_file") and job.get("status") in jobs_mod.FINISHED:
-                text = ws.read_text(str(job["output_file"]))
+                text = job_output(workspace, job)
                 if text:
                     out("")
                     out(text)
@@ -353,7 +382,7 @@ def jobs_wait(
     return EXIT_OK
 
 
-def jobs_cancel(ctx: stages.Context, job_id: str) -> int:
+def jobs_cancel(ctx: Context, job_id: str) -> int:
     """Stop a running job. No unit runs in PR 1, so there is no worktree to clean up."""
     try:
         job = jobs_mod.cancel(ctx.workspace, job_id)

@@ -36,22 +36,23 @@ from __future__ import annotations
 import json
 import os
 import sys
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from . import WORKER_COMMAND, home_state, host, instructions, pipeline, review, stage_gate, stage_runner
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import config as config_mod
-from . import home_state, host, instructions, review, stage_gate, stage_runner
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import optimization as opt_mod
 from . import questions as questions_mod
-from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
-from .worker import COMMAND as WORKER_COMMAND
+from .stage_context import Context, cast_and_gate
+from .stage_context import refuse as _refuse
+from .stage_context import store_of as _store
 from .worker import STAGE_FLAG
 
 EXIT_OK = 0
@@ -149,99 +150,8 @@ A design review was made over this plan. Give the whole revised plan, not a list
 """
 
 
-class ContextError(Exception):
-    """The command has no workflow to run in: a configuration, a home or a workflow id refused."""
-
-
-class Context(NamedTuple):
-    """What every handler reads: the repository, its configuration, the workflow and the home."""
-
-    root: str
-    loaded: config_mod.LoadedConfig
-    workspace: ws.Workspace
-    #: None only for a read-only command run where the home cannot be opened.
-    store: Optional[home_state.Store]
-    as_json: bool = False
-
-
-def open_context(
-    start: str,
-    requested: str = "",
-    as_json: bool = False,
-    create: bool = False,
-    container: Optional[str] = None,
-    need_store: bool = True,
-) -> Context:
-    """The context of a command run from ``start``; :class:`ContextError` when there is none.
-
-    ``create`` records the workflow as the one this checkout is on
-    (``workflow.ensure``), which only ``start`` does; every other command
-    resolves it without writing. ``container`` is a stage worker's, taken
-    from its job record. ``need_store`` False lets a read-only command go on
-    when the home cannot be opened.
-    """
-    try:
-        loaded = config_mod.load(start, validate_result=False)
-        root = loaded.root
-        where = container or loaded.workspace_dir(root)
-        if create:
-            workflow = workflow_mod.ensure(where, requested)
-        else:
-            workflow, _origin = workflow_mod.resolve(where, requested)
-    except (config_mod.ConfigError, workflow_mod.WorkflowError) as exc:
-        raise ContextError(str(exc)) from None
-    workspace = ws.Workspace(root, where, workflow)
-    store: Optional[home_state.Store] = None
-    try:
-        store = home_state.open_store(root)
-    except home_state.HomeStateError as exc:
-        if need_store:
-            raise ContextError(str(exc)) from None
-    return Context(root, loaded, workspace, store, as_json)
-
-
-def _store(ctx: Context) -> home_state.Store:
-    if ctx.store is None:  # open_context(need_store=True) never leaves it so
-        raise ContextError("the 2.0 home cannot be opened")
-    return ctx.store
-
-
-def _refuse(refusal: stage_gate.Refusal) -> int:
-    for line in refusal.message.splitlines() or [""]:
-        err(line)
-    return refusal.exit
-
-
 def _book(ctx: Context) -> ledger_mod.Ledger:
     return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
-
-
-def cast_and_gate(
-    ctx: Context,
-    gate: str,
-    args: Optional[Dict[str, Any]] = None,
-    env: Optional[Mapping[str, str]] = None,
-) -> Union[int, Dict[str, Any]]:
-    """The cast, once the scope stop, the cast's own checks and ``stage_gate.check`` let ``gate`` run.
-
-    The exit code of the first refusal otherwise, said on stderr. The scope
-    stop is asked before the cast is read, so it is the refusal a stopped
-    workflow gives whatever else is wrong with it. ``env`` is the
-    environment a human gate is judged in (this process's by default).
-    """
-    store = _store(ctx)
-    stopped = stage_gate.scope_stop_refusal(ctx.workspace, store)
-    if stopped:
-        return _refuse(stopped)
-    try:
-        cast = cast_mod.load(ctx.workspace, store)
-    except cast_mod.CastError as exc:
-        err(str(exc))
-        return EXIT_REFUSED
-    refusal = stage_gate.check(gate, ctx.workspace, cast, ctx.loaded, store, args or {}, env)
-    if refusal:
-        return _refuse(refusal)
-    return cast
 
 
 # --------------------------------------------------------------------------- start
@@ -305,18 +215,11 @@ def start(ctx: Context, request_arg: str) -> int:
     out("started workflow %s" % workspace.workflow)
     out("  cast: %s" % workspace.relative(cast_mod.cast_path(workspace)))
     for stage in cast_mod.STAGES:
-        out("  %-13s %s" % (stage, ", ".join(seat_label(seat) for seat in cast_mod.seats(cast, stage))))
+        labels = ", ".join(cast_mod.seat_label(seat) for seat in cast_mod.seats(cast, stage))
+        out("  %-13s %s" % (stage, labels))
     out("  tests: %d frozen command(s)" % len(commands))
     out("next: questions ask")
     return EXIT_OK
-
-
-def seat_label(seat: Dict[str, Any]) -> str:
-    """One seat as ``start`` and ``status`` print it: provider/model family, and its name when it has one."""
-    model = seat.get("model") if isinstance(seat.get("model"), dict) else {}
-    family = (model or {}).get("family") or (model or {}).get("id") or "default"
-    name = " (%s)" % seat["name"] if seat.get("name") else ""
-    return "%s/%s%s" % (seat.get("provider"), family, name)
 
 
 # --------------------------------------------------------------------------- questions
@@ -494,7 +397,14 @@ def questions_answer(
     delegate: bool = False,
     revise: bool = False,
 ) -> int:
-    """``questions answer ID… (--option K | --text T | --delegate)``: the human's answer, as given."""
+    """``questions answer ID… (--option K | --text T | --delegate)``: the human's answer, as given.
+
+    The gate first, as every stage: a stopped workflow exits 10 whatever
+    its arguments, then the arguments are checked.
+    """
+    cast = cast_and_gate(ctx, "questions_answer")
+    if isinstance(cast, int):
+        return cast
     given = [option is not None, text is not None, bool(delegate)]
     if given.count(True) != 1:
         err("give exactly one of --option, --text or --delegate")
@@ -505,9 +415,6 @@ def questions_answer(
     if text is not None and not text.strip():
         err("--text is empty: record the human's own words")
         return EXIT_REFUSED
-    cast = cast_and_gate(ctx, "questions_answer")
-    if isinstance(cast, int):
-        return cast
     workspace = ctx.workspace
     kind = "option" if option is not None else ("text" if text is not None else "delegated")
     try:
@@ -751,9 +658,12 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     """``design review``: one design round over the plan, run by the cast's design-review seats.
 
     Exit 0 when at least one seat came back with a review; 1 when every seat
-    failed or was partial; 3 at the round cap, over ``max_chars`` or with the
-    runtime budget spent (``stage_gate`` and here, before the plan is frozen,
-    so a refused round leaves the previous round's plan and triage as they were).
+    failed or was partial (the round may then run again on the same plan, in
+    the same iteration); 3 at the round cap, over ``max_chars`` or with the
+    runtime budget spent -- all ``stage_gate``'s, before the plan is frozen,
+    so a refused round leaves the previous round's plan and triage as they
+    were. The iteration recorded is the one the gate counted
+    (``stage_gate.design_round``).
     """
     cast = cast_and_gate(ctx, "design_review")
     if isinstance(cast, int):
@@ -765,7 +675,8 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     request_path = stage_gate.request_path(workspace)
     if not os.path.isfile(request_path):
         request_path = ""
-    decisions = questions_mod.decisions_text(workspace.read_state())
+    state = workspace.read_state()
+    decisions = questions_mod.decisions_text(state)
     try:
         plan_text, request_text, digest = review.design_digest(
             scope, scope.plan_path, request_path, decisions
@@ -776,19 +687,8 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     book = _book(ctx)
     book.clear_stalls()
     lineage = review.review_lineage(scope, book.workflow_id())
-    iteration = review.next_iteration(scope, lineage, digest)
+    iteration = stage_gate.design_round(workspace, state).iteration
     cap = loaded.design_max_iterations()
-    if iteration > cap:
-        err(
-            "design review round cap reached: round %d of %d (review.design.max_iterations). The round "
-            "that reached the limit still gets its revision; only the re-review is refused."
-            % (iteration, cap)
-        )
-        return ledger_mod.EXIT_BUDGET_EXHAUSTED
-    spent = book.runtime_refusal()
-    if spent:
-        err("refusing to run the design review: %s" % spent)
-        return ledger_mod.EXIT_BUDGET_EXHAUSTED
     context = loaded.context_settings()
     inline = context.get("inline_chars")
     inline_chars = inline if isinstance(inline, int) and not isinstance(inline, bool) else None
@@ -926,11 +826,18 @@ def triage_design(ctx: Context, ids: Sequence[str], status: str, note: Optional[
 def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
     """``design approve --note "<human's words>"``: record the human's yes to the plan as it is.
 
-    Every refusal is ``stage_gate``'s (the human-gate checks first). The
-    record keeps the note verbatim, the host session, ``gate_basis``, and
-    ``last_revision_reviewed``: False when the plan is the one revision after
-    the last permitted round, which no panel saw. Its digest is pinned in the
-    2.0 home, so an edit to it in ``state.json`` refuses the later stages.
+    Every refusal of the order is ``stage_gate``'s (the human-gate checks
+    first), and so is the round the record names (``stage_gate
+    .approval_round``). The record keeps the note verbatim, the host session,
+    ``gate_basis``, and ``last_revision_reviewed``: False when the plan is the
+    one revision after the last permitted round, which no panel saw.
+
+    Its digest is pinned in the 2.0 home by ``approval.record``, under the
+    state lock and before ``state.json`` is written, so an edit to it refuses
+    the later stages. A write cut short leaves either the pin alone (the
+    record was never written: the later stages refuse, and this command run
+    again writes both) or, with a pin that could not be written, nothing at
+    all (exit 2, nothing recorded).
     """
     cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
     if isinstance(cast, int):
@@ -938,18 +845,16 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     workspace, loaded, store = ctx.workspace, ctx.loaded, _store(ctx)
     plan_text, digest = approval_mod.read_plan(workspace)
     data = _design_data(workspace)
-    latest = approval_mod.design_round(workspace)
-    round_id = approval_mod.reported_round(data)
-    unreviewed = latest is not None and latest != round_id and latest == approval_mod.unreviewed_round(data)
-    if unreviewed:
-        round_id = latest
-    elif latest != round_id:
-        err(
-            "not recording an approval: the latest design round has no report yet -- it is still "
-            "running or did not finish. Wait for it, present its findings, and ask again."
-        )
-        return EXIT_REFUSED
+    bound = stage_gate.approval_round(workspace, data)
+    round_id, unreviewed = bound.round_id, bound.unreviewed
     open_findings = [str(f.get("id")) for f in approval_mod.open_findings(data)]
+
+    def pin(entry: Dict[str, Any]) -> None:
+        try:
+            home_state.record_gate(store, workspace.workflow, approval_mod.STAGE, entry)
+        except OSError as exc:
+            raise home_state.HomeStateError(str(exc)) from exc
+
     of_plan = approval_mod.findings_of_current_plan(workspace, plan_text)
     reviewed_this = of_plan is True
     of_current_plan = of_plan if open_findings else None
@@ -964,6 +869,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
             note=note,
             session=host.session_id(),
             last_revision_reviewed=reviewed_this,
+            pin=pin,
         )
     except questions_mod.QuestionsOpen as exc:
         for line in questions_mod.approval_refusal_lines(exc.ids):
@@ -972,7 +878,9 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     except ValueError as exc:
         err(str(exc))
         return EXIT_REFUSED
-    home_state.record_gate(store, workspace.workflow, approval_mod.STAGE, entry)
+    except home_state.HomeStateError as exc:
+        err("not recording an approval: its digest could not be pinned in the 2.0 home (%s)" % exc)
+        return EXIT_REFUSED
     plan_relative = workspace.relative(workspace.plan_path)
     if ctx.as_json:
         emit_json(dict(entry, workflow=workspace.workflow))
@@ -1015,11 +923,17 @@ def approval_notes(
 # --------------------------------------------------------------------------- detaching
 
 
-#: The stages ``--detach`` hands to a stage worker: name -> (``stage_gate`` row, handler).
+#: The handler of each ``stage_gate`` row that ``--detach`` can run.
+_HANDLERS: Dict[str, Callable[[Context, bool], int]] = {
+    "questions_ask": questions_ask,
+    "design": design,
+    "design_review": design_review,
+}
+
+#: The stages ``--detach`` hands to a stage worker (``pipeline.DETACHED``):
+#: command name -> (``stage_gate`` row, handler).
 DETACHABLE: Dict[str, "tuple[str, Callable[[Context, bool], int]]"] = {
-    "questions ask": ("questions_ask", questions_ask),
-    "design": ("design", design),
-    "design review": ("design_review", design_review),
+    command: (str(row.gate), _HANDLERS[str(row.gate)]) for command, row in pipeline.DETACHED.items()
 }
 
 
@@ -1056,7 +970,8 @@ def detach_stage(ctx: Context, stage: str, args: Dict[str, Any]) -> int:
     ]
     prompt = json.dumps({"stage": stage, "args": dict(args)}, sort_keys=True)
     try:
-        job = jobs_mod.start(ctx.workspace, stage.replace(" ", "-"), argv, prompt=prompt, record=record)
+        job_stage = pipeline.by_command(stage).job
+        job = jobs_mod.start(ctx.workspace, job_stage, argv, prompt=prompt, record=record)
     except ValueError as exc:
         err(str(exc))
         return EXIT_REFUSED

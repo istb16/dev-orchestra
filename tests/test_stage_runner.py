@@ -21,6 +21,7 @@ from orchestra import cast as cast_mod
 from orchestra import config as config_mod
 from orchestra import context as context_mod
 from orchestra import home_state, prompts, review_fanout, round_state, stage_runner
+from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
 from orchestra.providers.mock import MockProvider
 
@@ -272,6 +273,27 @@ class TestFinish(RunnerCase):
             stage_runner.finish_reviews(self.workspace, self.loaded, "design_review", runs)["status"],
             "failed",
         )
+
+    def test_with_a_token_the_event_returned_is_the_one_this_run_appended(self):
+        """F25: not whatever another writer appended after it."""
+        seat = self.seat("design")
+        token = stage_runner.begin(self.workspace, self.loaded, "design", {"provider": "mock"})
+        result = stage_runner.run_seat(self.workspace, self.store, "design", seat, "x")
+        real_end = ledger_mod.Ledger.end
+
+        def end_then_another_writer(book, *args, **kwargs):
+            appended = real_end(book, *args, **kwargs)
+            self.workspace.record_event("design_review", "ok", {"from": "a detached stage"})
+            return appended
+
+        with mock.patch.object(ledger_mod.Ledger, "end", end_then_another_writer):
+            event = stage_runner.finish(
+                self.workspace, self.loaded, "design", seat, result, {"wrote_plan": True}, token=token
+            )
+        self.assertEqual((event["stage"], event["status"], event["wrote_plan"]), ("architect", "ok", True))
+        events = self.workspace.read_state()["events"]
+        self.assertEqual(events[-2], event)
+        self.assertEqual(events[-1]["stage"], "design_review")
 
     def test_a_writing_stage_cannot_be_finished_here(self):
         with self.assertRaises(stage_runner.StageRunError):

@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from . import questions as questions_mod
 from . import workspace as ws
@@ -280,8 +280,16 @@ def record(
     note: str,
     session: str = "",
     last_revision_reviewed: bool = True,
+    pin: Optional[Callable[[Dict[str, Any]], Any]] = None,
 ) -> Dict[str, Any]:
     """Write state["design_approval"] and append the run-log event under one lock.
+
+    ``pin`` is given the finished entry under that lock, before
+    ``state.json`` is written (``design approve`` pins its digest in the 2.0
+    home with it). The order is the point: if ``pin`` raises, nothing is
+    written; if the process dies after it, the home holds a pin with no
+    record, which the later stages refuse and a second ``design approve``
+    repairs -- never a record no pin vouches for.
 
     The 6.0 fields: ``confirmed_by`` (:data:`CONFIRMED_BY`), ``note``
     verbatim, ``session_id`` (the host session, "" outside one),
@@ -332,6 +340,8 @@ def record(
         if asking and still_open:
             raise questions_mod.QuestionsOpen(still_open)
         entry["decisions_sha256"] = questions_mod.decisions_digest(state)
+        if pin is not None:
+            pin(entry)
         state[STAGE] = entry
         ws.append_event(state, event)
         workspace.write_state(state)

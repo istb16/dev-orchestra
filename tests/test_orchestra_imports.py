@@ -83,6 +83,8 @@ class TestEachModuleImportsAlone(unittest.TestCase):
             "review_loop",
             "home_state",
             "cast",
+            "pipeline",
+            "stage_context",
             "stage_gate",
             "stage_runner",
             "prompts",
@@ -95,6 +97,22 @@ class TestEachModuleImportsAlone(unittest.TestCase):
             "stage_worker",
         ):
             self.assertIn("orchestra." + name, kept_modules())
+
+    def test_the_read_only_commands_load_no_stage_module(self):
+        """F11: ``status`` and ``jobs`` take their context from ``stage_context``, not a stage module."""
+        code = blocker_bootstrap() + (
+            "import importlib, sys\n"
+            "for name in ('orchestra.status', 'orchestra.stage_context', 'orchestra.commands'):\n"
+            "    importlib.import_module(name)\n"
+            "loaded = sorted(n for n in sys.modules if n == 'orchestra.stages_design')\n"
+            "if loaded:\n"
+            "    raise SystemExit('loaded %s' % loaded)\n"
+        )
+        env = {**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"}
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env, timeout=120
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 def _add_tests() -> None:

@@ -11,37 +11,24 @@ can be recorded meanwhile (T2 plan, 4c).
 This is the reading half (T2 PR 1): the questioner, the architect and the
 reviewers. A writing role is refused here; its guarded run -- the ref check,
 the workflow-dir digest, the protected-path baseline, and the scope stop
-that exits :data:`EXIT_SCOPE_STOP` -- comes with PR 2.
+that exits ``stage_gate.EXIT_SCOPE_STOP`` -- comes with PR 2.
 """
 
 from __future__ import annotations
 
-from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from . import cast as cast_mod
-from . import home_state, prompts, review_fanout
+from . import home_state, pipeline, prompts, review_fanout
 from . import ledger as ledger_mod
 from . import roles as roles_mod
 from . import workspace as ws
 from .config import LoadedConfig
 from .providers import RunResult, get_provider
 
-#: A scope stop: the run changed what it may not (PR 2 records and exits with it).
-EXIT_SCOPE_STOP = 10
-
 #: The 1.x event stage each cast stage records, so ``round_state`` and the
-#: ported modules read 2.0's run log as they read 1.x's.
-EVENT_STAGES: Mapping[str, str] = MappingProxyType(
-    {
-        "questions": "architect_questions",
-        "design": "architect",
-        "design_review": "design_review",
-        "implement": "implementer",
-        "review": "review",
-        "fix": "review_fixer",
-    }
-)
+#: ported modules read 2.0's run log as they read 1.x's (``pipeline.TABLE``).
+EVENT_STAGES: Mapping[str, str] = pipeline.CAST_EVENTS
 
 
 class StageRunError(RuntimeError):
@@ -161,9 +148,9 @@ def _record(
     """The event, through the ledger's ``end`` when a :func:`begin` token is given, else appended."""
     if token is None:
         return workspace.record_event(event_stage, status, fields)
-    _book(workspace, loaded).end(token, status, fields, charged_seconds=charged, suspended_seconds=suspended)
-    events = workspace.read_state().get("events") or []
-    return events[-1] if events and isinstance(events[-1], dict) else {}
+    return _book(workspace, loaded).end(
+        token, status, fields, charged_seconds=charged, suspended_seconds=suspended
+    )
 
 
 def finish(

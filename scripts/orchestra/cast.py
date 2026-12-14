@@ -37,11 +37,13 @@ rule or judge are left out on purpose.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from . import config_v2, home_state
+from . import config_v2, home_state, pipeline
 from . import roles as roles_mod
 from . import workspace as ws
 from .config import LoadedConfig
@@ -56,17 +58,8 @@ TEST_COMMANDS_FILE = "test-commands.json"
 #: The seat sources :func:`load` runs; T2 writes nothing else.
 ACCEPTED_SOURCES: Tuple[str, ...] = ("default",)
 
-#: Each stage and the role that sits in it, in pipeline order.
-STAGES: Mapping[str, str] = MappingProxyType(
-    {
-        "questions": "questioner",
-        "design": "architect",
-        "design_review": "design_reviewer",
-        "implement": "implementer",
-        "review": "code_reviewer",
-        "fix": "fixer",
-    }
-)
+#: Each stage and the role that sits in it, in pipeline order (``pipeline.TABLE``).
+STAGES: Mapping[str, str] = pipeline.CAST_ROLES
 
 #: The perspectives of each reviewing stage, in run order.
 PERSPECTIVES: Mapping[str, Tuple[str, ...]] = MappingProxyType(
@@ -364,15 +357,31 @@ def write(
     return digests
 
 
-def _digest_problem(workspace: ws.Workspace, store: home_state.Store, name: str, path: str) -> str:
+def _verified_json(workspace: ws.Workspace, store: home_state.Store, name: str, path: str) -> Any:
+    """The JSON of ``path``, parsed from the very bytes checked against ``start``'s digest.
+
+    Read once: hashing one read and parsing another would let a process that
+    can write the repository swap the file between the two. ``CastError``
+    when this home has no digest for it (:data:`ANOTHER_HOME`), or when the
+    bytes are not the ones recorded. None when they are, but do not parse.
+    """
     recorded = home_state.workflow_digests(store, workspace.workflow)
     if recorded is None or name not in recorded:
-        return ANOTHER_HOME
-    if home_state.file_sha256(path) != recorded[name]:
-        return "%s was changed after start: its digest differs from the one in the 2.0 home" % (
-            workspace.relative(path)
+        raise CastError(ANOTHER_HOME)
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        data = None
+    if data is None or hashlib.sha256(data).hexdigest() != recorded[name]:
+        raise CastError(
+            "%s was changed after start: its digest differs from the one in the 2.0 home"
+            % workspace.relative(path)
         )
-    return ""
+    try:
+        return json.loads(data.decode("utf-8-sig"))
+    except ValueError:
+        return None
 
 
 def _perspectives(cast: Dict[str, Any], stage: str) -> List[Dict[str, Any]]:
@@ -431,10 +440,7 @@ def load(workspace: ws.Workspace, store: home_state.Store) -> Dict[str, Any]:
     path = cast_path(workspace)
     if not os.path.lexists(path):
         raise CastError("no cast for workflow %s: run start first" % workspace.workflow)
-    problem = _digest_problem(workspace, store, FILE, path)
-    if problem:
-        raise CastError(problem)
-    data = ws.read_json(path, None)
+    data = _verified_json(workspace, store, FILE, path)
     problems = shape_problems(data)
     if problems:
         raise CastError("; ".join(problems))
@@ -444,10 +450,7 @@ def load(workspace: ws.Workspace, store: home_state.Store) -> Dict[str, Any]:
 def load_test_commands(workspace: ws.Workspace, store: home_state.Store) -> List[List[str]]:
     """The commands ``start`` froze, after their digest is checked; ``CastError`` otherwise."""
     path = test_commands_path(workspace)
-    problem = _digest_problem(workspace, store, TEST_COMMANDS_FILE, path)
-    if problem:
-        raise CastError(problem)
-    data = ws.read_json(path, None)
+    data = _verified_json(workspace, store, TEST_COMMANDS_FILE, path)
     commands = data.get("commands") if isinstance(data, dict) else None
     if not isinstance(commands, list) or not all(
         isinstance(c, list) and c and all(isinstance(w, str) and w for w in c) for c in commands
@@ -461,6 +464,14 @@ def seats(cast: Dict[str, Any], stage: str) -> List[Dict[str, Any]]:
     if stage not in STAGES:
         raise CastError("unknown stage %r" % stage)
     return _perspectives(cast, stage)
+
+
+def seat_label(seat: Dict[str, Any]) -> str:
+    """One seat as ``start`` and ``status`` print it: provider/model family, and its name when it has one."""
+    model = seat.get("model") if isinstance(seat.get("model"), dict) else {}
+    family = (model or {}).get("family") or (model or {}).get("id") or "default"
+    name = " (%s)" % seat["name"] if seat.get("name") else ""
+    return "%s/%s%s" % (seat.get("provider"), family, name)
 
 
 def reviewer_of(stage: str, seat: Dict[str, Any]) -> Dict[str, Any]:

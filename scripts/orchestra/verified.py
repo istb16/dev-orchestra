@@ -493,7 +493,8 @@ class Clearance(NamedTuple):
     refusals: Tuple[str, ...]
 
 
-def _record_outside(path: str, cwd: str, writable_roots: Iterable[str]) -> bool:
+def record_outside(path: str, cwd: str, writable_roots: Iterable[str]) -> bool:
+    """Whether ``path`` lies outside ``cwd`` and every writable root (``home_state`` asks it too)."""
     return all(outside(path, root) for root in [cwd, *writable_roots] if root)
 
 
@@ -521,7 +522,7 @@ def roles_clearance(
     roots = list(writable_roots)
     if provider == "mock":
         refusals.append("the mock provider is never cleared for a writing role")
-    if not _record_outside(path, cwd, roots):
+    if not record_outside(path, cwd, roots):
         refusals.append(ROLES_INSIDE)
         return Clearance(False, tuple(refusals))
     data, problem = _load(path, cwd, ROLES_RECORD)
@@ -591,7 +592,7 @@ def record_roles_clearance(
     if binding is None:
         raise VerifiedRecordError("the executable %s cannot be read" % executable)
     path = roles_record_path(provider)
-    if not _record_outside(path, cwd, writable_roots):
+    if not record_outside(path, cwd, writable_roots):
         raise VerifiedRecordError(ROLES_INSIDE)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     identity: Dict[str, Any] = {"cli_version": version, "os": platform_id(), "executable": binding}

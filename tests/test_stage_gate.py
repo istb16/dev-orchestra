@@ -11,7 +11,7 @@ import os
 import subprocess
 import sys
 import unittest
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
 from helpers import IsolatedCase
@@ -19,7 +19,19 @@ from helpers import IsolatedCase
 from orchestra import approval as approval_mod
 from orchestra import cast as cast_mod
 from orchestra import config as config_mod
-from orchestra import config_paths, execution_tree, home_state, push_guard, stage_gate
+from orchestra import (
+    config_paths,
+    execution,
+    execution_tree,
+    home_state,
+    pipeline,
+    push_guard,
+    review_snapshot,
+    roles,
+    stage_gate,
+    stage_runner,
+    stages_design,
+)
 from orchestra import questions as questions_mod
 from orchestra import workspace as ws
 
@@ -78,26 +90,40 @@ class GateCase(IsolatedCase):
         findings: Optional[List[Dict[str, Any]]] = None,
         iteration: int = 1,
         statuses: tuple = ("ok",),
+        sha: str = SHA,
+        unreviewed: bool = False,
     ) -> None:
-        """A finished design round over ``reviewed``, as ``review run --design`` leaves it."""
+        """A finished design round over ``reviewed``, as ``review run --design`` leaves it.
+
+        ``unreviewed``: the round ran to the end with no reviewer's review, so
+        its report names it as ``unreviewed_round`` and keeps no round id.
+        """
         review = self.workspace.design_review()
-        snapshot = {"round_id": "round-%d" % iteration, "sha256": SHA}
+        round_id = "round-%d" % iteration
+        meta = {"round_id": round_id, "sha256": sha}
+        snapshot: Dict[str, Any] = {"sha256": sha}
+        snapshot.update({"unreviewed_round": round_id} if unreviewed else {"round_id": round_id})
         ws.write_text(review.snapshot_path, reviewed)
         ws.write_text(
             review.snapshot_decisions_path, questions_mod.decisions_text(self.workspace.read_state())
         )
-        ws.write_json(review.snapshot_meta_path, snapshot)
+        ws.write_json(review.snapshot_meta_path, meta)
         ws.write_json(
             review.consolidated_json_path,
             {
                 "iteration": iteration,
                 "snapshot": snapshot,
                 "reviewers": [
-                    {"id": "r%d" % i, "status": s, "snapshot": SHA[:12]} for i, s in enumerate(statuses)
+                    {"id": "r%d" % i, "status": s, "snapshot": sha[:12]} for i, s in enumerate(statuses)
                 ],
                 "findings": findings or [],
             },
         )
+
+    def plan_sha(self) -> str:
+        """The digest ``design review`` freezes the plan on disk with (no request, no decisions here)."""
+        scope = self.workspace.design_review()
+        return review_snapshot.design_digest(scope, scope.plan_path)[2]
 
     def ask(self, answer: bool = True) -> None:
         questions, _ = questions_mod.parse(QUESTION, "architect")
@@ -206,6 +232,52 @@ class TestSharedRows(GateCase):
             with self.subTest(stage=stage):
                 self.assertIsNone(self.check(stage))
 
+    def test_an_approval_write_cut_short_refuses_every_stage_but_design_approve(self):
+        """F8: a record with no pin, or a pin with no record, is what ``design approve`` repairs."""
+        self.plan()
+        self.design_round()
+        # A record with no pin (a hand edit, or a write by something else).
+        self.approve(pin=False)
+        self.assertRefused(self.check("design"), stage_gate.EXIT_REFUSED, "not in the 2.0 home")
+        self.assertIsNone(self.check("design_approve", note=NOTE))
+        # A pin with no record: approval.record pins first, and died before writing state.json.
+        state = self.workspace.read_state()
+        entry = state.pop(approval_mod.STAGE)
+        self.workspace.write_state(state)
+        home_state.record_gate(self.store, self.workspace.workflow, approval_mod.STAGE, entry)
+        self.assertRefused(self.check("questions_ask"), stage_gate.EXIT_REFUSED, "was removed")
+        self.assertIsNone(self.check("design_approve", note=NOTE))
+        # The other gate record is still checked for design approve.
+        home_state.record_gate(self.store, self.workspace.workflow, "workflow_acceptance", {"x": 1})
+        self.assertRefused(self.check("design_approve", note=NOTE), stage_gate.EXIT_REFUSED, "was removed")
+
+
+class TestTheStageTable(unittest.TestCase):
+    """F22: every name of a stage is read off ``pipeline.TABLE``, and they agree."""
+
+    def test_each_module_reads_the_one_table(self):
+        self.assertEqual(stage_gate.STAGES, pipeline.GATES)
+        self.assertEqual(dict(cast_mod.STAGES), dict(pipeline.CAST_ROLES))
+        self.assertEqual(dict(stage_runner.EVENT_STAGES), dict(pipeline.CAST_EVENTS))
+        self.assertEqual(list(cast_mod.STAGES), list(stage_runner.EVENT_STAGES))
+        self.assertEqual(set(stages_design.DETACHABLE), set(pipeline.DETACHED))
+        for command, (gate, _handler) in stages_design.DETACHABLE.items():
+            with self.subTest(command=command):
+                self.assertEqual(gate, pipeline.by_command(command).gate)
+                self.assertIn(gate, stage_gate.STAGES)
+
+    def test_the_rows_name_real_roles_and_records(self):
+        for row in pipeline.TABLE:
+            with self.subTest(command=row.command):
+                self.assertEqual(row.cast is None, row.role is None)
+                if row.role is not None:
+                    self.assertTrue(roles.role(row.role).launched)
+                self.assertNotIn(" ", row.job)
+        self.assertEqual(pipeline.by_command("design approve").event, approval_mod.STAGE)
+        self.assertEqual(pipeline.by_command("questions ask").job, "questions-ask")
+        with self.assertRaises(KeyError):
+            pipeline.by_command("doctor")
+
 
 def gate_problem(case: GateCase) -> Optional[stage_gate.Refusal]:
     return stage_gate.gate_record_refusal(case.workspace, case.store, case.workspace.read_state())
@@ -256,6 +328,16 @@ class TestDesign(GateCase):
         self.loaded = self.configure(budgets={"architect": 0})
         self.assertRefused(self.check("design"), 3, "budget spent", "architect")
 
+    def test_a_malformed_event_is_skipped(self):
+        """F20: a run log entry that is not an object does not crash the gate."""
+        self.plan()
+        self.design_round()
+        self.approve()
+        state = self.workspace.read_state()
+        state.setdefault("events", []).extend(["garbage", 7, None])
+        self.workspace.write_state(state)
+        self.assertIsNone(self.check("design"))
+
 
 class TestDesignReview(GateCase):
     def test_allowed_on_a_new_plan(self):
@@ -275,7 +357,27 @@ class TestDesignReview(GateCase):
     def test_the_round_cap_refuses_with_3(self):
         self.plan(REVISED_PLAN)
         self.design_round(iteration=2)
-        self.assertRefused(self.check("design_review"), 3, "round cap reached (2 of 2")
+        self.assertRefused(self.check("design_review"), 3, "round cap reached: round 3 of 2")
+
+    def test_a_round_no_seat_reviewed_may_run_again_on_the_same_plan(self):
+        """F1: every seat failed (or was partial): a retry, in the same iteration, even at the cap."""
+        self.plan()
+        rounds: List[Tuple[tuple, bool]] = [(("failed",), True), (("partial", "failed"), False)]
+        for statuses, unreviewed in rounds:
+            with self.subTest(statuses=statuses, unreviewed=unreviewed):
+                self.design_round(iteration=2, sha=self.plan_sha(), statuses=statuses, unreviewed=unreviewed)
+                self.assertIsNone(self.check("design_review"))
+                planned = stage_gate.design_round(self.workspace, self.workspace.read_state())
+                self.assertEqual((planned.iteration, planned.retry), (2, True))
+        # One seat came back ok: that is a review, and a re-run of it is refused as before.
+        self.design_round(iteration=1, sha=self.plan_sha(), statuses=("ok", "failed"))
+        self.assertRefused(self.check("design_review"), stage_gate.EXIT_REFUSED, "already ran on this plan")
+
+    def test_a_spent_runtime_budget_refuses_with_3(self):
+        """F9: the runtime row is the gate's, not the handler's alone."""
+        self.plan()
+        with mock.patch.object(stage_gate.ledger_mod.Ledger, "runtime_refusal", return_value="spent"):
+            self.assertRefused(self.check("design_review"), 3, "refusing to run the design review: spent")
 
     def test_over_max_chars_refuses_with_3(self):
         self.loaded = self.configure(review={"design": {"max_iterations": 2}, "context": {"max_chars": 20}})
@@ -304,6 +406,71 @@ class TestDesignApprove(GateCase):
     def test_a_launched_roles_environment_is_refused(self):
         env = {"GIT_ALLOW_PROTOCOL": push_guard.NO_PROTOCOL}
         self.assertRefused(self.approve_check(env=env), stage_gate.EXIT_REFUSED, "launched role")
+
+    def test_any_one_mark_of_a_role_environment_is_enough(self):
+        """F21: clearing GIT_ALLOW_PROTOCOL alone does not get past the check."""
+        for env in (
+            {execution.DELEGATED_ENV: "1"},
+            {"GIT_SSH_COMMAND": push_guard.GUARD_SET["GIT_SSH_COMMAND"]},
+        ):
+            with self.subTest(env=env):
+                self.assertRefused(self.approve_check(env=env), stage_gate.EXIT_REFUSED, "launched role")
+        # What many a user's own shell sets is not a mark.
+        self.assertIsNone(self.approve_check(env={"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh"}))
+
+    def test_a_dead_marker_is_left_where_it_is(self):
+        """F23: the gate reads the markers; it removes none."""
+        path = os.path.join(self.store.live_dir, "4242.json")
+        os.makedirs(self.store.live_dir, exist_ok=True)
+        ws.write_json(path, {"pid": 4242, "started": "t0", "stage": "design", "workflow": "w"})
+        with mock.patch.object(execution_tree, "pid_alive", return_value=False):
+            self.assertIsNone(self.approve_check())
+        self.assertTrue(os.path.exists(path))
+
+    def test_a_round_no_seat_reviewed_is_approved_over(self):
+        """F1: a round that ran to the end unreviewed leaves something to approve, as the handler says."""
+        self.design_round(iteration=2, statuses=("failed",), unreviewed=True)
+        self.assertIsNone(self.approve_check())
+        bound = stage_gate.approval_round(self.workspace, self.consolidated())
+        self.assertEqual(bound, stage_gate.ApprovalRound("round-2", True, True))
+        # Not over a revision of it: that one is not the plan the round was run on.
+        self.loaded = self.configure(review={"design": {"max_iterations": 3}})
+        self.plan(REVISED_PLAN)
+        self.assertRefused(
+            self.approve_check(), stage_gate.EXIT_REFUSED, "no finished, complete design round"
+        )
+
+    def test_a_round_with_no_report_yet_refuses(self):
+        """F9: the "no report yet" row is the gate's."""
+        review = self.workspace.design_review()
+        ws.write_json(review.snapshot_meta_path, {"round_id": "round-running", "sha256": SHA})
+        self.assertRefused(self.approve_check(), stage_gate.EXIT_REFUSED, "has no report yet")
+
+    def test_the_revision_after_a_capped_round_without_blocking_findings(self):
+        """F7: only an accepted low finding at the cap: its one revision is approved without re-review."""
+        self.design_round(findings=[finding("F1", severity="low")], iteration=2)
+        self.plan(REVISED_PLAN)
+        self.assertIsNone(self.approve_check())
+        design = stage_gate.design_view(self.workspace, self.workspace.read_state())
+        final = stage_gate.design_final_pass(self.workspace, self.loaded, self.workspace.read_state(), design)
+        self.assertEqual(final, {"state": "done", "pending": False, "plan_changed": True})
+        # And with no finding at all.
+        self.design_round(iteration=2)
+        self.assertIsNone(self.approve_check())
+        # Before the cap it is not one: that revision needs its review.
+        self.design_round(findings=[finding("F1", severity="low")], iteration=1)
+        self.assertRefused(
+            self.approve_check(), stage_gate.EXIT_REFUSED, "no finished, complete design round"
+        )
+        # A plan the capped round reviewed itself keeps no final pass: it is approved as reviewed.
+        self.plan()
+        self.design_round(findings=[finding("F1", severity="low")], iteration=2)
+        design = stage_gate.design_view(self.workspace, self.workspace.read_state())
+        final = stage_gate.design_final_pass(self.workspace, self.loaded, self.workspace.read_state(), design)
+        self.assertIsNone(final["state"])
+
+    def consolidated(self) -> Dict[str, Any]:
+        return ws.read_json(self.workspace.design_review().consolidated_json_path, {})
 
     def test_a_live_marker_of_this_process_refuses(self):
         with home_state.holding_live(self.store, "architect", self.workspace.workflow):

@@ -20,7 +20,7 @@ all under ``repos/<repo_id>/``, where ``repo_id`` is derived from git's
 common directory, so the main tree and every linked worktree of one
 repository share a store. A home that lies inside the workspace, a writable
 root or the main tree is refused, by the check the clearance records use
-(``verified._record_outside``): a role could write it there.
+(``verified.record_outside``): a role could write it there.
 
 A workflow is run under one home. Native Windows and WSL are two homes, and
 a workflow started under one has no digest under the other, which
@@ -32,7 +32,8 @@ live. A marker is live when its pid is alive and ``execution_tree
 .process_started`` still gives the token it was written with; where that
 token cannot be read (macOS), an alive pid counts as live -- failing closed,
 at the cost of an occasional false refusal when a pid is reused. Dead
-markers are removed as they are found.
+markers are removed when a run takes its own (``prune_dead_markers``); a
+reader of the markers removes nothing.
 """
 
 from __future__ import annotations
@@ -157,7 +158,7 @@ def inside_refusal(home: str, cwd: str, extra_roots: Sequence[str] = ()) -> str:
     (the main tree, for a run in a linked worktree).
     """
     roots = [*writable_roots(cwd), *extra_roots]
-    if verified._record_outside(home, cwd, roots):
+    if verified.record_outside(home, cwd, roots):
         return ""
     return HOME_INSIDE % home
 
@@ -342,6 +343,7 @@ def holding_live(store: Store, stage: str, workflow: str) -> Iterator[Dict[str, 
         yield _read(path) or {}
         return
     os.makedirs(store.live_dir, exist_ok=True)
+    prune_dead_markers(store)
     marker = {
         "pid": pid,
         "started": execution_tree.process_started(pid),
@@ -375,8 +377,8 @@ def marker_live(marker: Dict[str, Any], pid: int) -> bool:
     return str(recorded) == now
 
 
-def live_markers(store: Store) -> List[Dict[str, Any]]:
-    """Every live marker, oldest first by pid; dead ones are removed.
+def _markers(store: Store) -> Iterator["tuple[str, Dict[str, Any], bool]"]:
+    """Each marker file as (path, marker, live), by pid.
 
     A marker file that cannot be read is judged by the pid in its name, and
     counts as live while that pid is alive.
@@ -384,8 +386,7 @@ def live_markers(store: Store) -> List[Dict[str, Any]]:
     try:
         names = sorted(os.listdir(store.live_dir))
     except OSError:
-        return []
-    found: List[Dict[str, Any]] = []
+        return
     for name in names:
         stem, ext = os.path.splitext(name)
         if ext != ".json" or not stem.isdigit():
@@ -395,9 +396,30 @@ def live_markers(store: Store) -> List[Dict[str, Any]]:
         marker = _read(path) or {"pid": pid, "started": None, "stage": "unknown", "workflow": ""}
         if marker.get("pid") != pid:
             marker = {"pid": pid, "started": None, "stage": "unknown", "workflow": ""}
-        if marker_live(marker, pid):
-            found.append(marker)
-        else:
-            with contextlib.suppress(OSError):
-                os.remove(path)
-    return found
+        yield path, marker, marker_live(marker, pid)
+
+
+def live_markers(store: Store) -> List[Dict[str, Any]]:
+    """Every live marker, oldest first by pid. Reads only: a dead one is skipped, not removed.
+
+    ``stage_gate`` and ``status`` ask this and promise to write nothing;
+    removing dead markers is :func:`prune_dead_markers`'s, which only a hold
+    calls.
+    """
+    return [marker for _path, marker, live in _markers(store) if live]
+
+
+def prune_dead_markers(store: Store) -> List[int]:
+    """Remove the marker files of runs that are gone; the pids removed.
+
+    Called by :func:`holding_live` before it writes its own marker, so dead
+    ones do not pile up, and by nothing that promises to only read.
+    """
+    removed: List[int] = []
+    for path, marker, live in _markers(store):
+        if live:
+            continue
+        with contextlib.suppress(OSError):
+            os.remove(path)
+            removed.append(int(marker.get("pid") or 0))
+    return removed

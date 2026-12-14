@@ -11,6 +11,7 @@ exits 3) and T2-N17 (``start``'s refusals).
 from __future__ import annotations
 
 import ast
+import io
 import json
 import os
 import subprocess
@@ -25,6 +26,7 @@ from orchestra import approval as approval_mod
 from orchestra import config as config_mod
 from orchestra import config_paths, execution_tree, home_state, push_guard
 from orchestra import jobs as jobs_mod
+from orchestra import questions as questions_mod
 from orchestra import workspace as ws
 
 PACKAGE_DIR = os.path.join(
@@ -166,6 +168,75 @@ class TestExits(DesignCase):
         code, _, err = run_cli("--workflow", "elsewhere", "status")
         self.assertEqual(code, 2)
         self.assertIn("no workflow", err)
+
+    def test_the_options_of_a_command_survive_its_action(self):
+        """F3: an action's parser does not write its defaults over its command's options."""
+        self.reviewed()
+        self.accept_all()
+        for argv in (
+            ("design", "--workflow", "elsewhere", "approve", "--note", NOTE),
+            ("design", "--workflow", "elsewhere", "review"),
+        ):
+            with self.subTest(argv=argv):
+                err = self.refused_untouched(2, *argv)
+                self.assertIn("no cast for workflow elsewhere", err)
+        self.assertNotIn(approval_mod.STAGE, self.workspace().read_state())
+        out = self.ok("questions", "--workflow", "elsewhere", "show", "--json")
+        self.assertEqual(json.loads(out)["workflow"], "elsewhere")
+        for argv in (
+            ("questions", "--json", "show"),
+            ("questions", "show", "--json"),
+            ("--json", "questions", "show"),
+        ):
+            with self.subTest(argv=argv):
+                out = self.ok(*argv)
+                self.assertEqual(json.loads(out)["workflow"], self.workspace().workflow)
+        # Given at both levels, the action's wins.
+        code, _, err = run_cli(
+            "design", "--workflow", "elsewhere", "approve", "--workflow", "test", "--note", NOTE
+        )
+        self.assertEqual(code, 0, err)
+
+    def test_detach_before_the_action_is_refused(self):
+        """F28."""
+        self.start()
+        err = self.refused_untouched(2, "design", "--detach", "review")
+        self.assertIn("--detach goes after `design review`", err)
+
+    def test_jobs_wait_cursor_errors_and_the_next_line(self):
+        """F28: ``--since`` that cannot be told apart, or names a job not waited for; the "next:" line."""
+        first = self.job(id="design-1", status="running", pid=os.getpid())
+        second = self.job(id="design-2", status="running", pid=os.getpid())
+        code, _, err = run_cli("jobs", "wait", first, second, "--since", "3", "--timeout", "0")
+        self.assertEqual(code, 2)
+        self.assertIn("give each one's cursor as --since ID=N", err)
+        code, _, err = run_cli("jobs", "wait", first, "--since", "%s=1" % second, "--timeout", "0")
+        self.assertEqual(code, 2)
+        self.assertIn("is not one of the jobs waited for", err)
+        code, out, err = run_cli("jobs", "wait", first, second, "--timeout", "0")
+        self.assertEqual(code, jobs_mod.EXIT_STILL_RUNNING, out + err)
+        self.assertIn("next: jobs wait %s %s" % (first, second), out)
+
+    def test_a_job_output_outside_the_jobs_directory_is_not_read(self):
+        """F10: ``output_file`` comes from a file a role can write; only the job's own is read."""
+        secret = os.path.join(self.tmp, "secret.txt")
+        with open(secret, "w", encoding="utf-8") as handle:
+            handle.write("TOKEN=hunter2\n")
+        planted = self.job(status="succeeded", finished_at=ws.utcnow(), output_file=secret)
+        code, out, err = run_cli("jobs", "wait", planted)
+        self.assertNotIn("hunter2", out + err)
+        self.assertIn("not the job's own output", err)
+        self.assertEqual(code, 0)
+        code, out, err = run_cli("jobs", "show", planted, "--output")
+        self.assertEqual(code, 2)
+        self.assertNotIn("hunter2", out + err)
+        own = jobs_mod.output_path(self.workspace(), planted)
+        ws.write_text(own, "the review\n")
+        self.job(status="succeeded", finished_at=ws.utcnow(), output_file=own)
+        code, out, _ = run_cli("jobs", "show", planted, "--output")
+        self.assertEqual(code, 0)
+        self.assertIn("the review", out)
+        self.assertIn("the review", run_cli("jobs", "wait", planted)[1])
 
 
 class TestTheHumanGate(DesignCase):
@@ -337,6 +408,228 @@ class TestTheDesignRoundCap(DesignCase):
         err = self.refused_untouched(3, "design", "review")
         self.assertIn("round cap", err)
 
+    def test_a_revision_answering_only_a_low_finding_is_approved_after_the_cap(self):
+        """F7: the last round had nothing blocking; its one revision still reaches an approval."""
+        self.configure(review={"design": {"max_iterations": 1}})
+        self.reply("design_reviewer", FINDING.replace("Severity: high", "Severity: low"))
+        self.reviewed()
+        self.revised()
+        self.refused_untouched(3, "design", "review")
+        code, out, err = run_cli("design", "approve", "--note", NOTE)
+        self.assertEqual(code, 0, out + err)
+        self.assertIs(self.workspace().read_state()[approval_mod.STAGE]["last_revision_reviewed"], False)
+
+
+class TestARoundNoSeatReviewed(DesignCase):
+    """F1 and F14: every seat failed -- a retry on the same plan, or an approval said to be unreviewed."""
+
+    def failed_round(self) -> None:
+        self.start()
+        self.ok("design")
+        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "1")
+        code, out, err = run_cli("design", "review")
+        self.assertEqual(code, 1, out + err)
+        os.environ.pop("DEV_ORCHESTRA2_MOCK_FAIL")
+
+    def iteration(self) -> int:
+        data = ws.read_json(self.workspace().design_review().consolidated_json_path, {}) or {}
+        return int(data.get("iteration") or 0)
+
+    def test_the_round_runs_again_on_the_same_plan_without_a_new_iteration(self):
+        self.configure(review={"design": {"max_iterations": 1}})
+        self.failed_round()
+        self.assertEqual(self.iteration(), 1)
+        self.ok("design", "review")
+        self.assertEqual(self.iteration(), 1, "a retry is not a new round")
+        self.assertTrue(self.finding_ids())
+        err = self.refused_untouched(2, "design", "review")
+        self.assertIn("already ran on this plan", err)
+
+    def test_the_plan_is_approved_over_it_and_the_report_says_so(self):
+        self.failed_round()
+        code, out, err = run_cli("design", "approve", "--note", NOTE)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("no design findings at all", err)
+        entry = self.workspace().read_state()[approval_mod.STAGE]
+        self.assertEqual(entry["design_round"], approval_mod.design_round(self.workspace()))
+        self.assertEqual(entry["open_findings"], [])
+
+
+class TestTheApprovalRecord(DesignCase):
+    """F14 and F8: what ``design approve`` records, over which round, and in which order."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.reviewed()
+        self.accept_all()
+
+    def test_a_round_still_running_refuses(self):
+        meta_path = self.workspace().design_review().snapshot_meta_path
+        meta = ws.read_json(meta_path, {})
+        ws.write_json(meta_path, dict(meta, round_id="a-round-still-running"))
+        err = self.refused_untouched(2, "design", "approve", "--note", NOTE)
+        self.assertIn("has no report yet", err)
+
+    def test_the_host_session_is_recorded(self):
+        self.set_env("CLAUDE_CODE_SESSION_ID", "session-1234")
+        self.ok("design", "approve", "--note", NOTE)
+        self.assertEqual(self.workspace().read_state()[approval_mod.STAGE]["session_id"], "session-1234")
+
+    def test_a_pin_that_cannot_be_written_records_nothing(self):
+        with mock.patch.object(home_state, "record_gate", side_effect=OSError("read-only home")):
+            err = self.refused_untouched(2, "design", "approve", "--note", NOTE)
+        self.assertIn("could not be pinned", err)
+        self.assertNotIn(approval_mod.STAGE, self.workspace().read_state())
+        self.ok("design", "approve", "--note", NOTE)
+
+    def test_a_write_cut_short_is_repaired_by_approving_again(self):
+        """A pin with no record (died between the writes): later stages refuse, approving again repairs."""
+        store = home_state.open_store(self.project)
+        workflow = self.workspace().workflow
+        with mock.patch.object(ws.Workspace, "write_state", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                run_cli("design", "approve", "--note", NOTE)
+        self.assertNotIn(approval_mod.STAGE, self.workspace().read_state())
+        self.assertIn(approval_mod.STAGE, home_state.gate_digests(store, workflow))
+        err = self.refused_untouched(2, "questions", "ask")
+        self.assertIn("gate record edited", err)
+        self.ok("design", "approve", "--note", NOTE)
+        state = self.workspace().read_state()
+        self.assertEqual(
+            home_state.gate_problem(store, workflow, approval_mod.STAGE, state[approval_mod.STAGE]), ""
+        )
+        # And a record with no pin (the home's file lost or edited) is repaired the same way.
+        ws.write_json(store.gate_path(workflow), {"schema": 1, "workflow": workflow, "gates": {}})
+        err = self.refused_untouched(2, "design")
+        self.assertIn("not in the 2.0 home", err)
+        self.ok("design", "approve", "--note", NOTE)
+        state = self.workspace().read_state()
+        self.assertEqual(
+            home_state.gate_problem(store, workflow, approval_mod.STAGE, state[approval_mod.STAGE]), ""
+        )
+
+
+class TestQuestionsCommands(DesignCase):
+    """F13: ``questions answer``, ``record`` and ``show`` through the CLI."""
+
+    TWO = (
+        QUESTION
+        + "\n"
+        + QUESTION.replace("Existing orders", "Refunds").replace(
+            "Should orders placed before this change get a channel?", "Do refunds keep the channel?"
+        )
+    )
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.start()
+
+    def record(self, text: str, *extra: str) -> Tuple[int, str, str]:
+        path = os.path.join(self.tmp, "blocks.md")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        return run_cli("questions", "record", "--file", path, *extra)
+
+    def test_each_refused_answer(self):
+        self.assertEqual(self.record(self.TWO)[0], 6)
+        rows = (
+            (("Q1",), "exactly one of"),
+            (("Q1", "--option", "A", "--text", "Leave them."), "exactly one of"),
+            (("Q1", "--option", "A", "--delegate"), "exactly one of"),
+            (("Q1", "Q2", "--option", "A"), "several ids take --delegate only"),
+            (("Q1", "--text", "  "), "--text is empty"),
+            (("Q9", "--option", "A"), "no question Q9"),
+            (("Q1", "--option", "Z"), "offers no option Z"),
+        )
+        for extra, words in rows:
+            with self.subTest(extra=extra):
+                err = self.refused_untouched(2, "questions", "answer", *extra)
+                self.assertIn(words, err)
+
+    def test_open_questions_exit_6_until_the_last_answer(self):
+        self.assertEqual(self.record(self.TWO)[0], 6)
+        code, out, _ = run_cli("questions", "answer", "Q1", "--option", "B")
+        self.assertEqual(code, 6)
+        self.assertIn("still open: Q2", out)
+        self.assertEqual(run_cli("questions", "answer", "Q2", "--text", "Yes, keep it.")[0], 0)
+
+    def test_a_given_answer_is_changed_only_with_revise(self):
+        self.assertEqual(self.record(QUESTION)[0], 6)
+        self.ok("questions", "answer", "Q1", "--option", "A")
+        self.refused_untouched(2, "questions", "answer", "Q1", "--option", "B")
+        self.ok("questions", "answer", "Q1", "--option", "B", "--revise")
+        data = questions_mod.read(self.workspace().read_state())
+        self.assertEqual(data["questions"][0]["answer"]["kind"], "option")
+        self.assertIn("web", data["questions"][0]["answer"]["text"])
+
+    def test_several_ids_are_delegated_together(self):
+        self.assertEqual(self.record(self.TWO)[0], 6)
+        self.ok("questions", "answer", "Q1", "Q2", "--delegate")
+        self.assertEqual(questions_mod.open_ids(questions_mod.read(self.workspace().read_state())), [])
+
+    def test_show_open_as_json(self):
+        self.assertEqual(self.record(self.TWO)[0], 6)
+        self.assertEqual(run_cli("questions", "answer", "Q1", "--option", "A")[0], 6)
+        shown = json.loads(self.ok("questions", "show", "--open", "--json"))
+        self.assertEqual([q["id"] for q in shown["questions"]], ["Q2"])
+        self.assertEqual(shown["workflow"], self.workspace().workflow)
+        text = self.ok("questions", "show")
+        self.assertIn("Q1 [answered]", text)
+        self.assertIn("Q2 [open]", text)
+
+    def test_an_architect_round_with_no_questions_and_stdin(self):
+        code, out, err = self.record("No questions.\n", "--by", "architect")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("recorded architect round 1 with no questions", out)
+        with mock.patch.object(sys, "stdin", io.StringIO(QUESTION)):
+            code, out, err = run_cli("questions", "record", "--file", "-")
+        self.assertEqual(code, 6, out + err)
+        self.assertIn("recorded Q1", out)
+
+    def test_a_stopped_workflow_exits_10_whatever_the_arguments(self):
+        """F9: the gate is asked before the arguments are."""
+        store = home_state.open_store(self.project)
+        home_state.record_stop(store, home_state.STOP_KINDS[0], self.workspace().workflow, "x")
+        self.refused_untouched(10, "questions", "answer", "Q1")
+
+
+class TestStageFailures(DesignCase):
+    """F15: the failure exits of ``questions ask`` and ``design``."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.start()
+
+    def test_an_unreadable_questioner_reply_is_kept_and_nothing_recorded(self):
+        self.reply("questioner", QUESTION.replace('- Option B: Backfill them as "web"\n', ""))
+        code, out, err = run_cli("questions", "ask")
+        self.assertEqual(code, 1, out + err)
+        kept = os.path.join(self.workspace().execution_dir, "questions-reply.md")
+        self.assertTrue(os.path.isfile(kept))
+        self.assertIn("questions record --by architect --file", err)
+        self.assertEqual(questions_mod.read(self.workspace().read_state())["questions"], [])
+        self.assertEqual(questions_mod.architect_rounds(questions_mod.read(self.workspace().read_state())), 0)
+
+    def test_a_spent_questions_budget_exits_3_and_runs_nothing(self):
+        self.configure(budgets={"architect_questions": 0})
+        err = self.refused_untouched(3, "questions", "ask")
+        self.assertIn("budget spent", err)
+
+    def test_a_spent_architect_budget_exits_3_and_runs_nothing(self):
+        self.configure(budgets={"architect": 0})
+        err = self.refused_untouched(3, "design")
+        self.assertIn("budget spent", err)
+
+    def test_the_round_cap_met_under_the_lock_exits_2(self):
+        """Another ``questions record`` took the last round between the gate and the record."""
+        self.configure(design={"max_question_rounds": 1})
+        self.reply("questioner", QUESTION)
+        with mock.patch.object(questions_mod, "record", side_effect=questions_mod.RoundCapReached(1)):
+            code, out, err = run_cli("questions", "ask")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("round cap reached (1 of 1", err)
+        self.assertEqual(questions_mod.read(self.workspace().read_state())["questions"], [])
+
 
 class TestStartRefusals(CliCase):
     """T2-N17: each exits 2 and writes no cast."""
@@ -361,6 +654,32 @@ class TestStartRefusals(CliCase):
     def test_no_reviewer(self):
         self.configure(drop=("design_reviewer", "code_reviewer"))
         self.refused("cannot be resolved")
+
+    def test_a_request_file_that_is_not_there(self):
+        """F27."""
+        for missing in (os.path.join(self.tmp, "missing.md"), self.tmp):
+            with self.subTest(missing=missing):
+                err = self.refused_untouched(2, "start", "--request", missing)
+                self.assertIn("request file does not exist", err)
+                self.assertFalse(os.path.exists(os.path.join(self.workspace().dir, "cast.json")))
+
+
+class TestStart(CliCase):
+    """F27: the request from stdin, and what ``start --json`` prints."""
+
+    def test_the_request_from_stdin_as_json(self):
+        with mock.patch.object(sys, "stdin", io.StringIO(self.REQUEST)):
+            code, out, err = run_cli("start", "--request", "-", "--json")
+        self.assertEqual(code, 0, out + err)
+        data = json.loads(out)
+        self.assertEqual(set(data), {"workflow", "cast", "digests", "warnings", "seats"})
+        self.assertEqual(data["workflow"], self.workspace().workflow)
+        self.assertEqual(set(data["digests"]), {"cast.json", "test-commands.json"})
+        self.assertEqual(
+            list(data["seats"]), ["questions", "design", "design_review", "implement", "review", "fix"]
+        )
+        with open(os.path.join(self.workspace().execution_dir, "request.md"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), self.REQUEST)
 
 
 if __name__ == "__main__":

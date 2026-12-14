@@ -33,7 +33,7 @@ import io
 import json
 from typing import Any, Dict, Optional, Sequence
 
-from . import PROGRAM, activity, approval, execution_tree, home_state, stage_gate
+from . import PROGRAM, activity, approval, execution_tree, home_state, stage_context, stage_gate
 from . import cast as cast_mod
 from . import jobs as jobs_mod
 from . import stages_design as stages
@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _checked(
     argv: Sequence[str], job: Dict[str, Any], workspace: ws.Workspace
-) -> "tuple[str, stages.Context]":
+) -> "tuple[str, stage_context.Context]":
     """The stage name and its context, once steps 1 to 5 of the module docstring pass."""
     check_job(argv, job, workspace)
     args = build_parser().parse_args(list(argv[1:]))
@@ -89,8 +89,8 @@ def _checked(
     if asked != {"stage": args.stage, "args": stage_run.get("args")}:
         raise StageRefusal("the prompt file does not hold the stage and arguments the job recorded")
     try:
-        ctx = stages.open_context(workspace.root, workspace.workflow, container=workspace.container)
-    except stages.ContextError as exc:
+        ctx = stage_context.open_context(workspace.root, workspace.workflow, container=workspace.container)
+    except stage_context.ContextError as exc:
         raise StageRefusal(str(exc)) from None
     store = ctx.store
     if store is None:  # open_context(need_store=True) never leaves it so

@@ -14,7 +14,15 @@ Every gated stage is refused first, with exit 10, while a scope stop is
 recorded -- in ``state.json`` or in the home, so deleting one of the two by
 hand does not lift it -- and then, with exit 2, when a gate record in
 ``state.json`` differs from its digest in the home (it was written or edited
-by something other than its handler).
+by something other than its handler). The one exception is the record the
+gate command itself rewrites: ``design approve`` is not refused over a
+``design_approval`` whose write was cut short, since rewriting it is the
+repair (``approval.record`` pins before it writes).
+
+What a handler needs to agree with its row is computed here and handed to
+it, not worked out again: the design round a ``design review`` would run
+(:func:`design_round`) and the round an approval is given over
+(:func:`approval_round`).
 
 This is the design half (T2 PR 1): ``start``, ``questions *``, ``design``,
 ``design review``, ``design approve`` and ``triage --design``. The human-gate
@@ -29,32 +37,29 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional
 
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, push_guard, round_state
+from . import home_state, pipeline, push_guard, round_state
 from . import ledger as ledger_mod
 from . import questions as questions_mod
 from . import workspace as ws
 from .config import LoadedConfig
 from .config_policy import project_ignored_warnings
-from .config_trust import TESTS_COMMANDS
+from .config_trust import TESTS, TESTS_COMMANDS
+from .execution import DELEGATED_ENV
 from .review_common import TRIAGE_STATUSES
-from .review_consolidation import unresolved_blocking
-from .review_snapshot import snapshot_stamp
+from .review_consolidation import next_iteration, unresolved_blocking
+from .review_snapshot import ReviewError, design_digest, snapshot_stamp
 
 #: Exit codes a refusal carries (T2 plan, command table).
 EXIT_REFUSED = 2
 EXIT_SCOPE_STOP = 10
 
-#: The stages this module gates in PR 1.
-STAGES = (
-    "start",
-    "questions_ask",
-    "questions_record",
-    "questions_answer",
-    "design",
-    "design_review",
-    "design_approve",
-    "triage_design",
-)
+#: The stages this module gates in PR 1 (``pipeline.TABLE``'s gate rows).
+STAGES = pipeline.GATES
+
+#: The variables of the push guard whose values no human's shell carries:
+#: either one, as the guard sets it, marks a launched role's environment.
+#: (``GIT_TERMINAL_PROMPT=0`` and the like are set by many a user's own setup.)
+ROLE_MARKS = ("GIT_ALLOW_PROTOCOL", "GIT_SSH_COMMAND")
 
 #: The human gates: refused while a role run is live, or from a role's environment.
 HUMAN_GATES = ("design_approve",)
@@ -98,11 +103,26 @@ def scope_stop_refusal(workspace: ws.Workspace, store: home_state.Store) -> Opti
     )
 
 
+#: The gate record each gate command rewrites, which its own check leaves out.
+REWRITES: Mapping[str, str] = {"design_approve": approval_mod.STAGE}
+
+
 def gate_record_refusal(
-    workspace: ws.Workspace, store: home_state.Store, state: Dict[str, Any]
+    workspace: ws.Workspace,
+    store: home_state.Store,
+    state: Dict[str, Any],
+    rewriting: Optional[str] = None,
 ) -> Optional[Refusal]:
-    """Exit 2 when a gate record in ``state.json`` is not the one its handler pinned."""
+    """Exit 2 when a gate record in ``state.json`` is not the one its handler pinned.
+
+    ``rewriting`` is the record the stage asking is about to write again
+    (:data:`REWRITES`): a pin with no record, or a record with no pin, left by
+    a write cut short is what that stage repairs, so it is not refused for it.
+    Every other stage still is.
+    """
     for name in GATE_RECORDS:
+        if name == rewriting:
+            continue
         problem = home_state.gate_problem(store, workspace.workflow, name, state.get(name))
         if problem:
             return Refusal(EXIT_REFUSED, problem)
@@ -114,19 +134,26 @@ def human_gate_refusal(
 ) -> Optional[Refusal]:
     """The checks every human gate makes (T2 plan, 4c), in order.
 
-    The note is required and one line; a launched role's environment
-    (``GIT_ALLOW_PROTOCOL`` set to the push guard's value) is refused; any
-    live marker refuses.
+    The note is required and one line; a launched role's environment is
+    refused -- the delegated-run marker (``DEV_ORCHESTRA2_DELEGATED``) set,
+    or a :data:`ROLE_MARKS` variable at the push guard's value, so clearing
+    one of them is not enough; any live marker refuses (read only: dead
+    markers are left for the next hold to prune).
     """
     problem = approval_mod.note_problem(note)
     if problem:
         return Refusal(EXIT_REFUSED, problem)
     env = os.environ if env is None else env
-    if env.get("GIT_ALLOW_PROTOCOL") == push_guard.NO_PROTOCOL:
+    marks = ["%s=%s" % (DELEGATED_ENV, env[DELEGATED_ENV])] if env.get(DELEGATED_ENV) else []
+    marks += [
+        "%s=%s" % (name, push_guard.GUARD_SET[name])
+        for name in ROLE_MARKS
+        if env.get(name) == push_guard.GUARD_SET[name]
+    ]
+    if marks:
         return Refusal(
             EXIT_REFUSED,
-            "a human gate cannot be recorded from a launched role's environment "
-            "(GIT_ALLOW_PROTOCOL=%s)" % push_guard.NO_PROTOCOL,
+            "a human gate cannot be recorded from a launched role's environment (%s)" % ", ".join(marks),
         )
     live = home_state.live_markers(store)
     if live:
@@ -186,36 +213,143 @@ def _questions_refusal(state: Dict[str, Any], what: str) -> Optional[Refusal]:
     return None
 
 
+def _round_statuses(data: Dict[str, Any]) -> List[Any]:
+    """The statuses of the seats of the report's latest round, read by the snapshot they ran on."""
+    found = data.get("snapshot")
+    snapshot: Dict[str, Any] = found if isinstance(found, dict) else {}
+    stamp = snapshot_stamp(snapshot)
+    runs = [r for r in data.get("reviewers") or [] if isinstance(r, dict)]
+    return [r.get("status") for r in runs if r.get("snapshot") == stamp]
+
+
 def _round_reviewed(data: Dict[str, Any]) -> bool:
     """Whether the report's round finished with every seat of it ``ok`` (none partial)."""
     found = data.get("snapshot")
     snapshot: Dict[str, Any] = found if isinstance(found, dict) else {}
     if not snapshot.get("round_id") or snapshot.get("unreviewed_round"):
         return False
-    stamp = snapshot_stamp(snapshot)
-    runs = [r for r in data.get("reviewers") or [] if isinstance(r, dict)]
-    statuses = [r.get("status") for r in runs if r.get("snapshot") == stamp]
+    statuses = _round_statuses(data)
     return bool(statuses) and "partial" not in statuses and "ok" in statuses
+
+
+def _round_retryable(data: Dict[str, Any]) -> bool:
+    """Whether the latest round is no completed review: every seat of it failed or was partial.
+
+    Such a round may run again on the same plan, in the same iteration
+    (``review.next_iteration`` keeps the count for the same snapshot): what
+    failed was the reviewers, not the plan, and a provider outage must not
+    cost a revision. A round with one ``ok`` seat is a review, and a re-run
+    of it is refused as before.
+    """
+    found = data.get("snapshot")
+    snapshot: Dict[str, Any] = found if isinstance(found, dict) else {}
+    if snapshot.get("unreviewed_round"):
+        return True
+    statuses = _round_statuses(data)
+    return bool(statuses) and "ok" not in statuses
 
 
 def design_final_pass(
     workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], design: _Design
 ) -> Dict[str, Any]:
-    """``round_state.design_final_pass_from`` over this workflow's records."""
+    """``round_state.design_final_pass_from`` over this workflow's records.
+
+    One addition (T2 plan): after the last permitted round, its one revision
+    is ``done`` -- approved without re-review -- whether or not that round
+    had blocking findings. ``round_state``'s rule, kept as 1.x had it, gives
+    no state at all without one, which left a revision answering only
+    accepted low findings with neither a review nor an approval to go to.
+    """
     events = [e for e in state.get("events") or [] if isinstance(e, dict)]
     book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
-    return round_state.design_final_pass_from(
+    blocking = unresolved_blocking(design.data, loaded.blocking_severities())
+    iteration = int(design.data.get("iteration", 0) or 0)
+    max_iterations = loaded.design_max_iterations()
+    final = round_state.design_final_pass_from(
         workspace,
         events,
-        unresolved_blocking(design.data, loaded.blocking_severities()),
-        iteration=int(design.data.get("iteration", 0) or 0),
-        max_iterations=loaded.design_max_iterations(),
+        blocking,
+        iteration=iteration,
+        max_iterations=max_iterations,
         of_current_plan=design.of_current_plan,
         approval=design.approval,
         architect_left=book.remaining("architect"),
         accepted=any(f.get("triage") == "accepted" for f in _findings(design.data)),
         wrote_plan=lambda event: event.get("wrote_plan", True) is not False,
     )
+    if final.get("state") is None and not blocking and iteration > 0:
+        revised = round_state.capped_revision_from(
+            workspace,
+            events,
+            iteration=iteration,
+            max_iterations=max_iterations,
+            of_current_plan=design.of_current_plan,
+            approval=design.approval,
+            wrote_plan=lambda event: event.get("wrote_plan", True) is not False,
+        )
+        if revised is not None:
+            final = revised
+    return final
+
+
+class DesignRound(NamedTuple):
+    """The design round ``design review`` would run now, as its row and its handler both count it."""
+
+    iteration: int
+    digest: str
+    #: Whether it is the latest round run again on the same plan (:func:`_round_retryable`).
+    retry: bool
+
+
+def design_round(workspace: ws.Workspace, state: Dict[str, Any]) -> DesignRound:
+    """The round ``design review`` would run, and the iteration its report is written with.
+
+    ``review.next_iteration`` over the digest of the plan, the request and
+    the decisions: the same snapshot stays in its iteration (a retry), any
+    other is the next one. Counted within the workflow's own report, which
+    in 2.0 lives in the workflow's directory: no lineage, so no git call, and
+    the handler records this very number -- the cap this row refuses at and
+    the iteration ``round_state`` later reads cannot differ.
+    ``ReviewError`` with no plan.
+    """
+    scope = workspace.design_review()
+    request = request_path(workspace)
+    if not os.path.isfile(request):
+        request = ""
+    decisions = questions_mod.decisions_text(state)
+    _plan, _request, digest = design_digest(scope, scope.plan_path, request, decisions)
+    data = ws.read_json(scope.consolidated_json_path, {}) or {}
+    plan_text, _ = approval_mod.read_plan(workspace)
+    of_current = approval_mod.findings_of_current_plan(workspace, plan_text, state) if plan_text else None
+    retry = bool(of_current) and isinstance(data, dict) and _round_retryable(data)
+    return DesignRound(next_iteration(scope, "", digest), digest, retry)
+
+
+class ApprovalRound(NamedTuple):
+    """The design round an approval is given over, as ``design approve`` records it."""
+
+    #: The round id the record names (None: no design round has an id).
+    round_id: Optional[str]
+    #: The latest round ran to the end with no reviewer's review in it.
+    unreviewed: bool
+    #: False while the latest round has no report: it is running, or died.
+    reported: bool
+
+
+def approval_round(workspace: ws.Workspace, data: Dict[str, Any]) -> ApprovalRound:
+    """Which round an approval is bound to: the one whose report the human was shown.
+
+    The latest round (``approval.design_round``) when it has a report, or
+    when it ran to the end unreviewed (``approval.unreviewed_round``); not
+    ``reported`` when it has neither -- still running, or died before its
+    report -- and nothing may be approved over it yet.
+    """
+    latest = approval_mod.design_round(workspace)
+    round_id = approval_mod.reported_round(data)
+    unreviewed = latest is not None and latest != round_id and latest == approval_mod.unreviewed_round(data)
+    if unreviewed:
+        return ApprovalRound(latest, True, True)
+    return ApprovalRound(round_id, False, latest == round_id)
 
 
 # --------------------------------------------------------------------------- the rows
@@ -252,7 +386,9 @@ def _design_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, 
     if isinstance(approved, dict):
         since = ws.epoch_of(approved.get("approved_at"))
         for event in state.get("events") or []:
-            at = ws.epoch_of(event.get("at")) if isinstance(event, dict) else None
+            if not isinstance(event, dict):
+                continue
+            at = ws.epoch_of(event.get("at"))
             if event.get("stage") == "implementer" and at is not None and since is not None and at >= since:
                 return Refusal(EXIT_REFUSED, "implement is recorded since the plan was approved")
     book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
@@ -266,15 +402,23 @@ def _design_review(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[st
     design = _design(workspace, state)
     if not design.plan_text:
         return Refusal(EXIT_REFUSED, "no plan to review: run `design` first")
-    if design.of_current_plan:
+    try:
+        planned = design_round(workspace, state)
+    except ReviewError as exc:
+        return Refusal(EXIT_REFUSED, str(exc))
+    if design.of_current_plan and not planned.retry:
         return Refusal(EXIT_REFUSED, "a design round already ran on this plan: revise it with `design` first")
-    iteration = int(design.data.get("iteration", 0) or 0)
     cap = loaded.design_max_iterations()
-    if iteration >= cap:
+    if planned.iteration > cap:
         return Refusal(
             ledger_mod.EXIT_BUDGET_EXHAUSTED,
-            "design review round cap reached (%d of %d, review.design.max_iterations)" % (iteration, cap),
+            "design review round cap reached: round %d of %d (review.design.max_iterations). The round "
+            "that reached the limit still gets its revision; only the re-review is refused."
+            % (planned.iteration, cap),
         )
+    spent = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data)).runtime_refusal()
+    if spent:
+        return Refusal(ledger_mod.EXIT_BUDGET_EXHAUSTED, "refusing to run the design review: %s" % spent)
     request = ws.read_text(request_path(workspace))
     decisions = questions_mod.decisions_text(state)
     size = len(design.plan_text) + len(request) + len(decisions)
@@ -302,7 +446,16 @@ def _design_approve(
     design = _design(workspace, state)
     if not design.plan_text:
         return Refusal(EXIT_REFUSED, "no plan to approve: run `design` first")
-    reviewed = design.of_current_plan is True and _round_reviewed(design.data)
+    bound = approval_round(workspace, design.data)
+    if not bound.reported:
+        return Refusal(
+            EXIT_REFUSED,
+            "not recording an approval: the latest design round has no report yet -- it is still "
+            "running or did not finish. Wait for it, present its findings, and ask again.",
+        )
+    # A round that ran to the end with no review is approved over as it is,
+    # and said so: there is nothing to wait for, and a retry is the conductor's call.
+    reviewed = design.of_current_plan is True and (bound.unreviewed or _round_reviewed(design.data))
     if not reviewed and design_final_pass(workspace, loaded, state, design).get("state") != "done":
         return Refusal(
             EXIT_REFUSED,
@@ -357,6 +510,7 @@ def check(
     """
     if stage not in STAGES:
         raise ValueError("stage_gate does not know the stage %r" % stage)
+    # The scope stop comes first, then the gate records, then the stage's own row.
     args = args or {}
     refusal = scope_stop_refusal(workspace, store)
     if refusal:
@@ -366,7 +520,7 @@ def check(
     if cast is None:
         return Refusal(EXIT_REFUSED, "no cast for workflow %s: run start first" % workspace.workflow)
     state = workspace.read_state()
-    refusal = gate_record_refusal(workspace, store, state)
+    refusal = gate_record_refusal(workspace, store, state, REWRITES.get(stage))
     if refusal:
         return refusal
     if stage == "questions_ask":
@@ -406,7 +560,9 @@ def start_refusal(
         return Refusal(EXIT_REFUSED, "no request: give the task with --request FILE (or - for stdin)")
     if not loaded.tests_settings().commands:
         lines = ["no tests.commands in the global config: `test` would have nothing to run"]
-        lines += [w for w in project_ignored_warnings(loaded) if w.startswith(TESTS_COMMANDS + ":")]
+        lines += [
+            w for w in project_ignored_warnings(loaded) if w.startswith((TESTS_COMMANDS + ":", TESTS + ":"))
+        ]
         return Refusal(EXIT_REFUSED, "\n".join(lines))
     if approval_mod.requirement(loaded.design_settings().get("require_approval")) == "refused":
         return Refusal(EXIT_REFUSED, approval_mod.APPROVAL_OFF_REFUSAL)

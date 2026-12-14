@@ -14,7 +14,7 @@ from unittest import mock
 
 from helpers import IsolatedCase, has_git
 
-from orchestra import execution_tree, home_state
+from orchestra import execution_tree, home_state, verified
 from orchestra import workspace as ws
 
 
@@ -123,6 +123,14 @@ class TestTheHomeIsOutsideTheRepository(HomeCase):
         with self.assertRaises(home_state.HomeStateError):
             home_state.open_store(self.project, link)
 
+    def test_the_check_is_verified_public_one(self):
+        """F19: the refusal is ``verified.record_outside``'s, a public name, and nothing else's."""
+        outside = os.path.join(self.tmp, "elsewhere")
+        self.assertEqual(home_state.inside_refusal(outside, self.project), "")
+        with mock.patch.object(verified, "record_outside", return_value=False) as asked:
+            self.assertIn("DEV_ORCHESTRA2_HOME", home_state.inside_refusal(outside, self.project))
+        asked.assert_called_once()
+
 
 class TestTheRecords(HomeCase):
     def setUp(self):
@@ -225,11 +233,19 @@ class TestLiveMarkers(HomeCase):
             raise RuntimeError("boom")
         self.assertEqual(home_state.live_markers(self.store), [])
 
-    def test_a_dead_pid_is_removed(self):
+    def test_a_dead_pid_is_skipped_by_a_reader_and_pruned_by_a_hold(self):
+        """F23: ``live_markers`` reads only; a hold prunes the dead ones before it writes its own."""
+        path = os.path.join(self.store.live_dir, "4242.json")
+        self.write_marker(4242, "t0")
+        with mock.patch.object(execution_tree, "pid_alive", side_effect=lambda pid: pid != 4242):
+            self.assertEqual(home_state.live_markers(self.store), [])
+            self.assertTrue(os.path.exists(path), "a reader removes nothing")
+            with home_state.holding_live(self.store, "design", "w1"):
+                self.assertFalse(os.path.exists(path))
         self.write_marker(4242, "t0")
         with mock.patch.object(execution_tree, "pid_alive", return_value=False):
-            self.assertEqual(home_state.live_markers(self.store), [])
-        self.assertFalse(os.path.exists(os.path.join(self.store.live_dir, "4242.json")))
+            self.assertEqual(home_state.prune_dead_markers(self.store), [4242])
+        self.assertFalse(os.path.exists(path))
 
     def test_a_reused_pid_is_dead(self):
         self.write_marker(4242, "t0")

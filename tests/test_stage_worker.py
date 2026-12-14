@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import sys
 import types
 import unittest
 from typing import Any, Dict, List, Tuple
@@ -19,7 +20,7 @@ from unittest import mock
 from helpers import CliCase, run_cli
 
 from orchestra import cast as cast_mod
-from orchestra import home_state, worker
+from orchestra import home_state, stages_design, worker
 from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
 
@@ -209,6 +210,61 @@ class TestRefusals(StageWorkerCase):
         self.edit_job(job, command=argv)
         job = dict(job, command=argv)
         self.assert_refused(job, "bad stage worker arguments")
+
+    def test_a_stage_that_does_not_run_detached(self):
+        """F30: ``--stage implement``, though the job's own argv says so, is refused."""
+        job = self.detach("questions", "ask")
+        argv = [worker.COMMAND, worker.STAGE_FLAG, "implement", *job["command"][3:]]
+        self.edit_job(job, command=argv)
+        self.assert_refused(dict(job, command=argv), "'implement' is not a stage that runs detached")
+
+
+class TestHowTheStageEnded(StageWorkerCase):
+    """F30: the outcomes that are not a refusal are recorded on the job, never left running."""
+
+    def run_with(self, handler) -> Tuple[int, Dict[str, Any]]:
+        job = self.detach("questions", "ask")
+        with mock.patch.dict(stages_design.DETACHABLE, {"questions ask": ("questions_ask", handler)}):
+            code, _said = self.run_worker(job)
+        return code, self.recorded(job)
+
+    def test_a_handler_that_raises(self):
+        def boom(ctx, detach):
+            print("half an answer")
+            raise RuntimeError("boom")
+
+        code, record = self.run_with(boom)
+        self.assertEqual(code, 1)
+        self.assertEqual((record["status"], record["stage_exit"]), ("failed", 1))
+        self.assertEqual(record["error"], "RuntimeError: boom")
+        self.assertEqual(run_cli("jobs", "wait", str(record["id"]))[0], 1)
+
+    def test_a_non_zero_exit_carries_its_stderr(self):
+        def spent(ctx, detach):
+            print("budget spent: architect_questions", file=sys.stderr)
+            return 3
+
+        code, record = self.run_with(spent)
+        self.assertEqual(code, 3)
+        self.assertEqual((record["status"], record["stage_exit"]), ("failed", 3))
+        self.assertEqual(record["stderr"], "budget spent: architect_questions")
+        self.assertEqual(record["error"], "budget spent: architect_questions")
+
+    def test_a_job_another_worker_claimed_runs_nothing(self):
+        job = self.detach("questions", "ask")
+        called: List[str] = []
+        with (
+            mock.patch.object(jobs_mod, "claim", side_effect=jobs_mod.ClaimRefused("held by pid 1")),
+            mock.patch.dict(
+                stages_design.DETACHABLE,
+                {"questions ask": ("questions_ask", lambda c, d: called.append("x"))},
+            ),
+        ):
+            code, err = self.run_worker(job)
+        self.assertEqual(code, 2, err)
+        self.assertIn("nothing was run", err)
+        self.assertEqual(called, [])
+        self.assertEqual(self.traced(), [])
 
 
 if __name__ == "__main__":

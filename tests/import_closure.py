@@ -78,7 +78,8 @@ CARRIED: Tuple[str, ...] = ("review", "review_tests", "review_loop")
 #: view of a configuration (part C), imported by no seed until T2's stages.
 #: Then T2 PR 1's stage core: the home's records, the cast, the order, the
 #: reading runner, the preamble and the design final pass; and its commands:
-#: the host, the parser, the design stages, ``status`` and the stage worker.
+#: the host, the parser, the design stages, ``status`` and the stage worker,
+#: with the stage table and the context the stage commands share.
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -87,6 +88,8 @@ ADDED: Tuple[str, ...] = (
     "config_v2",
     "home_state",
     "cast",
+    "pipeline",
+    "stage_context",
     "stage_gate",
     "stage_runner",
     "prompts",

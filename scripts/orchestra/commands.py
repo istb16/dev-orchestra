@@ -33,7 +33,7 @@ import os
 import sys
 from typing import Any, Optional, Sequence, Tuple
 
-from . import PROGRAM, __version__, activity, host, ledger, stage_gate
+from . import PROGRAM, WORKER_COMMAND, __version__, activity, host, ledger, stage_gate
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from .console import err, out
@@ -45,9 +45,6 @@ EXIT_BUDGET_EXHAUSTED = ledger.EXIT_BUDGET_EXHAUSTED
 EXIT_STILL_RUNNING = jobs_mod.EXIT_STILL_RUNNING
 EXIT_QUESTIONS_PENDING = questions_mod.EXIT_QUESTIONS_PENDING
 EXIT_SCOPE_STOP = stage_gate.EXIT_SCOPE_STOP
-
-#: The first word of a detached job's argv (``worker.COMMAND``), routed before parsing.
-WORKER_COMMAND = "__worker"
 
 #: What ``triage`` without ``--design`` is told: the code half is PR 2's.
 CODE_TRIAGE_REFUSAL = (
@@ -102,13 +99,18 @@ def _seconds(allow_zero: bool) -> Any:
 
 
 def _common(parser: argparse.ArgumentParser) -> None:
-    """``--workflow`` and ``--json`` after a command's name too, each with a dest of its own.
+    """``--workflow`` and ``--json`` after a command's name, or its action's, too.
 
-    A subparser writes its defaults over the namespace, so a shared dest
-    would turn ``--json status`` back into False.
+    A subparser parses into a namespace of its own and copies every
+    attribute of it over its parent's, defaults included. A dest of their
+    own keeps these from turning the top level's ``--json status`` back into
+    False; no default at all (``SUPPRESS``) keeps an action's parser from
+    doing the same to its command's: ``design --workflow X approve`` must
+    approve in X, and ``questions --json show`` print JSON. Given at both
+    levels, the action's wins.
     """
-    parser.add_argument("--workflow", dest="workflow_local", default=None, metavar="ID")
-    parser.add_argument("--json", dest="json_local", action="store_true")
+    parser.add_argument("--workflow", dest="workflow_local", default=argparse.SUPPRESS, metavar="ID")
+    parser.add_argument("--json", dest="json_local", action="store_true", default=argparse.SUPPRESS)
 
 
 def _sub(parent: Any, name: str, help_text: str) -> argparse.ArgumentParser:
@@ -236,22 +238,23 @@ def dispatch(args: argparse.Namespace) -> int:
         err(CODE_TRIAGE_REFUSAL)
         return EXIT_REFUSED
 
-    from . import stages_design as stages
-    from . import status as status_mod
+    from . import stage_context
 
     read_only = command in ("status", "jobs") or (command == "questions" and args.questions_command == "show")
     try:
-        ctx = stages.open_context(
+        ctx = stage_context.open_context(
             cwd, _workflow(args), as_json=as_json, create=command == "start", need_store=not read_only
         )
-    except stages.ContextError as exc:
+    except stage_context.ContextError as exc:
         err(str(exc))
         return EXIT_REFUSED
+    if command in ("status", "jobs"):
+        return _status_or_jobs(ctx, args)
+
+    from . import stages_design as stages
 
     if command == "start":
         return stages.start(ctx, args.request)
-    if command == "status":
-        return status_mod.status(ctx)
     if command == "questions":
         action = args.questions_command
         if action == "ask":
@@ -271,8 +274,15 @@ def dispatch(args: argparse.Namespace) -> int:
         if action == "review":
             return stages.design_review(ctx, args.detach)
         return stages.design_approve(ctx, args.note)
-    if command == "triage":
-        return stages.triage_design(ctx, args.ids, args.status, args.note)
+    return stages.triage_design(ctx, args.ids, args.status, args.note)
+
+
+def _status_or_jobs(ctx: Any, args: argparse.Namespace) -> int:
+    """``status`` and ``jobs *``: read-only, so no stage module is loaded for them."""
+    from . import status as status_mod
+
+    if args.command == "status":
+        return status_mod.status(ctx)
     action = args.jobs_command
     if action == "list":
         return status_mod.jobs_list(ctx)
