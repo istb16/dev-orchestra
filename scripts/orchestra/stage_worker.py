@@ -31,18 +31,45 @@ import argparse
 import contextlib
 import io
 import json
-from typing import Any, Dict, Optional, Sequence
+from types import ModuleType
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
-from . import PROGRAM, activity, approval, execution_tree, home_state, stage_context, stage_gate
+from . import (
+    PROGRAM,
+    activity,
+    approval,
+    execution_tree,
+    home_state,
+    stage_context,
+    stage_gate,
+    stages_design,
+)
 from . import cast as cast_mod
 from . import jobs as jobs_mod
-from . import stages_design as stages
 from . import workspace as ws
 from .console import err
 from .worker import COMMAND, STAGE_FLAG, Refusal, check_job
 
 #: The job's record of a refused stage worker: the exit its stage would have given.
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
+
+#: The stage modules, each with a ``DETACHABLE`` of its own ``pipeline.DETACHED`` rows.
+STAGE_MODULES: Tuple[ModuleType, ...] = (stages_design,)
+
+
+def detachable() -> Dict[str, "tuple[str, Callable[[stage_context.Context, bool], int]]"]:
+    """Every stage module's ``DETACHABLE``, merged: command -> (``stage_gate`` row, handler).
+
+    Read at each call, not once: a module's table is the one source. A
+    command two modules both register is an error, not a silent choice.
+    """
+    merged: Dict[str, "tuple[str, Callable[[stage_context.Context, bool], int]]"] = {}
+    for module in STAGE_MODULES:
+        for command, entry in module.DETACHABLE.items():
+            if command in merged:
+                raise RuntimeError("%r is registered as detachable by two stage modules" % command)
+            merged[command] = entry
+    return merged
 
 
 class StageRefusal(Refusal):
@@ -74,7 +101,8 @@ def _checked(
     """The stage name and its context, once steps 1 to 5 of the module docstring pass."""
     check_job(argv, job, workspace)
     args = build_parser().parse_args(list(argv[1:]))
-    if args.stage not in stages.DETACHABLE:
+    stages = detachable()
+    if args.stage not in stages:
         raise StageRefusal("%r is not a stage that runs detached" % args.stage)
     stage_run = job.get("stage_run")
     if not isinstance(stage_run, dict):
@@ -105,7 +133,7 @@ def _checked(
         cast = cast_mod.load(ctx.workspace, store)
     except cast_mod.CastError as exc:
         raise StageRefusal(str(exc)) from None
-    gate, _handler = stages.DETACHABLE[args.stage]
+    gate, _handler = stages[args.stage]
     refusal = stage_gate.check(gate, ctx.workspace, cast, ctx.loaded, store, stage_run.get("args") or {})
     if refusal:
         raise StageRefusal(refusal.message, refusal.exit)
@@ -134,7 +162,7 @@ def run(argv: Sequence[str], job_file: str, job: Dict[str, Any], workspace: ws.W
         return EXIT_REFUSED
     execution_tree.end_children_on_sigterm(jobs_mod.stop_note_path(job_file))
     sink = activity.Sink(jobs_mod.activity_path(job_file))
-    _gate, handler = stages.DETACHABLE[stage]
+    _gate, handler = detachable()[stage]
     captured_out, captured_err = io.StringIO(), io.StringIO()
     code: Optional[int] = None
     error = ""

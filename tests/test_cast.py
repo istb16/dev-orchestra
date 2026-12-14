@@ -9,9 +9,11 @@ configuration).
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import unittest
+from types import SimpleNamespace
 from typing import Any, Dict, Optional
 from unittest import mock
 
@@ -491,25 +493,64 @@ class TestLoadRefusals(LoadCase):
             cast_mod.cast_path(self.workspace): forged_cast,
             cast_mod.test_commands_path(self.workspace): forged_commands,
         }
-        real_sha = home_state.file_sha256
+        real_sha = hashlib.sha256
+        swapped = []
 
-        def checked_then_swapped(path: str):
-            digest = real_sha(path)
-            if path in swaps:
+        def hashed_then_swapped(path: str):
+            """``hashlib`` as ``cast`` sees it: the file is swapped once its bytes are hashed."""
+
+            def sha256(data: bytes = b""):
+                digest = real_sha(data)
                 ws.write_json(path, swaps[path])
-            return digest
+                swapped.append(path)
+                return digest
 
-        with mock.patch.object(home_state, "file_sha256", side_effect=checked_then_swapped):
+            return SimpleNamespace(sha256=sha256)
+
+        cast_path, commands_path = list(swaps)
+        with mock.patch.object(cast_mod, "hashlib", hashed_then_swapped(cast_path)):
             loaded = cast_mod.load(self.workspace, self.store)
+        with mock.patch.object(cast_mod, "hashlib", hashed_then_swapped(commands_path)):
             commands = cast_mod.load_test_commands(self.workspace, self.store)
+        self.assertEqual(swapped, [cast_path, commands_path], "the swap ran after each hash")
         self.assertEqual(loaded["stages"], self.cast["stages"])
         self.assertEqual(commands, [["python", "-m", "unittest"]])
+        # The files on disk are the forged ones now: a reader that read them again would have them.
+        self.assertEqual(ws.read_json(commands_path, {}), forged_commands)
         # And a file changed before the read is refused by its digest, as always.
         for path, forged in swaps.items():
             ws.write_json(path, forged)
         self.assertIn("digest differs", self.refusal())
         with self.assertRaises(cast_mod.CastError):
             cast_mod.load_test_commands(self.workspace, self.store)
+
+    def test_a_file_that_cannot_be_read_is_refused(self):
+        """F9: an ``OSError`` on open is a file changed after start, for both files."""
+        os.remove(cast_mod.test_commands_path(self.workspace))
+        with self.assertRaises(cast_mod.CastError) as caught:
+            cast_mod.load_test_commands(self.workspace, self.store)
+        self.assertIn("was changed after start", str(caught.exception))
+        # cast.json there (lexists passes) but not a file that opens.
+        path = cast_mod.cast_path(self.workspace)
+        os.remove(path)
+        os.makedirs(path)
+        self.assertIn("was changed after start", self.refusal())
+
+    def test_bytes_with_the_recorded_digest_that_are_not_json_are_refused(self):
+        """F9: the digest matches, the parse fails: a shape refusal, not a crash or a pass."""
+        record = ws.read_json(self.store.workflow_path(self.workspace.workflow), {})
+        for name, path in (
+            (cast_mod.FILE, cast_mod.cast_path(self.workspace)),
+            (cast_mod.TEST_COMMANDS_FILE, cast_mod.test_commands_path(self.workspace)),
+        ):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("{not json")
+            record["files"][name] = home_state.file_sha256(path)
+        ws.write_json(self.store.workflow_path(self.workspace.workflow), record)
+        self.assertIn("cast.json is not a JSON object", self.refusal())
+        with self.assertRaises(cast_mod.CastError) as caught:
+            cast_mod.load_test_commands(self.workspace, self.store)
+        self.assertIn("holds no usable commands", str(caught.exception))
 
 
 class TestAForgedSourceRunsNothing(CliCase):

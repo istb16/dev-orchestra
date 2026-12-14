@@ -1153,6 +1153,24 @@ class TestTheTestsBlock(IsolatedCase):
                 self.assertTrue(message.startswith("%s is taken only from the global config" % key), message)
                 self.assertIn("config set --scope global %s" % key, message)
 
+    def test_a_project_write_of_a_whole_tests_block_that_is_not_a_mapping(self):
+        """F19: ``config set tests <list>`` names the block itself, not "a tests outside the repository"."""
+        message = policy_mod.global_only_write("tests", [["make", "test"]])
+        self.assertTrue(message.startswith("tests is taken only from the global config"), message)
+        self.assertIn("config set --scope global tests ", message)
+        self.assertNotIn("outside the repository", message)
+
+    def test_a_whole_tests_block_is_dropped_from_the_project_layer(self):
+        """F19: ``without_ignored`` itself, not only through ``load``."""
+        for value in ([], "x", 0):
+            with self.subTest(tests=value):
+                self.assertEqual(config_trust.without_ignored({"tests": value}), {})
+                layer = {"tests": value, "review": {"parallel": False}}
+                self.assertEqual(config_trust.without_ignored(layer), {"review": {"parallel": False}})
+                self.assertEqual(layer["tests"], value, "the layer given is not changed")
+        kept = {"tests": None}
+        self.assertIs(config_trust.without_ignored(kept), kept)
+
 
 class TestAutoTierAndNarrowReReviews(IsolatedCase):
     """``optimization.auto_tier`` and ``optimization.narrow_re_reviews`` (#384)."""

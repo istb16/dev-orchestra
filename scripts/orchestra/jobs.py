@@ -220,6 +220,48 @@ def output_path(workspace: ws.Workspace, job_id: str) -> str:
     return os.path.join(jobs_dir(workspace), "%s.out" % job_id)
 
 
+def _plain_id(job_id: str) -> bool:
+    """Whether ``job_id`` is one path step: no separator, drive, NUL, ``.`` or ``..``."""
+    if not job_id or job_id in (".", "..") or os.path.basename(job_id) != job_id:
+        return False
+    return not any(sep in job_id for sep in ("/", "\\", ":", "\0"))
+
+
+def trusted_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
+    """The job's own output file when its record may be trusted to name it; None when not.
+
+    The job record is a file in the repository, which a role can write: its
+    ``output_file`` is never opened as it stands. The path is built again
+    from the job's id (one path step), must be the one recorded, and must
+    resolve, links followed, directly inside this workspace's own jobs
+    directory -- which must itself resolve to ``jobs`` in the real workspace
+    directory, so a ``jobs`` replaced by a link to elsewhere is refused too.
+    Every reader of a job's output asks this (:func:`read_output`).
+    """
+    job_id = str(job.get("id") or "")
+    if not _plain_id(job_id):
+        return None
+    expected = output_path(workspace, job_id)
+    recorded = str(job.get("output_file") or "")
+    if os.path.normcase(os.path.abspath(recorded)) != os.path.normcase(os.path.abspath(expected)):
+        return None
+    real_dir = os.path.normcase(os.path.realpath(jobs_dir(workspace)))
+    own_dir = os.path.normcase(os.path.join(os.path.realpath(workspace.dir), "jobs"))
+    if real_dir != own_dir:
+        return None
+    if os.path.dirname(os.path.normcase(os.path.realpath(expected))) != real_dir:
+        return None
+    return expected
+
+
+def read_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
+    """A job's output: "" when the record names none; None when :func:`trusted_output` refuses it."""
+    if not job.get("output_file"):
+        return ""
+    path = trusted_output(workspace, job)
+    return None if path is None else ws.read_text(path)
+
+
 def new_job_id(stage: str) -> str:
     """A readable, unique id.
 

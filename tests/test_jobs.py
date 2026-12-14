@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import time
 import types
@@ -18,7 +19,7 @@ import unittest
 from typing import Any, Dict
 from unittest import mock
 
-from helpers import IsolatedCase, present
+from helpers import IsolatedCase, make_dir_link, present, remove_link
 
 from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
@@ -60,6 +61,63 @@ class TestJobRecords(JobCase):
 
     def test_job_ids_are_unique_per_stage(self):
         self.assertNotEqual(jobs_mod.new_job_id("test"), jobs_mod.new_job_id("test"))
+
+
+class TestReadingAJobsOutput(JobCase):
+    """F10, F17, F18: a job's ``output_file`` is read only when it is its own, in its own jobs dir."""
+
+    def own(self, job_id: str = "stage-1", text: str = "the review\n") -> Dict[str, Any]:
+        job = self.record(job_id, status="succeeded")
+        ws.write_text(jobs_mod.output_path(self.workspace, job_id), text)
+        return job
+
+    def test_the_jobs_own_output_is_read(self):
+        self.assertEqual(jobs_mod.read_output(self.workspace, self.own()), "the review\n")
+
+    def test_no_output_file_reads_as_nothing(self):
+        for empty in ("", None):
+            with self.subTest(output_file=empty):
+                self.assertEqual(
+                    jobs_mod.read_output(self.workspace, {"id": "stage-1", "output_file": empty}), ""
+                )
+
+    def test_an_id_that_is_not_one_path_step_is_refused(self):
+        outside = os.path.join(self.tmp, "secret.out")
+        ws.write_text(outside, "TOKEN=hunter2\n")
+        for job_id in ("..", ".", "a/b", "a\\b", "c:secret", "", "../secret"):
+            with self.subTest(job_id=job_id):
+                job = {"id": job_id, "output_file": jobs_mod.output_path(self.workspace, job_id)}
+                self.assertIsNone(jobs_mod.trusted_output(self.workspace, job))
+                self.assertIsNone(jobs_mod.read_output(self.workspace, job))
+
+    def test_a_path_other_than_the_jobs_own_is_refused(self):
+        job = self.own()
+        other = self.own("stage-2")
+        self.assertIsNone(jobs_mod.read_output(self.workspace, dict(job, output_file=other["output_file"])))
+
+    def test_an_output_file_linked_outside_is_refused(self):
+        outside = os.path.join(self.tmp, "secret.txt")
+        ws.write_text(outside, "TOKEN=hunter2\n")
+        job = self.record("stage-1", status="succeeded")
+        try:
+            os.symlink(outside, jobs_mod.output_path(self.workspace, "stage-1"))
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest("symlinks are not available here: %s" % exc)
+        self.assertIsNone(jobs_mod.read_output(self.workspace, job))
+
+    def test_a_jobs_directory_linked_elsewhere_is_refused(self):
+        """F17: ``jobs`` replaced by a link to a directory holding a planted record and output."""
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        ws.write_text(os.path.join(elsewhere, "planted.out"), "TOKEN=hunter2\n")
+        shutil.rmtree(jobs_mod.jobs_dir(self.workspace), ignore_errors=True)
+        make_dir_link(jobs_mod.jobs_dir(self.workspace), elsewhere)
+        try:
+            job = {"id": "planted", "output_file": jobs_mod.output_path(self.workspace, "planted")}
+            self.assertIsNone(jobs_mod.trusted_output(self.workspace, job))
+            self.assertIsNone(jobs_mod.read_output(self.workspace, job))
+        finally:
+            remove_link(jobs_mod.jobs_dir(self.workspace))
 
 
 class TestDeadWorkerDetection(JobCase):

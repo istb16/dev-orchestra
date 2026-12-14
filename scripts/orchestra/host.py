@@ -9,7 +9,9 @@ host:
   which decides whether the hook relay is repointed at this checkout;
 - the host session a human gate was recorded in (:func:`session_id`), which
   ``design approve`` keeps as attribution -- the same id ``workflow``
-  resolves a workflow from, read by the same function;
+  resolves a workflow from, read by the same function -- and whether the
+  environment is a launched role's rather than a human's (:func:`role_marks`),
+  which a human gate refuses;
 - :func:`refresh`, run before every command but ``hooks``, so an installed
   relay follows the checkout Claude Code runs.
 
@@ -23,7 +25,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Mapping, Optional
 
-from . import claude_hooks
+from . import claude_hooks, push_guard
 from . import workflow as workflow_mod
 from .console import emit_json, err, out
 from .execution import DELEGATED_ENV
@@ -48,6 +50,29 @@ def in_claude_code(env: Optional[Mapping[str, str]] = None) -> bool:
     """
     env = os.environ if env is None else env
     return bool((env.get(claude_hooks.SESSION_ENV) or "").strip()) and not env.get(DELEGATED_ENV)
+
+
+#: The variables of the push guard whose values no human's shell carries:
+#: either one, as the guard sets it, marks a launched role's environment.
+#: (``GIT_TERMINAL_PROMPT=0`` and the like are set by many a user's own setup.)
+ROLE_MARKS = ("GIT_ALLOW_PROTOCOL", "GIT_SSH_COMMAND")
+
+
+def role_marks(env: Optional[Mapping[str, str]] = None) -> List[str]:
+    """What marks ``env`` as a launched role's, as ``NAME=value``; [] for a human's.
+
+    The delegated-run marker ``DELEGATED_ENV`` (the one :func:`in_claude_code`
+    reads), and each :data:`ROLE_MARKS` variable at the push guard's value,
+    so clearing one of them is not enough. A human gate is refused on any.
+    """
+    env = os.environ if env is None else env
+    marks = ["%s=%s" % (DELEGATED_ENV, env[DELEGATED_ENV])] if env.get(DELEGATED_ENV) else []
+    marks += [
+        "%s=%s" % (name, push_guard.GUARD_SET[name])
+        for name in ROLE_MARKS
+        if env.get(name) == push_guard.GUARD_SET[name]
+    ]
+    return marks
 
 
 def session_id(env: Optional[Mapping[str, str]] = None) -> str:

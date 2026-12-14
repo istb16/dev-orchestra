@@ -11,10 +11,11 @@ import os
 import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
-from helpers import IsolatedCase
+from helpers import IsolatedCase, blocker_bootstrap
 
 from orchestra import approval as approval_mod
 from orchestra import cast as cast_mod
@@ -24,12 +25,14 @@ from orchestra import (
     execution,
     execution_tree,
     home_state,
+    host,
     pipeline,
     push_guard,
     review_snapshot,
     roles,
     stage_gate,
     stage_runner,
+    stage_worker,
     stages_design,
 )
 from orchestra import questions as questions_mod
@@ -260,11 +263,39 @@ class TestTheStageTable(unittest.TestCase):
         self.assertEqual(dict(cast_mod.STAGES), dict(pipeline.CAST_ROLES))
         self.assertEqual(dict(stage_runner.EVENT_STAGES), dict(pipeline.CAST_EVENTS))
         self.assertEqual(list(cast_mod.STAGES), list(stage_runner.EVENT_STAGES))
-        self.assertEqual(set(stages_design.DETACHABLE), set(pipeline.DETACHED))
-        for command, (gate, _handler) in stages_design.DETACHABLE.items():
+        merged = stage_worker.detachable()
+        self.assertEqual(set(merged), set(pipeline.DETACHED))
+        for command, (gate, _handler) in merged.items():
             with self.subTest(command=command):
                 self.assertEqual(gate, pipeline.by_command(command).gate)
                 self.assertIn(gate, stage_gate.STAGES)
+
+    def test_every_detached_row_has_exactly_one_handler(self):
+        """F7: each stage module registers its own rows; a row no module handles, or two do, is caught."""
+        for command in pipeline.DETACHED:
+            owners = [m.__name__ for m in stage_worker.STAGE_MODULES if command in m.DETACHABLE]
+            with self.subTest(command=command):
+                self.assertEqual(len(owners), 1, owners)
+        # A row the design module does not handle (a code stage made detachable) is left to its own module.
+        # In a child, so this process keeps its own stages_design.
+        code = blocker_bootstrap() + (
+            "from orchestra import pipeline\n"
+            "row = pipeline.Stage('review', 'review', 'review', 'code_reviewer', 'review', True)\n"
+            "pipeline.DETACHED = dict(pipeline.DETACHED, review=row)\n"
+            "from orchestra import stages_design\n"
+            "assert 'review' not in stages_design.DETACHABLE, stages_design.DETACHABLE\n"
+            "assert 'design review' in stages_design.DETACHABLE\n"
+        )
+        env = {**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"}
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env, timeout=120
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Two modules registering one command is an error, not a silent choice.
+        twice = SimpleNamespace(DETACHABLE={"design": ("design", stages_design.design)})
+        with mock.patch.object(stage_worker, "STAGE_MODULES", (stages_design, twice)):
+            with self.assertRaises(RuntimeError):
+                stage_worker.detachable()
 
     def test_the_rows_name_real_roles_and_records(self):
         for row in pipeline.TABLE:
@@ -373,6 +404,35 @@ class TestDesignReview(GateCase):
         self.design_round(iteration=1, sha=self.plan_sha(), statuses=("ok", "failed"))
         self.assertRefused(self.check("design_review"), stage_gate.EXIT_REFUSED, "already ran on this plan")
 
+    def test_a_retry_still_running_refuses_a_second_one(self):
+        """F3: a retry is only of the latest round; the report of an earlier one does not allow another."""
+        self.plan()
+        for unreviewed in (True, False):
+            with self.subTest(unreviewed=unreviewed):
+                self.design_round(sha=self.plan_sha(), statuses=("failed",), unreviewed=unreviewed)
+                self.assertIsNone(self.check("design_review"))
+                # The retry has started: the meta names its round, the report is still the failed one.
+                review = self.workspace.design_review()
+                ws.write_json(
+                    review.snapshot_meta_path, {"round_id": "round-retry", "sha256": self.plan_sha()}
+                )
+                self.assertRefused(self.check("design_review"), stage_gate.EXIT_REFUSED, "no report yet")
+                planned = stage_gate.design_round(self.workspace, self.workspace.read_state())
+                self.assertEqual((planned.retry, planned.reported), (False, False))
+
+    def test_the_round_is_read_once_with_the_texts_it_was_counted_on(self):
+        """F5: the gate's view is handed in, and the texts come with the digest they were hashed into."""
+        self.plan()
+        with mock.patch.object(
+            approval_mod, "findings_of_current_plan", wraps=approval_mod.findings_of_current_plan
+        ) as asked:
+            self.assertIsNone(self.check("design_review"))
+        self.assertEqual(asked.call_count, 1)
+        planned = stage_gate.design_round(self.workspace, self.workspace.read_state())
+        self.assertEqual((planned.plan_text, planned.request_text, planned.request_path), (PLAN, "", ""))
+        self.assertEqual(planned.digest, self.plan_sha())
+        self.assertEqual(planned.iteration, 1)
+
     def test_a_spent_runtime_budget_refuses_with_3(self):
         """F9: the runtime row is the gate's, not the handler's alone."""
         self.plan()
@@ -417,6 +477,17 @@ class TestDesignApprove(GateCase):
                 self.assertRefused(self.approve_check(env=env), stage_gate.EXIT_REFUSED, "launched role")
         # What many a user's own shell sets is not a mark.
         self.assertIsNone(self.approve_check(env={"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh"}))
+
+    def test_what_marks_a_role_environment_is_the_hosts_to_say(self):
+        """F14: the gate formats the refusal; ``host.role_marks`` decides what a mark is."""
+        self.assertEqual(
+            host.role_marks({execution.DELEGATED_ENV: "1", "GIT_ALLOW_PROTOCOL": push_guard.NO_PROTOCOL}),
+            ["%s=1" % execution.DELEGATED_ENV, "GIT_ALLOW_PROTOCOL=%s" % push_guard.NO_PROTOCOL],
+        )
+        self.assertEqual(host.role_marks({"GIT_SSH_COMMAND": "ssh"}), [])
+        with mock.patch.object(host, "role_marks", return_value=["A_NEW_MARK=1"]) as marks:
+            self.assertRefused(self.approve_check(env={}), stage_gate.EXIT_REFUSED, "A_NEW_MARK=1")
+        marks.assert_called_once_with({})
 
     def test_a_dead_marker_is_left_where_it_is(self):
         """F23: the gate reads the markers; it removes none."""
@@ -468,6 +539,68 @@ class TestDesignApprove(GateCase):
         design = stage_gate.design_view(self.workspace, self.workspace.read_state())
         final = stage_gate.design_final_pass(self.workspace, self.loaded, self.workspace.read_state(), design)
         self.assertIsNone(final["state"])
+
+    def final_pass(self) -> Dict[str, Any]:
+        state = self.workspace.read_state()
+        design = stage_gate.design_view(self.workspace, state)
+        return stage_gate.design_final_pass(self.workspace, self.loaded, state, design)
+
+    def drop_approval(self) -> None:
+        state = self.workspace.read_state()
+        state.pop(approval_mod.STAGE, None)
+        self.workspace.write_state(state)
+
+    def implement_after_the_plan(self) -> None:
+        back = os.path.getmtime(self.workspace.plan_path) - 10
+        os.utime(self.workspace.plan_path, (back, back))
+        self.add_event({"stage": "implementer", "status": "ok", "at": ws.utcnow()})
+
+    def test_each_exit_of_the_capped_revision(self):
+        """F12: approved, built on, and no findings view at all."""
+        self.design_round(iteration=2)
+        self.plan(REVISED_PLAN)
+        self.assertEqual(self.final_pass(), {"state": "done", "pending": False, "plan_changed": True})
+        # Already approved: no final pass to offer it again.
+        self.approve()
+        self.assertIsNone(self.final_pass()["state"])
+        self.drop_approval()
+        # Implement ran since the plan: a built plan is not offered one either.
+        self.implement_after_the_plan()
+        self.assertIsNone(self.final_pass()["state"])
+        state = self.workspace.read_state()
+        state["events"] = [e for e in state["events"] if e.get("stage") != "implementer"]
+        self.workspace.write_state(state)
+        # No frozen plan to compare with: done, and whether the plan changed is not known.
+        os.remove(self.workspace.design_review().snapshot_path)
+        self.assertEqual(self.final_pass(), {"state": "done", "pending": False, "plan_changed": None})
+
+    def test_an_approved_capped_revision_may_be_approved_again_to_repair_its_pin(self):
+        """F2: with or without blocking findings in the capped round, the approval it has is no refusal."""
+        for findings in ([finding("F1", severity="low")], [finding("F1")]):
+            with self.subTest(severity=findings[0]["severity"]):
+                self.plan()
+                self.design_round(findings=findings, iteration=2)
+                self.plan(REVISED_PLAN)
+                # A record with no pin: the write that pinned it was not this record's.
+                self.approve(pin=False)
+                self.assertIsNone(self.approve_check())
+                # A record whose pin is right: approving it again is allowed too.
+                home_state.record_gate(
+                    self.store,
+                    self.workspace.workflow,
+                    approval_mod.STAGE,
+                    self.workspace.read_state()[approval_mod.STAGE],
+                )
+                self.assertIsNone(self.approve_check())
+                # The rest of the final pass still holds: built on since the plan, it is refused.
+                self.implement_after_the_plan()
+                self.assertRefused(
+                    self.approve_check(), stage_gate.EXIT_REFUSED, "no finished, complete design round"
+                )
+                self.drop_approval()
+                state = self.workspace.read_state()
+                state["events"] = []
+                self.workspace.write_state(state)
 
     def consolidated(self) -> Dict[str, Any]:
         return ws.read_json(self.workspace.design_review().consolidated_json_path, {})

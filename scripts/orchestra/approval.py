@@ -280,6 +280,7 @@ def record(
     note: str,
     session: str = "",
     last_revision_reviewed: bool = True,
+    unreviewed_round: bool = False,
     pin: Optional[Callable[[Dict[str, Any]], Any]] = None,
 ) -> Dict[str, Any]:
     """Write state["design_approval"] and append the run-log event under one lock.
@@ -293,10 +294,12 @@ def record(
 
     The 6.0 fields: ``confirmed_by`` (:data:`CONFIRMED_BY`), ``note``
     verbatim, ``session_id`` (the host session, "" outside one),
-    ``gate_basis`` (:data:`GATE_BASIS`), and ``last_revision_reviewed``:
-    False for the one revision after the last permitted design round, which
-    no panel saw. A note :func:`note_problem` refuses raises ``ValueError``
-    before anything is read or written.
+    ``gate_basis`` (:data:`GATE_BASIS`), ``last_revision_reviewed``:
+    False for the one revision after the last permitted design round, or a
+    plan whose latest round ended with no reviewer's review -- no panel saw
+    either -- and ``unreviewed_round``: True for the second. A note
+    :func:`note_problem` refuses raises ``ValueError`` before anything is
+    read or written.
 
     The entry keeps ``decisions_sha256``, ``questions.decisions_digest`` as
     the answers are, or None when no question was asked: an answer revised
@@ -321,6 +324,7 @@ def record(
         "session_id": session,
         "gate_basis": GATE_BASIS,
         "last_revision_reviewed": bool(last_revision_reviewed),
+        "unreviewed_round": bool(unreviewed_round),
     }
     event = ws.new_event(
         STAGE,
@@ -332,6 +336,7 @@ def record(
             "confirmed_by": CONFIRMED_BY,
             "note": note,
             "last_revision_reviewed": bool(last_revision_reviewed),
+            "unreviewed_round": bool(unreviewed_round),
         },
     )
     with ws.file_lock(workspace.state_path):

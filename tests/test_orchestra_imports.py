@@ -16,7 +16,7 @@ import tempfile
 import unittest
 
 import import_closure as ic
-from helpers import blocker_bootstrap
+from helpers import CliCase, blocker_bootstrap
 
 #: Run in the child after the bootstrap: the control, then the module.
 _CHILD = """\
@@ -98,21 +98,35 @@ class TestEachModuleImportsAlone(unittest.TestCase):
         ):
             self.assertIn("orchestra." + name, kept_modules())
 
+
+class TestTheReadOnlyCommands(CliCase):
     def test_the_read_only_commands_load_no_stage_module(self):
-        """F11: ``status`` and ``jobs`` take their context from ``stage_context``, not a stage module."""
+        """F11: ``status`` and ``jobs list`` run through ``commands.main`` without loading a stage module."""
+        self.start()  # in this process: the child only reads the started workflow
         code = blocker_bootstrap() + (
-            "import importlib, sys\n"
-            "for name in ('orchestra.status', 'orchestra.stage_context', 'orchestra.commands'):\n"
-            "    importlib.import_module(name)\n"
-            "loaded = sorted(n for n in sys.modules if n == 'orchestra.stages_design')\n"
-            "if loaded:\n"
-            "    raise SystemExit('loaded %s' % loaded)\n"
+            "import sys\n"
+            "from orchestra import commands\n"
+            "for argv in (['status'], ['jobs', 'list']):\n"
+            "    code = commands.main(argv)\n"
+            "    if code != 0:\n"
+            "        raise SystemExit('%s exited %s' % (argv, code))\n"
+            "    if 'orchestra.stages_design' in sys.modules:\n"
+            "        raise SystemExit('%s loaded orchestra.stages_design' % argv)\n"
+            "# The control: a stage command does load it, so the check above can fail.\n"
+            "commands.main(['design', 'review'])\n"
+            "if 'orchestra.stages_design' not in sys.modules:\n"
+            "    raise SystemExit('the control did not load orchestra.stages_design')\n"
         )
         env = {**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"}
         result = subprocess.run(
-            [sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env, timeout=120
+            [sys.executable, "-I", "-c", code],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=120,
+            cwd=self.project,
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 def _add_tests() -> None:

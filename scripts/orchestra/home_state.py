@@ -229,7 +229,12 @@ def workflow_digests(store: Store, workflow: str) -> Optional[Dict[str, str]]:
 def record_gate(store: Store, workflow: str, name: str, value: Any) -> str:
     """Pin the gate record ``name`` (``design_approval``, ``workflow_acceptance``, a test event).
 
-    Written by the handler that wrote the record, right after it. Returns the digest.
+    Pinned by the record's handler under the state lock, *before* the record
+    is written (see ``approval.record``'s ``pin``): a write cut short then
+    leaves a pin with no record, which the later stages refuse, never a
+    record no pin vouches for. The gate command that writes the record must
+    have a ``stage_gate.REWRITES`` entry, so that running it again repairs
+    that state instead of being refused for it. Returns the digest.
     """
     path = store.gate_path(workflow)
     os.makedirs(os.path.dirname(path), exist_ok=True)

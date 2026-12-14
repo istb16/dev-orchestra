@@ -612,7 +612,6 @@ def _consolidate(
     reviewers: Sequence[Dict[str, Any]],
     runs: Sequence[review.ReviewerRun],
     iteration: int,
-    lineage: str,
     round_id: Optional[str],
     reviewed: bool,
 ) -> Tuple[Dict[str, Any], List[str]]:
@@ -622,7 +621,10 @@ def _consolidate(
     planning), so the round's own runs are the whole reviewer table: 1.x's
     merge with the previous table has nothing to keep. A round no seat
     reviewed publishes its id as ``unreviewed_round``, never as a completed
-    one: approving over it would look clean.
+    one: approving over it would look clean. The lineage recorded is "",
+    the one ``stage_gate.design_round`` counts the iteration with: the
+    report lives in the workflow's own directory, so a branch switch does not
+    start the count again.
     """
     ids = [str(r.get("id")) for r in reviewers]
     findings, stale = review.read_reports(scope, ids, review.current_snapshot_stamp(scope))
@@ -634,7 +636,7 @@ def _consolidate(
             run_dicts,
             findings,
             iteration,
-            lineage,
+            "",
             completed_round=round_id if reviewed else None,
             unreviewed_round=None if reviewed else round_id,
         )
@@ -672,22 +674,15 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         return detach_stage(ctx, "design review", {})
     workspace, loaded = ctx.workspace, ctx.loaded
     scope = workspace.design_review().ensure()
-    request_path = stage_gate.request_path(workspace)
-    if not os.path.isfile(request_path):
-        request_path = ""
-    state = workspace.read_state()
-    decisions = questions_mod.decisions_text(state)
     try:
-        plan_text, request_text, digest = review.design_digest(
-            scope, scope.plan_path, request_path, decisions
-        )
+        planned = stage_gate.design_round(workspace, workspace.read_state())
     except review.ReviewError as exc:
         err(str(exc))
         return EXIT_REFUSED
+    plan_text, request_text, digest = planned.plan_text, planned.request_text, planned.digest
+    request_path, decisions, iteration = planned.request_path, planned.decisions, planned.iteration
     book = _book(ctx)
     book.clear_stalls()
-    lineage = review.review_lineage(scope, book.workflow_id())
-    iteration = stage_gate.design_round(workspace, state).iteration
     cap = loaded.design_max_iterations()
     context = loaded.context_settings()
     inline = context.get("inline_chars")
@@ -740,7 +735,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         return EXIT_REFUSED
     reviewed = any(run.status in ("ok", "partial") for run in runs)
     round_id = meta.get("round_id")
-    data, stale = _consolidate(scope, reviewers, runs, iteration, lineage, round_id, reviewed)
+    data, stale = _consolidate(scope, reviewers, runs, iteration, round_id, reviewed)
     repeats = book.register_signature("design_review", review.findings_signature(data))
     counts = data.get("counts") if isinstance(data.get("counts"), dict) else {}
     stage_runner.finish_reviews(
@@ -829,8 +824,11 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     Every refusal of the order is ``stage_gate``'s (the human-gate checks
     first), and so is the round the record names (``stage_gate
     .approval_round``). The record keeps the note verbatim, the host session,
-    ``gate_basis``, and ``last_revision_reviewed``: False when the plan is the
-    one revision after the last permitted round, which no panel saw.
+    ``gate_basis``, ``last_revision_reviewed``: False when the plan is the
+    one revision after the last permitted round, or the latest round ended
+    with no reviewer's review -- no panel saw it either way -- and
+    ``unreviewed_round``: True in the second case, so the pinned record says
+    which.
 
     Its digest is pinned in the 2.0 home by ``approval.record``, under the
     state lock and before ``state.json`` is written, so an edit to it refuses
@@ -868,7 +866,9 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
             questions_mod.asking(loaded),
             note=note,
             session=host.session_id(),
-            last_revision_reviewed=reviewed_this,
+            # A round with no reviewer's review reviewed nothing, even of this plan.
+            last_revision_reviewed=reviewed_this and not unreviewed,
+            unreviewed_round=unreviewed,
             pin=pin,
         )
     except questions_mod.QuestionsOpen as exc:
@@ -930,10 +930,14 @@ _HANDLERS: Dict[str, Callable[[Context, bool], int]] = {
     "design_review": design_review,
 }
 
-#: The stages ``--detach`` hands to a stage worker (``pipeline.DETACHED``):
-#: command name -> (``stage_gate`` row, handler).
+#: The stages of this module ``--detach`` hands to a stage worker: command
+#: name -> (``stage_gate`` row, handler). Only the ``pipeline.DETACHED`` rows
+#: this module handles; each stage module registers its own, and
+#: ``stage_worker.detachable`` merges them.
 DETACHABLE: Dict[str, "tuple[str, Callable[[Context, bool], int]]"] = {
-    command: (str(row.gate), _HANDLERS[str(row.gate)]) for command, row in pipeline.DETACHED.items()
+    command: (str(row.gate), _HANDLERS[str(row.gate)])
+    for command, row in pipeline.DETACHED.items()
+    if row.gate in _HANDLERS
 }
 
 

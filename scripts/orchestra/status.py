@@ -200,31 +200,11 @@ def job_exit(job: Dict[str, Any]) -> int:
 
 
 def job_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
-    """A job's output, read only where ``jobs.start`` puts it; None, said, when the record points elsewhere.
-
-    The job record is a file in the repository, which a role can write: its
-    ``output_file`` is never opened as it stands. The path is built again from
-    the job's id (one path step), must be the one recorded, and must still
-    resolve inside the jobs directory once links are followed -- so a planted
-    record cannot have ``jobs wait`` print a file from anywhere else.
-    """
-    recorded = job.get("output_file")
-    if not recorded:
-        return ""
-    job_id = str(job.get("id") or "")
-    jobs_dir = jobs_mod.jobs_dir(workspace)
-    expected = jobs_mod.output_path(workspace, job_id)
-    plain_id = bool(job_id) and job_id not in (".", "..") and os.path.basename(job_id) == job_id
-    plain_id = plain_id and not any(sep in job_id for sep in ("/", "\\", ":", "\0"))
-    same = plain_id and os.path.normcase(os.path.abspath(str(recorded))) == os.path.normcase(
-        os.path.abspath(expected)
-    )
-    real_dir = os.path.normcase(os.path.realpath(jobs_dir))
-    real = os.path.normcase(os.path.realpath(expected))
-    if not same or os.path.dirname(real) != real_dir:
-        err("job %s: its output_file is not the job's own output; it was not read" % (job_id or "?"))
-        return None
-    return ws.read_text(expected)
+    """A job's output (``jobs.read_output``); None, said, when the record points elsewhere."""
+    text = jobs_mod.read_output(workspace, job)
+    if text is None:
+        err("job %s: its output_file is not the job's own output; it was not read" % (job.get("id") or "?"))
+    return text
 
 
 def jobs_list(ctx: Context) -> int:

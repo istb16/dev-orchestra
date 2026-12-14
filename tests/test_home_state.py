@@ -247,6 +247,28 @@ class TestLiveMarkers(HomeCase):
             self.assertEqual(home_state.prune_dead_markers(self.store), [4242])
         self.assertFalse(os.path.exists(path))
 
+    def test_a_garbled_marker_is_judged_by_its_file_name(self):
+        """F20: a marker that cannot be read is the pid in its name: pruned once that pid is dead."""
+        os.makedirs(self.store.live_dir, exist_ok=True)
+        path = os.path.join(self.store.live_dir, "4243.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        with mock.patch.object(execution_tree, "pid_alive", side_effect=lambda pid: pid != 4243):
+            self.assertEqual(home_state.live_markers(self.store), [])
+            self.assertEqual(home_state.prune_dead_markers(self.store), [4243])
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_marker_that_cannot_be_removed_is_not_reported_removed(self):
+        """F20: only the pids whose files are gone are returned."""
+        path = os.path.join(self.store.live_dir, "4242.json")
+        self.write_marker(4242, "t0")
+        with (
+            mock.patch.object(execution_tree, "pid_alive", return_value=False),
+            mock.patch.object(home_state.os, "remove", side_effect=PermissionError("in use")),
+        ):
+            self.assertEqual(home_state.prune_dead_markers(self.store), [])
+        self.assertTrue(os.path.exists(path))
+
     def test_a_reused_pid_is_dead(self):
         self.write_marker(4242, "t0")
         with (

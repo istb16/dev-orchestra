@@ -7,8 +7,9 @@ command a human types (``questions ask``), the row ``stage_gate`` checks
 (``architect_questions``), and the id prefix of a detached job
 (``questions-ask``). They were string literals in four modules; here they are
 one row, and ``cast.STAGES``, ``stage_gate.STAGES``,
-``stage_runner.EVENT_STAGES`` and ``stages_design.DETACHABLE`` are read off
-it, so a stage added in PR 2 is added once.
+``stage_runner.EVENT_STAGES`` and each stage module's ``DETACHABLE`` (merged
+by ``stage_worker.detachable``) are read off it, so a stage added in PR 2 is
+added once -- with its handler, in its own module.
 
 Nothing from this package is imported here.
 """

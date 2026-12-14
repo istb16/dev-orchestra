@@ -453,6 +453,49 @@ class TestARoundNoSeatReviewed(DesignCase):
         entry = self.workspace().read_state()[approval_mod.STAGE]
         self.assertEqual(entry["design_round"], approval_mod.design_round(self.workspace()))
         self.assertEqual(entry["open_findings"], [])
+        # F6: the pinned record says no panel saw the plan, not that the last revision was reviewed.
+        self.assertIs(entry["last_revision_reviewed"], False)
+        self.assertIs(entry["unreviewed_round"], True)
+        event = [e for e in self.workspace().read_state()["events"] if e.get("stage") == approval_mod.STAGE][
+            -1
+        ]
+        self.assertIs(event["unreviewed_round"], True)
+        pinned = home_state.gate_digests(home_state.open_store(self.project), self.workspace().workflow)
+        self.assertEqual(pinned[approval_mod.STAGE], home_state.digest_of(entry))
+
+    def test_a_second_review_while_a_retry_runs_is_refused(self):
+        """F3: the meta names the retry's round while the report is still the failed one's."""
+        self.failed_round()
+        meta_path = self.workspace().design_review().snapshot_meta_path
+        ws.write_json(meta_path, dict(ws.read_json(meta_path, {}), round_id="a-retry-still-running"))
+        err = self.refused_untouched(2, "design", "review")
+        self.assertIn("no report yet", err)
+
+
+class TestTheRoundTheHandlerRecords(DesignCase):
+    """F5 and F15: the handler freezes and counts what ``stage_gate.design_round`` read, with no lineage."""
+
+    def test_one_read_for_the_digest_and_the_iteration_and_no_git_lineage(self):
+        from orchestra import review as review_mod
+
+        self.start()
+        self.ok("design")
+        with (
+            mock.patch.object(review_mod, "review_lineage", side_effect=AssertionError("a lineage was read")),
+            mock.patch.object(
+                review_mod, "design_digest", side_effect=AssertionError("the handler hashed the plan itself")
+            ),
+        ):
+            self.ok("design", "review")
+        scope = self.workspace().design_review()
+        data = ws.read_json(scope.consolidated_json_path, {})
+        meta = scope.read_snapshot_meta()
+        self.assertEqual(data["lineage"], "")
+        self.assertEqual(data["iteration"], 1)
+        _plan, _request, digest = review_mod.design_digest(
+            scope, scope.plan_path, os.path.join(self.workspace().execution_dir, "request.md")
+        )
+        self.assertEqual(meta["sha256"], digest)
 
 
 class TestTheApprovalRecord(DesignCase):
