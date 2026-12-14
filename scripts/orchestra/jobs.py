@@ -32,6 +32,10 @@ from . import workspace as ws
 #: Terminal states. Anything else means the job is still supposed to be running.
 FINISHED = ("succeeded", "failed", "cancelled", "abandoned")
 
+#: ``jobs wait`` returned with a job still running: a bounded wait ran out,
+#: which is an outcome to report and wait again on, not a failure.
+EXIT_STILL_RUNNING = 4
+
 #: Placeholders the caller puts in the worker's argv for :func:`start` to fill
 #: in. Both paths are built from the job id, so only this module can name them;
 #: only the caller knows where on its own command line they may go, because
@@ -338,8 +342,14 @@ def start(
     unit: str = "",
     worktree: Optional[str] = None,
     cwd: Optional[str] = None,
+    record: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Spawn ``argv`` as a detached worker and return the job record.
+
+    ``record`` holds keys the caller adds to the job (a stage worker's
+    ``stage_run``), written with the record before the worker is spawned, so
+    the worker never reads a job without them. They cannot replace a key
+    this function writes.
 
     ``force`` is whether the user passed ``--force``: the worker is always
     started with it, so it cannot tell from its own argv. ``unit`` and
@@ -401,6 +411,8 @@ def start(
     if unit:
         job["unit"] = unit
         job["worktree"] = worktree
+    for key, value in (record or {}).items():
+        job.setdefault(key, value)
     write_job(workspace, job)
 
     # The worker is this same CLI, re-entered with --job-file. Its stdio goes
@@ -638,12 +650,14 @@ def _not_mine(job: Dict[str, Any], me: int) -> str:
     return ""
 
 
-def refuse(job_file: str, error: str) -> str:
+def refuse(job_file: str, error: str, detail: Optional[Dict[str, Any]] = None) -> str:
     """Called by a worker that will not run its job: mark it failed, or say why not.
 
     Decided under the job's lock, as :func:`claim` is: a job that finished
     since the worker read it, or that another live worker holds, is left as
     it is, and the reason is returned. "" once the job is marked failed.
+    ``detail`` is added to the record with the failure (a stage worker's
+    ``stage_exit``), under the same lock.
     """
 
     def refused(job: Dict[str, Any]) -> None:
@@ -653,6 +667,7 @@ def refuse(job_file: str, error: str) -> str:
         job["status"] = "failed"
         job["finished_at"] = ws.utcnow()
         job["error"] = error
+        job.update(detail or {})
 
     try:
         update(job_file, refused)

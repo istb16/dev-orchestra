@@ -87,6 +87,12 @@ class TestEachModuleImportsAlone(unittest.TestCase):
             "stage_runner",
             "prompts",
             "round_state",
+            # and its commands: the host, the parser, the design stages, status, the stage worker
+            "host",
+            "commands",
+            "stages_design",
+            "status",
+            "stage_worker",
         ):
             self.assertIn("orchestra." + name, kept_modules())
 

@@ -390,7 +390,13 @@ tests/test_context_budget.py	ab	any	tests/test_review.py
 tests/test_cli_project_decide.py	ab	any	tests/test_workspace.py
 tests/test_cli_project_task.py	ab	any	tests/test_workspace.py
 tests/test_cli_run_units_judge.py	ab	any	tests/test_units.py
-tests/test_design_review.py	ab	any	tests/test_review.py
+tests/test_design_review.py::TestRunningIt	ab	any	tests/test_design_review.py::TestRunningIt
+tests/test_design_review.py::TestTriageAndRevision	ab	any	tests/test_design_review.py::TestRounds
+tests/test_design_review.py::TestRounds	ab	any	tests/test_design_review.py::TestRounds
+tests/test_design_review.py::TestIndependenceFromTheCodeReview	ab	any	tests/test_design_review.py::TestRunningIt
+tests/test_design_review.py::TestWhatTheOrchestratorReads	ab	any	tests/test_status.py::TestStatus
+tests/test_design_review.py::TestTheAutoDecision	ab	any	tests/test_design_review.py::TestRounds
+tests/test_design_review.py::TestTheFinalRevision	ab	any	tests/test_design_review.py::TestTheFinalRevision
 tests/test_docs.py	f	references	tests/test_miniyaml.py
 tests/test_installers.py	f	install	-
 tests/test_judge_common.py	ab	any	tests/test_units.py

@@ -158,6 +158,11 @@ def _design(workspace: ws.Workspace, state: Dict[str, Any]) -> _Design:
     return _Design(data, plan_text, digest, of_current, info)
 
 
+#: What :func:`design_final_pass` is given, for a stage that asks it after the
+#: gate let it run (``design`` notes the one unreviewed revision it wrote).
+design_view = _design
+
+
 def _findings(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [f for f in data.get("findings") or [] if isinstance(f, dict)]
 

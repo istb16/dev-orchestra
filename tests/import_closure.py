@@ -77,7 +77,8 @@ CARRIED: Tuple[str, ...] = ("review", "review_tests", "review_loop")
 #: the providers are wired to it (T1 PR 2, part B). ``config_v2`` is the 2.0
 #: view of a configuration (part C), imported by no seed until T2's stages.
 #: Then T2 PR 1's stage core: the home's records, the cast, the order, the
-#: reading runner, the preamble and the design final pass.
+#: reading runner, the preamble and the design final pass; and its commands:
+#: the host, the parser, the design stages, ``status`` and the stage worker.
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -90,6 +91,11 @@ ADDED: Tuple[str, ...] = (
     "stage_runner",
     "prompts",
     "round_state",
+    "host",
+    "commands",
+    "stages_design",
+    "status",
+    "stage_worker",
 )
 
 

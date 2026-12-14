@@ -26,6 +26,13 @@ another live worker holds it -- makes SIGTERM end the CLI's tree (``jobs
 cancel``), records the tool lines beside the job, runs the provider in the
 job's ``cwd`` and records the outcome with the run's warnings. It makes no git
 call.
+
+The checks of step 2 are two functions (T2 plan, 4b): :func:`check_job`,
+what binds the argv to its job record, and :func:`check_single_run`, what a
+single provider run may be. A worker started as ``__worker --stage <name>
+--prompt-file P --job-file J`` is a detached stage command: it goes to
+``stage_worker``, which makes :func:`check_job` and then the stage's own
+checks, and never reaches the single run's parser or its ``--model``.
 """
 
 from __future__ import annotations
@@ -79,30 +86,57 @@ def _same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
-def _job_file_arg(argv: Sequence[str]) -> Optional[str]:
-    """The value of ``--job-file``, read before anything else is trusted.
+#: The flag that routes a worker to ``stage_worker`` (T2 plan, 4b).
+STAGE_FLAG = "--stage"
+
+
+def _single_value(argv: Sequence[str], flag: str) -> Optional[str]:
+    """The value of ``flag`` in ``argv``, read before anything else is trusted.
 
     None unless it is given exactly once: argparse would take the last of
-    two, and the file locked and marked must be the one the arguments name.
+    two, and the file locked, marked or read must be the one the arguments name.
     """
     found: List[str] = []
     for index, word in enumerate(argv):
-        if word == "--job-file" and index + 1 < len(argv):
+        if word == flag and index + 1 < len(argv):
             found.append(argv[index + 1])
-        elif word.startswith("--job-file="):
+        elif word.startswith(flag + "="):
             found.append(word.split("=", 1)[1])
     return found[0] if len(found) == 1 else None
 
 
-def check(argv: Sequence[str], job: Dict[str, Any], workspace: ws.Workspace) -> argparse.Namespace:
-    """The parsed arguments, or :class:`Refusal` naming the first thing that does not match."""
+def _job_file_arg(argv: Sequence[str]) -> Optional[str]:
+    """The value of ``--job-file``, read before anything else is trusted."""
+    return _single_value(argv, "--job-file")
+
+
+def is_stage_run(argv: Sequence[str]) -> bool:
+    """Whether ``argv`` asks for the stage route: ``--stage`` among the worker's own words."""
+    return any(word == STAGE_FLAG or word.startswith(STAGE_FLAG + "=") for word in list(argv)[1:])
+
+
+def check_job(argv: Sequence[str], job: Dict[str, Any], workspace: ws.Workspace) -> None:
+    """:class:`Refusal` unless ``argv`` is the job's own: what every route checks first.
+
+    The argv is the job's ``command``, and a worker command line; the prompt
+    file is the one the job recorded (read from the argv here, so the check
+    does not depend on which parser a route uses); the output file is in the
+    job's own jobs directory; the job runs in the workspace root or its own
+    worktree. Nothing about the mode, the role or the provider: those are
+    the single run's (:func:`check_single_run`), and a stage worker takes its
+    seat from the cast instead.
+    """
     if list(argv) != list(job.get("command") or ()):
         raise Refusal("the worker's arguments are not the command its job recorded")
     if not argv or argv[0] != COMMAND:
         raise Refusal("not a worker command line")
-    args = build_parser().parse_args(list(argv[1:]))
+    prompt_file = _single_value(argv, "--prompt-file")
     recorded_prompt = job.get("prompt_file")
-    if not isinstance(recorded_prompt, str) or not _same_path(args.prompt_file, recorded_prompt):
+    if (
+        prompt_file is None
+        or not isinstance(recorded_prompt, str)
+        or not _same_path(prompt_file, recorded_prompt)
+    ):
         raise Refusal("the prompt file is not the one the job recorded")
     recorded_output = job.get("output_file")
     if recorded_output is not None and (
@@ -110,6 +144,18 @@ def check(argv: Sequence[str], job: Dict[str, Any], workspace: ws.Workspace) -> 
         or not _same_path(recorded_output, jobs_mod.output_path(workspace, str(job.get("id"))))
     ):
         raise Refusal("the output file is not in the job's own jobs directory")
+    refused = jobs_mod.placement_refusal(workspace.root, job.get("cwd"), job.get("worktree"))
+    if refused:
+        raise Refusal(refused)
+
+
+def check_single_run(args: argparse.Namespace) -> None:
+    """:class:`Refusal` unless the single run ``args`` names is a reading run a held provider makes.
+
+    The mode is a read-only one, the role (when given) a launched reading role
+    of that mode, and the provider holds its CLI to reading. A writing role
+    stays refused here: it runs only through the stage runner's guard.
+    """
     if args.mode not in READ_ONLY_MODES:
         raise Refusal(
             "mode %r is refused: the worker runs only %s until the stage runner"
@@ -117,9 +163,16 @@ def check(argv: Sequence[str], job: Dict[str, Any], workspace: ws.Workspace) -> 
         )
     _check_role(args.role, args.mode)
     _check_enforcement(args.provider)
-    refused = jobs_mod.placement_refusal(workspace.root, job.get("cwd"), job.get("worktree"))
-    if refused:
-        raise Refusal(refused)
+
+
+def check(argv: Sequence[str], job: Dict[str, Any], workspace: ws.Workspace) -> argparse.Namespace:
+    """The single run's parsed arguments, or :class:`Refusal` naming the first thing that does not match.
+
+    :func:`check_job`, then the parser, then :func:`check_single_run`.
+    """
+    check_job(argv, job, workspace)
+    args = build_parser().parse_args(list(argv[1:]))
+    check_single_run(args)
     return args
 
 
@@ -184,6 +237,11 @@ def main(argv: Sequence[str], root: Optional[str] = None) -> int:
     if job.get("status") in jobs_mod.FINISHED:
         err("worker: the job has already finished")
         return 2
+    if is_stage_run(argv):
+        # lazy: the stage handlers, which a single run never needs
+        from . import stage_worker
+
+        return stage_worker.run(argv, job_file, job, workspace)
     try:
         args = check(argv, job, workspace)
     except Refusal as exc:

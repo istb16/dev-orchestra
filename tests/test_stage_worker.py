@@ -1,0 +1,215 @@
+"""The stage worker: a detached stage runs only as the stage the foreground let start (T2-N11).
+
+Each detached command is started through the CLI with the spawn replaced, and
+the worker it would have started is run in this process on the job's own argv.
+A refusal marks the job failed with ``stage_exit`` and runs no seat; a stage
+that ran records its own exit, and ``jobs wait`` exits with it (P9).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import types
+import unittest
+from typing import Any, Dict, List, Tuple
+from unittest import mock
+
+from helpers import CliCase, run_cli
+
+from orchestra import cast as cast_mod
+from orchestra import home_state, worker
+from orchestra import jobs as jobs_mod
+from orchestra import workspace as ws
+
+QUESTION = """## Question
+- Topic: Existing orders
+- Question: Should orders placed before this change get a channel?
+- Why it matters: decides whether the migration needs a backfill step
+- Option A: Leave them empty
+- Option B: Backfill them as "web"
+- Recommended: B -- almost every older order came from the web shop
+"""
+
+PLAN = "# Plan\n\n## Proposed Change\nAdd a column.\n"
+
+
+class _Spawned:
+    """Stands in for the worker process ``jobs.start`` spawns; starts nothing."""
+
+    pid = 4242
+
+    def __init__(self, command: List[str], **_: Any) -> None:
+        pass
+
+
+class StageWorkerCase(CliCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.reply("questioner", QUESTION)
+        self.reply("architect", PLAN)
+        self.reply("design_reviewer", "NO_FINDINGS\n")
+        self.start()
+
+    def detach(self, *argv: str) -> Dict[str, Any]:
+        """Run ``argv --detach`` with the spawn replaced; the job it recorded."""
+        stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)
+        before = len(self.traced())
+        known = {job["id"] for job in jobs_mod.list_jobs(self.workspace())}
+        with mock.patch.object(jobs_mod, "subprocess", stand_in):
+            code, out, err = run_cli(*argv, "--detach")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(self.traced()), before, "the foreground ran a seat")
+        found = [job for job in jobs_mod.list_jobs(self.workspace()) if job["id"] not in known]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def run_worker(self, job: Dict[str, Any]) -> Tuple[int, str]:
+        """The worker on the job's own argv, in this process, with no SIGTERM handler installed."""
+        err = io.StringIO()
+        with (
+            contextlib.redirect_stderr(err),
+            mock.patch.object(worker.execution_tree, "end_children_on_sigterm"),
+            mock.patch.dict(os.environ),
+        ):
+            code = worker.main(list(job["command"]), root=self.project)
+        return code, err.getvalue()
+
+    def job_file(self, job: Dict[str, Any]) -> str:
+        return jobs_mod.job_path(self.workspace(), str(job["id"]))
+
+    def edit_job(self, job: Dict[str, Any], **fields: Any) -> None:
+        record = ws.read_json(self.job_file(job), {})
+        record.update(fields)
+        ws.write_json(self.job_file(job), record)
+
+    def recorded(self, job: Dict[str, Any]) -> Dict[str, Any]:
+        found = jobs_mod.read_job(self.workspace(), str(job["id"]))
+        assert found is not None
+        return found
+
+    def assert_refused(self, job: Dict[str, Any], said: str, stage_exit: int = 2) -> None:
+        before_state = self.state_bytes()
+        before_trace = len(self.traced())
+        code, err = self.run_worker(job)
+        self.assertEqual(code, stage_exit, err)
+        record = self.recorded(job)
+        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["stage_exit"], stage_exit)
+        self.assertIn(said, record["error"])
+        self.assertEqual(len(self.traced()), before_trace, "a seat ran")
+        self.assertEqual(self.state_bytes(), before_state, "state.json changed")
+        self.assertEqual(run_cli("jobs", "wait", str(job["id"]), "--timeout", "0")[0], stage_exit)
+
+
+class TestItRunsTheStage(StageWorkerCase):
+    def test_a_detached_question_round_exits_6_through_jobs_wait(self):
+        job = self.detach("questions", "ask")
+        self.assertEqual(job["stage_run"]["stage"], "questions ask")
+        self.assertEqual(job["command"][:3], [worker.COMMAND, worker.STAGE_FLAG, "questions ask"])
+        code, err = self.run_worker(job)
+        self.assertEqual(code, 6, err)
+        record = self.recorded(job)
+        self.assertEqual((record["status"], record["stage_exit"]), ("failed", 6))
+        self.assertIn("Q1", ws.read_text(str(record["output_file"])))
+        code, out, _ = run_cli("jobs", "wait", str(job["id"]))
+        self.assertEqual(code, 6)
+        self.assertIn("Q1", out)
+
+    def test_a_detached_design_and_review_succeed(self):
+        run_cli("questions", "ask")
+        run_cli("questions", "answer", "Q1", "--option", "A")
+        job = self.detach("design")
+        self.assertIsNone(job["stage_run"]["plan_sha256"])
+        self.assertEqual(self.run_worker(job)[0], 0)
+        self.assertEqual(self.recorded(job)["stage_exit"], 0)
+        self.assertEqual(ws.read_text(self.workspace().plan_path), PLAN)
+        job = self.detach("design", "review")
+        self.assertTrue(job["stage_run"]["plan_sha256"])
+        self.assertEqual(self.run_worker(job)[0], 0)
+        code, out, err = run_cli("jobs", "wait", str(job["id"]))
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([line.get("role") for line in self.traced()][-2:], ["design_reviewer"] * 2, out)
+
+
+class TestRefusals(StageWorkerCase):
+    """T2-N11 (worker)."""
+
+    def test_a_writing_mode_and_role_on_the_single_run_route_is_still_refused(self):
+        workspace = self.workspace()
+        argv = [
+            worker.COMMAND,
+            "--mode",
+            "implement",
+            "--provider",
+            "mock",
+            "--role",
+            "implementer",
+            "--prompt-file",
+            jobs_mod.PROMPT_FILE,
+            "--job-file",
+            jobs_mod.JOB_FILE,
+        ]
+        stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)
+        with mock.patch.object(jobs_mod, "subprocess", stand_in):
+            job = jobs_mod.start(workspace, "implement", argv, prompt="go")
+        code, err = self.run_worker(job)
+        self.assertEqual(code, 2, err)
+        record = self.recorded(job)
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("mode 'implement' is refused", record["error"])
+        self.assertEqual(self.traced(), [])
+
+    def test_a_stage_with_no_stage_run(self):
+        job = self.detach("questions", "ask")
+        record = ws.read_json(self.job_file(job), {})
+        record.pop("stage_run")
+        ws.write_json(self.job_file(job), record)
+        self.assert_refused(job, "no stage_run")
+
+    def test_a_stage_run_for_another_stage(self):
+        job = self.detach("questions", "ask")
+        self.edit_job(job, stage_run=dict(job["stage_run"], stage="design"))
+        self.assert_refused(job, "is for 'design'")
+
+    def test_a_cast_sha_that_differs(self):
+        job = self.detach("questions", "ask")
+        self.edit_job(job, stage_run=dict(job["stage_run"], cast_sha256="0" * 64))
+        self.assert_refused(job, "the cast is not the one")
+
+    def test_a_cast_edited_after_the_detach(self):
+        job = self.detach("questions", "ask")
+        path = cast_mod.cast_path(self.workspace())
+        ws.write_json(path, dict(ws.read_json(path, {}), tier="edited"))
+        self.assert_refused(job, "cast.json")
+
+    def test_the_plan_edited_between_the_detach_and_the_worker(self):
+        run_cli("questions", "ask")
+        run_cli("questions", "answer", "Q1", "--option", "A")
+        self.assertEqual(run_cli("design")[0], 0)
+        job = self.detach("design", "review")
+        ws.write_text(self.workspace().plan_path, PLAN + "\nOne more line.\n")
+        self.assert_refused(job, "the plan changed")
+
+    def test_a_gate_that_now_refuses(self):
+        job = self.detach("questions", "ask")
+        store = home_state.open_store(self.project)
+        home_state.record_stop(store, home_state.STOP_KINDS[0], self.workspace().workflow, "x")
+        self.assert_refused(job, "scope stop", stage_exit=10)
+
+    def test_a_prompt_that_is_not_the_stage(self):
+        job = self.detach("questions", "ask")
+        ws.write_text(str(job["prompt_file"]), '{"stage": "design", "args": {}}')
+        self.assert_refused(job, "the prompt file does not hold")
+
+    def test_an_extra_argument(self):
+        job = self.detach("questions", "ask")
+        argv = [*job["command"], "--model", "x"]
+        self.edit_job(job, command=argv)
+        job = dict(job, command=argv)
+        self.assert_refused(job, "bad stage worker arguments")
+
+
+if __name__ == "__main__":
+    unittest.main()

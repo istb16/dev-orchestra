@@ -121,11 +121,49 @@ def run_reviewers(
         return review_fanout.run_reviews(list(reviewers), workspace, options)
 
 
+def _book(workspace: ws.Workspace, loaded: LoadedConfig) -> ledger_mod.Ledger:
+    return ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
+
+
 def _charge(
     workspace: ws.Workspace, loaded: LoadedConfig, event_stage: str, usage: Dict[str, Any], label: str
 ) -> None:
-    book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
-    book.record_usage(event_stage, usage, label)
+    _book(workspace, loaded).record_usage(event_stage, usage, label)
+
+
+def begin(
+    workspace: ws.Workspace,
+    loaded: LoadedConfig,
+    stage: str,
+    detail: Optional[Dict[str, Any]] = None,
+    deadline: Optional[float] = None,
+) -> str:
+    """Open the ledger's in-flight entry for a reading stage's run; the token :func:`finish` closes.
+
+    Written before the run, as 1.x wrote it, so a run that outlives its
+    process is seen as a stall, and so its measured time is charged to the
+    runtime budget when it ends.
+    """
+    _reading_role(stage)
+    return _book(workspace, loaded).begin(EVENT_STAGES[stage], detail, deadline=deadline)
+
+
+def _record(
+    workspace: ws.Workspace,
+    loaded: LoadedConfig,
+    event_stage: str,
+    status: str,
+    fields: Dict[str, Any],
+    token: Optional[str],
+    charged: float,
+    suspended: float,
+) -> Dict[str, Any]:
+    """The event, through the ledger's ``end`` when a :func:`begin` token is given, else appended."""
+    if token is None:
+        return workspace.record_event(event_stage, status, fields)
+    _book(workspace, loaded).end(token, status, fields, charged_seconds=charged, suspended_seconds=suspended)
+    events = workspace.read_state().get("events") or []
+    return events[-1] if events and isinstance(events[-1], dict) else {}
 
 
 def finish(
@@ -135,12 +173,15 @@ def finish(
     seat: Dict[str, Any],
     result: RunResult,
     detail: Optional[Dict[str, Any]] = None,
+    token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Record a reading seat's run: its cost in the ledger, then its event in the run log.
 
     The event is the 1.x stage's (:data:`EVENT_STAGES`), ``ok`` or
     ``failed``, with the provider, the model, the duration and whether a CLI
-    started; ``detail`` adds the handler's own fields. Returns the event.
+    started; ``detail`` adds the handler's own fields. With the ``token`` of
+    :func:`begin` the in-flight entry is closed and the run's measured time,
+    less its sleep, charged to the runtime budget. Returns the event.
     """
     _reading_role(stage)
     event_stage = EVENT_STAGES[stage]
@@ -158,7 +199,17 @@ def finish(
         lines = (result.stderr or result.stdout or "").strip().splitlines()
         fields["error"] = lines[-1] if lines else "exit code %s" % result.exit_code
     fields.update(detail or {})
-    return workspace.record_event(event_stage, "ok" if result.ok else "failed", fields)
+    suspended = float(result.suspended or 0.0)
+    return _record(
+        workspace,
+        loaded,
+        event_stage,
+        "ok" if result.ok else "failed",
+        fields,
+        token,
+        max(float(result.duration) - suspended, 0.0),
+        suspended,
+    )
 
 
 def finish_reviews(
@@ -167,12 +218,16 @@ def finish_reviews(
     stage: str,
     runs: Sequence[review_fanout.ReviewerRun],
     detail: Optional[Dict[str, Any]] = None,
+    token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Record a reviewing stage's round: each run's cost, then one event with every entry.
 
     ``ok`` when at least one seat came back ``ok``; ``failed`` when every
     seat failed or was partial (the stage then exits 1). The entries carry
-    ``invoked``, which ``round_state.reviewed_something`` reads.
+    ``invoked``, which ``round_state.reviewed_something`` reads. With the
+    ``token`` of :func:`begin` the round is charged the sum of its runs'
+    time, less their sleep -- the panel is what was delegated, not the wall
+    clock of a parallel batch.
     """
     _reading_role(stage)
     event_stage = EVENT_STAGES[stage]
@@ -183,4 +238,6 @@ def finish_reviews(
     status = "ok" if any(run.status == "ok" for run in runs) else "failed"
     fields: Dict[str, Any] = {"reviewers": entries}
     fields.update(detail or {})
-    return workspace.record_event(event_stage, status, fields)
+    suspended = sum(run.suspended for run in runs)
+    charged = sum(run.duration - run.suspended for run in runs)
+    return _record(workspace, loaded, event_stage, status, fields, token, charged, suspended)
