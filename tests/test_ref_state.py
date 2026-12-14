@@ -249,7 +249,8 @@ class TestLayerThreeDetects(RepoCase):
             with self.subTest(hooks_path=relative):
                 self.run_git("config", "core.hooksPath", relative)
                 self.write(relative + "/pre-commit", "#!/bin/sh\n")
-                label = "core.hooksPath " + os.path.normpath(os.path.join(self.repo, relative))
+                real = os.path.realpath(self.repo)
+                label = "core.hooksPath " + os.path.normpath(os.path.join(real, relative))
                 hook, helper = relative + "/pre-commit", relative + "/lib/helper.sh"
                 changes = self.changes(lambda hook=hook: self.write(hook, "#!/bin/sh\nexit 1\n"))
                 self.assertEqual(changes, ("%s/pre-commit changed" % label,))
@@ -259,7 +260,7 @@ class TestLayerThreeDetects(RepoCase):
 
     def test_a_relative_hooks_path_with_dots_inside_the_repository(self):
         self.run_git("config", "core.hooksPath", "sub/../.githooks")
-        label = "core.hooksPath " + os.path.normpath(os.path.join(self.repo, ".githooks"))
+        label = "core.hooksPath " + os.path.normpath(os.path.join(os.path.realpath(self.repo), ".githooks"))
         changes = self.changes(lambda: self.write(".githooks/pre-push", "#!/bin/sh\n"))
         self.assertEqual(changes, ("%s/pre-push created" % label,))
 
