@@ -373,7 +373,6 @@ tests/test_store_python.py	ab	any	tests/test_config.py
 tests/test_run_instructions.py	ab	any	tests/test_worker.py
 tests/test_instructions_visibility.py	a	any	tests/test_review_instructions.py
 tests/test_json_keys.py	ab	any	tests/test_review_brief.py::TestTheBrief
-tests/test_review_tests.py	b	review_tests	tests/test_incremental_rounds.py::TestReviewedTree
 tests/test_acceptance.py	ab	any	tests/test_workspace.py
 tests/test_agent_cli.py	ab	any	tests/test_providers.py
 tests/test_agent_main.py	ab	any	tests/test_providers.py
@@ -409,7 +408,6 @@ tests/test_project_workflows.py	ab	any	tests/test_workspace.py
 tests/test_renderers.py	ab	any	tests/test_review.py
 tests/test_resume_line.py	ab	any	tests/test_providers.py
 tests/test_review_decisions.py	ab	any	tests/test_review.py
-tests/test_review_loop.py	ab	any	tests/test_review.py
 tests/test_risk_judge.py	ab	any	tests/test_config.py
 tests/test_stdin_prompt.py	ab	any	tests/test_providers.py
 tests/test_suggest_roles.py	ab	any	tests/test_presets.py

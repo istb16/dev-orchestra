@@ -77,6 +77,18 @@ class TestEachModuleImportsAlone(unittest.TestCase):
         self.assertIn("orchestra.roles", kept_modules())
         self.assertIn("orchestra.push_guard", kept_modules())
         self.assertIn("orchestra.config_v2", kept_modules())
+        # T2 PR 1: the two ported modules and the stage core.
+        for name in (
+            "review_tests",
+            "review_loop",
+            "home_state",
+            "cast",
+            "stage_gate",
+            "stage_runner",
+            "prompts",
+            "round_state",
+        ):
+            self.assertIn("orchestra." + name, kept_modules())
 
 
 def _add_tests() -> None:

@@ -542,6 +542,7 @@ class FanoutOptions(NamedTuple):
     activity_for: Optional[Callable[[str], Optional[activity.Sink]]] = None
     instructions_for: Optional[Callable[[Dict[str, Any]], str]] = None
     decisions: str = ""
+    preamble_for: Optional[Callable[[Dict[str, Any]], str]] = None
 
 
 def run_reviews(
@@ -593,6 +594,17 @@ def run_reviews(
 
     ``decisions`` is the round's "Decisions already made" section for the
     code-review prompt, the same for every seat; a ``prompt_for`` ignores it.
+
+    ``preamble_for`` maps a reviewer to the block its prompt opens with
+    (``prompts.preamble`` of its role), on both paths: it goes before the
+    prompt ``prompt_for`` or the code path built, with a blank line between,
+    and changes nothing else about it -- not the delivery, nor the size the
+    round is measured by. None, or "" back, leaves the prompt as it was.
+
+    A reviewer dict with a ``seat_role`` (a 2.0 cast seat) is launched as that
+    ``roles.ROLES`` row (``provider.run(role=)``); without one it is launched
+    roleless, as 1.x launched every reviewer. A reading role builds the same
+    command either way (N20).
     """
     if not reviewers:
         return []
@@ -650,6 +662,7 @@ def run_reviews(
         idle_timeout=options.idle_timeout,
         instructions_for=options.instructions_for,
         decisions=options.decisions,
+        preamble_for=options.preamble_for,
     )
     activity_for = options.activity_for
 
@@ -694,6 +707,8 @@ class _Fanout(NamedTuple):
     instructions_for: Optional[Callable[[Dict[str, Any]], str]]
     #: The "Decisions already made" section, code review only; "" for none.
     decisions: str
+    #: The block each reviewer's prompt opens with, or None for none.
+    preamble_for: Optional[Callable[[Dict[str, Any]], str]] = None
 
 
 def _attempt(fan: _Fanout, reviewer: Dict[str, Any], sink: Optional[activity.Sink]) -> ReviewerRun:
@@ -718,6 +733,9 @@ def _attempt(fan: _Fanout, reviewer: Dict[str, Any], sink: Optional[activity.Sin
             fan.instructions_for(reviewer) if fan.instructions_for is not None else "",
             fan.decisions,
         )
+    preamble = fan.preamble_for(reviewer) if fan.preamble_for is not None else ""
+    if preamble:
+        built = built._replace(text="%s\n\n%s" % (preamble, built.text))
     # Every run from here on knows what it was handed, and which snapshot it
     # was handed, failures included: a round is judged on what it sent, not
     # on what came back, and the entry has to say which round that was.
@@ -732,6 +750,10 @@ def _attempt(fan: _Fanout, reviewer: Dict[str, Any], sink: Optional[activity.Sin
     )
     if fan.refusals and reviewer_id in fan.refusals:
         return ReviewerRun(reviewer, "failed", stamp=carried, error=fan.refusals[reviewer_id])
+    # Only a cast seat names its role; a reviewer without one is run as it
+    # always was, with no ``role`` keyword at all.
+    seat_role = str(reviewer.get("seat_role") or "")
+    launched_as: Dict[str, Any] = {"role": seat_role} if seat_role else {}
     try:
         with activity.recording(sink):
             result = provider.run(
@@ -742,6 +764,7 @@ def _attempt(fan: _Fanout, reviewer: Dict[str, Any], sink: Optional[activity.Sin
                 timeout=fan.timeout,
                 options=reviewer.get("options"),
                 idle_timeout=fan.idle_timeout,
+                **launched_as,
             )
     except ModelResolutionError as exc:
         return ReviewerRun(reviewer, "failed", stamp=carried, error=str(exc))

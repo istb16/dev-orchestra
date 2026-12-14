@@ -26,6 +26,8 @@ Add a channel column to orders.
 
 REVISED_PLAN = PLAN + "- `src/report.py`\n"
 
+NOTE = "Approved: add the channel column."
+
 QUESTION = """## Question
 - Topic: Existing orders
 - Question: Should orders placed before this change get a channel?
@@ -44,7 +46,7 @@ class TestTheModule(IsolatedCase):
     def approve(self, asking=True):
         _, digest = approval.read_plan(self.workspace)
         return approval.record(
-            self.workspace, digest, [], None, approval.design_round(self.workspace), asking
+            self.workspace, digest, [], None, approval.design_round(self.workspace), asking, note=NOTE
         )
 
     def test_the_digest_is_of_the_plan_alone(self):
@@ -59,7 +61,7 @@ class TestTheModule(IsolatedCase):
     def test_the_record_and_its_event_are_written_together(self):
         ws.write_text(self.workspace.plan_path, PLAN)
         digest = approval.plan_digest(PLAN)
-        approval.record(self.workspace, digest, [], None, None, True)
+        approval.record(self.workspace, digest, [], None, None, True, note=NOTE)
         state = self.workspace.read_state()
         self.assertEqual(state[approval.STAGE]["sha256"], digest)
         self.assertIsNone(state[approval.STAGE]["design_round"])
@@ -67,7 +69,7 @@ class TestTheModule(IsolatedCase):
 
     def test_the_comparisons_do_not_depend_on_the_setting(self):
         ws.write_text(self.workspace.plan_path, PLAN)
-        approval.record(self.workspace, approval.plan_digest(PLAN), [], None, None, True)
+        approval.record(self.workspace, approval.plan_digest(PLAN), [], None, None, True, note=NOTE)
         ws.write_text(self.workspace.plan_path, REVISED_PLAN)
         info = approval.current(self.workspace, False)
         self.assertEqual(info["state"], "not-required")
@@ -111,6 +113,65 @@ class TestTheModule(IsolatedCase):
         info = approval.current(self.workspace, True)
         self.assertEqual((info["state"], info["stale_reason"]), ("stale", "decisions-changed"))
         self.assertEqual(approval.current(self.workspace, True, asking=False)["state"], "approved")
+
+
+class TestTheHumanRecord(IsolatedCase):
+    """The 6.0 fields (T2 1.6): attribution, the note verbatim, the session and the basis."""
+
+    def setUp(self):
+        super().setUp()
+        self.workspace = self.cli_workspace()
+        ws.write_text(self.workspace.plan_path, PLAN)
+
+    def record(self, **kwargs):
+        return approval.record(self.workspace, approval.plan_digest(PLAN), [], None, None, True, **kwargs)
+
+    def test_the_entry_and_the_event_carry_the_six_point_oh_fields(self):
+        note = "Approved: keep  the  spacing -- and the dashes."
+        entry = self.record(note=note, session="session-1", last_revision_reviewed=False)
+        state = self.workspace.read_state()
+        self.assertEqual(state[approval.STAGE], entry)
+        self.assertEqual(entry["confirmed_by"], "human")
+        self.assertEqual(entry["note"], note)
+        self.assertEqual(entry["session_id"], "session-1")
+        self.assertEqual(entry["gate_basis"], "attribution; live-run marker")
+        self.assertIs(entry["last_revision_reviewed"], False)
+        event = state["events"][-1]
+        self.assertEqual((event["confirmed_by"], event["note"]), ("human", note))
+        self.assertIs(event["last_revision_reviewed"], False)
+
+    def test_the_defaults_are_no_session_and_a_reviewed_revision(self):
+        entry = self.record(note=NOTE)
+        self.assertEqual(entry["session_id"], "")
+        self.assertIs(entry["last_revision_reviewed"], True)
+
+    def test_a_missing_blank_or_multi_line_note_writes_nothing(self):
+        before = self.workspace.read_state()
+        for note in ("", "   ", "line one\nline two", "line one\r"):
+            with self.subTest(note=note), self.assertRaises(ValueError):
+                self.record(note=note)
+        self.assertEqual(self.workspace.read_state(), before)
+        with self.assertRaises(TypeError):
+            approval.record(self.workspace, "x", [], None, None, True)  # type: ignore[call-arg]
+
+
+class TestTheRequirement(unittest.TestCase):
+    """``design.require_approval`` in T2: true and auto mean the human; false is refused."""
+
+    def test_each_value(self):
+        for value, expected, shown in (
+            (True, "required", "true"),
+            ("auto", "required", "auto (read as true)"),
+            (" AUTO ", "required", "auto (read as true)"),
+            (None, "required", "auto (read as true)"),
+            (False, "refused", "false (refused)"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(approval.requirement(value), expected)
+                self.assertEqual(approval.requirement_shown(value), shown)
+
+    def test_the_refusal_names_t8(self):
+        self.assertIn("approval cannot be turned off before T8", approval.APPROVAL_OFF_REFUSAL)
 
 
 if __name__ == "__main__":

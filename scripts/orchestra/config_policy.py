@@ -8,6 +8,7 @@ Importing this module loads the provider registry.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
@@ -523,6 +524,9 @@ def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
     projects_used, _origin = projects_dir_in(*layers)
     entries: List[Ignored] = []
     for key, value in config_trust.ignored(loaded.project_layer, loaded.root):
+        if key in config_trust.TESTS_KEYS:
+            entries.append(_tests_ignored(loaded, key, value, name))
+            continue
         how = ""
         in_use = projects_used if key == config_trust.PROJECTS_DIR else used
         if key != config_trust.APPROVAL and not config_trust.outside_repository(value):
@@ -557,6 +561,33 @@ def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
     return entries
 
 
+def _tests_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) -> Ignored:
+    """The entry for a project ``tests.*`` value: never used, whatever it says.
+
+    It loosens when it differs from what is in force: other commands, or the
+    guard turned off. A list is shown as the file would hold it, in flow
+    form, so the command it names can be pasted as it is.
+    """
+    settings = loaded.tests_settings()
+    if key == config_trust.TESTS_COMMANDS:
+        in_force: Any = [list(command) for command in settings.commands]
+        kept = (
+            "%d command(s) from the global config are used" % len(in_force)
+            if in_force
+            else ("no test command is set, so `start` refuses")
+        )
+    else:
+        in_force = settings.guard
+        kept = "the guard stays %s" % ("on" if in_force else "off")
+    shown = json.dumps(value) if isinstance(value, (list, dict)) else _shown(value)
+    return Ignored(
+        "%s: %s is set in the project config (%s) and is ignored; what `test` runs is taken only from "
+        "the global config, so %s -- if this is intended, run `%s config set --scope global %s %s` and "
+        "remove it from %s" % (key, shown, name, kept, PROGRAM, key, shown, name),
+        value != in_force,
+    )
+
+
 def project_ignored_warnings(loaded: LoadedConfig) -> List[str]:
     """``project_ignored`` as lines: what ``config validate`` and ``review run`` warn about."""
     return [entry.line for entry in project_ignored(loaded)]
@@ -572,7 +603,8 @@ def global_only_write(dotted: str, value: Any, file_name: str = "the project fil
     if not found:
         return ""
     key, ignored_value = found[0]
-    what = key if key == config_trust.APPROVAL else "a %s outside the repository" % key
+    plain = key == config_trust.APPROVAL or key in config_trust.TESTS_KEYS
+    what = key if plain else "a %s outside the repository" % key
     return (
         "%s is taken only from the global config: the project config (%s) can come with the branch "
         "under review -- run `%s config set --scope global %s %s` instead"

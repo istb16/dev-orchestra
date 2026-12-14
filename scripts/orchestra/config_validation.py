@@ -36,6 +36,7 @@ from .config_common import (
     is_valid_reviewer_id,
     normalise_language_tag,
     progress_seconds,
+    test_command_problem,
     whole_seconds,
 )
 from .config_keys import RENAMED_KEYS, get_path, renamed_in, set_path
@@ -190,6 +191,7 @@ _OPTIMIZATION_RULES = (
     _Rule("optimization.low_risk_max_lines", _NON_NEGATIVE),
 )
 _IMPLEMENTATION_RULES = (_Rule("implementation.hub_paths", _GLOB_LIST),)
+_TESTS_RULES = (_Rule("tests.guard", _TRUE_OR_FALSE),)
 #: Every table above, for the tests that hold each row to its key and default.
 _RULE_TABLES = (
     _REVIEW_RULES,
@@ -204,6 +206,7 @@ _RULE_TABLES = (
     _REVIEW_EXCLUDE_RULES,
     _OPTIMIZATION_RULES,
     _IMPLEMENTATION_RULES,
+    _TESTS_RULES,
 )
 
 # Applied in a loop, to keys the user names, with the path built per key.
@@ -261,6 +264,7 @@ def validate(
         ("language", _validate_language),
         ("progress", _validate_progress),
         ("implementation", _validate_implementation),
+        ("tests", _validate_tests),
         ("instructions", _validate_instructions),
     ):
         block = data.get(key)
@@ -803,6 +807,26 @@ def _validate_implementation(implementation: Any) -> List[str]:
             problem = _worktree_file_problem(path)
             if problem:
                 problems.append("implementation.worktree_files[%d]: %s (got %r)" % (index, problem, path))
+    return problems
+
+
+def _validate_tests(tests: Any) -> List[str]:
+    """``tests.commands``, a list of argv lists, and ``tests.guard``, true or false.
+
+    Checked in whichever file sets them; a project file's are then left out
+    (``config_trust``) and reported as such, not as invalid.
+    """
+    if not isinstance(tests, dict):
+        return ["tests: must be a mapping"]
+    problems = _check(tests, _TESTS_RULES)
+    commands = tests.get("commands")
+    if commands is not None and not isinstance(commands, list):
+        problems.append("tests.commands: must be a list of argv lists or null (use [] for none)")
+    elif commands is not None:
+        for index, command in enumerate(commands):
+            problem = test_command_problem(command)
+            if problem:
+                problems.append("tests.commands[%d]: %s (got %r)" % (index, problem, command))
     return problems
 
 

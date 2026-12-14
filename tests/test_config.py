@@ -1000,6 +1000,96 @@ class TestProjectGateTurnOff(IsolatedCase):
         self.assertEqual(self.notices("review:\n  whole_change_recheck: false\n"), [])
 
 
+class TestTheTestsBlock(IsolatedCase):
+    """``tests`` (T2 1.1): what ``test`` runs, from the global config alone."""
+
+    COMMAND: ClassVar[List[str]] = ["python", "-m", "unittest"]
+
+    def write_global(self, tests: Dict[str, Any]) -> None:
+        config_mod.write_config_file(
+            config_mod.global_config_path(), {"version": 2, "tests": tests}, "global"
+        )
+
+    def write_project(self, tests: Dict[str, Any]) -> None:
+        config_mod.write_config_file(
+            os.path.join(self.project, ".dev-orchestra.yaml"), {"version": 2, "tests": tests}, "project"
+        )
+
+    def load(self) -> config_mod.LoadedConfig:
+        return config_mod.load(self.project, validate_result=False)
+
+    def test_the_default_is_no_command_and_the_guard_on(self):
+        self.assertEqual(config_mod.default_config()["tests"], {"commands": [], "guard": True})
+        self.assertEqual(self.load().tests_settings(), config_mod.TestsSettings((), True))
+
+    def test_the_global_value_is_used(self):
+        self.write_global({"commands": [self.COMMAND, ["ruff", "check", "."]], "guard": False})
+        settings = self.load().tests_settings()
+        self.assertEqual(settings.commands, (tuple(self.COMMAND), ("ruff", "check", ".")))
+        self.assertIs(settings.guard, False)
+
+    def test_reading_fails_closed(self):
+        for tests, expected in (
+            ({"commands": [self.COMMAND, "make test"]}, ()),
+            ({"commands": [self.COMMAND, []]}, ()),
+            ({"commands": [self.COMMAND, ["make", ""]]}, ()),
+            ({"commands": "make test"}, ()),
+            ({"commands": None}, ()),
+        ):
+            with self.subTest(tests=tests):
+                self.assertEqual(config_mod.tests_settings_of({"tests": tests}).commands, expected)
+        for guard in (None, "no", 0, True):
+            with self.subTest(guard=guard):
+                self.assertIs(config_mod.tests_settings_of({"tests": {"guard": guard}}).guard, True)
+
+    def test_validation(self):
+        data = config_mod.default_config()
+        data["tests"] = {"commands": [self.COMMAND], "guard": True}
+        self.assertEqual([p for p in config_mod.validate(data) if p.startswith("tests")], [])
+        for tests, expected in (
+            ({"commands": ["make test"]}, "tests.commands[0]: must be a non-empty list of strings"),
+            ({"commands": [["make", 1]]}, "tests.commands[0]: every word must be a non-empty string"),
+            ({"commands": "make test"}, "tests.commands: must be a list of argv lists"),
+            ({"guard": "yes"}, "tests.guard"),
+            ("x", "tests: must be a mapping"),
+        ):
+            data["tests"] = tests
+            with self.subTest(tests=tests):
+                problems = config_mod.validate(data)
+                self.assertTrue(any(p.startswith(expected) for p in problems), problems)
+
+    def test_a_project_value_is_ignored_and_reported(self):
+        self.write_global({"commands": [self.COMMAND]})
+        self.write_project({"commands": [["make", "test"]], "guard": False})
+        loaded = self.load()
+        self.assertEqual(loaded.tests_settings(), config_mod.TestsSettings((tuple(self.COMMAND),), True))
+        lines = [line for line in policy_mod.project_ignored_warnings(loaded) if line.startswith("tests.")]
+        self.assertEqual(len(lines), 2, lines)
+        commands, guard = sorted(lines)
+        self.assertTrue(
+            commands.startswith('tests.commands: [["make", "test"]] is set in the project config')
+        )
+        self.assertIn("taken only from the global config", commands)
+        self.assertIn("1 command(s) from the global config are used", commands)
+        self.assertIn("config set --scope global tests.commands", commands)
+        self.assertIn("the guard stays on", guard)
+        loosening = {entry.line for entry in policy_mod.project_ignored(loaded) if entry.loosens}
+        self.assertEqual(loosening, set(lines))
+
+    def test_a_project_value_equal_to_the_global_one_does_not_loosen(self):
+        self.write_global({"commands": [self.COMMAND]})
+        self.write_project({"commands": [self.COMMAND]})
+        entries = [e for e in policy_mod.project_ignored(self.load()) if e.line.startswith("tests.")]
+        self.assertEqual([e.loosens for e in entries], [False])
+
+    def test_a_project_write_is_refused_and_sent_to_the_global_file(self):
+        for key, value in (("tests.commands", [["make", "test"]]), ("tests.guard", False)):
+            with self.subTest(key=key):
+                message = policy_mod.global_only_write(key, value)
+                self.assertTrue(message.startswith("%s is taken only from the global config" % key), message)
+                self.assertIn("config set --scope global %s" % key, message)
+
+
 class TestAutoTierAndNarrowReReviews(IsolatedCase):
     """``optimization.auto_tier`` and ``optimization.narrow_re_reviews`` (#384)."""
 

@@ -1,0 +1,403 @@
+"""The state 2.0 keeps outside the repository, in the user's 2.0 home.
+
+A role run, and the code ``test`` runs, can write anything in the repository
+-- ``state.json``, ``cast.json``, the plan. So what a stage must be able to
+trust after such a run cannot live there: the digests ``start`` took of the
+cast and the frozen test commands, the digests of the human gates, a scope
+stop, and the markers of the runs still live. They live here, under
+``DEV_ORCHESTRA2_HOME`` (``config_paths.global_config_dir``), and this module
+is the one owner of that state (T2 plan, section 4a):
+
+==========================  ============================================
+``workflows/<wf>.json``     the cast and test-command digests
+``gates/<wf>.json``         the digests of the gate records in ``state.json``
+``stop.json``               the recorded scope stop
+``live/<pid>.json``         live-run markers
+``batches/<batch>/``        a unit batch's lock, stop flag and outcomes
+==========================  ============================================
+
+all under ``repos/<repo_id>/``, where ``repo_id`` is derived from git's
+common directory, so the main tree and every linked worktree of one
+repository share a store. A home that lies inside the workspace, a writable
+root or the main tree is refused, by the check the clearance records use
+(``verified._record_outside``): a role could write it there.
+
+A workflow is run under one home. Native Windows and WSL are two homes, and
+a workflow started under one has no digest under the other, which
+``cast.load`` names rather than guessing.
+
+The live-run marker is what a human gate checks (section 4c): a gate command
+is refused while any stage that launches a role or runs role-written code is
+live. A marker is live when its pid is alive and ``execution_tree
+.process_started`` still gives the token it was written with; where that
+token cannot be read (macOS), an alive pid counts as live -- failing closed,
+at the cost of an occasional false refusal when a pid is reused. Dead
+markers are removed as they are found.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set
+
+from . import config_paths, execution_tree, verified
+from . import workspace as ws
+from .providers.base import writable_roots
+
+SCHEMA = 1
+
+#: The kinds a scope stop records (section 4a).
+STOP_KINDS = ("ref", "workflow", "protected", "denied", "survivor")
+
+#: Why a home inside the repository is refused.
+HOME_INSIDE = (
+    "the 2.0 home (%s) is inside the workspace or a directory a role may write; point %s at a "
+    "directory outside the checkout" % ("%s", config_paths.HOME_ENV)
+)
+
+
+class HomeStateError(RuntimeError):
+    """A refusal about the home or its records; the CLI exits 2 with its text."""
+
+
+def home_dir() -> str:
+    """The 2.0 home: ``DEV_ORCHESTRA2_HOME``, else the user's config directory."""
+    return config_paths.global_config_dir()
+
+
+def common_dir(root: str) -> str:
+    """git's common directory for ``root``, absolute; ``HomeStateError`` outside a repository.
+
+    Read from the filesystem, as git itself finds it -- the nearest ``.git``
+    up from ``root``: a directory is the common directory, and a linked
+    worktree's ``gitdir:`` file names its own git dir, whose ``commondir``
+    names the shared one -- and never by running git: a recorded scope stop
+    is read through the store, and that check makes no git call (T2 plan, 4a).
+    """
+    current = os.path.abspath(root)
+    while not os.path.lexists(os.path.join(current, ".git")):
+        parent = os.path.dirname(current)
+        if parent == current:
+            raise HomeStateError("%s is not inside a git repository" % root)
+        current = parent
+    marker = os.path.join(current, ".git")
+    if os.path.isdir(marker):
+        return marker
+    try:
+        with open(marker, encoding="utf-8", errors="surrogateescape") as handle:
+            first = handle.readline().strip()
+    except OSError as exc:
+        raise HomeStateError("%s cannot be read: %s" % (marker, exc)) from exc
+    if not first.startswith("gitdir:"):
+        raise HomeStateError("%s is neither a git directory nor a gitdir file" % marker)
+    git_dir = os.path.normpath(os.path.join(current, first[len("gitdir:") :].strip()))
+    try:
+        with open(os.path.join(git_dir, "commondir"), encoding="utf-8", errors="surrogateescape") as handle:
+            shared = handle.readline().strip()
+    except OSError:
+        return git_dir  # a submodule's git dir, or a worktree git dir without one: its own
+    return os.path.normpath(os.path.join(git_dir, shared))
+
+
+def repo_id_of(common: str) -> str:
+    """The store name of a repository whose common directory is ``common``."""
+    key = os.path.normcase(os.path.realpath(common))
+    return hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
+
+
+def repo_id(root: str) -> str:
+    """``sha256(normcase(realpath(git common dir)))[:16]``: one id per repository, worktrees included."""
+    return repo_id_of(common_dir(root))
+
+
+class Store(NamedTuple):
+    """One repository's records in one home."""
+
+    home: str
+    repo_id: str
+
+    @property
+    def base(self) -> str:
+        return os.path.join(self.home, "repos", self.repo_id)
+
+    def workflow_path(self, workflow: str) -> str:
+        return os.path.join(self.base, "workflows", "%s.json" % _safe(workflow))
+
+    def gate_path(self, workflow: str) -> str:
+        return os.path.join(self.base, "gates", "%s.json" % _safe(workflow))
+
+    @property
+    def stop_path(self) -> str:
+        return os.path.join(self.base, "stop.json")
+
+    @property
+    def live_dir(self) -> str:
+        return os.path.join(self.base, "live")
+
+    def batch_dir(self, batch: str) -> str:
+        return os.path.join(self.base, "batches", _safe(batch))
+
+
+def _safe(name: str) -> str:
+    """``name`` as one path step: a workflow id or a batch id, never a path."""
+    text = str(name or "")
+    if not text or text in (".", "..") or any(sep in text for sep in ("/", "\\", "\0", ":")):
+        raise HomeStateError("%r cannot name a record in the 2.0 home" % name)
+    return text
+
+
+def inside_refusal(home: str, cwd: str, extra_roots: Sequence[str] = ()) -> str:
+    """Why ``home`` may not hold records for a run in ``cwd``; "" when it may.
+
+    Refused when it resolves into ``cwd``, a root a writing role may write
+    there (``providers.base.writable_roots``), or any of ``extra_roots``
+    (the main tree, for a run in a linked worktree).
+    """
+    roots = [*writable_roots(cwd), *extra_roots]
+    if verified._record_outside(home, cwd, roots):
+        return ""
+    return HOME_INSIDE % home
+
+
+def open_store(root: str, home: Optional[str] = None) -> Store:
+    """The store of the repository at ``root`` in ``home`` (the 2.0 home by default).
+
+    ``HomeStateError`` outside a git repository, or for a home inside the
+    workspace, a writable root, or the main tree of a linked worktree.
+    """
+    common = common_dir(root)
+    found = home_dir() if home is None else os.path.abspath(home)
+    main_tree = [os.path.dirname(common)] if os.path.basename(common) == ".git" else []
+    refusal = inside_refusal(found, root, main_tree)
+    if refusal:
+        raise HomeStateError(refusal)
+    return Store(found, repo_id_of(common))
+
+
+# --------------------------------------------------------------------------- digests
+
+
+def file_sha256(path: str) -> Optional[str]:
+    """sha256 of the file's bytes, or None when it cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def digest_of(value: Any) -> str:
+    """sha256 of ``value`` as canonical JSON: what a gate record is pinned by."""
+    text = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _read(path: str) -> Optional[Dict[str, Any]]:
+    data = ws.read_json(path, None)
+    return data if isinstance(data, dict) else None
+
+
+def record_workflow(store: Store, workflow: str, files: Dict[str, str]) -> Dict[str, Any]:
+    """Record the sha256 of each file ``start`` wrote (name -> digest), once.
+
+    ``HomeStateError`` when the workflow already has a record in this home:
+    ``start`` runs once per workflow.
+    """
+    path = store.workflow_path(workflow)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    entry = {"schema": SCHEMA, "workflow": workflow, "recorded_at": ws.utcnow(), "files": dict(files)}
+    with ws.file_lock(path):
+        if os.path.lexists(path):
+            raise HomeStateError("workflow %s already has a record in the 2.0 home" % workflow)
+        ws.write_json(path, entry)
+    return entry
+
+
+def workflow_digests(store: Store, workflow: str) -> Optional[Dict[str, str]]:
+    """The digests ``start`` recorded for ``workflow``, or None when this home has none."""
+    data = _read(store.workflow_path(workflow))
+    files = data.get("files") if data else None
+    if not isinstance(files, dict):
+        return None
+    return {str(name): str(digest) for name, digest in files.items()}
+
+
+def record_gate(store: Store, workflow: str, name: str, value: Any) -> str:
+    """Pin the gate record ``name`` (``design_approval``, ``workflow_acceptance``, a test event).
+
+    Written by the handler that wrote the record, right after it. Returns the digest.
+    """
+    path = store.gate_path(workflow)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    digest = digest_of(value)
+    with ws.file_lock(path):
+        data = _read(path) or {"schema": SCHEMA, "workflow": workflow, "gates": {}}
+        found = data.get("gates")
+        gates: Dict[str, Any] = found if isinstance(found, dict) else {}
+        gates[name] = digest
+        data["gates"] = gates
+        ws.write_json(path, data)
+    return digest
+
+
+def gate_digests(store: Store, workflow: str) -> Dict[str, str]:
+    """Every gate digest recorded for ``workflow``; ``{}`` when none is."""
+    data = _read(store.gate_path(workflow))
+    gates = data.get("gates") if data else None
+    return {str(k): str(v) for k, v in gates.items()} if isinstance(gates, dict) else {}
+
+
+def gate_problem(store: Store, workflow: str, name: str, value: Any) -> str:
+    """Why the gate record ``name`` as ``state.json`` holds it (``value``) is not trusted; "" when it is.
+
+    A record with no digest in the home, or one whose digest differs, was
+    written or changed by something other than its handler.
+    """
+    recorded = gate_digests(store, workflow).get(name)
+    if value is None and recorded is None:
+        return ""
+    if recorded is None:
+        return "gate record edited: %s is in state.json but not in the 2.0 home" % name
+    if value is None:
+        return "gate record edited: %s was removed from state.json" % name
+    if digest_of(value) != recorded:
+        return "gate record edited: %s in state.json differs from the digest in the 2.0 home" % name
+    return ""
+
+
+# --------------------------------------------------------------------------- scope stops
+
+
+def record_stop(store: Store, kind: str, workflow: str, detail: Any) -> Dict[str, Any]:
+    """Write the scope stop; the first one stays, a later one is added to it.
+
+    ``ValueError`` for a kind not in :data:`STOP_KINDS`.
+    """
+    if kind not in STOP_KINDS:
+        raise ValueError("unknown stop kind %r" % kind)
+    os.makedirs(store.base, exist_ok=True)
+    entry = {"kind": kind, "workflow": workflow, "detail": detail, "at": ws.utcnow(), "pid": os.getpid()}
+    with ws.file_lock(store.stop_path):
+        existing = _read(store.stop_path)
+        if existing is not None:
+            found = existing.get("later")
+            later: List[Any] = found if isinstance(found, list) else []
+            existing["later"] = [*later, entry]
+            entry = existing
+        else:
+            entry = dict(entry, schema=SCHEMA)
+        ws.write_json(store.stop_path, entry)
+    return entry
+
+
+def read_stop(store: Store) -> Optional[Dict[str, Any]]:
+    """The recorded scope stop, or None.
+
+    A file that is there but cannot be read is a stop: failing closed is the
+    point of the record, and ``stop clear`` is how a human removes it.
+    """
+    if not os.path.lexists(store.stop_path):
+        return None
+    data = _read(store.stop_path)
+    if data is None:
+        return {"kind": "unreadable", "detail": "%s cannot be read" % store.stop_path}
+    return data
+
+
+def clear_stop(store: Store) -> bool:
+    """Remove the recorded stop; whether there was one. ``stop clear`` alone calls it."""
+    with ws.file_lock(store.stop_path):
+        try:
+            os.remove(store.stop_path)
+        except FileNotFoundError:
+            return False
+    return True
+
+
+# --------------------------------------------------------------------------- live markers
+
+
+#: The marker paths this process holds now, for a nested hold.
+_HELD: Set[str] = set()
+
+
+def _marker_path(store: Store, pid: int) -> str:
+    return os.path.join(store.live_dir, "%d.json" % pid)
+
+
+@contextlib.contextmanager
+def holding_live(store: Store, stage: str, workflow: str) -> Iterator[Dict[str, Any]]:
+    """Hold this process's live marker for ``stage`` while the block runs.
+
+    Written before the block and removed after it, however it ends. One
+    marker per process: a nested hold keeps the outer one, so the marker is
+    removed only when the outermost hold ends.
+    """
+    pid = os.getpid()
+    path = _marker_path(store, pid)
+    if path in _HELD:
+        yield _read(path) or {}
+        return
+    os.makedirs(store.live_dir, exist_ok=True)
+    marker = {
+        "pid": pid,
+        "started": execution_tree.process_started(pid),
+        "stage": stage,
+        "workflow": workflow,
+        "at": ws.utcnow(),
+    }
+    # A file a dead process left under this pid is overwritten: it was not ours.
+    ws.write_json(path, marker)
+    _HELD.add(path)
+    try:
+        yield marker
+    finally:
+        _HELD.discard(path)
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def marker_live(marker: Dict[str, Any], pid: int) -> bool:
+    """Whether a marker written for ``pid`` still stands for a live run.
+
+    The pid must be alive, and its start token must be the recorded one.
+    With no token to read now (macOS), or none recorded, an alive pid is live.
+    """
+    if not execution_tree.pid_alive(pid):
+        return False
+    now = execution_tree.process_started(pid)
+    recorded = marker.get("started")
+    if now is None or recorded is None:
+        return True
+    return str(recorded) == now
+
+
+def live_markers(store: Store) -> List[Dict[str, Any]]:
+    """Every live marker, oldest first by pid; dead ones are removed.
+
+    A marker file that cannot be read is judged by the pid in its name, and
+    counts as live while that pid is alive.
+    """
+    try:
+        names = sorted(os.listdir(store.live_dir))
+    except OSError:
+        return []
+    found: List[Dict[str, Any]] = []
+    for name in names:
+        stem, ext = os.path.splitext(name)
+        if ext != ".json" or not stem.isdigit():
+            continue
+        pid = int(stem)
+        path = os.path.join(store.live_dir, name)
+        marker = _read(path) or {"pid": pid, "started": None, "stage": "unknown", "workflow": ""}
+        if marker.get("pid") != pid:
+            marker = {"pid": pid, "started": None, "stage": "unknown", "workflow": ""}
+        if marker_live(marker, pid):
+            found.append(marker)
+        else:
+            with contextlib.suppress(OSError):
+                os.remove(path)
+    return found

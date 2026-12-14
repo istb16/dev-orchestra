@@ -11,6 +11,11 @@ wherever the file points. Both are taken from the global config alone:
 only through a link in the repository needs the repository to tell, so it
 is dropped only where one is given (``ignored``'s ``root``).
 
+``tests.*`` is the third: ``tests.commands`` is the code 2.0's ``test``
+stage runs, and ``tests.guard`` whether it runs inside the push guard's
+environment, so a branch that set either would choose what runs, and how,
+on the machine of whoever tests it. Any project value is left out.
+
 Nothing from this package is imported here: ``config`` asks while composing,
 and the reply-language hook on every prompt.
 """
@@ -26,6 +31,11 @@ APPROVAL = "design.require_approval"
 WORKSPACE_DIR = "workspace.dir"
 #: Where a Project's definition is kept (experimental); trusted as ``workspace.dir`` is.
 PROJECTS_DIR = "projects.dir"
+#: What the ``test`` stage runs, and whether inside the guard's environment.
+TESTS_COMMANDS = "tests.commands"
+TESTS_GUARD = "tests.guard"
+#: Every ``tests.*`` key, each taken from the global config alone.
+TESTS_KEYS = (TESTS_COMMANDS, TESTS_GUARD)
 
 
 def outside_repository(directory: Any) -> bool:
@@ -84,12 +94,20 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
     stays the project's to choose. With ``root``, the repository a command
     runs in, a ``workspace.dir`` a link takes out of it is one too
     (``linked_outside``); without, only the text is read. ``projects.dir``,
-    where a Project's definition is kept, follows the same rules.
+    where a Project's definition is kept, follows the same rules. Every
+    ``tests.*`` value is one, whatever it says; a null means the default
+    and is not.
     """
     found: List[Tuple[str, Any]] = []
     design = project_layer.get("design")
     if isinstance(design, dict) and design.get("require_approval") is not None:
         found.append((APPROVAL, design["require_approval"]))
+    tests = project_layer.get("tests")
+    if isinstance(tests, dict):
+        for key in TESTS_KEYS:
+            name = key.partition(".")[2]
+            if tests.get(name) is not None:
+                found.append((key, tests[name]))
     for key in (WORKSPACE_DIR, PROJECTS_DIR):
         block_name, _, name = key.partition(".")
         block = project_layer.get(block_name)

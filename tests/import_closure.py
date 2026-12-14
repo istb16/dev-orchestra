@@ -68,14 +68,29 @@ SEEDS: Tuple[str, ...] = (
     "instructions",
 )
 
-#: Moved although no seed imports it: the re-export facade T2 owns (open question 1).
-CARRIED: Tuple[str, ...] = ("review",)
+#: Moved although no seed imports it: the re-export facade T2 owns (open
+#: question 1), and the 1.x modules T2 PR 1 brings back byte-identical.
+CARRIED: Tuple[str, ...] = ("review", "review_tests", "review_loop")
 
 #: The modules 2.0 added to the package in T1. ``roles`` is reached from
 #: ``providers.base`` as well; ``push_guard`` is not imported by any seed until
 #: the providers are wired to it (T1 PR 2, part B). ``config_v2`` is the 2.0
 #: view of a configuration (part C), imported by no seed until T2's stages.
-ADDED: Tuple[str, ...] = ("console", "worker", "roles", "push_guard", "config_v2")
+#: Then T2 PR 1's stage core: the home's records, the cast, the order, the
+#: reading runner, the preamble and the design final pass.
+ADDED: Tuple[str, ...] = (
+    "console",
+    "worker",
+    "roles",
+    "push_guard",
+    "config_v2",
+    "home_state",
+    "cast",
+    "stage_gate",
+    "stage_runner",
+    "prompts",
+    "round_state",
+)
 
 
 class Unresolved(Exception):

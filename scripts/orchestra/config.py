@@ -54,6 +54,7 @@ from .config_common import (  # noqa: F401 - re-exported
     ConfigError,
     Implementation,
     Progress,
+    TestsSettings,
     approval_mode,
     approval_mode_shown,
     ask_questions_mode,
@@ -72,6 +73,8 @@ from .config_common import (  # noqa: F401 - re-exported
     projects_dir_in,
     projects_dir_of,
     stamp_version,
+    test_command_problem,
+    tests_settings_of,
     trusted_project_layer,
     whole_seconds,
     workspace_dir_in,
@@ -842,6 +845,10 @@ class LoadedConfig:
     def implementation_settings(self) -> Implementation:
         """``implementation_settings_of`` the composed data."""
         return implementation_settings_of(self.data)
+
+    def tests_settings(self) -> TestsSettings:
+        """``tests_settings_of`` the composed data, which holds no project ``tests`` value."""
+        return tests_settings_of(self.data)
 
     def without_project(self) -> Optional["LoadedConfig"]:
         """The configuration the global file, its preset's fit and the defaults give alone.

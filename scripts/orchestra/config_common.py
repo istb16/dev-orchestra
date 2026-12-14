@@ -381,6 +381,45 @@ def implementation_settings_of(data: Dict[str, Any]) -> Implementation:
     return Implementation(cap, list(hubs), unit_tests, kept)
 
 
+class TestsSettings(NamedTuple):
+    """The ``tests`` block as ``tests_settings_of`` reads it."""
+
+    #: Each command's argv; empty when none is usable.
+    commands: Tuple[Tuple[str, ...], ...]
+    #: False only for an explicit ``guard: false``.
+    guard: bool
+
+
+def test_command_problem(command: Any) -> str:
+    """Why ``command`` cannot be a ``tests.commands`` entry; "" when it can.
+
+    An argv list of non-empty strings: nothing goes through a shell, so a
+    string would be one program name with spaces in it.
+    """
+    if not isinstance(command, list) or not command:
+        return "must be a non-empty list of strings (an argv; no shell)"
+    if not all(isinstance(word, str) and word for word in command):
+        return "every word must be a non-empty string"
+    return ""
+
+
+def tests_settings_of(data: Dict[str, Any]) -> TestsSettings:
+    """The ``tests`` block of ``data``, read leniently and failing closed.
+
+    A ``commands`` value with any unusable entry reads as no commands at all,
+    which ``start`` refuses, rather than as the entries that happen to parse:
+    running part of the suite and calling it tested is the worse answer.
+    Anything but ``guard: false`` keeps the guard.
+    """
+    configured = data.get("tests")
+    block = configured if isinstance(configured, dict) else {}
+    commands = block.get("commands")
+    usable: Tuple[Tuple[str, ...], ...] = ()
+    if isinstance(commands, list) and not any(test_command_problem(command) for command in commands):
+        usable = tuple(tuple(command) for command in commands)
+    return TestsSettings(usable, block.get("guard") is not False)
+
+
 #: A BCP 47 language tag, loosely: a primary subtag of two or three letters
 #: and any number of further subtags. Enough to refuse a sentence or a typo
 #: such as ``japanese``, without a registry to check every subtag against.
@@ -733,6 +772,13 @@ def default_config() -> Dict[str, Any]:
             "unit_tests": "worktree",
             "worktree_files": [],
         },
+        # What 2.0's `test` stage runs: ``commands`` is a list of argv lists,
+        # run in order, none through a shell. Taken from the global config
+        # only (config_trust): a project file can come with the branch under
+        # review, and would then choose the code `test` runs. Empty by
+        # default, and `start` refuses a workflow with none. ``guard: false``
+        # runs them without the push guard's environment, and is recorded so.
+        "tests": {"commands": [], "guard": True},
         "workspace": {
             "dir": ".ai",
             # The first command of a new workflow notes the others quiet for
