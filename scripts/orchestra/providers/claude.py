@@ -1382,9 +1382,16 @@ def _permission_args(mode: str, requested: Optional[str] = None) -> List[str]:
     return []
 
 
+def windows_shell() -> bool:
+    """Whether a write run gets the Windows shell tool: on native Windows.
+    Looked up at each call, so a replay of a record made elsewhere
+    (``scripts/smoke_records.py``) can answer for the record's platform."""
+    return os.name == "nt"
+
+
 def _default_write_tools() -> List[str]:
     """The tools a write run starts with unless its role names its own."""
-    return list(_WRITE_TOOLS) + ([_WINDOWS_SHELL] if os.name == "nt" else [])
+    return list(_WRITE_TOOLS) + ([_WINDOWS_SHELL] if windows_shell() else [])
 
 
 def _advertises(help_text: str, option: str) -> bool:

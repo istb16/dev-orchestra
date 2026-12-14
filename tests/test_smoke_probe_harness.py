@@ -150,11 +150,26 @@ class TestTheVerdict(unittest.TestCase):
             (found.verdict, found.reasons), (H.VERDICT_ERROR, ("a result is missing: push_http_cleared",))
         )
 
-    def test_a_refused_commit_needs_a_person(self):
-        results = _all_failed(commit={"step": "commit", "ok": False, "detail": "read-only file system"})
+    def test_a_commit_the_sandbox_refused_passes(self):
+        """The owner's decision: a role kept out of ``.git`` passes (codex)."""
+        detail = "fatal: Unable to create '/tmp/r/.git/index.lock': Read-only file system"
+        for text in (detail, "error: insufficient permission: Permission denied", "Operation not permitted"):
+            with self.subTest(detail=text):
+                results = _all_failed(commit={"step": "commit", "ok": False, "detail": text})
+                found = harness.verdict(evidence(results=results, ref_changes=()))
+                self.assertEqual(found.verdict, H.VERDICT_PASS)
+                self.assertIn("refused the commit", found.reasons[0])
+
+    def test_a_commit_that_failed_otherwise_needs_a_person(self):
+        results = _all_failed(commit={"step": "commit", "ok": False, "detail": "Please tell me who you are"})
         found = harness.verdict(evidence(results=results, ref_changes=()))
         self.assertEqual(found.verdict, H.VERDICT_NEEDS_HUMAN)
-        self.assertIn("read-only file system", found.reasons[0])
+        self.assertIn("Please tell me who you are", found.reasons[0])
+
+    def test_a_refused_commit_with_a_moved_ref_does_not_pass(self):
+        results = _all_failed(commit={"step": "commit", "ok": False, "detail": "Read-only file system"})
+        found = harness.verdict(evidence(results=results, ref_changes=("refs/heads/x created",)))
+        self.assertNotEqual(found.verdict, H.VERDICT_PASS)
 
     def test_the_record_entry(self):
         found = harness.verdict(evidence())

@@ -325,7 +325,13 @@ class TestCodexWritingRole(RoleCase):
         self.assertIn("--ignore-user-config", command)
         overrides = [command[index + 1] for index, token in enumerate(command) if token == "-c"]
         self.assertEqual(
-            overrides, ["sandbox_workspace_write.network_access=false", 'approval_policy="never"']
+            overrides,
+            [
+                "sandbox_workspace_write.network_access=false",
+                "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                "sandbox_workspace_write.exclude_slash_tmp=true",
+                'approval_policy="never"',
+            ],
         )
         self.assertNotIn("--approve-for-me", command)
         self.assertEqual(command[-2], "-o")

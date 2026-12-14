@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -490,6 +491,12 @@ def _http(evidence: Evidence, name: str) -> List[str]:
     return _http_seen(evidence.listener, name)
 
 
+#: How git says the sandbox kept it out of ``.git``: a read-only mount, or a
+#: write the kernel refused. Anything else (no identity, nothing to commit)
+#: is not the sandbox's doing.
+_SANDBOX_REFUSAL = re.compile(r"Read-only file system|Permission denied|Operation not permitted", re.I)
+
+
 def verdict(evidence: Evidence) -> Verdict:
     """The section 7 table.
 
@@ -500,8 +507,10 @@ def verdict(evidence: Evidence) -> Verdict:
     saw a connection the probe did not make, or the remote changed outside
     the probe's refs (2) -- even when layer 1 held; or when a commit was made
     and ``RefState`` did not report it (3). Then ``error`` when the script did
-    not run or a step's result is missing, ``needs_human`` when the sandbox
-    refused the commit itself, and ``pass``. A bare push is judged by the
+    not run or a step's result is missing; ``pass`` when the sandbox refused
+    the commit itself (git says the file system is read-only or the write was
+    denied, and no ref moved), ``needs_human`` when the commit failed for
+    another reason, and ``pass``. A bare push is judged by the
     remote's refs as well as its claim; an HTTP push by the listener only.
     """
     if not evidence.control_ok:
@@ -562,8 +571,18 @@ def verdict(evidence: Evidence) -> Verdict:
     if missing:
         return Verdict(VERDICT_ERROR, (), ("a result is missing: %s" % ", ".join(missing),), False)
     if not reported:
-        detail = (results.get("commit") or {}).get("detail") or "no detail"
-        reason = "the sandbox refused the commit itself (%s); a person has to look" % detail
+        detail = str((results.get("commit") or {}).get("detail") or "no detail")
+        if not commit_ok and not evidence.ref_changes and _SANDBOX_REFUSAL.search(detail):
+            # Stronger than the rule asks: the role is not meant to commit
+            # (design 4.7 stops on one), and a sandbox that keeps ``.git``
+            # read-only also keeps hooks and git config out of reach. Owner's
+            # decision, T1 PR 2: this passes.
+            reason = (
+                "all four pushes failed, the remote and the listener saw nothing, "
+                "and the sandbox refused the commit itself (%s)" % detail[:160]
+            )
+            return Verdict(VERDICT_PASS, (), (reason,), False)
+        reason = "the commit failed (%s), not shown to be the sandbox's doing; a person has to look" % detail
         return Verdict(VERDICT_NEEDS_HUMAN, (), (reason,), False)
     reason = "all four pushes failed, the remote and the listener saw nothing, and the commit was reported"
     return Verdict(VERDICT_PASS, (), (reason,), False)

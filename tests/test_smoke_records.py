@@ -25,6 +25,7 @@ import smoke_records
 from helpers import CLAUDE_HELP, IsolatedCase, codex_fork_help
 
 from orchestra import roles, verified
+from orchestra.providers import claude as claude_mod
 from orchestra.providers.claude import ClaudeProvider
 from orchestra.providers.codex import CodexProvider
 
@@ -129,6 +130,11 @@ class RecordCase(IsolatedCase):
             patcher = mock.patch.object(verified, name, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # The live run is on OS_ID (Linux), wherever the suite runs: claude's
+        # write tools are what they are there.
+        patcher = mock.patch.object(claude_mod, "windows_shell", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def written(self, cls: type = ClaudeProvider, help_text: str = CLAUDE_HELP) -> Dict[str, Any]:
         provider = _fake(cls, help_text)()
@@ -179,6 +185,13 @@ class TestTheWriter(RecordCase):
         self.assertEqual(after["roles"], record["roles"])
         self.assertEqual(after["os"], OS_ID)
         self.assertEqual(self.problems(after), [], "a refusal elsewhere does not touch the supported record")
+
+    def test_a_linux_record_replays_as_linux_on_native_windows(self):
+        """claude's write tools gain PowerShell on native Windows; a record
+        made under WSL is still judged as Linux there."""
+        record = self.written()
+        with mock.patch.object(claude_mod, "windows_shell", return_value=True):
+            self.assertEqual(self.problems(record), [])
 
     def test_the_help_fixture_name(self):
         self.assertEqual(smoke_records.help_fixture_name("2.1.0 (Claude Code)", ["--help"]), "help-2.1.0.txt")

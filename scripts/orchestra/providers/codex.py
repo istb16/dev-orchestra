@@ -39,9 +39,11 @@ pass or when the parent's rollout does not place it in this workspace.
 
 Writing roles (2.0's implementer and fixer, T1 plan section 6) are held to
 layer 2 of the push guard: ``--ignore-user-config``, ``-s workspace-write``,
-``-c sandbox_workspace_write.network_access=false`` and ``-c
-approval_policy="never"``, and never ``--approve-for-me``. ``-s``, ``-c`` and
-``--ignore-user-config`` are used by 1.x; both ``-c`` keys are
+``-c sandbox_workspace_write.network_access=false``, the two
+``sandbox_workspace_write.exclude_*`` keys that keep ``$TMPDIR`` and
+``/tmp`` out of its writable roots, and ``-c approval_policy="never"``, and
+never ``--approve-for-me``. ``-s``, ``-c`` and
+``--ignore-user-config`` are used by 1.x; the ``-c`` keys are
 **unconfirmed**. No ``--help`` can list a config key, so the precondition is
 that the help this adapter already reads (``codex exec fork --help``) lists
 ``-c`` and ``--ignore-user-config``, and a writing role is refused otherwise;
@@ -126,10 +128,18 @@ _FORK_MECHANISM = (
 #: How the CLI says the thread asked for has no rollout, before the id.
 _MISSING_THREAD = "thread/fork failed: no rollout found for thread id "
 
-#: The sandbox a writing role runs in, and its two pinned ``-c`` overrides
-#: (TOML values). Both keys are unconfirmed; see the module docstring.
+#: The sandbox a writing role runs in, and its pinned ``-c`` overrides (TOML
+#: values). ``workspace-write`` also lets the agent write ``$TMPDIR`` and
+#: ``/tmp`` unless the two ``exclude_*`` keys say otherwise: measured under
+#: WSL with codex-cli 0.177.4, a push to a bare repository in ``/tmp`` and a
+#: write there both got through without them, and were refused with them.
 _WRITING_SANDBOX = "workspace-write"
-_WRITING_CONFIG = ("sandbox_workspace_write.network_access=false", 'approval_policy="never"')
+_WRITING_CONFIG = (
+    "sandbox_workspace_write.network_access=false",
+    "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+    "sandbox_workspace_write.exclude_slash_tmp=true",
+    'approval_policy="never"',
+)
 #: What the help this adapter reads must list before a writing role runs.
 _WRITING_FLAGS = ("-c", "--ignore-user-config")
 #: The credential variables :meth:`CodexProvider.auth_status` checks.

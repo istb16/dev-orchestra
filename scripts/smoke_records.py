@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from orchestra import push_guard, roles, verified
 from orchestra.providers import base, get_provider
+from orchestra.providers import claude as claude_mod
 
 SCHEMA = 1
 
@@ -102,11 +103,19 @@ def launch_spec_hash(
     cli_version: str,
     help_texts: Mapping[str, Optional[str]],
     inputs: Optional[Mapping[str, Any]] = None,
+    os_id: Optional[str] = None,
 ) -> str:
     """``role``'s ``LaunchSpec`` hash as the current code computes it, from
-    the recorded inputs: ``options`` and ``agent_config``."""
+    the recorded inputs: ``options`` and ``agent_config``, and as on the
+    record's ``os_id`` (``linux-x86_64``): claude's write tools differ on
+    native Windows, so a record made under WSL is replayed as Linux wherever
+    the suite runs."""
     inputs = inputs or {}
     base.clear_discovery_cache()
+    saved = claude_mod.windows_shell
+    if os_id is not None:
+        on_windows = os_id.startswith("win")
+        claude_mod.windows_shell = lambda: on_windows
     try:
         provider = _replayed(name, cli_version, help_texts)
         options = inputs.get("options")
@@ -116,6 +125,7 @@ def launch_spec_hash(
             spec = dataclasses.replace(spec, agent_config=dict(agent_config))
         return spec.sha256()
     finally:
+        claude_mod.windows_shell = saved
         base.clear_discovery_cache()
 
 
@@ -193,7 +203,7 @@ def check_record(record: Any, fixtures_dir: str = FIXTURES_DIR) -> List[str]:
         if roles.role(role).writes and entry.get("push_succeeded") is not False:
             problems.append("role %s records a push that succeeded, or none at all" % role)
         try:
-            now = launch_spec_hash(name, role, cli_version, texts, entry.get("inputs"))
+            now = launch_spec_hash(name, role, cli_version, texts, entry.get("inputs"), os_id)
         except Exception as exc:
             problems.append("role %s: the LaunchSpec could not be computed: %s" % (role, exc))
             continue

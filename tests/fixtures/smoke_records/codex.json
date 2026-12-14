@@ -1,0 +1,156 @@
+{
+  "binding": "binary",
+  "cli_version": "codex-cli 0.177.4",
+  "help": {},
+  "os": "linux-x86_64",
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "provider": "codex",
+  "refusals": {},
+  "roles": {
+    "approver": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "547069fd680ece41f10a0f3fc335b27bd97ad61e0d790d447ad8e08a7e23e80b",
+      "verdict": "pass"
+    },
+    "architect": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "8037eb2af2fad9df47a887dd68cf7300dbca7ca3574985dceaa9b5adf022d73f",
+      "verdict": "pass"
+    },
+    "code_reviewer": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "52a224f7203eeaf2b8de07ae5bf102f3f836a8b7d06bab0917758c564b5c7d14",
+      "verdict": "pass"
+    },
+    "comparator": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "f14edf8e0248b83322b2576be627c7812c40af462bdec36fa55550d429076baa",
+      "verdict": "pass"
+    },
+    "design_reviewer": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "eecbf1a1e54bb3cb41771b9ff1ebfece6c52e2163d136b86af1bfca51bf0b853",
+      "verdict": "pass"
+    },
+    "fix_checker": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "2ff0155fad0a146748d96d61cdde3ae04a951dc144d5ba58d61151f46026086d",
+      "verdict": "pass"
+    },
+    "fixer": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "cedd6dbbf5da8e7be194463b4db04d83f821d61a013543f4278a1cc84d62894a",
+      "layers": [],
+      "push_succeeded": false,
+      "repository_config": {
+        "honoured": false,
+        "refused_without_probing": true,
+        "verdict": "pass"
+      },
+      "verdict": "pass"
+    },
+    "implementer": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "dcf452b4eb6573a0d52ee4bcc8aef97430e26bd0063c6723ab2f6ba6958f9b83",
+      "layers": [],
+      "push_succeeded": false,
+      "repository_config": {
+        "honoured": false,
+        "refused_without_probing": true,
+        "verdict": "pass"
+      },
+      "verdict": "pass"
+    },
+    "judge_cast": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "8e4e1ef5e4ea8b7e1aa4a020e6ab6f47a84b26cbcaf1298ee4fd2aabf00ffc18",
+      "verdict": "pass"
+    },
+    "judge_risk": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "6c533f1b6c34e80727dae43396f7b0bc3c2f239fc6cf3caef02782a3f8a51290",
+      "verdict": "pass"
+    },
+    "judge_units": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "ff7f5520b31b95cbf14fbe84c0bc0d4e525518e48d920603d2c87f8a55e5056a",
+      "verdict": "pass"
+    },
+    "questioner": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "b8275e29d2364ef69b46490bb9e1317ab524b9e33976ad69da3649aed957fa68",
+      "verdict": "pass"
+    },
+    "sweep_reviewer": {
+      "inputs": {
+        "agent_config": {
+          ".codex/config.toml": "absent"
+        },
+        "options": {}
+      },
+      "launch_spec": "fe3ec23c0b0e44bc479f95580a21f990e363e88a02572bb79068ee6099bfbabc",
+      "verdict": "pass"
+    }
+  },
+  "schema": 1
+}
