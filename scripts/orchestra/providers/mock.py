@@ -19,7 +19,13 @@ does for a missing session (``reject``) or stall (``stall``).
 otherwise), as it is on every run: nothing is added up. A test resuming a
 session sets it to the chain total a real CLI would report for that run.
 ``$DEV_ORCHESTRA2_MOCK_TRACE`` names a file each run appends one JSON line to:
-its mode, command, the session it resumed and the prompt's length.
+its mode, command, the session it resumed and the prompt's length; a run
+launched with a role adds the role and the environment a child would get
+(the push guard's keys with their values, and every name).
+
+The mock declares the push guard's sandbox and allows every option, so a
+writing role reaches it; it starts no process, and ``verified`` never clears
+it, so a writing role runs on it only under ``verified.probing()``.
 
 ``$DEV_ORCHESTRA2_MOCK_ACTIVITY`` is the tool lines a run reports to the
 installed activity sink, ``|``-separated; ``<marker>=>line`` reports a line
@@ -35,7 +41,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Sequence
 
-from .. import activity
+from .. import activity, push_guard
 from ..clocks import Stopwatch
 from ..execution import EXIT_IDLE_STALL
 from .base import ModelCandidate, ModelResolutionError, Provider, ResolvedModel, RunResult, Usage
@@ -62,6 +68,10 @@ class MockProvider(Provider):
     #: Imitates Claude: ``$DEV_ORCHESTRA2_MOCK_COST_USD`` is read as a chain
     #: total, set so by each test (the mock reports it unchanged).
     resume_cost_cumulative = True
+    #: Records argv and env and runs nothing; every option is allowed.
+    push_guard_sandbox = True
+    #: Starts no process, so it has no sandbox to lack on any platform.
+    sandbox_platforms = None
 
     def which(self) -> Optional[str]:
         return "mock"
@@ -126,7 +136,8 @@ class MockProvider(Provider):
         command = self.command_line(
             mode, resolved, cwd, extra_args, options, resume_session, **(command_kwargs or {})
         )
-        _trace(mode, command, resume_session, prompt)
+        role = (command_kwargs or {}).get("role")
+        _trace(mode, command, resume_session, prompt, role, self._child_env(env) if role else None)
         # Before the delay and every early return, so a test can watch a
         # running job's activity, and a failed run's.
         sink = activity.current()
@@ -212,16 +223,28 @@ def _mock_context(prompt: str) -> Optional[int]:
     return len(prompt) // 4
 
 
-def _trace(mode: str, command: Sequence[str], resume_session: Optional[str], prompt: str) -> None:
+def _trace(
+    mode: str,
+    command: Sequence[str],
+    resume_session: Optional[str],
+    prompt: str,
+    role: Optional[str] = None,
+    env: Optional[Dict[str, str]] = None,
+) -> None:
     path = os.environ.get("DEV_ORCHESTRA2_MOCK_TRACE")
     if not path:
         return
-    line = {
+    line: Dict[str, Any] = {
         "mode": mode,
         "command": list(command),
         "resume_session": resume_session,
         "prompt_chars": len(prompt),
     }
+    if role is not None:
+        line["role"] = role
+        guarded = env or {}
+        line["env_guard"] = {name: guarded.get(name) for name in push_guard.GUARD_SET}
+        line["env_names"] = sorted(guarded)
     with open(path, "a", encoding="utf-8") as handle:
         handle.write(json.dumps(line) + "\n")
 

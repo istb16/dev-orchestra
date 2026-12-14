@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import types
 import unittest
@@ -80,9 +81,11 @@ class WorkerCase(IsolatedCase):
     def run_worker(self, argv: List[str], root: Optional[str] = None) -> Tuple[int, str]:
         """Run the worker in this process; the SIGTERM handler it installs is kept in ``self.sigterm``."""
         err = io.StringIO()
+        # The worker hardens git through os.environ; that stays in this call.
         with (
             contextlib.redirect_stderr(err),
             mock.patch.object(worker.execution_tree, "end_children_on_sigterm") as installed,
+            mock.patch.dict(os.environ),
         ):
             code = worker.main(argv, root=root or self.workspace.root)
         self.sigterm = installed
@@ -265,14 +268,64 @@ class TestRefusals(WorkerCase):
         job, argv = self.job(mode="push")
         self.assert_refused(job, argv, "mode 'push' is refused")
 
-    def test_a_role_argument_is_refused(self):
-        """Roles arrive with the stage runner; T1's worker takes none."""
-        for role in ("implementer", "fixer", "conductor", "nobody"):
+    def with_role(self, role: str, mode: str = "plan") -> Tuple[Dict[str, Any], List[str]]:
+        job, argv = self.job(mode=mode)
+        argv = [*argv, "--role", role]
+        jobs_mod.write_job(self.workspace, dict(job, command=list(argv)))
+        return job, argv
+
+    def test_a_writing_role_is_refused(self):
+        """N13: writing roles stay refused until the stage runner of T2."""
+        for role in ("implementer", "fixer"):
+            for mode in ("plan", "implement"):
+                with self.subTest(role=role, mode=mode):
+                    job, argv = self.with_role(role, mode)
+                    said = "writes; writing roles are refused" if mode == "plan" else "is refused"
+                    self.assert_refused(job, argv, said)
+
+    def test_the_conductor_and_an_unknown_role_are_refused(self):
+        for role, said in (("conductor", "never launched"), ("nobody", "unknown role 'nobody'")):
             with self.subTest(role=role):
-                job, argv = self.job()
-                argv = [*argv, "--role", role]
-                jobs_mod.write_job(self.workspace, dict(job, command=list(argv)))
-                self.assert_refused(job, argv, "bad worker arguments")
+                job, argv = self.with_role(role)
+                self.assert_refused(job, argv, said)
+
+    def test_a_role_of_another_mode_is_refused(self):
+        job, argv = self.with_role("code_reviewer", "plan")
+        self.assert_refused(job, argv, "role 'code_reviewer' runs in review mode, not plan")
+
+    def test_a_reading_role_runs_as_that_role(self):
+        seen: List[Any] = []
+
+        def run(*_a: Any, **kwargs: Any):
+            seen.append(kwargs.get("role"))
+            return result()
+
+        for role, mode in (("architect", "plan"), ("code_reviewer", "review"), ("judge_risk", "review")):
+            with self.subTest(role=role):
+                seen.clear()
+                code, record = self.run_with(self.with_role(role, mode), run)
+                self.assertEqual(code, 0)
+                self.assertEqual(record["status"], "succeeded")
+                self.assertEqual(seen, [role])
+
+    def test_a_reading_role_reaches_the_mock_run(self):
+        """Through ``Provider.run`` itself: the role's gates pass and the mock records it."""
+        trace = os.path.join(self.tmp, "trace.jsonl")
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_TRACE": trace}):
+            job, argv = self.with_role("design_reviewer", "review")
+            code, err = self.run_worker(argv)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.recorded(job)["status"], "succeeded")
+        line = json.loads(ws.read_text(trace).splitlines()[-1])
+        self.assertEqual(line["role"], "design_reviewer")
+        self.assertEqual(line["env_guard"]["GIT_ALLOW_PROTOCOL"], "dev-orchestra-none")
+
+    def test_the_worker_hardens_git_first(self):
+        _, argv = self.job()
+        with mock.patch.object(worker.push_guard, "harden_cli_git_env") as harden:
+            code, err = self.run_worker(argv)
+        self.assertEqual(code, 0, err)
+        harden.assert_called_once_with()
 
     def test_argv_other_than_the_recorded_command_is_refused(self):
         job, argv = self.job()

@@ -887,8 +887,11 @@ class TestDetachedRun(IsolatedCase):
         from orchestra import execution_tree, worker
 
         # A worker run in this process would otherwise install its SIGTERM
-        # handler into the test runner.
-        with mock.patch.object(execution_tree, "end_children_on_sigterm") as installed:
+        # handler into the test runner, and leave git hardened in os.environ.
+        with (
+            mock.patch.object(execution_tree, "end_children_on_sigterm") as installed,
+            mock.patch.dict(os.environ),
+        ):
             code = worker.main(job["command"], root=(workspace or self.workspace).root)
         return code, installed
 

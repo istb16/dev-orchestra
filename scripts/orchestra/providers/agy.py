@@ -388,9 +388,16 @@ class AgyProvider(Provider):
         options: Optional[Dict[str, Any]] = None,
         resume_session: Optional[str] = None,
         prompt_file: Optional[str] = None,
+        *,
+        role: Optional[str] = None,
     ) -> List[str]:
         """The base command, naming the prompt file one run wrote. No resume:
-        ``supports_resume`` is False, so the base never asks for one."""
+        ``supports_resume`` is False, so the base never asks for one.
+
+        ``role`` changes nothing: a reading role builds the 1.x command, and
+        a writing role never gets here -- agy has no sandbox, declares no
+        ``push_guard_sandbox``, and ``run`` refuses it (``skip_permissions``
+        with it)."""
         if resume_session is not None:
             return super().command_line(mode, resolved, cwd, extra_args, options, resume_session)
         return self.build_command(mode, resolved, cwd, extra_args, options, prompt_file=prompt_file)

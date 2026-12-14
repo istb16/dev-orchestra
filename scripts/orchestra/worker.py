@@ -1,9 +1,11 @@
 """The T1 worker: one read-only provider run for a job :func:`jobs.start` recorded.
 
 Started as ``dev_orchestra2.py __worker --mode plan|review --provider P --model F
---prompt-file <PROMPT_FILE> --job-file <JOB_FILE>`` in the workspace root, the
-argv the caller handed to :func:`jobs.start`. It runs reading modes only:
-writing roles stay refused until the stage runner of T2.
+[--role R] --prompt-file <PROMPT_FILE> --job-file <JOB_FILE>`` in the workspace
+root, the argv the caller handed to :func:`jobs.start`. It runs reading modes
+and reading roles only: writing roles stay refused until the stage runner of
+T2. A role must be a launched one whose mode is ``--mode``; the provider run
+is launched as it (``Provider.run(role=)``).
 
 What it checks before it runs anything:
 
@@ -32,7 +34,7 @@ import argparse
 import os
 from typing import Any, Dict, List, Optional, Sequence
 
-from . import PROGRAM, activity, execution_tree
+from . import PROGRAM, activity, execution_tree, push_guard, roles
 from . import jobs as jobs_mod
 from . import workspace as ws
 from .console import err
@@ -67,6 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", required=True)
     parser.add_argument("--provider", required=True)
     parser.add_argument("--model", default="")
+    parser.add_argument("--role", default=None)
     parser.add_argument("--prompt-file", required=True)
     parser.add_argument("--job-file", required=True)
     return parser
@@ -112,11 +115,26 @@ def check(argv: Sequence[str], job: Dict[str, Any], workspace: ws.Workspace) -> 
             "mode %r is refused: the worker runs only %s until the stage runner"
             % (args.mode, " and ".join(READ_ONLY_MODES))
         )
+    _check_role(args.role, args.mode)
     _check_enforcement(args.provider)
     refused = jobs_mod.placement_refusal(workspace.root, job.get("cwd"), job.get("worktree"))
     if refused:
         raise Refusal(refused)
     return args
+
+
+def _check_role(name: Optional[str], mode: str) -> None:
+    """:class:`Refusal` unless ``name`` is None or a launched reading role of ``mode``."""
+    if name is None:
+        return
+    try:
+        row = roles.role(name)
+    except roles.RoleError as exc:
+        raise Refusal(str(exc)) from None
+    if row.writes:
+        raise Refusal("role %r writes; writing roles are refused until the stage runner" % name)
+    if row.mode != mode:
+        raise Refusal("role %r runs in %s mode, not %s" % (name, row.mode, mode))
 
 
 def _check_enforcement(name: str) -> None:
@@ -145,6 +163,8 @@ def _timeout(job: Dict[str, Any]) -> int:
 def main(argv: Sequence[str], root: Optional[str] = None) -> int:
     """Run the job ``argv`` names; ``argv`` starts with :data:`COMMAND`."""
     argv = list(argv)
+    # Already done by the entry; again here, so no way into the worker skips it.
+    push_guard.harden_cli_git_env()
     root = os.path.abspath(root or os.getcwd())
     job_file = _job_file_arg(argv)
     outside = "worker: the job file is not in this workspace's jobs directory; nothing was written"
@@ -201,6 +221,7 @@ def _run(args: argparse.Namespace, job_file: str, job: Dict[str, Any]) -> int:
                 cwd=str(job["cwd"]),
                 model_spec={"family": args.model} if args.model else None,
                 timeout=_timeout(job),
+                **({"role": args.role} if args.role is not None else {}),
             )
     except Exception as exc:  # the outcome is recorded whatever went wrong
         jobs_mod.finish(job_file, "failed", error="%s: %s" % (type(exc).__name__, exc))

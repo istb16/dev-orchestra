@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optiona
 
 from . import miniyaml
 from .config_common import (  # noqa: F401 - re-exported
+    ACCEPTED_VERSIONS,
     ASK_QUESTIONS_MODES,
     BUILTIN_ROLES,
     CONFIG_VERSION,
@@ -38,14 +39,18 @@ from .config_common import (  # noqa: F401 - re-exported
     RISK_JUDGE_TIMEOUT,
     ROLE_BLOCKS,
     ROLE_TIMEOUT_DEFAULTS,
+    ROLES_KEY,
+    ROLES_VERSION,
     ROUND_REQUIRED_MODES,
     RUN_TIMEOUT_DEFAULTS,
     STALE_NOTICE_MAX_DAYS,
     STRICT_READ_ONLY_BLOCKS,
+    STRICT_V2_ROLES,
     UNITS_JUDGE_ROLE,
     UNITS_JUDGE_TIMEOUT,
     WRITE_ROLES,
     WRITE_RUN_IDLE_TIMEOUT_SECONDS,
+    WRITE_VERSION,
     ConfigError,
     Implementation,
     Progress,
@@ -55,6 +60,7 @@ from .config_common import (  # noqa: F401 - re-exported
     ask_questions_mode_shown,
     default_config,
     design_review_mode,
+    finish_layer,
     implementation_settings_of,
     is_valid_reviewer_id,
     join_projects_dir,
@@ -65,6 +71,7 @@ from .config_common import (  # noqa: F401 - re-exported
     progress_updates_mode,
     projects_dir_in,
     projects_dir_of,
+    stamp_version,
     trusted_project_layer,
     whole_seconds,
     workspace_dir_in,
@@ -120,8 +127,11 @@ from .config_seats import (  # noqa: F401 - re-exported
     reviewer_seats,
     role_seats,
     same_run,
+    v2_role_seats,
 )
 from .config_validation import (  # noqa: F401 - re-exported
+    file_label,
+    layer_version_problems,
     rename_notes,
     unknown_key_warnings,
     unknown_keys,
@@ -159,6 +169,21 @@ def read_config_file(path: str) -> Dict[str, Any]:
     if not isinstance(data, dict):
         raise ConfigError("%s: top level must be a mapping" % path)
     return data
+
+
+def read_layer_file(path: str, name: str) -> Dict[str, Any]:
+    """One layer file (``global`` or ``project``), its version checked on its own.
+
+    Checked when it is read, validated or not (T1 plan section 9): a version
+    outside ``ACCEPTED_VERSIONS``, or ``roles:`` in a file that does not say
+    ``version: 2``, is a ``ConfigError`` naming that file. The merged view
+    takes its version from no single file.
+    """
+    layer = read_config_file(path)
+    problems = layer_version_problems(layer, file_label(name, path))
+    if problems:
+        raise ConfigError("invalid configuration:\n  - " + "\n  - ".join(problems))
+    return layer
 
 
 def layer_below(scope: str = "") -> str:
@@ -842,6 +867,7 @@ def validate_loaded(loaded: LoadedConfig) -> List[str]:
         global_layer=loaded.global_layer,
         origins=loaded.reviewer_origins,
         design_origins=loaded.design_reviewer_origins,
+        layer_paths={"global": loaded.global_path, "project": loaded.project_path},
     )
 
 
@@ -941,7 +967,7 @@ def prune_layer(layer: Dict[str, Any], base: Dict[str, Any]) -> Tuple[Dict[str, 
     ``base`` is what would be in force without this layer. Lists are dropped
     only when equal whole, because that is the unit ``deep_merge`` replaces.
     ``version`` identifies the file format rather than configuring anything,
-    so it survives -- and is supplied when the layer has none.
+    so it survives -- and is decided on the pruned layer (``finish_layer``).
     """
     dropped: List[Dict[str, Any]] = []
 
@@ -970,8 +996,7 @@ def prune_layer(layer: Dict[str, Any], base: Dict[str, Any]) -> Tuple[Dict[str, 
         return kept
 
     pruned = walk(layer, base if isinstance(base, dict) else {}, "")
-    pruned.setdefault("version", CONFIG_VERSION)
-    return pruned, dropped
+    return finish_layer(pruned), dropped
 
 
 def mentions(layer: Dict[str, Any], key: str) -> bool:
@@ -1132,12 +1157,12 @@ def load(start: Optional[str] = None, validate_result: bool = True) -> LoadedCon
     global_found = gpath if os.path.isfile(gpath) else None
     global_layer: Dict[str, Any] = {}
     if global_found:
-        global_layer = read_config_file(global_found)
+        global_layer = read_layer_file(global_found, "global")
 
     ppath = find_project_config(start)
     project_layer: Dict[str, Any] = {}
     if ppath:
-        project_layer = read_config_file(ppath)
+        project_layer = read_layer_file(ppath, "project")
 
     loaded = compose_loaded(
         global_layer, project_layer, presets.installed_providers(), global_found, ppath, start

@@ -425,3 +425,9 @@ tests/test_reply_language.py::TestScope::test_dev_orchestra_command_marks_sessio
 tests/test_reply_language.py::TestScope::test_only_the_dev_orchestra_skill_marks_the_session	m	any	tests/test_reply_language.py::TestScope::test_the_1x_skill_and_cli_do_not_mark_the_session
 tests/test_reply_language.py::TestScope::test_skill_load_marks_session	m	any	tests/test_reply_language.py::TestScope::test_a_2_0_run_marks_session
 tests/test_reply_language.py::TestTranscript::test_typed_command_after_leading_whitespace_marks_the_session	m	any	tests/test_reply_language.py::TestTranscript::test_the_1x_skill_and_typed_command_are_not_2_0_markers
+#
+# PR 2: implement through run() is gated as the implementer role, so these
+# check the same option and argument flow through a roleless launch.
+tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_a_configured_sandbox_through_run	m	any	tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_a_configured_sandbox_through_launch
+tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_extra_args_from_options_through_run	m	any	tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_extra_args_from_options_through_launch
+tests/test_provider_contract.py::TestUserAdaptersPassTheGate::test_raw_arguments_still_reach_implement	m	any	tests/test_provider_contract.py::TestUserAdaptersPassTheGate::test_raw_arguments_still_reach_a_roleless_launch

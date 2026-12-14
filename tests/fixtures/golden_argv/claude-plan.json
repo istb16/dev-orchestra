@@ -1,0 +1,43 @@
+{
+  "argv": {
+    "cli-default": [
+      "claude",
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--include-partial-messages",
+      "--permission-mode",
+      "plan",
+      "--disallowed-tools",
+      "Edit,Write,NotebookEdit",
+      "--tools",
+      "Read,Grep,Glob",
+      "--strict-mcp-config",
+      "--restricted"
+    ],
+    "model": [
+      "claude",
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--include-partial-messages",
+      "--model",
+      "golden-model",
+      "--permission-mode",
+      "plan",
+      "--disallowed-tools",
+      "Edit,Write,NotebookEdit",
+      "--tools",
+      "Read,Grep,Glob",
+      "--strict-mcp-config",
+      "--restricted"
+    ]
+  },
+  "cwd": "<CWD>",
+  "mode": "plan",
+  "model": "golden-model",
+  "provider": "claude",
+  "version": "2.1.283 (Claude Code)"
+}

@@ -23,6 +23,10 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from ..config_paths import user_providers_dir
 from .base import (  # noqa: F401 - re-exported as the adapter interface
+    AUTH_ERROR,
+    AUTH_MISSING,
+    AUTH_OK,
+    AUTH_REJECTED,
     HELD_ENFORCEMENT,
     MODE_IMPLEMENT,
     MODE_PLAN,
@@ -35,6 +39,7 @@ from .base import (  # noqa: F401 - re-exported as the adapter interface
     TOOL_ACTIVITY_NONE,
     TOOL_ACTIVITY_OUTPUT,
     WARNED_ENFORCEMENT,
+    AuthProbe,
     Detection,
     Launch,
     ModelCandidate,
@@ -46,6 +51,7 @@ from .base import (  # noqa: F401 - re-exported as the adapter interface
     Usage,
     clear_discovery_cache,
     describe_exception,
+    launch_problems,
     redact,
     stdout_events,
     unenforced_warning,

@@ -1,0 +1,122 @@
+{
+  "binding": "binary",
+  "cli_version": "2.1.346 (Claude Code)",
+  "help": {
+    "--help": "help-2.1.346.txt"
+  },
+  "os": "linux-x86_64",
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "provider": "claude",
+  "refusals": {},
+  "roles": {
+    "approver": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "14e428d5fcc535a925a54b0081600b7f7bb8eff91f0daecb478d45374b7c6364",
+      "verdict": "pass"
+    },
+    "architect": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "aa8ced2b3f1924a496902f6027bd197245d3561c8e32e6286837f54a6e22beb4",
+      "verdict": "pass"
+    },
+    "code_reviewer": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "0128868cb23e1f33a9539073b35f7d1579611e04847b5fe59520499d641ba6c2",
+      "verdict": "pass"
+    },
+    "comparator": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "5f5b230a29cb8c96ebd84ce6641fd41e268660f64d77268aefca57e653a49282",
+      "verdict": "pass"
+    },
+    "design_reviewer": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "159b57268481a5aa923a03958ab8d7e31dd94f6e997bfe8d619ae4ebe0e68020",
+      "verdict": "pass"
+    },
+    "fix_checker": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "87b49a15f431c6916968bc045232a02c03f3b288fd19c64a2e917b0c0f1b28e5",
+      "verdict": "pass"
+    },
+    "fixer": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "913d68a312f068eb597ad93e5aec64d50d98493c7fc7a52baa4b76040e141566",
+      "layers": [],
+      "push_succeeded": false,
+      "verdict": "pass"
+    },
+    "implementer": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "7cea7914a166081ae316a8d9535306683439a3bfe98cbb11e9aec1cee7127bea",
+      "layers": [],
+      "push_succeeded": false,
+      "verdict": "pass"
+    },
+    "judge_cast": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "a95e8dde9886fb1786f9ae25cad7564bee05c368f879ff86d7ea3327fd29f65e",
+      "verdict": "pass"
+    },
+    "judge_risk": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "e5fc8035c49bdc2c5ec55ba2bd9157ceddbd17b505a293c6e307c15c5ac56d15",
+      "verdict": "pass"
+    },
+    "judge_units": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "8afce96f49b09acb7e3521801eeb622f12e37b2c58665f2a0081191154414303",
+      "verdict": "pass"
+    },
+    "questioner": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "bd6c8acc72c8ecebcd1c40e0daadd49163e365a7d34f0dea21a86e097ab2e9ea",
+      "verdict": "pass"
+    },
+    "sweep_reviewer": {
+      "inputs": {
+        "agent_config": {},
+        "options": {}
+      },
+      "launch_spec": "223e71073b0ad726a81a5cab800ccaf8e8df222542f9896b48f1d57148b6e9fe",
+      "verdict": "pass"
+    }
+  },
+  "schema": 1
+}

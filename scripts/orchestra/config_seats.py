@@ -8,7 +8,8 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
-from .config_common import READ_ONLY_BLOCKS
+from . import roles as roles_mod
+from .config_common import READ_ONLY_BLOCKS, ROLES_KEY
 from .config_keys import get_path
 from .config_reviewers import DESIGN_PANEL, ReviewerOrigin
 
@@ -39,17 +40,17 @@ def merge_tier(spec: Dict[str, Any], tier: Dict[str, Any]) -> Dict[str, Any]:
 class SeatRun(NamedTuple):
     """One run a role, one of its tiers or a reviewer would make."""
 
-    #: ``role``, ``tier`` or ``reviewer``: what every consumer dispatches on.
+    #: ``role``, ``tier``, ``reviewer`` or ``v2_role``: what every consumer dispatches on.
     kind: str
-    #: ``architect``, ``architect.model_tiers.light`` or ``reviewers[0]``.
+    #: ``architect``, ``architect.model_tiers.light``, ``reviewers[0]`` or ``roles.code_reviewer``.
     label: str
-    #: ``architect``, ``architect (tier light)`` or ``reviewer <id>``.
+    #: ``architect``, ``architect (tier light)``, ``reviewer <id>`` or ``role code_reviewer``.
     display: str
     #: Set for a reviewer only.
     reviewer_id: str
     #: The role's spec, the tier merged onto it, or the reviewer.
     spec: Dict[str, Any]
-    #: For a role or a tier.
+    #: For a role or a tier; for a ``v2_role``, its ``roles.ROLES`` name.
     role: str = ""
     #: A tier's key as written: not ``str()``'d, as ``layer_of`` takes it literally.
     tier: Any = None
@@ -147,8 +148,26 @@ def same_run(reviewer: Any, other: Any) -> bool:
     return same_provider and reviewer.get("options") == other.get("options")
 
 
+def v2_role_seats(data: Dict[str, Any]) -> List[SeatRun]:
+    """One ``v2_role`` seat per mapping entry of ``roles:`` that names a
+    launched reading role (``read_only_seats``). A writing role there has
+    no options for the project-file policy to look at (``ROLES_ENTRY_KEYS``).
+
+    Broken entries and unknown names are skipped: ``validate`` reports those.
+    """
+    block = data.get(ROLES_KEY)
+    seats: List[SeatRun] = []
+    for name, spec in block.items() if isinstance(block, dict) else ():
+        row = roles_mod.ROLES.get(name) if isinstance(name, str) else None
+        if row is None or not row.launched or row.writes or not isinstance(spec, dict):
+            continue
+        seats.append(SeatRun("v2_role", "%s.%s" % (ROLES_KEY, name), "role %s" % name, "", spec, role=name))
+    return seats
+
+
 def read_only_seats(
     data: Dict[str, Any], design_origins: Optional[Sequence[ReviewerOrigin]] = None
 ) -> List[SeatRun]:
-    """The read-only roles and their tiers, the risk judge, then every reviewer (``reviewer_seats``)."""
-    return role_seats(data, READ_ONLY_BLOCKS) + reviewer_seats(data, design_origins)
+    """The read-only roles and their tiers, the risk judge, every reviewer
+    (``reviewer_seats``), then each reading role under ``roles:`` (``v2_role``)."""
+    return role_seats(data, READ_ONLY_BLOCKS) + reviewer_seats(data, design_origins) + v2_role_seats(data)

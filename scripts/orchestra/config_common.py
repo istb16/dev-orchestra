@@ -15,7 +15,65 @@ from . import optimization as opt_mod
 from .clocks import MAX_SECONDS, is_seconds
 from .review_common import DEFAULT_EXCLUDE
 
-CONFIG_VERSION = 1
+#: The version of the configuration format this code reads and composes.
+#: Not what a writer stamps: see :data:`WRITE_VERSION`.
+CONFIG_VERSION = 2
+
+#: The version a writer stamps on a file that says none, unless that file
+#: sets ``roles:`` (:func:`stamp_version`). 1.x reads the same project file
+#: name and requires version 1, so until T10 no v2 mark goes into a file
+#: that does not need one (T1 plan, Risks R6). A file a writer edits keeps
+#: its own unless the edit gave it ``roles:`` (:func:`finish_layer`).
+WRITE_VERSION = 1
+
+#: The versions a configuration file may say, each file checked on its own
+#: when it is read (T1 plan section 9). Version 1 is read so the configuration
+#: the moved tests write still loads; it is no compatibility promise (T10).
+ACCEPTED_VERSIONS = (1, 2)
+
+#: The 2.0 block that seats a role on a provider: ``roles.<role>`` is
+#: ``{provider, model}`` for a launched ``roles.ROLES`` name.
+ROLES_KEY = "roles"
+
+#: The version a file must say to set :data:`ROLES_KEY`: the file that sets
+#: it, whatever another layer says.
+ROLES_VERSION = 2
+
+
+def stamp_version(layer: Dict[str, Any]) -> int:
+    """The version a writer puts on ``layer`` when it says none:
+    :data:`ROLES_VERSION` for a file that sets ``roles:``, else :data:`WRITE_VERSION`."""
+    return ROLES_VERSION if layer.get(ROLES_KEY) is not None else WRITE_VERSION
+
+
+def _is_write_version(version: Any) -> bool:
+    """``version`` is :data:`WRITE_VERSION` itself: an int, not ``True`` or ``"1"``."""
+    return type(version) is int and version == WRITE_VERSION
+
+
+def finish_layer(layer: Dict[str, Any]) -> Dict[str, Any]:
+    """``layer`` with the version it is saved under, decided after the edit.
+
+    Every writer calls this last, on the layer as edited: whether it needs
+    :data:`ROLES_VERSION` depends on whether it sets ``roles:``, which only
+    the edit settles. A file with no version gets :func:`stamp_version`; one
+    at :data:`WRITE_VERSION` that the edit gave ``roles:`` is raised to
+    :data:`ROLES_VERSION`, as validation requires. Any other version is the
+    file's own and is kept, for validation to judge.
+    """
+    if "version" not in layer:
+        layer["version"] = stamp_version(layer)
+    elif layer.get(ROLES_KEY) is not None and _is_write_version(layer["version"]):
+        layer["version"] = ROLES_VERSION
+    return layer
+
+
+#: The keys a ``roles.<role>`` entry may have.
+ROLES_ENTRY_KEYS = ("provider", "model")
+
+#: The ``roles.<role>`` entries held strictly, as ``STRICT_READ_ONLY_BLOCKS``:
+#: a provider whose read-only runs are only warned about is refused there.
+STRICT_V2_ROLES = ("judge_units",)
 #: Ceiling on ``workspace.stale_notice_days`` (100 years). Commands load the
 #: configuration unvalidated, so an unbounded integer would reach every one.
 STALE_NOTICE_MAX_DAYS = 36500
@@ -123,7 +181,8 @@ READ_ONLY_BLOCKS = tuple(role for role in ROLE_BLOCKS if role not in WRITE_ROLES
 #: runs unattended on every plan. Read by ``config_policy`` (the run gate and
 #: ``config validate``/``show``) and ``doctor``, both worded with
 #: ``config_policy.STRICT_SEAT_SUFFIX``.
-STRICT_READ_ONLY_BLOCKS = (UNITS_JUDGE_ROLE,)
+#: Seat labels, so the 2.0 seat ``roles.judge_units`` is here too.
+STRICT_READ_ONLY_BLOCKS = (UNITS_JUDGE_ROLE, *("%s.%s" % (ROLES_KEY, role) for role in STRICT_V2_ROLES))
 
 #: The default ``run.timeout_seconds`` of each of ``ROLE_BLOCKS``. Apart from
 #: ``RUN_TIMEOUT_DEFAULTS``, which is what the default configuration writes.

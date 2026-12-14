@@ -36,6 +36,21 @@ was not measured and is not claimed.
 
 The adapter refuses to fork, as a rejected resume, when it has no model to
 pass or when the parent's rollout does not place it in this workspace.
+
+Writing roles (2.0's implementer and fixer, T1 plan section 6) are held to
+layer 2 of the push guard: ``--ignore-user-config``, ``-s workspace-write``,
+``-c sandbox_workspace_write.network_access=false``, the two
+``sandbox_workspace_write.exclude_*`` keys that keep ``$TMPDIR`` and
+``/tmp`` out of its writable roots, and ``-c approval_policy="never"``, and
+never ``--approve-for-me``. ``-s``, ``-c`` and
+``--ignore-user-config`` are used by 1.x; the ``-c`` keys are
+**unconfirmed**. No ``--help`` can list a config key, so the precondition is
+that the help this adapter already reads (``codex exec fork --help``) lists
+``-c`` and ``--ignore-user-config``, and a writing role is refused otherwise;
+the live probe and the clearance bound to the launch decide the keys.
+Whether the repository's ``.codex/config.toml`` is still read is unconfirmed
+too, so its hash is part of the launch spec. No option may be set, bar
+``sandbox: workspace-write`` (the pinned value), and no raw argument.
 """
 
 from __future__ import annotations
@@ -68,6 +83,7 @@ from .base import (
     redact,
     stdout_events,
     token_count,
+    writing_role,
 )
 
 RECOMMENDED_FAMILIES = ("recommended-coding", "recommended", "default", "auto", "latest", "")
@@ -111,6 +127,33 @@ _FORK_MECHANISM = (
 )
 #: How the CLI says the thread asked for has no rollout, before the id.
 _MISSING_THREAD = "thread/fork failed: no rollout found for thread id "
+
+#: The sandbox a writing role runs in, and its pinned ``-c`` overrides (TOML
+#: values). ``workspace-write`` also lets the agent write ``$TMPDIR`` and
+#: ``/tmp`` unless the two ``exclude_*`` keys say otherwise: measured under
+#: WSL with codex-cli 0.177.4, a push to a bare repository in ``/tmp`` and a
+#: write there both got through without them, and were refused with them.
+_WRITING_SANDBOX = "workspace-write"
+_WRITING_CONFIG = (
+    "sandbox_workspace_write.network_access=false",
+    "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+    "sandbox_workspace_write.exclude_slash_tmp=true",
+    'approval_policy="never"',
+)
+#: What the help this adapter reads must list before a writing role runs.
+_WRITING_FLAGS = ("-c", "--ignore-user-config")
+#: The credential variables :meth:`CodexProvider.auth_status` checks.
+_AUTH_ENV = ("OPENAI_API_KEY",)
+#: How the CLI says a credential was refused (best known wording; a miss
+#: reports ``error``, never ``ok``).
+_AUTH_REJECTIONS = (
+    r"401 unauthorized",
+    r"\bunauthorized\b",
+    r"not logged in",
+    r"please (run|use) `?codex login",
+    r"refresh[_ ]token",
+    r"invalid api key",
+)
 
 #: Versions whose forked sessions were measured to stay read-only, by the
 #: checks smoke_live.py runs. Keyed by the first line of `codex --version`.
@@ -319,6 +362,56 @@ class CodexProvider(Provider):
     #: back its final message only, and its usage comes from a prose footer.
     repository_sandbox_config_file = ".codex/config.toml"
 
+    # The push guard (base.py, "roles and the push guard").
+    push_guard_sandbox = True
+    auth_env = _AUTH_ENV
+    auth_rejection_patterns = _AUTH_REJECTIONS
+
+    def writing_role_problems(
+        self, role: str, options: Optional[Dict[str, Any]] = None, extra_args: Sequence[str] = ()
+    ) -> List[str]:
+        problems: List[str] = []
+        text = self.fork_help_text()
+        if text is None:
+            problems.append(
+                "could not read 'codex exec fork --help', so the flags a writing role is held by "
+                "are unverified"
+            )
+        else:
+            missing = [flag for flag in _WRITING_FLAGS if not _advertises(text, flag)]
+            if missing:
+                problems.append("codex exec fork --help does not list %s" % ", ".join(missing))
+        return problems
+
+    def writing_option_problems(
+        self, role: str, options: Optional[Dict[str, Any]] = None, extra_args: Sequence[str] = ()
+    ) -> List[str]:
+        problems: List[str] = []
+        for key, value in (options or {}).items():
+            if key == "args":
+                problems += [
+                    "raw argument %s (options.args) is refused for a writing role"
+                    % self.describe_raw_argument(str(token))
+                    for token in (value if isinstance(value, list) else [value])
+                ]
+            elif key == "sandbox" and value in (None, _WRITING_SANDBOX):
+                continue
+            elif key == "sandbox":
+                problems.append(
+                    "options.sandbox %r is refused for a writing role (only %s)" % (value, _WRITING_SANDBOX)
+                )
+            else:
+                problems.append("options.%s is refused for a writing role" % key)
+        problems += [
+            "raw argument %s (--extra) is refused for a writing role" % self.describe_raw_argument(str(token))
+            for token in extra_args
+        ]
+        return problems
+
+    def role_options(self, role: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        # A writing role takes nothing from its options: the sandbox is pinned.
+        return {} if writing_role(role) else super().role_options(role, options)
+
     def resumed_session_problem(self, result: RunResult) -> Optional[str]:
         """Read from the sandbox policy the adapter read from the fork's rollout."""
         init = getattr(result, "session_init", None)
@@ -339,8 +432,9 @@ class CodexProvider(Provider):
         return problems
 
     def auth_status(self) -> "tuple[str, str]":
-        if os.environ.get("OPENAI_API_KEY"):
-            return "present", "OPENAI_API_KEY is set in the environment"
+        for variable in _AUTH_ENV:
+            if os.environ.get(variable):
+                return "present", "%s is set in the environment" % variable
         auth_file = os.path.join(codex_home(), "auth.json")
         if os.path.isfile(auth_file):
             return "present", "CLI credential store found"
@@ -453,8 +547,30 @@ class CodexProvider(Provider):
         cwd: str,
         extra_args: Sequence[str] = (),
         options: Optional[Dict[str, Any]] = None,
+        role: Optional[str] = None,
     ) -> List[str]:
         options = options or {}
+        if writing_role(role):
+            # Layer 2, pinned; ``run`` has refused every option and raw
+            # argument that could change it. ``extra_args`` holds only the
+            # adapter's own ``-o`` here.
+            command = [
+                self.executable,
+                "exec",
+                "--skip-git-repo-check",
+                "--color",
+                "never",
+                "-C",
+                cwd,
+                "-s",
+                _WRITING_SANDBOX,
+            ]
+            if resolved.argument:
+                command += ["-m", resolved.argument]
+            command.append("--ignore-user-config")
+            for override in _WRITING_CONFIG:
+                command += ["-c", override]
+            return command + list(extra_args)
         if mode in READ_ONLY_MODES:
             # Configured sandbox/approval settings are deliberately ignored for
             # planning and review: those stages stay read-only regardless.

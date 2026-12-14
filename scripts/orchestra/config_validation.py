@@ -10,11 +10,12 @@ import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import optimization as opt_mod
+from . import roles as roles_mod
 from . import workspace as ws
 from .clocks import MAX_SECONDS
 from .config_common import (
+    ACCEPTED_VERSIONS,
     ASK_QUESTIONS_STRINGS,
-    CONFIG_VERSION,
     INSTRUCTION_ROLES,
     KNOWN_ROLES,
     MAX_PARALLEL_UNITS,
@@ -25,6 +26,9 @@ from .config_common import (
     RISK_JUDGE_MODES,
     RISK_JUDGE_ROLE,
     ROLE_BLOCKS,
+    ROLES_ENTRY_KEYS,
+    ROLES_KEY,
+    ROLES_VERSION,
     STALE_NOTICE_MAX_DAYS,
     UNIT_TESTS_MODES,
     UNITS_JUDGE_ROLE,
@@ -216,25 +220,32 @@ def validate(
     global_layer: Optional[Dict[str, Any]] = None,
     origins: Optional[Sequence[ReviewerOrigin]] = None,
     design_origins: Optional[Sequence[ReviewerOrigin]] = None,
+    layer_paths: Optional[Dict[str, Optional[str]]] = None,
 ) -> List[str]:
     """Return a list of human-readable problems; empty means valid.
 
-    ``project_layer`` is the project file on its own, for the one rule merged
-    data cannot express: only the global file can name a preset. It and
+    ``project_layer`` is the project file on its own, for the rules merged
+    data cannot express: only the global file can name a preset, and each
+    file's version is its own (:func:`layer_version_problems`). It and
     ``global_layer`` also have their ``reviewers_extra`` checked, entry by
     entry, whether or not the extras made it into the panel. ``origins`` is
     parallel to the folded ``reviewers``: an extra's entry is checked there
     and not again here, while the panel-wide rules cover it.
     ``design_origins`` is the same for ``review.design.reviewers``, whose
-    design extras are checked per file too.
+    design extras are checked per file too. ``layer_paths`` names each
+    file (``global``, ``project``) in a version problem.
+
+    With neither layer, ``data`` is taken for one file and its own version
+    is checked; with either, the merged version is not: it is no file's.
     """
     # lazy: presets and the provider registry; see the note at the top of this module
     from . import presets
     from .providers import available_providers
 
     providers = known_providers if known_providers is not None else available_providers()
-    problems = _validate_version_and_preset(data, project_layer, presets.NAMES)
+    problems = _validate_version_and_preset(data, project_layer, presets.NAMES, global_layer, layer_paths)
     problems.extend(_validate_roles(data, providers))
+    problems.extend(_validate_v2_roles(data, providers))
     problems.extend(_validate_risk_judge_role(data, providers))
     problems.extend(_validate_units_judge_role(data, providers))
     problems.extend(_validate_reviewers(data, providers, origins, global_layer, project_layer))
@@ -304,6 +315,8 @@ def _key_schema() -> Dict[str, Any]:
     schema["instructions"] = dict.fromkeys(INSTRUCTION_ROLES)
     # Experimental, and kept out of the defaults so `config show` is unchanged.
     schema["projects"] = {"dir": None}
+    # 2.0's seats; ``validate`` refuses an unknown or never-launched role.
+    schema[ROLES_KEY] = {name: {"provider": None, "model": model} for name in roles_mod.LAUNCHED}
     return schema
 
 
@@ -368,13 +381,59 @@ def rename_notes(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) ->
     return notes
 
 
+def _accepted_version(version: Any) -> bool:
+    return isinstance(version, int) and not isinstance(version, bool) and version in ACCEPTED_VERSIONS
+
+
+_ACCEPTED_SHOWN = " or ".join(str(version) for version in ACCEPTED_VERSIONS)
+
+
+def file_label(name: str, path: Optional[str] = None) -> str:
+    """How a problem names the ``global`` or ``project`` file, with its path when known."""
+    return "the %s file (%s)" % (name, path) if path else "the %s file" % name
+
+
+def layer_version_problems(layer: Dict[str, Any], label: str) -> List[str]:
+    """One file's version, checked on its own (T1 plan section 9).
+
+    A version, when the file says one, must be in ``ACCEPTED_VERSIONS``; a
+    file that says none is read as before. ``roles:`` needs ``version: 2``
+    in the file that sets it, so a version-1 file cannot borrow another
+    layer's version to set it. ``label`` names the file
+    (:func:`file_label`).
+    """
+    if not isinstance(layer, dict):
+        return []
+    problems: List[str] = []
+    if "version" in layer and not _accepted_version(layer["version"]):
+        problems.append("version in %s must be %s (got %r)" % (label, _ACCEPTED_SHOWN, layer["version"]))
+    if layer.get(ROLES_KEY) is not None and layer.get("version") != ROLES_VERSION:
+        problems.append(
+            "%s: needs version: %d in %s, the file that sets it (it says %s)"
+            % (ROLES_KEY, ROLES_VERSION, label, repr(layer["version"]) if "version" in layer else "none")
+        )
+    return problems
+
+
 def _validate_version_and_preset(
-    data: Dict[str, Any], project_layer: Optional[Dict[str, Any]], preset_names: Sequence[str]
+    data: Dict[str, Any],
+    project_layer: Optional[Dict[str, Any]],
+    preset_names: Sequence[str],
+    global_layer: Optional[Dict[str, Any]] = None,
+    layer_paths: Optional[Dict[str, Optional[str]]] = None,
 ) -> List[str]:
     problems: List[str] = []
-    version = data.get("version")
-    if version != CONFIG_VERSION:
-        problems.append("version must be %d (got %r)" % (CONFIG_VERSION, version))
+    if project_layer is None and global_layer is None:
+        version = data.get("version")
+        if not _accepted_version(version):
+            problems.append("version must be %s (got %r)" % (_ACCEPTED_SHOWN, version))
+        elif data.get(ROLES_KEY) is not None and version != ROLES_VERSION:
+            problems.append("%s: needs version: %d (got %r)" % (ROLES_KEY, ROLES_VERSION, version))
+    else:
+        paths = layer_paths or {}
+        for name, layer in (("global", global_layer), ("project", project_layer)):
+            if layer is not None:
+                problems.extend(layer_version_problems(layer, file_label(name, paths.get(name))))
 
     preset = data.get("preset")
     if preset is not None and not (isinstance(preset, str) and preset in preset_names):
@@ -393,6 +452,38 @@ def _validate_roles(data: Dict[str, Any], providers: List[str]) -> List[str]:
             continue
         problems.extend("%s: %s" % (role, msg) for msg in _validate_role(spec, providers))
         problems.extend(_validate_tiers(spec, role, providers))
+    return problems
+
+
+def _validate_v2_roles(data: Dict[str, Any], providers: List[str]) -> List[str]:
+    """``roles.<role>``: a launched ``roles.ROLES`` name, ``{provider, model}``.
+
+    The conductor is refused (it is never launched), as is any name the
+    table does not know. The model is the 1.x spec shape. Which provider a
+    seat may use -- the read-only refusals, the writing-role allowlists -- is
+    ``config_policy``'s and ``config_v2``'s, when the seat is built.
+    """
+    block = data.get(ROLES_KEY)
+    if block is None:
+        return []
+    if not isinstance(block, dict):
+        return ["%s: must be a mapping of role to {provider, model}" % ROLES_KEY]
+    problems: List[str] = []
+    for name, entry in block.items():
+        label = "%s.%s" % (ROLES_KEY, name)
+        try:
+            roles_mod.role(name)
+        except roles_mod.RoleError as exc:
+            problems.append("%s: %s" % (label, exc))
+            continue
+        if not isinstance(entry, dict):
+            problems.append("%s: must be a mapping with provider and model" % label)
+            continue
+        unknown = sorted(str(key) for key in entry if key not in ROLES_ENTRY_KEYS)
+        if unknown:
+            allowed = " and ".join(ROLES_ENTRY_KEYS)
+            problems.append("%s: only %s can be set (got %s)" % (label, allowed, ", ".join(unknown)))
+        problems.extend("%s: %s" % (label, message) for message in _validate_role(entry, providers))
     return problems
 
 

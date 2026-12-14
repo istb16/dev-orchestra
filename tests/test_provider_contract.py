@@ -148,8 +148,15 @@ class TestUserAdaptersPassTheGate(IsolatedCase):
         self.assertFalse(result.invoked)
         self.assertNotIn("command", self.seen)
 
-    def test_raw_arguments_still_reach_implement(self):
-        self.provider.run("prompt", base.MODE_IMPLEMENT, self.project, options={"args": ["--yolo"]})
+    def test_implement_is_refused_without_a_push_guard_sandbox(self):
+        """An implement run is the implementer, a writing role (N8b)."""
+        result = self.provider.run("prompt", base.MODE_IMPLEMENT, self.project, options={"args": ["--yolo"]})
+        self.assertEqual((result.exit_code, result.invoked), (2, False))
+        self.assertIn("push_guard_sandbox", result.stderr)
+        self.assertNotIn("command", self.seen)
+
+    def test_raw_arguments_still_reach_a_roleless_launch(self):
+        self.provider._launch("prompt", base.MODE_IMPLEMENT, self.project, options={"args": ["--yolo"]})
         self.assertIn("--yolo", self.seen["command"])
 
 
@@ -180,12 +187,14 @@ class TestOptionsReachTheCommand(IsolatedCase):
         provider.configured_model = lambda: "gpt-example-1"
         return provider
 
-    def test_codex_passes_a_configured_sandbox_through_run(self):
+    def test_codex_passes_a_configured_sandbox_through_launch(self):
         """`build_command` has always honoured `sandbox`; the bug was that
-        `run` never handed it over. Tested through `run`, not `build_command`,
-        because that is where the value was being dropped."""
+        `run` never handed it over. Tested through the launch, not
+        `build_command`, because that is where the value was being dropped.
+        Through `run` an implement run is now the implementer, which refuses
+        this sandbox (test_push_guard_roles), so the role-less launch is used."""
         provider = self.capture(providers.get_provider("codex"))
-        provider.run(
+        provider._launch(
             "prompt",
             base.MODE_IMPLEMENT,
             self.project,
@@ -196,9 +205,10 @@ class TestOptionsReachTheCommand(IsolatedCase):
         command = self.seen["command"]
         self.assertEqual(command[command.index("-s") + 1], "danger-full-access")
 
-    def test_codex_passes_extra_args_from_options_through_run(self):
+    def test_codex_passes_extra_args_from_options_through_launch(self):
+        """Role-less, as above: the implementer refuses raw arguments."""
         provider = self.capture(providers.get_provider("codex"))
-        provider.run(
+        provider._launch(
             "prompt",
             base.MODE_IMPLEMENT,
             self.project,
@@ -278,11 +288,12 @@ class TestOptionsReachTheCommand(IsolatedCase):
 
     def test_agy_asks_for_no_idle_deadline_whatever_is_requested(self):
         """agy reports activity, but prints nothing while the model thinks or
-        writes a tool call's arguments: no idle deadline is claimed."""
+        writes a tool call's arguments: no idle deadline is claimed. A review
+        run: agy is refused for the writing role an implement run is."""
         provider = self.capture(providers.get_provider("agy"))
         provider.run(
             "prompt",
-            base.MODE_IMPLEMENT,
+            base.MODE_REVIEW,
             self.project,
             model_spec={"family": "default", "version": "latest"},
             idle_timeout=5.0,
@@ -826,12 +837,13 @@ class TestBothResultsCarryTheMeasurement(IsolatedCase):
             def postprocess(self, outcome, mode):
                 raise ValueError("boom")
 
-        ran = Unreadable().run("prompt", base.MODE_IMPLEMENT, self.project)
+        # Past ``run``'s gates, which refuse an implement run of this adapter.
+        ran = Unreadable()._launch("prompt", base.MODE_IMPLEMENT, self.project)
         self.assertEqual(ran.to_dict(), self.expected(None))
         self.assertEqual((ran.stdout, ran.stderr, ran.suspended), ("out", "ValueError: boom\nerr", 2.0))
 
     def test_a_readable_answer(self):
-        result = _BareAdapter().run("prompt", base.MODE_IMPLEMENT, self.project)
+        result = _BareAdapter()._launch("prompt", base.MODE_IMPLEMENT, self.project)
         self.assertEqual(result.to_dict(), self.expected(len("prompt")))
         self.assertEqual((result.stdout, result.stderr, result.suspended), ("out", "err", 2.0))
 
@@ -901,7 +913,7 @@ class TestAroundLaunchCannotUndoTheGate(IsolatedCase):
 
     def test_the_adapters_own_arguments_follow_the_callers(self):
         provider = _Changing(own_args=("--own", "value"))
-        result = provider.run("prompt", base.MODE_IMPLEMENT, self.project, extra_args=["--x"])
+        result = provider._launch("prompt", base.MODE_IMPLEMENT, self.project, extra_args=["--x"])
         self.assertTrue(result.ok)
         self.assertEqual(self.seen["command"], ["bare", base.MODE_IMPLEMENT, "--x", "--own", "value"])
         self.assertEqual(result.command, self.seen["command"])
