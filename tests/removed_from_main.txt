@@ -434,15 +434,16 @@ tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_e
 tests/test_provider_contract.py::TestUserAdaptersPassTheGate::test_raw_arguments_still_reach_implement	m	any	tests/test_provider_contract.py::TestUserAdaptersPassTheGate::test_raw_arguments_still_reach_a_roleless_launch
 #
 # PR 2 part A brings acceptance and review_decisions back with their module
-# classes; what drives a 1.x command stays out until the code stages come
-# (2.0's `accept` and `review` retarget the first four and the wiring tests).
-tests/test_acceptance.py::TestAcceptCommand	a	any	tests/test_acceptance.py::TestHistory
+# classes; what drives a 1.x command stays out until the code stages come.
+# Part B retargets TestAcceptCommand, TestForgedEvent and TestAcceptCliEdges
+# to 2.0's `accept`; what 2.0 refuses (any tree, an empty note) or has not
+# (`state record`, `workflow check-accepted`) stays out, test by test.
+tests/test_acceptance.py::TestAcceptCommand::test_a_difference_from_the_reviewed_snapshot_is_printed_not_refused	a	workflow accept	tests/test_acceptance.py::TestAcceptCommand::test_the_text_names_the_tree_and_both_relations
 tests/test_acceptance.py::TestCheckAccepted	a	workflow check-accepted	tests/test_acceptance.py::TestCurrent
 tests/test_acceptance.py::TestNoCommits	a	workflow accept	tests/test_acceptance.py::TestTree
-tests/test_acceptance.py::TestForgedEvent	a	any	tests/test_acceptance.py::TestMalformedKey
+tests/test_acceptance.py::TestForgedEvent::test_state_record_refuses_the_stage	a	state record	tests/test_acceptance.py::TestForgedEvent
 tests/test_acceptance.py::TestNotAGitRepository	a	workflow accept	tests/test_acceptance.py::TestResolveTree
-tests/test_acceptance.py::TestAcceptCliEdges	a	any	tests/test_acceptance.py::TestNote
+tests/test_acceptance.py::TestAcceptCliEdges::test_an_empty_note_is_none	a	workflow accept	tests/test_acceptance.py::TestAcceptCliEdges
+tests/test_acceptance.py::TestAcceptCliEdges::test_a_bad_revision_with_no_acceptance_is_exit_2	a	workflow check-accepted	tests/test_acceptance.py::TestAcceptCliEdges
 tests/test_acceptance.py::TestDirtySubmodule::test_uncommitted_submodule_edits_refuse_acceptance	a	workflow accept	tests/test_acceptance.py::TestDirtySubmodule
 tests/test_acceptance.py::TestDirtySubmodule::test_accept_refuses_when_git_cannot_check_the_submodules	a	workflow accept	tests/test_acceptance.py::TestDirtySubmodule
-tests/test_review_decisions.py::ReviewRunWiringTest	a	any	tests/test_review_decisions.py::RenderTest
-tests/test_review_decisions.py::DesignRunWiringTest	ab	any	tests/test_review_decisions.py::RenderTest

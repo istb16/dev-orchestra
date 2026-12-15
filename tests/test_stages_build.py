@@ -14,17 +14,32 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import types
 import unittest
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, ClassVar, Dict, Iterator, List, Tuple
 from unittest import mock
 
 from helpers import CliCase, has_git, make_dir_link, mock_writing, run_cli
 
-from orchestra import execution, home_state, stage_gate, stage_runner, verified, worker, worktrees
+from orchestra import approval as approval_mod
+from orchestra import (
+    execution,
+    home_state,
+    prompts,
+    roles,
+    stage_gate,
+    stage_runner,
+    stages_build,
+    verified,
+    worker,
+    worktrees,
+)
 from orchestra import jobs as jobs_mod
+from orchestra import ledger as ledger_mod
+from orchestra import units as units_mod
 from orchestra import workspace as ws
 from orchestra.providers import MODE_IMPLEMENT, MODE_PLAN, RunResult, get_provider
 from orchestra.providers import base as provider_base
@@ -71,6 +86,9 @@ class GitSpy:
 class BuildCase(CliCase):
     """A committed repository, a started workflow, and frozen test commands of this test's choosing."""
 
+    #: The test commands ``start`` freezes.
+    COMMANDS: Tuple[List[str], ...] = (OK_COMMAND,)
+
     def setUp(self) -> None:
         super().setUp()
         if not has_git():
@@ -81,7 +99,7 @@ class BuildCase(CliCase):
         self.write(".gitignore", ".venv/\n.dev-orchestra.yaml\n")
         self.write("src/app.py", "print('app')\n")
         self.commit_all("base")
-        self.configure(tests={"commands": [OK_COMMAND]})
+        self.configure(tests={"commands": [list(c) for c in self.COMMANDS]})
         self.start()
         self.store = home_state.open_store(self.project)
         self.assertEqual(real(self.store.home), real(self.config_home))
@@ -291,9 +309,22 @@ class TestGuardedWritingRuns(BuildCase):
         tree = str(made["worktree"])
         self.assertIn(".venv", made["links"])
         self.edits("implementer", files={"src/app.py": "print('unit')\n"})
-        found, _spy = self.writing_run(kind="unit", cwd=tree, links=list(made["links"]))
+        found, _spy = self.writing_run(kind="unit", cwd=tree, links=list(made["links"]), batch="batch-m")
         self.assertIsNone(found.stop, found.stop)
-        self.assertEqual(found.changed, ("src/app.py",))
+        self.assertIsNone(found.elsewhere)
+        # A unit's change set is its coordinator's to read: the same check, after the batch.
+        place = stage_runner.UnitPlace("unit-a", tree, found.base_tree, tuple(made["links"]), {})
+        hit, paths, result = stage_runner.result_check(
+            self.workspace(),
+            tree,
+            place.base_tree,
+            worktrees.excludes(self.workspace(), made["links"]),
+            (),
+            place.links,
+        )
+        self.assertIsNone(hit)
+        self.assertEqual(paths, ("src/app.py",))
+        self.assertTrue(result)
         self.assertTrue(os.path.isdir(tree), "the worktree was removed")
 
     def test_a_refused_launch_runs_nothing(self):
@@ -579,12 +610,17 @@ class TestAfterAStop(BuildCase):
         self.assertEqual(code, 2)
         self.assertIn("nothing to clear", err)
 
-    def test_the_code_half_still_to_come_is_refused_with_2_once_cleared(self):
+    def test_once_cleared_each_code_stage_gives_its_own_refusal(self):
         self.assertEqual(run_cli("stop", "clear", "--note", NOTE)[0], 0)
-        for argv in (("implement",), ("review",), ("fix",), ("accept", "--note", NOTE)):
+        for argv, code, said in (
+            (("implement",), 5, "not approved"),
+            (("review",), 2, "no test passed on the current tree"),
+            (("fix",), 2, "no code round to fix"),
+            (("accept", "--note", NOTE), 2, "nothing reviewed to accept"),
+        ):
             with self.subTest(argv=argv):
-                err = self.refused_untouched(2, *argv)
-                self.assertIn("code half", err)
+                err = self.refused_untouched(code, *argv)
+                self.assertIn(said, err)
 
 
 class TestMockEdits(BuildCase):
@@ -654,6 +690,512 @@ class TestMockEdits(BuildCase):
         )
         self.assertEqual(found.returncode, 0, found.stderr)
         self.assertFalse(verified.is_probing())
+
+
+PLAN = "# Plan\n\n## Proposed Change\nPrint something else.\n\n## Files to Modify\n- `src/app.py`\n"
+
+
+def units_plan(*entries: Tuple[str, List[str], List[str]]) -> str:
+    """A plan with a ``## Units`` block: ``(name, files, depends_on)`` per unit, and a section each."""
+    lines = ["# Plan", "", "## Goal", "Two pieces.", "", "## Files to Modify"]
+    lines += ["- `%s`" % path for _name, files, _deps in entries for path in files]
+    lines += ["", "## Units", "```yaml", "units:"]
+    for name, files, deps in entries:
+        lines += [
+            "  - name: %s" % name,
+            "    kind: feature",
+            "    files: [%s]" % ", ".join(files),
+            "    depends_on: [%s]" % ", ".join(deps),
+        ]
+    lines += ["```", "", "## Implementation Steps"]
+    for name, _files, _deps in entries:
+        lines += ["### Unit: %s" % name, "1. Do %s." % name, ""]
+    return "\n".join(lines) + "\n"
+
+
+class _InlineWorker:
+    """Stands in for ``subprocess`` in ``jobs``: the worker a job starts runs here, to its end, at once.
+
+    The pid is this live process's own, as the worker claims the job with it.
+    """
+
+    DEVNULL = subprocess.DEVNULL
+
+    def __init__(self, root: str) -> None:
+        self.root = root
+        self.codes: List[int] = []
+
+    def Popen(self, command: List[str], **_: Any) -> Any:
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            contextlib.redirect_stdout(io.StringIO()),
+            mock.patch.object(worker.execution_tree, "end_children_on_sigterm"),
+            mock.patch.dict(os.environ),
+        ):
+            self.codes.append(worker.main(list(command[2:]), root=self.root))
+        return types.SimpleNamespace(pid=os.getpid())
+
+
+class ImplementCase(BuildCase):
+    """An approved plan of the test's choosing, and ``implement`` run in this process."""
+
+    def approve(self, text: str = PLAN) -> None:
+        workspace = self.workspace()
+        ws.write_text(workspace.plan_path, text)
+        _, digest = approval_mod.read_plan(workspace)
+        approval_mod.record(
+            workspace,
+            digest,
+            [],
+            None,
+            approval_mod.design_round(workspace),
+            True,
+            note="Approved: go ahead.",
+            pin=lambda entry: home_state.record_gate(
+                self.store, workspace.workflow, approval_mod.STAGE, entry
+            ),
+        )
+
+    def implement(self, *argv: str) -> Tuple[int, str, str, _InlineWorker]:
+        """``implement *argv`` under ``mock_writing``, its unit workers run inline."""
+        inline = _InlineWorker(self.project)
+        with mock_writing(), mock.patch.object(jobs_mod, "subprocess", inline):
+            code, out, err = run_cli("implement", *argv)
+        return code, out, err, inline
+
+    def units(self) -> Dict[str, Dict[str, Any]]:
+        _text, digest = approval_mod.read_plan(self.workspace())
+        return units_mod.records(units_mod.load_state(self.workspace()), digest)
+
+    def statuses(self) -> Dict[str, str]:
+        return {name: str(record.get("status")) for name, record in self.units().items()}
+
+    def events(self, stage: str) -> List[Dict[str, Any]]:
+        return [e for e in self.state().get("events") or [] if e.get("stage") == stage]
+
+    def clear(self) -> None:
+        """Lift a stop as ``stop clear`` would, between the cases of one test."""
+        home_state.clear_stop(self.store)
+        state = self.state()
+        state.pop("scope_stop", None)
+        self.workspace().write_state(state)
+
+    @contextlib.contextmanager
+    def by_place(self, role: str, edits: Dict[str, Dict[str, Any]], main: Any = None) -> Iterator[None]:
+        """``role``'s edits chosen by where it runs: ``""`` the main tree, else the worktree whose name
+        holds the key. ``main``: what to write to the main tree after a worktree run, as a person might."""
+        real_apply = mock_provider._apply_edits
+
+        def apply(name: str, cwd: str) -> None:
+            key = "" if real(cwd) == real(self.project) else None
+            if key is None:
+                key = next((k for k in edits if k and k in os.path.basename(cwd)), "?")
+            self.edits(name, **edits.get(key, {}))
+            real_apply(name, cwd)
+            if key and main:
+                for path, text in main.items():
+                    self.write(path, text)
+
+        with mock.patch.object(mock_provider, "_apply_edits", apply):
+            yield
+
+    def code_report(self, findings: List[Dict[str, Any]], iteration: int = 1) -> None:
+        """A finished code round's report, as far as ``fix`` reads one."""
+        ws.write_json(
+            self.workspace().consolidated_json_path,
+            {"iteration": iteration, "snapshot": {"round_id": "round-%d" % iteration}, "findings": findings},
+        )
+
+    def worktree_dirs(self) -> List[str]:
+        """The names of the worktrees beside the repository (``<id8>-<name>``, without the id)."""
+        container = worktrees.units_dir(self.project)
+        names = os.listdir(container) if os.path.isdir(container) else []
+        return sorted(name.split("-", 1)[1] for name in names)
+
+
+class TestImplementInPlace(ImplementCase):
+    """2.5: a plan without units is one guarded run in the user's tree."""
+
+    def test_a_clean_run_records_its_change_set(self):
+        self.approve()
+        self.edits("implementer", files={"src/app.py": "print('changed')\n"})
+        code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        event = self.events("implementer")[-1]
+        self.assertEqual((event["status"], event["changed"], event["in_place"]), ("ok", ["src/app.py"], True))
+        self.assertTrue(event["result_tree"])
+        self.assertIn("next: test", out)
+        self.assertIsNone(home_state.read_stop(self.store))
+
+    def test_a_the_implementer_commits(self):
+        """T2-N12a through the command: exit 10, no event, no git call after the stop."""
+        self.approve()
+        self.edits("implementer", files={"src/app.py": "print('committed')\n"}, commit=True)
+        with self.git_spy() as spy:
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 10, out + err)
+        self.assert_stopped("ref", spy)
+        self.assertEqual(self.events("implementer"), [])
+
+    def test_e_f_h_i_the_implementer_writes_what_it_may_not(self):
+        """T2-N12 (e, f, h, i) through the command: each is a stop of its kind, and no event."""
+        workspace = self.workspace()
+        state = self.state()
+        cases = (
+            ("workflow", self.relative(workspace.state_path), json.dumps(state)),
+            ("workflow", self.relative(os.path.join(workspace.dir, "cast.json")), '{"schema": 1}'),
+            ("protected", ".dev-orchestra.yaml", "version: 2\n"),
+            ("protected", self.relative(workspace.container) + "/x", "x\n"),
+            ("workflow", self.relative(os.path.join(workspace.execution_dir, "units.json")), "{}"),
+        )
+        cast_path = os.path.join(workspace.dir, "cast.json")
+        with open(cast_path, "rb") as handle:
+            cast = handle.read()
+        for kind, path, text in cases:
+            with self.subTest(path=path):
+                self.clear()
+                self.approve()
+                self.edits("implementer", files={path: text})
+                with self.git_spy() as spy:
+                    code, out, err, _ = self.implement()
+                self.assertEqual(code, 10, out + err)
+                self.assert_stopped(kind, spy)
+                self.assertEqual(self.events("implementer"), [])
+                # Put back what the run wrote, for the next case.
+                with open(cast_path, "wb") as handle:
+                    handle.write(cast)
+                if kind == "protected":
+                    os.remove(os.path.join(self.project, *path.split("/")))
+
+    def test_n3_a_plan_not_approved_exits_5_and_runs_nothing(self):
+        self.edits("implementer", files={"src/app.py": "print('changed')\n"})
+        ws.write_text(self.workspace().plan_path, PLAN)
+        with mock_writing():
+            self.assertIn("pending", self.refused_untouched(5, "implement"))
+        self.approve()
+        ws.write_text(self.workspace().plan_path, PLAN + "\nOne more step.\n")
+        with mock_writing():
+            self.assertIn("plan-changed", self.refused_untouched(5, "implement"))
+        self.approve()
+        ws.write_json(self.workspace().design_review().snapshot_meta_path, {"round_id": "round-9"})
+        with mock_writing():
+            self.assertIn("reviewed-since", self.refused_untouched(5, "implement"))
+        self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
+
+    def test_n12j_an_approval_edited_in_state_json_refuses_with_2(self):
+        self.approve()
+        state = self.state()
+        state[approval_mod.STAGE]["note"] = "Approved: something else."
+        self.workspace().write_state(state)
+        with mock_writing():
+            self.assertIn("gate record edited", self.refused_untouched(2, "implement"))
+
+    def test_n15_the_implementer_budget_spent_exits_3(self):
+        self.approve()
+        book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
+        for _ in range(ledger_mod.DEFAULT_BUDGETS["implementer"]):
+            book.consume("implementer")
+        code, out, err, _ = self.implement()
+        self.assertEqual(code, 3, out + err)
+        self.assertEqual(self.traced(), [])
+
+    def test_n9_a_seat_on_claude_or_codex_on_windows_is_refused_before_anything(self):
+        """T2-N9: exit 2 from the platform check; no worktree, no capture, no call."""
+        self.approve()
+        self.code_report([{"id": "F1", "severity": "high", "triage": "accepted", "title": "t"}])
+        asked_top = ["rev-parse", "--show-toplevel"]
+        for name in ("claude", "codex"):
+            provider = get_provider(name)
+            for command in ("implement", "fix"):
+                with (
+                    self.subTest(provider=name, command=command),
+                    mock.patch.object(stages_build, "_seat", return_value=({"provider": name}, provider)),
+                    mock.patch.object(provider_base.sys, "platform", "win32"),
+                    self.git_spy() as spy,
+                ):
+                    before = self.state_bytes()
+                    code, _out, err = run_cli(command)
+                    self.assertEqual(code, 2, err)
+                    self.assertIn("does not run on win32", err)
+                    # Only the read of the repository's top, which every command makes.
+                    self.assertEqual([argv[1:] for _, argv in spy.calls if argv[1:] != asked_top], [])
+                    self.assertEqual(self.state_bytes(), before)
+                    self.assertEqual(self.worktree_dirs(), [])
+        self.assertEqual(self.traced(), [])
+
+    def test_n16_the_prompt_is_the_preamble_and_the_plan(self):
+        self.approve()
+        sent: List[str] = []
+        provider_class = type(get_provider("mock"))
+        real_run = provider_class.run
+
+        def run(provider: Any, prompt: str, *args: Any, **kwargs: Any) -> Any:
+            sent.append(prompt)
+            return real_run(provider, prompt, *args, **kwargs)
+
+        with mock.patch.object(provider_class, "run", run):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        preamble = prompts.render(roles.role("implementer").capabilities)
+        self.assertTrue(sent[0].startswith(preamble), sent[0][:400])
+        self.assertIn(PLAN.rstrip(), sent[0])
+
+
+class TestImplementUnits(ImplementCase):
+    """2.5, P8 (foreground): a plan's units run in batches of workers, and merge in schedule order."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write("src/b.py", "b = 1\n")
+        self.commit_all("b")
+
+    def test_two_independent_units_merge(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/app.py": "print('alpha')\n", "src/b.py": "b = 2\n"})
+        code, out, err, inline = self.implement()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(inline.codes, [0, 0])
+        self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "merged"})
+        events = self.events("implementer")
+        self.assertEqual([e["unit"] for e in events], ["alpha", "beta"])
+        self.assertEqual({e["in_place"] for e in events}, {False})
+        self.assertEqual({e["checks_skipped"] for e in events}, {False})
+        self.assertEqual(ws.read_text(os.path.join(self.project, "src", "b.py")), "b = 2\n")
+        self.assertIsNone(home_state.read_stop(self.store))
+        self.assertNotIn("scope_stop", self.state())
+        self.assertEqual(self.worktree_dirs(), [], "a merged unit's worktree was left")
+        self.assertIn("next: test", out)
+
+    def test_a_chain_runs_in_place(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], ["alpha"])))
+        self.edits("implementer", files={"src/b.py": "b = 3\n"})
+        code, out, err, inline = self.implement()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(inline.codes, [0, 0])
+        self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "merged"})
+        self.assertEqual([e["in_place"] for e in self.events("implementer")], [True, True])
+
+    def test_a_failed_unit_again_and_an_unknown_one(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/b.py": "b = 2\n"})
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: beta"}):
+            code, out, err, inline = self.implement()
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(inline.codes, [0, 1])
+        self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "failed"})
+        self.assertIn("implement --unit", err)
+        self.edits("implementer", files={"src/b.py": "b = 4\n"})
+        code, out, err, inline = self.implement("--unit", "beta")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(inline.codes, [0])
+        self.assertEqual(self.events("implementer")[-1]["unit"], "beta")
+        self.assertEqual(ws.read_text(os.path.join(self.project, "src", "b.py")), "b = 4\n")
+        with mock_writing():
+            self.assertIn("no such unit", self.refused_untouched(2, "implement", "--unit", "gamma"))
+
+    def test_after_merge_skips_the_checks_in_the_worktree(self):
+        self.configure(tests={"commands": [OK_COMMAND]}, implementation={"unit_tests": "after_merge"})
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual({e["checks_skipped"] for e in self.events("implementer")}, {True})
+
+    def test_overlapping_units_are_refused(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/app.py"], [])))
+        with mock_writing():
+            err = self.refused_untouched(2, "implement")
+        self.assertIn("cannot be run", err)
+        self.assertEqual(self.worktree_dirs(), [])
+
+    def test_a_conflict_exits_7_and_continue_merges_it_once_resolved(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        edits = {
+            "alpha": {"files": {"src/app.py": "print('alpha')\n"}},
+            "beta": {"files": {"src/app.py": "print('beta')\n", "src/b.py": "b = 2\n"}},
+        }
+        with self.by_place("implementer", edits):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 7, out + err)
+        self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "conflicted"})
+        self.assertEqual(self.units()["beta"]["conflicts"], ["src/app.py"])
+        brief = os.path.join(self.workspace().units_dir, "beta-conflicts.md")
+        self.assertTrue(os.path.isfile(brief))
+        self.assertIn("implement --continue", err)
+        # Not again until resolved, and not while a marker is left.
+        with mock_writing():
+            self.refused_untouched(7, "implement")
+            self.assertIn("conflict markers", self.refused_untouched(7, "implement", "--continue"))
+        self.write("src/app.py", "print('alpha and beta')\n")
+        code, out, err, inline = self.implement("--continue")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(inline.codes, [])
+        self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "merged"})
+        with mock_writing():
+            self.assertIn("nothing to continue", self.refused_untouched(2, "implement", "--continue"))
+
+    def test_a_unit_that_commits_stops_the_batch(self):
+        """A unit's stop: exit 10, no worktree removed, nothing merged, no git call after it."""
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        edits = {
+            "alpha": {"files": {"src/app.py": "print('alpha')\n"}, "commit": True},
+            "beta": {"files": {"src/b.py": "b = 2\n"}},
+        }
+        head = ws.git(["rev-parse", "HEAD"], self.project)[1]
+        with self.by_place("implementer", edits), self.git_spy() as spy:
+            code, out, err, inline = self.implement()
+        self.assertEqual(code, 10, out + err)
+        self.assertEqual(inline.codes, [10, 10])
+        self.assert_stopped("ref", spy)
+        self.assertEqual(self.statuses(), {"alpha": "running", "beta": "running"})
+        self.assertEqual(len(self.worktree_dirs()), 2, "a worktree was removed")
+        self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
+        self.assertEqual(ws.git(["rev-parse", "HEAD"], self.project)[1], head)
+        self.assertEqual(self.events("implementer"), [])
+
+    def test_p9_a_detached_implement_exits_5_or_7_through_jobs_wait(self):
+        """P9: the stage's 5 (the plan changed after ``--detach``) and 7 (units still conflicted)."""
+        self.approve()
+        for stage_exit in (5, 7):
+            with self.subTest(stage_exit=stage_exit):
+                if stage_exit == 7:
+                    self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+                    edits = {
+                        "alpha": {"files": {"src/app.py": "print('alpha')\n"}},
+                        "beta": {"files": {"src/app.py": "print('beta')\n"}},
+                    }
+                    with self.by_place("implementer", edits):
+                        self.assertEqual(self.implement()[0], 7)
+                stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)
+                with mock_writing(), mock.patch.object(jobs_mod, "subprocess", stand_in):
+                    code, out, err = run_cli("implement", "--detach")
+                self.assertEqual(code, 0, out + err)
+                job = jobs_mod.list_jobs(self.workspace())[0]
+                if stage_exit == 5:
+                    ws.write_text(self.workspace().plan_path, PLAN + "\nChanged after the detach.\n")
+                with (
+                    contextlib.redirect_stderr(io.StringIO()),
+                    mock_writing(),
+                    mock.patch.object(worker.execution_tree, "end_children_on_sigterm"),
+                    mock.patch.dict(os.environ),
+                ):
+                    worker.main(list(job["command"]), root=self.project)
+                record = jobs_mod.read_job(self.workspace(), job["id"]) or {}
+                self.assertEqual(record.get("stage_exit"), stage_exit, record)
+                self.assertEqual(run_cli("jobs", "wait", str(job["id"]))[0], stage_exit)
+
+
+class TestFix(ImplementCase):
+    """2.5: ``fix`` in its own worktree, guarded, then brought back."""
+
+    FINDING: ClassVar[Dict[str, Any]] = {
+        "id": "F1",
+        "severity": "high",
+        "triage": "accepted",
+        "title": "t",
+        "file": "src/app.py",
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.approve()
+        self.code_report([dict(self.FINDING, triage_note="Print the right thing.")])
+
+    def fix(self) -> Tuple[int, str, str]:
+        with mock_writing():
+            return run_cli("fix")
+
+    def test_a_clean_fix_is_applied_and_its_worktree_removed(self):
+        self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
+        code, out, err = self.fix()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('fixed')\n")
+        event = self.events("review_fixer")[-1]
+        self.assertEqual(
+            (event["status"], event["findings"], event["changed"]), ("ok", ["F1"], ["src/app.py"])
+        )
+        self.assertIs(event["answered"], True)
+        self.assertEqual(self.worktree_dirs(), [])
+        self.assertIn("next: test", out)
+
+    def test_a_conflict_exits_7_and_keeps_the_worktree(self):
+        with self.by_place(
+            "fixer",
+            {"fix-r1": {"files": {"src/app.py": "print('fixed')\n"}}},
+            main={"src/app.py": "print('edited meanwhile')\n"},
+        ):
+            code, out, err = self.fix()
+        self.assertEqual(code, 7, out + err)
+        self.assertEqual(self.worktree_dirs(), ["fix-r1"])
+        event = self.events("review_fixer")[-1]
+        self.assertEqual(event["conflicts"], ["src/app.py"])
+        self.assertTrue(os.path.isfile(os.path.join(self.project, *event["brief"].split("/"))))
+
+    def test_d_the_fixer_commits_in_its_worktree(self):
+        self.edits("fixer", files={"src/app.py": "print('fixed')\n"}, commit=True)
+        with self.git_spy() as spy, mock_writing():
+            code, out, err = run_cli("fix")
+        self.assertEqual(code, 10, out + err)
+        self.assert_stopped("ref", spy)
+        self.assertEqual(self.worktree_dirs(), ["fix-r1"], "the worktree was removed")
+        self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
+        self.assertEqual(self.events("review_fixer"), [])
+
+    def test_g_the_fixer_writes_a_protected_path(self):
+        self.edits("fixer", files={".dev-orchestra.yaml": "version: 2\n"})
+        with self.git_spy() as spy, mock_writing():
+            code, out, err = run_cli("fix")
+        self.assertEqual(code, 10, out + err)
+        self.assert_stopped("protected", spy)
+        self.assertFalse(os.path.exists(os.path.join(self.project, ".dev-orchestra.yaml")))
+
+    def test_n4_nothing_settled_to_fix_is_refused(self):
+        for findings, said in (
+            ([dict(self.FINDING, triage="needs-triage")], "untriaged"),
+            ([dict(self.FINDING, triage="needs-investigation")], "untriaged or needs-investigation"),
+            ([dict(self.FINDING, triage="rejected")], "no open accepted finding"),
+        ):
+            with self.subTest(said=said):
+                self.code_report(findings)
+                with mock_writing():
+                    self.assertIn(said, self.refused_untouched(2, "fix"))
+        self.assertEqual(self.worktree_dirs(), [])
+
+    def test_n15_the_fixer_budget_spent_exits_3(self):
+        book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
+        for _ in range(ledger_mod.DEFAULT_BUDGETS["review_fixer"]):
+            book.consume("review_fixer")
+        with mock_writing():
+            self.refused_untouched(3, "fix")
+        self.assertEqual(self.worktree_dirs(), [])
+
+    def test_n16_the_prompt_is_the_preamble_and_the_accepted_findings(self):
+        sent: List[str] = []
+        provider_class = type(get_provider("mock"))
+        real_run = provider_class.run
+
+        def run(provider: Any, prompt: str, *args: Any, **kwargs: Any) -> Any:
+            sent.append(prompt)
+            return real_run(provider, prompt, *args, **kwargs)
+
+        with mock.patch.object(provider_class, "run", run):
+            code, out, err = self.fix()
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(sent[0].startswith(prompts.render(roles.role("fixer").capabilities)))
+        self.assertIn("## F1 [HIGH] src/app.py", sent[0])
+        self.assertIn("- F1: Print the right thing.", sent[0])
+
+
+class TestTemplates(unittest.TestCase):
+    """T2-N16: outside the preamble, no sentence of the writers' templates tells them to commit or save."""
+
+    def test_no_forbidden_word(self):
+        for name, text in (
+            ("implementer", stages_build.IMPLEMENTER_TEMPLATE),
+            ("fixer", stages_build.FIXER_TEMPLATE),
+        ):
+            for phrase in ("commit", "push", "merge", "save to", "write to"):
+                with self.subTest(template=name, phrase=phrase):
+                    self.assertIsNone(re.search(r"\b%s\b" % phrase, text, re.IGNORECASE))
 
 
 class TestSurvivorFlags(unittest.TestCase):

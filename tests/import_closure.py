@@ -88,7 +88,8 @@ CARRIED: Tuple[str, ...] = (
 #: reading runner, the preamble and the design final pass; and its commands:
 #: the host, the parser, the design stages, ``status`` and the stage worker,
 #: with the stage table and the context the stage commands share. T2 PR 2
-#: adds the build stages (``test``, ``stop clear``).
+#: adds the build stages (``implement``, ``test``, ``fix``, ``stop clear``)
+#: and the code review stages (``review``, ``triage``, ``accept``).
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -109,6 +110,7 @@ ADDED: Tuple[str, ...] = (
     "status",
     "stage_worker",
     "stages_build",
+    "stages_review",
 )
 
 

@@ -1,0 +1,322 @@
+"""``review``, code ``triage`` and ``accept`` (T2 PR 2, part B: plan item 2.6).
+
+Each case runs the commands as a user types them, in this process, with every
+seat on ``mock``: a writing run is recorded as an event (``BuildCase``), the
+frozen test command passes, and the review seats answer what the test asks.
+The home is a temp ``DEV_ORCHESTRA2_HOME`` (``BuildCase`` checks it resolves
+inside the test's temp directory).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import sys
+import types
+import unittest
+from typing import Any, Dict, Iterator, List
+from unittest import mock
+
+from helpers import run_cli
+from test_stages_build import BuildCase, _Spawned
+
+from orchestra import acceptance as acceptance_mod
+from orchestra import cast as cast_mod
+from orchestra import home_state, stages_review, worker
+from orchestra import jobs as jobs_mod
+from orchestra import workspace as ws
+
+FINDING = """## Finding
+- Severity: high
+- File: src/app.py
+- Line: 1
+- Category: correctness
+- Problem: it prints the wrong word
+- Impact: the user reads the wrong word
+- Evidence: src/app.py:1
+- Recommended fix: print the right word
+"""
+
+NOTE = "Accepted: the output reads right now."
+
+
+class ReviewCase(BuildCase):
+    """A change, tested, ready for its code review. The frozen test fails inside :meth:`failing_tests`."""
+
+    COMMANDS = (
+        [sys.executable, "-c", "import os, sys; sys.exit(1 if os.environ.get('REVIEW_TEST_FAIL') else 0)"],
+    )
+
+    @contextlib.contextmanager
+    def failing_tests(self) -> Iterator[None]:
+        with mock.patch.dict(os.environ, {"REVIEW_TEST_FAIL": "1"}):
+            yield
+
+    def change(self, path: str = "src/app.py", text: str = "print('changed')\n") -> None:
+        """Edit the tree as a writing run would, and record the run."""
+        self.write(path, text)
+        self.implemented()
+
+    def run_tests(self) -> None:
+        code, out, err = run_cli("test")
+        self.assertEqual(code, 0, out + err)
+
+    def review(self, *argv: str) -> "tuple[int, str, str]":
+        return run_cli("review", *argv)
+
+    def report(self) -> Dict[str, Any]:
+        return ws.read_json(self.workspace().consolidated_json_path, {}) or {}
+
+    def events(self, stage: str) -> List[Dict[str, Any]]:
+        return [e for e in self.state().get("events") or [] if e.get("stage") == stage]
+
+    def review_seats(self) -> List[Dict[str, Any]]:
+        return cast_mod.seats(cast_mod.load(self.workspace(), self.store), "review")
+
+    def reviewed(self, reply: str = FINDING) -> Dict[str, Any]:
+        """A change, its test and a code round whose seats answer ``reply``; the report."""
+        self.reply("code_reviewer", reply)
+        self.change()
+        self.run_tests()
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        return self.report()
+
+
+class TestReview(ReviewCase):
+    def test_a_round_runs_exactly_the_cast_seats(self):
+        """P7: the panel is the cast's review seats, each launched as ``code_reviewer``."""
+        data = self.reviewed()
+        seats = self.review_seats()
+        runs = [line for line in self.traced() if line.get("role") == "code_reviewer"]
+        self.assertEqual(len(runs), len(seats))
+        self.assertEqual(len(data["reviewers"]), len(seats))
+        self.assertTrue(data["findings"])
+        self.assertEqual({f["triage"] for f in data["findings"]}, {"needs-triage"})
+        event = self.events("review")[-1]
+        self.assertEqual(event["tested_tree"], ws.write_tree(self.project))
+        self.assertEqual(event["skipped"], [])
+
+    def test_n5_no_passing_test_on_the_current_tree_is_refused(self):
+        self.change()
+        self.assertIn("no test passed", self.refused_untouched(2, "review"))
+        self.run_tests()
+        self.write("src/app.py", "print('changed again')\n")
+        self.assertIn("no test passed", self.refused_untouched(2, "review"))
+
+    def test_n5_a_failed_test_on_the_current_tree_is_refused(self):
+        self.change()
+        with self.failing_tests():
+            self.assertEqual(run_cli("test")[0], 1)
+        self.assertIn("failed", self.refused_untouched(2, "review"))
+
+    def test_the_previous_round_untriaged_is_refused(self):
+        self.reviewed()
+        self.change(text="print('changed twice')\n")
+        self.run_tests()
+        self.assertIn("untriaged", self.refused_untouched(2, "review"))
+
+    def test_n15_the_round_cap_exits_3(self):
+        self.configure(
+            tests={"commands": list(self.COMMANDS)},
+            review={
+                "design": {"max_iterations": 2},
+                "code": {"max_iterations": 1},
+                "whole_change_recheck": False,
+            },
+        )
+        data = self.reviewed()
+        ids = [str(f["id"]) for f in data["findings"]]
+        self.assertEqual(run_cli("triage", *ids, "--status", "rejected")[0], 0)
+        self.change(text="print('changed twice')\n")
+        self.run_tests()
+        self.assertIn("round cap", self.refused_untouched(3, "review"))
+
+    def test_n15_a_change_over_max_chars_exits_3(self):
+        self.configure(
+            tests={"commands": list(self.COMMANDS)},
+            review={"design": {"max_iterations": 2}, "context": {"max_chars": 10}},
+        )
+        self.reply("code_reviewer", FINDING)
+        self.change(text="print('%s')\n" % ("x" * 200))
+        self.run_tests()
+        code, out, err = self.review()
+        self.assertEqual(code, 3, out + err)
+        self.assertEqual([line for line in self.traced() if line.get("role") == "code_reviewer"], [])
+
+    def test_every_seat_failing_exits_1(self):
+        self.reply("code_reviewer", FINDING)
+        self.change()
+        self.run_tests()
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+            code, out, err = self.review()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("0 successful", out)
+
+    def test_p9_a_detached_review_through_jobs_wait(self):
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        self.change()
+        self.run_tests()
+        stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)
+        with mock.patch.object(jobs_mod, "subprocess", stand_in):
+            code, out, err = self.review("--detach")
+        self.assertEqual(code, 0, out + err)
+        job = jobs_mod.list_jobs(self.workspace())[0]
+        self.assertEqual(job["stage_run"]["stage"], "review")
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            contextlib.redirect_stdout(io.StringIO()),
+            mock.patch.object(worker.execution_tree, "end_children_on_sigterm"),
+            mock.patch.dict(os.environ),
+        ):
+            self.assertEqual(worker.main(list(job["command"]), root=self.project), 0)
+        self.assertEqual(run_cli("jobs", "wait", str(job["id"]))[0], 0)
+        self.assertTrue(self.events("review"))
+
+
+class TestDocsOnly(ReviewCase):
+    """P5: a change to documentation alone leaves the ``tests`` seat out, and the round records it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write("README.md", "# App\n")
+        self.write("docs/guide.md", "# Guide\n")
+        self.commit_all("docs")
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+
+    def round_skipped(self) -> List[Dict[str, Any]]:
+        self.run_tests()
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        return self.events("review")[-1]["skipped"]
+
+    def seats_named_tests(self) -> List[str]:
+        return [
+            str(s.get("name"))
+            for s in self.review_seats()
+            if s.get("name") == stages_review.TESTS_PERSPECTIVE
+        ]
+
+    def test_docs_only_skips_the_tests_seat(self):
+        if not self.seats_named_tests():
+            self.skipTest("the cast has no tests seat")
+        self.change("README.md", "# App\n\nMore words.\n")
+        skipped = self.round_skipped()
+        self.assertEqual([entry["skipped"] for entry in skipped], ["docs-only"])
+        runs = [line for line in self.traced() if line.get("role") == "code_reviewer"]
+        self.assertEqual(len(runs), len(self.review_seats()) - 1)
+
+    def test_a_mixed_change_keeps_it(self):
+        self.change("README.md", "# App\n\nMore words.\n")
+        self.write("src/app.py", "print('changed')\n")
+        self.assertEqual(self.round_skipped(), [])
+
+    def test_a_rename_keeps_it(self):
+        """A rename git sees (here staged) names its source in ``changed_paths`` only: the seat stays."""
+        code, _out, err = ws.git(["mv", "docs/guide.md", "docs/moved.md"], self.project)
+        self.assertEqual(code, 0, err)
+        self.implemented()
+        self.assertEqual(self.round_skipped(), [])
+
+    def test_the_rule_on_snapshot_meta(self):
+        meta = {"files": ["README.md"], "changed_paths": ["README.md"]}
+        self.assertTrue(stages_review.docs_only_reason(meta))
+        self.assertEqual(stages_review.docs_only_reason({"files": ["README.md", "src/a.py"]}), "")
+        renamed = {"files": ["docs/new.md"], "changed_paths": ["docs/new.md", "docs/old.md"]}
+        self.assertEqual(stages_review.docs_only_reason(renamed), "")
+        self.assertEqual(stages_review.docs_only_reason({"files": []}), "")
+
+
+class TestTriage(ReviewCase):
+    def test_n14_the_refused_triages(self):
+        data = self.reviewed()
+        first = str(data["findings"][0]["id"])
+        for argv, said in (
+            (("triage", first, "--status", "accepted"), "needs --note"),
+            (("triage", "P1", "--status", "rejected"), "pre-existing note"),
+            (("triage", first, "--status", "deferred"), "--status must be"),
+            (("triage", "F99", "--status", "rejected"), "not a finding"),
+        ):
+            with self.subTest(argv=argv):
+                self.assertIn(said, self.refused_untouched(2, *argv))
+
+    def test_accepted_with_a_note(self):
+        data = self.reviewed()
+        first = str(data["findings"][0]["id"])
+        code, out, err = run_cli("triage", first, "--status", "accepted", "--note", "Print the right word.")
+        self.assertEqual(code, 0, out + err)
+        finding = next(f for f in self.report()["findings"] if str(f["id"]) == first)
+        self.assertEqual((finding["triage"], finding["triage_note"]), ("accepted", "Print the right word."))
+
+
+class TestAccept(ReviewCase):
+    def settled(self) -> None:
+        """A clean round on the tested tree: nothing to triage, nothing to fix."""
+        self.reviewed("NO_FINDINGS\n")
+
+    def test_a_clean_round_is_accepted_and_pinned(self):
+        self.settled()
+        code, out, err = run_cli("accept", "--note", NOTE)
+        self.assertEqual(code, 0, out + err)
+        entry = self.state()[acceptance_mod.STAGE]
+        self.assertEqual((entry["note"], entry["confirmed_by"]), (NOTE, "human"))
+        self.assertEqual(entry["tree"], ws.write_tree(self.project))
+        problem = home_state.gate_problem(self.store, self.workspace().workflow, acceptance_mod.STAGE, entry)
+        self.assertEqual(problem, "")
+        self.assertIn("Reviewed:", out)
+        # Every seat is on mock: one vendor, said on stderr.
+        self.assertIn("warning: ", err)
+
+    def test_n2a_the_human_gate(self):
+        self.settled()
+        for argv in (("accept",), ("accept", "--note", "one\ntwo")):
+            with self.subTest(argv=argv):
+                self.refused_untouched(2, *argv)
+        self.set_env("GIT_ALLOW_PROTOCOL", "dev-orchestra-none")
+        self.refused_untouched(2, "accept", "--note", NOTE)
+
+    def test_n2b_untriaged(self):
+        self.reviewed()
+        self.assertIn("untriaged", self.refused_untouched(2, "accept", "--note", NOTE))
+
+    def test_n2c_accepted_not_fixed(self):
+        data = self.reviewed()
+        ids = [str(f["id"]) for f in data["findings"]]
+        self.assertEqual(run_cli("triage", *ids, "--status", "accepted", "--note", "Fix it.")[0], 0)
+        self.refused_untouched(2, "accept", "--note", NOTE)
+
+    def test_n2d_a_file_edited_after_the_review(self):
+        self.settled()
+        self.write("src/app.py", "print('after the review')\n")
+        self.assertIn("not the reviewed one", self.refused_untouched(2, "accept", "--note", NOTE))
+
+    def test_n2e_a_file_edited_and_tested_after_the_review(self):
+        self.settled()
+        self.change(text="print('after the review')\n")
+        self.run_tests()
+        self.assertIn("not the reviewed one", self.refused_untouched(2, "accept", "--note", NOTE))
+
+    def test_n2f_the_last_test_failed(self):
+        self.settled()
+        with self.failing_tests():
+            self.assertEqual(run_cli("test")[0], 1)
+        self.assertIn("last test did not pass", self.refused_untouched(2, "accept", "--note", NOTE))
+
+    def test_n12j_a_test_event_edited_in_state_json_refuses_with_2(self):
+        self.settled()
+        state = self.state()
+        tested = [e for e in state["events"] if e.get("stage") == "test"]
+        tested[-1]["tree"] = "0" * 40
+        self.workspace().write_state(state)
+        self.assertIn("gate record edited", self.refused_untouched(2, "accept", "--note", NOTE))
+
+    def test_n2g_a_change_inside_the_workflow_dir_only(self):
+        self.settled()
+        ws.write_text(os.path.join(self.workspace().dir, "notes.md"), "the orchestrator's notes\n")
+        code, out, err = run_cli("accept", "--note", NOTE)
+        self.assertEqual(code, 0, out + err)
+
+
+if __name__ == "__main__":
+    unittest.main()

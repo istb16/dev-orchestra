@@ -1,14 +1,13 @@
 """The 2.0 command line: the parser, the dispatch, and the exit codes every command shares.
 
-PR 1 of T2 brings the design half: ``start``, ``status``, ``questions
-ask|record|answer|show``, ``design``, ``design review``, ``design approve``,
-``triage --design``, ``jobs wait|list|show|cancel``, ``hooks
-install|uninstall|status``, ``--version`` and the ``__worker`` a detached job
-is started with. A 1.x command (``doctor``, ``run``, ``review``, ``config``,
-``units``...) is no command here and exits 2 as argparse refuses any unknown
-choice. Of the code half, ``test`` and ``stop clear`` run; ``implement``,
-``review``, ``fix``, ``accept`` and ``triage`` without ``--design`` are parsed
-and refused (exit 2) with a message until their handlers arrive.
+The design half: ``start``, ``status``, ``questions ask|record|answer|show``,
+``design``, ``design review``, ``design approve`` and ``triage --design``.
+The code half: ``implement``, ``test``, ``review``, ``triage``, ``fix``,
+``accept`` and ``stop clear``. Beside them ``jobs wait|list|show|cancel``,
+``hooks install|uninstall|status``, ``--version`` and the ``__worker`` a
+detached job -- or one unit of ``implement`` -- is started with. A 1.x command
+(``doctor``, ``run``, ``config``, ``units``...) is no command here and exits 2
+as argparse refuses any unknown choice.
 
 While a scope stop is recorded, every command but ``status``, ``jobs``,
 ``hooks`` and ``stop clear`` exits 10 before it asks git anything
@@ -22,8 +21,13 @@ The exit codes:
 - 2: refused -- the order, a gate, the cast, an argument; nothing was run;
 - 3: a budget or a round cap is spent: report to the human instead of retrying;
 - 4: ``jobs wait`` returned with a job still running (``jobs.EXIT_STILL_RUNNING``);
+- 5: the plan is not approved (``approval.EXIT_APPROVAL_REQUIRED``);
 - 6: questions are waiting for the human's answers;
+- 7: merge conflicts, for the human to resolve (``units.EXIT_CONFLICTS``);
 - 10: a scope stop is recorded (``stage_gate.EXIT_SCOPE_STOP``): touch nothing.
+
+``jobs wait`` exits with a detached stage's own exit when it recorded one
+(``stage_exit``): 3, 5, 6, 7 and 10 as the foreground command would.
 
 The parser never prints usage and exits by itself: an error is said on
 stderr and returned as 2, so the entry, a test and a stage worker all see one
@@ -38,9 +42,10 @@ import os
 import sys
 from typing import Any, Optional, Sequence, Tuple
 
-from . import PROGRAM, WORKER_COMMAND, __version__, activity, host, ledger, stage_gate
+from . import PROGRAM, WORKER_COMMAND, __version__, activity, approval, host, ledger, stage_gate
 from . import jobs as jobs_mod
 from . import questions as questions_mod
+from . import units as units_mod
 from .console import err, out
 
 EXIT_OK = 0
@@ -48,23 +53,10 @@ EXIT_FAILED = 1
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
 EXIT_BUDGET_EXHAUSTED = ledger.EXIT_BUDGET_EXHAUSTED
 EXIT_STILL_RUNNING = jobs_mod.EXIT_STILL_RUNNING
+EXIT_APPROVAL_REQUIRED = approval.EXIT_APPROVAL_REQUIRED
 EXIT_QUESTIONS_PENDING = questions_mod.EXIT_QUESTIONS_PENDING
+EXIT_CONFLICTS = units_mod.EXIT_CONFLICTS
 EXIT_SCOPE_STOP = stage_gate.EXIT_SCOPE_STOP
-
-#: What ``triage`` without ``--design`` is told: the code half is PR 2's.
-CODE_TRIAGE_REFUSAL = (
-    "triage of code review findings arrives with the code half of the pipeline; "
-    "in this version only `triage --design` exists"
-)
-
-#: The code-half commands parsed already and refused (exit 2) until their handlers land.
-NOT_YET = ("implement", "review", "fix", "accept")
-
-#: What one of :data:`NOT_YET` is told.
-NOT_YET_REFUSAL = (
-    "`%s` arrives with the rest of the code half of the pipeline; in this version the code half "
-    "has only `test` and `stop clear`"
-)
 
 #: The commands a recorded scope stop does not refuse: they read, or lift it.
 STOP_EXEMPT = ("status", "jobs", "hooks", "stop")
@@ -174,24 +166,31 @@ def build_parser() -> argparse.ArgumentParser:
     triage = _sub(commands, "triage", "the conductor's decision on review findings")
     triage.add_argument("ids", nargs="*", metavar="ID")
     triage.add_argument("--design", action="store_true", help="findings of the design review")
-    triage.add_argument("--status", default=None)
+    triage.add_argument(
+        "--status", default=None, help="accepted (with --note), rejected, duplicate or needs-investigation"
+    )
     triage.add_argument("--note", default=None)
 
-    implement = _sub(commands, "implement", "run the implementer seat on the approved plan (not yet)")
-    implement.add_argument("--unit", default=None, metavar="NAME")
-    implement.add_argument("--continue", dest="continue_run", action="store_true")
-    implement.add_argument("--detach", action="store_true", help="run as a job")
+    implement = _sub(commands, "implement", "run the implementer seat on the approved plan, guarded")
+    implement.add_argument("--unit", default=None, metavar="NAME", help="run this one unit of ## Units again")
+    implement.add_argument(
+        "--continue",
+        dest="continue_run",
+        action="store_true",
+        help="go on once the merge conflicts are resolved",
+    )
+    implement.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
 
     test = _sub(commands, "test", "run the frozen test commands, guarded")
     test.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
 
-    code_review = _sub(commands, "review", "one code review round over the tested tree (not yet)")
-    code_review.add_argument("--detach", action="store_true", help="run as a job")
+    code_review = _sub(commands, "review", "one code review round over the tested tree")
+    code_review.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
 
-    fix = _sub(commands, "fix", "run the fixer seat on the accepted findings (not yet)")
-    fix.add_argument("--detach", action="store_true", help="run as a job")
+    fix = _sub(commands, "fix", "run the fixer seat on the accepted findings, in a worktree of its own")
+    fix.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
 
-    accept = _sub(commands, "accept", "record the human's acceptance of the result (not yet)")
+    accept = _sub(commands, "accept", "record the human's acceptance of the working tree, with their words")
     accept.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
 
     stop = _sub(commands, "stop", "the recorded scope stop")
@@ -284,12 +283,6 @@ def dispatch(args: argparse.Namespace) -> int:
         stopped = stage_context.stop_before_git(cwd, _workflow(args))
         if stopped:
             return stage_context.refuse(stopped)
-    if command == "triage" and not args.design:
-        err(CODE_TRIAGE_REFUSAL)
-        return EXIT_REFUSED
-    if command in NOT_YET:
-        err(NOT_YET_REFUSAL % command)
-        return EXIT_REFUSED
 
     read_only = command in ("status", "jobs") or (command == "questions" and args.questions_command == "show")
     try:
@@ -301,8 +294,10 @@ def dispatch(args: argparse.Namespace) -> int:
         return EXIT_REFUSED
     if command in ("status", "jobs"):
         return _status_or_jobs(ctx, args)
-    if command in ("test", "stop"):
+    if command in ("implement", "test", "fix", "stop"):
         return _build(ctx, args)
+    if command in ("review", "accept") or (command == "triage" and not args.design):
+        return _review(ctx, args)
 
     # lazy: ``status`` and ``jobs`` load no stage module
     from . import stages_design as stages
@@ -332,13 +327,29 @@ def dispatch(args: argparse.Namespace) -> int:
 
 
 def _build(ctx: Any, args: argparse.Namespace) -> int:
-    """``test`` and ``stop clear``: the code half's stages so far."""
-    # lazy: only these two commands run the build stages
+    """``implement``, ``test``, ``fix`` and ``stop clear``: the stages that run what a role wrote."""
+    # lazy: only these commands run the build stages
     from . import stages_build
 
+    if args.command == "implement":
+        return stages_build.implement(ctx, args.detach, args.unit, args.continue_run)
     if args.command == "test":
         return stages_build.test(ctx, args.detach)
+    if args.command == "fix":
+        return stages_build.fix(ctx, args.detach)
     return stages_build.stop_clear(ctx, args.note)
+
+
+def _review(ctx: Any, args: argparse.Namespace) -> int:
+    """``review``, ``triage`` of code findings, and ``accept``."""
+    # lazy: only these commands run the code review stages
+    from . import stages_review
+
+    if args.command == "review":
+        return stages_review.review_round(ctx, args.detach)
+    if args.command == "accept":
+        return stages_review.accept(ctx, args.note)
+    return stages_review.triage(ctx, args.ids, args.status, args.note)
 
 
 def _status_or_jobs(ctx: Any, args: argparse.Namespace) -> int:

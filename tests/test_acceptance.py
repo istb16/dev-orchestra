@@ -3,8 +3,9 @@
 Ported from 1.6.0 with ``acceptance`` (T2 PR 2): the module's own classes --
 the tree it takes, the note, how the accepted tree compares with the
 reviewed and the tested ones, and that a malformed or forged value is never
-an acceptance. The 1.x command classes (``workflow accept`` and ``workflow
-check-accepted``) stay out until 2.0's ``accept`` retargets them.
+an acceptance. Then 1.x's ``workflow accept`` classes, retargeted to 2.0's
+``accept`` (``CommandCase``); ``workflow check-accepted``, which 2.0 has
+not, stays out.
 
 Two of the classes changed with the module: the entry carries the 6.0
 fields of a human gate (``TestHistory``, ``TestTheGateFields``), and
@@ -15,12 +16,15 @@ snapshot`` command, with the same defaults.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import unittest
+from typing import Any, Dict
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, present
+from helpers import IsolatedCase, has_git, present, run_cli
+from test_stages_review import ReviewCase
 
 from orchestra import acceptance, approval, review_snapshot
 from orchestra import workspace as ws
@@ -665,6 +669,104 @@ class TestDirtySubmodule(AcceptanceCase):
         self.assertIsNone(info["matches_working_tree"])
         self.assertIsNone(info["changed_since"])
         self.assertIsNone(info["dirty_submodules"])
+
+
+# --------------------------------------------------------------------------- the command
+
+
+class CommandCase(ReviewCase):
+    """1.x's command classes, retargeted to 2.0's ``accept``: a clean code round on the tested tree first.
+
+    2.0's ``accept`` is a human gate over a reviewed and tested tree, so each
+    case starts where it may run; what 1.x printed for any tree, and 2.0
+    refuses, stays out (``removed_from_main.txt``).
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.reviewed("NO_FINDINGS\n")
+
+    def cli_accept(self, *extra: str) -> str:
+        code, out, err = run_cli("accept", *extra)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def accept_json(self, *extra: str) -> Dict[str, Any]:
+        return json.loads(self.cli_accept("--json", *extra))
+
+    def tree(self) -> str:
+        return acceptance.working_tree(self.project)
+
+
+class TestAcceptCommand(CommandCase):
+    def test_the_json_is_the_entry_with_the_workflow_and_what_it_replaced(self):
+        payload = self.accept_json("--note", "ok")
+        entry = present(acceptance.entry_of(self.state()))
+        self.assertEqual(set(payload), set(entry) | {"workflow", "replaced"})
+        self.assertEqual(payload["tree"], self.tree())
+        self.assertEqual(payload["head"], acceptance.head_commit(self.project))
+        self.assertEqual(payload["note"], "ok")
+        self.assertEqual(payload["workflow"], self.workspace().workflow)
+        self.assertIsNone(payload["replaced"])
+        self.assertEqual(entry["tree"], payload["tree"])
+
+    def test_the_text_names_the_tree_and_both_relations(self):
+        out = self.cli_accept("--note", "ok")
+        entry = present(acceptance.entry_of(self.state()))
+        lines = out.splitlines()
+        self.assertEqual(
+            lines[0], "accepted tree %s for workflow %s" % (self.tree()[:12], self.workspace().workflow)
+        )
+        reviewed = acceptance.relation_text(
+            entry["reviewed"], acceptance.REVIEWED_SUBJECT, acceptance.REVIEWED_UNKNOWN
+        )
+        tested = acceptance.relation_text(
+            entry["tested"], acceptance.TESTED_SUBJECT, acceptance.TESTED_UNKNOWN
+        )
+        self.assertEqual(lines[1:], ["Reviewed: %s" % reviewed, "Tested: %s" % tested])
+
+    def test_accepting_again_names_the_replaced_tree_and_time(self):
+        first = self.accept_json("--note", "ok")
+        out = self.cli_accept("--note", "ok again")
+        self.assertIn(
+            "replaces the acceptance of tree %s at %s" % (first["tree"][:12], first["accepted_at"]),
+            out.splitlines(),
+        )
+        payload = self.accept_json("--note", "ok once more")
+        self.assertEqual(set(payload["replaced"]), {"tree", "accepted_at"})
+        self.assertEqual(payload["replaced"]["tree"], first["tree"])
+
+    def test_a_note_with_a_line_break_records_nothing(self):
+        code, out, err = run_cli("accept", "--note", "yes\nship it")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertTrue(err.strip())
+        self.assertIsNone(acceptance.entry_of(self.state()))
+
+    def test_no_tree_written_records_nothing(self):
+        with mock.patch.object(acceptance, "working_tree", return_value=""):
+            code, out, err = run_cli("accept", "--note", "ok")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("git could not record the working tree", err)
+        self.assertIsNone(acceptance.entry_of(self.state()))
+
+
+class TestForgedEvent(CommandCase):
+    def test_an_event_appended_by_hand_is_no_acceptance(self):
+        self.workspace().record_event(acceptance.STAGE, "accepted", {"tree": self.tree()})
+        self.assertIsNone(acceptance.current(self.workspace()))
+        code, out, err = run_cli("status", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(json.loads(out)["acceptance"])
+
+
+class TestAcceptCliEdges(CommandCase):
+    def test_a_credential_note_is_redacted_in_the_output_and_the_state(self):
+        secret = "sk-" + "a1b2c3d4e5f6a7b8c9d0e1f2"
+        payload = self.accept_json("--note", "yes " + secret)
+        self.assertNotIn(secret, payload["note"])
+        self.assertNotIn(secret, json.dumps(self.state()))
 
 
 if __name__ == "__main__":

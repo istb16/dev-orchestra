@@ -28,11 +28,23 @@ row checked, to freeze) and the round an approval is given over
 
 The rows are the design half (T2 PR 1): ``start``, ``questions *``,
 ``design``, ``design review``, ``design approve`` and ``triage --design``;
-and from the code half, ``test`` and ``stop clear``. ``stop clear`` is the
-one row a scope stop does not refuse -- it is how a human lifts it -- and it
-shares the human-gate checks (:func:`human_gate_refusal`) with ``design
-approve``. The test events are pinned in the home as the approval is
-(:data:`TEST_EVENTS`), and ``test`` is the command that rewrites them.
+and the code half (PR 2): ``implement`` and the ``unit`` a stage worker runs
+for it, ``test``, ``review``, ``triage``, ``fix``, ``accept`` and ``stop
+clear``. ``stop clear`` is the one row a scope stop does not refuse -- it is
+how a human lifts it -- and it shares the human-gate checks
+(:func:`human_gate_refusal`) with ``design approve`` and ``accept``. The test
+events are pinned in the home as the approval is (:data:`TEST_EVENTS`), and
+``test`` is the command that rewrites them; ``accept`` rewrites the
+acceptance.
+
+"Runs no git" holds for everything read before a row's own checks: the scope
+stop, the gate records and the design half. The rows of ``review`` and
+``accept`` compare the working tree with the trees the tests and the reviews
+ran on, which only git can write (``workspace.write_tree``): they ask it only
+after the stop was found absent, and still write nothing a later stage reads.
+The round a ``review`` would run is computed here as the design round is
+(:func:`code_round`), and handed to the handler, so the cap it was refused
+at and the iteration it records cannot differ.
 """
 
 from __future__ import annotations
@@ -40,29 +52,31 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Union
 
+from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, host, pipeline, review_tests, round_state
+from . import home_state, host, pipeline, review_tests, round_state, units_merge
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import questions as questions_mod
+from . import units as units_mod
 from . import workspace as ws
 from .config import LoadedConfig
 from .config_policy import project_ignored_warnings
 from .config_trust import TESTS, TESTS_COMMANDS
-from .review_common import TRIAGE_STATUSES
-from .review_consolidation import next_iteration, unresolved_blocking
+from .review_common import TRIAGE_STATUSES, accepted_findings
+from .review_consolidation import next_iteration, review_lineage, unresolved_blocking
 from .review_snapshot import ReviewError, design_digest, snapshot_stamp
 
 #: Exit codes a refusal carries (T2 plan, command table).
 EXIT_REFUSED = 2
 EXIT_SCOPE_STOP = 10
 
-#: The stages this module gates in PR 1 (``pipeline.TABLE``'s gate rows).
+#: The stages this module gates (``pipeline.TABLE``'s gate rows).
 STAGES = pipeline.GATES
 
 #: The human gates: refused while a role run is live, or from a role's environment.
-HUMAN_GATES = ("design_approve", "stop_clear")
+HUMAN_GATES = ("design_approve", "accept", "stop_clear")
 
 #: Where ``start`` keeps the request the workflow answers.
 REQUEST_FILE = "request.md"
@@ -114,7 +128,11 @@ def scope_stop_refusal(workspace: ws.Workspace, store: home_state.Store) -> Opti
 
 
 #: The gate record each gate command rewrites, which its own check leaves out.
-REWRITES: Mapping[str, str] = {"design_approve": approval_mod.STAGE, "test": TEST_EVENTS}
+REWRITES: Mapping[str, str] = {
+    "design_approve": approval_mod.STAGE,
+    "test": TEST_EVENTS,
+    "accept": acceptance_mod.STAGE,
+}
 
 
 def recorded_tests(state: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -650,6 +668,325 @@ def _stop_clear(
     return human_gate_refusal(store, args.get("note"), env)
 
 
+# --------------------------------------------------------------------------- the code half
+
+
+def code_report(workspace: ws.Workspace) -> Dict[str, Any]:
+    """The code review's consolidated report, or ``{}`` when no round has one."""
+    data = ws.read_json(workspace.consolidated_json_path, {}) or {}
+    return data if isinstance(data, dict) else {}
+
+
+def _approved_refusal(workspace: ws.Workspace, state: Dict[str, Any], what: str) -> Optional[Refusal]:
+    """Exit 5 unless the approval covers this plan, this design round and these answers."""
+    info = approval_mod.current(workspace, True, asking=True, state=state)
+    if info["state"] == "approved":
+        return None
+    reason = info.get("stale_reason")
+    shown = "%s, %s" % (info["state"], reason) if reason else str(info["state"])
+    return Refusal(
+        approval_mod.EXIT_APPROVAL_REQUIRED,
+        "%s: the plan is not approved (%s): show the plan to the human and record their yes with "
+        '`design approve --note "<their words>"`' % (what, shown),
+    )
+
+
+def _plan_units(workspace: ws.Workspace) -> "tuple[str, List[units_mod.Unit], str]":
+    """The plan's sha256, its units, and why they cannot be read ("" when they can)."""
+    plan_text, digest = approval_mod.read_plan(workspace)
+    try:
+        return digest, units_mod.parse(plan_text), ""
+    except units_mod.UnitsError as exc:
+        return digest, [], str(exc)
+
+
+def conflicted_units(workspace: ws.Workspace, plan_sha256: str) -> Dict[str, Dict[str, Any]]:
+    """The unit records of this plan whose merge left conflicts (``implement --continue``'s)."""
+    entries = units_mod.records(units_mod.load_state(workspace), plan_sha256)
+    return {name: r for name, r in entries.items() if r.get("status") == units_mod.CONFLICTED}
+
+
+def markers_left(workspace: ws.Workspace, name: str, record: Dict[str, Any]) -> List[str]:
+    """The files of unit ``name``'s conflicts (1.x ``units merge``'s record) that still hold its markers."""
+    recorded = record.get("conflicts")
+    paths = [str(path) for path in (recorded if isinstance(recorded, list) else []) if isinstance(path, str)]
+    return units_merge.markers_left(workspace.root, name, paths)
+
+
+def _implement_run(
+    workspace: ws.Workspace, state: Dict[str, Any], args: Mapping[str, Any]
+) -> Optional[Refusal]:
+    """``implement``'s rows that read the workflow alone (the platform's are the handler's, 4d)."""
+    refusal = _approved_refusal(workspace, state, "refusing to implement")
+    if refusal:
+        return refusal
+    unit = args.get("unit")
+    if not unit and not args.get("continue"):
+        return None
+    digest, found, problem = _plan_units(workspace)
+    if problem:
+        return Refusal(EXIT_REFUSED, "the plan's units cannot be read: %s" % problem)
+    if unit and unit not in [u.name for u in found]:
+        return Refusal(EXIT_REFUSED, "--unit %s: the plan has no such unit under ## Units" % unit)
+    if args.get("continue"):
+        conflicted = conflicted_units(workspace, digest)
+        if not conflicted:
+            return Refusal(EXIT_REFUSED, "nothing to continue: no unit of this plan has merge conflicts")
+        left = [path for name, record in conflicted.items() for path in markers_left(workspace, name, record)]
+        if left:
+            return Refusal(
+                units_mod.EXIT_CONFLICTS,
+                "conflict markers are still in %s: resolve them, then `implement --continue`"
+                % ", ".join(left),
+            )
+    return None
+
+
+def _unit_run(
+    workspace: ws.Workspace, state: Dict[str, Any], store: home_state.Store, args: Mapping[str, Any]
+) -> Optional[Refusal]:
+    """A unit's worker, asked again before it runs: the approval, and no stop on its batch."""
+    refusal = _approved_refusal(workspace, state, "refusing to run the unit")
+    if refusal:
+        return refusal
+    batch = str(args.get("batch") or "")
+    if not batch or not args.get("unit"):
+        return Refusal(EXIT_REFUSED, "a unit worker names its unit and its batch")
+    try:
+        stopped = home_state.batch_stopped(store, batch)
+    except home_state.HomeStateError as exc:
+        return Refusal(EXIT_REFUSED, str(exc))
+    if stopped is not None:
+        return Refusal(
+            EXIT_SCOPE_STOP, "the unit's batch is stopped (%s): nothing runs" % stopped.get("kind")
+        )
+    return None
+
+
+class CodeRound(NamedTuple):
+    """The code round ``review`` would run now, as its row and its handler both count it."""
+
+    iteration: int
+    #: The highest round this one may be (``review_loop.round_cap``).
+    cap: int
+    lineage: str
+    #: The working tree as a git tree: the one the tests passed on.
+    tree: str
+    #: Whether the snapshot takes the whole change for ``review.whole_change_recheck``.
+    recheck: bool
+    #: Whether ``review.incremental_rounds`` lets the snapshot narrow to the fix.
+    incremental: bool
+
+
+def code_round(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, Any], tree: str) -> CodeRound:
+    """The round ``review`` would run on ``tree``, before any snapshot is taken.
+
+    The same tree as the round the report holds is that round again (a
+    retry, say after every reviewer failed): its iteration. Any other is the
+    next one, or the first of a new review (``review_lineage``). The spare
+    whole-change round is ``round_state.recheck_next``'s, asked of the report
+    and snapshot still on disk, as 1.x asked it before taking the snapshot.
+    """
+    book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
+    lineage = review_lineage(workspace, book.workflow_id())
+    snapshot = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
+    same = bool(tree) and str((snapshot or {}).get("tested_tree") or "") == tree
+    sha = str((snapshot or {}).get("sha256") or "") if same else ""
+    iteration = next_iteration(workspace, lineage, sha)
+    incremental = bool(loaded.review_settings().get("incremental_rounds", True))
+    recheck = incremental and round_state.recheck_next(loaded, workspace, None, lineage)
+    cap = loaded.code_max_iterations() + (1 if recheck and loaded.whole_change_recheck() else 0)
+    return CodeRound(iteration, cap, lineage, tree, recheck, incremental)
+
+
+def _tests_on(workspace: ws.Workspace, tree: str, what: str) -> Optional[Refusal]:
+    """Exit 2 unless the last test recorded on ``tree`` passed (``review_tests.tested_status``)."""
+    status = review_tests.tested_status(workspace, tree)
+    if status == "ok":
+        return None
+    if status:
+        return Refusal(
+            EXIT_REFUSED, "%s: the last test on the current tree failed: fix it, then `test`" % what
+        )
+    return Refusal(
+        EXIT_REFUSED,
+        "%s: no test passed on the current tree: run `test` on it first (a change since the "
+        "last test needs a test of its own)" % what,
+    )
+
+
+def _review_run(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]
+) -> Union[Refusal, CodeRound]:
+    tree = ws.write_tree(workspace.root)
+    if not tree:
+        return Refusal(EXIT_REFUSED, "git could not record the working tree, so no test can vouch for it")
+    refusal = _tests_on(workspace, tree, "refusing to review")
+    if refusal:
+        return refusal
+    data = code_report(workspace)
+    unsettled = _unsettled(data)
+    if unsettled:
+        return Refusal(
+            EXIT_REFUSED,
+            "the previous code round has untriaged or needs-investigation findings (%s): triage them "
+            "first" % ", ".join(unsettled),
+        )
+    planned = code_round(workspace, loaded, data, tree)
+    if planned.iteration > planned.cap:
+        return Refusal(
+            ledger_mod.EXIT_BUDGET_EXHAUSTED,
+            "code review round cap reached: round %d of %d (review.code.max_iterations). The round that "
+            "reached the limit still gets its fix and re-test; only the re-review is refused."
+            % (planned.iteration, planned.cap),
+        )
+    spent = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data)).runtime_refusal()
+    if spent:
+        return Refusal(ledger_mod.EXIT_BUDGET_EXHAUSTED, "refusing to run the code review: %s" % spent)
+    return planned
+
+
+def _triage_code(workspace: ws.Workspace, args: Mapping[str, Any]) -> Optional[Refusal]:
+    """``triage`` without ``--design``: the code report's findings, as ``triage --design`` checks its own."""
+    data = code_report(workspace)
+    if not data.get("snapshot"):
+        return Refusal(EXIT_REFUSED, "no code round to triage: run `review` first")
+    status = args.get("status")
+    if status not in TRIAGE_STATUSES or status == "needs-triage":
+        return Refusal(EXIT_REFUSED, "--status must be accepted, rejected, duplicate or needs-investigation")
+    if status == "accepted" and not str(args.get("note") or "").strip():
+        return Refusal(EXIT_REFUSED, "an accepted finding needs --note: what the fix is to do about it")
+    ids = [str(i) for i in args.get("ids") or []]
+    if not ids:
+        return Refusal(EXIT_REFUSED, "name the finding(s) to triage")
+    known = {str(f.get("id")) for f in _findings(data)}
+    for finding_id in ids:
+        if finding_id.startswith("P"):
+            return Refusal(EXIT_REFUSED, "%s is a pre-existing note, not a finding of the round" % finding_id)
+        if finding_id not in known:
+            return Refusal(EXIT_REFUSED, "%s is not a finding of the latest code round" % finding_id)
+    return None
+
+
+def _events(state: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [e for e in state.get("events") or [] if isinstance(e, dict)]
+
+
+def _fix_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> Optional[Refusal]:
+    """``fix``'s rows that read the workflow alone (the platform's are the handler's, 4d)."""
+    data = code_report(workspace)
+    if not data.get("snapshot"):
+        return Refusal(EXIT_REFUSED, "no code round to fix: run `review` first")
+    unsettled = _unsettled(data)
+    if unsettled:
+        return Refusal(
+            EXIT_REFUSED,
+            "untriaged or needs-investigation findings (%s): triage them first" % ", ".join(unsettled),
+        )
+    if not accepted_findings(data) or round_state.fixed_since_last_round(_events(state)):
+        return Refusal(EXIT_REFUSED, "no open accepted finding: nothing to fix since the last round")
+    reasons = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data)).check("review_fixer")
+    if reasons:
+        return Refusal(ledger_mod.EXIT_BUDGET_EXHAUSTED, "budget spent: %s" % "; ".join(reasons))
+    return None
+
+
+def code_final_pass(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], data: Dict[str, Any]
+) -> Dict[str, Any]:
+    """``round_state.code_final_pass_from`` over this workflow's records, as 1.x ``review status`` read it.
+
+    The loop is decided on the report and the snapshot on disk; the fixer's
+    attempts left come from the ledger, read only.
+    """
+    book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
+    iteration = int(data.get("iteration", 0) or 0)
+    loop = round_state.code_loop_decision(
+        loaded, workspace.read_snapshot_meta(), data, iteration, loaded.code_max_iterations()
+    )
+    return round_state.code_final_pass_from(
+        _events(state),
+        loop.wanted,
+        budget_left=loop.budget_left,
+        fixer_left=book.remaining("review_fixer"),
+        accepted=bool(accepted_findings(data)),
+        finish=loop.finish,
+    )
+
+
+#: The relations of the accepted tree to the reviewed and tested trees that ``accept`` takes.
+ACCEPTED_RELATIONS = (acceptance_mod.SAME, acceptance_mod.ORCHESTRATOR_ONLY)
+
+
+class AcceptView(NamedTuple):
+    """What ``accept``'s row read, and the handler records as it is."""
+
+    tree: str
+    reviewed: Dict[str, Any]
+    tested: Dict[str, Any]
+    final_pass: Optional[str]
+
+
+def _accept(
+    workspace: ws.Workspace,
+    loaded: LoadedConfig,
+    state: Dict[str, Any],
+    store: home_state.Store,
+    args: Mapping[str, Any],
+    env: Optional[Mapping[str, str]],
+) -> Union[Refusal, AcceptView]:
+    """``accept``'s rows, in the command table's order, after the human-gate checks.
+
+    One reading the table leaves open is settled here: after the last
+    permitted round, the fix it still gets is re-tested and *not*
+    re-reviewed (``round_state``'s final pass ``done``), so the reviewed tree
+    is then allowed to differ; the tested tree never is.
+    """
+    refusal = human_gate_refusal(store, args.get("note"), env)
+    if refusal:
+        return refusal
+    data = code_report(workspace)
+    if not data.get("snapshot"):
+        return Refusal(EXIT_REFUSED, "nothing reviewed to accept: run `review` first")
+    unsettled = _unsettled(data)
+    if unsettled:
+        return Refusal(
+            EXIT_REFUSED,
+            "untriaged or needs-investigation findings (%s): triage them first" % ", ".join(unsettled),
+        )
+    final = code_final_pass(workspace, loaded, state, data).get("state")
+    if final in ("pending", "retest"):
+        step = "fix them" if final == "pending" else "run `test` on the fix"
+        return Refusal(EXIT_REFUSED, "the code final pass is %s: %s before accepting" % (final, step))
+    if final is None and accepted_findings(data) and not round_state.fixed_since_last_round(_events(state)):
+        return Refusal(EXIT_REFUSED, "accepted findings are not fixed: run `fix`, `test` and `review` first")
+    tested_events = review_tests.test_events(workspace)
+    if not tested_events or tested_events[-1].get("status") != "ok":
+        return Refusal(EXIT_REFUSED, "the last test did not pass: fix it and run `test` before accepting")
+    tree = acceptance_mod.working_tree(workspace.root)
+    if not tree:
+        return Refusal(EXIT_REFUSED, "git could not record the working tree")
+    dirty = acceptance_mod.dirty_submodules(workspace.root)
+    if dirty is None or dirty:
+        shown = ", ".join(dirty) if dirty else "git could not check them"
+        return Refusal(EXIT_REFUSED, "submodules have edits no tree records (%s): commit them first" % shown)
+    reviewed = acceptance_mod.reviewed_relation(workspace, tree)
+    tested = acceptance_mod.tested_relation(workspace, tree)
+    checks = [("tested", tested, acceptance_mod.TESTED_SUBJECT, acceptance_mod.TESTED_UNKNOWN)]
+    if final != "done":
+        checks.insert(
+            0, ("reviewed", reviewed, acceptance_mod.REVIEWED_SUBJECT, acceptance_mod.REVIEWED_UNKNOWN)
+        )
+    for label, relation, subject, unknown in checks:
+        if relation.get("state") not in ACCEPTED_RELATIONS:
+            return Refusal(
+                EXIT_REFUSED,
+                "the working tree is not the %s one: %s"
+                % (label, acceptance_mod.relation_text(relation, subject, unknown)),
+            )
+    return AcceptView(tree, reviewed, tested, final)
+
+
 def check(
     stage: str,
     workspace: ws.Workspace,
@@ -678,13 +1015,15 @@ def evaluate(
     store: home_state.Store,
     args: Optional[Mapping[str, Any]] = None,
     env: Optional[Mapping[str, str]] = None,
-) -> Union[Refusal, DesignRound, None]:
+) -> Union[Refusal, DesignRound, CodeRound, AcceptView, None]:
     """:func:`check`, with what the row checked when the stage may run.
 
     For ``design_review`` that is the :class:`DesignRound` the row counted
     and held to the cap and ``max_chars``: the handler runs that very round
     (``stage_context.cast_and_checked``) -- a second read could find another
-    plan, past the limits this one was checked against. None for the others.
+    plan, past the limits this one was checked against. For ``review`` the
+    :class:`CodeRound` the cap was checked on, and for ``accept`` the trees
+    and relations the row accepted (:class:`AcceptView`). None for the others.
     """
     if stage not in STAGES:
         raise ValueError("stage_gate does not know the stage %r" % stage)
@@ -716,6 +1055,18 @@ def evaluate(
         return _triage_design(workspace, args)
     if stage == "test":
         return _test_run(state)
+    if stage == "implement":
+        return _implement_run(workspace, state, args)
+    if stage == "unit":
+        return _unit_run(workspace, state, store, args)
+    if stage == "review":
+        return _review_run(workspace, loaded, state)
+    if stage == "triage":
+        return _triage_code(workspace, args)
+    if stage == "fix":
+        return _fix_run(workspace, loaded, state)
+    if stage == "accept":
+        return _accept(workspace, loaded, state, store, args, env)
     return None  # questions record and answer: only their own arguments are left to check
 
 

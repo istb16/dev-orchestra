@@ -9,9 +9,10 @@ still owed are unchanged: ``stage_gate`` reads them to allow or refuse
 cannot disagree.
 
 The functions are copied from 1.6.0's ``round_progress`` with their bodies
-byte-identical, but for ``capped_revision_from``, which 2.0 adds beside
-them, and the ``rewriting`` argument of ``design_final_pass_from``, which
-only ``design approve`` passes. The design half came with T2 PR 1; the code
+byte-identical, but for ``capped_revision_from`` and
+``fixed_since_last_round``, which 2.0 adds beside them, and the
+``rewriting`` argument of ``design_final_pass_from``, which only ``design
+approve`` passes. The design half came with T2 PR 1; the code
 half -- ``code_loop_decision``, ``recheck_next``, ``code_round_cap``,
 ``_code_final_pass`` and ``code_final_pass_from`` -- with PR 2, which
 ``review``, ``fix`` and ``accept`` read.
@@ -297,6 +298,16 @@ def _code_final_pass(
     else:
         state = "pending"
     return {"state": state, "pending": state == "pending"}
+
+
+def fixed_since_last_round(events: List[Dict[str, Any]]) -> bool:
+    """Whether a fixer run answered after the last code round that reviewed something.
+
+    2.0's, beside the copied rules: what ``fix`` and ``accept`` ask to tell
+    an accepted finding still open from one already fixed. The same reading
+    of the run log as :func:`code_final_pass_from`'s ``fixed_since``.
+    """
+    return _ran_since_last_round(events, "review", "review_fixer")[0]
 
 
 def code_final_pass_from(

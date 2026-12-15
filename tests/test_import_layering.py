@@ -91,8 +91,10 @@ _ALLOWED = {
     ("commands.py", "dispatch", ".stage_context"),
     ("commands.py", "dispatch", ".stages_design"),
     ("commands.py", "_status_or_jobs", ".status"),
-    # Only ``test`` and ``stop clear`` load the build stages.
+    # Only ``implement``, ``test``, ``fix`` and ``stop clear`` load the build stages,
+    # and only ``review``, code ``triage`` and ``accept`` the review stages.
     ("commands.py", "_build", ".stages_build"),
+    ("commands.py", "_review", ".stages_review"),
     # A single run never needs the stage handlers.
     ("worker.py", "main", ".stage_worker"),
     # Cycle: stage_worker imports stages_design.

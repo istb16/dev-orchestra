@@ -2,17 +2,21 @@
 
 ``status`` is the one read that answers "where is this workflow": the cast it
 runs from (or why it does not load), the stages done, the questions, the
-design rounds against their cap, the approval, the live runs and the scope
-stop. It reads; it never writes, so it can be asked at any time, by the
-conductor or the human, without changing what the next stage is let to do.
+design rounds against their cap, the approval, the code rounds with their
+final pass (``stage_gate.code_final_pass``, the one ``accept`` reads), the
+acceptance, the live runs and the scope stop. It reads; it never writes, so
+it can be asked at any time, by the conductor or the human, without changing
+what the next stage is let to do.
 
 ``jobs`` is 1.x ``cli_state``'s, with one change (T2 plan, 4b): a job a stage
 worker ran carries ``stage_exit``, the exit code its stage gave, and ``jobs
 wait`` exits with it. A detached ``design review`` at its cap therefore exits
-3 from ``jobs wait`` as it would in the foreground, and a detached ``questions
-ask`` that asked something exits 6. A job without one (none in PR 1, but a
-single run's) exits 0 or 1 by its status. A wait that ran out exits 4
-(``jobs.EXIT_STILL_RUNNING``) whatever else is true.
+3 from ``jobs wait`` as it would in the foreground, a detached ``questions
+ask`` that asked something exits 6, a detached ``implement`` exits 5 when the
+plan is no longer approved and 7 on merge conflicts, and any stage exits 10
+on a scope stop. A job without one (a single run's) exits 0 or 1 by its
+status. A wait that ran out exits 4 (``jobs.EXIT_STILL_RUNNING``) whatever
+else is true.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import home_state, stage_gate
@@ -35,7 +40,19 @@ EXIT_FAILED = 1
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
 
 #: The run-log stages ``status`` lists as done, in pipeline order.
-SHOWN_STAGES = ("start", "architect_questions", "architect", "design_review", approval_mod.STAGE)
+SHOWN_STAGES = (
+    "start",
+    "architect_questions",
+    "architect",
+    "design_review",
+    approval_mod.STAGE,
+    "implementer",
+    "test",
+    "review",
+    "review_fixer",
+    "re-test",
+    acceptance_mod.STAGE,
+)
 
 
 # --------------------------------------------------------------------------- status
@@ -71,6 +88,9 @@ def report(ctx: Context) -> Dict[str, Any]:
     unsettled = [
         str(f.get("id")) for f in findings if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
     ]
+    code = stage_gate.code_report(workspace)
+    code_findings = [f for f in code.get("findings") or [] if isinstance(f, dict)]
+    accepted = state.get(acceptance_mod.STAGE)
     info = questions_mod.current_for(loaded, workspace)
     stop = home_state.read_stop(ctx.store) if ctx.store is not None else None
     live = home_state.live_markers(ctx.store) if ctx.store is not None else []
@@ -106,6 +126,22 @@ def report(ctx: Context) -> Dict[str, Any]:
             ),
             "plan_sha256": design.digest or None,
         },
+        # The code half, as ``review``, ``fix`` and ``accept`` read it: the same
+        # final pass ``accept`` is refused or allowed by.
+        "code_review": {
+            "iteration": int(code.get("iteration", 0) or 0),
+            "max_iterations": loaded.code_max_iterations(),
+            "final_pass": stage_gate.code_final_pass(workspace, loaded, state, code).get("state")
+            if code.get("snapshot")
+            else None,
+            "unsettled": [
+                str(f.get("id"))
+                for f in code_findings
+                if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
+            ],
+            "accepted": [str(f.get("id")) for f in stage_gate.accepted_findings(code)],
+        },
+        "acceptance": {"tree": accepted.get("tree")} if isinstance(accepted, dict) else None,
         "live_runs": [{"stage": m.get("stage"), "pid": m.get("pid")} for m in live],
         "scope_stop": stop,
         "running_jobs": [{"id": j.get("id"), "stage": j.get("stage")} for j in running],
@@ -166,6 +202,18 @@ def render(data: Dict[str, Any]) -> List[str]:
     lines.append(line)
     a = data["approval"]
     lines.append("plan approval: %s (design.require_approval: %s)" % (a["state"], a["require_approval"]))
+    c = data["code_review"]
+    if c["iteration"]:
+        line = "code review: round %d of %d" % (c["iteration"], c["max_iterations"])
+        if c["final_pass"] and c["final_pass"] != "none":
+            line += ", final pass: %s" % c["final_pass"]
+        if c["unsettled"]:
+            line += "; to triage: %s" % ", ".join(c["unsettled"])
+        if c["accepted"]:
+            line += "; accepted: %s" % ", ".join(c["accepted"])
+        lines.append(line)
+    if data["acceptance"] is not None:
+        lines.append("accepted tree: %s" % str(data["acceptance"]["tree"] or "")[:12])
     for run in data["live_runs"]:
         lines.append("live run: %s (pid %s)" % (run["stage"], run["pid"]))
     if data["scope_stop"] is not None:

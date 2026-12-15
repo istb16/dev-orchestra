@@ -35,6 +35,13 @@ back before it and again after it:
 The CLI writes nothing to the workflow directory while a guarded run is
 running: a caller records its event only once :func:`guarded` has returned
 without a stop, so the digest taken before is the one expected after.
+
+A unit of ``implement``'s batch runs ``guarded(kind="unit")`` in its own
+worker and stops after its ref compare: its protected paths and its change
+set are its coordinator's to check, under the batch's lock, once every unit
+has ended with no stop flagged (:func:`check_units`). The coordinator charges
+each unit from the outcome its worker left in the 2.0 home
+(:func:`charge_writing`).
 """
 
 from __future__ import annotations
@@ -296,8 +303,16 @@ class Guarded(NamedTuple):
     value: Any
     #: The scope stop recorded (``home_state.record_stop``'s entry), or None.
     stop: Optional[Dict[str, Any]]
-    #: The paths the run changed, base tree to result tree; () after a stop.
+    #: The paths the run changed, base tree to result tree; () after a stop,
+    #: and always () for a unit, whose change set is its coordinator's to read.
     changed: Tuple[str, ...] = ()
+    #: A unit only: the batch's stop flag another unit set before this one's
+    #: compare, which it then never made. None otherwise.
+    elsewhere: Optional[Dict[str, Any]] = None
+    #: The base tree captured before the run (step 3).
+    base_tree: str = ""
+    #: The result tree written after it (step 5); "" after a stop, and for a unit.
+    result_tree: str = ""
 
 
 class _Before(NamedTuple):
@@ -410,10 +425,17 @@ def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] =
     return found
 
 
-def _own_job_files(workspace: ws.Workspace, batch: Optional[str]) -> List[str]:
-    """The files of this process's job, and of every job of ``batch``: written while they run."""
+def _own_job_files(
+    workspace: ws.Workspace, batch: Optional[str], store: Optional[home_state.Store] = None
+) -> List[str]:
+    """The files written while the run runs: this process's job's, every job of ``batch``'s,
+    and its coordinator's (``home_state.record_batch``), which may be a detached ``implement``."""
     directory = jobs_mod.jobs_dir(workspace)
-    me = os.getpid()
+    pids = {os.getpid()}
+    if batch and store is not None:
+        record = home_state.read_batch(store, batch) or {}
+        if isinstance(record.get("coordinator_pid"), int):
+            pids.add(int(record["coordinator_pid"]))
     stems: List[str] = []
     for path in ws.list_files(directory, ".json"):
         job = ws.read_json(path, None)
@@ -421,7 +443,7 @@ def _own_job_files(workspace: ws.Workspace, batch: Optional[str]) -> List[str]:
             continue
         run = job.get("stage_run")
         of_batch = batch is not None and isinstance(run, dict) and run.get("batch") == batch
-        if job.get("pid") == me or of_batch:
+        if job.get("pid") in pids or of_batch:
             stems.append(os.path.splitext(os.path.basename(path))[0])
     try:
         names = os.listdir(directory)
@@ -538,39 +560,67 @@ def _check(
     ignore: Sequence[str],
     links: Sequence[str],
     skip: Sequence[str],
-) -> "tuple[Optional[tuple[str, Any]], Tuple[str, ...]]":
-    """Step 5: the first hit as ``(kind, detail)``, or None and the change set.
+) -> "tuple[Optional[tuple[str, Any]], Tuple[str, ...], str]":
+    """Step 5: the first hit as ``(kind, detail)``, or None, the change set and the result tree.
 
     The checks that need no git come first, so a run that wrote where it must
     not is stopped before git reads the repository it wrote to; each git
     check runs only when every check before it passed.
     """
-    survivors = _survivors(value)
-    if survivors:
-        return ("survivor", survivors), ()
-    if workflow_digest(workspace, skip) != before.digest:
-        return ("workflow", "the workflow directory changed during the run"), ()
-    changed = _differences(before.protected, protected_baseline(workspace, cwd, before.hooks))
-    if changed:
-        return ("protected", changed), ()
+    hit = _check_without_git(workspace, cwd, before, value, skip)
+    if hit is not None:
+        return hit, (), ""
     moved = before.refs.compare(push_guard.RefState.capture(cwd), ignore)
     if moved:
-        return ("ref", list(moved)), ()
-    written = ws.write_tree_or_error(cwd, before.excludes)
+        return ("ref", list(moved)), (), ""
+    return result_check(workspace, cwd, before.tree, before.excludes, before.hooks, links)
+
+
+def _check_without_git(
+    workspace: ws.Workspace, cwd: str, before: _Before, value: Any, skip: Sequence[str]
+) -> "Optional[tuple[str, Any]]":
+    """Step 5's checks that need no git, in order: survivors, the workflow digest, the protected paths."""
+    survivors = _survivors(value)
+    if survivors:
+        return ("survivor", survivors)
+    if workflow_digest(workspace, skip) != before.digest:
+        return ("workflow", "the workflow directory changed during the run")
+    changed = _differences(before.protected, protected_baseline(workspace, cwd, before.hooks))
+    if changed:
+        return ("protected", changed)
+    return None
+
+
+def result_check(
+    workspace: ws.Workspace,
+    cwd: str,
+    base_tree: str,
+    excludes: Sequence[str],
+    hooks: Sequence[str],
+    links: Sequence[str],
+) -> "tuple[Optional[tuple[str, Any]], Tuple[str, ...], str]":
+    """The result tree of ``cwd`` against ``base_tree``: the deny-list and new links.
+
+    Returns the hit, or None, the change set and the result tree. The
+    guarded run's own last step, and what ``implement``'s coordinator runs
+    for each unit once every unit has ended (T2 plan, section 5): a unit
+    worker writes no tree after its run.
+    """
+    written = ws.write_tree_or_error(cwd, excludes)
     if not written.tree:
-        return ("denied", "the working tree could not be recorded after the run: %s" % written.error), ()
+        return ("denied", "the working tree could not be recorded after the run: %s" % written.error), (), ""
     try:
-        paths = units_merge.changed_paths(cwd, before.tree, written.tree, before.excludes)
+        paths = units_merge.changed_paths(cwd, base_tree, written.tree, excludes)
     except Exception as exc:  # a change set that cannot be read is a stop, never a pass
-        return ("denied", "the change set could not be read: %s" % exc), ()
-    denied = denied_paths(workspace, cwd, paths, before.hooks)
+        return ("denied", "the change set could not be read: %s" % exc), (), ""
+    denied = denied_paths(workspace, cwd, paths, hooks)
     if denied:
-        return ("denied", denied), ()
+        return ("denied", denied), (), ""
     exempt = set(links)
     linked = [p for p in paths if p not in exempt and _is_link(os.path.join(cwd, *p.split("/")))]
     if linked:
-        return ("denied", ["%s is a link" % p for p in linked]), ()
-    return None, tuple(paths)
+        return ("denied", ["%s is a link" % p for p in linked]), (), ""
+    return None, tuple(paths), written.tree
 
 
 def record_scope_stop(
@@ -647,9 +697,19 @@ def guarded(
     while the run runs (the test log). ``GuardError`` when the run is
     refused before it starts; after a stop the caller makes no git call and
     exits :data:`EXIT_SCOPE_STOP`.
+
+    A ``unit`` (T2 plan, section 5) names its ``batch``, and after its run
+    makes one git call at most: its own ref compare, under the batch's lock
+    and only while no other unit has set the batch's stop flag. A unit that
+    finds the flag set makes none, and returns it as ``elsewhere``; one whose
+    refs moved sets the flag before it lets the lock go. Its result tree, the
+    deny-list and the links are its coordinator's to check, once every unit
+    has ended.
     """
     if kind not in GUARDED_KINDS:
         raise ValueError("unknown guarded kind %r" % kind)
+    if kind == "unit" and not batch:
+        raise ValueError("a unit runs in a batch")
     if kind != "test":
         if provider is None or role is None:
             raise ValueError("a writing run names its provider and role")
@@ -657,11 +717,189 @@ def guarded(
         if problems:
             raise GuardError("; ".join(problems))
     with home_state.holding_live(store, stage, workspace.workflow):
-        own = [*_own_job_files(workspace, batch), *skip]
+        own = [*_own_job_files(workspace, batch, store), *skip]
+        existed = set(_job_dir_names(workspace))
         before = _capture(workspace, cwd, links, own)
         value = run()
-        hit, changed = _check(workspace, cwd, before, value, ignore, links, own)
-        if hit is None:
-            return Guarded(value, None, changed)
+        # A batch's other jobs are started, claimed and finished while this one
+        # runs: the files of theirs that were not there before are theirs, not a change.
+        late = [p for p in _own_job_files(workspace, batch, store) if os.path.basename(p) not in existed]
+        own = [*own, *late]
+        if kind == "unit":
+            hit, elsewhere = _check_unit(workspace, store, str(batch), cwd, before, value, ignore, own)
+            if elsewhere is not None:
+                return Guarded(value, None, (), elsewhere, before.tree)
+            if hit is None:
+                return Guarded(value, None, (), None, before.tree)
+        else:
+            hit, changed, result_tree = _check(workspace, cwd, before, value, ignore, links, own)
+            if hit is None:
+                return Guarded(value, None, changed, None, before.tree, result_tree)
         entry = record_scope_stop(workspace, store, hit[0], hit[1], batch)
-    return Guarded(value, entry)
+    return Guarded(value, entry, (), None, before.tree)
+
+
+def _job_dir_names(workspace: ws.Workspace) -> List[str]:
+    try:
+        return os.listdir(jobs_mod.jobs_dir(workspace))
+    except OSError:
+        return []
+
+
+def _check_unit(
+    workspace: ws.Workspace,
+    store: home_state.Store,
+    batch: str,
+    cwd: str,
+    before: _Before,
+    value: Any,
+    ignore: Sequence[str],
+    skip: Sequence[str],
+) -> "tuple[Optional[tuple[str, Any]], Optional[Dict[str, Any]]]":
+    """A unit's step 5: the checks without git, then its compare under the batch lock.
+
+    Returns ``(hit, elsewhere)``: the first hit, or the flag another unit set
+    first (and then no compare was made).
+    """
+    hit = _check_without_git(workspace, cwd, before, value, skip)
+    if hit is not None:
+        return hit, None
+    with home_state.batch_lock(store, batch) as directory:
+        flag = home_state.batch_stopped(store, batch)
+        if flag is not None:
+            return None, flag
+        moved = before.refs.compare(push_guard.RefState.capture(cwd), ignore)
+        if moved:
+            home_state.set_batch_stop_held(directory, batch, "ref", list(moved))
+            return ("ref", list(moved)), None
+    return None, None
+
+
+class UnitPlace(NamedTuple):
+    """Where a unit of a batch runs, as its coordinator took it before any unit started."""
+
+    name: str
+    cwd: str
+    #: The tree the unit started from (``units_run.claim``'s record).
+    base_tree: str
+    #: The names ``worktrees.create`` linked into its worktree.
+    links: Tuple[str, ...]
+    #: :func:`protected_baseline` of ``cwd``, before the batch started.
+    protected: Dict[str, str]
+
+
+def unit_place(
+    workspace: ws.Workspace, name: str, cwd: str, base_tree: str, links: Sequence[str], hooks: Sequence[str]
+) -> UnitPlace:
+    """A unit's place, with its protected baseline taken now (before its worker starts)."""
+    return UnitPlace(name, cwd, base_tree, tuple(links), protected_baseline(workspace, cwd, hooks))
+
+
+def repository_hooks(cwd: str) -> Tuple[str, ...]:
+    """The ``core.hooksPath`` directories configured for the repository of ``cwd``."""
+    return _hooks_of(push_guard.RefState.capture(cwd))
+
+
+def _tagged(name: str, detail: Any) -> Any:
+    if isinstance(detail, list):
+        return ["%s: %s" % (name, item) for item in detail]
+    return "%s: %s" % (name, detail)
+
+
+def check_units(
+    workspace: ws.Workspace,
+    store: home_state.Store,
+    batch: str,
+    places: Sequence[UnitPlace],
+    hooks: Sequence[str],
+) -> "tuple[Optional[Dict[str, Any]], Dict[str, tuple[Tuple[str, ...], str]]]":
+    """The coordinator's check of a batch whose every unit has ended (T2 plan, section 5).
+
+    Under the batch's lock, and only while its stop flag is clear: each
+    unit's protected paths against the baseline taken before the batch (no
+    git, so first, for every unit), then each one's result tree against the
+    deny-list and for new links. Returns the stop recorded -- or the one
+    already flagged -- and nothing else; or None and each unit's change set
+    and result tree. After a stop no git call is made.
+    """
+    hit: Optional["tuple[str, Any]"] = None
+    results: Dict[str, "tuple[Tuple[str, ...], str]"] = {}
+    with home_state.batch_lock(store, batch) as directory:
+        flag = home_state.batch_stopped(store, batch)
+        if flag is not None:
+            return flag, {}
+        for place in places:
+            changed = _differences(place.protected, protected_baseline(workspace, place.cwd, hooks))
+            if changed:
+                hit = ("protected", _tagged(place.name, changed))
+                break
+        if hit is None:
+            for place in places:
+                excludes = worktrees.excludes(workspace, list(place.links))
+                found, paths, tree = result_check(
+                    workspace, place.cwd, place.base_tree, excludes, hooks, place.links
+                )
+                if found is not None:
+                    hit = (found[0], _tagged(place.name, found[1]))
+                    break
+                results[place.name] = (paths, tree)
+        if hit is not None:
+            home_state.set_batch_stop_held(directory, batch, hit[0], hit[1])
+    if hit is not None:
+        return record_scope_stop(workspace, store, hit[0], hit[1]), {}
+    return None, results
+
+
+def run_summary(seat: Dict[str, Any], result: Optional[RunResult]) -> Dict[str, Any]:
+    """What a writing run's event and charge are made of, as plain JSON.
+
+    A unit worker writes it into its outcome in the home, since it may not
+    write the workflow directory; its coordinator charges it from there
+    (:func:`charge_writing`) once the batch has passed its checks.
+    """
+    usage = result.usage.to_dict() if result is not None and result.usage is not None else {}
+    summary: Dict[str, Any] = {
+        "provider": seat.get("provider"),
+        "model": result.resolved.display if result is not None and result.resolved else "",
+        "duration_seconds": round(result.duration, 2) if result is not None else 0.0,
+        "suspended_seconds": float(result.suspended or 0.0) if result is not None else 0.0,
+        "invoked": bool(result.invoked) if result is not None else False,
+        "usage": usage,
+    }
+    if result is not None and not result.ok:
+        lines = (result.stderr or result.stdout or "").strip().splitlines()
+        summary["error"] = lines[-1] if lines else "exit code %s" % result.exit_code
+    return summary
+
+
+def charge_writing(
+    workspace: ws.Workspace,
+    loaded: LoadedConfig,
+    event_stage: str,
+    summary: Dict[str, Any],
+    status: str,
+    fields: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Record a writing run that passed its guard: its cost, its runtime, then its event.
+
+    ``summary`` is :func:`run_summary`'s. Written only now, after
+    :func:`guarded` returned without a stop: the ledger lives in
+    ``state.json``, which the CLI does not write while a guarded run runs.
+    The in-flight entry is opened and closed here at once, so the run's
+    measured time, less its sleep, is charged as any run's is.
+    """
+    book = _book(workspace, loaded)
+    usage = summary.get("usage") if isinstance(summary.get("usage"), dict) else {}
+    if summary.get("invoked"):
+        book.record_usage(event_stage, dict(usage or {}), str(summary.get("provider") or ""))
+    detail = {key: value for key, value in summary.items() if key != "suspended_seconds"}
+    detail.update(fields)
+    suspended = float(summary.get("suspended_seconds") or 0.0)
+    charged = max(float(summary.get("duration_seconds") or 0.0) - suspended, 0.0)
+    token = book.begin(event_stage, {"provider": summary.get("provider")})
+    return book.end(token, status, detail, charged_seconds=charged, suspended_seconds=suspended)
+
+
+def cancel_batch(workspace: ws.Workspace, batch: str) -> List[str]:
+    """Signal every unfinished job of ``batch`` but this process's own to stop (``jobs.cancel``)."""
+    return _cancel_batch(workspace, batch)

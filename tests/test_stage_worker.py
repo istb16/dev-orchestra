@@ -215,11 +215,11 @@ class TestRefusals(StageWorkerCase):
         self.assert_refused(job, "bad stage worker arguments")
 
     def test_a_stage_that_does_not_run_detached(self):
-        """F30: ``--stage implement``, though the job's own argv says so, is refused."""
+        """F30: ``--stage accept``, though the job's own argv says so, is refused."""
         job = self.detach("questions", "ask")
-        argv = [worker.COMMAND, worker.STAGE_FLAG, "implement", *job["command"][3:]]
+        argv = [worker.COMMAND, worker.STAGE_FLAG, "accept", *job["command"][3:]]
         self.edit_job(job, command=argv)
-        self.assert_refused(dict(job, command=argv), "'implement' is not a stage that runs detached")
+        self.assert_refused(dict(job, command=argv), "'accept' is not a stage that runs detached")
 
 
 class TestHowTheStageEnded(StageWorkerCase):

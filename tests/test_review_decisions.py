@@ -6,19 +6,23 @@ fenced and capped. With none of them the prompt is the one it always was.
 
 Ported from 1.6.0 with ``review_decisions`` (T2 PR 2): the module's own
 classes. ``PlanSectionTest``, ``ParseStampTest`` and ``FanoutWiringTest``
-stay where they moved; the two wiring tests that drive 1.x's ``review run``
-come back retargeted to 2.0's ``review`` with the code stages.
+stay where they moved; the two wiring tests that drove 1.x's ``review run``
+come back retargeted to 2.0's ``review`` and ``design review``.
 """
 
 from __future__ import annotations
 
 import os
+from typing import List
 from unittest import mock
 
-from helpers import IsolatedCase
+from helpers import IsolatedCase, run_cli
+from test_review import capture_prompts
+from test_stages_review import ReviewCase
 
 from orchestra import questions as questions_mod
 from orchestra import review as review_mod
+from orchestra import stages_review
 from orchestra import workspace as ws
 from orchestra.review_common import (
     CODE_DECISIONS_PLAN_LABEL,
@@ -61,6 +65,9 @@ Still part of Decisions.
 """
 
 HEAD = CODE_DECISIONS_SECTION.split("{parts}")[0].split("\n\n")[0]
+#: A line only the code round's section has; a design round's own decisions
+#: section shares its heading.
+CODE_INTRO = "Decided before or during this change."
 
 
 def reviewer(reviewer_id="r1"):
@@ -540,3 +547,105 @@ class RealStateTest(IsolatedCase):
         asked = [{"topic": "Retries", "question": "How many retries?", "options": [], "recommended": None}]
         questions_mod.record(self.workspace, asked, "orchestrator")
         self.assertEqual(render_code_decisions(self.workspace, LINEAGE, self.meta), "")
+
+
+def _finding_reply(problem: str) -> str:
+    return (
+        "## Finding\n- Severity: medium\n- File: src/app.py\n- Line: 1\n- Category: correctness\n"
+        "- Problem: %s\n- Impact: none\n- Evidence: print\n- Fix: read it from config\n" % problem
+    )
+
+
+class ReviewRunWiringTest(ReviewCase):
+    """``review`` builds the section once and every code seat's prompt ends with it (1.x ``review run``)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.prompts = capture_prompts(self)
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+
+    def code_prompts(self) -> List[str]:
+        """The review seats' prompts: every seat of a round runs as ``code_reviewer``."""
+        return [p for p in self.prompts if "\n## Output\n" in p]
+
+    def round(self) -> None:
+        self.change(text="print('round %d')\n" % len(self.events("review")))
+        self.run_tests()
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(self.code_prompts()), len(self.review_seats()))
+
+    def test_code_round_carries_the_plan(self):
+        ws.write_text(self.workspace().plan_path, "# Plan\n\n## Decisions\n\n- CODE-PLAN-DECISION\n")
+        self.round()
+        for prompt in self.code_prompts():
+            self.assertIn(CODE_INTRO, prompt)
+            self.assertIn(CODE_DECISIONS_PLAN_LABEL.format(sections="plan.md#Decisions"), prompt)
+            self.assertIn("- CODE-PLAN-DECISION", prompt)
+            self.assertLess(prompt.index(CODE_INTRO), prompt.index("\n## Output\n"))
+
+    def test_a_rejection_reaches_the_next_round(self):
+        """Consolidated, triaged and archived for real: the next round's prompt lists the rejection."""
+        problem = "INTEGRATION-PROBLEM the value is hard-coded"
+        self.reply("code_reviewer", _finding_reply(problem))
+        self.round()
+        (entry,) = self.report()["findings"]
+        code, _, err = run_cli(
+            "triage", str(entry["id"]), "--status", "rejected", "--note", "INTEGRATION-NOTE"
+        )
+        self.assertEqual(code, 0, err)
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        del self.prompts[:]
+        self.round()
+        expected = "- src/app.py:1 -- %s -- INTEGRATION-NOTE" % problem
+        seat_ids = [str(r) for r in entry["reported_by"]]
+        for prompt in self.code_prompts():
+            self.assertIn(CODE_DECISIONS_REJECTED_LABEL, prompt)
+            (line,) = [item for item in prompt.splitlines() if item.startswith("- src/app.py:1 -- ")]
+            self.assertEqual(line, expected)
+            for seat_id in seat_ids:
+                self.assertNotIn(seat_id, line)
+
+    def test_answered_questions_reach_the_prompt(self):
+        asked = [
+            {"topic": "Storage", "question": "Which store?", "options": [], "recommended": None},
+            {"topic": "Retries", "question": "How many retries?", "options": [], "recommended": None},
+        ]
+        ids = questions_mod.record(self.workspace(), asked, "orchestrator")["ids"]
+        questions_mod.answer(self.workspace(), [ids[0]], "text", text="RUN-ANSWER use SQLite")
+        self.round()
+        for prompt in self.code_prompts():
+            self.assertIn(CODE_DECISIONS_USER_LABEL, prompt)
+            self.assertIn("- Answer: RUN-ANSWER use SQLite", prompt)
+            self.assertNotIn("How many retries?", prompt)
+
+    def test_code_round_without_any_has_none(self):
+        self.round()
+        for prompt in self.code_prompts():
+            self.assertNotIn("Decisions already made", prompt)
+
+
+class DesignRunWiringTest(ReviewCase):
+    """A design round never gets the code round's section, whatever there is to put in it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.prompts = capture_prompts(self)
+        self.reply("questioner", "No questions.\n")
+        self.reply("architect", "# Plan\n\n## Goal\nDo it.\n\n## Risks\n\n- DESIGN-PLAN-RISK\n")
+        self.reply("design_reviewer", "NO_FINDINGS\n")
+
+    def test_design_round_has_no_code_section(self):
+        code, out, err = run_cli("design")
+        self.assertEqual(code, 0, out + err)
+        del self.prompts[:]
+        with mock.patch.object(
+            stages_review, "render_code_decisions", return_value="## Decisions already made\n\nLEAK"
+        ):
+            code, out, err = run_cli("design", "review")
+        self.assertEqual(code, 0, out + err)
+        self.assertTrue(self.prompts)
+        for prompt in self.prompts:
+            self.assertNotIn(CODE_INTRO, prompt)
+            self.assertNotIn("LEAK", prompt)
+            self.assertNotIn("From the plan (", prompt)

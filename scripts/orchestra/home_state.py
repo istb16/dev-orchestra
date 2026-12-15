@@ -346,12 +346,22 @@ def set_batch_stop(store: Store, batch: str, kind: str, detail: Any) -> Dict[str
     merges anything, so one run's stop holds back the others' results.
     """
     with batch_lock(store, batch) as directory:
-        path = os.path.join(directory, BATCH_STOP)
-        existing = _read(path)
-        if existing is not None:
-            return existing
-        entry = {"schema": SCHEMA, "batch": batch, "kind": kind, "detail": detail, "at": ws.utcnow()}
-        ws.write_json(path, entry)
+        return set_batch_stop_held(directory, batch, kind, detail)
+
+
+def set_batch_stop_held(directory: str, batch: str, kind: str, detail: Any) -> Dict[str, Any]:
+    """:func:`set_batch_stop` for a caller already holding the batch's lock (``directory`` is its).
+
+    The lock is not re-entrant: a unit that finds its own refs moved while it
+    holds the lock for its compare sets the flag through this, before it lets
+    the lock go, so no other unit's compare can come between the two.
+    """
+    path = os.path.join(directory, BATCH_STOP)
+    existing = _read(path)
+    if existing is not None:
+        return existing
+    entry = {"schema": SCHEMA, "batch": batch, "kind": kind, "detail": detail, "at": ws.utcnow()}
+    ws.write_json(path, entry)
     return entry
 
 
@@ -361,6 +371,57 @@ def batch_stopped(store: Store, batch: str) -> Optional[Dict[str, Any]]:
     if not os.path.lexists(path):
         return None
     return _read(path) or {"kind": "unreadable", "detail": "%s cannot be read" % path}
+
+
+#: The batch's own record: who coordinates it, and its units.
+BATCH_RECORD = "batch.json"
+
+
+def record_batch(store: Store, batch: str, workflow: str, units: Sequence[str]) -> Dict[str, Any]:
+    """Write ``batch``'s record: the coordinating process (this one), the workflow, its units.
+
+    A unit's guarded run leaves the coordinator's job files out of its
+    workflow digest by this pid: the coordinator may be a detached
+    ``implement`` job whose activity is written while the units run.
+    """
+    entry = {
+        "schema": SCHEMA,
+        "batch": batch,
+        "workflow": workflow,
+        "coordinator_pid": os.getpid(),
+        "units": list(units),
+        "at": ws.utcnow(),
+    }
+    with batch_lock(store, batch) as directory:
+        ws.write_json(os.path.join(directory, BATCH_RECORD), entry)
+    return entry
+
+
+def read_batch(store: Store, batch: str) -> Optional[Dict[str, Any]]:
+    """``batch``'s record, or None."""
+    return _read(os.path.join(store.batch_dir(batch), BATCH_RECORD))
+
+
+def _unit_outcome_path(store: Store, batch: str, unit: str) -> str:
+    """``batches/<batch>/units/<unit>.json``: apart from the flag and the record (a unit may be "stop")."""
+    return os.path.join(store.batch_dir(batch), "units", "%s.json" % _safe(unit))
+
+
+def write_unit_outcome(store: Store, batch: str, unit: str, outcome: Dict[str, Any]) -> None:
+    """A unit worker's outcome (ok, stop kind, charges), where the coordinator reads it.
+
+    In the home and not in ``units.json``: the CLI writes nothing to the
+    workflow directory while another unit of the batch may still be running.
+    """
+    path = _unit_outcome_path(store, batch, unit)
+    with batch_lock(store, batch):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        ws.write_json(path, dict(outcome, unit=unit, at=ws.utcnow()))
+
+
+def read_unit_outcome(store: Store, batch: str, unit: str) -> Optional[Dict[str, Any]]:
+    """The outcome a unit worker wrote, or None when it wrote none (it died, or was cancelled)."""
+    return _read(_unit_outcome_path(store, batch, unit))
 
 
 # --------------------------------------------------------------------------- live markers
