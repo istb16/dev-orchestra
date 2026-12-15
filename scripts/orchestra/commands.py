@@ -200,6 +200,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         out("%s %s" % (PROGRAM, __version__))
         return EXIT_OK
     if argv and argv[0] == WORKER_COMMAND:
+        # lazy: the worker loads no stage and no argument parser
         from . import worker
 
         return worker.main(argv)
@@ -238,6 +239,7 @@ def dispatch(args: argparse.Namespace) -> int:
         err(CODE_TRIAGE_REFUSAL)
         return EXIT_REFUSED
 
+    # lazy: ``hosts`` and the refusals above load no workflow
     from . import stage_context
 
     read_only = command in ("status", "jobs") or (command == "questions" and args.questions_command == "show")
@@ -251,6 +253,7 @@ def dispatch(args: argparse.Namespace) -> int:
     if command in ("status", "jobs"):
         return _status_or_jobs(ctx, args)
 
+    # lazy: ``status`` and ``jobs`` load no stage module
     from . import stages_design as stages
 
     if command == "start":
@@ -279,6 +282,7 @@ def dispatch(args: argparse.Namespace) -> int:
 
 def _status_or_jobs(ctx: Any, args: argparse.Namespace) -> int:
     """``status`` and ``jobs *``: read-only, so no stage module is loaded for them."""
+    # lazy: only these two commands read it
     from . import status as status_mod
 
     if args.command == "status":

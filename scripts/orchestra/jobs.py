@@ -244,7 +244,9 @@ def trusted_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str
         return None
     expected = output_path(workspace, job_id)
     recorded = str(job.get("output_file") or "")
-    if os.path.normcase(os.path.abspath(recorded)) != os.path.normcase(os.path.abspath(expected)):
+    # Compared resolved: the record and this reader may spell the workspace
+    # differently (macOS /var and /private/var, a Windows 8.3 name).
+    if os.path.normcase(os.path.realpath(recorded)) != os.path.normcase(os.path.realpath(expected)):
         return None
     real_dir = os.path.normcase(os.path.realpath(jobs_dir(workspace)))
     own_dir = os.path.normcase(os.path.join(os.path.realpath(workspace.dir), "jobs"))

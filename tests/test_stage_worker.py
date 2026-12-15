@@ -37,12 +37,15 @@ PLAN = "# Plan\n\n## Proposed Change\nAdd a column.\n"
 
 
 class _Spawned:
-    """Stands in for the worker process ``jobs.start`` spawns; starts nothing."""
+    """Stands in for the worker process ``jobs.start`` spawns; starts nothing.
 
-    pid = 4242
+    Its pid is this process's own, which is alive and is where the worker then
+    runs: a made-up pid is gone on most machines, and the job would be read
+    back as abandoned before the worker ever saw it.
+    """
 
     def __init__(self, command: List[str], **_: Any) -> None:
-        pass
+        self.pid = os.getpid()
 
 
 class StageWorkerCase(CliCase):
