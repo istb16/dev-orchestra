@@ -10,7 +10,8 @@ cannot disagree.
 
 The functions are copied from 1.6.0's ``round_progress`` with their bodies
 byte-identical, but for ``capped_revision_from``, which 2.0 adds beside
-them. This is the design half (T2 PR 1); the code half --
+them, and the ``rewriting`` argument of ``design_final_pass_from``, which
+only ``design approve`` passes. This is the design half (T2 PR 1); the code half --
 ``code_loop_decision``, ``recheck_next``, ``code_round_cap``,
 ``_code_final_pass`` and ``code_final_pass_from`` -- comes with the code
 stages (PR 2).
@@ -139,6 +140,7 @@ def capped_revision_from(
     of_current_plan: Optional[bool],
     approval: Dict[str, Any],
     wrote_plan: Callable[[Dict[str, Any]], bool],
+    rewriting: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """The ``done`` final pass of a revision after the last permitted round; None when it is not one.
 
@@ -149,10 +151,13 @@ def capped_revision_from(
     one revision when the round reached the limit, the plan is not the one it
     reviewed (or an architect run saved a plan since it), and the plan is
     neither approved nor built on yet -- the same tests as ``done`` above.
+    ``rewriting`` (``design approve``, which writes the approval again)
+    skips only the "already approved" exit.
     """
     if iteration < max_iterations:
         return None
-    if approved_as_recorded(approval) or approval_mod.implemented_since_plan(workspace, events):
+    approved = approved_as_recorded(approval) and not rewriting
+    if approved or approval_mod.implemented_since_plan(workspace, events):
         return None
     ran_since = _ran_since_last_round(events, "design_review", "architect", counts=wrote_plan)[0]
     if not (of_current_plan is False or ran_since or of_current_plan is None):
@@ -173,13 +178,16 @@ def design_final_pass_from(
     architect_left: Optional[int],
     accepted: bool,
     wrote_plan: Callable[[Dict[str, Any]], bool],
+    rewriting: bool = False,
 ) -> Dict[str, Any]:
     """``_design_final_pass`` from the run log and the approval record.
 
     ``events`` and ``architect_left`` are the caller's: ``status`` reads them
     after clearing stalls and from its budget summary, ``review status`` from
     the run log as it is and from the ledger. ``wrote_plan`` says which
-    architect runs revised the plan.
+    architect runs revised the plan. ``rewriting`` (2.0's ``design
+    approve``, which writes the approval again) skips only the ``approved``
+    exit: the approval it is rewriting is no reason to refuse it.
     """
     return _design_final_pass(
         blocking,
@@ -188,7 +196,7 @@ def design_final_pass_from(
         of_current_plan=of_current_plan,
         ran_since=_ran_since_last_round(events, "design_review", "architect", counts=wrote_plan)[0],
         architect_left=architect_left,
-        approved=approved_as_recorded(approval),
+        approved=approved_as_recorded(approval) and not rewriting,
         implemented=approval_mod.implemented_since_plan(workspace, events),
         accepted=accepted,
     )

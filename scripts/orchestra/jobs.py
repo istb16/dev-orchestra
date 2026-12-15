@@ -19,6 +19,7 @@ terminal, a later session, or a supervisor.
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -255,11 +256,70 @@ def trusted_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str
 
 
 def read_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
-    """A job's output: "" when the record names none; None when :func:`trusted_output` refuses it."""
+    """A job's output: "" when the record names none or it is not there yet; None when refused.
+
+    Refused by :func:`trusted_output`, or by what the one open finds
+    (:func:`_read_own_output`): the check of the path and the read are not
+    two steps a swapped file could slip between.
+    """
     if not job.get("output_file"):
         return ""
     path = trusted_output(workspace, job)
-    return None if path is None else ws.read_text(path)
+    return None if path is None else _read_own_output(path)
+
+
+#: Opens of an output file a refused open is retried for (a rename in progress on Windows).
+_OPEN_ATTEMPTS = 6
+
+
+def _read_own_output(path: str) -> Optional[str]:
+    """The text of the output file at ``path``, read from one open; None when it is not one.
+
+    Opened without following a link where the platform can (``O_NOFOLLOW``)
+    and without blocking on a FIFO, then judged by the handle itself: a
+    regular file with one link only -- a hard link to a file elsewhere passes
+    every check of its path -- and the very file the path names now, not a
+    link, so a swap after :func:`trusted_output` looked is refused too. ""
+    when there is no file yet.
+    """
+    flags = (
+        os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    )
+    fd = -1
+    for attempt in range(_OPEN_ATTEMPTS):
+        try:
+            fd = os.open(path, flags)
+            break
+        except FileNotFoundError:
+            return ""
+        except PermissionError:
+            # On Windows, usually the worker's rename of the file in progress.
+            if attempt == _OPEN_ATTEMPTS - 1:
+                return None
+            time.sleep(0.02 * (attempt + 1))
+        except OSError:  # a link under O_NOFOLLOW, a directory
+            return None
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            return None
+        try:
+            named = os.lstat(path)
+        except OSError:
+            return None
+        if stat.S_ISLNK(named.st_mode) or (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
+            return None
+        chunks: List[bytes] = []
+        while True:
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors="replace")
 
 
 def new_job_id(stage: str) -> str:
@@ -724,20 +784,44 @@ def user_forced(job_file: str) -> bool:
     return isinstance(job, dict) and bool(job.get("force"))
 
 
+#: What a finished job's record says when its output was not written.
+OUTPUT_REFUSED = "the output was not written: the job record no longer names the job's own output file"
+
+
 def finish(
-    job_file: str, status: str, output: str = "", error: str = "", detail: Optional[Dict[str, Any]] = None
+    job_file: str,
+    status: str,
+    output: str = "",
+    error: str = "",
+    detail: Optional[Dict[str, Any]] = None,
+    *,
+    workspace: ws.Workspace,
 ) -> None:
-    """Called by the worker: record the outcome, whatever happened."""
+    """Called by the worker: record the outcome, whatever happened.
+
+    ``workspace`` is the one the worker checked the job file against. The
+    output goes only where :func:`trusted_output` says, judged on the record
+    as it is now, under the lock: the record is a file a role running during
+    the job can write, and the path it named at the start is no promise about
+    the path it names at the end. A record that no longer names the job's own
+    output file keeps its status, gets :data:`OUTPUT_REFUSED` as (or added to)
+    its error, and nothing is written.
+    """
 
     def finished(job: Dict[str, Any]) -> None:
         job["status"] = status
         job["finished_at"] = ws.utcnow()
-        if error:
-            job["error"] = error
+        said = error
         if detail:
             job.update(detail)
-        if output and job.get("output_file"):
-            ws.write_text(str(job["output_file"]), output)
+        if output:
+            target = trusted_output(workspace, job)
+            if target is None:
+                said = "%s; %s" % (said, OUTPUT_REFUSED) if said else OUTPUT_REFUSED
+            else:
+                ws.write_text(target, output)
+        if said:
+            job["error"] = said
 
     update(job_file, finished)
 

@@ -84,11 +84,69 @@ class TestReadingAJobsOutput(JobCase):
     def test_an_id_that_is_not_one_path_step_is_refused(self):
         outside = os.path.join(self.tmp, "secret.out")
         ws.write_text(outside, "TOKEN=hunter2\n")
-        for job_id in ("..", ".", "a/b", "a\\b", "c:secret", "", "../secret"):
+        for job_id in ("..", ".", "a/b", "a\\b", "c:secret", "", "../secret", "a\0b"):
             with self.subTest(job_id=job_id):
                 job = {"id": job_id, "output_file": jobs_mod.output_path(self.workspace, job_id)}
                 self.assertIsNone(jobs_mod.trusted_output(self.workspace, job))
                 self.assertIsNone(jobs_mod.read_output(self.workspace, job))
+
+    def test_a_nul_in_the_id_is_refused_by_the_id_check_itself(self):
+        """F12: the NUL is ``_plain_id``'s to refuse, not left to a path call further on."""
+        self.assertFalse(jobs_mod._plain_id("a\0b"))
+        self.assertTrue(jobs_mod._plain_id("stage-1"))
+
+    def test_the_recorded_path_is_compared_once_normalised(self):
+        """F12: a ``..`` step that comes back to the jobs directory names the same file."""
+        job = self.own()
+        jobs = jobs_mod.jobs_dir(self.workspace)
+        roundabout = os.path.join(jobs, "..", "jobs", "stage-1.out")
+        self.assertEqual(
+            jobs_mod.read_output(self.workspace, dict(job, output_file=roundabout)), "the review\n"
+        )
+        # A step that leaves the jobs directory does not.
+        away = os.path.join(jobs, "..", "stage-1.out")
+        ws.write_text(os.path.abspath(away), "TOKEN=hunter2\n")
+        self.assertIsNone(jobs_mod.read_output(self.workspace, dict(job, output_file=away)))
+
+    def test_an_output_file_hard_linked_to_a_file_elsewhere_is_refused(self):
+        """F8: a hard link in the jobs directory passes every check of its path; the open refuses it."""
+        outside = os.path.join(self.tmp, "secret.txt")
+        ws.write_text(outside, "TOKEN=hunter2\n")
+        job = self.record("stage-1", status="succeeded")
+        try:
+            os.link(outside, jobs_mod.output_path(self.workspace, "stage-1"))
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest("hard links are not available here: %s" % exc)
+        self.assertIsNotNone(jobs_mod.trusted_output(self.workspace, job))
+        self.assertIsNone(jobs_mod.read_output(self.workspace, job))
+
+    def test_an_output_file_swapped_after_the_check_is_refused(self):
+        """F8: the file the check looked at is replaced before the read; the read is of the handle."""
+        outside = os.path.join(self.tmp, "secret.txt")
+        ws.write_text(outside, "TOKEN=hunter2\n")
+        job = self.own()
+        own = jobs_mod.output_path(self.workspace, "stage-1")
+        checked = jobs_mod.trusted_output
+
+        def swap(how):
+            def check_then_swap(workspace, record):
+                found = checked(workspace, record)
+                os.remove(own)
+                how(outside, own)
+                return found
+
+            return check_then_swap
+
+        for name, how in (("hard link", os.link), ("symlink", os.symlink)):
+            with self.subTest(swap=name):
+                ws.write_text(own, "the review\n")
+                try:
+                    with mock.patch.object(jobs_mod, "trusted_output", swap(how)):
+                        found = jobs_mod.read_output(self.workspace, job)
+                except (OSError, NotImplementedError) as exc:
+                    self.skipTest("%s is not available here: %s" % (name, exc))
+                self.assertIsNone(found)
+                os.remove(own)
 
     def test_a_path_other_than_the_jobs_own_is_refused(self):
         job = self.own()
@@ -538,7 +596,7 @@ class TestWriteBackUnderTheLock(JobCase):
         job_file = jobs_mod.job_path(self.workspace, "a-1")
 
         def stand_in(*args, **kwargs):
-            jobs_mod.finish(job_file, "succeeded", detail={"output_written": True})
+            jobs_mod.finish(job_file, "succeeded", detail={"output_written": True}, workspace=self.workspace)
             return answer
 
         return stand_in
@@ -669,17 +727,58 @@ class TestWorkerSide(JobCase):
     def test_finish_writes_the_outcome_and_the_output(self):
         self.record("a-1")
         path = jobs_mod.job_path(self.workspace, "a-1")
-        jobs_mod.finish(path, "succeeded", output="the answer", detail={"exit_code": 0})
+        jobs_mod.finish(
+            path, "succeeded", output="the answer", detail={"exit_code": 0}, workspace=self.workspace
+        )
         job = jobs_mod.read_job(self.workspace, "a-1")
         assert job is not None
         self.assertEqual(job["status"], "succeeded")
         self.assertEqual(job["exit_code"], 0)
+        self.assertNotIn("error", job)
         self.assertEqual(ws.read_text(str(job["output_file"])).strip(), "the answer")
 
     def test_finish_records_a_failure_reason(self):
         self.record("a-1")
-        jobs_mod.finish(jobs_mod.job_path(self.workspace, "a-1"), "failed", error="it broke")
+        jobs_mod.finish(
+            jobs_mod.job_path(self.workspace, "a-1"), "failed", error="it broke", workspace=self.workspace
+        )
         self.assertEqual(present(jobs_mod.read_job(self.workspace, "a-1"))["error"], "it broke")
+
+    def test_finish_writes_only_to_the_jobs_own_output_as_the_record_is_at_the_end(self):
+        """F1: a role can rewrite the record while the job runs; ``output_file`` is judged at the end."""
+        target = os.path.join(self.tmp, "victim.txt")
+        ws.write_text(target, "kept\n")
+        others = (
+            target,
+            jobs_mod.output_path(self.workspace, "a-2"),  # another job's output, in the jobs directory
+        )
+        for planted in others:
+            with self.subTest(output_file=planted):
+                self.record("a-1")
+                path = jobs_mod.job_path(self.workspace, "a-1")
+                # What a role running during the job leaves in its record.
+                jobs_mod.update(path, lambda job, planted=planted: job.update(output_file=planted))
+                jobs_mod.finish(path, "succeeded", output="the answer", error="", workspace=self.workspace)
+                job = present(jobs_mod.read_job(self.workspace, "a-1"))
+                self.assertEqual(job["status"], "succeeded")
+                self.assertEqual(job["error"], jobs_mod.OUTPUT_REFUSED)
+                self.assertFalse(os.path.exists(jobs_mod.output_path(self.workspace, "a-1")))
+                self.assertFalse(os.path.exists(jobs_mod.output_path(self.workspace, "a-2")))
+                self.assertEqual(ws.read_text(target), "kept\n")
+        # A failure keeps its own reason, with the refusal after it.
+        self.record("a-1", output_file=target)
+        jobs_mod.finish(
+            jobs_mod.job_path(self.workspace, "a-1"),
+            "failed",
+            output="half",
+            error="it broke",
+            workspace=self.workspace,
+        )
+        self.assertEqual(
+            present(jobs_mod.read_job(self.workspace, "a-1"))["error"],
+            "it broke; %s" % jobs_mod.OUTPUT_REFUSED,
+        )
+        self.assertEqual(ws.read_text(target), "kept\n")
 
 
 def spawning(popen):
@@ -698,7 +797,7 @@ class TestStartAgainstAFastWorker(JobCase):
 
             def __init__(self, command, **_):
                 path = command[command.index("--job-file") + 1]
-                jobs_mod.finish(path, "failed", error="refused")
+                jobs_mod.finish(path, "failed", error="refused", workspace=workspace)
 
         with spawning(FinishedAtOnce):
             job = jobs_mod.start(

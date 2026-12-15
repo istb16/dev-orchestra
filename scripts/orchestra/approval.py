@@ -280,7 +280,7 @@ def record(
     note: str,
     session: str = "",
     last_revision_reviewed: bool = True,
-    unreviewed_round: bool = False,
+    unreviewed_round: Optional[str] = None,
     pin: Optional[Callable[[Dict[str, Any]], Any]] = None,
 ) -> Dict[str, Any]:
     """Write state["design_approval"] and append the run-log event under one lock.
@@ -297,7 +297,9 @@ def record(
     ``gate_basis`` (:data:`GATE_BASIS`), ``last_revision_reviewed``:
     False for the one revision after the last permitted design round, or a
     plan whose latest round ended with no reviewer's review -- no panel saw
-    either -- and ``unreviewed_round``: True for the second. A note
+    either -- and ``unreviewed_round``: for the second, the id of that round
+    (what the report's ``snapshot["unreviewed_round"]`` and
+    :func:`unreviewed_round` hold), None otherwise. A note
     :func:`note_problem` refuses raises ``ValueError`` before anything is
     read or written.
 
@@ -324,7 +326,7 @@ def record(
         "session_id": session,
         "gate_basis": GATE_BASIS,
         "last_revision_reviewed": bool(last_revision_reviewed),
-        "unreviewed_round": bool(unreviewed_round),
+        "unreviewed_round": str(unreviewed_round) if unreviewed_round else None,
     }
     event = ws.new_event(
         STAGE,
@@ -336,7 +338,7 @@ def record(
             "confirmed_by": CONFIRMED_BY,
             "note": note,
             "last_revision_reviewed": bool(last_revision_reviewed),
-            "unreviewed_round": bool(unreviewed_round),
+            "unreviewed_round": entry["unreviewed_round"],
         },
     )
     with ws.file_lock(workspace.state_path):

@@ -144,6 +144,15 @@ class TestTheHumanRecord(IsolatedCase):
         entry = self.record(note=NOTE)
         self.assertEqual(entry["session_id"], "")
         self.assertIs(entry["last_revision_reviewed"], True)
+        # F5, F7: no round went unreviewed, in the entry and its event alike.
+        self.assertIsNone(entry["unreviewed_round"])
+        self.assertIsNone(self.workspace.read_state()["events"][-1]["unreviewed_round"])
+
+    def test_an_unreviewed_round_is_recorded_by_its_id(self):
+        """F7: the same key as the report's ``snapshot["unreviewed_round"]``, with the same meaning."""
+        entry = self.record(note=NOTE, last_revision_reviewed=False, unreviewed_round="round-7")
+        self.assertEqual(entry["unreviewed_round"], "round-7")
+        self.assertEqual(self.workspace.read_state()["events"][-1]["unreviewed_round"], "round-7")
 
     def test_a_missing_blank_or_multi_line_note_writes_nothing(self):
         before = self.workspace.read_state()

@@ -434,7 +434,7 @@ class TestWhatIsAlreadyDecided(WorkerCase):
 
         def check_then_cancelled(*args: Any):
             parsed = original(*args)
-            jobs_mod.finish(job_file, "cancelled", error="cancelled by request")
+            jobs_mod.finish(job_file, "cancelled", error="cancelled by request", workspace=self.workspace)
             return parsed
 
         ran: List[str] = []
@@ -506,7 +506,7 @@ class TestARefusalUnderTheLock(WorkerCase):
         original = worker.check
 
         def cancelled_then_checked(*args: Any):
-            jobs_mod.finish(job_file, "cancelled", error="cancelled by request")
+            jobs_mod.finish(job_file, "cancelled", error="cancelled by request", workspace=self.workspace)
             return original(*args)
 
         with mock.patch.object(worker, "check", cancelled_then_checked):

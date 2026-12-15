@@ -7,6 +7,7 @@ no process at all -- no provider, no git -- since the gate only reads.
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import subprocess
 import sys
@@ -35,6 +36,7 @@ from orchestra import (
     stage_worker,
     stages_design,
 )
+from orchestra import jobs as jobs_mod
 from orchestra import questions as questions_mod
 from orchestra import workspace as ws
 
@@ -297,6 +299,33 @@ class TestTheStageTable(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 stage_worker.detachable()
 
+    def test_a_detached_row_with_no_handler_is_an_error_not_an_omission(self):
+        """F11: the registry must cover ``pipeline.DETACHED`` exactly, and ``--detach`` asks it first."""
+        row = pipeline.Stage("review", "review", "review", "code_reviewer", "review", True)
+        with mock.patch.object(pipeline, "DETACHED", dict(pipeline.DETACHED, review=row)):
+            with self.assertRaisesRegex(RuntimeError, "no handler: review"):
+                stage_worker.detachable()
+        stray = SimpleNamespace(DETACHABLE={"stray": ("design", stages_design.design)})
+        with mock.patch.object(stage_worker, "STAGE_MODULES", (stages_design, stray)):
+            with self.assertRaisesRegex(RuntimeError, "not a detached row: stray"):
+                stage_worker.detachable()
+        # The foreground refuses before any job starts: no job record, no worker.
+        ctx = SimpleNamespace(workspace=None, as_json=False)
+        with (
+            mock.patch.object(pipeline, "DETACHED", dict(pipeline.DETACHED, review=row)),
+            mock.patch.object(stages_design.jobs_mod, "start", side_effect=AssertionError("a job started")),
+            contextlib.redirect_stderr(io.StringIO()) as said,
+        ):
+            self.assertEqual(stages_design.detach_stage(ctx, "review", {}), stage_gate.EXIT_REFUSED)  # type: ignore[arg-type]
+        self.assertIn("not detaching review", said.getvalue())
+        with (
+            mock.patch.object(stages_design.jobs_mod, "start", side_effect=AssertionError("a job started")),
+            contextlib.redirect_stderr(io.StringIO()) as said,
+        ):
+            code = stages_design.detach_stage(ctx, "design approve", {})  # type: ignore[arg-type]
+        self.assertEqual(code, stage_gate.EXIT_REFUSED)
+        self.assertIn("not a stage a stage worker runs", said.getvalue())
+
     def test_the_rows_name_real_roles_and_records(self):
         for row in pipeline.TABLE:
             with self.subTest(command=row.command):
@@ -398,11 +427,33 @@ class TestDesignReview(GateCase):
             with self.subTest(statuses=statuses, unreviewed=unreviewed):
                 self.design_round(iteration=2, sha=self.plan_sha(), statuses=statuses, unreviewed=unreviewed)
                 self.assertIsNone(self.check("design_review"))
-                planned = stage_gate.design_round(self.workspace, self.workspace.read_state())
+                planned = self.planned()
                 self.assertEqual((planned.iteration, planned.retry), (2, True))
         # One seat came back ok: that is a review, and a re-run of it is refused as before.
         self.design_round(iteration=1, sha=self.plan_sha(), statuses=("ok", "failed"))
         self.assertRefused(self.check("design_review"), stage_gate.EXIT_REFUSED, "already ran on this plan")
+
+    def planned(self) -> stage_gate.DesignRound:
+        return stage_gate.design_round(self.workspace, self.workspace.read_state(), self.store)
+
+    def start_a_retry(self) -> None:
+        """The retry has started: the meta names its round, the report is still the failed one."""
+        review = self.workspace.design_review()
+        ws.write_json(review.snapshot_meta_path, {"round_id": "round-retry", "sha256": self.plan_sha()})
+
+    def a_design_review_job(self, **fields: Any) -> Dict[str, Any]:
+        job = {
+            "id": "design-review-1",
+            "stage": pipeline.by_command("design review").job,
+            "status": "running",
+            "started_at": ws.utcnow(),
+            "claimed_at": ws.utcnow(),
+            "container": self.workspace.container,
+            "workflow": self.workspace.workflow,
+        }
+        job.update(fields)
+        jobs_mod.write_job(self.workspace, job)
+        return job
 
     def test_a_retry_still_running_refuses_a_second_one(self):
         """F3: a retry is only of the latest round; the report of an earlier one does not allow another."""
@@ -411,14 +462,65 @@ class TestDesignReview(GateCase):
             with self.subTest(unreviewed=unreviewed):
                 self.design_round(sha=self.plan_sha(), statuses=("failed",), unreviewed=unreviewed)
                 self.assertIsNone(self.check("design_review"))
-                # The retry has started: the meta names its round, the report is still the failed one.
-                review = self.workspace.design_review()
-                ws.write_json(
-                    review.snapshot_meta_path, {"round_id": "round-retry", "sha256": self.plan_sha()}
+                self.start_a_retry()
+                # Running in the foreground: its reviewers hold the live marker.
+                with home_state.holding_live(self.store, "design_review", self.workspace.workflow):
+                    self.assertRefused(self.check("design_review"), stage_gate.EXIT_REFUSED, "no report yet")
+                    planned = self.planned()
+                self.assertEqual((planned.retry, planned.reported, planned.running), (False, False, True))
+
+    def test_a_retry_running_in_a_detached_worker_refuses_a_second_one(self):
+        """F2: between its meta and its reviewers' marker, a claimed job is what says the round runs."""
+        self.plan()
+        self.design_round(sha=self.plan_sha(), statuses=("failed",))
+        self.start_a_retry()
+        other_worker = os.getppid()  # alive, and not this process
+        self.a_design_review_job(pid=other_worker)
+        self.assertRefused(self.check("design_review"), stage_gate.EXIT_REFUSED, "no report yet")
+        # Not claimed yet: it has run nothing, so the round without a report is not its.
+        self.a_design_review_job(pid=other_worker, claimed_at=None)
+        self.assertIsNone(self.check("design_review"))
+        # This process's own job (a worker asking the gate about the round it runs) is not another round.
+        self.a_design_review_job(pid=os.getpid())
+        self.assertIsNone(self.check("design_review"))
+        # A finished one, or another stage's job, is not running either.
+        self.a_design_review_job(pid=other_worker, status="failed", finished_at=ws.utcnow())
+        self.assertIsNone(self.check("design_review"))
+        self.a_design_review_job(pid=other_worker, stage="design")
+        self.assertIsNone(self.check("design_review"))
+
+    def test_a_retry_that_died_may_run_again(self):
+        """F2: no report, and nothing running for it: its reviewers raised, or its worker was killed."""
+        self.plan()
+        cases: List[Tuple[str, Dict[str, Any]]] = [
+            ("a failed round, then a retry that died", {"statuses": ("failed",)}),
+            ("an unreviewed round, then a retry that died", {"statuses": ("failed",), "unreviewed": True}),
+        ]
+        for name, round_fields in cases:
+            with self.subTest(name):
+                self.design_round(iteration=2, sha=self.plan_sha(), **round_fields)
+                self.start_a_retry()
+                # A worker that was killed: its pid is gone.
+                self.a_design_review_job(pid=999_999)
+                with mock.patch.object(execution_tree, "pid_alive", return_value=False):
+                    self.assertIsNone(self.check("design_review"), "a dead retry blocks the round for good")
+                    planned = self.planned()
+                # Retried in the iteration it had, even at the cap: it cost no revision.
+                self.assertEqual(
+                    (planned.iteration, planned.retry, planned.reported, planned.running),
+                    (2, True, False, False),
                 )
-                self.assertRefused(self.check("design_review"), stage_gate.EXIT_REFUSED, "no report yet")
-                planned = stage_gate.design_round(self.workspace, self.workspace.read_state())
-                self.assertEqual((planned.retry, planned.reported), (False, False))
+        # The first round on a plan, dead before any report: it runs again too.
+        os.remove(self.workspace.design_review().consolidated_json_path)
+        self.plan(REVISED_PLAN)
+        ws.write_text(self.workspace.design_review().snapshot_path, REVISED_PLAN)
+        self.start_a_retry()
+        with mock.patch.object(execution_tree, "pid_alive", return_value=False):
+            self.assertIsNone(self.check("design_review"))
+        # And design approve says so, rather than waiting for a round that will never report.
+        with mock.patch.object(execution_tree, "pid_alive", return_value=False):
+            refusal = self.check("design_approve", note=NOTE)
+        self.assertRefused(refusal, stage_gate.EXIT_REFUSED, "did not finish", "Run `design review` again")
 
     def test_the_round_is_read_once_with_the_texts_it_was_counted_on(self):
         """F5: the gate's view is handed in, and the texts come with the digest they were hashed into."""
@@ -428,7 +530,7 @@ class TestDesignReview(GateCase):
         ) as asked:
             self.assertIsNone(self.check("design_review"))
         self.assertEqual(asked.call_count, 1)
-        planned = stage_gate.design_round(self.workspace, self.workspace.read_state())
+        planned = self.planned()
         self.assertEqual((planned.plan_text, planned.request_text, planned.request_path), (PLAN, "", ""))
         self.assertEqual(planned.digest, self.plan_sha())
         self.assertEqual(planned.iteration, 1)
@@ -485,6 +587,19 @@ class TestDesignApprove(GateCase):
             ["%s=1" % execution.DELEGATED_ENV, "GIT_ALLOW_PROTOCOL=%s" % push_guard.NO_PROTOCOL],
         )
         self.assertEqual(host.role_marks({"GIT_SSH_COMMAND": "ssh"}), [])
+        # F13: each mark on its own is one, named with the guard's value.
+        guarded = push_guard.GUARD_SET["GIT_SSH_COMMAND"]
+        self.assertEqual(host.role_marks({"GIT_SSH_COMMAND": guarded}), ["GIT_SSH_COMMAND=%s" % guarded])
+        # Clearing GIT_ALLOW_PROTOCOL leaves the guard-set GIT_SSH_COMMAND to say it.
+        self.assertEqual(
+            host.role_marks({"GIT_ALLOW_PROTOCOL": "", "GIT_SSH_COMMAND": guarded}),
+            ["GIT_SSH_COMMAND=%s" % guarded],
+        )
+        self.assertEqual(
+            host.role_marks({"GIT_ALLOW_PROTOCOL": push_guard.NO_PROTOCOL}),
+            ["GIT_ALLOW_PROTOCOL=%s" % push_guard.NO_PROTOCOL],
+        )
+        self.assertEqual(host.role_marks({execution.DELEGATED_ENV: "1"}), ["%s=1" % execution.DELEGATED_ENV])
         with mock.patch.object(host, "role_marks", return_value=["A_NEW_MARK=1"]) as marks:
             self.assertRefused(self.approve_check(env={}), stage_gate.EXIT_REFUSED, "A_NEW_MARK=1")
         marks.assert_called_once_with({})
@@ -563,6 +678,11 @@ class TestDesignApprove(GateCase):
         # Already approved: no final pass to offer it again.
         self.approve()
         self.assertIsNone(self.final_pass()["state"])
+        # F10: but for design approve rewriting that approval, which skips that exit alone.
+        state = self.workspace.read_state()
+        design = stage_gate.design_view(self.workspace, state)
+        rewriting = stage_gate.design_final_pass(self.workspace, self.loaded, state, design, rewriting=True)
+        self.assertEqual(rewriting["state"], "done")
         self.drop_approval()
         # Implement ran since the plan: a built plan is not offered one either.
         self.implement_after_the_plan()
@@ -584,6 +704,16 @@ class TestDesignApprove(GateCase):
                 # A record with no pin: the write that pinned it was not this record's.
                 self.approve(pin=False)
                 self.assertIsNone(self.approve_check())
+                # F10: the exception is design approve's own argument, not a blanked record:
+                # every other reader still sees the plan as approved.
+                state = self.workspace.read_state()
+                design = stage_gate.design_view(self.workspace, state)
+                self.assertTrue(design.approval["matches_current_plan"])
+                self.assertNotEqual(self.final_pass()["state"], "done")
+                self.assertEqual(
+                    stage_gate.design_final_pass(self.workspace, self.loaded, state, design, rewriting=True),
+                    {"state": "done", "pending": False, "plan_changed": True},
+                )
                 # A record whose pin is right: approving it again is allowed too.
                 home_state.record_gate(
                     self.store,

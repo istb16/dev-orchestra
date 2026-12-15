@@ -251,10 +251,10 @@ def main(argv: Sequence[str], root: Optional[str] = None) -> int:
         else:
             err("worker: %s" % exc)
         return 2
-    return _run(args, job_file, job)
+    return _run(args, job_file, job, workspace)
 
 
-def _run(args: argparse.Namespace, job_file: str, job: Dict[str, Any]) -> int:
+def _run(args: argparse.Namespace, job_file: str, job: Dict[str, Any], workspace: ws.Workspace) -> int:
     # Under the job's lock: a job cancelled or finished since it was read, or
     # one a second worker already holds, is left as it is and not run.
     try:
@@ -282,7 +282,7 @@ def _run(args: argparse.Namespace, job_file: str, job: Dict[str, Any]) -> int:
                 **({"role": args.role} if args.role is not None else {}),
             )
     except Exception as exc:  # the outcome is recorded whatever went wrong
-        jobs_mod.finish(job_file, "failed", error="%s: %s" % (type(exc).__name__, exc))
+        jobs_mod.finish(job_file, "failed", error="%s: %s" % (type(exc).__name__, exc), workspace=workspace)
         return 1
     error = ""
     if not result.ok:
@@ -296,5 +296,6 @@ def _run(args: argparse.Namespace, job_file: str, job: Dict[str, Any]) -> int:
         output=result.stdout,
         error=error,
         detail=detail,
+        workspace=workspace,
     )
     return 0 if result.ok else 1

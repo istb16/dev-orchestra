@@ -40,6 +40,7 @@ from . import (
     approval,
     execution_tree,
     home_state,
+    pipeline,
     stage_context,
     stage_gate,
     stages_design,
@@ -61,7 +62,11 @@ def detachable() -> Dict[str, "tuple[str, Callable[[stage_context.Context, bool]
     """Every stage module's ``DETACHABLE``, merged: command -> (``stage_gate`` row, handler).
 
     Read at each call, not once: a module's table is the one source. A
-    command two modules both register is an error, not a silent choice.
+    command two modules both register is an error, not a silent choice, and
+    so is a ``pipeline.DETACHED`` row no module registers (its handler
+    missing, or its module not in :data:`STAGE_MODULES`) or a registered
+    command that is no such row: ``RuntimeError``, which ``--detach``
+    reports before it starts a job (``stages_design.detach_stage``).
     """
     merged: Dict[str, "tuple[str, Callable[[stage_context.Context, bool], int]]"] = {}
     for module in STAGE_MODULES:
@@ -69,6 +74,13 @@ def detachable() -> Dict[str, "tuple[str, Callable[[stage_context.Context, bool]
             if command in merged:
                 raise RuntimeError("%r is registered as detachable by two stage modules" % command)
             merged[command] = entry
+    if set(merged) != set(pipeline.DETACHED):
+        missing = sorted(set(pipeline.DETACHED) - set(merged))
+        extra = sorted(set(merged) - set(pipeline.DETACHED))
+        raise RuntimeError(
+            "the stage modules' detachable stages do not match pipeline.DETACHED (no handler: %s; "
+            "not a detached row: %s)" % (", ".join(missing) or "none", ", ".join(extra) or "none")
+        )
     return merged
 
 
@@ -101,7 +113,10 @@ def _checked(
     """The stage name and its context, once steps 1 to 5 of the module docstring pass."""
     check_job(argv, job, workspace)
     args = build_parser().parse_args(list(argv[1:]))
-    stages = detachable()
+    try:
+        stages = detachable()
+    except RuntimeError as exc:
+        raise StageRefusal(str(exc)) from None
     if args.stage not in stages:
         raise StageRefusal("%r is not a stage that runs detached" % args.stage)
     stage_run = job.get("stage_run")
@@ -175,7 +190,12 @@ def run(argv: Sequence[str], job_file: str, job: Dict[str, Any], workspace: ws.W
     said = captured_err.getvalue().strip()
     if code is None:
         jobs_mod.finish(
-            job_file, "failed", output=captured_out.getvalue(), error=error or said, detail={"stage_exit": 1}
+            job_file,
+            "failed",
+            output=captured_out.getvalue(),
+            error=error or said,
+            detail={"stage_exit": 1},
+            workspace=workspace,
         )
         return 1
     if code != 0 and said:
@@ -189,5 +209,6 @@ def run(argv: Sequence[str], job_file: str, job: Dict[str, Any], workspace: ws.W
         output=captured_out.getvalue(),
         error=error,
         detail=detail,
+        workspace=workspace,
     )
     return code

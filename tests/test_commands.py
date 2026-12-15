@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 import unittest
-from typing import List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest import mock
 
 from helpers import CliCase, run_cli
@@ -94,6 +94,22 @@ class DesignCase(CliCase):
         self.accept_all()
         self.reply("architect", REVISED)
         self.ok("design")
+
+    def design_data(self) -> Dict[str, Any]:
+        return ws.read_json(self.workspace().design_review().consolidated_json_path, {}) or {}
+
+    def assert_approval(self, reviewed: bool, unreviewed: Optional[str]) -> Dict[str, Any]:
+        """F5: ``last_revision_reviewed`` and ``unreviewed_round`` in the record and its event; the pin."""
+        state = self.workspace().read_state()
+        entry = state[approval_mod.STAGE]
+        event = [e for e in state["events"] if e.get("stage") == approval_mod.STAGE][-1]
+        for where, found in (("entry", entry), ("event", event)):
+            with self.subTest(where=where):
+                self.assertIs(found["last_revision_reviewed"], reviewed)
+                self.assertEqual(found["unreviewed_round"], unreviewed)
+        pinned = home_state.gate_digests(home_state.open_store(self.project), self.workspace().workflow)
+        self.assertEqual(pinned[approval_mod.STAGE], home_state.digest_of(entry))
+        return entry
 
 
 class TestExits(DesignCase):
@@ -361,9 +377,10 @@ class TestDesignRefusals(DesignCase):
         self.revised()
         code, out, err = run_cli("design", "approve", "--note", NOTE)
         self.assertEqual(code, 0, out + err)
-        entry = self.workspace().read_state()[approval_mod.STAGE]
-        self.assertIs(entry["last_revision_reviewed"], False)
+        # F5: the capped revision went unreviewed, but no round of it ran to the end unreviewed.
+        self.assert_approval(reviewed=False, unreviewed=None)
         self.assertIn("last_revision_reviewed: false", err)
+        self.assertNotIn("no design findings at all", err)
 
     def test_start_twice(self):
         self.start()
@@ -419,6 +436,29 @@ class TestTheDesignRoundCap(DesignCase):
         self.assertEqual(code, 0, out + err)
         self.assertIs(self.workspace().read_state()[approval_mod.STAGE]["last_revision_reviewed"], False)
 
+    def repaired_after_the_cap(self, severity: str) -> None:
+        """F6: the capped revision's record loses its pin; ``design approve`` runs through and pins anew."""
+        self.configure(review={"design": {"max_iterations": 1}})
+        self.reply("design_reviewer", FINDING.replace("Severity: high", "Severity: %s" % severity))
+        self.reviewed()
+        self.revised()
+        self.ok("design", "approve", "--note", NOTE)
+        store = home_state.open_store(self.project)
+        workflow = self.workspace().workflow
+        ws.write_json(store.gate_path(workflow), {"schema": 1, "workflow": workflow, "gates": {}})
+        self.assertIn("not in the 2.0 home", self.refused_untouched(2, "questions", "ask"))
+        again = "Approved again: the %s finding is answered." % severity
+        self.ok("design", "approve", "--note", again)
+        entry = self.assert_approval(reviewed=False, unreviewed=None)
+        self.assertEqual(entry["note"], again)
+        self.assertEqual(home_state.gate_problem(store, workflow, approval_mod.STAGE, entry), "")
+
+    def test_an_approved_capped_revision_with_a_blocking_finding_is_repaired(self):
+        self.repaired_after_the_cap("high")
+
+    def test_an_approved_capped_revision_with_only_a_low_finding_is_repaired(self):
+        self.repaired_after_the_cap("low")
+
 
 class TestARoundNoSeatReviewed(DesignCase):
     """F1 and F14: every seat failed -- a retry on the same plan, or an approval said to be unreviewed."""
@@ -454,22 +494,51 @@ class TestARoundNoSeatReviewed(DesignCase):
         self.assertEqual(entry["design_round"], approval_mod.design_round(self.workspace()))
         self.assertEqual(entry["open_findings"], [])
         # F6: the pinned record says no panel saw the plan, not that the last revision was reviewed.
-        self.assertIs(entry["last_revision_reviewed"], False)
-        self.assertIs(entry["unreviewed_round"], True)
-        event = [e for e in self.workspace().read_state()["events"] if e.get("stage") == approval_mod.STAGE][
-            -1
-        ]
-        self.assertIs(event["unreviewed_round"], True)
-        pinned = home_state.gate_digests(home_state.open_store(self.project), self.workspace().workflow)
-        self.assertEqual(pinned[approval_mod.STAGE], home_state.digest_of(entry))
+        # F7: and which round went unreviewed, by its id, as the report's own key holds it.
+        unreviewed = approval_mod.unreviewed_round(self.design_data())
+        self.assertTrue(unreviewed)
+        self.assertEqual(entry["design_round"], unreviewed)
+        self.assert_approval(reviewed=False, unreviewed=unreviewed)
 
     def test_a_second_review_while_a_retry_runs_is_refused(self):
         """F3: the meta names the retry's round while the report is still the failed one's."""
         self.failed_round()
         meta_path = self.workspace().design_review().snapshot_meta_path
         ws.write_json(meta_path, dict(ws.read_json(meta_path, {}), round_id="a-retry-still-running"))
-        err = self.refused_untouched(2, "design", "review")
+        store = home_state.open_store(self.project)
+        with home_state.holding_live(store, "design_review", self.workspace().workflow):
+            err = self.refused_untouched(2, "design", "review")
         self.assertIn("no report yet", err)
+
+    def test_a_retry_that_died_runs_again(self):
+        """F2: a retry whose reviewers raised wrote its meta and no report; it does not block the plan."""
+        from orchestra import review as review_mod
+        from orchestra import stage_runner
+
+        self.failed_round()
+        with mock.patch.object(stage_runner, "run_reviewers", side_effect=review_mod.ReviewError("no seat")):
+            code, out, err = run_cli("design", "review")
+        self.assertEqual(code, 2, out + err)
+        self.assertNotEqual(
+            approval_mod.design_round(self.workspace()), approval_mod.unreviewed_round(self.design_data())
+        )
+        err = self.refused_untouched(2, "design", "approve", "--note", NOTE)
+        self.assertIn("did not finish", err)
+        self.ok("design", "review")
+        self.assertEqual(self.iteration(), 1, "the round that died cost no iteration")
+        self.assertTrue(self.finding_ids())
+
+    def test_a_round_with_one_seat_ok_and_one_failed_is_a_review(self):
+        """F5: a partly failed round that one seat reviewed: approved as reviewed, not as unreviewed."""
+        self.reviewed()
+        self.accept_all()
+        data = self.design_data()
+        runs = [r for r in data.get("reviewers") or [] if isinstance(r, dict)]
+        self.assertTrue(runs)
+        data["reviewers"] = [*runs, dict(runs[0], id="a-second-seat", status="failed")]
+        ws.write_json(self.workspace().design_review().consolidated_json_path, data)
+        self.ok("design", "approve", "--note", NOTE)
+        self.assert_approval(reviewed=True, unreviewed=None)
 
 
 class TestTheRoundTheHandlerRecords(DesignCase):
@@ -497,6 +566,36 @@ class TestTheRoundTheHandlerRecords(DesignCase):
         )
         self.assertEqual(meta["sha256"], digest)
 
+    def test_the_handler_runs_the_round_the_gate_checked(self):
+        """F4: a plan changed between the gate and the handler is not what gets frozen and reviewed."""
+        from orchestra import review as review_mod
+        from orchestra import stage_gate
+
+        self.configure(review={"design": {"max_iterations": 2}, "context": {"max_chars": 2000}})
+        self.start()
+        self.ok("design")
+        scope = self.workspace().design_review()
+        request = os.path.join(self.workspace().execution_dir, "request.md")
+        checked_digest = review_mod.design_digest(scope, scope.plan_path, request)[2]
+        evaluate = stage_gate.evaluate
+        larger = PLAN + "\n## Appendix\n" + "x" * 5000 + "\n"
+
+        def then_the_plan_changes(stage, *args, **kwargs):
+            found = evaluate(stage, *args, **kwargs)
+            if stage == "design_review":
+                ws.write_text(self.workspace().plan_path, larger)
+            return found
+
+        with mock.patch.object(stage_gate, "evaluate", then_the_plan_changes):
+            self.ok("design", "review")
+        meta = scope.read_snapshot_meta()
+        self.assertEqual(meta["sha256"], checked_digest)
+        self.assertEqual(ws.read_text(scope.snapshot_path), PLAN)
+        self.assertEqual(ws.read_json(scope.consolidated_json_path, {})["iteration"], 1)
+        # The larger plan is a revision of its own, and its round is refused over max_chars.
+        err = self.refused_untouched(3, "design", "review")
+        self.assertIn("max_chars", err)
+
 
 class TestTheApprovalRecord(DesignCase):
     """F14 and F8: what ``design approve`` records, over which round, and in which order."""
@@ -512,6 +611,27 @@ class TestTheApprovalRecord(DesignCase):
         ws.write_json(meta_path, dict(meta, round_id="a-round-still-running"))
         err = self.refused_untouched(2, "design", "approve", "--note", NOTE)
         self.assertIn("has no report yet", err)
+
+    def test_a_reviewed_round_is_recorded_as_reviewed(self):
+        """F5: the plain case -- the panel saw this plan, and its round ran with a review."""
+        self.ok("design", "approve", "--note", NOTE)
+        self.assert_approval(reviewed=True, unreviewed=None)
+
+    def unpin(self) -> None:
+        store = home_state.open_store(self.project)
+        workflow = self.workspace().workflow
+        ws.write_json(store.gate_path(workflow), {"schema": 1, "workflow": workflow, "gates": {}})
+        self.assertIn("not in the 2.0 home", self.refused_untouched(2, "design"))
+
+    def test_an_approval_with_open_blocking_findings_is_repaired_by_approving_again(self):
+        """F6: not capped, a blocking finding still open (accepted): the rewrite runs to the end and pins."""
+        self.ok("design", "approve", "--note", NOTE)
+        entry = self.workspace().read_state()[approval_mod.STAGE]
+        self.assertTrue(entry["open_findings"])
+        self.unpin()
+        self.ok("design", "approve", "--note", NOTE)
+        repaired = self.assert_approval(reviewed=True, unreviewed=None)
+        self.assertEqual(repaired["open_findings"], entry["open_findings"])
 
     def test_the_host_session_is_recorded(self):
         self.set_env("CLAUDE_CODE_SESSION_ID", "session-1234")

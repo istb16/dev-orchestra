@@ -10,7 +10,7 @@ the others import.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, NamedTuple, Optional, Union
+from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple, Union
 
 from . import cast as cast_mod
 from . import config as config_mod
@@ -98,6 +98,21 @@ def cast_and_gate(
     workflow gives whatever else is wrong with it. ``env`` is the
     environment a human gate is judged in (this process's by default).
     """
+    found = cast_and_checked(ctx, gate, args, env)
+    return found if isinstance(found, int) else found[0]
+
+
+def cast_and_checked(
+    ctx: Context,
+    gate: str,
+    args: Optional[Dict[str, Any]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Union[int, Tuple[Dict[str, Any], Any]]:
+    """:func:`cast_and_gate`, with what the row checked (``stage_gate.evaluate``) beside the cast.
+
+    For ``design_review`` that is the ``stage_gate.DesignRound`` held to the
+    row's limits, which the handler runs as it is rather than reading again.
+    """
     store = store_of(ctx)
     stopped = stage_gate.scope_stop_refusal(ctx.workspace, store)
     if stopped:
@@ -107,7 +122,7 @@ def cast_and_gate(
     except cast_mod.CastError as exc:
         err(str(exc))
         return stage_gate.EXIT_REFUSED
-    refusal = stage_gate.check(gate, ctx.workspace, cast, ctx.loaded, store, args or {}, env)
-    if refusal:
-        return refuse(refusal)
-    return cast
+    found = stage_gate.evaluate(gate, ctx.workspace, cast, ctx.loaded, store, args or {}, env)
+    if isinstance(found, stage_gate.Refusal):
+        return refuse(found)
+    return cast, found

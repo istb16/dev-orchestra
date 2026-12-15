@@ -50,7 +50,7 @@ from . import workspace as ws
 from .console import emit_json, err, out
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
-from .stage_context import Context, cast_and_gate
+from .stage_context import Context, cast_and_checked, cast_and_gate
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
 from .worker import STAGE_FLAG
@@ -667,18 +667,19 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     were. The iteration recorded is the one the gate counted
     (``stage_gate.design_round``).
     """
-    cast = cast_and_gate(ctx, "design_review")
-    if isinstance(cast, int):
-        return cast
+    checked = cast_and_checked(ctx, "design_review")
+    if isinstance(checked, int):
+        return checked
+    cast, planned = checked
     if detach:
         return detach_stage(ctx, "design review", {})
+    # The round the gate counted and held to the cap and max_chars, not a
+    # second read: the plan may have changed since, and that one was not checked.
+    if not isinstance(planned, stage_gate.DesignRound):  # evaluate's design_review row returns one
+        err("the gate returned no design round to run")
+        return EXIT_REFUSED
     workspace, loaded = ctx.workspace, ctx.loaded
     scope = workspace.design_review().ensure()
-    try:
-        planned = stage_gate.design_round(workspace, workspace.read_state())
-    except review.ReviewError as exc:
-        err(str(exc))
-        return EXIT_REFUSED
     plan_text, request_text, digest = planned.plan_text, planned.request_text, planned.digest
     request_path, decisions, iteration = planned.request_path, planned.decisions, planned.iteration
     book = _book(ctx)
@@ -827,8 +828,8 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     ``gate_basis``, ``last_revision_reviewed``: False when the plan is the
     one revision after the last permitted round, or the latest round ended
     with no reviewer's review -- no panel saw it either way -- and
-    ``unreviewed_round``: True in the second case, so the pinned record says
-    which.
+    ``unreviewed_round``: the id of that round in the second case (None
+    otherwise), as the report names it, so the pinned record says which.
 
     Its digest is pinned in the 2.0 home by ``approval.record``, under the
     state lock and before ``state.json`` is written, so an edit to it refuses
@@ -868,7 +869,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
             session=host.session_id(),
             # A round with no reviewer's review reviewed nothing, even of this plan.
             last_revision_reviewed=reviewed_this and not unreviewed,
-            unreviewed_round=unreviewed,
+            unreviewed_round=round_id if unreviewed else None,
             pin=pin,
         )
     except questions_mod.QuestionsOpen as exc:
@@ -933,7 +934,8 @@ _HANDLERS: Dict[str, Callable[[Context, bool], int]] = {
 #: The stages of this module ``--detach`` hands to a stage worker: command
 #: name -> (``stage_gate`` row, handler). Only the ``pipeline.DETACHED`` rows
 #: this module handles; each stage module registers its own, and
-#: ``stage_worker.detachable`` merges them.
+#: ``stage_worker.detachable`` merges them -- and raises when a detached row
+#: is left with no handler, which ``detach_stage`` reports before any job.
 DETACHABLE: Dict[str, "tuple[str, Callable[[Context, bool], int]]"] = {
     command: (str(row.gate), _HANDLERS[str(row.gate)])
     for command, row in pipeline.DETACHED.items()
@@ -960,8 +962,20 @@ def detach_stage(ctx: Context, stage: str, args: Dict[str, Any]) -> int:
 
     The worker checks everything again before it claims the job: its argv
     against the job record, the cast's digest, ``stage_gate.check``, and that
-    the plan is still the one this command saw.
+    the plan is still the one this command saw. A stage the worker's
+    registry does not hold (``stage_worker.detachable``) is refused here,
+    before any job is started, not left to fail in the worker.
     """
+    from . import stage_worker  # lazy: stage_worker imports this module
+
+    try:
+        registered = stage_worker.detachable()
+    except RuntimeError as exc:
+        err("not detaching %s: %s" % (stage, exc))
+        return EXIT_REFUSED
+    if stage not in registered:
+        err("not detaching %s: it is not a stage a stage worker runs" % stage)
+        return EXIT_REFUSED
     record = {"stage_run": stage_run_record(ctx, stage, args)}
     argv = [
         WORKER_COMMAND,

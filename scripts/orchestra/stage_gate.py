@@ -6,8 +6,8 @@ state. 2.0's stage commands all ask :func:`check` first -- and a detached
 stage worker asks it again before it runs -- so the order is written once.
 It reads only what the 1.x stages already record (the event stages, the
 approval, the questions, the design review's report), the final-pass rules
-of ``round_state``, and ``home_state`` (gate digests, the scope stop, the
-live markers). It writes nothing, launches nothing and runs no git: a
+of ``round_state``, ``home_state`` (gate digests, the scope stop, the
+live markers) and the design review's job records. It writes nothing, launches nothing and runs no git: a
 refused stage leaves ``state.json`` byte-identical.
 
 Every gated stage is refused first, with exit 10, while a scope stop is
@@ -22,8 +22,9 @@ repair (``approval.record`` pins before it writes).
 What a handler needs to agree with its row is computed here, by one
 function both call, not worked out twice: the design round a ``design
 review`` would run (:func:`design_round`, which also returns the texts its
-digest was taken of, for the handler to freeze) and the round an approval is
-given over (:func:`approval_round`).
+digest was taken of; :func:`evaluate` hands the handler the very round the
+row checked, to freeze) and the round an approval is given over
+(:func:`approval_round`).
 
 This is the design half (T2 PR 1): ``start``, ``questions *``, ``design``,
 ``design review``, ``design approve`` and ``triage --design``. The human-gate
@@ -34,11 +35,12 @@ clear``, which come with the code half.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Union
 
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import home_state, host, pipeline, round_state
+from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import questions as questions_mod
 from . import workspace as ws
@@ -238,7 +240,11 @@ def _round_retryable(data: Dict[str, Any]) -> bool:
 
 
 def design_final_pass(
-    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], design: _Design
+    workspace: ws.Workspace,
+    loaded: LoadedConfig,
+    state: Dict[str, Any],
+    design: _Design,
+    rewriting: bool = False,
 ) -> Dict[str, Any]:
     """``round_state.design_final_pass_from`` over this workflow's records.
 
@@ -247,6 +253,12 @@ def design_final_pass(
     had blocking findings. ``round_state``'s rule, kept as 1.x had it, gives
     no state at all without one, which left a revision answering only
     accepted low findings with neither a review nor an approval to go to.
+
+    ``rewriting``: asked by ``design approve``, which writes the approval
+    again (:data:`REWRITES`). The approval already recorded for this plan is
+    then no exit of the final pass -- approving it again is the repair of its
+    pin -- while every other exit stands. ``status`` and the other readers
+    leave it False, and see that approval as ``approved``.
     """
     events = [e for e in state.get("events") or [] if isinstance(e, dict)]
     book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
@@ -264,6 +276,7 @@ def design_final_pass(
         architect_left=book.remaining("architect"),
         accepted=any(f.get("triage") == "accepted" for f in _findings(design.data)),
         wrote_plan=lambda event: event.get("wrote_plan", True) is not False,
+        rewriting=rewriting,
     )
     if final.get("state") is None and not blocking and iteration > 0:
         revised = round_state.capped_revision_from(
@@ -274,10 +287,44 @@ def design_final_pass(
             of_current_plan=design.of_current_plan,
             approval=design.approval,
             wrote_plan=lambda event: event.get("wrote_plan", True) is not False,
+            rewriting=rewriting,
         )
         if revised is not None:
             final = revised
     return final
+
+
+#: The ``design review`` row: its live marker's stage and its detached job's.
+_DESIGN_REVIEW = pipeline.by_command("design review")
+
+
+def design_round_running(workspace: ws.Workspace, store: home_state.Store) -> bool:
+    """Whether a design round of this workflow may be running now. Reads only.
+
+    A live marker of a design review held for this workflow (or one that
+    cannot be read, which may be one), or a detached ``design review`` job
+    of this workspace that a worker claimed and :func:`jobs.may_still_run`
+    does not rule out. A job not claimed yet has run nothing, so it has
+    written no round; and the asking worker's own job is not another round.
+    A round whose meta is written and whose report is not, with neither of
+    these, died: its process is gone, and it will never be reported.
+    """
+    for marker in home_state.live_markers(store):
+        if marker.get("stage") in (_DESIGN_REVIEW.cast, "unknown") and marker.get("workflow") in (
+            workspace.workflow,
+            "",
+        ):
+            return True
+    me = os.getpid()
+    for path in ws.list_files(jobs_mod.jobs_dir(workspace), ".json"):
+        job = ws.read_json(path, None)
+        if not isinstance(job, dict) or job.get("stage") != _DESIGN_REVIEW.job:
+            continue
+        if not job.get("claimed_at") or job.get("pid") == me:
+            continue
+        if jobs_mod.may_still_run(job):
+            return True
+    return False
 
 
 class DesignRound(NamedTuple):
@@ -295,6 +342,9 @@ class DesignRound(NamedTuple):
     #: Whether the latest round has its report (``approval_round``'s ``reported``):
     #: False while a round is running, or died before its report.
     reported: bool
+    #: Whether a round without its report is still running (:func:`design_round_running`);
+    #: False when every round has its report.
+    running: bool
     plan_text: str
     request_text: str
     #: The request file the digest read, or "" when there is none.
@@ -303,7 +353,10 @@ class DesignRound(NamedTuple):
 
 
 def design_round(
-    workspace: ws.Workspace, state: Dict[str, Any], design: Optional[_Design] = None
+    workspace: ws.Workspace,
+    state: Dict[str, Any],
+    store: home_state.Store,
+    design: Optional[_Design] = None,
 ) -> DesignRound:
     """The round ``design review`` would run, and the iteration its report is written with.
 
@@ -318,7 +371,12 @@ def design_round(
     A retry is only of the latest round: the report read must be the one of
     the round the snapshot meta names. While a retry runs, the meta already
     names the new round and the report still the failed one, and a second
-    ``design review`` then is refused as a round still running.
+    ``design review`` then is refused as a round still running. A round
+    with no report and nothing running for it (:func:`design_round_running`)
+    died -- its reviewers raised, or its process was killed -- and nobody
+    saw anything of it: it may run again on the same plan, in the iteration
+    it would have had, whatever the earlier report says. A provider outage
+    must not cost a revision, and neither must a killed worker.
 
     ``design`` is :func:`_design`'s view when the caller has read it (read
     here otherwise). ``ReviewError`` with no plan.
@@ -332,12 +390,15 @@ def design_round(
     if design is None:
         design = _design(workspace, state)
     reported = approval_round(workspace, design.data).reported
-    retry = bool(design.of_current_plan) and reported and _round_retryable(design.data)
+    running = not reported and design_round_running(workspace, store)
+    died = not reported and not running
+    retry = bool(design.of_current_plan) and (died or (reported and _round_retryable(design.data)))
     return DesignRound(
         next_iteration(scope, "", digest),
         digest,
         retry,
         reported,
+        running,
         plan_text,
         request_text,
         request,
@@ -418,19 +479,22 @@ def _design_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, 
     return None
 
 
-def _design_review(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> Optional[Refusal]:
+def _design_review(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], store: home_state.Store
+) -> Union[Refusal, DesignRound]:
+    """The refusal, or the round the row let run -- which the handler then runs (:func:`evaluate`)."""
     design = _design(workspace, state)
     if not design.plan_text:
         return Refusal(EXIT_REFUSED, "no plan to review: run `design` first")
     try:
-        planned = design_round(workspace, state, design)
+        planned = design_round(workspace, state, store, design)
     except ReviewError as exc:
         return Refusal(EXIT_REFUSED, str(exc))
     if design.of_current_plan and not planned.retry:
-        if not planned.reported:
+        if planned.running:
             return Refusal(
                 EXIT_REFUSED,
-                "a design round on this plan has no report yet -- it is still running or did not finish: "
+                "a design round on this plan has no report yet -- it is still running: "
                 "wait for it (`jobs wait`) before running another",
             )
         return Refusal(EXIT_REFUSED, "a design round already ran on this plan: revise it with `design` first")
@@ -453,7 +517,7 @@ def _design_review(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[st
             "the plan, the request and the decisions are %s chars: over review.context.max_chars (%s)"
             % (ws.fmt_int(size), ws.fmt_int(limit)),
         )
-    return None
+    return planned
 
 
 def _design_approve(
@@ -472,18 +536,24 @@ def _design_approve(
         return Refusal(EXIT_REFUSED, "no plan to approve: run `design` first")
     bound = approval_round(workspace, design.data)
     if not bound.reported:
+        if design_round_running(workspace, store):
+            return Refusal(
+                EXIT_REFUSED,
+                "not recording an approval: the latest design round has no report yet -- it is still "
+                "running. Wait for it, present its findings, and ask again.",
+            )
         return Refusal(
             EXIT_REFUSED,
-            "not recording an approval: the latest design round has no report yet -- it is still "
-            "running or did not finish. Wait for it, present its findings, and ask again.",
+            "not recording an approval: the latest design round has no report yet -- it did not finish. "
+            "Run `design review` again, present its findings, and ask again.",
         )
     # A round that ran to the end with no review is approved over as it is,
     # and said so: there is nothing to wait for, and a retry is the conductor's call.
     reviewed = design.of_current_plan is True and (bound.unreviewed or _round_reviewed(design.data))
     # Approving the plan the record already approves is the repair of its pin
     # (REWRITES): that approval is no reason to refuse, the rest of the final pass is.
-    final_view = design._replace(approval={}) if round_state.approved_as_recorded(design.approval) else design
-    if not reviewed and design_final_pass(workspace, loaded, state, final_view).get("state") != "done":
+    final = design_final_pass(workspace, loaded, state, design, rewriting=True)
+    if not reviewed and final.get("state") != "done":
         return Refusal(
             EXIT_REFUSED,
             "no finished, complete design round reviewed this plan: run `design review` (or, after the "
@@ -535,6 +605,26 @@ def check(
     ``ids``, ``status``); ``env`` the environment a human gate is judged in
     (``os.environ`` by default). Reads, never writes.
     """
+    found = evaluate(stage, workspace, cast, loaded, store, args, env)
+    return found if isinstance(found, Refusal) else None
+
+
+def evaluate(
+    stage: str,
+    workspace: ws.Workspace,
+    cast: Optional[Dict[str, Any]],
+    loaded: LoadedConfig,
+    store: home_state.Store,
+    args: Optional[Mapping[str, Any]] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> Union[Refusal, DesignRound, None]:
+    """:func:`check`, with what the row checked when the stage may run.
+
+    For ``design_review`` that is the :class:`DesignRound` the row counted
+    and held to the cap and ``max_chars``: the handler runs that very round
+    (``stage_context.cast_and_checked``) -- a second read could find another
+    plan, past the limits this one was checked against. None for the others.
+    """
     if stage not in STAGES:
         raise ValueError("stage_gate does not know the stage %r" % stage)
     # The scope stop comes first, then the gate records, then the stage's own row.
@@ -555,7 +645,7 @@ def check(
     if stage == "design":
         return _design_run(workspace, loaded, state)
     if stage == "design_review":
-        return _design_review(workspace, loaded, state)
+        return _design_review(workspace, loaded, state, store)
     if stage == "design_approve":
         return _design_approve(workspace, loaded, state, store, args, env)
     if stage == "triage_design":
