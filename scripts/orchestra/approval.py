@@ -1,9 +1,18 @@
 """The user's approval of the plan, and whether the current plan still has it.
 
-``run implementer`` refuses a plan nobody approved while
-``design.require_approval`` asks for it (``approval_auto`` decides ``auto``).
-SKILL.md tells the orchestrator to ask before implementing, but prose can be
-skipped; this is the part that cannot.
+``implement`` refuses a plan nobody approved. SKILL.md tells the orchestrator
+to ask before implementing, but prose can be skipped; this is the part that
+cannot. In 2.0 (T2) the approval is always the human's: ``design
+.require_approval`` ``true`` and ``auto`` both read as required -- 1.x's
+``approval_auto``, the one branch that approved without a human, is gone --
+and ``false`` makes ``start`` refuse until delegated approval exists (T8);
+see :func:`requirement`.
+
+A record is attribution, not proof. It keeps the human's note verbatim, the
+host session it was given in, and ``gate_basis``: what the CLI could check
+(that a note was given, and that no role run was live when it was). A host
+that runs the command without the human's words defeats it; that residual
+risk is stated in the skill and in T2's plan (section 4c).
 The approval is recorded by ``design approve`` only, under its own key in
 ``state.json`` -- ``state record`` can write any event, so an event alone would
 be an approval anyone could fake by accident.
@@ -18,10 +27,11 @@ from __future__ import annotations
 
 import hashlib
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from . import questions as questions_mod
 from . import workspace as ws
+from .config_common import approval_mode
 
 #: The state key the approval is kept under, and the stage of its run-log event.
 STAGE = "design_approval"
@@ -33,6 +43,48 @@ EXIT_APPROVAL_REQUIRED = 5
 
 #: States in which ``run implementer`` is refused.
 REFUSED = ("pending", "stale", "implemented-unapproved")
+
+#: Who a 2.0 record says confirmed it; nothing else confirms one before T8.
+CONFIRMED_BY = "human"
+
+#: What the CLI checked before a human gate was recorded (T2 plan, 4c).
+GATE_BASIS = "attribution; live-run marker"
+
+#: Why ``start`` refuses ``design.require_approval: false``.
+APPROVAL_OFF_REFUSAL = (
+    "design.require_approval is false in the global config: approval cannot be turned off before T8 "
+    "(delegated approval); set it to true or auto, which both mean the human approves the plan"
+)
+
+
+def requirement(value: Any) -> str:
+    """``required`` or ``refused`` for a ``design.require_approval`` value.
+
+    ``true``, ``auto`` and null (the default, ``auto``) are ``required``:
+    nothing but the human approves a plan in T2. ``false`` is ``refused``:
+    ``start`` exits 2 with :data:`APPROVAL_OFF_REFUSAL`. The value read is
+    the global one; a project file cannot set it (``config_trust``).
+    """
+    return "refused" if approval_mode(value) == "off" else "required"
+
+
+def requirement_shown(value: Any) -> str:
+    """How ``status`` shows the setting: ``true``, ``auto (read as true)`` or ``false (refused)``."""
+    mode = approval_mode(value)
+    return {"on": "true", "auto": "auto (read as true)"}.get(mode, "false (refused)")
+
+
+def note_problem(note: Any) -> str:
+    """Why ``note`` cannot be a human gate's note; "" when it can.
+
+    Required, and one line: the human's own words, quoted as given, and not a
+    paragraph a host composed around them.
+    """
+    if not isinstance(note, str) or not note.strip():
+        return "a note in the human's own words is required (--note)"
+    if "\n" in note or "\r" in note:
+        return "the note must be one line"
+    return ""
 
 
 def plan_digest(plan_text: str) -> str:
@@ -224,8 +276,32 @@ def record(
     of_current_plan: Optional[bool],
     round_id: Optional[str],
     asking: bool,
+    *,
+    note: str,
+    session: str = "",
+    last_revision_reviewed: bool = True,
+    unreviewed_round: Optional[str] = None,
+    pin: Optional[Callable[[Dict[str, Any]], Any]] = None,
 ) -> Dict[str, Any]:
     """Write state["design_approval"] and append the run-log event under one lock.
+
+    ``pin`` is given the finished entry under that lock, before
+    ``state.json`` is written (``design approve`` pins its digest in the 2.0
+    home with it). The order is the point: if ``pin`` raises, nothing is
+    written; if the process dies after it, the home holds a pin with no
+    record, which the later stages refuse and a second ``design approve``
+    repairs -- never a record no pin vouches for.
+
+    The 6.0 fields: ``confirmed_by`` (:data:`CONFIRMED_BY`), ``note``
+    verbatim, ``session_id`` (the host session, "" outside one),
+    ``gate_basis`` (:data:`GATE_BASIS`), ``last_revision_reviewed``:
+    False for the one revision after the last permitted design round, or a
+    plan whose latest round ended with no reviewer's review -- no panel saw
+    either -- and ``unreviewed_round``: for the second, the id of that round
+    (what the report's ``snapshot["unreviewed_round"]`` and
+    :func:`unreviewed_round` hold), None otherwise. A note
+    :func:`note_problem` refuses raises ``ValueError`` before anything is
+    read or written.
 
     The entry keeps ``decisions_sha256``, ``questions.decisions_digest`` as
     the answers are, or None when no question was asked: an answer revised
@@ -235,6 +311,9 @@ def record(
     the lock the entry is written under, so a question recorded meanwhile can
     neither slip past the check nor into the digest of an approval.
     """
+    problem = note_problem(note)
+    if problem:
+        raise ValueError(problem)
     entry = {
         "sha256": digest,
         "plan": workspace.relative(workspace.plan_path),
@@ -242,11 +321,25 @@ def record(
         "open_findings": list(open_findings),
         "open_findings_of_current_plan": of_current_plan,
         "design_round": round_id,
+        "confirmed_by": CONFIRMED_BY,
+        "note": note,
+        "session_id": session,
+        "gate_basis": GATE_BASIS,
+        "last_revision_reviewed": bool(last_revision_reviewed),
+        "unreviewed_round": str(unreviewed_round) if unreviewed_round else None,
     }
     event = ws.new_event(
         STAGE,
         "approved",
-        {"sha256": digest, "open_findings": list(open_findings), "design_round": round_id},
+        {
+            "sha256": digest,
+            "open_findings": list(open_findings),
+            "design_round": round_id,
+            "confirmed_by": CONFIRMED_BY,
+            "note": note,
+            "last_revision_reviewed": bool(last_revision_reviewed),
+            "unreviewed_round": entry["unreviewed_round"],
+        },
     )
     with ws.file_lock(workspace.state_path):
         state = workspace.read_state()
@@ -254,6 +347,8 @@ def record(
         if asking and still_open:
             raise questions_mod.QuestionsOpen(still_open)
         entry["decisions_sha256"] = questions_mod.decisions_digest(state)
+        if pin is not None:
+            pin(entry)
         state[STAGE] = entry
         ws.append_event(state, event)
         workspace.write_state(state)

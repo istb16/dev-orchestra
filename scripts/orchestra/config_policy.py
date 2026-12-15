@@ -8,6 +8,7 @@ Importing this module loads the provider registry.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
@@ -523,6 +524,9 @@ def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
     projects_used, _origin = projects_dir_in(*layers)
     entries: List[Ignored] = []
     for key, value in config_trust.ignored(loaded.project_layer, loaded.root):
+        if key in config_trust.TESTS_KEYS or key == config_trust.TESTS:
+            entries.append(_tests_ignored(loaded, key, value, name))
+            continue
         how = ""
         in_use = projects_used if key == config_trust.PROJECTS_DIR else used
         if key != config_trust.APPROVAL and not config_trust.outside_repository(value):
@@ -557,6 +561,43 @@ def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
     return entries
 
 
+def _tests_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) -> Ignored:
+    """The entry for a project ``tests.*`` value (or a whole non-mapping ``tests``): never used.
+
+    It loosens when it differs from what is in force: other commands, or the
+    guard turned off; a ``tests`` that is no mapping always would have. The
+    value came with the branch, so the line offers no command to run with it
+    -- a ``config set`` built from it would hand a shell, or a conductor
+    following the advice, whatever the branch wrote (``$(...)`` included). It
+    says to set the global file by hand, and shows the value in flow form,
+    marked as the branch's.
+    """
+    settings = loaded.tests_settings()
+    commands_in_force = [list(command) for command in settings.commands]
+    commands_kept = (
+        "%d command(s) from the global config are used" % len(commands_in_force)
+        if commands_in_force
+        else "no test command is set, so `start` refuses"
+    )
+    if key == config_trust.TESTS_COMMANDS:
+        in_force: Any = commands_in_force
+        kept = commands_kept
+    elif key == config_trust.TESTS:
+        in_force = None
+        kept = "the global tests block is used (%s)" % commands_kept
+    else:
+        in_force = settings.guard
+        kept = "the guard stays %s" % ("on" if in_force else "off")
+    shown = json.dumps(value) if isinstance(value, (list, dict, str)) else _shown(value)
+    return Ignored(
+        "%s: %s is set in the project config (%s) and is ignored; what `test` runs is taken only from "
+        "the global config, so %s -- the value came with the branch and is not to be run or copied as it "
+        "is: to change what is in force, edit %s in the global config file by hand, and remove it from %s"
+        % (key, shown, name, kept, key, name),
+        True if key == config_trust.TESTS else value != in_force,
+    )
+
+
 def project_ignored_warnings(loaded: LoadedConfig) -> List[str]:
     """``project_ignored`` as lines: what ``config validate`` and ``review run`` warn about."""
     return [entry.line for entry in project_ignored(loaded)]
@@ -572,7 +613,8 @@ def global_only_write(dotted: str, value: Any, file_name: str = "the project fil
     if not found:
         return ""
     key, ignored_value = found[0]
-    what = key if key == config_trust.APPROVAL else "a %s outside the repository" % key
+    plain = key in (config_trust.APPROVAL, config_trust.TESTS) or key in config_trust.TESTS_KEYS
+    what = key if plain else "a %s outside the repository" % key
     return (
         "%s is taken only from the global config: the project config (%s) can come with the branch "
         "under review -- run `%s config set --scope global %s %s` instead"

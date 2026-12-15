@@ -1,0 +1,304 @@
+"""``stage_runner``, the reading half: seats from the cast, the preamble, ``role=``, the live marker.
+
+Also the two pieces under it that T2 PR 1 changes: the mock's role-keyed
+response (``<role>.txt`` before ``<mode>.txt``) and ``review_fanout``'s
+``preamble_for`` and ``seat_role``, which leave the rest of a prompt -- the
+surrounding context, the instructions, the decisions -- as it was.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import unittest
+from typing import Any, Dict, List
+from unittest import mock
+
+from helpers import IsolatedCase
+from test_cast import WRITERS_AND_PLANNERS, FakeProbe
+
+from orchestra import cast as cast_mod
+from orchestra import config as config_mod
+from orchestra import context as context_mod
+from orchestra import home_state, prompts, review_fanout, round_state, stage_runner
+from orchestra import ledger as ledger_mod
+from orchestra import workspace as ws
+from orchestra.providers.mock import MockProvider
+
+DIFF = (
+    "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n"
+    " def f():\n-    return 1\n+    return 2\n"
+)
+META = {"sha256": "abc", "surrounding": {"mode": "enclosing"}}
+
+
+class RunnerCase(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        self.init_git_repo()
+        self.workspace = self.cli_workspace()
+        self.store = home_state.open_store(self.project)
+        self.trace = os.path.join(self.tmp, "trace.jsonl")
+        self.mock_dir = os.path.join(self.tmp, "mock")
+        os.makedirs(self.mock_dir)
+        self.enterContext(
+            mock.patch.dict(
+                os.environ,
+                {"DEV_ORCHESTRA2_MOCK_TRACE": self.trace, "DEV_ORCHESTRA2_MOCK_DIR": self.mock_dir},
+            )
+        )
+        roles = dict(
+            WRITERS_AND_PLANNERS,
+            code_reviewer={"provider": "mock"},
+            design_reviewer={"provider": "mock"},
+        )
+        config_mod.write_config_file(
+            config_mod.global_config_path(), {"version": 2, "roles": roles}, "global"
+        )
+        self.loaded = config_mod.load(self.project, validate_result=False)
+        found = cast_mod.resolve(self.loaded, self.workspace.workflow, FakeProbe())
+        self.assertEqual(found.problems, [])
+        self.cast = found.cast
+        self.prompts: List[str] = []
+        self.live_during: List[List[Dict[str, Any]]] = []
+        original = MockProvider.run
+
+        def recording(provider, prompt, *args, **kwargs):
+            self.prompts.append(prompt)
+            self.live_during.append(home_state.live_markers(self.store))
+            return original(provider, prompt, *args, **kwargs)
+
+        self.enterContext(mock.patch.object(MockProvider, "run", recording))
+
+    def traced(self) -> List[Dict[str, Any]]:
+        if not os.path.exists(self.trace):
+            return []
+        with open(self.trace, encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+
+    def respond(self, name: str, text: str) -> None:
+        ws.write_text(os.path.join(self.mock_dir, "%s.txt" % name), text)
+
+    def seat(self, stage: str) -> Dict[str, Any]:
+        return cast_mod.seats(self.cast, stage)[0]
+
+
+class TestRunSeat(RunnerCase):
+    def test_the_prompt_opens_with_the_preamble_and_the_run_is_launched_as_the_role(self):
+        result = stage_runner.run_seat(
+            self.workspace, self.store, "design", self.seat("design"), "Write a plan."
+        )
+        self.assertTrue(result.ok)
+        self.assertEqual(self.prompts, [prompts.preamble("architect") + "\n\nWrite a plan."])
+        (line,) = self.traced()
+        self.assertEqual((line["mode"], line["role"]), ("plan", "architect"))
+
+    def test_the_live_marker_is_held_during_the_run_only(self):
+        stage_runner.run_seat(self.workspace, self.store, "questions", self.seat("questions"), "Ask.")
+        (during,) = self.live_during
+        self.assertEqual([(m["pid"], m["stage"]) for m in during], [(os.getpid(), "questions")])
+        self.assertEqual(home_state.live_markers(self.store), [])
+
+    def test_the_marker_goes_when_the_run_raises(self):
+        with (
+            mock.patch.object(MockProvider, "run", side_effect=RuntimeError("boom")),
+            self.assertRaises(RuntimeError),
+        ):
+            stage_runner.run_seat(self.workspace, self.store, "design", self.seat("design"), "x")
+        self.assertEqual(home_state.live_markers(self.store), [])
+
+    def test_a_writing_role_or_an_unknown_stage_is_refused_before_anything_runs(self):
+        for stage in ("implement", "fix", "deploy"):
+            with self.subTest(stage=stage), self.assertRaises(stage_runner.StageRunError):
+                stage_runner.run_seat(self.workspace, self.store, stage, {"provider": "mock"}, "x")
+        self.assertEqual(self.prompts, [])
+        self.assertFalse(os.path.exists(self.store.live_dir) and os.listdir(self.store.live_dir))
+
+
+class TestTheMockReadsTheRoleFirst(RunnerCase):
+    def test_role_file_then_mode_file(self):
+        self.respond("plan", "PLAN-MODE\n")
+        self.respond("architect", "ARCHITECT\n")
+        design = stage_runner.run_seat(self.workspace, self.store, "design", self.seat("design"), "x")
+        questions = stage_runner.run_seat(
+            self.workspace, self.store, "questions", self.seat("questions"), "x"
+        )
+        self.assertEqual(design.stdout, "ARCHITECT\n")
+        self.assertEqual(questions.stdout, "PLAN-MODE\n")
+
+    def test_a_roleless_run_reads_the_mode_file(self):
+        self.respond("plan", "PLAN-MODE\n")
+        self.respond("architect", "ARCHITECT\n")
+        result = MockProvider().run("x", "plan", self.project)
+        self.assertEqual(result.stdout, "PLAN-MODE\n")
+        self.assertNotIn("role", self.traced()[-1])
+
+
+class TestReviewers(RunnerCase):
+    def test_one_reviewer_per_seat_launched_as_the_stage_role(self):
+        for stage, role in (("design_review", "design_reviewer"), ("review", "code_reviewer")):
+            found = stage_runner.reviewers_for(self.cast, stage)
+            with self.subTest(stage=stage):
+                self.assertEqual([r["perspective"] for r in found], list(cast_mod.PERSPECTIVES[stage]))
+                self.assertEqual({r["seat_role"] for r in found}, {role})
+                self.assertEqual(
+                    [r["id"] for r in found], ["mock-%s" % p for p in cast_mod.PERSPECTIVES[stage]]
+                )
+
+    def test_a_stage_that_does_not_review_or_has_no_seat_is_refused(self):
+        with self.assertRaises(stage_runner.StageRunError):
+            stage_runner.reviewers_for(self.cast, "design")
+        with self.assertRaises(stage_runner.StageRunError):
+            stage_runner.reviewers_for(self.cast, "implement")
+        empty = json.loads(json.dumps(self.cast))
+        empty["stages"]["design_review"]["perspectives"] = []
+        with self.assertRaises(stage_runner.StageRunError):
+            stage_runner.reviewers_for(empty, "design_review")
+
+    def test_the_design_round_opens_each_prompt_with_the_preamble_and_holds_the_marker(self):
+        design = self.workspace.design_review()
+        ws.write_text(design.snapshot_path, "# Plan\n")
+        ws.write_json(design.snapshot_meta_path, {"sha256": "abc", "round_id": "r1"})
+        reviewers = stage_runner.reviewers_for(self.cast, "design_review")
+        options = review_fanout.FanoutOptions(
+            parallel=False,
+            prompt_for=lambda r: review_fanout.BuiltPrompt("DESIGN for %s" % r["id"], "inline", 9),
+        )
+        runs = stage_runner.run_reviewers(design, self.store, "design_review", reviewers, options)
+        self.assertEqual([run.status for run in runs], ["ok", "ok"])
+        head = prompts.preamble("design_reviewer") + "\n\n"
+        self.assertEqual(self.prompts, [head + "DESIGN for %s" % r["id"] for r in reviewers])
+        self.assertEqual([line["role"] for line in self.traced()], ["design_reviewer"] * 2)
+        self.assertTrue(all(during for during in self.live_during))
+        self.assertEqual(home_state.live_markers(self.store), [])
+
+
+class TestFanoutPreamble(RunnerCase):
+    """``preamble_for`` on the code path: before the prompt, and the prompt otherwise unchanged."""
+
+    DECISIONS = "## Decisions already made\n\nDECISIONS-MARKER"
+    INSTRUCTIONS = "## Project instructions\n\nINSTRUCTIONS-MARKER"
+
+    def setUp(self):
+        super().setUp()
+        ws.write_text(self.workspace.snapshot_path, DIFF)
+        ws.write_json(self.workspace.snapshot_meta_path, META)
+        candidate = {
+            "path": "a.py",
+            "symbol": "f",
+            "kind": "function",
+            "relation": "encloses",
+            "start": 1,
+            "end": 2,
+            "chars": 15,
+            "text": "SURROUND-MARKER",
+        }
+        frozen = {"sha256": "abc", "mode": "enclosing", "candidates": [candidate], "skipped": []}
+        ws.write_json(self.workspace.surrounding_path, frozen)
+
+    def options(self, **extra: Any) -> review_fanout.FanoutOptions:
+        adoption = context_mod.adopt(self.workspace, META, "enclosing", 1000, 0, 0, 0, "inline")
+        return review_fanout.FanoutOptions(
+            parallel=False,
+            surrounding=adoption,
+            decisions=self.DECISIONS,
+            instructions_for=lambda r: self.INSTRUCTIONS,
+            **extra,
+        )
+
+    def test_the_code_prompt_keeps_its_context_instructions_and_decisions(self):
+        reviewer = {"id": "r1", "provider": "mock", "role": "general"}
+        plain = review_fanout.run_reviews([reviewer], self.workspace, self.options())[0]
+        with_role = dict(reviewer, seat_role="code_reviewer")
+        head = prompts.preamble("code_reviewer")
+        opened = review_fanout.run_reviews(
+            [with_role], self.workspace, self.options(preamble_for=lambda r: head)
+        )[0]
+        before, after = self.prompts
+        for marker in ("SURROUND-MARKER", "INSTRUCTIONS-MARKER", "DECISIONS-MARKER"):
+            self.assertIn(marker, before)
+        self.assertEqual(after, head + "\n\n" + before)
+        # Nothing else about the round moves: the delivery and the size it is measured by.
+        for key in ("delivery", "prompt_chars", "surrounding"):
+            self.assertEqual(plain.to_dict().get(key), opened.to_dict().get(key), key)
+        roleless, launched = self.traced()
+        self.assertNotIn("role", roleless)
+        self.assertEqual(launched["role"], "code_reviewer")
+
+    def test_none_or_an_empty_preamble_leaves_the_prompt_as_it_was(self):
+        reviewer = {"id": "r1", "provider": "mock", "role": "general"}
+        review_fanout.run_reviews([reviewer], self.workspace, self.options())
+        review_fanout.run_reviews([reviewer], self.workspace, self.options(preamble_for=lambda r: ""))
+        self.assertEqual(self.prompts[0], self.prompts[1])
+
+
+class TestFinish(RunnerCase):
+    def test_a_seat_run_is_charged_then_recorded_as_the_one_x_stage(self):
+        seat = self.seat("design")
+        result = stage_runner.run_seat(self.workspace, self.store, "design", seat, "x")
+        event = stage_runner.finish(self.workspace, self.loaded, "design", seat, result, {"wrote_plan": True})
+        self.assertEqual((event["stage"], event["status"]), ("architect", "ok"))
+        self.assertEqual((event["provider"], event["role"], event["wrote_plan"]), ("mock", "architect", True))
+        self.assertTrue(event["invoked"])
+        self.assertEqual(self.workspace.read_state()["events"][-1], event)
+        by_stage = self.workspace.read_state()["ledger"]["tokens"]["by_stage"]
+        self.assertIn("architect", by_stage)
+
+    def test_a_failed_run_is_recorded_with_its_error(self):
+        seat = self.seat("questions")
+        with mock.patch.object(MockProvider, "fail", True):
+            result = stage_runner.run_seat(self.workspace, self.store, "questions", seat, "x")
+        event = stage_runner.finish(self.workspace, self.loaded, "questions", seat, result)
+        self.assertEqual(
+            (event["stage"], event["status"], event["error"]),
+            ("architect_questions", "failed", "mock failure"),
+        )
+
+    def test_a_review_round_is_one_event_with_every_entry(self):
+        design = self.workspace.design_review()
+        ws.write_text(design.snapshot_path, "# Plan\n")
+        ws.write_json(design.snapshot_meta_path, {"sha256": "abc", "round_id": "r1"})
+        reviewers = stage_runner.reviewers_for(self.cast, "design_review")
+        options = review_fanout.FanoutOptions(
+            parallel=False, prompt_for=lambda r: review_fanout.BuiltPrompt("DESIGN", "inline", 6)
+        )
+        runs = stage_runner.run_reviewers(design, self.store, "design_review", reviewers, options)
+        event = stage_runner.finish_reviews(self.workspace, self.loaded, "design_review", runs)
+        self.assertEqual((event["stage"], event["status"]), ("design_review", "ok"))
+        self.assertEqual([e["id"] for e in event["reviewers"]], [r["id"] for r in reviewers])
+        self.assertTrue(round_state.reviewed_something(event))
+        with mock.patch.object(MockProvider, "fail", True):
+            runs = stage_runner.run_reviewers(design, self.store, "design_review", reviewers, options)
+        self.assertEqual(
+            stage_runner.finish_reviews(self.workspace, self.loaded, "design_review", runs)["status"],
+            "failed",
+        )
+
+    def test_with_a_token_the_event_returned_is_the_one_this_run_appended(self):
+        """F25: not whatever another writer appended after it."""
+        seat = self.seat("design")
+        token = stage_runner.begin(self.workspace, self.loaded, "design", {"provider": "mock"})
+        result = stage_runner.run_seat(self.workspace, self.store, "design", seat, "x")
+        real_end = ledger_mod.Ledger.end
+
+        def end_then_another_writer(book, *args, **kwargs):
+            appended = real_end(book, *args, **kwargs)
+            self.workspace.record_event("design_review", "ok", {"from": "a detached stage"})
+            return appended
+
+        with mock.patch.object(ledger_mod.Ledger, "end", end_then_another_writer):
+            event = stage_runner.finish(
+                self.workspace, self.loaded, "design", seat, result, {"wrote_plan": True}, token=token
+            )
+        self.assertEqual((event["stage"], event["status"], event["wrote_plan"]), ("architect", "ok", True))
+        events = self.workspace.read_state()["events"]
+        self.assertEqual(events[-2], event)
+        self.assertEqual(events[-1]["stage"], "design_review")
+
+    def test_a_writing_stage_cannot_be_finished_here(self):
+        with self.assertRaises(stage_runner.StageRunError):
+            stage_runner.finish_reviews(self.workspace, self.loaded, "implement", [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,4 @@
-"""The 2.0 entry: ``--version``, the worker, and nothing else until T2 (N13)."""
+"""The 2.0 entry: ``--version``, the worker, and the commands of ``orchestra.commands`` (N13)."""
 
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ from unittest import mock
 
 from helpers import SCRIPTS_DIR, IsolatedCase, blocker_bootstrap, load_entry, run_entry
 
-from orchestra import __version__
+from orchestra import __version__, commands
 
 ENTRY = os.path.join(SCRIPTS_DIR, "dev_orchestra2.py")
 
-#: What a 1.x user may still type; every one is refused with the same note.
+#: What a 1.x user may still type, and argv no command takes; each exits 2 from the parser.
 ONE_X_COMMANDS = (
     ("doctor",),
     ("doctor", "--fast", "--json"),
@@ -23,15 +23,11 @@ ONE_X_COMMANDS = (
     ("review", "snapshot"),
     ("config", "show"),
     ("config", "set", "language.reply", "ja"),
-    ("hooks", "install"),
-    ("status",),
     ("jobs", "wait"),
     ("units", "merge", "a"),
     ("project", "list"),
-    ("--json", "status"),
-    ("--help",),
-    ("-h",),
     ("--version", "extra"),
+    ("design", "--d"),
     (),
 )
 
@@ -50,8 +46,24 @@ class TestTheEntry(IsolatedCase):
                 code, out, err = run_entry(*argv)
                 self.assertEqual(code, 2)
                 self.assertEqual(out, "")
-                self.assertIn(load_entry().UNDER_DEVELOPMENT, err)
+                self.assertIn(commands.PROGRAM, err)
         self.assertEqual(sorted(os.listdir(self.project)), before)
+
+    def test_the_under_development_note_is_gone(self):
+        self.assertFalse(hasattr(load_entry(), "UNDER_DEVELOPMENT"))
+
+    def test_help_exits_0(self):
+        for flag in ("--help", "-h"):
+            with self.subTest(flag=flag):
+                code, out, _ = run_entry(flag)
+                self.assertEqual(code, 0)
+                for name in ("start", "questions", "design", "triage", "jobs", "hooks", "status"):
+                    self.assertIn(name, out)
+
+    def test_the_entry_dispatches_to_the_commands(self):
+        with mock.patch.object(commands, "main", return_value=7) as main:
+            self.assertEqual(run_entry("status", "--json")[0], 7)
+        main.assert_called_once_with(["status", "--json"])
 
     def test_git_is_hardened_before_anything_else(self):
         """F5: the entry hardens the CLI's git before the worker (or anything) runs one."""
@@ -75,7 +87,6 @@ class TestTheEntry(IsolatedCase):
         code, _, err = run_entry("__worker", "--job-file", os.path.join(self.tmp, "absent.json"))
         self.assertEqual(code, 2)
         self.assertIn("worker:", err)
-        self.assertNotIn(load_entry().UNDER_DEVELOPMENT, err)
 
 
 class TestAsAProcess(IsolatedCase):
@@ -100,7 +111,7 @@ class TestAsAProcess(IsolatedCase):
     def test_a_1x_command_exits_2(self):
         result = self.run_script("doctor")
         self.assertEqual(result.returncode, 2)
-        self.assertIn("under development", result.stderr)
+        self.assertIn("invalid choice: 'doctor'", result.stderr)
 
     def test_python_below_3_11_is_refused_before_the_package_is_read(self):
         result = self.run_script(

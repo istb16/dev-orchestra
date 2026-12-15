@@ -567,6 +567,112 @@ def run_entry(*argv: str) -> Tuple[int, str, str]:
     return code, out.getvalue(), err.getvalue()
 
 
+def run_cli(*argv: str) -> Tuple[int, str, str]:
+    """A 2.0 command run as a user types it, through the entry: (exit_code, stdout, stderr)."""
+    return run_entry(*argv)
+
+
+#: Every role of the 2.0 cast on the mock provider, as ``roles:`` entries.
+MOCK_ROLES: Dict[str, Any] = {
+    name: {"provider": "mock"}
+    for name in ("architect", "questioner", "design_reviewer", "implementer", "code_reviewer", "fixer")
+}
+
+#: The global test command ``start`` freezes in the CLI tests.
+CLI_TEST_COMMAND = ["python", "-m", "unittest"]
+
+
+class CliCase(IsolatedCase):
+    """A git repository, a global configuration with every seat on mock, and the mock's replies.
+
+    The mock reads ``<role>.txt`` from :attr:`mock_dir` and appends a line per
+    run to :attr:`trace`, so a test says what each seat answers and can tell
+    that a refused command ran nothing.
+    """
+
+    REQUEST = "Add a channel column to orders.\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.init_git_repo()
+        self.mock_dir = os.path.join(self.tmp, "mock")
+        os.makedirs(self.mock_dir)
+        self.trace = os.path.join(self.tmp, "mock-trace.jsonl")
+        os.environ["DEV_ORCHESTRA2_MOCK_DIR"] = self.mock_dir
+        os.environ["DEV_ORCHESTRA2_MOCK_TRACE"] = self.trace
+        self.configure()
+        self.request_file = os.path.join(self.tmp, "request.md")
+        with open(self.request_file, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(self.REQUEST)
+
+    def configure(
+        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
+    ) -> None:
+        """Write the global configuration: every role on mock but ``drop``, then ``roles`` and ``blocks``."""
+        from orchestra import config as config_mod
+
+        seated = {name: value for name, value in MOCK_ROLES.items() if name not in drop}
+        data: Dict[str, Any] = {
+            "version": 2,
+            "roles": dict(seated, **(roles or {})),
+            "design": {"max_question_rounds": 2},
+            "review": {"design": {"max_iterations": 2}},
+            "tests": {"commands": [CLI_TEST_COMMAND]},
+        }
+        data.update(blocks)
+        # One reviewer after another: two threads appending to the mock's trace
+        # at once can lose a line on Windows, and these tests count the lines.
+        data["review"] = dict(data["review"], parallel=False)
+        config_mod.write_config_file(config_mod.global_config_path(), data, "global")
+
+    def reply(self, role: str, text: str) -> str:
+        """What the mock answers a run launched as ``role``."""
+        path = os.path.join(self.mock_dir, role + ".txt")
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        return path
+
+    def traced(self) -> List[Dict[str, Any]]:
+        """Every mock run so far, in order."""
+        import json
+
+        if not os.path.exists(self.trace):
+            return []
+        with open(self.trace, encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+
+    def workspace(self):
+        from orchestra import workspace as ws
+
+        return ws.Workspace(self.project, workflow=TEST_WORKFLOW)
+
+    def state_bytes(self) -> Optional[bytes]:
+        try:
+            with open(self.workspace().state_path, "rb") as handle:
+                return handle.read()
+        except FileNotFoundError:
+            return None
+
+    def start(self) -> None:
+        """``start`` on :data:`REQUEST`, asserted to succeed."""
+        code, out, err = run_cli("start", "--request", self.request_file)
+        if code != 0:
+            raise AssertionError("start exited %d: %s%s" % (code, out, err))
+
+    def refused_untouched(self, expected: int, *argv: str) -> str:
+        """Run ``argv``; assert it exits ``expected``, runs no seat and leaves ``state.json`` as it was."""
+        before_state = self.state_bytes()
+        before_trace = len(self.traced())
+        code, out, err = run_cli(*argv)
+        if code != expected:
+            raise AssertionError("%s exited %d, not %d: %s%s" % (argv, code, expected, out, err))
+        if len(self.traced()) != before_trace:
+            raise AssertionError("%s ran a seat" % (argv,))
+        if self.state_bytes() != before_state:
+            raise AssertionError("%s changed state.json" % (argv,))
+        return err
+
+
 def load_entry() -> ModuleType:
     """``scripts/dev_orchestra2.py`` as a module, loaded once."""
     loaded = sys.modules.get("dev_orchestra_entry")

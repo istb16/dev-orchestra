@@ -227,6 +227,40 @@ class TestTheSeats(V2Case):
             len(view.of("sweep_reviewer")), 1, "the other reviewer roles still follow the panel"
         )
 
+    def test_a_reviewer_seat_carries_its_perspective(self):
+        """T2 1.1: a panel reviewer's ``role`` is its perspective, ``general`` when it has none."""
+        self.write_global(
+            {
+                "version": 2,
+                "reviewers": [
+                    {"id": "c1", "provider": "mock", "role": "test"},
+                    {"id": "c2", "provider": "mock"},
+                ],
+                "review": {
+                    "design": {"reviewers": [{"id": "d1", "provider": "mock", "role": "architecture"}]}
+                },
+            }
+        )
+        view = config_v2.seats(self.load(validate=False))
+        self.assertEqual(
+            [(s.reviewer_id, s.perspective) for s in view.of("code_reviewer")],
+            [("c1", "test"), ("c2", "general")],
+        )
+        self.assertEqual([s.perspective for s in view.of("design_reviewer")], ["architecture"])
+        self.assertEqual({s.perspective for s in view.of("implementer")}, {""}, "only reviewers have one")
+
+    def test_a_named_reviewer_role_is_one_general_seat(self):
+        self.write_global(
+            {
+                "version": 2,
+                "roles": {"code_reviewer": {"provider": "mock"}, "design_reviewer": {"provider": "mock"}},
+            }
+        )
+        view = config_v2.seats(self.load())
+        for role in ("code_reviewer", "design_reviewer"):
+            with self.subTest(role=role):
+                self.assertEqual([s.perspective for s in view.of(role)], [config_v2.GENERAL_PERSPECTIVE])
+
     def test_codex_danger_full_access_is_refused_for_the_writing_roles(self):
         loose = {"provider": "codex", "options": {"sandbox": "danger-full-access"}}
         self.write_global({"version": 2, "implementer": loose, "review_fixer": loose})

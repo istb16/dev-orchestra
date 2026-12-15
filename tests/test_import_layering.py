@@ -85,6 +85,16 @@ _ALLOWED = {
     ("presets.py", "_named_fit", ".providers"),
     ("presets.py", "installed_providers", ".providers"),
     ("presets.py", "suggestion_provider", ".providers"),
+    # The 2.0 entry loads only what the command asked for: ``--version`` and
+    # the worker load no stage, ``status`` and ``jobs`` no stage module.
+    ("commands.py", "main", ".worker"),
+    ("commands.py", "dispatch", ".stage_context"),
+    ("commands.py", "dispatch", ".stages_design"),
+    ("commands.py", "_status_or_jobs", ".status"),
+    # A single run never needs the stage handlers.
+    ("worker.py", "main", ".stage_worker"),
+    # Cycle: stage_worker imports stages_design.
+    ("stages_design.py", "detach_stage", ".stage_worker"),
 }
 
 

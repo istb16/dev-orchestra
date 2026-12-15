@@ -72,6 +72,9 @@ REVIEWER_PANELS: Mapping[str, str] = MappingProxyType(
     {"code_reviewer": "code", "sweep_reviewer": "code", "design_reviewer": "design"}
 )
 
+#: The perspective of a reviewer entry that names no ``role``.
+GENERAL_PERSPECTIVE = "general"
+
 
 class Seat(NamedTuple):
     """One run a launched role would make."""
@@ -90,6 +93,10 @@ class Seat(NamedTuple):
     strict: bool
     #: Set for a seat taken from a reviewer panel.
     reviewer_id: str = ""
+    #: A reviewer seat's perspective: the panel entry's ``role`` (``general``
+    #: when it names none), or ``general`` for a ``roles.<reviewer role>``
+    #: entry; "" for every other role. ``cast`` matches perspectives on it.
+    perspective: str = ""
 
 
 class SeatView(NamedTuple):
@@ -131,7 +138,12 @@ def _reviewer_seats(loaded: LoadedConfig, role: str, panel: str) -> List[Seat]:
             continue
         origin = origin_of(index)
         seat = _spec_seat(role, reviewer, "%s[%d]" % (origin.key, origin.position), origin.layer)
-        seats.append(seat._replace(reviewer_id=str(reviewer.get("id") or "")))
+        seats.append(
+            seat._replace(
+                reviewer_id=str(reviewer.get("id") or ""),
+                perspective=str(reviewer.get("role") or GENERAL_PERSPECTIVE),
+            )
+        )
     return seats
 
 
@@ -160,7 +172,8 @@ def _named(loaded: LoadedConfig, role: str) -> Optional[Seat]:
     # else is validate's to refuse, not a seat's to carry.
     entry = {key: value for key, value in spec.items() if key != "options"}
     seat = _spec_seat(role, entry, label, loaded.layer_of([ROLES_KEY, role, "provider"]))
-    return seat._replace(strict=seat.strict or role in STRICT_V2_ROLES)
+    perspective = GENERAL_PERSPECTIVE if role in REVIEWER_PANELS else ""
+    return seat._replace(strict=seat.strict or role in STRICT_V2_ROLES, perspective=perspective)
 
 
 def writing_seat_problems(

@@ -2,7 +2,8 @@
 
 Never touches the network or a real CLI. Responses come from, in order:
 
-1. a file named ``<role-or-mode>.txt`` inside ``$DEV_ORCHESTRA2_MOCK_DIR``
+1. a file named ``<role>.txt`` (for a run launched with a role), else
+   ``<mode>.txt``, inside ``$DEV_ORCHESTRA2_MOCK_DIR``
 2. ``$DEV_ORCHESTRA2_MOCK_RESPONSE``
 3. a built-in stub that echoes what was requested
 
@@ -194,7 +195,7 @@ class MockProvider(Provider):
             return RunResult(
                 False, 1, "", "mock failure", command, duration, resolved, suspended=suspended, **session
             )
-        response = _canned_response(mode)
+        response = _canned_response(mode, role)
         return RunResult(
             True,
             0,
@@ -355,13 +356,21 @@ def _should_fail(prompt: str) -> bool:
     return marker in prompt
 
 
-def _canned_response(mode: str) -> str:
+def _canned_response(mode: str, role: Optional[str] = None) -> str:
+    """The run's reply: ``<role>.txt``, then ``<mode>.txt``, then the fallbacks.
+
+    The role comes first because two roles share a mode -- the architect and
+    the questioner both plan, every reviewer reviews -- and a pipeline test
+    needs each to say its own thing from one directory.
+    """
     directory = os.environ.get("DEV_ORCHESTRA2_MOCK_DIR")
     if directory:
-        candidate = os.path.join(directory, "%s.txt" % mode)
-        if os.path.isfile(candidate):
-            with open(candidate, "r", encoding="utf-8", errors="replace") as handle:
-                return handle.read()
+        names = ([role] if role else []) + [mode]
+        for name in names:
+            candidate = os.path.join(directory, "%s.txt" % name)
+            if os.path.isfile(candidate):
+                with open(candidate, "r", encoding="utf-8", errors="replace") as handle:
+                    return handle.read()
     inline = os.environ.get("DEV_ORCHESTRA2_MOCK_RESPONSE")
     if inline:
         return inline
