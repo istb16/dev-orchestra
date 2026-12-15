@@ -47,12 +47,15 @@ jobs list	cli_state
 jobs show	cli_state
 jobs wait	cli_state
 # The command cancels through jobs.cancel, which tests reach directly; what it
-# adds is the unit's worktree and record, which units_run cancels.
-jobs cancel	units_run
+# adds is the unit's worktree and record, which units_run cancels. T2 PR 2
+# brings units_run back for its coordinator only: the 1.x handler logic that
+# chose what to cancel and clean lived in cli_state and cli_units, which stay
+# deleted, so these two point there.
+jobs cancel	cli_state
 units check	units
 units status	cli_units
 units merge	units_merge
-units clean	units_run
+units clean	cli_units
 units join	units
 budget show	ledger
 budget consume	ledger
@@ -64,8 +67,10 @@ workflow list	workflow
 workflow show	workflow
 workflow use	workflow
 workflow remove	workflow
-workflow accept	acceptance
-workflow check-accepted	acceptance
+# acceptance is back with T2 PR 2; the 1.x commands' handler logic lived in
+# cli_workflow, which stays deleted (2.0's `accept` replaces the first).
+workflow accept	cli_workflow
+workflow check-accepted	cli_workflow
 status	cli_workflow
 summary	summary
 # The group alone, `project --help` for one: its parser.

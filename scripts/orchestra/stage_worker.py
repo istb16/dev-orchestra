@@ -1,7 +1,7 @@
 """The stage worker: a stage command handed to the background with ``--detach``.
 
-``questions ask --detach``, ``design --detach`` and ``design review --detach``
-make every check the foreground command makes, then start ``__worker --stage
+``questions ask --detach``, ``design --detach``, ``design review --detach``
+and ``test --detach`` make every check the foreground command makes, then start ``__worker --stage
 <name> --prompt-file P --job-file J`` with a ``stage_run`` in the job record
 (``stages_design.detach_stage``). The worker is the same handler run again,
 in-process, once it has made sure nothing moved under it (T2 plan, 4b):
@@ -43,6 +43,7 @@ from . import (
     pipeline,
     stage_context,
     stage_gate,
+    stages_build,
     stages_design,
 )
 from . import cast as cast_mod
@@ -55,7 +56,7 @@ from .worker import COMMAND, STAGE_FLAG, Refusal, check_job
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
 
 #: The stage modules, each with a ``DETACHABLE`` of its own ``pipeline.DETACHED`` rows.
-STAGE_MODULES: Tuple[ModuleType, ...] = (stages_design,)
+STAGE_MODULES: Tuple[ModuleType, ...] = (stages_design, stages_build)
 
 
 def detachable() -> Dict[str, "tuple[str, Callable[[stage_context.Context, bool], int]]"]:

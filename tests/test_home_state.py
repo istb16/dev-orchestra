@@ -199,6 +199,21 @@ class TestTheRecords(HomeCase):
             handle.write("{not json")
         self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "unreadable")
 
+    def test_a_batch_stop_flag_is_set_once_under_its_lock(self):
+        """4a: a stop sets its batch's flag, which the batch's other runs read before they apply anything."""
+        self.assertIsNone(home_state.batch_stopped(self.store, "b1"))
+        first = home_state.set_batch_stop(self.store, "b1", "ref", ["ref moved"])
+        again = home_state.set_batch_stop(self.store, "b1", "denied", ["x"])
+        self.assertEqual(again, first)
+        self.assertEqual((home_state.batch_stopped(self.store, "b1") or {}).get("kind"), "ref")
+        self.assertIsNone(home_state.batch_stopped(self.store, "b2"))
+        with home_state.batch_lock(self.store, "b2") as directory:
+            self.assertEqual(real(directory), real(self.store.batch_dir("b2")))
+        flag = os.path.join(self.store.batch_dir("b2"), home_state.BATCH_STOP)
+        with open(flag, "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        self.assertEqual((home_state.batch_stopped(self.store, "b2") or {}).get("kind"), "unreadable")
+
 
 class TestLiveMarkers(HomeCase):
     """4c: a marker is live while its process is; dead ones are removed."""

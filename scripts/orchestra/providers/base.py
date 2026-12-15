@@ -366,6 +366,11 @@ class Usage:
         }
 
 
+#: What a run's warnings say when something it started outlived it.
+LINGERING_WARNING = "something the run started still held its output after the CLI exited"
+LEFT_BEHIND_WARNING = "a process the run started was still running after the CLI exited"
+
+
 class RunResult:
     def __init__(
         self,
@@ -389,6 +394,8 @@ class RunResult:
         warnings: Optional[Sequence[str]] = None,
         suspended: float = 0.0,
         partial_output: str = "",
+        lingering: bool = False,
+        left_behind: bool = False,
     ) -> None:
         self.ok = ok
         self.exit_code = exit_code
@@ -433,6 +440,15 @@ class RunResult:
         #: What the adapter wants said about this run whatever its outcome --
         #: stderr alone is dropped on success.
         self.warnings = [redact(str(warning)) for warning in warnings or ()]
+        #: ``execution``'s survivors, carried over (``ExecOutcome.lingering``
+        #: and ``left_behind``): something the run started outlived it. 2.0's
+        #: guarded run stops on either (T2 plan, 4a); each is also a warning.
+        self.lingering = lingering
+        self.left_behind = left_behind
+        if lingering:
+            self.warnings.append(LINGERING_WARNING)
+        if left_behind:
+            self.warnings.append(LEFT_BEHIND_WARNING)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -1899,5 +1915,7 @@ def _finished(
         usage=usage,
         invoked=True,
         suspended=_suspended_of(outcome),
+        lingering=bool(getattr(outcome, "lingering", False)),
+        left_behind=bool(getattr(outcome, "left_behind", False)),
         **session_fields,
     )

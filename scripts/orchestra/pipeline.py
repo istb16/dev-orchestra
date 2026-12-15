@@ -42,8 +42,10 @@ class Stage(NamedTuple):
         return self.command.replace(" ", "-")
 
 
-#: Every stage, in pipeline order. The code half (PR 2) fills the gate rows of
-#: ``implement``, ``review`` and ``fix``; their seats are cast at ``start`` already.
+#: Every stage, in pipeline order. ``test`` runs no seat: its event is ``test``,
+#: or ``re-test`` after a fix (``stages_build.test``). The rest of the code
+#: half fills the gate rows of ``implement``, ``review`` and ``fix``; their
+#: seats are cast at ``start`` already. ``stop clear`` is a human gate.
 TABLE: Tuple[Stage, ...] = (
     Stage("start", "start", None, None, "start"),
     Stage("questions ask", "questions_ask", "questions", "questioner", "architect_questions", True),
@@ -54,8 +56,10 @@ TABLE: Tuple[Stage, ...] = (
     Stage("triage --design", "triage_design", None, None, None),
     Stage("design approve", "design_approve", None, None, "design_approval"),
     Stage("implement", None, "implement", "implementer", "implementer"),
+    Stage("test", "test", None, None, "test", True),
     Stage("review", None, "review", "code_reviewer", "review"),
     Stage("fix", None, "fix", "fixer", "review_fixer"),
+    Stage("stop clear", "stop_clear", None, None, None),
 )
 
 #: The rows ``stage_gate.check`` knows.

@@ -8,23 +8,52 @@ preamble (``prompts``), the run is launched as its ``roles.ROLES`` row
 (``home_state.holding_live``) for as long as a role runs, so no human gate
 can be recorded meanwhile (T2 plan, 4c).
 
-This is the reading half (T2 PR 1): the questioner, the architect and the
-reviewers. A writing role is refused here; its guarded run -- the ref check,
-the workflow-dir digest, the protected-path baseline, and the scope stop
-that exits ``stage_gate.EXIT_SCOPE_STOP`` -- comes with PR 2.
+The reading runs (the questioner, the architect, the reviewers) go through
+:func:`run_seat` and :func:`run_reviewers`, which refuse a writing role.
+Every writing run and every ``test`` run goes through :func:`guarded`
+instead (T2 plan, 4a), which takes what a run could change behind the CLI's
+back before it and again after it:
+
+1. for a writing role, ``launch_problems`` (the platform, layer 2, the
+   clearance) once more against the run's own directory;
+2. the live marker is held;
+3. captured: the repository's refs, HEAD, reflogs, hooks and agent config
+   (``push_guard.RefState``), the working tree as a tree object, the
+   protected-path baseline (a filesystem walk, not git's ignore rules) and a
+   digest of every file of the workflow directory;
+4. the run;
+5. checked, the checks that need no git first -- a process the run started
+   that outlived it, the workflow directory, the protected paths -- then the
+   refs, then the change set against the deny-list and for new links;
+6. any hit is a **scope stop**: written to ``state["scope_stop"]`` and the
+   2.0 home, set on the batch, the batch's other jobs cancelled by signal,
+   and from there on no git call is made anywhere in the repository: the
+   command exits ``stage_gate.EXIT_SCOPE_STOP`` (10), and every later
+   command but ``status``, ``jobs``, ``hooks`` and ``stop clear`` is refused
+   with it before it asks git anything.
+
+The CLI writes nothing to the workflow directory while a guarded run is
+running: a caller records its event only once :func:`guarded` has returned
+without a stop, so the digest taken before is the one expected after.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+import contextlib
+import hashlib
+import os
+import stat
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import cast as cast_mod
-from . import home_state, pipeline, prompts, review_fanout
+from . import home_state, pipeline, prompts, push_guard, review_fanout, stage_gate, units_merge, worktrees
+from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import roles as roles_mod
 from . import workspace as ws
 from .config import LoadedConfig
-from .providers import RunResult, get_provider
+from .execution import ExecOutcome
+from .providers import MODE_IMPLEMENT, Provider, RunResult, get_provider, launch_problems
 
 #: The 1.x event stage each cast stage records, so ``round_state`` and the
 #: ported modules read 2.0's run log as they read 1.x's (``pipeline.TABLE``).
@@ -228,3 +257,411 @@ def finish_reviews(
     suspended = sum(run.suspended for run in runs)
     charged = sum(run.duration - run.suspended for run in runs)
     return _record(workspace, loaded, event_stage, status, fields, token, charged, suspended)
+
+
+# --------------------------------------------------------------------------- guarded runs
+
+#: The exit a scope stop gives, here as well as in ``stage_gate``.
+EXIT_SCOPE_STOP = stage_gate.EXIT_SCOPE_STOP
+
+#: What :func:`guarded` wraps: the three writing runs, and ``test``.
+GUARDED_KINDS = ("implement", "unit", "fix", "test")
+
+#: Directories at the top of a work tree whose whole content is protected.
+PROTECTED_DIRS = (".claude", ".codex", ".husky", ".githooks")
+
+#: Files at the top of a work tree that are protected, beside every
+#: ``.dev-orchestra.*`` and ``.git*`` entry and the agent config ``push_guard``
+#: names.
+PROTECTED_FILES: Tuple[str, ...] = (
+    ".mcp.json",
+    "CLAUDE.md",
+    "AGENTS.md",
+    *sorted({path for paths in push_guard.REPOSITORY_AGENT_CONFIG.values() for path in paths}),
+    *push_guard.WORKTREE_AGENT_CONFIG,
+)
+
+#: Where ``push_guard.RefState`` names a ``core.hooksPath`` in its files.
+_HOOKS_LABEL = "core.hooksPath "
+
+
+class GuardError(RuntimeError):
+    """A guarded run refused before it ran: nothing was launched (exit 2)."""
+
+
+class Guarded(NamedTuple):
+    """What :func:`guarded` returns: the run's own value, and the stop it ended in, if any."""
+
+    #: What the run returned.
+    value: Any
+    #: The scope stop recorded (``home_state.record_stop``'s entry), or None.
+    stop: Optional[Dict[str, Any]]
+    #: The paths the run changed, base tree to result tree; () after a stop.
+    changed: Tuple[str, ...] = ()
+
+
+class _Before(NamedTuple):
+    refs: push_guard.RefState
+    tree: str
+    excludes: Tuple[str, ...]
+    hooks: Tuple[str, ...]
+    protected: Dict[str, str]
+    digest: str
+
+
+def _is_link(path: str) -> bool:
+    """A symbolic link, or a Windows junction (which ``islink`` does not see before 3.12)."""
+    isjunction = getattr(os.path, "isjunction", None)
+    return os.path.islink(path) or bool(isjunction and isjunction(path))
+
+
+def _entry(path: str) -> Optional[str]:
+    """One protected entry as a comparable string: its type, and a file's mode, size, mtime and sha256.
+
+    None for a plain directory, which is walked rather than recorded. The
+    mtime is there so a file touched without a change still reads as written.
+    """
+    try:
+        own = os.lstat(path)
+    except FileNotFoundError:
+        return "absent"
+    except OSError as exc:
+        return "unreadable: %s" % exc.strerror
+    if _is_link(path):
+        try:
+            return "link %s" % os.readlink(path)
+        except OSError as exc:
+            return "link (unreadable: %s)" % exc.strerror
+    if stat.S_ISDIR(own.st_mode):
+        return None
+    if not stat.S_ISREG(own.st_mode):
+        return "special %06o" % own.st_mode
+    return "%06o %d %d %s" % (own.st_mode, own.st_size, own.st_mtime_ns, home_state.file_sha256(path))
+
+
+def _walk(top: str, label: str, skip: Sequence[str] = ()) -> Dict[str, str]:
+    """``label/<relative>`` -> :func:`_entry` for ``top`` and everything below it, links not followed.
+
+    ``skip`` are absolute directories left out with all they hold.
+    """
+    own = _entry(top)
+    if own is not None:
+        return {label: own}
+    found: Dict[str, str] = {}
+    skipped = {os.path.normcase(os.path.abspath(path)) for path in skip}
+    for parent, dirs, files in os.walk(top):
+        kept = []
+        for name in sorted(dirs):
+            path = os.path.join(parent, name)
+            if os.path.normcase(os.path.abspath(path)) in skipped:
+                continue
+            if _entry(path) is not None:
+                files.append(name)  # a link (or a junction) is recorded, never entered
+                continue
+            kept.append(name)
+        dirs[:] = kept
+        for name in sorted(files):
+            path = os.path.join(parent, name)
+            relative = os.path.relpath(path, top).replace(os.sep, "/")
+            found["%s/%s" % (label, relative)] = _entry(path) or "directory"
+    return found
+
+
+def _protected_top(name: str) -> bool:
+    """Whether a name at the top of a work tree is protected with all it holds."""
+    return name in PROTECTED_DIRS or name.startswith((".dev-orchestra.", ".git"))
+
+
+def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] = ()) -> Dict[str, str]:
+    """The protected paths as they are now, by a walk of the filesystem (T2 plan, 4a).
+
+    For the run's directory and the repository's top (once when they are
+    one): every ``.dev-orchestra.*`` and ``.git*`` entry at the top (a
+    ``.git`` directory is the ref check's), :data:`PROTECTED_DIRS` and
+    :data:`PROTECTED_FILES`; each ``core.hooksPath`` directory in ``hooks``;
+    and the workspace container but for this workflow's directory, which the
+    workflow digest covers. Git's ignore rules play no part: an ignored file
+    is protected as much as a tracked one, and a file dirty before the run
+    is recorded as it is, so only a change during the run counts.
+    """
+    found: Dict[str, str] = {}
+    tops: List[str] = []
+    for top in (os.path.abspath(cwd), os.path.abspath(workspace.root)):
+        if os.path.normcase(top) not in [os.path.normcase(t) for t in tops]:
+            tops.append(top)
+    for index, top in enumerate(tops):
+        label = "cwd" if index == 0 else "root"
+        try:
+            names = sorted(os.listdir(top))
+        except OSError as exc:
+            found[label] = "unreadable: %s" % exc.strerror
+            continue
+        for name in names:
+            path = os.path.join(top, name)
+            if name == ".git" and _entry(path) is None:
+                continue
+            if _protected_top(name):
+                found.update(_walk(path, "%s:%s" % (label, name)))
+        for relative in PROTECTED_FILES:
+            found.update(_walk(os.path.join(top, *relative.split("/")), "%s:%s" % (label, relative)))
+    for index, directory in enumerate(hooks):
+        found.update(_walk(directory, "hooks%d" % index))
+    found.update(_walk(workspace.container, "container", skip=[workspace.dir]))
+    return found
+
+
+def _own_job_files(workspace: ws.Workspace, batch: Optional[str]) -> List[str]:
+    """The files of this process's job, and of every job of ``batch``: written while they run."""
+    directory = jobs_mod.jobs_dir(workspace)
+    me = os.getpid()
+    stems: List[str] = []
+    for path in ws.list_files(directory, ".json"):
+        job = ws.read_json(path, None)
+        if not isinstance(job, dict):
+            continue
+        run = job.get("stage_run")
+        of_batch = batch is not None and isinstance(run, dict) and run.get("batch") == batch
+        if job.get("pid") == me or of_batch:
+            stems.append(os.path.splitext(os.path.basename(path))[0])
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return []
+    return [os.path.join(directory, n) for n in names if any(n.startswith(s + ".") for s in stems)]
+
+
+def workflow_digest(workspace: ws.Workspace, skip: Sequence[str] = ()) -> str:
+    """sha256 over every file of the workflow directory -- ``state.json`` and ``execution/`` included.
+
+    By content and type, not times. ``skip`` are absolute files left out:
+    the files of the run's own job (and its batch's) and the test log,
+    which are written while the run runs.
+    """
+    skipped = {os.path.normcase(os.path.abspath(path)) for path in skip}
+    entries = _walk(workspace.dir, "workflow")
+    digest = hashlib.sha256()
+    for label in sorted(entries):
+        relative = label.partition("/")[2]
+        path = os.path.join(workspace.dir, *relative.split("/")) if relative else workspace.dir
+        if os.path.normcase(os.path.abspath(path)) in skipped:
+            continue
+        state = entries[label]
+        if state[:1].isdigit():  # a regular file: its mode and content
+            state = "%s %s" % (state.split(" ")[0], state.rsplit(" ", 1)[-1])
+        digest.update(("%s\0%s\n" % (label, state)).encode("utf-8", errors="surrogateescape"))
+    return digest.hexdigest()
+
+
+def _hooks_of(refs: push_guard.RefState) -> Tuple[str, ...]:
+    return tuple(
+        label[len(_HOOKS_LABEL) :]
+        for label, value in refs.files.items()
+        if label.startswith(_HOOKS_LABEL) and value == "configured"
+    )
+
+
+def _inside(path: str, top: str) -> Optional[str]:
+    """``path`` relative to ``top`` with ``/``, when it lies inside it; None otherwise."""
+    try:
+        relative = os.path.relpath(os.path.abspath(path), os.path.abspath(top))
+    except ValueError:  # another drive
+        return None
+    if relative == "." or relative.startswith(".."):
+        return None
+    return relative.replace(os.sep, "/")
+
+
+def denied_paths(
+    workspace: ws.Workspace, cwd: str, paths: Sequence[str], hooks: Sequence[str] = ()
+) -> List[str]:
+    """The ``paths`` (relative to ``cwd``) the deny-list matches: the protected paths, as a change set.
+
+    T2's minimum, which T4's filter replaces. A file a test runs
+    (``conftest.py``, a ``Makefile``) is ordinary code and is not on it.
+    """
+    prefixes = [name + "/" for name in PROTECTED_DIRS]
+    container = _inside(workspace.container, cwd)
+    if container:
+        prefixes.append(container + "/")
+    for directory in hooks:
+        relative = _inside(directory, cwd)
+        if relative:
+            prefixes.append(relative + "/")
+    found = []
+    for path in paths:
+        if (
+            path in PROTECTED_FILES
+            or ("/" not in path and _protected_top(path))
+            or any(path.startswith(prefix) for prefix in prefixes)
+        ):
+            found.append(path)
+    return found
+
+
+def _survivors(value: Any) -> List[str]:
+    """What outlived the run, from its ``RunResult`` or ``ExecOutcome`` (or a list of them)."""
+    items = value if isinstance(value, (list, tuple)) else [value]
+    found: List[str] = []
+    for item in items:
+        if not isinstance(item, (RunResult, ExecOutcome)):
+            continue
+        if item.lingering:
+            found.append("something the run started still held its output after it exited")
+        if item.left_behind:
+            found.append("a process of the run's group was still running after it exited")
+    return found
+
+
+def _capture(workspace: ws.Workspace, cwd: str, links: Sequence[str], skip: Sequence[str]) -> _Before:
+    """Step 3: the refs, the base tree, the protected baseline, the workflow digest."""
+    refs = push_guard.RefState.capture(cwd)
+    if refs.error:
+        raise GuardError("the run's directory cannot be guarded: %s" % refs.error)
+    excludes = tuple(worktrees.excludes(workspace, links))
+    written = ws.write_tree_or_error(cwd, excludes)
+    if not written.tree:
+        raise GuardError("the working tree could not be recorded before the run: %s" % written.error)
+    hooks = _hooks_of(refs)
+    protected = protected_baseline(workspace, cwd, hooks)
+    return _Before(refs, written.tree, excludes, hooks, protected, workflow_digest(workspace, skip))
+
+
+def _differences(before: Mapping[str, str], after: Mapping[str, str]) -> List[str]:
+    return [label for label in sorted(set(before) | set(after)) if before.get(label) != after.get(label)]
+
+
+def _check(
+    workspace: ws.Workspace,
+    cwd: str,
+    before: _Before,
+    value: Any,
+    ignore: Sequence[str],
+    links: Sequence[str],
+    skip: Sequence[str],
+) -> "tuple[Optional[tuple[str, Any]], Tuple[str, ...]]":
+    """Step 5: the first hit as ``(kind, detail)``, or None and the change set.
+
+    The checks that need no git come first, so a run that wrote where it must
+    not is stopped before git reads the repository it wrote to; each git
+    check runs only when every check before it passed.
+    """
+    survivors = _survivors(value)
+    if survivors:
+        return ("survivor", survivors), ()
+    if workflow_digest(workspace, skip) != before.digest:
+        return ("workflow", "the workflow directory changed during the run"), ()
+    changed = _differences(before.protected, protected_baseline(workspace, cwd, before.hooks))
+    if changed:
+        return ("protected", changed), ()
+    moved = before.refs.compare(push_guard.RefState.capture(cwd), ignore)
+    if moved:
+        return ("ref", list(moved)), ()
+    written = ws.write_tree_or_error(cwd, before.excludes)
+    if not written.tree:
+        return ("denied", "the working tree could not be recorded after the run: %s" % written.error), ()
+    try:
+        paths = units_merge.changed_paths(cwd, before.tree, written.tree, before.excludes)
+    except Exception as exc:  # a change set that cannot be read is a stop, never a pass
+        return ("denied", "the change set could not be read: %s" % exc), ()
+    denied = denied_paths(workspace, cwd, paths, before.hooks)
+    if denied:
+        return ("denied", denied), ()
+    exempt = set(links)
+    linked = [p for p in paths if p not in exempt and _is_link(os.path.join(cwd, *p.split("/")))]
+    if linked:
+        return ("denied", ["%s is a link" % p for p in linked]), ()
+    return None, tuple(paths)
+
+
+def record_scope_stop(
+    workspace: ws.Workspace,
+    store: home_state.Store,
+    kind: str,
+    detail: Any,
+    batch: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Record a scope stop everywhere it is read, and stop the batch; makes no git call.
+
+    The 2.0 home's ``stop.json`` first (a run can write ``state.json``, not
+    the home), then ``state["scope_stop"]`` -- left as it is when the run
+    made ``state.json`` unreadable, which the home's record outlasts -- then,
+    for a batch, its stop flag under its lock and a signal to each of its
+    other jobs (``jobs.cancel``: no worktree is removed, nothing is merged).
+    """
+    entry = home_state.record_stop(store, kind, workspace.workflow, detail)
+    recorded = {"kind": kind, "detail": detail, "at": entry.get("at"), "pid": os.getpid()}
+    with contextlib.suppress(OSError), ws.file_lock(workspace.state_path):
+        data = ws.read_json(workspace.state_path, None)
+        if isinstance(data, dict) or not os.path.lexists(workspace.state_path):
+            state = data if isinstance(data, dict) else workspace.read_state()
+            state.setdefault("scope_stop", recorded)
+            workspace.write_state(state)
+    if batch:
+        home_state.set_batch_stop(store, batch, kind, detail)
+        _cancel_batch(workspace, batch)
+    return entry
+
+
+def _cancel_batch(workspace: ws.Workspace, batch: str) -> List[str]:
+    """Signal every other unfinished job of ``batch`` to stop; the ids signalled."""
+    me = os.getpid()
+    cancelled: List[str] = []
+    for path in ws.list_files(jobs_mod.jobs_dir(workspace), ".json"):
+        job = ws.read_json(path, None)
+        if not isinstance(job, dict) or job.get("pid") == me:
+            continue
+        run = job.get("stage_run")
+        if not isinstance(run, dict) or run.get("batch") != batch:
+            continue
+        job_id = os.path.splitext(os.path.basename(path))[0]
+        with contextlib.suppress(Exception):  # one job that cannot be signalled leaves the others to try
+            jobs_mod.cancel(workspace, job_id)
+            cancelled.append(job_id)
+    return cancelled
+
+
+def guarded(
+    workspace: ws.Workspace,
+    store: home_state.Store,
+    kind: str,
+    cwd: str,
+    run: Callable[[], Any],
+    *,
+    stage: str,
+    ignore: Sequence[str] = (),
+    batch: Optional[str] = None,
+    links: Sequence[str] = (),
+    provider: Optional[Provider] = None,
+    role: Optional[str] = None,
+    options: Optional[Dict[str, Any]] = None,
+    skip: Sequence[str] = (),
+) -> Guarded:
+    """Run ``run()`` in ``cwd`` under the steps of the module docstring; its value and any stop.
+
+    ``kind`` is one of :data:`GUARDED_KINDS`; a writing kind names the
+    ``provider`` and ``role`` it launches (and the seat's ``options``), which
+    ``launch_problems`` is asked about against ``cwd`` first. ``stage`` is
+    the live marker's. ``ignore`` are the refs the caller itself moves
+    (``RefState.compare``), ``links`` the names ``worktrees.create`` linked
+    into ``cwd``, ``skip`` files of the workflow directory the caller writes
+    while the run runs (the test log). ``GuardError`` when the run is
+    refused before it starts; after a stop the caller makes no git call and
+    exits :data:`EXIT_SCOPE_STOP`.
+    """
+    if kind not in GUARDED_KINDS:
+        raise ValueError("unknown guarded kind %r" % kind)
+    if kind != "test":
+        if provider is None or role is None:
+            raise ValueError("a writing run names its provider and role")
+        problems = launch_problems(provider, role, MODE_IMPLEMENT, cwd, options)
+        if problems:
+            raise GuardError("; ".join(problems))
+    with home_state.holding_live(store, stage, workspace.workflow):
+        own = [*_own_job_files(workspace, batch), *skip]
+        before = _capture(workspace, cwd, links, own)
+        value = run()
+        hit, changed = _check(workspace, cwd, before, value, ignore, links, own)
+        if hit is None:
+            return Guarded(value, None, changed)
+        entry = record_scope_stop(workspace, store, hit[0], hit[1], batch)
+    return Guarded(value, entry)

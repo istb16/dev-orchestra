@@ -572,6 +572,21 @@ def run_cli(*argv: str) -> Tuple[int, str, str]:
     return run_entry(*argv)
 
 
+@contextlib.contextmanager
+def mock_writing():
+    """Let a writing role run on ``mock`` in this process, and do what its ``<role>.edits.json`` asks.
+
+    ``verified.probing()``: the mock holds no clearance and never will, so a
+    writing role reaches it only inside probing, and its edits are applied
+    only there too. Probing is a context of this process: a child process,
+    a stage worker included, never inherits it.
+    """
+    from orchestra import verified
+
+    with verified.probing():
+        yield
+
+
 #: Every role of the 2.0 cast on the mock provider, as ``roles:`` entries.
 MOCK_ROLES: Dict[str, Any] = {
     name: {"provider": "mock"}

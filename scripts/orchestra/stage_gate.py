@@ -26,10 +26,13 @@ digest was taken of; :func:`evaluate` hands the handler the very round the
 row checked, to freeze) and the round an approval is given over
 (:func:`approval_round`).
 
-This is the design half (T2 PR 1): ``start``, ``questions *``, ``design``,
-``design review``, ``design approve`` and ``triage --design``. The human-gate
-checks (:func:`human_gate_refusal`) are shared with ``accept`` and ``stop
-clear``, which come with the code half.
+The rows are the design half (T2 PR 1): ``start``, ``questions *``,
+``design``, ``design review``, ``design approve`` and ``triage --design``;
+and from the code half, ``test`` and ``stop clear``. ``stop clear`` is the
+one row a scope stop does not refuse -- it is how a human lifts it -- and it
+shares the human-gate checks (:func:`human_gate_refusal`) with ``design
+approve``. The test events are pinned in the home as the approval is
+(:data:`TEST_EVENTS`), and ``test`` is the command that rewrites them.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Union
 
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, host, pipeline, round_state
+from . import home_state, host, pipeline, review_tests, round_state
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import questions as questions_mod
@@ -59,13 +62,20 @@ EXIT_SCOPE_STOP = 10
 STAGES = pipeline.GATES
 
 #: The human gates: refused while a role run is live, or from a role's environment.
-HUMAN_GATES = ("design_approve",)
+HUMAN_GATES = ("design_approve", "stop_clear")
 
 #: Where ``start`` keeps the request the workflow answers.
 REQUEST_FILE = "request.md"
 
-#: The gate records of ``state.json`` the home pins (``home_state.record_gate``).
-GATE_RECORDS = (approval_mod.STAGE, "workflow_acceptance")
+#: The record of every ``test`` and ``re-test`` event, as the home pins it.
+TEST_EVENTS = "test_events"
+
+#: The gate records of ``state.json`` the home pins (``home_state.record_gate``):
+#: the approval, the acceptance, and the test events (:func:`gate_value`).
+GATE_RECORDS = (approval_mod.STAGE, "workflow_acceptance", TEST_EVENTS)
+
+#: The writing stages whose ``ok`` event gives ``test`` something to test.
+TESTED_WRITERS = ("implementer", "review_fixer")
 
 #: Findings that block a design approval, a new revision, or a fix.
 UNSETTLED = ("needs-triage", "needs-investigation")
@@ -85,10 +95,8 @@ def request_path(workspace: ws.Workspace) -> str:
 # --------------------------------------------------------------------------- shared checks
 
 
-def scope_stop_refusal(workspace: ws.Workspace, store: home_state.Store) -> Optional[Refusal]:
-    """Exit 10 while a scope stop is recorded in ``state.json`` or the home."""
-    recorded = workspace.read_state().get("scope_stop")
-    stop = home_state.read_stop(store)
+def stop_refusal(recorded: Any, stop: Any) -> Optional[Refusal]:
+    """Exit 10 when either record of a scope stop is there: ``state.json``'s or the home's."""
     if recorded is None and stop is None:
         return None
     found = stop if stop is not None else recorded
@@ -100,8 +108,35 @@ def scope_stop_refusal(workspace: ws.Workspace, store: home_state.Store) -> Opti
     )
 
 
+def scope_stop_refusal(workspace: ws.Workspace, store: home_state.Store) -> Optional[Refusal]:
+    """Exit 10 while a scope stop is recorded in ``state.json`` or the home. Runs no git."""
+    return stop_refusal(workspace.read_state().get("scope_stop"), home_state.read_stop(store))
+
+
 #: The gate record each gate command rewrites, which its own check leaves out.
-REWRITES: Mapping[str, str] = {"design_approve": approval_mod.STAGE}
+REWRITES: Mapping[str, str] = {"design_approve": approval_mod.STAGE, "test": TEST_EVENTS}
+
+
+def recorded_tests(state: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every ``test`` and ``re-test`` event of ``state``, in order."""
+    return [
+        e
+        for e in state.get("events") or []
+        if isinstance(e, dict) and e.get("stage") in review_tests.TEST_STAGES
+    ]
+
+
+def gate_value(state: Dict[str, Any], name: str) -> Any:
+    """The gate record ``name`` as ``state.json`` holds it; None when there is none.
+
+    The approval and the acceptance are keys of their own. The test events
+    are pinned as their list, so editing a test's status in the run log --
+    or adding one by hand -- refuses the later stages as an edited approval
+    does (T2-N12j).
+    """
+    if name == TEST_EVENTS:
+        return recorded_tests(state) or None
+    return state.get(name)
 
 
 def gate_record_refusal(
@@ -120,7 +155,7 @@ def gate_record_refusal(
     for name in GATE_RECORDS:
         if name == rewriting:
             continue
-        problem = home_state.gate_problem(store, workspace.workflow, name, state.get(name))
+        problem = home_state.gate_problem(store, workspace.workflow, name, gate_value(state, name))
         if problem:
             return Refusal(EXIT_REFUSED, problem)
     return None
@@ -589,6 +624,32 @@ def _triage_design(workspace: ws.Workspace, args: Mapping[str, Any]) -> Optional
     return None
 
 
+def last_writer(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The latest ``ok`` event of a writing stage (:data:`TESTED_WRITERS`), or None."""
+    for event in reversed(state.get("events") or []):
+        if isinstance(event, dict) and event.get("stage") in TESTED_WRITERS and event.get("status") == "ok":
+            return event
+    return None
+
+
+def _test_run(state: Dict[str, Any]) -> Optional[Refusal]:
+    if last_writer(state) is None:
+        return Refusal(EXIT_REFUSED, "nothing to test: no implement or fix is recorded for this workflow")
+    return None
+
+
+def _stop_clear(
+    workspace: ws.Workspace,
+    store: home_state.Store,
+    args: Mapping[str, Any],
+    env: Optional[Mapping[str, str]],
+) -> Optional[Refusal]:
+    """``stop clear``'s rows: a stop to clear, then the human-gate checks. No scope stop refuses it."""
+    if scope_stop_refusal(workspace, store) is None:
+        return Refusal(EXIT_REFUSED, "no scope stop is recorded: there is nothing to clear")
+    return human_gate_refusal(store, args.get("note"), env)
+
+
 def check(
     stage: str,
     workspace: ws.Workspace,
@@ -627,8 +688,11 @@ def evaluate(
     """
     if stage not in STAGES:
         raise ValueError("stage_gate does not know the stage %r" % stage)
-    # The scope stop comes first, then the gate records, then the stage's own row.
+    # The scope stop comes first, then the gate records, then the stage's own row;
+    # ``stop clear`` alone is what a stop does not refuse.
     args = args or {}
+    if stage == "stop_clear":
+        return _stop_clear(workspace, store, args, env)
     refusal = scope_stop_refusal(workspace, store)
     if refusal:
         return refusal
@@ -650,6 +714,8 @@ def evaluate(
         return _design_approve(workspace, loaded, state, store, args, env)
     if stage == "triage_design":
         return _triage_design(workspace, args)
+    if stage == "test":
+        return _test_run(state)
     return None  # questions record and answer: only their own arguments are left to check
 
 

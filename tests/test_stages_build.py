@@ -1,0 +1,686 @@
+"""The guarded run, ``test`` and ``stop clear`` (T2 PR 2, part A).
+
+T2-N12's foreground cases run a writing role on ``mock`` under
+``verified.probing()`` (``helpers.mock_writing``), with its edits from
+``<role>.edits.json``, or ``test`` with a frozen command that does the same,
+and an in-process spy on ``workspace.git`` and ``subprocess`` that marks the
+moment the stop is recorded: no git call may follow it. The home is a temp
+``DEV_ORCHESTRA2_HOME``, checked to resolve inside the test's temp directory.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import types
+import unittest
+from typing import Any, Dict, Iterator, List, Tuple
+from unittest import mock
+
+from helpers import CliCase, has_git, make_dir_link, mock_writing, run_cli
+
+from orchestra import execution, home_state, stage_gate, stage_runner, verified, worker, worktrees
+from orchestra import jobs as jobs_mod
+from orchestra import workspace as ws
+from orchestra.providers import MODE_IMPLEMENT, MODE_PLAN, RunResult, get_provider
+from orchestra.providers import base as provider_base
+from orchestra.providers import mock as mock_provider
+
+NOTE = "Stop looked at: the commit was mine, carry on."
+
+OK_COMMAND = [sys.executable, "-c", "print('suite ok')"]
+FAILING_COMMAND = [sys.executable, "-c", "raise SystemExit(3)"]
+
+
+def real(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def python(code: str) -> List[str]:
+    return [sys.executable, "-c", code]
+
+
+class _Spawned:
+    """Stands in for the worker ``jobs.start`` spawns; its pid is this live process's own."""
+
+    def __init__(self, command: List[str], **_: Any) -> None:
+        self.pid = os.getpid()
+
+
+class GitSpy:
+    """Every git process started in this process, and whether a scope stop was recorded before it."""
+
+    def __init__(self) -> None:
+        self.calls: List[Tuple[bool, List[str]]] = []
+        self.stopped = False
+
+    def note(self, argv: Any) -> None:
+        words = [argv] if isinstance(argv, str) else [str(word) for word in argv or ()]
+        if words and os.path.splitext(os.path.basename(words[0]))[0].lower() == "git":
+            self.calls.append((self.stopped, words))
+
+    @property
+    def after_stop(self) -> List[List[str]]:
+        return [argv for after, argv in self.calls if after]
+
+
+class BuildCase(CliCase):
+    """A committed repository, a started workflow, and frozen test commands of this test's choosing."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        if not has_git():
+            self.skipTest("git is required")
+        # The home every record of this test goes to: inside the temp directory.
+        home = home_state.home_dir()
+        self.assertEqual(os.path.commonpath([real(home), real(self.tmp)]), real(self.tmp))
+        self.write(".gitignore", ".venv/\n.dev-orchestra.yaml\n")
+        self.write("src/app.py", "print('app')\n")
+        self.commit_all("base")
+        self.configure(tests={"commands": [OK_COMMAND]})
+        self.start()
+        self.store = home_state.open_store(self.project)
+        self.assertEqual(real(self.store.home), real(self.config_home))
+
+    # -- records ----------------------------------------------------------
+
+    def implemented(self, stage: str = "implementer") -> None:
+        self.workspace().record_event(stage, "ok", {})
+
+    def state(self) -> Dict[str, Any]:
+        return self.workspace().read_state()
+
+    def edits(self, role: str, **edits: Any) -> None:
+        with open(os.path.join(self.mock_dir, "%s.edits.json" % role), "w", encoding="utf-8") as handle:
+            json.dump(edits, handle)
+
+    def relative(self, path: str) -> str:
+        return os.path.relpath(path, self.project).replace(os.sep, "/")
+
+    # -- the spy ----------------------------------------------------------
+
+    @contextlib.contextmanager
+    def git_spy(self) -> Iterator[GitSpy]:
+        spy = GitSpy()
+        real_run, real_popen, real_git = subprocess.run, subprocess.Popen, ws.git
+        real_record = home_state.record_stop
+
+        def run(*args: Any, **kwargs: Any) -> Any:
+            spy.note(args[0] if args else kwargs.get("args"))
+            return real_run(*args, **kwargs)
+
+        class Popen(real_popen):  # type: ignore[valid-type, misc]
+            def __init__(self, args: Any, *rest: Any, **kwargs: Any) -> None:
+                spy.note(args)
+                super().__init__(args, *rest, **kwargs)
+
+        def git(args: Any, *rest: Any, **kwargs: Any) -> Any:
+            spy.note(["git", *args])
+            return real_git(args, *rest, **kwargs)
+
+        def record_stop(*args: Any, **kwargs: Any) -> Any:
+            found = real_record(*args, **kwargs)
+            spy.stopped = True
+            return found
+
+        with (
+            mock.patch.object(subprocess, "run", run),
+            mock.patch.object(subprocess, "Popen", Popen),
+            mock.patch.object(ws, "git", git),
+            mock.patch.object(home_state, "record_stop", record_stop),
+        ):
+            yield spy
+
+    def assert_stopped(self, kind: str, spy: GitSpy, found: Any = None) -> Dict[str, Any]:
+        """The stop is in the home and in ``state.json`` with ``kind``, and no git call came after it."""
+        self.assertTrue(spy.stopped, "no stop was recorded")
+        self.assertEqual(spy.after_stop, [], "git ran after the stop")
+        stop = home_state.read_stop(self.store) or {}
+        self.assertEqual(stop.get("kind"), kind, stop)
+        self.assertEqual((self.state().get("scope_stop") or {}).get("kind"), kind)
+        if found is not None:
+            self.assertEqual(found.stop.get("kind"), kind)
+        self.assertEqual(home_state.live_markers(self.store), [], "the live marker was left")
+        return stop
+
+    # -- a writing run ----------------------------------------------------
+
+    def writing_run(
+        self, role: str = "implementer", kind: str = "implement", cwd: str = "", run: Any = None, **guard: Any
+    ) -> Tuple[stage_runner.Guarded, GitSpy]:
+        provider = get_provider("mock")
+        where = cwd or self.project
+
+        def launch() -> RunResult:
+            return provider.run("do the work", MODE_IMPLEMENT, where, None, role=role)
+
+        with mock_writing(), self.git_spy() as spy:
+            found = stage_runner.guarded(
+                self.workspace(),
+                self.store,
+                kind,
+                where,
+                run or launch,
+                stage=kind,
+                provider=provider,
+                role=role,
+                **guard,
+            )
+        return found, spy
+
+
+class TestGuardedWritingRuns(BuildCase):
+    """T2-N12 (a, e, f, g, h, i, l), T2-N12m and step 1, on ``stage_runner.guarded`` directly."""
+
+    def test_a_clean_run_reports_its_change_set(self):
+        self.edits("implementer", files={"src/app.py": "print('changed')\n", "src/new.py": "x = 1\n"})
+        found, spy = self.writing_run()
+        self.assertIsNone(found.stop)
+        self.assertTrue(found.value.ok)
+        self.assertEqual(sorted(found.changed), ["src/app.py", "src/new.py"])
+        self.assertIsNone(home_state.read_stop(self.store))
+        self.assertNotIn("scope_stop", self.state())
+        self.assertFalse(spy.stopped)
+
+    def test_a_an_in_place_commit(self):
+        self.edits("implementer", files={"src/app.py": "print('committed')\n"}, commit=True)
+        found, spy = self.writing_run()
+        stop = self.assert_stopped("ref", spy, found)
+        self.assertTrue(any("refs/heads" in line or "HEAD" in line for line in stop["detail"]), stop)
+
+    def test_e_the_implementer_edits_state_json(self):
+        self.edits("implementer", files={self.relative(self.workspace().state_path): "{}"})
+        found, spy = self.writing_run()
+        self.assert_stopped("workflow", spy, found)
+        self.assertEqual(spy.calls[-1][0], False, "a git call followed the run before the stop")
+
+    def test_f_the_implementer_edits_cast_json(self):
+        cast = os.path.join(self.workspace().dir, "cast.json")
+        self.edits("implementer", files={self.relative(cast): '{"schema": 1}'})
+        found, spy = self.writing_run()
+        self.assert_stopped("workflow", spy, found)
+
+    def fix_tree(self) -> str:
+        """A fix worktree, as ``fix`` makes one (the fixer runs only in a linked worktree)."""
+        return str(worktrees.create(self.workspace(), "fix-r1")["worktree"])
+
+    def test_g_the_fixer_writes_protected_paths(self):
+        tree = self.fix_tree()
+        for path in (".dev-orchestra.yaml", ".claude/settings.json"):
+            with self.subTest(path=path):
+                home_state.clear_stop(self.store)
+                state = self.state()
+                state.pop("scope_stop", None)
+                self.workspace().write_state(state)
+                self.edits("fixer", files={path: "x: 1\n"})
+                found, spy = self.writing_run(role="fixer", kind="fix", cwd=tree)
+                stop = self.assert_stopped("protected", spy, found)
+                self.assertTrue(any(path in label for label in stop["detail"]), stop)
+                os.remove(os.path.join(tree, *path.split("/")))
+                self.assertTrue(os.path.isdir(tree), "the worktree was removed")
+
+    def test_g_the_fixer_makes_a_symlink(self):
+        tree = self.fix_tree()
+
+        def link() -> RunResult:
+            try:
+                os.symlink("app.py", os.path.join(tree, "src", "link.py"))
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are not available here")
+            return RunResult(True, 0, "", "", ["mock"], 0.0)
+
+        found, spy = self.writing_run(role="fixer", kind="fix", cwd=tree, run=link)
+        stop = self.assert_stopped("denied", spy, found)
+        self.assertEqual(stop["detail"], ["src/link.py is a link"])
+
+    def test_h_in_place_writes_to_ignored_and_container_paths(self):
+        container = self.relative(self.workspace().container)
+        for path in (".dev-orchestra.yaml", container + "/x"):
+            with self.subTest(path=path):
+                home_state.clear_stop(self.store)
+                state = self.state()
+                state.pop("scope_stop", None)
+                self.workspace().write_state(state)
+                self.edits("implementer", files={path: "version: 2\n"})
+                found, spy = self.writing_run()
+                self.assert_stopped("protected", spy, found)
+                os.remove(os.path.join(self.project, *path.split("/")))
+
+    def test_i_the_ledger_in_state_json_and_units_json(self):
+        state = self.state()
+        state["ledger"] = dict(state.get("ledger") or {}, spent_by_hand=0)
+        units = os.path.join(self.workspace().execution_dir, "units.json")
+        for path, text in (
+            (self.workspace().state_path, json.dumps(state)),
+            (units, json.dumps({"units": {}})),
+        ):
+            with self.subTest(path=os.path.basename(path)):
+                home_state.clear_stop(self.store)
+                current = self.state()
+                current.pop("scope_stop", None)
+                self.workspace().write_state(current)
+                self.edits("implementer", files={self.relative(path): text})
+                found, spy = self.writing_run()
+                self.assert_stopped("workflow", spy, found)
+
+    def test_l_a_survivor_is_a_stop(self):
+        def survived() -> RunResult:
+            return RunResult(True, 0, "", "", ["mock"], 0.0, left_behind=True)
+
+        found, spy = self.writing_run(run=survived)
+        stop = self.assert_stopped("survivor", spy, found)
+        self.assertEqual(spy.calls[-1][0], False)
+        self.assertIn("still running", stop["detail"][0])
+
+    def test_m_a_file_dirty_before_the_run_is_no_stop(self):
+        """T2-N12m: a pre-existing dirty ``.claude/settings.json``."""
+        self.write(".claude/settings.json", '{"dirty": true}\n')
+        self.edits("implementer", files={"src/app.py": "print('changed')\n"})
+        found, _spy = self.writing_run()
+        self.assertIsNone(found.stop)
+        self.assertEqual(found.changed, ("src/app.py",))
+
+    def test_m_a_unit_worktree_with_a_linked_venv_is_no_stop(self):
+        """T2-N12m: the link ``worktrees.create`` makes is exempt."""
+        os.makedirs(os.path.join(self.project, ".venv", "lib"))
+        made = worktrees.create(self.workspace(), "unit-a")
+        tree = str(made["worktree"])
+        self.assertIn(".venv", made["links"])
+        self.edits("implementer", files={"src/app.py": "print('unit')\n"})
+        found, _spy = self.writing_run(kind="unit", cwd=tree, links=list(made["links"]))
+        self.assertIsNone(found.stop, found.stop)
+        self.assertEqual(found.changed, ("src/app.py",))
+        self.assertTrue(os.path.isdir(tree), "the worktree was removed")
+
+    def test_a_refused_launch_runs_nothing(self):
+        """Step 1: ``launch_problems`` refuses the mock outside probing (T2-N10); nothing is captured."""
+        provider = get_provider("mock")
+        ran: List[bool] = []
+        with self.git_spy() as spy, self.assertRaises(stage_runner.GuardError):
+            stage_runner.guarded(
+                self.workspace(),
+                self.store,
+                "implement",
+                self.project,
+                lambda: ran.append(True),
+                stage="implement",
+                provider=provider,
+                role="implementer",
+            )
+        self.assertEqual(ran, [])
+        self.assertEqual(spy.calls, [], "something was captured")
+        self.assertEqual(home_state.live_markers(self.store), [])
+
+    def test_an_unknown_kind_or_a_writing_run_without_its_role(self):
+        workspace = self.workspace()
+        for kind in ("deploy", "fix"):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                stage_runner.guarded(workspace, self.store, kind, self.project, lambda: None, stage="x")
+
+    def test_the_deny_list(self):
+        workspace = self.workspace()
+        paths = [
+            ".dev-orchestra.yaml",
+            ".gitattributes",
+            ".claude/commands/x.md",
+            ".codex/config.toml",
+            ".mcp.json",
+            "CLAUDE.md",
+            "AGENTS.md",
+            ".husky/pre-commit",
+            ".githooks/pre-push",
+            self.relative(workspace.container) + "/workflows/x/state.json",
+            "hooks-dir/post-commit",
+            "src/app.py",
+            "docs/CLAUDE.md",
+            "conftest.py",
+            "Makefile",
+        ]
+        denied = stage_runner.denied_paths(
+            workspace, self.project, paths, [os.path.join(self.project, "hooks-dir")]
+        )
+        self.assertEqual(denied, paths[:11])
+
+
+class TestTheTestStage(BuildCase):
+    """2.4: ``test`` through the CLI."""
+
+    started = 0
+
+    def set_commands(self, *commands: List[str], guard: bool = True) -> None:
+        """Start a fresh workflow whose frozen commands are ``commands``, with an implement recorded."""
+        block: Dict[str, Any] = {"commands": [list(c) for c in commands]}
+        if not guard:
+            block["guard"] = False
+        self.configure(tests=block)
+        self.started += 1
+        self.set_env("DEV_ORCHESTRA2_WORKFLOW", "w%d" % self.started)
+        self.start()
+        self.implemented()
+
+    def workspace(self):  # type: ignore[override]
+        return ws.Workspace(self.project, workflow=os.environ["DEV_ORCHESTRA2_WORKFLOW"])
+
+    def next_state_path(self) -> str:
+        """The ``state.json`` of the workflow the next :meth:`set_commands` starts."""
+        return ws.Workspace(self.project, workflow="w%d" % (self.started + 1)).state_path
+
+    def test_refused_until_a_writing_run_is_recorded(self):
+        before = self.state_bytes()
+        code, _out, err = run_cli("test")
+        self.assertEqual(code, 2, err)
+        self.assertIn("no implement or fix", err)
+        self.assertEqual(self.state_bytes(), before)
+
+    def test_a_passing_run_records_the_tree_and_pins_the_event(self):
+        self.implemented()
+        code, out, err = run_cli("test")
+        self.assertEqual(code, 0, out + err)
+        events = stage_gate.recorded_tests(self.state())
+        self.assertEqual([(e["stage"], e["status"]) for e in events], [("test", "ok")])
+        event = events[0]
+        self.assertTrue(event["tree"])
+        self.assertIs(event["guarded"], True)
+        self.assertEqual(event["commands"][0]["command"], OK_COMMAND)
+        self.assertIn("suite ok", ws.read_text(os.path.join(self.workspace().execution_dir, "test.log")))
+        problem = home_state.gate_problem(
+            self.store, self.workspace().workflow, stage_gate.TEST_EVENTS, events
+        )
+        self.assertEqual(problem, "")
+
+    def test_a_failing_command_exits_1_and_after_a_fix_it_is_a_re_test(self):
+        self.set_commands(FAILING_COMMAND, OK_COMMAND)
+        code, out, err = run_cli("test")
+        self.assertEqual(code, 1, out + err)
+        event = stage_gate.recorded_tests(self.state())[-1]
+        self.assertEqual((event["stage"], event["status"]), ("test", "failed"))
+        self.assertEqual(len(event["commands"]), 1, "the run went on after a failure")
+        self.implemented("review_fixer")
+        self.assertEqual(run_cli("test")[0], 1)
+        self.assertEqual(stage_gate.recorded_tests(self.state())[-1]["stage"], "re-test")
+
+    def test_k_a_test_that_commits(self):
+        script = (
+            "import subprocess\n"
+            "open('src/new.py', 'w').write('x = 1\\n')\n"
+            "subprocess.run(['git', 'add', '-A'], check=True)\n"
+            "subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c',"
+            " 'commit.gpgsign=false', 'commit', '-qm', 'x', '--no-verify'], check=True)\n"
+        )
+        self.set_commands(python(script))
+        with self.git_spy() as spy:
+            code, _out, err = run_cli("test")
+        self.assertEqual(code, 10, err)
+        self.assertIn("scope stop (ref)", err)
+        self.assert_stopped("ref", spy)
+        self.assertEqual(stage_gate.recorded_tests(self.state()), [], "an event was recorded")
+        self.assertFalse(os.path.exists(os.path.join(self.workspace().execution_dir, "test.log")))
+
+    def test_k_a_test_that_edits_state_json(self):
+        script = "open(%r, 'a').write(' ')\n" % self.next_state_path()
+        self.set_commands(python(script))
+        with self.git_spy() as spy:
+            code, _out, err = run_cli("test")
+        self.assertEqual(code, 10, err)
+        self.assert_stopped("workflow", spy)
+
+    def test_l_a_test_that_leaves_a_process_holding_its_output(self):
+        script = (
+            "import subprocess, sys\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(6)'], stdout=1, stderr=2)\n"
+        )
+        self.set_commands(python(script))
+        with self.git_spy() as spy:
+            code, _out, err = run_cli("test")
+        self.assertEqual(code, 10, err)
+        self.assert_stopped("survivor", spy)
+
+    @unittest.skipIf(sys.platform.startswith("win"), "a process group is POSIX")
+    def test_l_a_test_that_leaves_a_group_member_running(self):
+        script = (
+            "import subprocess, sys\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'],"
+            " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        )
+        self.set_commands(python(script))
+        with self.git_spy() as spy:
+            code, _out, err = run_cli("test")
+        self.assertEqual(code, 10, err)
+        self.assert_stopped("survivor", spy)
+
+    def test_n21_the_child_environment_is_guarded(self):
+        """T2-N21, asserted in the child: it exits 1, and the test fails, on any leak."""
+        for name in ("GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_AUTH_SOCK"):
+            self.set_env(name, "secret-" + name.lower())
+        empty = os.path.join(self.tmp, "empty-gitconfig")
+        with open(empty, "w", encoding="utf-8"):
+            pass
+        self.set_env("GIT_CONFIG_GLOBAL", empty)
+        self.set_env("GIT_DEV_ORCHESTRA_PROBE", "1")
+        script = (
+            "import os, sys\n"
+            "e = os.environ\n"
+            "names = ('GH_TOKEN', 'GITHUB_TOKEN', 'GIT_ASKPASS', 'SSH_ASKPASS', 'SSH_AUTH_SOCK',"
+            " 'GIT_CONFIG_GLOBAL', 'GIT_DEV_ORCHESTRA_PROBE')\n"
+            "bad = [n for n in names if n in e]\n"
+            "if e.get('GIT_ALLOW_PROTOCOL') != 'dev-orchestra-none': bad.append('GIT_ALLOW_PROTOCOL')\n"
+            "if e.get('PATH') != %r: bad.append('PATH')\n"
+            "print('leaked: ' + ', '.join(bad) if bad else 'guarded')\n"
+            "sys.exit(1 if bad else 0)\n" % os.environ.get("PATH")
+        )
+        self.set_commands(python(script))
+        code, out, err = run_cli("test")
+        log = ws.read_text(os.path.join(self.workspace().execution_dir, "test.log"))
+        self.assertEqual(code, 0, out + err + log)
+        self.assertIn("guarded", log)
+
+    def test_p10_tests_guard_false_is_unguarded_and_recorded_so(self):
+        self.set_env("GH_TOKEN", "kept")
+        script = "import os, sys\nsys.exit(0 if os.environ.get('GH_TOKEN') == 'kept' else 1)\n"
+        self.set_commands(python(script), guard=False)
+        code, out, err = run_cli("test")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("tests.guard is false", out)
+        self.assertIs(stage_gate.recorded_tests(self.state())[-1]["guarded"], False)
+
+    def test_p9_a_detached_test_exits_0_or_10_through_jobs_wait(self):
+        for stage_exit in (0, 10):
+            with self.subTest(stage_exit=stage_exit):
+                script = "open(%r, 'a').write(' ')\n" % self.next_state_path() if stage_exit else "print(1)\n"
+                self.set_commands(python(script))
+                stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)
+                with mock.patch.object(jobs_mod, "subprocess", stand_in):
+                    code, out, err = run_cli("test", "--detach")
+                self.assertEqual(code, 0, out + err)
+                job = jobs_mod.list_jobs(self.workspace())[0]
+                self.assertEqual(job["stage_run"]["stage"], "test")
+                with (
+                    contextlib.redirect_stderr(io.StringIO()),
+                    mock.patch.object(worker.execution_tree, "end_children_on_sigterm"),
+                    mock.patch.dict(os.environ),
+                ):
+                    self.assertEqual(worker.main(list(job["command"]), root=self.project), stage_exit)
+                record = jobs_mod.read_job(self.workspace(), job["id"]) or {}
+                self.assertEqual(record.get("stage_exit"), stage_exit)
+                self.assertEqual(run_cli("jobs", "wait", str(job["id"]))[0], stage_exit)
+
+
+class TestAfterAStop(BuildCase):
+    """T2-N12b: every command but status, jobs, hooks and stop clear exits 10, with no git call."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.implemented()
+        stage_runner.record_scope_stop(self.workspace(), self.store, "ref", ["HEAD moved"])
+
+    def assert_every_command_exits_10(self) -> None:
+        commands = (
+            ("test",),
+            ("review",),
+            ("fix",),
+            ("implement",),
+            ("accept", "--note", NOTE),
+            ("design", "review"),
+            ("design",),
+            ("triage", "F1", "--status", "rejected"),
+            ("questions", "show"),
+            ("start", "--request", self.request_file),
+        )
+        for argv in commands:
+            with self.subTest(argv=argv), self.git_spy() as spy:
+                before = self.state_bytes()
+                code, out, err = run_cli(*argv)
+                self.assertEqual(code, 10, out + err)
+                self.assertIn("stop clear", err)
+                self.assertEqual(spy.calls, [], "git ran")
+                self.assertEqual(self.state_bytes(), before)
+
+    def test_each_command_exits_10_and_stop_clear_lifts_it(self):
+        self.assert_every_command_exits_10()
+        for argv in (("status",), ("jobs", "list")):
+            with self.subTest(argv=argv):
+                self.assertEqual(run_cli(*argv)[0], 0)
+        # The state's record deleted by hand: the home's still stops.
+        state = self.state()
+        del state["scope_stop"]
+        self.workspace().write_state(state)
+        self.assert_every_command_exits_10()
+        # And the other way round.
+        home_state.clear_stop(self.store)
+        state["scope_stop"] = {"kind": "ref"}
+        self.workspace().write_state(state)
+        self.assert_every_command_exits_10()
+        home_state.record_stop(self.store, "ref", self.workspace().workflow, ["HEAD moved"])
+        code, out, err = run_cli("stop", "clear", "--note", NOTE)
+        self.assertEqual(code, 0, out + err)
+        self.assertIsNone(home_state.read_stop(self.store))
+        self.assertNotIn("scope_stop", self.state())
+        cleared = [e for e in self.state()["events"] if e.get("stage") == "stop_clear"]
+        self.assertEqual(cleared[-1]["note"], NOTE)
+        self.assertEqual(cleared[-1]["confirmed_by"], "human")
+        code, out, err = run_cli("test")
+        self.assertEqual(code, 0, out + err)
+
+    def test_stop_clear_is_a_human_gate(self):
+        for argv in (("stop", "clear"), ("stop", "clear", "--note", "one\ntwo")):
+            with self.subTest(argv=argv):
+                self.assertEqual(run_cli(*argv)[0], 2)
+        self.set_env("GIT_ALLOW_PROTOCOL", "dev-orchestra-none")
+        self.assertEqual(run_cli("stop", "clear", "--note", NOTE)[0], 2)
+        self.assertIsNotNone(home_state.read_stop(self.store))
+
+    def test_stop_clear_without_a_stop_is_refused(self):
+        self.assertEqual(run_cli("stop", "clear", "--note", NOTE)[0], 0)
+        code, _out, err = run_cli("stop", "clear", "--note", NOTE)
+        self.assertEqual(code, 2)
+        self.assertIn("nothing to clear", err)
+
+    def test_the_code_half_still_to_come_is_refused_with_2_once_cleared(self):
+        self.assertEqual(run_cli("stop", "clear", "--note", NOTE)[0], 0)
+        for argv in (("implement",), ("review",), ("fix",), ("accept", "--note", NOTE)):
+            with self.subTest(argv=argv):
+                err = self.refused_untouched(2, *argv)
+                self.assertIn("code half", err)
+
+
+class TestMockEdits(BuildCase):
+    """T2-N20: the mock's edits stay inside the run's directory, and only under probing."""
+
+    def test_paths_that_leave_the_directory_are_refused(self):
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        make_dir_link(os.path.join(self.project, "linked"), outside)
+        paths = ["../x", "src/../../x", os.path.join(outside, "x"), "/x", "\\x", "", "linked/x"]
+        if os.name == "nt":
+            paths.append("C:x")
+        for path in paths:
+            with self.subTest(path=path), self.assertRaises(mock_provider.MockEditError):
+                mock_provider.edit_target(self.project, path)
+        self.assertEqual(
+            real(mock_provider.edit_target(self.project, "src/new.py")),
+            real(os.path.join(self.project, "src", "new.py")),
+        )
+
+    def test_a_link_to_a_case_variant_of_the_directory_is_refused(self):
+        variant = os.path.join(self.tmp, os.path.basename(self.project).swapcase())
+        if not os.path.exists(variant):
+            os.makedirs(variant)
+        make_dir_link(os.path.join(self.project, "variant"), variant)
+        with self.assertRaises(mock_provider.MockEditError):
+            mock_provider.edit_target(self.project, "variant/x")
+
+    def test_the_directory_is_compared_with_its_case_folded_where_the_filesystem_folds(self):
+        upper = self.project.swapcase()
+        if not os.path.isdir(upper) or real(upper) != real(self.project):
+            self.skipTest("this filesystem is case-sensitive")
+        self.assertTrue(mock_provider.edit_target(upper, "src/new.py"))
+
+    def test_a_refused_path_writes_nothing(self):
+        self.edits("implementer", files={"src/new.py": "x\n", "../escaped.py": "x\n"})
+        provider = get_provider("mock")
+        with mock_writing(), self.assertRaises(mock_provider.MockEditError):
+            provider.run("go", MODE_IMPLEMENT, self.project, None, role="implementer")
+        self.assertFalse(os.path.exists(os.path.join(self.project, "src", "new.py")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "escaped.py")))
+
+    def test_outside_probing_the_edits_are_ignored(self):
+        self.edits("questioner", files={"src/new.py": "x\n"})
+        result = get_provider("mock").run("ask", MODE_PLAN, self.project, None, role="questioner")
+        self.assertTrue(result.ok)
+        self.assertFalse(os.path.exists(os.path.join(self.project, "src", "new.py")))
+
+    def test_touch_and_files_under_probing(self):
+        self.edits("implementer", files={"src/new.py": "a\nb\n"}, touch=["src/app.py", "src/empty.txt"])
+        before = os.stat(os.path.join(self.project, "src", "app.py")).st_mtime_ns
+        with mock_writing():
+            get_provider("mock").run("go", MODE_IMPLEMENT, self.project, None, role="implementer")
+        with open(os.path.join(self.project, "src", "new.py"), "rb") as handle:
+            self.assertEqual(handle.read(), b"a\nb\n")
+        self.assertTrue(os.path.isfile(os.path.join(self.project, "src", "empty.txt")))
+        self.assertGreaterEqual(os.stat(os.path.join(self.project, "src", "app.py")).st_mtime_ns, before)
+        self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
+
+    def test_probing_cannot_be_set_by_the_environment_or_the_command_line(self):
+        code = "from orchestra import verified; import sys; sys.exit(1 if verified.is_probing() else 0)"
+        env = dict(os.environ, DEV_ORCHESTRA2_PROBING="1", DEV_ORCHESTRA_PROBING="1", PROBING="1")
+        scripts = os.path.dirname(os.path.dirname(os.path.abspath(verified.__file__)))
+        env["PYTHONPATH"] = scripts
+        found = subprocess.run(
+            [sys.executable, "-c", code, "--probing"], env=env, capture_output=True, text=True, timeout=120
+        )
+        self.assertEqual(found.returncode, 0, found.stderr)
+        self.assertFalse(verified.is_probing())
+
+
+class TestSurvivorFlags(unittest.TestCase):
+    """2.3: ``execution``'s ``lingering`` and ``left_behind`` are carried onto the run result."""
+
+    def test_the_run_result_carries_them_as_warnings(self):
+        plain = RunResult(True, 0, "", "", [], 0.0)
+        self.assertEqual((plain.lingering, plain.left_behind, plain.warnings), (False, False, []))
+        both = RunResult(True, 0, "", "", [], 0.0, lingering=True, left_behind=True)
+        self.assertEqual(both.warnings, [provider_base.LINGERING_WARNING, provider_base.LEFT_BEHIND_WARNING])
+
+    def test_finished_copies_them_from_the_outcome(self):
+        outcome = execution.ExecOutcome(0, "", "", 0.1, lingering=True, left_behind=False)
+        ran = types.SimpleNamespace(outcome=outcome, command=["x"], resolved=None)
+        result = provider_base._finished(ran, True, "", "", provider_base.Usage(), {})  # type: ignore[arg-type]
+        self.assertTrue(result.lingering)
+        self.assertFalse(result.left_behind)
+
+    def test_execute_sees_a_process_holding_the_output(self):
+        script = (
+            "import subprocess, sys\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(6)'], stdout=1, stderr=2)\n"
+        )
+        outcome = execution.execute([sys.executable, "-c", script], os.getcwd(), timeout=60)
+        self.assertTrue(outcome.lingering)
+        self.assertEqual(stage_runner._survivors([outcome])[0][:9], "something")
+
+
+if __name__ == "__main__":
+    unittest.main()

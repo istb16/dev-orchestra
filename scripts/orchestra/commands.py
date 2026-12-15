@@ -6,8 +6,13 @@ ask|record|answer|show``, ``design``, ``design review``, ``design approve``,
 install|uninstall|status``, ``--version`` and the ``__worker`` a detached job
 is started with. A 1.x command (``doctor``, ``run``, ``review``, ``config``,
 ``units``...) is no command here and exits 2 as argparse refuses any unknown
-choice; the code half (``implement``, ``test``, ``review``, code ``triage``,
-``fix``, ``accept``) arrives in PR 2, and ``triage`` without ``--design`` says so.
+choice. Of the code half, ``test`` and ``stop clear`` run; ``implement``,
+``review``, ``fix``, ``accept`` and ``triage`` without ``--design`` are parsed
+and refused (exit 2) with a message until their handlers arrive.
+
+While a scope stop is recorded, every command but ``status``, ``jobs``,
+``hooks`` and ``stop clear`` exits 10 before it asks git anything
+(``stage_context.stop_before_git``).
 
 Every command takes ``[--workflow ID] [--json]``, before or after its name.
 The exit codes:
@@ -51,6 +56,18 @@ CODE_TRIAGE_REFUSAL = (
     "triage of code review findings arrives with the code half of the pipeline; "
     "in this version only `triage --design` exists"
 )
+
+#: The code-half commands parsed already and refused (exit 2) until their handlers land.
+NOT_YET = ("implement", "review", "fix", "accept")
+
+#: What one of :data:`NOT_YET` is told.
+NOT_YET_REFUSAL = (
+    "`%s` arrives with the rest of the code half of the pipeline; in this version the code half "
+    "has only `test` and `stop clear`"
+)
+
+#: The commands a recorded scope stop does not refuse: they read, or lift it.
+STOP_EXEMPT = ("status", "jobs", "hooks", "stop")
 
 
 class UsageError(Exception):
@@ -120,7 +137,7 @@ def _sub(parent: Any, name: str, help_text: str) -> argparse.ArgumentParser:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = _Parser(prog=PROGRAM, allow_abbrev=False, description="dev-orchestra 2.0: the design half")
+    parser = _Parser(prog=PROGRAM, allow_abbrev=False, description="dev-orchestra 2.0")
     parser.add_argument("--workflow", default=None, metavar="ID", help="the workflow to act on")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
@@ -159,6 +176,28 @@ def build_parser() -> argparse.ArgumentParser:
     triage.add_argument("--design", action="store_true", help="findings of the design review")
     triage.add_argument("--status", default=None)
     triage.add_argument("--note", default=None)
+
+    implement = _sub(commands, "implement", "run the implementer seat on the approved plan (not yet)")
+    implement.add_argument("--unit", default=None, metavar="NAME")
+    implement.add_argument("--continue", dest="continue_run", action="store_true")
+    implement.add_argument("--detach", action="store_true", help="run as a job")
+
+    test = _sub(commands, "test", "run the frozen test commands, guarded")
+    test.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
+
+    code_review = _sub(commands, "review", "one code review round over the tested tree (not yet)")
+    code_review.add_argument("--detach", action="store_true", help="run as a job")
+
+    fix = _sub(commands, "fix", "run the fixer seat on the accepted findings (not yet)")
+    fix.add_argument("--detach", action="store_true", help="run as a job")
+
+    accept = _sub(commands, "accept", "record the human's acceptance of the result (not yet)")
+    accept.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
+
+    stop = _sub(commands, "stop", "the recorded scope stop")
+    s_sub = stop.add_subparsers(dest="stop_command", metavar="ACTION", required=True)
+    s_clear = _sub(s_sub, "clear", "lift the scope stop, on the human's say-so")
+    s_clear.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
 
     jobs = _sub(commands, "jobs", "detached stages")
     j_sub = jobs.add_subparsers(dest="jobs_command", metavar="ACTION", required=True)
@@ -235,12 +274,22 @@ def dispatch(args: argparse.Namespace) -> int:
         if args.hooks_command == "uninstall":
             return host.hooks_uninstall(args.dry_run)
         return host.hooks_status(as_json, cwd)
+
+    # lazy: ``hooks`` loads no workflow
+    from . import stage_context
+
+    if command not in STOP_EXEMPT:
+        # Before open_context, which asks git for the repository's top: after
+        # a scope stop no git call is made (T2 plan, 4a).
+        stopped = stage_context.stop_before_git(cwd, _workflow(args))
+        if stopped:
+            return stage_context.refuse(stopped)
     if command == "triage" and not args.design:
         err(CODE_TRIAGE_REFUSAL)
         return EXIT_REFUSED
-
-    # lazy: ``hosts`` and the refusals above load no workflow
-    from . import stage_context
+    if command in NOT_YET:
+        err(NOT_YET_REFUSAL % command)
+        return EXIT_REFUSED
 
     read_only = command in ("status", "jobs") or (command == "questions" and args.questions_command == "show")
     try:
@@ -252,6 +301,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return EXIT_REFUSED
     if command in ("status", "jobs"):
         return _status_or_jobs(ctx, args)
+    if command in ("test", "stop"):
+        return _build(ctx, args)
 
     # lazy: ``status`` and ``jobs`` load no stage module
     from . import stages_design as stages
@@ -278,6 +329,16 @@ def dispatch(args: argparse.Namespace) -> int:
             return stages.design_review(ctx, args.detach)
         return stages.design_approve(ctx, args.note)
     return stages.triage_design(ctx, args.ids, args.status, args.note)
+
+
+def _build(ctx: Any, args: argparse.Namespace) -> int:
+    """``test`` and ``stop clear``: the code half's stages so far."""
+    # lazy: only these two commands run the build stages
+    from . import stages_build
+
+    if args.command == "test":
+        return stages_build.test(ctx, args.detach)
+    return stages_build.stop_clear(ctx, args.note)
 
 
 def _status_or_jobs(ctx: Any, args: argparse.Namespace) -> int:

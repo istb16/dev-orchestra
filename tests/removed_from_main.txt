@@ -71,7 +71,6 @@ tests/test_claude_hooks.py::TestDoctor	b	doctor	tests/test_claude_hooks.py::Test
 tests/test_reply_language.py::TestDoctorLanguage	a	any	tests/test_reply_language.py::TestJudgement::test_check_kind_follows_the_tag
 tests/test_reply_language.py::TestDoctorLanguage::test_language_line_explains_each_unenforced_case	b	doctor	tests/test_reply_language.py::TestJudgement::test_check_kind_follows_the_tag
 tests/test_units.py::TestJoin::test_units_clean_unknown_unit_exit_2	a	units clean	tests/test_units.py::TestStatus
-tests/test_units.py::TestJoin::test_units_clean_names_an_unknown_unit_by_its_own_error	b	units_run	tests/test_units.py::TestStatus
 tests/test_jobs_wait_default.py::TestStuckEndsTheWait	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_returns_early_when_job_turns_stuck
 tests/test_jobs_wait_default.py::TestSettings::test_describe_progress_shows_wait_only_when_different	b	summary	tests/test_jobs_wait_default.py::TestSettings::test_unusable_values_read_as_null
 tests/test_jobs_wait_default.py::TestUntil::test_turning_stuck_ends_the_wait	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_returns_early_when_job_turns_stuck
@@ -373,7 +372,6 @@ tests/test_store_python.py	ab	any	tests/test_config.py
 tests/test_run_instructions.py	ab	any	tests/test_worker.py
 tests/test_instructions_visibility.py	a	any	tests/test_review_instructions.py
 tests/test_json_keys.py	ab	any	tests/test_review_brief.py::TestTheBrief
-tests/test_acceptance.py	ab	any	tests/test_workspace.py
 tests/test_agent_cli.py	ab	any	tests/test_providers.py
 tests/test_agent_main.py	ab	any	tests/test_providers.py
 tests/test_agent_registry.py	ab	any	tests/test_providers.py
@@ -413,7 +411,6 @@ tests/test_project_view.py	ab	any	tests/test_workspace.py
 tests/test_project_workflows.py	ab	any	tests/test_workspace.py
 tests/test_renderers.py	ab	any	tests/test_review.py
 tests/test_resume_line.py	ab	any	tests/test_providers.py
-tests/test_review_decisions.py	ab	any	tests/test_review.py
 tests/test_risk_judge.py	ab	any	tests/test_config.py
 tests/test_stdin_prompt.py	ab	any	tests/test_providers.py
 tests/test_suggest_roles.py	ab	any	tests/test_presets.py
@@ -435,3 +432,17 @@ tests/test_reply_language.py::TestTranscript::test_typed_command_after_leading_w
 tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_a_configured_sandbox_through_run	m	any	tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_a_configured_sandbox_through_launch
 tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_extra_args_from_options_through_run	m	any	tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_extra_args_from_options_through_launch
 tests/test_provider_contract.py::TestUserAdaptersPassTheGate::test_raw_arguments_still_reach_implement	m	any	tests/test_provider_contract.py::TestUserAdaptersPassTheGate::test_raw_arguments_still_reach_a_roleless_launch
+#
+# PR 2 part A brings acceptance and review_decisions back with their module
+# classes; what drives a 1.x command stays out until the code stages come
+# (2.0's `accept` and `review` retarget the first four and the wiring tests).
+tests/test_acceptance.py::TestAcceptCommand	a	any	tests/test_acceptance.py::TestHistory
+tests/test_acceptance.py::TestCheckAccepted	a	workflow check-accepted	tests/test_acceptance.py::TestCurrent
+tests/test_acceptance.py::TestNoCommits	a	workflow accept	tests/test_acceptance.py::TestTree
+tests/test_acceptance.py::TestForgedEvent	a	any	tests/test_acceptance.py::TestMalformedKey
+tests/test_acceptance.py::TestNotAGitRepository	a	workflow accept	tests/test_acceptance.py::TestResolveTree
+tests/test_acceptance.py::TestAcceptCliEdges	a	any	tests/test_acceptance.py::TestNote
+tests/test_acceptance.py::TestDirtySubmodule::test_uncommitted_submodule_edits_refuse_acceptance	a	workflow accept	tests/test_acceptance.py::TestDirtySubmodule
+tests/test_acceptance.py::TestDirtySubmodule::test_accept_refuses_when_git_cannot_check_the_submodules	a	workflow accept	tests/test_acceptance.py::TestDirtySubmodule
+tests/test_review_decisions.py::ReviewRunWiringTest	a	any	tests/test_review_decisions.py::RenderTest
+tests/test_review_decisions.py::DesignRunWiringTest	ab	any	tests/test_review_decisions.py::RenderTest

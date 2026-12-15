@@ -323,6 +323,46 @@ def clear_stop(store: Store) -> bool:
     return True
 
 
+# --------------------------------------------------------------------------- batches
+
+
+#: The stop flag's file in a batch's directory.
+BATCH_STOP = "stop.json"
+
+
+@contextlib.contextmanager
+def batch_lock(store: Store, batch: str) -> Iterator[str]:
+    """Hold the lock of ``batch`` (its directory, made if missing) while the block runs."""
+    directory = store.batch_dir(batch)
+    os.makedirs(directory, exist_ok=True)
+    with ws.file_lock(os.path.join(directory, "batch")):
+        yield directory
+
+
+def set_batch_stop(store: Store, batch: str, kind: str, detail: Any) -> Dict[str, Any]:
+    """Set the stop flag of ``batch`` under its lock; the first flag set stays.
+
+    Every run of a batch asks :func:`batch_stopped` before it applies or
+    merges anything, so one run's stop holds back the others' results.
+    """
+    with batch_lock(store, batch) as directory:
+        path = os.path.join(directory, BATCH_STOP)
+        existing = _read(path)
+        if existing is not None:
+            return existing
+        entry = {"schema": SCHEMA, "batch": batch, "kind": kind, "detail": detail, "at": ws.utcnow()}
+        ws.write_json(path, entry)
+    return entry
+
+
+def batch_stopped(store: Store, batch: str) -> Optional[Dict[str, Any]]:
+    """The stop flag of ``batch``, or None. A flag file that cannot be read is a stop."""
+    path = os.path.join(store.batch_dir(batch), BATCH_STOP)
+    if not os.path.lexists(path):
+        return None
+    return _read(path) or {"kind": "unreadable", "detail": "%s cannot be read" % path}
+
+
 # --------------------------------------------------------------------------- live markers
 
 
