@@ -706,11 +706,14 @@ class TestAfterAStop(BuildCase):
         """A-F7: the top is the nearest ``.git``, found without git."""
         here = os.getcwd()
         os.chdir(os.path.join(self.project, "src"))
-        self.addCleanup(os.chdir, here)
-        self.assert_10_without_git("test")
-        # Only the state's record: it is read from the top found from below.
-        home_state.clear_stop(self.store)
-        self.assert_10_without_git("test")
+        # Back before tearDown removes the project: a cleanup would run after it.
+        try:
+            self.assert_10_without_git("test")
+            # Only the state's record: it is read from the top found from below.
+            home_state.clear_stop(self.store)
+            self.assert_10_without_git("test")
+        finally:
+            os.chdir(here)
 
     def test_a_stop_in_the_workflow_named_by_workflow(self):
         """A-F7: ``--workflow`` names the workflow whose ``state.json`` is read, not the current one."""
@@ -1060,7 +1063,13 @@ class TestImplementInPlace(ImplementCase):
                 with (
                     self.subTest(provider=name, command=command),
                     mock.patch.object(stages_build, "_seat", return_value=({"provider": name}, provider)),
-                    mock.patch.object(provider_base.sys, "platform", "win32"),
+                    # Only the platform check sees win32: a process-wide ``sys.platform``
+                    # sends ``shutil.which`` (3.14) down its Windows path on Linux.
+                    mock.patch.object(
+                        stages_build,
+                        "platform_refusal",
+                        lambda provider, role: provider_base.platform_refusal(provider, role, "win32"),
+                    ),
                     self.git_spy() as spy,
                 ):
                     before = self.state_bytes()

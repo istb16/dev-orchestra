@@ -39,7 +39,7 @@ from typing import Any, Dict, List, Optional
 from helpers import FAKEWRITER, fakewriter_cleared, git_shim, run_cli
 from test_stages_build import PLAN, ImplementCase, real, units_plan
 
-from orchestra import execution_tree, home_state, stage_runner, verified
+from orchestra import execution_launch, execution_tree, home_state, stage_runner, verified
 from orchestra import jobs as jobs_mod
 from orchestra import units as units_mod
 from orchestra import workspace as ws
@@ -303,7 +303,11 @@ class TestTheBatchStopCancelsTheOtherJobs(FakeWriterCase):
     """A scope stop in a batch signals that batch's other running jobs, by ``jobs.cancel`` only."""
 
     def sleeper(self) -> subprocess.Popen:
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        # Started as a detached worker is: leading its own group, which is the
+        # only kind of pid ``kill_tree`` signals on POSIX.
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(120)"], **execution_launch.spawn_kwargs()
+        )
         self.addCleanup(self.reap, child)
         return child
 
