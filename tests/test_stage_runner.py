@@ -306,7 +306,7 @@ class TestFinish(RunnerCase):
 class TestCancelBatch(RunnerCase):
     """``cancel_batch`` signals the jobs the coordinator recorded in the home, not a job file's claim."""
 
-    def _running_job(self, job_id: str, batch: str) -> None:
+    def _running_job(self, job_id: str, batch: str, status: str = "running") -> None:
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
@@ -315,7 +315,7 @@ class TestCancelBatch(RunnerCase):
             {
                 "id": job_id,
                 "stage": "implementer",
-                "status": "running",
+                "status": status,
                 "pid": child.pid,
                 "stage_run": {"batch": batch},
             },
@@ -331,13 +331,34 @@ class TestCancelBatch(RunnerCase):
         self.assertEqual([c.args[1] for c in cancel.call_args_list], ["unit-recorded"])
 
     def test_the_coordinators_own_recorded_job_is_not_signalled(self):
+        """F3: the coordinator is the record's ``coordinator_job``, whatever its file says."""
         self._running_job("unit-recorded", "b3")
-        self._running_job("coordinator", "")
+        self._running_job("coordinator", "b3")
         home_state.record_batch(
-            self.store, "b3", self.workspace.workflow, ["a"], ["unit-recorded", "coordinator"]
+            self.store, "b3", self.workspace.workflow, ["a"], ["unit-recorded"], coordinator_job="coordinator"
         )
         with mock.patch.object(jobs_mod, "cancel"):
             self.assertEqual(stage_runner.cancel_batch(self.workspace, self.store, "b3"), ["unit-recorded"])
+
+    def test_a_recorded_unit_whose_file_names_another_batch_is_still_signalled(self):
+        """F3: a unit that rewrote its own ``stage_run`` is signalled all the same."""
+        self._running_job("unit-rewritten", "another-batch")
+        self._running_job("unit-blanked", "")
+        home_state.record_batch(
+            self.store, "b4", self.workspace.workflow, ["a", "b"], ["unit-rewritten", "unit-blanked"]
+        )
+        with mock.patch.object(jobs_mod, "cancel"):
+            signalled = stage_runner.cancel_batch(self.workspace, self.store, "b4")
+        self.assertEqual(signalled, ["unit-rewritten", "unit-blanked"])
+
+    def test_a_finished_recorded_job_is_not_signalled(self):
+        self._running_job("unit-done", "b5", status="succeeded")
+        self._running_job("unit-running", "b5")
+        home_state.record_batch(
+            self.store, "b5", self.workspace.workflow, ["a", "b"], ["unit-done", "unit-running"]
+        )
+        with mock.patch.object(jobs_mod, "cancel"):
+            self.assertEqual(stage_runner.cancel_batch(self.workspace, self.store, "b5"), ["unit-running"])
 
     def test_a_batch_with_no_record_signals_nothing(self):
         self._running_job("unit-forged", "b2")

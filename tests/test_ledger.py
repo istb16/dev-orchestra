@@ -703,6 +703,38 @@ class TestOneAttemptPerPass(LedgerCase):
         with self.assertRaises(ledger_mod.BudgetExhausted):
             plain.consume("implementer")
 
+    def test_refund_keeps_what_another_process_spent_in_between(self):
+        """F1: only this run's receipts come back; another coordinator's spend in between stays."""
+        book = self.book(implementer=5)
+        book.consume("implementer", piece="z", key=self.PLAN)
+        mine = [book.take("implementer", piece="a", key=self.PLAN)]
+        other = self.book(implementer=5)
+        other.consume("implementer", piece="b", key=self.PLAN)
+        other.consume("implementer", piece="z", key=self.PLAN)  # a rerun: spends an attempt
+        mine.append(book.take("implementer", piece="c", key=self.PLAN))
+        book.refund("implementer", mine)
+        self.assertEqual(book.load()["passes"]["implementer"], {"key": self.PLAN, "pieces": ["z", "b"]})
+        self.assertEqual(self.used(book), 2)
+        self.assertEqual(book.load()["total_delegated_runs"], 3)
+
+    def test_refund_closes_only_a_pass_it_opened_and_left_empty(self):
+        book = self.book(implementer=5)
+        mine = [book.take("implementer", piece="a", key=self.PLAN)]
+        mine.append(book.take("implementer", piece="b", key=self.PLAN))
+        book.refund("implementer", mine)
+        self.assertEqual(book.load()["passes"], {})
+        self.assertEqual(self.used(book), 0)
+        # One that another process joined stays open with its piece.
+        mine = [book.take("implementer", piece="a", key=self.PLAN)]
+        self.book(implementer=5).consume("implementer", piece="b", key=self.PLAN)
+        book.refund("implementer", mine)
+        self.assertEqual(book.load()["passes"]["implementer"], {"key": self.PLAN, "pieces": ["b"]})
+        # A pass another process opened since is left alone.
+        mine = [book.take("implementer", piece="c", key=self.PLAN)]
+        self.book(implementer=5).consume("implementer", piece="d", key=self.REVISED)
+        book.refund("implementer", mine)
+        self.assertEqual(book.load()["passes"]["implementer"], {"key": self.REVISED, "pieces": ["d"]})
+
 
 if __name__ == "__main__":
     unittest.main()

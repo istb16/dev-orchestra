@@ -368,26 +368,24 @@ class _Spending:
     def __init__(self, ctx: Context, stage: str) -> None:
         self.book = _book(ctx)
         self.stage = stage
-        self.open_pass = self.book.open_pass(stage)
-        self.attempts = 0
-        self.runs = 0
+        #: What each spend changed in the ledger: all :meth:`give_back` undoes.
+        self.receipts: List[Dict[str, Any]] = []
 
     def spend(self, piece: str = "", key: str = "") -> Optional[int]:
         """Consume one attempt; 3 when the budget is spent, else None."""
         try:
-            spends = self.book.consume(self.stage, piece=piece, key=key)
+            receipt = self.book.take(self.stage, piece=piece, key=key)
         except ledger_mod.BudgetExhausted as exc:
             err("budget spent: %s" % exc)
             err("Report what is still open to the human instead of retrying. Exit 3.")
             return ledger_mod.EXIT_BUDGET_EXHAUSTED
-        self.runs += 1
-        self.attempts += int(bool(spends))
+        self.receipts.append(receipt)
         return None
 
     def give_back(self) -> None:
-        if self.runs:
-            self.book.refund(self.stage, self.attempts, self.runs, self.open_pass)
-            self.attempts = self.runs = 0
+        if self.receipts:
+            self.book.refund(self.stage, self.receipts)
+            self.receipts = []
 
 
 def _seat(cast: Dict[str, Any], stage: str) -> "tuple[Dict[str, Any], Provider]":
@@ -757,9 +755,13 @@ class _UnitsRun:
         # Each unit's job id is made, and recorded in the home, before its job's files
         # exist: what every unit's guard leaves out of its workflow digest.
         job_ids = {c.name: jobs_mod.new_job_id(_UNIT.job) for c in claims}
-        own = [self.ctx.job_id] if self.ctx.job_id else []
         home_state.record_batch(
-            store, batch, workspace.workflow, [c.name for c in claims], [*job_ids.values(), *own]
+            store,
+            batch,
+            workspace.workflow,
+            [c.name for c in claims],
+            list(job_ids.values()),
+            coordinator_job=self.ctx.job_id or "",
         )
         started = self.start(batch, claims, job_ids)
         timeout = (

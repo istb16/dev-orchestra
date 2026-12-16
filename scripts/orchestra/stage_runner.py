@@ -436,8 +436,8 @@ def _own_job_files(
     workspace: ws.Workspace, batch: Optional[str], store: Optional[home_state.Store] = None, job: str = ""
 ) -> List[str]:
     """The files written while the run runs: those of ``job``, this process's own job, and of every
-    job ``batch``'s record in the home names (``home_state.record_batch``: its units' and its
-    coordinator's).
+    job ``batch``'s record in the home names (``home_state.record_batch``: its units' ``jobs`` and
+    its ``coordinator_job``).
 
     Decided by job id, from records no role can write -- never from a job
     file's content, which a role writing the workflow directory could forge.
@@ -447,6 +447,9 @@ def _own_job_files(
     if batch and store is not None:
         record = home_state.read_batch(store, batch) or {}
         stems.update(str(each) for each in record.get("jobs") or [] if isinstance(each, str) and each)
+        coordinator = record.get("coordinator_job")
+        if isinstance(coordinator, str) and coordinator:
+            stems.add(coordinator)
     try:
         names = os.listdir(directory)
     except OSError:
@@ -660,21 +663,20 @@ def _cancel_batch(workspace: ws.Workspace, store: home_state.Store, batch: str) 
 
     The batch's jobs are the ids its coordinator recorded in the 2.0 home
     (``home_state.record_batch``), where no role can write: a job file in the
-    workflow directory never names itself a member of the batch. Of those,
-    only the units' jobs (their ``stage_run`` names the batch): the record
-    also lists a detached coordinator's own job.
+    workflow directory never names itself a member of the batch. Its
+    ``jobs`` are the units' alone (the coordinator's is ``coordinator_job``),
+    so which to signal is never read from a job file's ``stage_run``.
     """
     record = home_state.read_batch(store, batch) or {}
     listed = record.get("jobs")
+    coordinator = record.get("coordinator_job")
     me = os.getpid()
     cancelled: List[str] = []
     for job_id in [str(j) for j in listed] if isinstance(listed, list) else []:
+        if job_id == coordinator:
+            continue
         job = jobs_mod.read_job(workspace, job_id)
         if not isinstance(job, dict) or job.get("pid") == me or job.get("status") in jobs_mod.FINISHED:
-            continue
-        # The record also lists a detached coordinator's own job: only the units are signalled.
-        run = job.get("stage_run")
-        if not isinstance(run, dict) or run.get("batch") != batch:
             continue
         with contextlib.suppress(Exception):  # one job that cannot be signalled leaves the others to try
             jobs_mod.cancel(workspace, job_id)

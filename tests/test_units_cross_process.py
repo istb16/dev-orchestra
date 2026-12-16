@@ -138,8 +138,8 @@ class FakeWriterCase(ImplementCase):
     def flag_written_at(self) -> float:
         flags = glob.glob(os.path.join(self.store.base, "batches", "*", home_state.BATCH_STOP))
         self.assertEqual(len(flags), 1, flags)
-        # The clock the flag was set by, the one the shim's ``at`` is from:
-        # the file's mtime can be coarser than it, or lag it.
+        # The clock the shim's ``at`` is from, taken once the flag was visible
+        # (``set_batch_stop_held``): the file's mtime can be coarser than it, or lag it.
         with open(flags[0], encoding="utf-8") as handle:
             return float(json.load(handle)["at_epoch"])
 

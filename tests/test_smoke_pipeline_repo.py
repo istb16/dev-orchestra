@@ -123,6 +123,58 @@ class TestTheRepository(IsolatedCase):
         self.assertNotEqual(theirs.returncode, 0, "the other repository got a commit")
         self.assertEqual(git(other, "diff", "--cached", "--name-only").stdout, "")
 
+    def test_git_config_variables_naming_another_file_are_ignored(self):
+        """F5: ``GIT_CONFIG`` at another repository's config: that file is not changed."""
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        subprocess.run(["git", "init", "-q"], cwd=other, check=True, env=smoke._git_env())
+        config = os.path.join(other, ".git", "config")
+        subprocess.run(
+            ["git", "config", "core.autocrlf", "true"], cwd=other, check=True, env=smoke._git_env()
+        )
+        with open(config, "rb") as handle:
+            before = handle.read()
+        pointed = {
+            "GIT_CONFIG": config,
+            "GIT_CONFIG_PARAMETERS": "'user.name'='someone else'",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.hooksPath",
+            "GIT_CONFIG_VALUE_0": other,
+        }
+        with mock.patch.dict(os.environ, pointed):
+            self.assertEqual(sorted(k for k in smoke._git_env() if k.upper().startswith("GIT_CONFIG")), [])
+            code, _out, err = self.run_main(self.target)
+        self.assertEqual(code, 0, err)
+        with open(config, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+        mine = subprocess.run(
+            ["git", "config", "--local", "core.autocrlf"],
+            cwd=self.target,
+            env=smoke._git_env(),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(mine.stdout.strip(), "false")
+
+    def test_a_target_under_a_missing_parent_is_made_with_it(self):
+        """F12: a missing directory is made (``check_target``), its missing parents too."""
+        target = os.path.join(self.tmp, "missing", "child")
+        code, _out, err = self.run_main(target)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.isdir(os.path.join(target, ".git")))
+
+    def test_a_tilde_target_is_expanded_to_the_home(self):
+        """F12: ``~/x`` is the home's ``x``, never a directory named ``~``."""
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(home)
+        with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
+            code, _out, err = self.run_main("~/x")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.isdir(os.path.join(home, "x", ".git")))
+        self.assertFalse(os.path.lexists(os.path.join(os.getcwd(), "~")))
+        made = err.split("made ", 1)[1].split(" with ", 1)[0]
+        self.assertEqual(os.path.realpath(made), os.path.realpath(os.path.join(home, "x")))
+
     def test_a_failing_git_exits_1_with_its_message(self):
         failed = subprocess.CalledProcessError(128, ["git", "init"], stderr=b"fatal: boom")
         with mock.patch.object(smoke.subprocess, "run", side_effect=failed):

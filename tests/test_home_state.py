@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import unittest
+from typing import Any, List
 from unittest import mock
 
 from helpers import IsolatedCase, has_git
@@ -200,6 +201,25 @@ class TestTheRecords(HomeCase):
             handle.write("{not json")
         self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "unreadable")
 
+    def test_a_batch_stop_flags_epoch_is_no_earlier_than_the_flag_was_visible(self):
+        """F15: ``at_epoch`` is taken once the flag is on disk, so no git call before that is "after" it."""
+        real_write = home_state.ws.write_json
+        visible: List[float] = []
+
+        def write_json(path: str, data: Any) -> None:
+            real_write(path, data)
+            if os.path.basename(path) == home_state.BATCH_STOP and not visible:
+                time.sleep(0.05)  # wider than any clock's resolution
+                visible.append(time.time())
+
+        with mock.patch.object(home_state.ws, "write_json", write_json):
+            entry = home_state.set_batch_stop(self.store, "b1", "ref", ["ref moved"])
+        self.assertEqual(len(visible), 1)
+        self.assertGreaterEqual(entry["at_epoch"], visible[0])
+        self.assertEqual(
+            (home_state.batch_stopped(self.store, "b1") or {}).get("at_epoch"), entry["at_epoch"]
+        )
+
     def test_a_batch_stop_flag_is_set_once_under_its_lock(self):
         """4a: a stop sets its batch's flag, which the batch's other runs read before they apply anything."""
         self.assertIsNone(home_state.batch_stopped(self.store, "b1"))
@@ -210,6 +230,7 @@ class TestTheRecords(HomeCase):
         self.assertLessEqual(first["at_epoch"], time.time())
         again = home_state.set_batch_stop(self.store, "b1", "denied", ["x"])
         self.assertEqual(again, first)
+        self.assertEqual(home_state.batch_stopped(self.store, "b1"), first)
         self.assertEqual((home_state.batch_stopped(self.store, "b1") or {}).get("kind"), "ref")
         self.assertIsNone(home_state.batch_stopped(self.store, "b2"))
         with home_state.batch_lock(self.store, "b2") as directory:

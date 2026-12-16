@@ -568,6 +568,16 @@ class TestTheSpareWholeChangeRound(PipelineCase):
         self.two_rounds(whole_change_recheck=True, incremental_rounds=False)
         self.assertIn("round 3 of 2", self.refused_untouched(3, "review"))
 
+    def test_accept_does_not_send_to_a_round_review_would_refuse(self):
+        """F2: a fix-only report at the cap, ``incremental_rounds`` turned off since: no spare round,
+        so ``accept`` does not answer "run `review`"."""
+        self.two_rounds(whole_change_recheck=True)
+        self.settings(code={"max_iterations": 2}, whole_change_recheck=True, incremental_rounds=False)
+        self.assertIn("round 3 of 2", self.refused_untouched(3, "review"))
+        refused = self.refused_untouched(2, "accept", "--note", "Accepted.")
+        self.assertNotIn("is owed its round", refused)
+        self.assertIn("not the reviewed one", refused)
+
     def test_a_clean_whole_change_round_finishes_with_its_fix(self):
         """The accepted Lows a finished review leaves get the final pass: fix, re-test, accept."""
         self.settings(code={"max_iterations": 1}, whole_change_recheck=True)

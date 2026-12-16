@@ -143,10 +143,21 @@ GIT_REPOSITORY_VARIABLES = (
     "GIT_CEILING_DIRECTORIES",
 )
 
+#: Variables that make ``git config`` read or write another file, or add settings of their own.
+GIT_CONFIG_VARIABLES = ("GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
+GIT_CONFIG_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+
+
+def _inherited(key: str) -> bool:
+    name = key.upper()
+    if name in GIT_REPOSITORY_VARIABLES or name in GIT_CONFIG_VARIABLES:
+        return False
+    return not name.startswith(GIT_CONFIG_PREFIXES)
+
 
 def _git_env() -> Dict[str, str]:
-    """The environment without the variables that would point git at another repository."""
-    return {key: value for key, value in os.environ.items() if key.upper() not in GIT_REPOSITORY_VARIABLES}
+    """The environment without the variables that would point git at another repository or config file."""
+    return {key: value for key, value in os.environ.items() if _inherited(key)}
 
 
 def _git(args: Sequence[str], cwd: str) -> None:

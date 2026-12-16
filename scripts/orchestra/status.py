@@ -23,14 +23,13 @@ else is true.
 from __future__ import annotations
 
 import os
-import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, stage_gate, worktrees
+from . import home_state, stage_gate
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import workspace as ws
@@ -79,27 +78,26 @@ def _done(state: Dict[str, Any]) -> Dict[str, str]:
     return {stage: last[stage] for stage in SHOWN_STAGES if stage in last}
 
 
-#: A fixer's worktree as ``worktrees.location`` names it: ``<id8>-fix-r<N>``.
-_FIX_WORKTREE = re.compile(r"^[0-9a-f]{8}-(fix-r[0-9]+)$")
+def kept_fix_worktrees(state: Dict[str, Any]) -> List[Dict[str, str]]:
+    """The ``fix-r<N>`` worktrees this workflow's ``fix`` kept, by name and path.
 
-
-def kept_fix_worktrees(root: str) -> List[Dict[str, str]]:
-    """The ``fix-r<N>`` worktrees left beside the repository, by name and path.
-
-    ``fix`` keeps its worktree after a conflict, a failed apply or a scope
-    stop, and nothing removes it later: listed so the human can, never removed here.
+    ``fix`` keeps its worktree after a conflict or a failed apply and
+    records it as its event's ``worktree_kept``; nothing removes it later:
+    listed so the human can, never removed here. Only this workflow's own
+    records, and only paths still there: the directory beside the repository
+    is shared by every workflow of it, and a ``fix`` still running has
+    recorded nothing yet.
     """
-    container = worktrees.units_dir(root)
-    try:
-        names = sorted(os.listdir(container))
-    except OSError:
-        return []
-    found = []
-    for name in names:
-        matched = _FIX_WORKTREE.match(name)
-        path = os.path.join(container, name)
-        if matched and os.path.isdir(path):
-            found.append({"name": matched.group(1), "path": path})
+    found: List[Dict[str, str]] = []
+    seen = set()
+    for event in state.get("events") or []:
+        if not isinstance(event, dict) or event.get("stage") != "review_fixer":
+            continue
+        path = event.get("worktree_kept")
+        if not isinstance(path, str) or not path or path in seen or not os.path.isdir(path):
+            continue
+        seen.add(path)
+        found.append({"name": str(event.get("worktree") or os.path.basename(path)), "path": path})
     return found
 
 
@@ -171,7 +169,7 @@ def report(ctx: Context) -> Dict[str, Any]:
         "live_runs": [{"stage": m.get("stage"), "pid": m.get("pid")} for m in live],
         "scope_stop": stop,
         "running_jobs": [{"id": j.get("id"), "stage": j.get("stage")} for j in running],
-        "kept_fix_worktrees": kept_fix_worktrees(workspace.root),
+        "kept_fix_worktrees": kept_fix_worktrees(state),
     }
 
 

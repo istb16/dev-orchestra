@@ -981,6 +981,22 @@ class TestStartAgainstAFastWorker(JobCase):
             job = jobs_mod.start(self.workspace, "implementer", WORKER_ARGV)
         self.assertEqual(ws.read_json(jobs_mod.job_path(self.workspace, job["id"]))["pid_started"], "s4242")
 
+    def test_a_given_job_id_that_already_exists_is_refused_before_its_prompt_is_written(self):
+        """F11: a pre-recorded id colliding with a job on disk overwrites neither its job nor its prompt."""
+        self.workspace.ensure()
+        os.makedirs(jobs_mod.jobs_dir(self.workspace), exist_ok=True)
+        existing = {"id": "x-1", "stage": "implementer", "status": "running"}
+        ws.write_json(jobs_mod.job_path(self.workspace, "x-1"), existing)
+        popen = mock.Mock()
+        with spawning(popen), self.assertRaises(ValueError) as caught:
+            jobs_mod.start(
+                self.workspace, "implementer", WORKER_ARGV, prompt="the unit's prompt", job_id="x-1"
+            )
+        self.assertIn("job x-1 already exists", str(caught.exception))
+        self.assertFalse(os.path.lexists(os.path.join(jobs_mod.jobs_dir(self.workspace), "x-1.prompt")))
+        self.assertEqual(ws.read_json(jobs_mod.job_path(self.workspace, "x-1")), existing)
+        popen.assert_not_called()
+
 
 class _Spawned:
     pid = 4242

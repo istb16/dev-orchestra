@@ -779,6 +779,23 @@ class CodeRound(NamedTuple):
     incremental: bool
 
 
+def whole_change_owed(workspace: ws.Workspace, loaded: LoadedConfig, lineage: Optional[str] = None) -> bool:
+    """Whether the whole-change round is owed and ``review`` would grant it: one answer for both.
+
+    ``code_round`` sizes ``review``'s round cap on it and ``accept`` refuses
+    on it, so ``accept`` never sends to a ``review`` that would refuse the
+    round. ``round_state.recheck_next`` on this review's ``lineage`` (read
+    now when not given), and only while ``review.incremental_rounds`` lets a
+    round narrow to the fix at all.
+    """
+    if not loaded.review_settings().get("incremental_rounds", True):
+        return False
+    if lineage is None:
+        book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
+        lineage = review_lineage(workspace, book.workflow_id())
+    return round_state.recheck_next(loaded, workspace, None, lineage)
+
+
 def code_round(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, Any], tree: str) -> CodeRound:
     """The round ``review`` would run on ``tree``, before any snapshot is taken.
 
@@ -795,7 +812,7 @@ def code_round(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, An
     sha = str((snapshot or {}).get("sha256") or "") if same else ""
     iteration = next_iteration(workspace, lineage, sha)
     incremental = bool(loaded.review_settings().get("incremental_rounds", True))
-    recheck = incremental and round_state.recheck_next(loaded, workspace, None, lineage)
+    recheck = whole_change_owed(workspace, loaded, lineage)
     cap = loaded.code_max_iterations() + (1 if recheck and loaded.whole_change_recheck() else 0)
     return CodeRound(iteration, cap, lineage, tree, recheck, incremental)
 
@@ -980,7 +997,7 @@ def _accept(
     ]
     if not seats_ok:
         return Refusal(EXIT_REFUSED, "no reviewer came back ok on the reviewed snapshot: run `review` again")
-    if code_loop(workspace, loaded, data).recheck_next:
+    if whole_change_owed(workspace, loaded):
         return Refusal(
             EXIT_REFUSED,
             "review.whole_change_recheck: the last round reviewed the fix only, and the whole change "

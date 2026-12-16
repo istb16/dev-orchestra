@@ -1260,6 +1260,55 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(after, before)
         self.assertEqual(self.worktree_dirs(), [])
 
+    def pre_opened_pass(self) -> "tuple[ledger_mod.Ledger, Dict[str, Any]]":
+        """F6: the implementer's pass already open with another piece, and the ledger before the run."""
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
+        book.consume("implementer", piece="zeta", key=units_mod.pass_key(self.workspace(), "implementer"))
+        return book, book.load()
+
+    def assert_spent_as_before(self, book: ledger_mod.Ledger, before: Dict[str, Any]) -> None:
+        after = book.load()
+        for field in ("passes", "attempts", "total_delegated_runs"):
+            self.assertEqual(after.get(field), before.get(field), field)
+
+    def test_a_batch_whose_second_unit_finds_the_budget_spent_gives_back_only_its_own(self):
+        """F1/F6: the 2nd unit's ``BudgetExhausted`` refunds the 1st's piece; the open pass stays as it was,
+        and what another coordinator spent in between survives the refund."""
+        book, before = self.pre_opened_pass()
+        key = units_mod.pass_key(self.workspace(), "implementer")
+        real_take = ledger_mod.Ledger.take
+        calls: List[str] = []
+
+        def take(ledger, stage, force=False, piece="", key=""):
+            calls.append(piece)
+            if len(calls) == 2:
+                # Another coordinator's unit, spent between this run's spend and its refund.
+                real_take(ledger, stage, piece="gamma", key=key)
+                raise ledger_mod.BudgetExhausted("implementer has used its budget")
+            return real_take(ledger, stage, force, piece, key)
+
+        with mock.patch.object(ledger_mod.Ledger, "take", take):
+            code, out, err, inline = self.implement()
+        self.assertEqual(code, 3, out + err)
+        self.assertEqual(inline.codes, [])
+        self.assertEqual(calls, ["alpha", "beta"])
+        after = book.load()
+        self.assertEqual(after["passes"]["implementer"], {"key": key, "pieces": ["zeta", "gamma"]})
+        self.assertEqual(after.get("attempts"), before.get("attempts"))
+        self.assertEqual(after["total_delegated_runs"], before["total_delegated_runs"] + 1)
+        self.assertEqual(self.worktree_dirs(), [])
+
+    def test_a_unit_whose_base_tree_was_not_recorded_gives_back_the_batch(self):
+        """F6: the "base tree could not be recorded" refusal leaves the open pass and attempts as before."""
+        book, before = self.pre_opened_pass()
+        with mock.patch.object(stages_build._UnitsRun, "entries", return_value={}):
+            code, out, err, inline = self.implement()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("its base tree could not be recorded", err)
+        self.assertEqual(inline.codes, [])
+        self.assert_spent_as_before(book, before)
+
     def test_p9_a_detached_implement_exits_5_or_7_through_jobs_wait(self):
         """P9: the stage's 5 (the plan changed after ``--detach``) and 7 (units still conflicted)."""
         self.approve()
@@ -1356,6 +1405,30 @@ class TestFix(ImplementCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn("kept fix worktree: fix-r1 at %s" % kept[0]["path"], out)
         self.assertEqual(self.worktree_dirs(), ["fix-r1"], "status removed it")
+
+    def test_status_lists_only_this_workflows_kept_fix_worktrees_still_there(self):
+        """F4: another workflow's (or a running fix's) ``fix-r<N>`` beside the repository is not
+        listed, and neither is a kept one since removed."""
+        other = os.path.join(worktrees.units_dir(self.project), "0123abcd-fix-r2")
+        os.makedirs(other)
+        self.addCleanup(lambda: os.path.isdir(other) and os.rmdir(other))
+        with self.by_place(
+            "fixer",
+            {"fix-r1": {"files": {"src/app.py": "print('fixed')\n"}}},
+            main={"src/app.py": "print('edited meanwhile')\n"},
+        ):
+            self.assertEqual(self.fix()[0], 7)
+        tree = self.events("review_fixer")[-1]["worktree_kept"]
+
+        def kept() -> List[str]:
+            code, out, err = run_cli("status", "--json")
+            self.assertEqual(code, 0, out + err)
+            return [real(k["path"]) for k in json.loads(out)["kept_fix_worktrees"]]
+
+        self.assertEqual(kept(), [real(tree)])
+        ws.git(["worktree", "remove", "--force", tree], self.project)
+        self.assertFalse(os.path.isdir(tree))
+        self.assertEqual(kept(), [])
 
     def test_a_failing_fixer_exits_1_and_its_worktree_goes(self):
         """A-F11."""

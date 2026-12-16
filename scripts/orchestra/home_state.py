@@ -361,16 +361,18 @@ def set_batch_stop_held(directory: str, batch: str, kind: str, detail: Any) -> D
     existing = _read(path)
     if existing is not None:
         return existing
-    # ``at_epoch`` is the wall clock the flag was set by: a file's mtime can be
-    # coarser than, or lag, the clock other processes compare with it.
     entry = {
         "schema": SCHEMA,
         "batch": batch,
         "kind": kind,
         "detail": detail,
         "at": ws.utcnow(),
-        "at_epoch": time.time(),
     }
+    ws.write_json(path, entry)
+    # Read by tests only (no git after the flag): a wall-clock time no earlier
+    # than the flag became visible, so taken after the write and written again
+    # under the same lock. A reader in between sees the same stop without it.
+    entry["at_epoch"] = time.time()
     ws.write_json(path, entry)
     return entry
 
@@ -388,15 +390,21 @@ BATCH_RECORD = "batch.json"
 
 
 def record_batch(
-    store: Store, batch: str, workflow: str, units: Sequence[str], jobs: Sequence[str] = ()
+    store: Store,
+    batch: str,
+    workflow: str,
+    units: Sequence[str],
+    jobs: Sequence[str] = (),
+    coordinator_job: str = "",
 ) -> Dict[str, Any]:
     """Write ``batch``'s record: the coordinating process (this one), the workflow, its units.
 
-    ``jobs`` are the ids of the jobs whose files are written while the units
-    run -- each unit's, made before its job is, and the coordinator's own when
-    it is a detached ``implement``. A unit's guarded run leaves exactly those
-    out of its workflow digest: kept here, where no role can write, and never
-    read from a job file's own content.
+    ``jobs`` are the ids of the units' jobs, each made before its job is;
+    ``coordinator_job`` the coordinator's own when it is a detached
+    ``implement``, kept apart so a scope stop signals the units and never it.
+    Their files are written while the units run: a unit's guarded run leaves
+    exactly those out of its workflow digest. Kept here, where no role can
+    write, and never read from a job file's own content.
     """
     entry = {
         "schema": SCHEMA,
@@ -405,6 +413,7 @@ def record_batch(
         "coordinator_pid": os.getpid(),
         "units": list(units),
         "jobs": list(jobs),
+        "coordinator_job": coordinator_job,
         "at": ws.utcnow(),
     }
     with batch_lock(store, batch) as directory:
