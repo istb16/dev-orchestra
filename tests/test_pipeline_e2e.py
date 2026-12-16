@@ -1,0 +1,276 @@
+"""The mock end-to-end test: one task through every stage (T2 plan, section 8).
+
+A temp repository with ``lib.py`` and ``test_lib.py``, a temp
+``DEV_ORCHESTRA2_HOME`` whose global configuration puts every seat on
+``mock`` and freezes ``[sys.executable, "-m", "unittest", "-q"]`` as the test
+command, and sixteen commands run as a user types them. Each step points
+``DEV_ORCHESTRA2_MOCK_DIR`` at its own ``tests/fixtures/pipeline/<step>/``,
+so what each seat answers -- and what a writing seat edits, under
+``verified.probing()`` -- is read from a file a reviewer can open. Paths are
+compared after ``realpath`` (macOS's ``/private/var``, Windows' 8.3 names).
+
+It is the clean side of the guarded runs: a whole pipeline must pass with no
+scope stop, so a check that stops a clean run would fail here first.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import unittest
+from typing import Any, Dict, List, Optional, Tuple
+from unittest import mock
+
+from helpers import CliCase, fixture_path, has_git, mock_writing, refused_cli_launches, run_cli
+
+from orchestra import acceptance as acceptance_mod
+from orchestra import approval as approval_mod
+from orchestra import cast as cast_mod
+from orchestra import home_state, prompts, status, worktrees
+from orchestra import questions as questions_mod
+from orchestra import workspace as ws
+from orchestra.providers import get_provider
+
+#: The test command ``start`` freezes: this interpreter, so it runs on every OS.
+TEST_COMMAND = [sys.executable, "-m", "unittest", "-q"]
+
+LIB = 'def greet(name):\n    return "Hello " + name\n'
+TEST_LIB = (
+    "import unittest\n\nfrom lib import greet\n\n\nclass GreetTest(unittest.TestCase):\n"
+    "    def test_greet(self):\n"
+    '        self.assertEqual(greet("Ada"), "Hello Ada")\n\n\n'
+    'if __name__ == "__main__":\n    unittest.main()\n'
+)
+
+REQUEST = "greet() should end its greeting with an exclamation mark.\n"
+APPROVE_NOTE = "Approved: wrap keeps long words whole."
+ACCEPT_NOTE = "Accepted after the second review."
+
+
+def real(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def step_dir(step: str) -> str:
+    """``tests/fixtures/pipeline/<step>/``: the replies and edits of one step's seats."""
+    return fixture_path("pipeline", step)
+
+
+class TestPipelineEndToEnd(CliCase):
+    """Section 8's sixteen steps, in one test: each depends on the one before."""
+
+    REQUEST = REQUEST
+
+    def setUp(self) -> None:
+        super().setUp()
+        if not has_git():
+            self.skipTest("git is required")
+        self.assertEqual(os.path.commonpath([real(home_state.home_dir()), real(self.tmp)]), real(self.tmp))
+        # ``fix`` brings its change back as a checkout would (``git cat-file
+        # --filters``), so a machine's ``core.autocrlf`` would turn the fixer's
+        # LF into CRLF. Pinned here, so "the fixed file's exact content" means
+        # the same bytes on every OS and every developer's git.
+        self.git("config", "core.autocrlf", "false")
+        self.write(".gitignore", "__pycache__/\n")
+        self.write("lib.py", LIB)
+        self.write("test_lib.py", TEST_LIB)
+        self.commit_all("base")
+        self.configure(tests={"commands": [TEST_COMMAND]})
+        self.prompts: List[Tuple[Optional[str], str, str]] = []
+        provider_class = type(get_provider("mock"))
+        real_run = provider_class.run
+        sent = self.prompts
+
+        def run(provider: Any, prompt: str, mode: str, cwd: str, *args: Any, **kwargs: Any) -> Any:
+            sent.append((kwargs.get("role"), prompt, cwd))
+            return real_run(provider, prompt, mode, cwd, *args, **kwargs)
+
+        patcher = mock.patch.object(provider_class, "run", run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    # -- helpers ----------------------------------------------------------
+
+    def step(self, name: str, *argv: str, expected: int = 0, writing: bool = False) -> Tuple[str, str]:
+        """Run ``argv`` with the mock reading ``tests/fixtures/pipeline/<name>/``; assert its exit."""
+        os.environ["DEV_ORCHESTRA2_MOCK_DIR"] = step_dir(name)
+        if writing:
+            with mock_writing():
+                code, out, err = run_cli(*argv)
+        else:
+            code, out, err = run_cli(*argv)
+        self.assertEqual(code, expected, "step %s %s: %s%s" % (name, argv, out, err))
+        return out, err
+
+    def state(self) -> Dict[str, Any]:
+        return self.workspace().read_state()
+
+    def events(self, stage: str) -> List[Dict[str, Any]]:
+        return [e for e in self.state().get("events") or [] if e.get("stage") == stage]
+
+    def roles_run(self, since: int = 0) -> List[str]:
+        return [str(line.get("role")) for line in self.traced()[since:]]
+
+    def file_text(self, relative: str) -> str:
+        with open(os.path.join(self.project, relative), encoding="utf-8", newline="") as handle:
+            return handle.read()
+
+    def edits_text(self, step: str, role: str, relative: str) -> str:
+        with open(os.path.join(step_dir(step), "%s.edits.json" % role), encoding="utf-8") as handle:
+            return json.load(handle)["files"][relative]
+
+    def current_tree(self) -> str:
+        written = ws.write_tree_or_error(self.project)
+        self.assertTrue(written.tree, written.error)
+        return str(written.tree)
+
+    def code_report(self) -> Dict[str, Any]:
+        return ws.read_json(self.workspace().consolidated_json_path, {}) or {}
+
+    # -- the pipeline -----------------------------------------------------
+
+    def test_every_stage_in_order(self):
+        workspace = self.workspace()
+        store = home_state.open_store(self.project)
+        self.assertEqual(real(store.home), real(self.config_home))
+
+        # 1. start
+        _out, err = self.step("01-start", "start", "--request", self.request_file)
+        cast = cast_mod.load(workspace, store)
+        self.assertEqual(sorted(cast["stages"]), sorted(cast_mod.STAGES))
+        self.assertEqual(len(cast["stages"]), 6)
+        seats = [seat for stage in cast_mod.STAGES for seat in cast_mod.seats(cast, stage)]
+        self.assertTrue(seats)
+        self.assertEqual({seat["source"] for seat in seats}, {"default"})
+        self.assertNotIn("callers", [seat.get("name") for seat in seats])
+        for stage in ("design_review", "review"):
+            vendor = cast_mod.seats(cast, stage)[0]["vendor"]
+            self.assertEqual(vendor["diversity"], "lost")
+            self.assertEqual(vendor["note"], "only mock is available")
+        self.assertIn("diversity lost", err)
+        digests = home_state.workflow_digests(store, workspace.workflow) or {}
+        self.assertEqual(digests[cast_mod.FILE], home_state.file_sha256(cast_mod.cast_path(workspace)))
+
+        # 2. questions ask: the questioner asks, and the stage waits for the human
+        self.step("02-questions-ask", "questions", "ask", expected=6)
+        self.assertEqual(self.roles_run(), ["questioner"])
+        recorded = questions_mod.read(self.state())
+        self.assertEqual([q["id"] for q in recorded["questions"]], ["Q1"])
+
+        # 3. questions answer
+        self.step("03-questions-answer", "questions", "answer", "Q1", "--text", "An exclamation mark.")
+
+        # 4. design: the plan is the architect's reply, byte for byte
+        self.step("04-design", "design")
+        with open(os.path.join(step_dir("04-design"), "architect.txt"), "rb") as handle:
+            architect = handle.read()
+        with open(workspace.plan_path, "rb") as handle:
+            self.assertEqual(handle.read(), architect)
+        role, prompt, _cwd = self.prompts[-1]
+        self.assertEqual(role, "architect")
+        self.assertTrue(prompt.startswith(prompts.preamble("architect")), prompt[:300])
+
+        # 5. design review: one run per design-review seat
+        mark = len(self.traced())
+        self.step("05-design-review", "design", "review")
+        self.assertEqual(self.roles_run(mark), ["design_reviewer", "design_reviewer"])
+        design = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
+        self.assertEqual([f["id"] for f in design["findings"]], ["F1"])
+
+        # 6. triage --design
+        self.step(
+            "06-triage-design", "triage", "--design", "F1", "--status", "rejected", "--note", "No callers."
+        )
+
+        # 7. design approve: the 6.0 fields, the note verbatim, the pin in the home
+        self.step("07-design-approve", "design", "approve", "--note", APPROVE_NOTE)
+        approval = self.state()[approval_mod.STAGE]
+        self.assertEqual(approval["note"], APPROVE_NOTE)
+        self.assertEqual(approval["confirmed_by"], "human")
+        self.assertEqual(approval["gate_basis"], approval_mod.GATE_BASIS)
+        self.assertIn("session_id", approval)
+        self.assertIs(approval["last_revision_reviewed"], True)
+        self.assertIsNone(approval["unreviewed_round"])
+        pinned = home_state.gate_digests(store, workspace.workflow) or {}
+        self.assertEqual(pinned[approval_mod.STAGE], home_state.digest_of(approval))
+
+        # 8. implement, in place: the exact text, no stop, no marker left
+        self.step("08-implement", "implement", writing=True)
+        self.assertEqual(self.file_text("lib.py"), self.edits_text("08-implement", "implementer", "lib.py"))
+        self.assertIsNone(home_state.read_stop(store))
+        self.assertNotIn("scope_stop", self.state())
+        self.assertEqual(home_state.live_markers(store), [])
+        self.assertEqual(self.events("implementer")[-1]["status"], "ok")
+
+        # 9. test: guarded, on the tree as it is
+        self.step("09-test", "test")
+        tested = self.events("test")[-1]
+        self.assertEqual(tested["status"], "ok")
+        self.assertEqual(tested["tree"], self.current_tree())
+        self.assertIs(tested["guarded"], True)
+
+        # 10. review: the tested tree kept, F1, each seat launched as code_reviewer
+        mark = len(self.traced())
+        self.step("10-review", "review")
+        meta = ws.read_json(workspace.snapshot_meta_path, {}) or {}
+        self.assertEqual(meta.get("tested_tree"), tested["tree"])
+        self.assertEqual(set(self.roles_run(mark)), {"code_reviewer"})
+        self.assertEqual(len(self.roles_run(mark)), len(cast_mod.seats(cast, "review")))
+        self.assertEqual([f["id"] for f in self.code_report()["findings"]], ["F1"])
+
+        # 11. triage
+        self.step("11-triage", "triage", "F1", "--status", "accepted", "--note", "Add the comma.")
+
+        # 12. fix, in its own worktree, brought back
+        self.step("12-fix", "fix", writing=True)
+        self.assertEqual(self.file_text("lib.py"), self.edits_text("12-fix", "fixer", "lib.py"))
+        fixed = self.events("review_fixer")[-1]
+        self.assertEqual((fixed["status"], fixed["findings"]), ("ok", ["F1"]))
+        container = worktrees.units_dir(self.project)
+        self.assertEqual(os.listdir(container) if os.path.isdir(container) else [], [])
+
+        # 13. test again: a re-test, on the new tree
+        self.step("13-test", "test")
+        retested = self.events("re-test")[-1]
+        self.assertEqual(retested["status"], "ok")
+        self.assertEqual(retested["tree"], self.current_tree())
+        self.assertNotEqual(retested["tree"], tested["tree"])
+
+        # 14. review again: round 2, no findings
+        self.step("14-review", "review")
+        report = self.code_report()
+        self.assertEqual(report["iteration"], 2)
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(self.events("review")[-1]["tested_tree"], retested["tree"])
+
+        # 15. accept: the tree reviewed and tested; the lost diversity said
+        _out, err = self.step("15-accept", "accept", "--note", ACCEPT_NOTE)
+        accepted = self.state()[acceptance_mod.STAGE]
+        self.assertEqual(accepted["note"], ACCEPT_NOTE)
+        self.assertEqual(accepted["tree"], retested["tree"])
+        self.assertEqual(accepted["tree"], self.events("review")[-1]["tested_tree"])
+        self.assertEqual(accepted["tree"], self.current_tree())
+        self.assertIn("diversity lost", err)
+
+        # 16. status --json: every stage done, both correctness seats' lost diversity shown
+        out, _err = self.step("16-status", "status", "--json")
+        shown = json.loads(out)
+        # Every stage ran and ended well; the two human gates record their own word.
+        gates = {approval_mod.STAGE: "approved", acceptance_mod.STAGE: "accepted"}
+        self.assertEqual(shown["done"], {stage: gates.get(stage, "ok") for stage in status.SHOWN_STAGES})
+        self.assertEqual(
+            shown["diversity_notes"],
+            [
+                "design_review correctness: diversity lost (only mock is available)",
+                "review correctness: diversity lost (only mock is available)",
+            ],
+        )
+        self.assertIsNone(shown["scope_stop"])
+        self.assertEqual(shown["live_runs"], [])
+        # No real provider CLI was started (the guard refuses and records any attempt).
+        self.assertEqual(refused_cli_launches(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

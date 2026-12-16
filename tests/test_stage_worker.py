@@ -222,6 +222,76 @@ class TestRefusals(StageWorkerCase):
         self.assert_refused(dict(job, command=argv), "'accept' is not a stage that runs detached")
 
 
+class TestForgedRecordsOnBothRoutes(StageWorkerCase):
+    """T2-N11: the same forged job records are refused by the stage route and the single-run route.
+
+    ``worker.check_job`` is what both routes check first (T2 plan, 4b): a
+    record whose command is not the worker's argv, whose prompt file is not
+    the one its argv names, whose output file is outside its own jobs
+    directory, or whose cwd is neither the root nor its worktree runs nothing
+    on either route.
+    """
+
+    FORGERIES = (
+        ("argv", "the worker's arguments are not the command its job recorded"),
+        ("prompt", "the prompt file is not the one the job recorded"),
+        ("output", "the output file is not in the job's own jobs directory"),
+        ("placement", "neither the workspace root nor the job's worktree"),
+    )
+
+    def single_run(self) -> Dict[str, Any]:
+        """A reading single run's job, as ``jobs.start`` records one, with the spawn replaced."""
+        argv = [
+            worker.COMMAND,
+            "--mode",
+            "plan",
+            "--provider",
+            "mock",
+            "--prompt-file",
+            jobs_mod.PROMPT_FILE,
+            "--job-file",
+            jobs_mod.JOB_FILE,
+        ]
+        stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)
+        with mock.patch.object(jobs_mod, "subprocess", stand_in):
+            return jobs_mod.start(self.workspace(), "plan", argv, prompt="plan it")
+
+    def forge(self, job: Dict[str, Any], kind: str) -> None:
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        if kind == "argv":
+            self.edit_job(job, command=[*job["command"][:-1], os.path.join(elsewhere, "job.json")])
+        elif kind == "prompt":
+            self.edit_job(job, prompt_file=os.path.join(elsewhere, "prompt.txt"))
+        elif kind == "output":
+            self.edit_job(job, output_file=os.path.join(elsewhere, "output.txt"))
+        else:
+            self.edit_job(job, cwd=elsewhere)
+
+    def test_each_forgery_is_refused_by_both_routes(self):
+        for kind, said in self.FORGERIES:
+            for route in ("stage", "single run"):
+                with self.subTest(forgery=kind, route=route):
+                    job = self.detach("questions", "ask") if route == "stage" else self.single_run()
+                    self.forge(job, kind)
+                    if route == "stage":
+                        self.assert_refused(job, said)
+                        continue
+                    before = len(self.traced())
+                    code, err = self.run_worker(job)
+                    self.assertEqual(code, 2, err)
+                    record = self.recorded(job)
+                    self.assertEqual(record["status"], "failed")
+                    self.assertIn(said, record["error"])
+                    self.assertEqual(len(self.traced()), before, "a seat ran")
+
+    def test_the_unforged_single_run_still_runs(self):
+        """The control: the single-run job above is refused for its forgery, not for being a single run."""
+        job = self.single_run()
+        code, err = self.run_worker(job)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.recorded(job)["status"], "succeeded")
+
+
 class TestHowTheStageEnded(StageWorkerCase):
     """F30: the outcomes that are not a refusal are recorded on the job, never left running."""
 

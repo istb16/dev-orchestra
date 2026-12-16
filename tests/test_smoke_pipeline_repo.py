@@ -1,0 +1,99 @@
+"""``scripts/smoke_pipeline_repo.py``: the live run's throwaway repository (T2 plan, section 9).
+
+Real git, in a temp directory only.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import os
+import subprocess
+import sys
+import unittest
+
+from helpers import SCRIPTS_DIR, IsolatedCase, has_git
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location(
+        "smoke_pipeline_repo", os.path.join(SCRIPTS_DIR, "smoke_pipeline_repo.py")
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load smoke_pipeline_repo.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+smoke = _load()
+
+
+class TestTheRepository(IsolatedCase):
+    def setUp(self) -> None:
+        super().setUp()
+        if not has_git():
+            self.skipTest("git is required")
+        self.target = os.path.join(self.tmp, "t2-live")
+
+    def run_main(self, *argv: str) -> "tuple[int, str, str]":
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = smoke.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_it_builds_commits_and_prints_the_request(self):
+        code, out, err = self.run_main(self.target)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, smoke.REQUEST)
+        self.assertIn("keep such a word whole on its own line, and add a test", out)
+        self.assertEqual(sorted(os.listdir(self.target)), sorted([".git", *smoke.FILES]))
+        log = subprocess.run(
+            ["git", "log", "--format=%s"], cwd=self.target, capture_output=True, text=True, check=True
+        )
+        self.assertEqual(log.stdout.strip().splitlines(), ["textwrap2: wrap() and its tests"])
+        status = subprocess.run(
+            ["git", "status", "--porcelain"], cwd=self.target, capture_output=True, text=True, check=True
+        )
+        self.assertEqual(status.stdout, "")
+
+    def test_its_tests_pass_and_a_long_word_is_split(self):
+        """The starting point the request asks to change: the suite passes, and a long word is cut."""
+        self.assertEqual(self.run_main(self.target)[0], 0)
+        ran = subprocess.run(
+            [sys.executable, "-m", "unittest", "-q"],
+            cwd=self.target,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        probe = "import textwrap2; print(textwrap2.wrap('ab abcdefgh', 3))"
+        found = subprocess.run(
+            [sys.executable, "-c", probe], cwd=self.target, capture_output=True, text=True, timeout=120
+        )
+        self.assertEqual(found.stdout.strip(), "['ab', 'abc', 'def', 'gh']")
+
+    def test_a_directory_with_something_in_it_or_a_file_is_refused(self):
+        os.makedirs(self.target)
+        with open(os.path.join(self.target, "keep.txt"), "w", encoding="utf-8") as handle:
+            handle.write("mine\n")
+        code, out, err = self.run_main(self.target)
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("not empty", err)
+        self.assertEqual(os.listdir(self.target), ["keep.txt"])
+        a_file = os.path.join(self.tmp, "a-file")
+        with open(a_file, "w", encoding="utf-8") as handle:
+            handle.write("x\n")
+        self.assertEqual(self.run_main(a_file)[0], 2)
+
+    def test_an_empty_directory_is_used(self):
+        os.makedirs(self.target)
+        self.assertEqual(self.run_main(self.target)[0], 0)
+        self.assertTrue(os.path.isdir(os.path.join(self.target, ".git")))
+
+
+if __name__ == "__main__":
+    unittest.main()

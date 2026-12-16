@@ -1,0 +1,9 @@
+## Finding
+- Severity: low
+- File: plan.md
+- Line: n/a
+- Category: correctness
+- Problem: the plan does not say whether other callers depend on the old text
+- Impact: a caller comparing the greeting may break
+- Evidence: Proposed Change
+- Recommended fix: name the callers, or say there are none

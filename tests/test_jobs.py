@@ -627,6 +627,75 @@ class TestWriteBackUnderTheLock(JobCase):
             job = jobs_mod.cancel(self.workspace, "a-1")
         self.assert_succeeded_on_disk(job)
 
+    def test_a_reader_between_the_kill_and_the_write_does_not_turn_a_cancel_into_abandoned(self):
+        """The kill leaves the pid gone with no outcome until cancel writes
+        its own; a reader in that gap reads the request written before the
+        signal, and neither it nor cancel records the job as abandoned."""
+        from orchestra import execution_tree
+
+        self.record("a-1", pid=4242)
+
+        def killed_then_read(*args, **kwargs):
+            with mock.patch.object(jobs_mod, "_worker_alive", lambda pid, job: False):
+                self.assertEqual(present(jobs_mod.read_job(self.workspace, "a-1"))["status"], "cancelled")
+            return True
+
+        with (
+            mock.patch.object(jobs_mod, "_worker_alive", lambda pid, job: True),
+            mock.patch.object(execution_tree, "kill_tree", killed_then_read),
+        ):
+            job = jobs_mod.cancel(self.workspace, "a-1")
+        self.assertEqual(job["status"], "cancelled")
+        self.assertEqual(ws.read_json(jobs_mod.job_path(self.workspace, "a-1"))["status"], "cancelled")
+
+    def test_a_canceller_stopped_after_its_signal_still_leaves_a_cancelled_job(self):
+        """Two cancellers in a batch stop each other: the one that signalled
+        this worker may die before it writes ``cancelled``. The request it
+        wrote before the signal says what ended the job."""
+        from orchestra import execution_tree
+
+        self.record("a-1", pid=4242)
+
+        class CancellerStopped(BaseException):
+            pass
+
+        def signalled_then_gone(*args, **kwargs):
+            raise CancellerStopped()
+
+        with (
+            mock.patch.object(jobs_mod, "_worker_alive", lambda pid, job: True),
+            mock.patch.object(execution_tree, "kill_tree", signalled_then_gone),
+            self.assertRaises(CancellerStopped),
+        ):
+            jobs_mod.cancel(self.workspace, "a-1")
+        with mock.patch.object(jobs_mod, "_worker_alive", lambda pid, job: False):
+            job = present(jobs_mod.read_job(self.workspace, "a-1"))
+        self.assertEqual(job["status"], "cancelled")
+        self.assertIn("cancelled by request", job["error"])
+
+    def test_a_worker_gone_with_no_cancel_requested_is_still_abandoned(self):
+        self.record("a-1", pid=4242)
+        with mock.patch.object(jobs_mod, "_worker_alive", lambda pid, job: False):
+            job = present(jobs_mod.read_job(self.workspace, "a-1"))
+        self.assertEqual(job["status"], "abandoned")
+
+    def test_an_abandoned_record_of_another_pid_is_left_alone_by_cancel(self):
+        from orchestra import execution_tree
+
+        self.record("a-1", pid=4242)
+        job_file = jobs_mod.job_path(self.workspace, "a-1")
+
+        def another_worker_lost(*args, **kwargs):
+            jobs_mod.update(job_file, lambda job: job.update(pid=4343, status="abandoned"))
+            return True
+
+        with (
+            mock.patch.object(jobs_mod, "_worker_alive", lambda pid, job: True),
+            mock.patch.object(execution_tree, "kill_tree", another_worker_lost),
+        ):
+            jobs_mod.cancel(self.workspace, "a-1")
+        self.assertEqual(ws.read_json(job_file)["status"], "abandoned")
+
     def test_a_record_claimed_by_another_pid_meanwhile_is_left_alone(self):
         from orchestra import execution_tree
 

@@ -33,6 +33,9 @@ from . import workspace as ws
 #: Terminal states. Anything else means the job is still supposed to be running.
 FINISHED = ("succeeded", "failed", "cancelled", "abandoned")
 
+#: The pid a cancel signalled, written before the signal (:func:`cancel`).
+CANCEL_REQUESTED = "cancel_requested_pid"
+
 #: ``jobs wait`` returned with a job still running: a bounded wait ran out,
 #: which is an outcome to report and wait again on, not a failure.
 EXIT_STILL_RUNNING = 4
@@ -373,8 +376,14 @@ def _reconcile(workspace: ws.Workspace, job: Dict[str, Any]) -> Dict[str, Any]:
             # stands. A different pid is a worker this check never looked at.
             if current.get("status") in FINISHED or int(current.get("pid") or 0) != pid:
                 return
-            current["status"] = "abandoned"
-            current["error"] = "the worker process (pid %d) is gone and recorded no outcome" % pid
+            if current.get(CANCEL_REQUESTED) == pid:
+                # A cancel signalled this worker and did not get to record
+                # it (it was itself stopped, say): the job was cancelled.
+                current["status"] = "cancelled"
+                current["error"] = "cancelled by request; the canceller recorded no end"
+            else:
+                current["status"] = "abandoned"
+                current["error"] = "the worker process (pid %d) is gone and recorded no outcome" % pid
             current["finished_at"] = ws.utcnow()
 
         job = update(job_path(workspace, str(job["id"])), abandoned, default=job)
@@ -636,6 +645,15 @@ def cancel(workspace: ws.Workspace, job_id: str) -> Dict[str, Any]:
     alive = _worker_alive(pid, job) if pid else False
     killed = False
     if alive is not False:
+
+        def requested(current: Dict[str, Any]) -> None:
+            # Before the signal, under the lock: whoever reads the job once
+            # this pid is gone knows a cancel ended it, even when the
+            # canceller is stopped before it writes ``cancelled`` itself.
+            if current.get("status") not in FINISHED and int(current.get("pid") or 0) == pid:
+                current[CANCEL_REQUESTED] = pid
+
+        update(job_path(workspace, job_id), requested, default=job)
         killed = execution_tree.kill_tree(pid, execution_tree.KILL_GRACE_SECONDS, verified=alive is True)
     if not killed and alive is not False and execution_tree.pid_alive(pid):
         # The pid is still there and was not confirmed stopped, and nothing
@@ -661,8 +679,12 @@ def cancel(workspace: ws.Workspace, job_id: str) -> Dict[str, Any]:
 
     def cancelled(current: Dict[str, Any]) -> None:
         # Read again under the lock: a worker that finished before the kill
-        # reached it has written its outcome, and that outcome stands.
-        if current.get("status") in FINISHED:
+        # reached it has written its outcome, and that outcome stands. An
+        # ``abandoned`` for this same pid is not one: a reader that ran between
+        # the kill and this write saw the pid gone with no outcome -- the gap
+        # this cancel made -- and the job is cancelled, not lost.
+        abandoned_by_this_kill = current.get("status") == "abandoned" and int(current.get("pid") or 0) == pid
+        if current.get("status") in FINISHED and not abandoned_by_this_kill:
             return
         current["status"] = "cancelled"
         current["finished_at"] = ws.utcnow()

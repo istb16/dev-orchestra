@@ -587,6 +587,127 @@ def mock_writing():
         yield
 
 
+#: The fake writer's adapter and CLI (T2 plan, 4d): ``fakewriter_cleared`` installs it.
+FAKEWRITER = "fakewriter"
+
+
+def fakewriter_cleared(case: "IsolatedCase", roles: Sequence[str] = ("implementer", "fixer")) -> Any:
+    """Install ``tests/fixtures/providers/fakewriter.py`` as a user adapter and clear ``roles`` for it.
+
+    The adapter is copied into ``<DEV_ORCHESTRA2_HOME>/providers/``, where every
+    worker the test starts loads it too, and its clearance is recorded under
+    ``verified.probing()`` in that same home -- the test's temp one, which the
+    workers inherit. Asserted here: the record resolves inside the test's temp
+    directory, so no clearance of the developer's is read or written. Each
+    role's entry carries the ``LaunchSpec`` hash the current code computes,
+    which a run anywhere must match. Returns the provider.
+    """
+    # lazy: this module has to be imported before anything from `orchestra`
+    # (see the top of this file).
+    from orchestra import verified
+    from orchestra.providers import base as provider_base
+    from orchestra.providers import get_provider
+
+    case.write_user_provider(FAKEWRITER, fixture_text("providers", "fakewriter.py"))
+    case.load_user_providers()
+    provider_base.clear_discovery_cache()
+    provider = get_provider(FAKEWRITER)
+    record = verified.roles_record_path(FAKEWRITER)
+    tmp = os.path.normcase(os.path.realpath(case.tmp))
+    if os.path.commonpath([os.path.normcase(os.path.realpath(record)), tmp]) != tmp:
+        raise AssertionError("the fake writer's clearance would go to %s, outside the test" % record)
+    results = {
+        role: {
+            "verdict": verified.VERDICT_PASS,
+            "launch_spec": provider.role_launch(role, case.project).sha256(),
+            "push_succeeded": False,
+        }
+        for role in roles
+    }
+    with verified.probing():
+        verified.record_roles_clearance(
+            FAKEWRITER,
+            str(provider.version()[0]),
+            str(provider.which()),
+            results,
+            case.project,
+            [case.project],
+        )
+    return provider
+
+
+#: The variables ``tests/fixtures/bin/git`` reads, and the hook that starts it on Windows.
+GIT_LOG_ENV = "DEV_ORCHESTRA_TEST_GIT_LOG"
+GIT_REAL_ENV = "DEV_ORCHESTRA_TEST_REAL_GIT"
+GIT_SHIM_ENV = "DEV_ORCHESTRA_TEST_GIT_SHIM"
+
+
+class GitLog:
+    """What the logging git shim recorded: one dict per call (``at``, ``argv``, ``cwd``, ``pid``)."""
+
+    def __init__(self, directory: str) -> None:
+        self.directory = directory
+
+    def calls(self) -> List[Dict[str, Any]]:
+        """Every call so far, oldest first."""
+        import json  # lazy: only a test that reads the shim's log needs it
+
+        found: List[Dict[str, Any]] = []
+        names = sorted(os.listdir(self.directory)) if os.path.isdir(self.directory) else []
+        for name in names:
+            with open(os.path.join(self.directory, name), encoding="utf-8") as handle:
+                found.append(json.load(handle))
+        return sorted(found, key=lambda call: float(call["at"]))
+
+    def after(self, moment: float) -> List[Dict[str, Any]]:
+        """The calls that started after ``moment`` (``time.time()`` seconds)."""
+        return [call for call in self.calls() if float(call["at"]) > moment]
+
+
+@contextlib.contextmanager
+def git_shim(case: "IsolatedCase"):
+    """Put ``tests/fixtures/bin/git`` in front of git for this process and every one it starts.
+
+    On POSIX a copy, made executable with this interpreter in its shebang, is
+    first on ``PATH``. On Windows, where only ``git.exe`` is found on
+    ``PATH``, ``tests/fixtures/bin/windows`` joins ``PYTHONPATH`` after the CLI
+    guard (which loads it as the next ``sitecustomize`` in every Python child)
+    and the same hook is installed here. Yields a :class:`GitLog`.
+    """
+    real = shutil.which("git")
+    if not real:
+        raise unittest.SkipTest("git is required")
+    bin_dir = os.path.join(case.tmp, "git-shim")
+    os.makedirs(bin_dir, exist_ok=True)
+    shim = os.path.join(bin_dir, "git")
+    source = fixture_text("bin", "git").split("\n", 1)[1]
+    with open(shim, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("#!%s\n%s" % (sys.executable, source))
+    os.chmod(shim, 0o755)
+    log = GitLog(os.path.join(case.tmp, "git-log"))
+    changes = {GIT_LOG_ENV: log.directory, GIT_REAL_ENV: os.path.abspath(real), GIT_SHIM_ENV: shim}
+    hook: Optional[ModuleType] = None
+    if os.name == "nt":
+        hooks = fixture_path("bin", "windows")
+        changes["PYTHONPATH"] = os.pathsep.join(filter(None, [os.environ.get("PYTHONPATH"), hooks]))
+        spec = importlib.util.spec_from_file_location(
+            "dev_orchestra_git_shim_hook", os.path.join(hooks, "sitecustomize.py")
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError("cannot load the git shim's Windows hook")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+    else:
+        changes["PATH"] = os.pathsep.join([bin_dir, os.environ.get("PATH", "")])
+    with mock.patch.dict(os.environ, changes):
+        original = hook.install(shim) if hook is not None else None
+        try:
+            yield log
+        finally:
+            if hook is not None:
+                hook.uninstall(original)
+
+
 #: Every role of the 2.0 cast on the mock provider, as ``roles:`` entries.
 MOCK_ROLES: Dict[str, Any] = {
     name: {"provider": "mock"}

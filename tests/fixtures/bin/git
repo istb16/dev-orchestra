@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""A logging stand-in for git, for the cross-process tests of T2's stop rule (T2-N12 b, c).
+
+Every call is logged -- its argv, its cwd, its pid, its parent's pid and the
+time it started --
+and then handed to the real git, with the same stdin, stdout, stderr and
+exit code. ``helpers.git_shim`` puts it in front of git for the test process
+and every process it starts:
+
+* on POSIX, a copy of this file is the first ``git`` on ``PATH``;
+* on Windows a process finds only ``git.exe`` there, so a hook loaded into
+  every Python process (``windows/sitecustomize.py``) starts this file
+  instead whenever a bare ``git`` is started.
+
+Each call writes a file of its own in ``$DEV_ORCHESTRA_TEST_GIT_LOG``: calls
+made at once by several processes cannot lose a line to one another, which
+appends to one file can on Windows. The real git is
+``$DEV_ORCHESTRA_TEST_REAL_GIT``, an absolute path, so the shim never finds
+itself. Standard library only, and no f-string: it may run under whatever
+``python3`` the shebang finds.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+
+LOG_ENV = "DEV_ORCHESTRA_TEST_GIT_LOG"
+REAL_ENV = "DEV_ORCHESTRA_TEST_REAL_GIT"
+
+
+def main(argv):
+    started = time.time()
+    log = os.environ.get(LOG_ENV)
+    if log:
+        entry = {
+            "at": started,
+            "argv": list(argv),
+            "cwd": os.getcwd(),
+            "pid": os.getpid(),
+            # The process that started git: a test tells its own calls from its workers' by it.
+            "ppid": os.getppid(),
+        }
+        os.makedirs(log, exist_ok=True)
+        name = "%d-%d.json" % (int(started * 1e9), os.getpid())
+        with open(os.path.join(log, name), "w", encoding="utf-8") as handle:
+            json.dump(entry, handle)
+    real = os.environ.get(REAL_ENV)
+    if not real or not os.path.isabs(real):
+        sys.stderr.write("git shim: %s names no real git\n" % REAL_ENV)
+        return 127
+    return subprocess.call([real] + list(argv))
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

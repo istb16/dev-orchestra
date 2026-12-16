@@ -318,5 +318,62 @@ class TestAccept(ReviewCase):
         self.assertEqual(code, 0, out + err)
 
 
+class TestCodeRefusalTable(ReviewCase):
+    """T2-N13, the code half: the command-table refusals no other case here walks with the whole check.
+
+    Each row exits as the table says, runs no seat and leaves ``state.json`` byte-identical
+    (``refused_untouched``). The rows the classes above already walk that way are not repeated.
+    """
+
+    #: The code commands, each of which loads the cast before anything else.
+    CAST_READERS = (
+        ("implement",),
+        ("implement", "--detach"),
+        ("test",),
+        ("test", "--detach"),
+        ("review",),
+        ("review", "--detach"),
+        ("fix",),
+        ("fix", "--detach"),
+        ("triage", "F1", "--status", "rejected"),
+        ("accept", "--note", NOTE),
+    )
+
+    def test_before_any_writing_run(self):
+        for argv, code, said in (
+            (("test",), 2, "no implement or fix"),
+            (("test", "--detach"), 2, "no implement or fix"),
+            (("triage", "F1", "--status", "rejected"), 2, ""),
+            (("stop", "clear", "--note", NOTE), 2, "nothing to clear"),
+            (("stop", "clear"), 2, ""),
+            (("stop", "clear", "--note", "one\ntwo"), 2, ""),
+            (("jobs", "wait", "no-such-job"), 2, ""),
+            (("jobs", "show", "no-such-job"), 2, ""),
+            (("jobs", "cancel", "no-such-job"), 2, ""),
+        ):
+            with self.subTest(argv=argv):
+                self.assertIn(said, self.refused_untouched(code, *argv))
+        self.assertEqual(jobs_mod.list_jobs(self.workspace()), [], "a job was started")
+
+    def test_a_cast_digest_that_differs(self):
+        self.reviewed()
+        path = cast_mod.cast_path(self.workspace())
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write("\n")
+        jobs_before = jobs_mod.list_jobs(self.workspace())
+        for argv in self.CAST_READERS:
+            with self.subTest(argv=argv):
+                self.assertIn("digest differs", self.refused_untouched(2, *argv))
+        self.assertEqual(jobs_mod.list_jobs(self.workspace()), jobs_before, "a job was started")
+
+    def test_stop_clear_without_a_note_while_a_stop_is_recorded(self):
+        self.change()
+        home_state.record_stop(self.store, "ref", self.workspace().workflow, ["HEAD moved"])
+        for argv in (("stop", "clear"), ("stop", "clear", "--note", "one\ntwo")):
+            with self.subTest(argv=argv):
+                self.refused_untouched(2, *argv)
+        self.assertIsNotNone(home_state.read_stop(self.store))
+
+
 if __name__ == "__main__":
     unittest.main()

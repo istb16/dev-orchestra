@@ -1168,6 +1168,50 @@ class TestFix(ImplementCase):
             self.refused_untouched(3, "fix")
         self.assertEqual(self.worktree_dirs(), [])
 
+    def detached_fix(self, stage_exit: int, edits: Dict[str, Any], main: Any = None) -> None:
+        """P9: ``fix --detach``, its worker run here; the job's top-level ``stage_exit`` and ``jobs wait``."""
+        stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)
+        with mock_writing(), mock.patch.object(jobs_mod, "subprocess", stand_in):
+            code, out, err = run_cli("fix", "--detach")
+        self.assertEqual(code, 0, out + err)
+        job = jobs_mod.list_jobs(self.workspace())[0]
+        self.assertEqual(job["stage_run"]["stage"], "fix")
+        if stage_exit == 3:
+            book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
+            for _ in range(ledger_mod.DEFAULT_BUDGETS["review_fixer"]):
+                book.consume("review_fixer")
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            contextlib.redirect_stdout(io.StringIO()),
+            mock_writing(),
+            self.by_place("fixer", {"fix-r1": edits}, main=main),
+            mock.patch.object(worker.execution_tree, "end_children_on_sigterm"),
+            mock.patch.dict(os.environ),
+        ):
+            self.assertEqual(worker.main(list(job["command"]), root=self.project), stage_exit)
+        record = jobs_mod.read_job(self.workspace(), job["id"]) or {}
+        self.assertEqual(record.get("stage_exit"), stage_exit, record)
+        self.assertEqual(record.get("status"), "failed")
+        self.assertEqual(run_cli("jobs", "wait", str(job["id"]))[0], stage_exit)
+
+    def test_p9_a_detached_fix_whose_budget_is_spent_after_the_detach_exits_3(self):
+        self.detached_fix(3, {"files": {"src/app.py": "print('fixed')\n"}})
+        self.assertEqual(self.worktree_dirs(), [])
+        self.assertEqual(self.events("review_fixer"), [])
+
+    def test_p9_a_detached_fix_that_conflicts_exits_7(self):
+        self.detached_fix(
+            7,
+            {"files": {"src/app.py": "print('fixed')\n"}},
+            main={"src/app.py": "print('edited meanwhile')\n"},
+        )
+        self.assertEqual(self.worktree_dirs(), ["fix-r1"])
+
+    def test_p9_a_detached_fix_that_commits_exits_10(self):
+        self.detached_fix(10, {"files": {"src/app.py": "print('fixed')\n"}, "commit": True})
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "ref")
+        self.assertEqual(self.worktree_dirs(), ["fix-r1"])
+
     def test_n16_the_prompt_is_the_preamble_and_the_accepted_findings(self):
         sent: List[str] = []
         provider_class = type(get_provider("mock"))
