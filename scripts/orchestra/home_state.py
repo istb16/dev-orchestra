@@ -42,6 +42,7 @@ import contextlib
 import hashlib
 import json
 import os
+import time
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set
 
 from . import config_paths, execution_tree, verified
@@ -360,7 +361,16 @@ def set_batch_stop_held(directory: str, batch: str, kind: str, detail: Any) -> D
     existing = _read(path)
     if existing is not None:
         return existing
-    entry = {"schema": SCHEMA, "batch": batch, "kind": kind, "detail": detail, "at": ws.utcnow()}
+    # ``at_epoch`` is the wall clock the flag was set by: a file's mtime can be
+    # coarser than, or lag, the clock other processes compare with it.
+    entry = {
+        "schema": SCHEMA,
+        "batch": batch,
+        "kind": kind,
+        "detail": detail,
+        "at": ws.utcnow(),
+        "at_epoch": time.time(),
+    }
     ws.write_json(path, entry)
     return entry
 
@@ -377,12 +387,16 @@ def batch_stopped(store: Store, batch: str) -> Optional[Dict[str, Any]]:
 BATCH_RECORD = "batch.json"
 
 
-def record_batch(store: Store, batch: str, workflow: str, units: Sequence[str]) -> Dict[str, Any]:
+def record_batch(
+    store: Store, batch: str, workflow: str, units: Sequence[str], jobs: Sequence[str] = ()
+) -> Dict[str, Any]:
     """Write ``batch``'s record: the coordinating process (this one), the workflow, its units.
 
-    A unit's guarded run leaves the coordinator's job files out of its
-    workflow digest by this pid: the coordinator may be a detached
-    ``implement`` job whose activity is written while the units run.
+    ``jobs`` are the ids of the jobs whose files are written while the units
+    run -- each unit's, made before its job is, and the coordinator's own when
+    it is a detached ``implement``. A unit's guarded run leaves exactly those
+    out of its workflow digest: kept here, where no role can write, and never
+    read from a job file's own content.
     """
     entry = {
         "schema": SCHEMA,
@@ -390,6 +404,7 @@ def record_batch(store: Store, batch: str, workflow: str, units: Sequence[str]) 
         "workflow": workflow,
         "coordinator_pid": os.getpid(),
         "units": list(units),
+        "jobs": list(jobs),
         "at": ws.utcnow(),
     }
     with batch_lock(store, batch) as directory:

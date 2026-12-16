@@ -44,7 +44,7 @@ TEST_LIB = (
 )
 
 REQUEST = "greet() should end its greeting with an exclamation mark.\n"
-APPROVE_NOTE = "Approved: wrap keeps long words whole."
+APPROVE_NOTE = "Approved: greet ends with an exclamation mark."
 ACCEPT_NOTE = "Accepted after the second review."
 
 
@@ -245,6 +245,14 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(report["iteration"], 2)
         self.assertEqual(report["findings"], [])
         self.assertEqual(self.events("review")[-1]["tested_tree"], retested["tree"])
+        # Round 2 reviewed the fix only: with review.whole_change_recheck on,
+        # accept is refused until the whole change has its clean round.
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_DIR": step_dir("14-review")}):
+            self.assertIn("whole_change_recheck", self.refused_untouched(2, "accept", "--note", ACCEPT_NOTE))
+        self.step("14-review", "review")
+        report = self.code_report()
+        self.assertEqual(report["snapshot"]["scope"], "whole")
+        self.assertEqual(report["findings"], [])
 
         # 15. accept: the tree reviewed and tested; the lost diversity said
         _out, err = self.step("15-accept", "accept", "--note", ACCEPT_NOTE)

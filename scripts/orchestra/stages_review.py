@@ -198,13 +198,12 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     iteration, lineage = planned.iteration, planned.lineage
     max_findings = opt_mod.findings_cap(loaded.optimization_settings(), settings)
     timeout = config_mod.review_timeout(loaded).seconds
-    resolved = {str(r.get("id")): instructions.for_seat(loaded, r, design=False) for r in reviewers}
-    for line in instructions.problem_notes(resolved.values(), "reviewing"):
+    blocks, notes = instructions.for_panel(loaded, reviewers, design=False)
+    for line in notes:
         err(line)
 
     def instructions_for(reviewer: Dict[str, Any]) -> str:
-        found = resolved.get(str(reviewer.get("id")))
-        return instructions.review_block(found) if found is not None else ""
+        return blocks.get(str(reviewer.get("id")), "")
 
     token = stage_runner.begin(
         workspace,
@@ -407,10 +406,7 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
             )
         )
     if view.final_pass == "done":
-        err(
-            "note: the last fix was re-tested, not re-reviewed (the round cap was reached) -- "
-            "say so in the report"
-        )
+        err("note: the last fix was re-tested, not re-reviewed -- say so in the report")
     for line in cast_mod.diversity_notes(cast):
         err("warning: %s" % line)
     return EXIT_OK

@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from helpers import SCRIPTS_DIR, IsolatedCase, has_git
 
@@ -93,6 +94,51 @@ class TestTheRepository(IsolatedCase):
         os.makedirs(self.target)
         self.assertEqual(self.run_main(self.target)[0], 0)
         self.assertTrue(os.path.isdir(os.path.join(self.target, ".git")))
+
+    def test_git_variables_naming_another_repository_are_ignored(self):
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        subprocess.run(["git", "init", "-q"], cwd=other, check=True, env=smoke._git_env())
+        with open(os.path.join(other, "pending.txt"), "w", encoding="utf-8") as handle:
+            handle.write("not to be committed\n")
+        other_git = os.path.join(other, ".git")
+        pointed = {
+            "GIT_DIR": other_git,
+            "GIT_WORK_TREE": other,
+            "GIT_INDEX_FILE": os.path.join(other_git, "index"),
+        }
+        with mock.patch.dict(os.environ, pointed):
+            code, _out, err = self.run_main(self.target)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(os.path.isdir(os.path.join(self.target, ".git")))
+
+        def git(cwd: str, *args: str) -> "subprocess.CompletedProcess[str]":
+            return subprocess.run(
+                ["git", *args], cwd=cwd, env=smoke._git_env(), capture_output=True, text=True
+            )
+
+        mine = git(self.target, "log", "--format=%s")
+        self.assertEqual(mine.stdout.strip().splitlines(), ["textwrap2: wrap() and its tests"])
+        theirs = git(other, "rev-parse", "--verify", "-q", "HEAD")
+        self.assertNotEqual(theirs.returncode, 0, "the other repository got a commit")
+        self.assertEqual(git(other, "diff", "--cached", "--name-only").stdout, "")
+
+    def test_a_failing_git_exits_1_with_its_message(self):
+        failed = subprocess.CalledProcessError(128, ["git", "init"], stderr=b"fatal: boom")
+        with mock.patch.object(smoke.subprocess, "run", side_effect=failed):
+            code, out, err = self.run_main(self.target)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("fatal: boom", err)
+
+    def test_a_missing_git_exits_1_with_the_reason(self):
+        missing = FileNotFoundError(2, "No such file or directory", "git")
+        with mock.patch.object(smoke.subprocess, "run", side_effect=missing):
+            code, out, err = self.run_main(self.target)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("No such file or directory", err)
+        self.assertIn("git", err)
 
 
 if __name__ == "__main__":

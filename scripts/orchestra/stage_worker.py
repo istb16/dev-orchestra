@@ -35,6 +35,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 from types import ModuleType
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
@@ -187,6 +188,9 @@ def run(argv: Sequence[str], job_file: str, job: Dict[str, Any], workspace: ws.W
     # The arguments _checked compared with the prompt file: the handler is run with them.
     found = job.get("stage_run")
     stage_run: Dict[str, Any] = found if isinstance(found, dict) else {}
+    # The job this worker runs, by the file it was started with: what its guarded
+    # runs leave out of the workflow digest (``stage_runner.guarded``'s ``job``).
+    ctx = ctx._replace(job_id=os.path.splitext(os.path.basename(job_file))[0])
     try:
         jobs_mod.claim(job_file)
     except jobs_mod.ClaimRefused as exc:

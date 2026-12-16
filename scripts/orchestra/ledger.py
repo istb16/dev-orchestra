@@ -585,6 +585,29 @@ class Ledger:
             self._write(ledger)
             return spends
 
+    def open_pass(self, stage: str) -> Optional[Dict[str, Any]]:
+        """A copy of ``stage``'s open pass, or None: what :meth:`refund` puts back."""
+        found = (self.load().get("passes") or {}).get(stage)
+        return copy.deepcopy(found) if isinstance(found, dict) else None
+
+    def refund(self, stage: str, attempts: int, runs: int, open_pass: Optional[Dict[str, Any]]) -> None:
+        """Give back what :meth:`consume` took for runs that were refused before they launched.
+
+        ``attempts`` of ``stage`` and ``runs`` delegated runs, and the stage's
+        open pass as :meth:`open_pass` read it before the first consume.
+        """
+        with self._locked():
+            ledger = self.load()
+            used = ledger.setdefault("attempts", {})
+            used[stage] = max(int(used.get(stage, 0)) - attempts, 0)
+            ledger["total_delegated_runs"] = max(int(ledger.get("total_delegated_runs") or 0) - runs, 0)
+            passes = ledger.setdefault("passes", {})
+            if open_pass is None:
+                passes.pop(stage, None)
+            else:
+                passes[stage] = open_pass
+            self._write(ledger)
+
     # -- progress ----------------------------------------------------------
 
     def register_signature(self, stage: str, signature: str, repeatable: bool = True) -> int:

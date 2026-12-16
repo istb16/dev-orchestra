@@ -382,9 +382,16 @@ def _walk(top: str, label: str, skip: Sequence[str] = ()) -> Dict[str, str]:
     return found
 
 
+#: The protected names case-folded: on a filesystem that folds case (Windows,
+#: macOS), ``.CLAUDE/x`` written in a worktree lands in the main tree's ``.claude/``.
+_FOLDED_DIRS = frozenset(name.casefold() for name in PROTECTED_DIRS)
+_FOLDED_FILES = frozenset(path.casefold() for path in PROTECTED_FILES)
+
+
 def _protected_top(name: str) -> bool:
-    """Whether a name at the top of a work tree is protected with all it holds."""
-    return name in PROTECTED_DIRS or name.startswith((".dev-orchestra.", ".git"))
+    """Whether a name at the top of a work tree is protected with all it holds, whatever its case."""
+    folded = name.casefold()
+    return folded in _FOLDED_DIRS or folded.startswith((".dev-orchestra.", ".git"))
 
 
 def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] = ()) -> Dict[str, str]:
@@ -413,9 +420,9 @@ def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] =
             continue
         for name in names:
             path = os.path.join(top, name)
-            if name == ".git" and _entry(path) is None:
+            if name.casefold() == ".git" and _entry(path) is None:
                 continue
-            if _protected_top(name):
+            if _protected_top(name) or name.casefold() in _FOLDED_FILES:
                 found.update(_walk(path, "%s:%s" % (label, name)))
         for relative in PROTECTED_FILES:
             found.update(_walk(os.path.join(top, *relative.split("/")), "%s:%s" % (label, relative)))
@@ -426,25 +433,20 @@ def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] =
 
 
 def _own_job_files(
-    workspace: ws.Workspace, batch: Optional[str], store: Optional[home_state.Store] = None
+    workspace: ws.Workspace, batch: Optional[str], store: Optional[home_state.Store] = None, job: str = ""
 ) -> List[str]:
-    """The files written while the run runs: this process's job's, every job of ``batch``'s,
-    and its coordinator's (``home_state.record_batch``), which may be a detached ``implement``."""
+    """The files written while the run runs: those of ``job``, this process's own job, and of every
+    job ``batch``'s record in the home names (``home_state.record_batch``: its units' and its
+    coordinator's).
+
+    Decided by job id, from records no role can write -- never from a job
+    file's content, which a role writing the workflow directory could forge.
+    """
     directory = jobs_mod.jobs_dir(workspace)
-    pids = {os.getpid()}
+    stems = {job} if job else set()
     if batch and store is not None:
         record = home_state.read_batch(store, batch) or {}
-        if isinstance(record.get("coordinator_pid"), int):
-            pids.add(int(record["coordinator_pid"]))
-    stems: List[str] = []
-    for path in ws.list_files(directory, ".json"):
-        job = ws.read_json(path, None)
-        if not isinstance(job, dict):
-            continue
-        run = job.get("stage_run")
-        of_batch = batch is not None and isinstance(run, dict) and run.get("batch") == batch
-        if job.get("pid") in pids or of_batch:
-            stems.append(os.path.splitext(os.path.basename(path))[0])
+        stems.update(str(each) for each in record.get("jobs") or [] if isinstance(each, str) and each)
     try:
         names = os.listdir(directory)
     except OSError:
@@ -501,20 +503,21 @@ def denied_paths(
     T2's minimum, which T4's filter replaces. A file a test runs
     (``conftest.py``, a ``Makefile``) is ordinary code and is not on it.
     """
-    prefixes = [name + "/" for name in PROTECTED_DIRS]
+    prefixes = [name + "/" for name in _FOLDED_DIRS]
     container = _inside(workspace.container, cwd)
     if container:
-        prefixes.append(container + "/")
+        prefixes.append(container.casefold() + "/")
     for directory in hooks:
         relative = _inside(directory, cwd)
         if relative:
-            prefixes.append(relative + "/")
+            prefixes.append(relative.casefold() + "/")
     found = []
     for path in paths:
+        folded = path.casefold()
         if (
-            path in PROTECTED_FILES
+            folded in _FOLDED_FILES
             or ("/" not in path and _protected_top(path))
-            or any(path.startswith(prefix) for prefix in prefixes)
+            or any(folded.startswith(prefix) for prefix in prefixes)
         ):
             found.append(path)
     return found
@@ -648,22 +651,31 @@ def record_scope_stop(
             workspace.write_state(state)
     if batch:
         home_state.set_batch_stop(store, batch, kind, detail)
-        _cancel_batch(workspace, batch)
+        _cancel_batch(workspace, store, batch)
     return entry
 
 
-def _cancel_batch(workspace: ws.Workspace, batch: str) -> List[str]:
-    """Signal every other unfinished job of ``batch`` to stop; the ids signalled."""
+def _cancel_batch(workspace: ws.Workspace, store: home_state.Store, batch: str) -> List[str]:
+    """Signal every other unfinished job of ``batch`` to stop; the ids signalled.
+
+    The batch's jobs are the ids its coordinator recorded in the 2.0 home
+    (``home_state.record_batch``), where no role can write: a job file in the
+    workflow directory never names itself a member of the batch. Of those,
+    only the units' jobs (their ``stage_run`` names the batch): the record
+    also lists a detached coordinator's own job.
+    """
+    record = home_state.read_batch(store, batch) or {}
+    listed = record.get("jobs")
     me = os.getpid()
     cancelled: List[str] = []
-    for path in ws.list_files(jobs_mod.jobs_dir(workspace), ".json"):
-        job = ws.read_json(path, None)
-        if not isinstance(job, dict) or job.get("pid") == me:
+    for job_id in [str(j) for j in listed] if isinstance(listed, list) else []:
+        job = jobs_mod.read_job(workspace, job_id)
+        if not isinstance(job, dict) or job.get("pid") == me or job.get("status") in jobs_mod.FINISHED:
             continue
+        # The record also lists a detached coordinator's own job: only the units are signalled.
         run = job.get("stage_run")
         if not isinstance(run, dict) or run.get("batch") != batch:
             continue
-        job_id = os.path.splitext(os.path.basename(path))[0]
         with contextlib.suppress(Exception):  # one job that cannot be signalled leaves the others to try
             jobs_mod.cancel(workspace, job_id)
             cancelled.append(job_id)
@@ -685,6 +697,7 @@ def guarded(
     role: Optional[str] = None,
     options: Optional[Dict[str, Any]] = None,
     skip: Sequence[str] = (),
+    job: str = "",
 ) -> Guarded:
     """Run ``run()`` in ``cwd`` under the steps of the module docstring; its value and any stop.
 
@@ -694,7 +707,9 @@ def guarded(
     the live marker's. ``ignore`` are the refs the caller itself moves
     (``RefState.compare``), ``links`` the names ``worktrees.create`` linked
     into ``cwd``, ``skip`` files of the workflow directory the caller writes
-    while the run runs (the test log). ``GuardError`` when the run is
+    while the run runs (the test log), ``job`` the id of the detached job
+    this process runs ("" in the foreground), whose files are written while
+    the run runs. ``GuardError`` when the run is
     refused before it starts; after a stop the caller makes no git call and
     exits :data:`EXIT_SCOPE_STOP`.
 
@@ -717,13 +732,13 @@ def guarded(
         if problems:
             raise GuardError("; ".join(problems))
     with home_state.holding_live(store, stage, workspace.workflow):
-        own = [*_own_job_files(workspace, batch, store), *skip]
+        own = [*_own_job_files(workspace, batch, store, job), *skip]
         existed = set(_job_dir_names(workspace))
         before = _capture(workspace, cwd, links, own)
         value = run()
         # A batch's other jobs are started, claimed and finished while this one
         # runs: the files of theirs that were not there before are theirs, not a change.
-        late = [p for p in _own_job_files(workspace, batch, store) if os.path.basename(p) not in existed]
+        late = [p for p in _own_job_files(workspace, batch, store, job) if os.path.basename(p) not in existed]
         own = [*own, *late]
         if kind == "unit":
             hit, elsewhere = _check_unit(workspace, store, str(batch), cwd, before, value, ignore, own)
@@ -900,6 +915,6 @@ def charge_writing(
     return book.end(token, status, detail, charged_seconds=charged, suspended_seconds=suspended)
 
 
-def cancel_batch(workspace: ws.Workspace, batch: str) -> List[str]:
+def cancel_batch(workspace: ws.Workspace, store: home_state.Store, batch: str) -> List[str]:
     """Signal every unfinished job of ``batch`` but this process's own to stop (``jobs.cancel``)."""
-    return _cancel_batch(workspace, batch)
+    return _cancel_batch(workspace, store, batch)

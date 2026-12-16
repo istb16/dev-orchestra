@@ -18,13 +18,14 @@ import unittest
 from typing import Any, Dict, Iterator, List
 from unittest import mock
 
-from helpers import run_cli
+from helpers import mock_writing, run_cli
 from test_stages_build import BuildCase, _Spawned
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import cast as cast_mod
 from orchestra import home_state, stages_review, worker
 from orchestra import jobs as jobs_mod
+from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
 
 FINDING = """## Finding
@@ -270,11 +271,14 @@ class TestAccept(ReviewCase):
 
     def test_n2a_the_human_gate(self):
         self.settled()
-        for argv in (("accept",), ("accept", "--note", "one\ntwo")):
+        for argv, said in (
+            (("accept",), "a note in the human's own words is required"),
+            (("accept", "--note", "one\ntwo"), "the note must be one line"),
+        ):
             with self.subTest(argv=argv):
-                self.refused_untouched(2, *argv)
+                self.assertIn(said, self.refused_untouched(2, *argv))
         self.set_env("GIT_ALLOW_PROTOCOL", "dev-orchestra-none")
-        self.refused_untouched(2, "accept", "--note", NOTE)
+        self.assertIn("launched role's environment", self.refused_untouched(2, "accept", "--note", NOTE))
 
     def test_n2b_untriaged(self):
         self.reviewed()
@@ -284,7 +288,115 @@ class TestAccept(ReviewCase):
         data = self.reviewed()
         ids = [str(f["id"]) for f in data["findings"]]
         self.assertEqual(run_cli("triage", *ids, "--status", "accepted", "--note", "Fix it.")[0], 0)
-        self.refused_untouched(2, "accept", "--note", NOTE)
+        self.assertIn("accepted findings are not fixed", self.refused_untouched(2, "accept", "--note", NOTE))
+
+    # -- the last permitted round: its fix is re-tested, not re-reviewed ----
+
+    def at_the_cap_with_an_accepted_finding(self) -> None:
+        """A one-round review whose one high finding is accepted: the final pass is owed."""
+        self.configure(
+            tests={"commands": list(self.COMMANDS)},
+            review={
+                "design": {"max_iterations": 2},
+                "code": {"max_iterations": 1},
+                "whole_change_recheck": False,
+            },
+        )
+        data = self.reviewed()
+        ids = [str(f["id"]) for f in data["findings"]]
+        self.assertEqual(run_cli("triage", *ids, "--status", "accepted", "--note", "Fix it.")[0], 0)
+
+    def fixed(self) -> None:
+        self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
+        with mock_writing():
+            code, out, err = run_cli("fix")
+        self.assertEqual(code, 0, out + err)
+
+    def test_the_final_pass_pending_is_refused(self):
+        self.at_the_cap_with_an_accepted_finding()
+        said = self.refused_untouched(2, "accept", "--note", NOTE)
+        self.assertIn("the code final pass is pending: fix them", said)
+
+    def test_the_final_pass_retest_is_refused(self):
+        self.at_the_cap_with_an_accepted_finding()
+        self.fixed()
+        said = self.refused_untouched(2, "accept", "--note", NOTE)
+        self.assertIn("the code final pass is retest: run `test` on the fix", said)
+
+    def test_the_final_pass_blocked_is_refused(self):
+        """A-F1: accepted findings left unfixed with the fixer's budget spent are not accepted."""
+        self.at_the_cap_with_an_accepted_finding()
+        book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
+        for _ in range(ledger_mod.DEFAULT_BUDGETS["review_fixer"]):
+            book.consume("review_fixer")
+        said = self.refused_untouched(2, "accept", "--note", NOTE)
+        self.assertIn("the code final pass is blocked", said)
+        self.assertIn("fixer's budget (review_fixer) is spent", said)
+
+    def test_the_final_pass_done_accepts_a_differing_reviewed_tree(self):
+        """A-F6, A-F16: the fix re-tested and not re-reviewed is accepted, and the note gives no reason."""
+        self.at_the_cap_with_an_accepted_finding()
+        self.fixed()
+        self.run_tests()
+        code, out, err = run_cli("accept", "--note", NOTE)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("note: the last fix was re-tested, not re-reviewed -- say so in the report", err)
+        self.assertNotIn("round cap", err)
+        entry = self.state()[acceptance_mod.STAGE]
+        self.assertEqual(entry["reviewed"]["state"], acceptance_mod.CHANGED)
+        self.assertEqual(entry["tested"]["state"], acceptance_mod.SAME)
+
+    def test_a_tested_tree_that_differs_is_refused_after_the_final_pass(self):
+        self.at_the_cap_with_an_accepted_finding()
+        self.fixed()
+        self.run_tests()
+        self.write("src/app.py", "print('after the re-test')\n")
+        self.assertIn("not the tested one", self.refused_untouched(2, "accept", "--note", NOTE))
+
+    def test_an_orchestrator_only_change_is_accepted(self):
+        self.settled()
+        self.write("sub/.dev-orchestra.json", "{}\n")
+        code, out, err = run_cli("accept", "--note", NOTE)
+        self.assertEqual(code, 0, out + err)
+        entry = self.state()[acceptance_mod.STAGE]
+        self.assertEqual(entry["reviewed"]["state"], acceptance_mod.ORCHESTRATOR_ONLY)
+        self.assertEqual(entry["reviewed"]["orchestrator_files"], ["sub/.dev-orchestra.json"])
+
+    def test_a_dirty_submodule_is_refused(self):
+        self.settled()
+        for dirty, said in ((["vendor/lib"], "vendor/lib"), (None, "git could not check them")):
+            with (
+                self.subTest(dirty=dirty),
+                mock.patch.object(acceptance_mod, "dirty_submodules", return_value=dirty),
+            ):
+                refused = self.refused_untouched(2, "accept", "--note", NOTE)
+                self.assertIn("submodules have edits no tree records", refused)
+                self.assertIn(said, refused)
+
+    def test_a_snapshot_no_seat_reviewed_is_refused(self):
+        """A-F2: a review refused over ``max_chars`` after its snapshot was taken leaves one
+        no seat saw; the clean report of the tree before is not taken for it."""
+        self.settled()
+        self.change(text="print('%s')\n" % ("x" * 200))
+        self.run_tests()
+        self.configure(
+            tests={"commands": list(self.COMMANDS)},
+            review={"design": {"max_iterations": 2}, "context": {"max_chars": 10}},
+        )
+        self.assertEqual(self.review()[0], 3)
+        said = self.refused_untouched(2, "accept", "--note", NOTE)
+        self.assertIn("the review snapshot on disk was not reviewed", said)
+        self.assertIn("run `review`", said)
+
+    def test_a_round_no_seat_came_back_from_is_refused(self):
+        """A-F3: a round whose every seat failed reviewed nothing."""
+        self.reply("code_reviewer", FINDING)
+        self.change()
+        self.run_tests()
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+            self.assertEqual(self.review()[0], 1)
+        said = self.refused_untouched(2, "accept", "--note", NOTE)
+        self.assertIn("no reviewer came back ok on the reviewed snapshot", said)
 
     def test_n2d_a_file_edited_after_the_review(self):
         self.settled()
@@ -343,14 +455,15 @@ class TestCodeRefusalTable(ReviewCase):
         for argv, code, said in (
             (("test",), 2, "no implement or fix"),
             (("test", "--detach"), 2, "no implement or fix"),
-            (("triage", "F1", "--status", "rejected"), 2, ""),
+            (("triage", "F1", "--status", "rejected"), 2, "no code round to triage"),
             (("stop", "clear", "--note", NOTE), 2, "nothing to clear"),
-            (("stop", "clear"), 2, ""),
-            (("stop", "clear", "--note", "one\ntwo"), 2, ""),
-            (("jobs", "wait", "no-such-job"), 2, ""),
-            (("jobs", "show", "no-such-job"), 2, ""),
-            (("jobs", "cancel", "no-such-job"), 2, ""),
+            (("stop", "clear"), 2, "nothing to clear"),
+            (("stop", "clear", "--note", "one\ntwo"), 2, "nothing to clear"),
+            (("jobs", "wait", "no-such-job"), 2, "no such job: no-such-job"),
+            (("jobs", "show", "no-such-job"), 2, "no such job: no-such-job"),
+            (("jobs", "cancel", "no-such-job"), 2, "no such job: no-such-job"),
         ):
+            self.assertTrue(said, argv)
             with self.subTest(argv=argv):
                 self.assertIn(said, self.refused_untouched(code, *argv))
         self.assertEqual(jobs_mod.list_jobs(self.workspace()), [], "a job was started")
@@ -369,9 +482,12 @@ class TestCodeRefusalTable(ReviewCase):
     def test_stop_clear_without_a_note_while_a_stop_is_recorded(self):
         self.change()
         home_state.record_stop(self.store, "ref", self.workspace().workflow, ["HEAD moved"])
-        for argv in (("stop", "clear"), ("stop", "clear", "--note", "one\ntwo")):
+        for argv, said in (
+            (("stop", "clear"), "a note in the human's own words is required"),
+            (("stop", "clear", "--note", "one\ntwo"), "the note must be one line"),
+        ):
             with self.subTest(argv=argv):
-                self.refused_untouched(2, *argv)
+                self.assertIn(said, self.refused_untouched(2, *argv))
         self.assertIsNotNone(home_state.read_stop(self.store))
 
 

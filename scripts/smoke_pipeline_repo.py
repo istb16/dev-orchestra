@@ -27,7 +27,7 @@ import argparse
 import os
 import subprocess
 import sys
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
 #: The request of section 9, verbatim.
 REQUEST = (
@@ -131,8 +131,28 @@ def check_target(directory: str) -> None:
         raise Refused("%s is not empty: give a new or empty directory" % directory)
 
 
+#: Variables that make git pick a repository other than the one at ``cwd``.
+GIT_REPOSITORY_VARIABLES = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_CEILING_DIRECTORIES",
+)
+
+
+def _git_env() -> Dict[str, str]:
+    """The environment without the variables that would point git at another repository."""
+    return {key: value for key, value in os.environ.items() if key.upper() not in GIT_REPOSITORY_VARIABLES}
+
+
 def _git(args: Sequence[str], cwd: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    subprocess.run(
+        ["git", *args], cwd=cwd, env=_git_env(), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+    )
 
 
 def build(directory: str) -> List[str]:

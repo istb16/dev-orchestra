@@ -138,7 +138,10 @@ class FakeWriterCase(ImplementCase):
     def flag_written_at(self) -> float:
         flags = glob.glob(os.path.join(self.store.base, "batches", "*", home_state.BATCH_STOP))
         self.assertEqual(len(flags), 1, flags)
-        return os.stat(flags[0]).st_mtime
+        # The clock the flag was set by, the one the shim's ``at`` is from:
+        # the file's mtime can be coarser than it, or lag it.
+        with open(flags[0], encoding="utf-8") as handle:
+            return float(json.load(handle)["at_epoch"])
 
     def outcome(self, unit: str) -> Dict[str, Any]:
         batches = glob.glob(os.path.join(self.store.base, "batches", "*"))
@@ -334,6 +337,9 @@ class TestTheBatchStopCancelsTheOtherJobs(FakeWriterCase):
         mine, other = self.sleeper(), self.sleeper()
         stopped = self.job(mine, "batch-1", "alpha")
         elsewhere = self.job(other, "batch-2", "gamma")
+        # The coordinators' records, where cancel_batch finds each batch's jobs.
+        home_state.record_batch(self.store, "batch-1", self.workspace().workflow, ["alpha"], [stopped])
+        home_state.record_batch(self.store, "batch-2", self.workspace().workflow, ["gamma"], [elsewhere])
         stage_runner.record_scope_stop(self.workspace(), self.store, "ref", ["HEAD moved"], batch="batch-1")
         self.assertEqual(mine.wait(timeout=DEADLINE), mine.returncode)
         self.assertIsNotNone(mine.returncode)

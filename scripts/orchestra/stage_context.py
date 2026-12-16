@@ -33,6 +33,8 @@ class Context(NamedTuple):
     #: None only for a read-only command run where the home cannot be opened.
     store: Optional[home_state.Store]
     as_json: bool = False
+    #: The id of the detached job this process runs as a stage worker; "" in the foreground.
+    job_id: str = ""
 
 
 def open_context(

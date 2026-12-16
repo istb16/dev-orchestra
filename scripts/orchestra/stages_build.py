@@ -62,7 +62,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from . import (
     WORKER_COMMAND,
@@ -152,6 +152,13 @@ TEST_LOG = "test.log"
 #: How long one test command may run.
 TEST_TIMEOUT = 3600.0
 
+#: Said, logged and recorded when the commands left the working tree other
+#: than they found it: the run is ``failed``, whatever the commands exited with.
+TREE_CHANGED_NOTE = (
+    "the tests changed the working tree: the run is recorded as failed, "
+    "since the tree they left is not the one they tested"
+)
+
 #: The ``test`` row: its live marker's stage and its detached job's.
 _TEST = pipeline.by_command("test")
 
@@ -231,9 +238,13 @@ def test(ctx: Context, detach: bool = False) -> int:
                 break
         return outcomes
 
+    # The tree the commands are given, taken before they run: a command that
+    # rewrites source (a formatter, a test's cleanup) must not have the tree
+    # it left recorded as the one that was tested.
+    tested = review_tests.tree_detail(workspace.root)
     try:
         found = stage_runner.guarded(
-            workspace, store, "test", workspace.root, run_all, stage=_TEST.job, skip=[log]
+            workspace, store, "test", workspace.root, run_all, stage=_TEST.job, skip=[log], job=ctx.job_id
         )
     except stage_runner.GuardError as exc:
         err("not running the tests: %s" % exc)
@@ -244,11 +255,20 @@ def test(ctx: Context, detach: bool = False) -> int:
         return EXIT_SCOPE_STOP
     outcomes: List[execution.ExecOutcome] = list(found.value)
     ok = len(outcomes) == len(commands) and all(outcome.ok for outcome in outcomes)
+    left = review_tests.tree_detail(workspace.root)
+    rewrote = left.get("tree") != tested.get("tree")
+    if rewrote:
+        ok = False
     status = "ok" if ok else "failed"
     os.makedirs(workspace.execution_dir, exist_ok=True)
     with open(log, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(_log_text(commands, outcomes))
-    detail: Dict[str, Any] = dict(review_tests.tree_detail(workspace.root))
+        if rewrote:
+            handle.write("%s\n" % TREE_CHANGED_NOTE)
+    detail: Dict[str, Any] = dict(tested)
+    if rewrote:
+        detail["tree_after"] = left.get("tree") or None
+        detail["note"] = TREE_CHANGED_NOTE
     detail.update(
         {
             "guarded": bool(guard),
@@ -270,6 +290,8 @@ def test(ctx: Context, detach: bool = False) -> int:
         if not guard:
             out("note: tests.guard is false -- the commands ran with the full environment")
         out("%s %s; log: %s" % (event_stage, status, detail["log"]))
+    if rewrote:
+        err(TREE_CHANGED_NOTE)
     return EXIT_OK if ok else EXIT_FAILED
 
 
@@ -339,15 +361,33 @@ def _book(ctx: Context) -> ledger_mod.Ledger:
     return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
 
 
-def _spend(ctx: Context, stage: str, piece: str = "", key: str = "") -> Optional[int]:
-    """Consume one attempt of ``stage``'s budget (a unit is a piece of its plan's pass); 3 when spent."""
-    try:
-        _book(ctx).consume(stage, piece=piece, key=key)
-    except ledger_mod.BudgetExhausted as exc:
-        err("budget spent: %s" % exc)
-        err("Report what is still open to the human instead of retrying. Exit 3.")
-        return ledger_mod.EXIT_BUDGET_EXHAUSTED
-    return None
+class _Spending:
+    """The attempts of ``stage`` one command consumes (a unit is a piece of its plan's pass), given
+    back when what they were for never launched."""
+
+    def __init__(self, ctx: Context, stage: str) -> None:
+        self.book = _book(ctx)
+        self.stage = stage
+        self.open_pass = self.book.open_pass(stage)
+        self.attempts = 0
+        self.runs = 0
+
+    def spend(self, piece: str = "", key: str = "") -> Optional[int]:
+        """Consume one attempt; 3 when the budget is spent, else None."""
+        try:
+            spends = self.book.consume(self.stage, piece=piece, key=key)
+        except ledger_mod.BudgetExhausted as exc:
+            err("budget spent: %s" % exc)
+            err("Report what is still open to the human instead of retrying. Exit 3.")
+            return ledger_mod.EXIT_BUDGET_EXHAUSTED
+        self.runs += 1
+        self.attempts += int(bool(spends))
+        return None
+
+    def give_back(self) -> None:
+        if self.runs:
+            self.book.refund(self.stage, self.attempts, self.runs, self.open_pass)
+            self.attempts = self.runs = 0
 
 
 def _seat(cast: Dict[str, Any], stage: str) -> "tuple[Dict[str, Any], Provider]":
@@ -476,7 +516,8 @@ def _implement_in_place(ctx: Context, seat: Dict[str, Any], provider: Provider, 
     problems = launch_problems(provider, "implementer", MODE_IMPLEMENT, workspace.root, _options(seat))
     if problems:
         return _refuse_lines(["refusing to implement: %s" % p for p in problems])
-    spent = _spend(ctx, "implementer")
+    spending = _Spending(ctx, "implementer")
+    spent = spending.spend()
     if spent is not None:
         return spent
     launch = _launcher(ctx, seat, provider, "implementer", implementer_prompt(ctx, plan_text), workspace.root)
@@ -491,8 +532,10 @@ def _implement_in_place(ctx: Context, seat: Dict[str, Any], provider: Provider, 
             provider=provider,
             role="implementer",
             options=_options(seat),
+            job=ctx.job_id,
         )
     except stage_runner.GuardError as exc:
+        spending.give_back()
         return _refuse_lines(["not running the implementer: %s" % exc])
     if found.stop is not None:
         return _say_stop(found.stop)
@@ -550,6 +593,8 @@ class _UnitsRun:
         self.by_name = {u.name: u for u in found}
         self.settings = ctx.loaded.implementation_settings()
         self.events: List[Dict[str, Any]] = []
+        #: The batch's attempts, spent by :meth:`claim`.
+        self.spending = _Spending(ctx, "implementer")
 
     def entries(self) -> Dict[str, Dict[str, Any]]:
         return units_mod.records(units_mod.load_state(self.workspace), self.plan_sha)
@@ -630,21 +675,24 @@ class _UnitsRun:
     # -- one batch ---------------------------------------------------------
 
     def claim(self, names: Sequence[str]) -> "tuple[Optional[int], List[units_run.Claimed]]":
-        """Spend and claim every unit of the batch before any of them starts; the refusal, or the claims."""
+        """Claim, check and spend every unit of the batch before any starts; the refusal, or the claims.
+
+        The attempts are spent last, once every claim and launch check has
+        passed, so a refused batch leaves the budget as it found it.
+        """
         workspace, loaded = self.workspace, self.ctx.loaded
         key = units_mod.pass_key(workspace, "implementer")
         copies = worktrees.copies_for(workspace.root, self.provider.worktree_files, loaded.project_path)
         claims: List[units_run.Claimed] = []
+        self.spending = _Spending(self.ctx, "implementer")
 
         def refused(code: int) -> "tuple[Optional[int], List[units_run.Claimed]]":
+            self.spending.give_back()
             for claimed in claims:
                 units_run.release(workspace, claimed.name, claimed.previous)
             return code, []
 
         for name in names:
-            spent = _spend(self.ctx, "implementer", piece=name, key=key)
-            if spent is not None:
-                return refused(spent)
             try:
                 claimed = units_run.claim(
                     workspace,
@@ -677,6 +725,10 @@ class _UnitsRun:
             if problems:
                 err("refusing to run unit %s: %s" % (claimed.name, "; ".join(problems)))
                 return refused(EXIT_REFUSED)
+        for claimed in claims:
+            spent = self.spending.spend(piece=claimed.name, key=key)
+            if spent is not None:
+                return refused(spent)
         return None, claims
 
     def batch(self, names: Sequence[str]) -> int:
@@ -691,6 +743,7 @@ class _UnitsRun:
         for claimed in claims:
             record = records.get(claimed.name) or {}
             if not record.get("base_tree"):
+                self.spending.give_back()
                 for each in claims:
                     units_run.release(workspace, each.name, each.previous)
                 return _refuse_lines(["unit %s: its base tree could not be recorded" % claimed.name])
@@ -701,8 +754,14 @@ class _UnitsRun:
                 )
             )
         batch = jobs_mod.new_job_id("batch")
-        home_state.record_batch(store, batch, workspace.workflow, [c.name for c in claims])
-        started = self.start(batch, claims)
+        # Each unit's job id is made, and recorded in the home, before its job's files
+        # exist: what every unit's guard leaves out of its workflow digest.
+        job_ids = {c.name: jobs_mod.new_job_id(_UNIT.job) for c in claims}
+        own = [self.ctx.job_id] if self.ctx.job_id else []
+        home_state.record_batch(
+            store, batch, workspace.workflow, [c.name for c in claims], [*job_ids.values(), *own]
+        )
+        started = self.start(batch, claims, job_ids)
         timeout = (
             config_mod.run_timeout(self.ctx.loaded, "implementer").seconds
             + config_mod.idle_timeout(self.ctx.loaded, MODE_IMPLEMENT).seconds
@@ -723,7 +782,7 @@ class _UnitsRun:
             return _say_stop(stopped)
         late = [str(job.get("id")) for job in ended if job.get("waited_out")]
         if late:
-            stage_runner.cancel_batch(workspace, batch)
+            stage_runner.cancel_batch(workspace, store, batch)
             err(
                 "units did not end in time (jobs %s): they were cancelled, and nothing was merged"
                 % ", ".join(late)
@@ -742,7 +801,9 @@ class _UnitsRun:
             self.charge(claimed, batch, outcome, finished.status, changed, result_tree)
         return EXIT_FAILED if failed else EXIT_OK
 
-    def start(self, batch: str, claims: Sequence[units_run.Claimed]) -> Dict[str, str]:
+    def start(
+        self, batch: str, claims: Sequence[units_run.Claimed], job_ids: Mapping[str, str]
+    ) -> Dict[str, str]:
         """One ``--stage unit`` job per claim; unit name -> job id (one that could not start is left out)."""
         argv = [
             WORKER_COMMAND,
@@ -768,6 +829,7 @@ class _UnitsRun:
                     worktree=None if claimed.in_place else claimed.cwd,
                     cwd=claimed.cwd,
                     record=record,
+                    job_id=job_ids[claimed.name],
                 )
             except ValueError as exc:
                 err("unit %s: its worker could not be started: %s" % (claimed.name, exc))
@@ -785,7 +847,7 @@ class _UnitsRun:
         outcomes = [home_state.read_unit_outcome(self.store, batch, c.name) or {} for c in claims]
         if flag is None and recorded is None and not any(o.get("status") == "stopped" for o in outcomes):
             return None
-        stage_runner.cancel_batch(self.workspace, batch)
+        stage_runner.cancel_batch(self.workspace, self.store, batch)
         found = recorded if isinstance(recorded, dict) else flag
         return (
             found if isinstance(found, dict) else {"kind": "unknown", "detail": "a unit of the batch stopped"}
@@ -954,6 +1016,7 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
             provider=provider,
             role="implementer",
             options=_options(seat),
+            job=ctx.job_id,
         )
     except stage_runner.GuardError as exc:
         err("not running unit %s: %s" % (unit, exc))
@@ -1005,7 +1068,8 @@ def fix(ctx: Context, detach: bool = False) -> int:
     if problems:
         worktrees.remove(workspace.root, made, name)
         return _refuse_lines(["refusing to fix: %s" % p for p in problems])
-    spent = _spend(ctx, "review_fixer")
+    spending = _Spending(ctx, "review_fixer")
+    spent = spending.spend()
     if spent is not None:
         worktrees.remove(workspace.root, made, name)
         return spent
@@ -1022,8 +1086,10 @@ def fix(ctx: Context, detach: bool = False) -> int:
             provider=provider,
             role="fixer",
             options=_options(seat),
+            job=ctx.job_id,
         )
     except stage_runner.GuardError as exc:
+        spending.give_back()
         worktrees.remove(workspace.root, made, name)
         return _refuse_lines(["not running the fixer: %s" % exc])
     if found.stop is not None:

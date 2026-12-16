@@ -456,8 +456,13 @@ def start(
     worktree: Optional[str] = None,
     cwd: Optional[str] = None,
     record: Optional[Dict[str, Any]] = None,
+    job_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Spawn ``argv`` as a detached worker and return the job record.
+
+    ``job_id`` is one :func:`new_job_id` made for ``stage`` that the caller
+    recorded before the job's files exist (a batch's, in the home); a new
+    one when None.
 
     ``record`` holds keys the caller adds to the job (a stage worker's
     ``stage_run``), written with the record before the worker is spawned, so
@@ -492,7 +497,10 @@ def start(
     # ensure() leaves the 2.0 marker in a workflow directory made here first.
     workspace.ensure()
     os.makedirs(jobs_dir(workspace), exist_ok=True)
-    job_id = new_job_id(stage)
+    if job_id is None:
+        job_id = new_job_id(stage)
+    elif os.path.lexists(job_path(workspace, job_id)):
+        raise ValueError("job %s already exists" % job_id)
     prompt_file = os.path.join(jobs_dir(workspace), "%s.prompt" % job_id)
     ws.write_text(prompt_file, prompt)
     filled = {PROMPT_FILE: prompt_file, JOB_FILE: job_path(workspace, job_id)}
@@ -660,6 +668,18 @@ def cancel(workspace: ws.Workspace, job_id: str) -> Dict[str, Any]:
         # says it is someone else's: the worker may be running, so the job is
         # not finished. Leaving it as it is keeps what reads it (``workflow
         # remove``) from taking it for done.
+
+        def withdrawn(current: Dict[str, Any]) -> None:
+            # The request did not end the worker: left on the record, a later
+            # death of its own would read as this cancel's.
+            if (
+                current.get("status") not in FINISHED
+                and int(current.get("pid") or 0) == pid
+                and current.get(CANCEL_REQUESTED) == pid
+            ):
+                del current[CANCEL_REQUESTED]
+
+        update(job_path(workspace, job_id), withdrawn, default=job)
         job = dict(job)
         if alive is True:
             job["not_stopped"] = (
@@ -679,15 +699,20 @@ def cancel(workspace: ws.Workspace, job_id: str) -> Dict[str, Any]:
 
     def cancelled(current: Dict[str, Any]) -> None:
         # Read again under the lock: a worker that finished before the kill
-        # reached it has written its outcome, and that outcome stands. An
-        # ``abandoned`` for this same pid is not one: a reader that ran between
-        # the kill and this write saw the pid gone with no outcome -- the gap
-        # this cancel made -- and the job is cancelled, not lost.
-        abandoned_by_this_kill = current.get("status") == "abandoned" and int(current.get("pid") or 0) == pid
-        if current.get("status") in FINISHED and not abandoned_by_this_kill:
+        # reached it has written its outcome, and that outcome stands. A
+        # ``cancelled`` a reader wrote from this cancel's own request (it ran
+        # between the kill and this write) is this cancel's end: its error
+        # and the worker's stop notes replace the reader's generic one.
+        by_this_request = (
+            current.get("status") == "cancelled"
+            and int(current.get("pid") or 0) == pid
+            and current.get(CANCEL_REQUESTED) == pid
+        )
+        if current.get("status") in FINISHED and not by_this_request:
             return
         current["status"] = "cancelled"
-        current["finished_at"] = ws.utcnow()
+        if not by_this_request:
+            current["finished_at"] = ws.utcnow()
         current["error"] = error
 
     return update(job_path(workspace, job_id), cancelled, default=job)

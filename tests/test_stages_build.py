@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import types
@@ -241,6 +242,52 @@ class TestGuardedWritingRuns(BuildCase):
                 os.remove(os.path.join(tree, *path.split("/")))
                 self.assertTrue(os.path.isdir(tree), "the worktree was removed")
 
+    def test_g_the_fixer_writes_a_protected_directory_in_another_case(self):
+        """A-F4: ``.CLAUDE/`` is ``.claude/`` where the filesystem folds case, and is protected everywhere."""
+        tree = self.fix_tree()
+        self.edits("fixer", files={".CLAUDE/commands/x.md": "run me\n"})
+        found, spy = self.writing_run(role="fixer", kind="fix", cwd=tree)
+        stop = self.assert_stopped("protected", spy, found)
+        self.assertTrue(any(".CLAUDE" in label for label in stop["detail"]), stop)
+
+    def test_g_a_protected_file_touched_without_a_change(self):
+        """A-F13: the mtime in the baseline is what makes a touch with the same bytes a write."""
+        path = self.write(".claude/settings.json", '{"kept": true}\n')
+        os.utime(path, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+        self.edits("implementer", touch=[".claude/settings.json"])
+        found, spy = self.writing_run()
+        stop = self.assert_stopped("protected", spy, found)
+        self.assertTrue(any(".claude/settings.json" in label for label in stop["detail"]), stop)
+        self.assertEqual(ws.read_text(path), '{"kept": true}\n')
+
+    def test_f_a_job_file_the_run_writes_is_a_workflow_change(self):
+        """A-F10: a file in ``jobs/`` is the run's own only by the job id given to the guard,
+        never by what the file says about itself."""
+        jobs_dir = jobs_mod.jobs_dir(self.workspace())
+        forged = {"id": "forged", "pid": os.getpid(), "stage_run": {"batch": "batch-x"}}
+        self.edits(
+            "implementer",
+            files={
+                self.relative(os.path.join(jobs_dir, "forged.json")): json.dumps(forged),
+                self.relative(os.path.join(jobs_dir, "forged.prompt")): "x\n",
+            },
+        )
+        found, spy = self.writing_run()
+        self.assert_stopped("workflow", spy, found)
+
+    def test_f_the_files_of_the_job_named_to_the_guard_are_its_own(self):
+        jobs_dir = jobs_mod.jobs_dir(self.workspace())
+        self.edits(
+            "implementer",
+            files={
+                "src/app.py": "print('changed')\n",
+                self.relative(os.path.join(jobs_dir, "mine.activity")): "a line\n",
+            },
+        )
+        found, _spy = self.writing_run(job="mine")
+        self.assertIsNone(found.stop, found.stop)
+        self.assertEqual(found.changed, ("src/app.py",))
+
     def test_g_the_fixer_makes_a_symlink(self):
         tree = self.fix_tree()
 
@@ -366,6 +413,14 @@ class TestGuardedWritingRuns(BuildCase):
             ".githooks/pre-push",
             self.relative(workspace.container) + "/workflows/x/state.json",
             "hooks-dir/post-commit",
+            # A-F4: the same names in another case.
+            ".CLAUDE/commands/x.md",
+            ".Husky/pre-commit",
+            ".GITHOOKS/pre-push",
+            ".Dev-Orchestra.yaml",
+            "claude.md",
+            ".Codex/Config.toml",
+            "Hooks-Dir/post-commit",
             "src/app.py",
             "docs/CLAUDE.md",
             "conftest.py",
@@ -374,7 +429,7 @@ class TestGuardedWritingRuns(BuildCase):
         denied = stage_runner.denied_paths(
             workspace, self.project, paths, [os.path.join(self.project, "hooks-dir")]
         )
-        self.assertEqual(denied, paths[:11])
+        self.assertEqual(denied, paths[:18])
 
 
 class TestTheTestStage(BuildCase):
@@ -459,10 +514,27 @@ class TestTheTestStage(BuildCase):
         self.assertEqual(code, 10, err)
         self.assert_stopped("workflow", spy)
 
+    def orphan_pid_file(self) -> str:
+        """Where a test command writes the pid of the sleeper it leaves; killed when the test ends."""
+        path = os.path.join(self.tmp, "orphan-%d.pid" % len(os.listdir(self.tmp)))
+
+        def kill() -> None:
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    pid = int(handle.read().strip())
+            except (OSError, ValueError):
+                return
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGTERM)
+
+        self.addCleanup(kill)
+        return path
+
     def test_l_a_test_that_leaves_a_process_holding_its_output(self):
         script = (
             "import subprocess, sys\n"
-            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(6)'], stdout=1, stderr=2)\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(6)'], stdout=1, stderr=2)\n"
+            "open(%r, 'w').write(str(p.pid))\n" % self.orphan_pid_file()
         )
         self.set_commands(python(script))
         with self.git_spy() as spy:
@@ -474,14 +546,41 @@ class TestTheTestStage(BuildCase):
     def test_l_a_test_that_leaves_a_group_member_running(self):
         script = (
             "import subprocess, sys\n"
-            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'],"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'],"
             " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            "open(%r, 'w').write(str(p.pid))\n" % self.orphan_pid_file()
         )
         self.set_commands(python(script))
         with self.git_spy() as spy:
             code, _out, err = run_cli("test")
         self.assertEqual(code, 10, err)
         self.assert_stopped("survivor", spy)
+
+    def test_a_test_that_rewrites_source_is_recorded_failed_on_the_tree_it_was_given(self):
+        """A-F5: the tree recorded is the one the commands started on; one they changed is no pass."""
+        script = "open('src/app.py', 'w').write(\"print('formatted')\\n\")\n"
+        self.set_commands(python(script))
+        given = ws.write_tree(self.project)
+        code, out, err = run_cli("test")
+        self.assertEqual(code, 1, out + err)
+        event = stage_gate.recorded_tests(self.state())[-1]
+        self.assertEqual(event["status"], "failed")
+        self.assertEqual(event["tree"], given)
+        self.assertEqual(event["tree_after"], ws.write_tree(self.project))
+        self.assertNotEqual(event["tree_after"], given)
+        self.assertEqual(event["note"], stages_build.TREE_CHANGED_NOTE)
+        self.assertIn("the tests changed the working tree", err)
+        log = ws.read_text(os.path.join(self.workspace().execution_dir, "test.log"))
+        self.assertIn(stages_build.TREE_CHANGED_NOTE, log)
+
+    def test_an_event_that_cannot_be_pinned_exits_2_and_is_not_recorded(self):
+        """A-F17: ``_record_test`` raising ``HomeStateError``."""
+        self.implemented()
+        with mock.patch.object(home_state, "record_gate", side_effect=OSError("the home is read-only")):
+            code, out, err = run_cli("test")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("its event could not be pinned in the 2.0 home: the home is read-only", err)
+        self.assertEqual(stage_gate.recorded_tests(self.state()), [])
 
     def test_n21_the_child_environment_is_guarded(self):
         """T2-N21, asserted in the child: it exits 1, and the test fails, on any leak."""
@@ -596,6 +695,40 @@ class TestAfterAStop(BuildCase):
         code, out, err = run_cli("test")
         self.assertEqual(code, 0, out + err)
 
+    def assert_10_without_git(self, *argv: str) -> None:
+        with self.git_spy() as spy:
+            code, out, err = run_cli(*argv)
+        self.assertEqual(code, 10, out + err)
+        self.assertIn("stop clear", err)
+        self.assertEqual(spy.calls, [], "git ran")
+
+    def test_a_stop_holds_from_a_subdirectory(self):
+        """A-F7: the top is the nearest ``.git``, found without git."""
+        here = os.getcwd()
+        os.chdir(os.path.join(self.project, "src"))
+        self.addCleanup(os.chdir, here)
+        self.assert_10_without_git("test")
+        # Only the state's record: it is read from the top found from below.
+        home_state.clear_stop(self.store)
+        self.assert_10_without_git("test")
+
+    def test_a_stop_in_the_workflow_named_by_workflow(self):
+        """A-F7: ``--workflow`` names the workflow whose ``state.json`` is read, not the current one."""
+        home_state.clear_stop(self.store)
+        state = self.state()
+        recorded = state.pop("scope_stop")
+        self.workspace().write_state(state)
+        other = ws.Workspace(self.project, workflow="other")
+        other.ensure()
+        other.write_state({"scope_stop": recorded})
+        self.assert_10_without_git("test", "--workflow", "other")
+
+    def test_a_stop_in_the_home_with_state_json_corrupt(self):
+        """A-F7: ``state.json`` unreadable; the home's record alone still stops, with no git."""
+        with open(self.workspace().state_path, "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        self.assert_10_without_git("test")
+
     def test_stop_clear_is_a_human_gate(self):
         for argv in (("stop", "clear"), ("stop", "clear", "--note", "one\ntwo")):
             with self.subTest(argv=argv):
@@ -671,13 +804,16 @@ class TestMockEdits(BuildCase):
 
     def test_touch_and_files_under_probing(self):
         self.edits("implementer", files={"src/new.py": "a\nb\n"}, touch=["src/app.py", "src/empty.txt"])
+        # Set in the past first, so only a touch can move it forward.
+        past = 1_000_000_000_000_000_000
+        os.utime(os.path.join(self.project, "src", "app.py"), ns=(past, past))
         before = os.stat(os.path.join(self.project, "src", "app.py")).st_mtime_ns
         with mock_writing():
             get_provider("mock").run("go", MODE_IMPLEMENT, self.project, None, role="implementer")
         with open(os.path.join(self.project, "src", "new.py"), "rb") as handle:
             self.assertEqual(handle.read(), b"a\nb\n")
         self.assertTrue(os.path.isfile(os.path.join(self.project, "src", "empty.txt")))
-        self.assertGreaterEqual(os.stat(os.path.join(self.project, "src", "app.py")).st_mtime_ns, before)
+        self.assertGreater(os.stat(os.path.join(self.project, "src", "app.py")).st_mtime_ns, before)
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
 
     def test_probing_cannot_be_set_by_the_environment_or_the_command_line(self):
@@ -899,6 +1035,20 @@ class TestImplementInPlace(ImplementCase):
         self.assertEqual(code, 3, out + err)
         self.assertEqual(self.traced(), [])
 
+    def test_a_guard_refusal_gives_the_attempt_back(self):
+        """A-F14: an in-place implementer the guard refused never launched, and spent nothing."""
+        self.approve()
+        book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
+        before = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
+        with mock.patch.object(
+            stages_build.stage_runner, "guarded", side_effect=stage_runner.GuardError("cannot guard")
+        ):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("not running the implementer: cannot guard", err)
+        after = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
+        self.assertEqual(after, before)
+
     def test_n9_a_seat_on_claude_or_codex_on_windows_is_refused_before_anything(self):
         """T2-N9: exit 2 from the platform check; no worktree, no capture, no call."""
         self.approve()
@@ -1052,6 +1202,64 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(ws.git(["rev-parse", "HEAD"], self.project)[1], head)
         self.assertEqual(self.events("implementer"), [])
 
+    def assert_batch_stopped_unmerged(self, code: int, out: str, err: str, kind: str, spy: GitSpy) -> None:
+        self.assertEqual(code, 10, out + err)
+        self.assert_stopped(kind, spy)
+        self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
+        self.assertEqual(ws.read_text(os.path.join(self.project, "src", "b.py")), "b = 1\n")
+        self.assertNotIn(units_mod.MERGED, self.statuses().values())
+        self.assertEqual(self.events("implementer"), [])
+
+    def test_a_unit_that_writes_a_protected_path_stops_the_batch(self):
+        """A-F12."""
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        edits = {
+            "alpha": {"files": {"src/app.py": "print('alpha')\n", ".claude/commands/x.md": "run me\n"}},
+            "beta": {"files": {"src/b.py": "b = 2\n"}},
+        }
+        with self.by_place("implementer", edits), self.git_spy() as spy:
+            code, out, err, _inline = self.implement()
+        self.assert_batch_stopped_unmerged(code, out, err, "protected", spy)
+        self.assertFalse(os.path.exists(os.path.join(self.project, ".claude", "commands", "x.md")))
+
+    def test_a_unit_that_adds_a_link_stops_the_batch(self):
+        """A-F12: a unit's links are its coordinator's to find (``check_units``), after every unit ended."""
+        try:
+            os.symlink("x", os.path.join(self.tmp, "can-link"))
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are not available here")
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        real_apply = mock_provider._apply_edits
+
+        def apply(name: str, cwd: str) -> None:
+            in_alpha = "alpha" in os.path.basename(cwd)
+            self.edits(
+                name, files={"src/app.py": "print('alpha')\n"} if in_alpha else {"src/b.py": "b = 2\n"}
+            )
+            real_apply(name, cwd)
+            if in_alpha:
+                os.symlink("app.py", os.path.join(cwd, "src", "link.py"))
+
+        with mock.patch.object(mock_provider, "_apply_edits", apply), self.git_spy() as spy:
+            code, out, err, _inline = self.implement()
+        self.assert_batch_stopped_unmerged(code, out, err, "denied", spy)
+        stop = home_state.read_stop(self.store) or {}
+        self.assertEqual(stop["detail"], ["alpha: src/link.py is a link"])
+
+    def test_a_refused_batch_spends_no_attempt(self):
+        """A-F14: a unit refused at its launch check leaves the implementer's budget as it was."""
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
+        before = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
+        with mock.patch.object(stages_build, "launch_problems", return_value=["no launching here"]):
+            code, out, err, inline = self.implement()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("refusing to run unit alpha: no launching here", err)
+        self.assertEqual(inline.codes, [])
+        after = (book.remaining("implementer"), book.load().get("total_delegated_runs") or 0)
+        self.assertEqual(after, before)
+        self.assertEqual(self.worktree_dirs(), [])
+
     def test_p9_a_detached_implement_exits_5_or_7_through_jobs_wait(self):
         """P9: the stage's 5 (the plan changed after ``--detach``) and 7 (units still conflicted)."""
         self.approve()
@@ -1129,6 +1337,88 @@ class TestFix(ImplementCase):
         event = self.events("review_fixer")[-1]
         self.assertEqual(event["conflicts"], ["src/app.py"])
         self.assertTrue(os.path.isfile(os.path.join(self.project, *event["brief"].split("/"))))
+
+    def test_a_kept_worktree_is_listed_by_status(self):
+        """A-F15: ``status`` (text and ``--json``) names the kept ``fix-r<N>`` worktree and its path."""
+        with self.by_place(
+            "fixer",
+            {"fix-r1": {"files": {"src/app.py": "print('fixed')\n"}}},
+            main={"src/app.py": "print('edited meanwhile')\n"},
+        ):
+            self.assertEqual(self.fix()[0], 7)
+        tree = self.events("review_fixer")[-1]["worktree_kept"]
+        code, out, err = run_cli("status", "--json")
+        self.assertEqual(code, 0, out + err)
+        kept = json.loads(out)["kept_fix_worktrees"]
+        self.assertEqual([k["name"] for k in kept], ["fix-r1"])
+        self.assertEqual(real(kept[0]["path"]), real(tree))
+        code, out, err = run_cli("status")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("kept fix worktree: fix-r1 at %s" % kept[0]["path"], out)
+        self.assertEqual(self.worktree_dirs(), ["fix-r1"], "status removed it")
+
+    def test_a_failing_fixer_exits_1_and_its_worktree_goes(self):
+        """A-F11."""
+        self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+            code, out, err = self.fix()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("the fixer failed", err)
+        self.assertEqual(self.worktree_dirs(), [])
+        event = self.events("review_fixer")[-1]
+        self.assertEqual(event["status"], "failed")
+        self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
+
+    def test_an_apply_that_fails_keeps_the_worktree(self):
+        """A-F11: the fixer's only copy of its edits is kept, and the event says where."""
+        self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
+        with mock.patch.object(
+            stages_build.units_merge, "apply", side_effect=stages_build.units_merge.MergeError("boom")
+        ):
+            code, out, err = self.fix()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("could not apply the fix to the working tree: boom", err)
+        self.assertEqual(self.worktree_dirs(), ["fix-r1"])
+        event = self.events("review_fixer")[-1]
+        self.assertEqual((event["status"], event["answered"]), ("failed", False))
+        self.assertTrue(os.path.isfile(os.path.join(event["worktree_kept"], "src", "app.py")))
+
+    def test_a_launch_refused_in_the_worktree_removes_it(self):
+        """A-F11, A-F14: refused once the worktree exists: it goes, and no attempt is spent."""
+        left = self.fixer_left()
+        with mock.patch.object(stages_build, "launch_problems", return_value=["no launching here"]):
+            code, out, err = self.fix()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("refusing to fix: no launching here", err)
+        self.assertEqual(self.worktree_dirs(), [])
+        self.assertEqual(self.fixer_left(), left)
+
+    def test_a_guard_refusal_gives_the_attempt_back(self):
+        """A-F14: the fixer never launched, so its attempt is not spent."""
+        left, runs = self.fixer_left(), self.delegated_runs()
+        with mock.patch.object(
+            stages_build.stage_runner, "guarded", side_effect=stage_runner.GuardError("cannot guard")
+        ):
+            code, out, err = self.fix()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("not running the fixer: cannot guard", err)
+        self.assertEqual(self.worktree_dirs(), [])
+        self.assertEqual((self.fixer_left(), self.delegated_runs()), (left, runs))
+
+    def test_an_ok_run_that_changes_nothing_has_not_answered(self):
+        """A-F11."""
+        code, out, err = self.fix()
+        self.assertEqual(code, 0, out + err)
+        event = self.events("review_fixer")[-1]
+        self.assertEqual((event["status"], event["answered"], event["changed"]), ("ok", False, []))
+        self.assertEqual(self.worktree_dirs(), [])
+
+    def fixer_left(self) -> Any:
+        return ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({})).remaining("review_fixer")
+
+    def delegated_runs(self) -> int:
+        ledger = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({})).load()
+        return int(ledger.get("total_delegated_runs") or 0)
 
     def test_d_the_fixer_commits_in_its_worktree(self):
         self.edits("fixer", files={"src/app.py": "print('fixed')\n"}, commit=True)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -202,7 +203,11 @@ class TestTheRecords(HomeCase):
     def test_a_batch_stop_flag_is_set_once_under_its_lock(self):
         """4a: a stop sets its batch's flag, which the batch's other runs read before they apply anything."""
         self.assertIsNone(home_state.batch_stopped(self.store, "b1"))
+        before = time.time()
         first = home_state.set_batch_stop(self.store, "b1", "ref", ["ref moved"])
+        # The wall clock it was set by, which the batch's processes compare with.
+        self.assertGreaterEqual(first["at_epoch"], before)
+        self.assertLessEqual(first["at_epoch"], time.time())
         again = home_state.set_batch_stop(self.store, "b1", "denied", ["x"])
         self.assertEqual(again, first)
         self.assertEqual((home_state.batch_stopped(self.store, "b1") or {}).get("kind"), "ref")

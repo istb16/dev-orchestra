@@ -4,7 +4,8 @@
 runs from (or why it does not load), the stages done, the questions, the
 design rounds against their cap, the approval, the code rounds with their
 final pass (``stage_gate.code_final_pass``, the one ``accept`` reads), the
-acceptance, the live runs and the scope stop. It reads; it never writes, so
+acceptance, the live runs, the scope stop and the ``fix-r<N>`` worktrees
+``fix`` kept (listed, never removed). It reads; it never writes, so
 it can be asked at any time, by the conductor or the human, without changing
 what the next stage is let to do.
 
@@ -22,13 +23,14 @@ else is true.
 from __future__ import annotations
 
 import os
+import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, stage_gate
+from . import home_state, stage_gate, worktrees
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import workspace as ws
@@ -75,6 +77,30 @@ def _done(state: Dict[str, Any]) -> Dict[str, str]:
         if isinstance(event, dict) and event.get("stage") in SHOWN_STAGES:
             last[str(event["stage"])] = str(event.get("status") or "")
     return {stage: last[stage] for stage in SHOWN_STAGES if stage in last}
+
+
+#: A fixer's worktree as ``worktrees.location`` names it: ``<id8>-fix-r<N>``.
+_FIX_WORKTREE = re.compile(r"^[0-9a-f]{8}-(fix-r[0-9]+)$")
+
+
+def kept_fix_worktrees(root: str) -> List[Dict[str, str]]:
+    """The ``fix-r<N>`` worktrees left beside the repository, by name and path.
+
+    ``fix`` keeps its worktree after a conflict, a failed apply or a scope
+    stop, and nothing removes it later: listed so the human can, never removed here.
+    """
+    container = worktrees.units_dir(root)
+    try:
+        names = sorted(os.listdir(container))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        matched = _FIX_WORKTREE.match(name)
+        path = os.path.join(container, name)
+        if matched and os.path.isdir(path):
+            found.append({"name": matched.group(1), "path": path})
+    return found
 
 
 def report(ctx: Context) -> Dict[str, Any]:
@@ -145,6 +171,7 @@ def report(ctx: Context) -> Dict[str, Any]:
         "live_runs": [{"stage": m.get("stage"), "pid": m.get("pid")} for m in live],
         "scope_stop": stop,
         "running_jobs": [{"id": j.get("id"), "stage": j.get("stage")} for j in running],
+        "kept_fix_worktrees": kept_fix_worktrees(workspace.root),
     }
 
 
@@ -222,6 +249,11 @@ def render(data: Dict[str, Any]) -> List[str]:
         lines.append("SCOPE STOP: %s -- touch nothing and report it to the human" % kind)
     for job in data["running_jobs"]:
         lines.append("running job: %s (%s)" % (job["id"], job["stage"]))
+    for kept in data["kept_fix_worktrees"]:
+        lines.append(
+            "kept fix worktree: %s at %s (nothing removes it: remove it when done)"
+            % (kept["name"], kept["path"])
+        )
     return lines
 
 

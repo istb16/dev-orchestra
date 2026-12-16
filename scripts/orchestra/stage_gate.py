@@ -66,6 +66,7 @@ from .config_policy import project_ignored_warnings
 from .config_trust import TESTS, TESTS_COMMANDS
 from .review_common import TRIAGE_STATUSES, accepted_findings
 from .review_consolidation import next_iteration, review_lineage, unresolved_blocking
+from .review_loop import LoopDecision
 from .review_snapshot import ReviewError, design_digest, snapshot_stamp
 
 #: Exit codes a refusal carries (T2 plan, command table).
@@ -891,6 +892,14 @@ def _fix_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any
     return None
 
 
+def code_loop(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, Any]) -> LoopDecision:
+    """``round_state.code_loop_decision`` on the report ``data`` and the snapshot on disk."""
+    iteration = int(data.get("iteration", 0) or 0)
+    return round_state.code_loop_decision(
+        loaded, workspace.read_snapshot_meta(), data, iteration, loaded.code_max_iterations()
+    )
+
+
 def code_final_pass(
     workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], data: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -900,10 +909,7 @@ def code_final_pass(
     attempts left come from the ledger, read only.
     """
     book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
-    iteration = int(data.get("iteration", 0) or 0)
-    loop = round_state.code_loop_decision(
-        loaded, workspace.read_snapshot_meta(), data, iteration, loaded.code_max_iterations()
-    )
+    loop = code_loop(workspace, loaded, data)
     return round_state.code_final_pass_from(
         _events(state),
         loop.wanted,
@@ -954,7 +960,39 @@ def _accept(
             EXIT_REFUSED,
             "untriaged or needs-investigation findings (%s): triage them first" % ", ".join(unsettled),
         )
+    found = data.get("snapshot")
+    snapshot: Dict[str, Any] = found if isinstance(found, dict) else {}
+    meta = workspace.read_snapshot_meta()
+    reviewed_sha = str(snapshot.get("sha256") or "")
+    if not reviewed_sha or not isinstance(meta, dict) or str(meta.get("sha256") or "") != reviewed_sha:
+        # ``review`` takes its snapshot before it may refuse the round (over
+        # ``max_chars``, say): the snapshot on disk is then one no seat saw.
+        return Refusal(
+            EXIT_REFUSED,
+            "the review snapshot on disk was not reviewed: the last report is of another snapshot; "
+            "run `review`",
+        )
+    stamp = snapshot_stamp(snapshot)
+    seats_ok = [
+        r
+        for r in data.get("reviewers") or []
+        if isinstance(r, dict) and r.get("status") == "ok" and str(r.get("snapshot") or "") == stamp
+    ]
+    if not seats_ok:
+        return Refusal(EXIT_REFUSED, "no reviewer came back ok on the reviewed snapshot: run `review` again")
+    if code_loop(workspace, loaded, data).recheck_next:
+        return Refusal(
+            EXIT_REFUSED,
+            "review.whole_change_recheck: the last round reviewed the fix only, and the whole change "
+            "is owed its round: run `review`",
+        )
     final = code_final_pass(workspace, loaded, state, data).get("state")
+    if final == "blocked":
+        return Refusal(
+            EXIT_REFUSED,
+            "the code final pass is blocked: accepted findings are not fixed and the fixer's budget "
+            "(review_fixer) is spent",
+        )
     if final in ("pending", "retest"):
         step = "fix them" if final == "pending" else "run `test` on the fix"
         return Refusal(EXIT_REFUSED, "the code final pass is %s: %s before accepting" % (final, step))
