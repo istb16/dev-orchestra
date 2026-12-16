@@ -694,10 +694,11 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     settings = loaded.review_settings()
     max_findings = opt_mod.findings_cap(loaded.optimization_settings(), settings)
     timeout = config_mod.review_timeout(loaded).seconds
-    blocks = {
-        str(r.get("id")): instructions.review_block(instructions.for_seat(loaded, r, design=True))
-        for r in reviewers
-    }
+    # One reading per seat, for its prompt and for the note when a file gave nothing (as ``review``).
+    resolved = {str(r.get("id")): instructions.for_seat(loaded, r, design=True) for r in reviewers}
+    for line in instructions.problem_notes(resolved.values(), "reviewing"):
+        err(line)
+    blocks = {reviewer_id: instructions.review_block(found) for reviewer_id, found in resolved.items()}
 
     def prompt_for(reviewer: Dict[str, Any]) -> review.BuiltPrompt:
         return review.build_design_review_prompt(

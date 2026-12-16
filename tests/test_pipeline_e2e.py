@@ -131,6 +131,8 @@ class TestPipelineEndToEnd(CliCase):
     # -- the pipeline -----------------------------------------------------
 
     def test_every_stage_in_order(self):
+        # The guard's record is the process's: only what this test adds counts.
+        refused_before = len(refused_cli_launches())
         workspace = self.workspace()
         store = home_state.open_store(self.project)
         self.assertEqual(real(store.home), real(self.config_home))
@@ -269,7 +271,7 @@ class TestPipelineEndToEnd(CliCase):
         self.assertIsNone(shown["scope_stop"])
         self.assertEqual(shown["live_runs"], [])
         # No real provider CLI was started (the guard refuses and records any attempt).
-        self.assertEqual(refused_cli_launches(), [])
+        self.assertEqual(refused_cli_launches()[refused_before:], [])
 
 
 if __name__ == "__main__":
