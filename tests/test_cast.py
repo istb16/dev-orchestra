@@ -14,14 +14,15 @@ import json
 import os
 import unittest
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, ClassVar, Dict, Optional, Tuple
 from unittest import mock
 
-from helpers import CliCase, IsolatedCase, user_adapter_source
+from helpers import CliCase, IsolatedCase, mock_writing, user_adapter_source
 
 from orchestra import cast as cast_mod
 from orchestra import config as config_mod
 from orchestra import home_state
+from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
 from orchestra.providers.base import Detection
 
@@ -556,23 +557,53 @@ class TestLoadRefusals(LoadCase):
 class TestAForgedSourceRunsNothing(CliCase):
     """T2-N6 (F26), at the stages: a cast naming a non-default seat refuses the stage, and no seat runs."""
 
-    def test_each_stage_command_refuses(self):
-        self.reply("architect", "# Plan\n")
-        self.start()
+    #: Each stage's own commands: what would run the forged seat.
+    STAGE_COMMANDS: ClassVar[Dict[str, Tuple[Tuple[str, ...], ...]]] = {
+        "questions": (("questions", "ask"), ("questions", "ask", "--detach")),
+        "design": (("design",), ("design", "--detach")),
+        "design_review": (("design", "review"), ("design", "review", "--detach")),
+        "implement": (("implement",), ("implement", "--detach")),
+        "review": (("review",), ("review", "--detach")),
+        "fix": (("fix",), ("fix", "--detach")),
+    }
+
+    #: The commands that run no seat but read the cast, refused all the same.
+    READERS = (("test",), ("triage", "F1", "--status", "rejected"), ("accept", "--note", "Accepted: fine."))
+
+    def forge(self, stage: str, source: str) -> None:
+        """Put ``source`` on ``stage``'s first seat, with the home's digest moved along, as a forger would."""
         workspace = self.workspace()
         store = home_state.open_store(self.project)
         path = cast_mod.cast_path(workspace)
         data = ws.read_json(path, {})
-        data["stages"]["design"]["perspectives"][0]["source"] = "judge:pre"
+        data["stages"][stage]["perspectives"][0]["source"] = source
         ws.write_json(path, data)
         record = ws.read_json(store.workflow_path(workspace.workflow), {})
         record["files"][cast_mod.FILE] = home_state.file_sha256(path)
         ws.write_json(store.workflow_path(workspace.workflow), record)
-        for argv in (("design",), ("questions", "ask"), ("design", "review"), ("design", "--detach")):
-            with self.subTest(argv=argv):
-                err = self.refused_untouched(2, *argv)
-                self.assertIn("T2 runs only default seats", err)
+
+    def test_each_stage_command_refuses(self):
+        """T2-N6 in each stage: ``judge:pre`` and ``host`` each refuse the stage's commands; nothing runs."""
+        self.reply("architect", "# Plan\n")
+        self.start()
+        path = cast_mod.cast_path(self.workspace())
+        with open(path, "rb") as handle:
+            pristine = handle.read()
+        store = home_state.open_store(self.project)
+        recorded = ws.read_json(store.workflow_path(self.workspace().workflow), {})
+        self.assertEqual(sorted(self.STAGE_COMMANDS), sorted(cast_mod.STAGES))
+        for stage, commands in self.STAGE_COMMANDS.items():
+            for source in ("judge:pre", "host"):
+                self.forge(stage, source)
+                for argv in (*commands, *self.READERS):
+                    with self.subTest(stage=stage, source=source, argv=argv), mock_writing():
+                        err = self.refused_untouched(2, *argv)
+                        self.assertIn("T2 runs only default seats", err)
+                with open(path, "wb") as handle:
+                    handle.write(pristine)
+                ws.write_json(store.workflow_path(self.workspace().workflow), recorded)
         self.assertEqual(self.traced(), [])
+        self.assertEqual(jobs_mod.list_jobs(self.workspace()), [], "a job was started")
 
 
 #: The calls that read the seat configuration.

@@ -166,10 +166,10 @@ class TestExits(DesignCase):
                 self.assertEqual((code, out), (2, ""))
                 self.assertTrue(err.strip())
 
-    def test_triage_without_design_is_refused(self):
+    def test_code_triage_before_a_code_round_is_refused(self):
         self.start()
         err = self.refused_untouched(2, "triage", "F1", "--status", "rejected")
-        self.assertIn("triage --design", err)
+        self.assertIn("no code round to triage", err)
 
     def test_json_before_or_after_the_command(self):
         self.start()

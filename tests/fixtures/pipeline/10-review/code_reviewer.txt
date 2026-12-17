@@ -1,0 +1,9 @@
+## Finding
+- Severity: medium
+- File: lib.py
+- Line: 2
+- Category: correctness
+- Problem: the greeting has no comma after "Hello"
+- Impact: the text reads "Hello Ada!" where the style guide asks for "Hello, Ada!"
+- Evidence: lib.py:2
+- Recommended fix: return "Hello, " + name + "!"

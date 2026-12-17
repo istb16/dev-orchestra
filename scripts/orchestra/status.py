@@ -2,17 +2,22 @@
 
 ``status`` is the one read that answers "where is this workflow": the cast it
 runs from (or why it does not load), the stages done, the questions, the
-design rounds against their cap, the approval, the live runs and the scope
-stop. It reads; it never writes, so it can be asked at any time, by the
-conductor or the human, without changing what the next stage is let to do.
+design rounds against their cap, the approval, the code rounds with their
+final pass (``stage_gate.code_final_pass``, the one ``accept`` reads), the
+acceptance, the live runs, the scope stop and the ``fix-r<N>`` worktrees
+``fix`` kept (listed, never removed). It reads; it never writes, so
+it can be asked at any time, by the conductor or the human, without changing
+what the next stage is let to do.
 
 ``jobs`` is 1.x ``cli_state``'s, with one change (T2 plan, 4b): a job a stage
 worker ran carries ``stage_exit``, the exit code its stage gave, and ``jobs
 wait`` exits with it. A detached ``design review`` at its cap therefore exits
-3 from ``jobs wait`` as it would in the foreground, and a detached ``questions
-ask`` that asked something exits 6. A job without one (none in PR 1, but a
-single run's) exits 0 or 1 by its status. A wait that ran out exits 4
-(``jobs.EXIT_STILL_RUNNING``) whatever else is true.
+3 from ``jobs wait`` as it would in the foreground, a detached ``questions
+ask`` that asked something exits 6, a detached ``implement`` exits 5 when the
+plan is no longer approved and 7 on merge conflicts, and any stage exits 10
+on a scope stop. A job without one (a single run's) exits 0 or 1 by its
+status. A wait that ran out exits 4 (``jobs.EXIT_STILL_RUNNING``) whatever
+else is true.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import home_state, stage_gate
@@ -35,7 +41,19 @@ EXIT_FAILED = 1
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
 
 #: The run-log stages ``status`` lists as done, in pipeline order.
-SHOWN_STAGES = ("start", "architect_questions", "architect", "design_review", approval_mod.STAGE)
+SHOWN_STAGES = (
+    "start",
+    "architect_questions",
+    "architect",
+    "design_review",
+    approval_mod.STAGE,
+    "implementer",
+    "test",
+    "review",
+    "review_fixer",
+    "re-test",
+    acceptance_mod.STAGE,
+)
 
 
 # --------------------------------------------------------------------------- status
@@ -60,6 +78,29 @@ def _done(state: Dict[str, Any]) -> Dict[str, str]:
     return {stage: last[stage] for stage in SHOWN_STAGES if stage in last}
 
 
+def kept_fix_worktrees(state: Dict[str, Any]) -> List[Dict[str, str]]:
+    """The ``fix-r<N>`` worktrees this workflow's ``fix`` kept, by name and path.
+
+    ``fix`` keeps its worktree after a conflict or a failed apply and
+    records it as its event's ``worktree_kept``; nothing removes it later:
+    listed so the human can, never removed here. Only this workflow's own
+    records, and only paths still there: the directory beside the repository
+    is shared by every workflow of it, and a ``fix`` still running has
+    recorded nothing yet.
+    """
+    found: List[Dict[str, str]] = []
+    seen = set()
+    for event in state.get("events") or []:
+        if not isinstance(event, dict) or event.get("stage") != "review_fixer":
+            continue
+        path = event.get("worktree_kept")
+        if not isinstance(path, str) or not path or path in seen or not os.path.isdir(path):
+            continue
+        seen.add(path)
+        found.append({"name": str(event.get("worktree") or os.path.basename(path)), "path": path})
+    return found
+
+
 def report(ctx: Context) -> Dict[str, Any]:
     """What ``status`` shows, as one dict (``--json`` prints it as it is)."""
     workspace, loaded = ctx.workspace, ctx.loaded
@@ -71,6 +112,9 @@ def report(ctx: Context) -> Dict[str, Any]:
     unsettled = [
         str(f.get("id")) for f in findings if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
     ]
+    code = stage_gate.code_report(workspace)
+    code_findings = [f for f in code.get("findings") or [] if isinstance(f, dict)]
+    accepted = state.get(acceptance_mod.STAGE)
     info = questions_mod.current_for(loaded, workspace)
     stop = home_state.read_stop(ctx.store) if ctx.store is not None else None
     live = home_state.live_markers(ctx.store) if ctx.store is not None else []
@@ -106,9 +150,26 @@ def report(ctx: Context) -> Dict[str, Any]:
             ),
             "plan_sha256": design.digest or None,
         },
+        # The code half, as ``review``, ``fix`` and ``accept`` read it: the same
+        # final pass ``accept`` is refused or allowed by.
+        "code_review": {
+            "iteration": int(code.get("iteration", 0) or 0),
+            "max_iterations": loaded.code_max_iterations(),
+            "final_pass": stage_gate.code_final_pass(workspace, loaded, state, code).get("state")
+            if code.get("snapshot")
+            else None,
+            "unsettled": [
+                str(f.get("id"))
+                for f in code_findings
+                if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
+            ],
+            "accepted": [str(f.get("id")) for f in stage_gate.accepted_findings(code)],
+        },
+        "acceptance": {"tree": accepted.get("tree")} if isinstance(accepted, dict) else None,
         "live_runs": [{"stage": m.get("stage"), "pid": m.get("pid")} for m in live],
         "scope_stop": stop,
         "running_jobs": [{"id": j.get("id"), "stage": j.get("stage")} for j in running],
+        "kept_fix_worktrees": kept_fix_worktrees(state),
     }
 
 
@@ -166,6 +227,18 @@ def render(data: Dict[str, Any]) -> List[str]:
     lines.append(line)
     a = data["approval"]
     lines.append("plan approval: %s (design.require_approval: %s)" % (a["state"], a["require_approval"]))
+    c = data["code_review"]
+    if c["iteration"]:
+        line = "code review: round %d of %d" % (c["iteration"], c["max_iterations"])
+        if c["final_pass"] and c["final_pass"] != "none":
+            line += ", final pass: %s" % c["final_pass"]
+        if c["unsettled"]:
+            line += "; to triage: %s" % ", ".join(c["unsettled"])
+        if c["accepted"]:
+            line += "; accepted: %s" % ", ".join(c["accepted"])
+        lines.append(line)
+    if data["acceptance"] is not None:
+        lines.append("accepted tree: %s" % str(data["acceptance"]["tree"] or "")[:12])
     for run in data["live_runs"]:
         lines.append("live run: %s (pid %s)" % (run["stage"], run["pid"]))
     if data["scope_stop"] is not None:
@@ -174,6 +247,11 @@ def render(data: Dict[str, Any]) -> List[str]:
         lines.append("SCOPE STOP: %s -- touch nothing and report it to the human" % kind)
     for job in data["running_jobs"]:
         lines.append("running job: %s (%s)" % (job["id"], job["stage"]))
+    for kept in data["kept_fix_worktrees"]:
+        lines.append(
+            "kept fix worktree: %s at %s (nothing removes it: remove it when done)"
+            % (kept["name"], kept["path"])
+        )
     return lines
 
 

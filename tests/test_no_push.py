@@ -64,6 +64,37 @@ class TestNoPush(unittest.TestCase):
         for name in EXCEPTIONS:
             self.assertIn(name, relative)
 
+    def test_the_scan_covers_the_t2_modules(self):
+        """T2-N19: every module T2 adds or brings back, and its scripts, are among what is scanned."""
+        relative = {os.path.relpath(path, SCRIPTS_DIR).replace(os.sep, "/") for path in scripts()}
+        added = (
+            "home_state",
+            "cast",
+            "stage_gate",
+            "stage_runner",
+            "stage_worker",
+            "stage_context",
+            "pipeline",
+            "prompts",
+            "round_state",
+            "host",
+            "commands",
+            "stages_design",
+            "stages_build",
+            "stages_review",
+            "status",
+            "review_tests",
+            "review_loop",
+            "review_decisions",
+            "units_run",
+            "acceptance",
+        )
+        for name in added:
+            with self.subTest(module=name):
+                self.assertIn("orchestra/%s.py" % name, relative)
+                self.assertNotIn("orchestra/%s.py" % name, EXCEPTIONS)
+        self.assertIn("smoke_pipeline_repo.py", relative)
+
     def test_the_exception_is_what_the_scan_would_catch(self):
         with open(os.path.join(SCRIPTS_DIR, EXCEPTIONS[0]), encoding="utf-8") as handle:
             self.assertTrue(scan(handle.read()), "the exception no longer pushes: drop it from EXCEPTIONS")

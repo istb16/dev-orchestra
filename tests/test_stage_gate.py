@@ -193,15 +193,18 @@ class TestSharedRows(GateCase):
         state = self.workspace.read_state()
         state["scope_stop"] = {"kind": "push"}
         self.workspace.write_state(state)
-        for stage in stage_gate.STAGES:
+        stopped = [stage for stage in stage_gate.STAGES if stage != "stop_clear"]
+        for stage in stopped:
             with self.subTest(where="state", stage=stage):
                 self.assertRefused(self.check(stage), stage_gate.EXIT_SCOPE_STOP, "push", "stop clear")
         del state["scope_stop"]
         self.workspace.write_state(state)
         home_state.record_stop(self.store, home_state.STOP_KINDS[0], self.workspace.workflow, "x")
-        for stage in stage_gate.STAGES:
+        for stage in stopped:
             with self.subTest(where="home", stage=stage):
                 self.assertRefused(self.check(stage), stage_gate.EXIT_SCOPE_STOP)
+        # The one row a stop does not refuse: the way out of it.
+        self.assertIsNone(self.check("stop_clear", note=NOTE))
 
     def test_no_cast_refuses_every_stage_but_start(self):
         self.assertIsNone(self.check("start", cast=None))
@@ -209,7 +212,7 @@ class TestSharedRows(GateCase):
 
     def test_an_unknown_stage_is_an_error(self):
         with self.assertRaises(ValueError):
-            self.check("review")
+            self.check("deploy")
 
     def test_a_gate_record_not_written_by_its_handler_refuses_with_2(self):
         self.plan()
@@ -257,6 +260,78 @@ class TestSharedRows(GateCase):
         self.assertRefused(self.check("design_approve", note=NOTE), stage_gate.EXIT_REFUSED, "was removed")
 
 
+class TestTheBuildRows(GateCase):
+    """The code-half rows of PR 2 part A: ``test`` and ``stop clear``, and the pinned test events."""
+
+    def writer(self, stage: str = "implementer", status: str = "ok") -> None:
+        self.add_event(ws.new_event(stage, status, {}))
+
+    def test_test_is_refused_until_a_writing_run_is_recorded(self):
+        self.assertRefused(self.check("test"), stage_gate.EXIT_REFUSED, "no implement or fix")
+        self.writer(status="failed")
+        self.assertRefused(self.check("test"), stage_gate.EXIT_REFUSED, "no implement or fix")
+        self.writer("review_fixer")
+        self.assertIsNone(self.check("test"))
+        self.assertEqual((stage_gate.last_writer(self.workspace.read_state()) or {})["stage"], "review_fixer")
+
+    def test_stop_clear_needs_a_stop_and_passes_the_human_gate_checks(self):
+        self.assertRefused(self.check("stop_clear", note=NOTE), stage_gate.EXIT_REFUSED, "nothing to clear")
+        home_state.record_stop(self.store, "ref", self.workspace.workflow, "x")
+        self.assertRefused(self.check("stop_clear"), stage_gate.EXIT_REFUSED)
+        self.assertRefused(self.check("stop_clear", note="one\ntwo"), stage_gate.EXIT_REFUSED)
+        env = {"GIT_ALLOW_PROTOCOL": push_guard.NO_PROTOCOL}
+        self.assertRefused(self.check("stop_clear", env=env, note=NOTE), stage_gate.EXIT_REFUSED, "launched")
+        self.assertIsNone(self.check("stop_clear", note=NOTE))
+
+    def test_a_stop_in_state_alone_can_be_cleared(self):
+        state = self.workspace.read_state()
+        state["scope_stop"] = {"kind": "workflow"}
+        self.workspace.write_state(state)
+        self.assertIsNone(self.check("stop_clear", note=NOTE))
+
+    def pin_tests(self) -> None:
+        state = self.workspace.read_state()
+        home_state.record_gate(
+            self.store,
+            self.workspace.workflow,
+            stage_gate.TEST_EVENTS,
+            stage_gate.gate_value(state, stage_gate.TEST_EVENTS),
+        )
+
+    def test_an_edited_test_event_refuses_every_later_stage_but_test(self):
+        """T2-N12j: a test event edited in ``state.json`` between stages."""
+        self.writer()
+        self.add_event(ws.new_event("test", "failed", {"tree": "a" * 40}))
+        self.pin_tests()
+        self.assertIsNone(self.check("test"))
+        state = self.workspace.read_state()
+        state["events"][-1]["status"] = "ok"
+        self.workspace.write_state(state)
+        for stage in ("design", "questions_ask", "design_approve"):
+            with self.subTest(stage=stage):
+                self.assertRefused(
+                    self.check(stage, note=NOTE), stage_gate.EXIT_REFUSED, "gate record edited", "test_events"
+                )
+        # ``test`` writes the record again, so it is not refused for it (REWRITES).
+        self.assertIsNone(self.check("test"))
+
+    def test_a_test_event_added_by_hand_refuses(self):
+        self.writer()
+        self.add_event(ws.new_event("re-test", "ok", {"tree": "b" * 40}))
+        self.assertRefused(self.check("design"), stage_gate.EXIT_REFUSED, "not in the 2.0 home")
+
+    def test_an_edited_approval_refuses_test(self):
+        """T2-N12j: ``design_approval`` edited between stages refuses ``test`` too."""
+        self.plan()
+        self.design_round()
+        self.approve()
+        self.writer()
+        state = self.workspace.read_state()
+        state[approval_mod.STAGE]["note"] = "Approved: something else."
+        self.workspace.write_state(state)
+        self.assertRefused(self.check("test"), stage_gate.EXIT_REFUSED, "gate record edited")
+
+
 class TestTheStageTable(unittest.TestCase):
     """F22: every name of a stage is read off ``pipeline.TABLE``, and they agree."""
 
@@ -278,14 +353,14 @@ class TestTheStageTable(unittest.TestCase):
             owners = [m.__name__ for m in stage_worker.STAGE_MODULES if command in m.DETACHABLE]
             with self.subTest(command=command):
                 self.assertEqual(len(owners), 1, owners)
-        # A row the design module does not handle (a code stage made detachable) is left to its own module.
+        # A row the design module does not handle (another stage made detachable) is left to its own module.
         # In a child, so this process keeps its own stages_design.
         code = blocker_bootstrap() + (
             "from orchestra import pipeline\n"
-            "row = pipeline.Stage('review', 'review', 'review', 'code_reviewer', 'review', True)\n"
-            "pipeline.DETACHED = dict(pipeline.DETACHED, review=row)\n"
+            "row = pipeline.Stage('deploy', 'deploy', 'deploy', 'code_reviewer', 'deploy', True)\n"
+            "pipeline.DETACHED = dict(pipeline.DETACHED, deploy=row)\n"
             "from orchestra import stages_design\n"
-            "assert 'review' not in stages_design.DETACHABLE, stages_design.DETACHABLE\n"
+            "assert 'deploy' not in stages_design.DETACHABLE, stages_design.DETACHABLE\n"
             "assert 'design review' in stages_design.DETACHABLE\n"
         )
         env = {**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"}
@@ -301,9 +376,9 @@ class TestTheStageTable(unittest.TestCase):
 
     def test_a_detached_row_with_no_handler_is_an_error_not_an_omission(self):
         """F11: the registry must cover ``pipeline.DETACHED`` exactly, and ``--detach`` asks it first."""
-        row = pipeline.Stage("review", "review", "review", "code_reviewer", "review", True)
-        with mock.patch.object(pipeline, "DETACHED", dict(pipeline.DETACHED, review=row)):
-            with self.assertRaisesRegex(RuntimeError, "no handler: review"):
+        row = pipeline.Stage("deploy", "deploy", "deploy", "code_reviewer", "deploy", True)
+        with mock.patch.object(pipeline, "DETACHED", dict(pipeline.DETACHED, deploy=row)):
+            with self.assertRaisesRegex(RuntimeError, "no handler: deploy"):
                 stage_worker.detachable()
         stray = SimpleNamespace(DETACHABLE={"stray": ("design", stages_design.design)})
         with mock.patch.object(stage_worker, "STAGE_MODULES", (stages_design, stray)):
@@ -312,12 +387,12 @@ class TestTheStageTable(unittest.TestCase):
         # The foreground refuses before any job starts: no job record, no worker.
         ctx = SimpleNamespace(workspace=None, as_json=False)
         with (
-            mock.patch.object(pipeline, "DETACHED", dict(pipeline.DETACHED, review=row)),
+            mock.patch.object(pipeline, "DETACHED", dict(pipeline.DETACHED, deploy=row)),
             mock.patch.object(stages_design.jobs_mod, "start", side_effect=AssertionError("a job started")),
             contextlib.redirect_stderr(io.StringIO()) as said,
         ):
-            self.assertEqual(stages_design.detach_stage(ctx, "review", {}), stage_gate.EXIT_REFUSED)  # type: ignore[arg-type]
-        self.assertIn("not detaching review", said.getvalue())
+            self.assertEqual(stages_design.detach_stage(ctx, "deploy", {}), stage_gate.EXIT_REFUSED)  # type: ignore[arg-type]
+        self.assertIn("not detaching deploy", said.getvalue())
         with (
             mock.patch.object(stages_design.jobs_mod, "start", side_effect=AssertionError("a job started")),
             contextlib.redirect_stderr(io.StringIO()) as said,

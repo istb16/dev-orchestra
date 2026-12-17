@@ -1,0 +1,1194 @@
+"""The code half's writing stages (``implement``, ``fix``), ``test``, and ``stop clear``, out of a stop.
+
+``implement`` runs the implementer seat on the approved plan, inside
+``stage_runner.guarded``. A plan without ``## Units`` is one run, in place.
+A plan with them is run in waves (``units.schedule``), each wave a *batch*:
+the ``implement`` process -- the coordinator -- claims every unit of the wave
+(``units_run.claim``: the first unit of a chain runs in place, the others in
+worktrees), takes each one's protected-path baseline, and only then starts
+one ``__worker --stage unit`` job per unit (:func:`unit_job`), so nothing it
+writes lands in the workflow directory while a unit runs. Each worker runs
+``guarded(kind="unit")`` and writes its outcome to the 2.0 home; after its
+run it makes no git call but its own ref compare, under the batch's lock and
+only while no other unit has flagged a stop. When every unit has ended with
+no flag, the coordinator checks each one under the batch lock (its protected
+paths, its result tree against the deny-list: ``stage_runner.check_units``);
+only when all pass does it call ``units_run.finish`` -- here and nowhere
+else -- and merge the results in schedule order (``units_merge``). A conflict
+writes a brief and exits 7; ``implement --continue`` goes on once no marker
+is left. Any unit's stop ends the whole ``implement`` with exit 10: the other
+jobs are signalled, no worktree is removed, nothing is merged and no git call
+follows. ``--unit NAME`` runs one unit again.
+
+``fix`` runs the fixer seat on the accepted findings in a worktree of its own
+(``fix-r<N>``), in the T2 plan's 4d order -- the platform checks before
+anything is made, the worktree, ``launch_problems`` against it (refused: the
+worktree goes) -- then the guarded run, and brings the change back into the
+main tree with ``units_merge``. A conflict exits 7 and keeps the worktree,
+which is removed only after a clean apply.
+
+The writing stages' events and ledger charges are written only after their
+guarded checks passed: before then the CLI writes nothing to the workflow
+directory.
+
+``test`` runs the commands ``start`` froze (``execution/test-commands.json``,
+checked against its digest in the 2.0 home) one after another in the
+repository, through ``execution``, inside ``stage_runner.guarded(kind="test")``:
+the refs, the workflow directory, the protected paths and the change set are
+taken before and checked after, and any change there is a scope stop (exit
+10). Its event is ``test``, or ``re-test`` when the latest writing run was
+the fixer's, with ``review_tests.tree_detail`` -- the tree tested, which
+``review`` and ``accept`` compare the current tree against -- and each
+command's outcome. The test events are pinned in the home under the state
+lock before the event is written, as the approval is.
+
+**``test`` runs role-written code unsandboxed.** The child's environment is
+``push_guard.guard_env``'s -- no ``GIT_*``, no ``*_ASKPASS``, no ``*_TOKEN``,
+no ``SSH_AUTH_SOCK``, git's protocols refused -- unless the global
+``tests.guard: false`` is set, which the event records as ``guarded:
+false``. That is all: the code can still read ``~/.ssh``, the ``gh`` keyring
+and other credential files, and can push or merge with them; it can also
+remove the live marker and call a gate command, or leave a process behind
+that acts after the run (T2 plan, 4c items 2 and 3). The guarded run catches
+what it does to the repository while it runs, not what it does elsewhere.
+
+``stop clear --note "<human's words>"`` lifts a recorded scope stop: the
+home's record and ``state["scope_stop"]`` both. It is a human gate --
+refused without a one-line note, from a launched role's environment, or while
+a role run is live -- and it is the one command a stop does not refuse.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+
+from . import (
+    WORKER_COMMAND,
+    atomic_file,
+    execution,
+    home_state,
+    host,
+    instructions,
+    pipeline,
+    prompts,
+    push_guard,
+    review,
+    review_tests,
+    stage_gate,
+    stage_runner,
+    units_merge,
+    units_run,
+    worktrees,
+)
+from . import approval as approval_mod
+from . import cast as cast_mod
+from . import config as config_mod
+from . import jobs as jobs_mod
+from . import ledger as ledger_mod
+from . import units as units_mod
+from . import workspace as ws
+from .console import emit_json, err, out
+from .providers import MODE_IMPLEMENT, Provider, RunResult, get_provider, launch_problems
+from .providers.base import platform_refusal, static_writing_problems
+from .stage_context import Context, cast_and_gate
+from .stage_context import refuse as _refuse
+from .stage_context import store_of as _store
+from .stages_design import detach_stage, stage_run_record
+from .worker import STAGE_FLAG
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_REFUSED = stage_gate.EXIT_REFUSED
+EXIT_CONFLICTS = units_mod.EXIT_CONFLICTS
+EXIT_SCOPE_STOP = stage_gate.EXIT_SCOPE_STOP
+
+#: The body of the implementer's prompt, after its preamble and, for a unit, the unit's header.
+IMPLEMENTER_TEMPLATE = """\
+You are the implementer for a software change. Carry out the approved plan below in this \
+working tree: change the code, add the tests the plan names, and keep to the existing \
+conventions. Leave unrelated code alone.
+
+## The approved plan
+
+{plan}
+
+## When you finish
+
+Print a short report: what you changed, file by file; the checks you ran and their results; \
+and anything in the plan you could not do, with the reason.
+"""
+
+#: The body of the fixer's prompt, after its preamble.
+FIXER_TEMPLATE = """\
+You are the fixer for a software change. A code review found the problems below, and the \
+conductor accepted each one. Fix exactly these in this working tree, and nothing else.
+
+{brief}
+
+## The conductor's notes
+
+{notes}
+
+## When you finish
+
+Print a short report: each finding's id, what you changed for it, and the checks you ran.
+"""
+
+#: The ``run.timeout_seconds`` key of each writing role.
+_TIMEOUT_ROLE = {"implementer": "implementer", "fixer": "review_fixer"}
+
+#: How much longer than a unit's own deadlines the coordinator waits for its batch.
+BATCH_WAIT_SLACK = 600.0
+
+_IMPLEMENT = pipeline.by_command("implement")
+_UNIT = pipeline.by_command("unit")
+_FIX = pipeline.by_command("fix")
+
+#: Where the output of the last ``test`` is kept, beside the frozen commands.
+TEST_LOG = "test.log"
+
+#: How long one test command may run.
+TEST_TIMEOUT = 3600.0
+
+#: Said, logged and recorded when the commands left the working tree other
+#: than they found it: the run is ``failed``, whatever the commands exited with.
+TREE_CHANGED_NOTE = (
+    "the tests changed the working tree: the run is recorded as failed, "
+    "since the tree they left is not the one they tested"
+)
+
+#: The ``test`` row: its live marker's stage and its detached job's.
+_TEST = pipeline.by_command("test")
+
+#: The event of a stop clear.
+STOP_CLEAR_EVENT = "stop_clear"
+
+
+def test_log_path(workspace: ws.Workspace) -> str:
+    return os.path.join(workspace.execution_dir, TEST_LOG)
+
+
+def _stop_lines(stop: Dict[str, Any]) -> List[str]:
+    detail = stop.get("detail")
+    shown = detail if isinstance(detail, list) else [detail]
+    later = stop.get("later") if isinstance(stop.get("later"), list) else []
+    kind = stop.get("kind")
+    if later:
+        latest = later[-1]
+        kind, shown = latest.get("kind"), latest.get("detail")
+        shown = shown if isinstance(shown, list) else [shown]
+    lines = ["scope stop (%s): touch nothing and report this to the human" % kind]
+    lines += ["  %s" % item for item in shown if item]
+    lines.append('only `stop clear --note "<the human\'s words>"` lifts it')
+    return lines
+
+
+def _command_entry(command: List[str], outcome: execution.ExecOutcome) -> Dict[str, Any]:
+    entry: Dict[str, Any] = {"command": list(command), "status": "ok" if outcome.ok else "failed"}
+    entry.update(outcome.to_dict())
+    return entry
+
+
+def _log_text(commands: List[List[str]], outcomes: List[execution.ExecOutcome]) -> str:
+    parts: List[str] = []
+    for command, outcome in zip(commands, outcomes, strict=False):
+        parts.append("$ %s\n" % " ".join(command))
+        parts.append(outcome.stdout)
+        if outcome.stderr:
+            parts.append(outcome.stderr)
+        parts.append("[exit %s]\n\n" % outcome.exit_code)
+    return "".join(parts)
+
+
+def test(ctx: Context, detach: bool = False) -> int:
+    """``test [--detach]``: run the frozen test commands, guarded; exit 0, 1 (a command failed) or 10.
+
+    Refused (2) when no implement or fix is recorded. Each command runs in
+    the repository's top with the guard environment (see the module
+    docstring); the first one that fails ends the run, as a failed suite
+    needs nothing after it to be reported. The event is recorded only after
+    the guarded run's checks pass: before then the CLI writes nothing to the
+    workflow directory, the test log included.
+    """
+    cast = cast_and_gate(ctx, "test", {})
+    if isinstance(cast, int):
+        return cast
+    if detach:
+        return detach_stage(ctx, "test", {})
+    workspace, store = ctx.workspace, _store(ctx)
+    try:
+        commands = cast_mod.load_test_commands(workspace, store)
+    except cast_mod.CastError as exc:
+        err(str(exc))
+        return EXIT_REFUSED
+    guard = ctx.loaded.tests_settings().guard
+    env = push_guard.guard_env(os.environ) if guard else dict(os.environ)
+    writer = stage_gate.last_writer(workspace.read_state()) or {}
+    event_stage = review_tests.TEST_STAGES[1 if writer.get("stage") == "review_fixer" else 0]
+    log = test_log_path(workspace)
+
+    def run_all() -> List[execution.ExecOutcome]:
+        outcomes: List[execution.ExecOutcome] = []
+        for command in commands:
+            outcome = execution.execute(command, workspace.root, timeout=TEST_TIMEOUT, env=env)
+            outcomes.append(outcome)
+            if not outcome.ok:
+                break
+        return outcomes
+
+    # The tree the commands are given, taken before they run: a command that
+    # rewrites source (a formatter, a test's cleanup) must not have the tree
+    # it left recorded as the one that was tested.
+    tested = review_tests.tree_detail(workspace.root)
+    try:
+        found = stage_runner.guarded(
+            workspace, store, "test", workspace.root, run_all, stage=_TEST.job, skip=[log], job=ctx.job_id
+        )
+    except stage_runner.GuardError as exc:
+        err("not running the tests: %s" % exc)
+        return EXIT_REFUSED
+    if found.stop is not None:
+        for line in _stop_lines(found.stop):
+            err(line)
+        return EXIT_SCOPE_STOP
+    outcomes: List[execution.ExecOutcome] = list(found.value)
+    ok = len(outcomes) == len(commands) and all(outcome.ok for outcome in outcomes)
+    left = review_tests.tree_detail(workspace.root)
+    rewrote = left.get("tree") != tested.get("tree")
+    if rewrote:
+        ok = False
+    status = "ok" if ok else "failed"
+    os.makedirs(workspace.execution_dir, exist_ok=True)
+    with open(log, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(_log_text(commands, outcomes))
+        if rewrote:
+            handle.write("%s\n" % TREE_CHANGED_NOTE)
+    detail: Dict[str, Any] = dict(tested)
+    if rewrote:
+        detail["tree_after"] = left.get("tree") or None
+        detail["note"] = TREE_CHANGED_NOTE
+    detail.update(
+        {
+            "guarded": bool(guard),
+            "commands": [_command_entry(c, o) for c, o in zip(commands, outcomes, strict=False)],
+            "log": workspace.relative(log),
+            "after": writer.get("stage"),
+        }
+    )
+    try:
+        event = _record_test(workspace, store, event_stage, status, detail)
+    except home_state.HomeStateError as exc:
+        err("the test ran, but its event could not be pinned in the 2.0 home: %s" % exc)
+        return EXIT_REFUSED
+    if ctx.as_json:
+        emit_json(dict(event, workflow=workspace.workflow))
+    else:
+        for entry in detail["commands"]:
+            out("%s: %s (exit %s)" % (" ".join(entry["command"]), entry["status"], entry["exit_code"]))
+        if not guard:
+            out("note: tests.guard is false -- the commands ran with the full environment")
+        out("%s %s; log: %s" % (event_stage, status, detail["log"]))
+    if rewrote:
+        err(TREE_CHANGED_NOTE)
+    return EXIT_OK if ok else EXIT_FAILED
+
+
+def _record_test(
+    workspace: ws.Workspace, store: home_state.Store, stage: str, status: str, detail: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Append the test event, pinning every test event in the home first, under the state lock.
+
+    Pinned before ``state.json`` is written, as the approval is: a write cut
+    short leaves a pin no record matches, which the later stages refuse and
+    the next ``test`` repairs (``stage_gate.REWRITES``) -- never a record no
+    pin vouches for.
+    """
+    event = ws.new_event(stage, status, detail)
+    with ws.file_lock(workspace.state_path):
+        state = workspace.read_state()
+        ws.append_event(state, event)
+        try:
+            name = stage_gate.TEST_EVENTS
+            home_state.record_gate(store, workspace.workflow, name, stage_gate.gate_value(state, name))
+        except OSError as exc:
+            raise home_state.HomeStateError(str(exc)) from exc
+        workspace.write_state(state)
+    return event
+
+
+def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
+    """``stop clear --note "<human's words>"``: lift the recorded scope stop, on the human's say-so.
+
+    Refused (2) when no stop is recorded, and by the human-gate checks. Both
+    records go -- the home's and ``state["scope_stop"]`` -- and an event
+    keeps what was cleared, the note verbatim, and the host session. No git
+    is run: what the stop was about is the human's to look at.
+    """
+    workspace, store = ctx.workspace, _store(ctx)
+    refusal = stage_gate.check("stop_clear", workspace, None, ctx.loaded, store, {"note": note}, env)
+    if refusal:
+        return _refuse(refusal)
+    cleared = home_state.read_stop(store)
+    with ws.file_lock(workspace.state_path):
+        state = workspace.read_state()
+        recorded = state.pop("scope_stop", None)
+        event = ws.new_event(
+            STOP_CLEAR_EVENT,
+            "ok",
+            {
+                "cleared": cleared if cleared is not None else recorded,
+                "note": note,
+                "confirmed_by": "human",
+                "session_id": host.session_id(),
+            },
+        )
+        ws.append_event(state, event)
+        workspace.write_state(state)
+    home_state.clear_stop(store)
+    if ctx.as_json:
+        emit_json(dict(event, workflow=workspace.workflow))
+    else:
+        out("scope stop cleared for workflow %s" % workspace.workflow)
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------- the writing runs
+
+
+def _book(ctx: Context) -> ledger_mod.Ledger:
+    return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
+
+
+class _Spending:
+    """The attempts of ``stage`` one command consumes (a unit is a piece of its plan's pass), given
+    back when what they were for never launched."""
+
+    def __init__(self, ctx: Context, stage: str) -> None:
+        self.book = _book(ctx)
+        self.stage = stage
+        #: What each spend changed in the ledger: all :meth:`give_back` undoes.
+        self.receipts: List[Dict[str, Any]] = []
+
+    def spend(self, piece: str = "", key: str = "") -> Optional[int]:
+        """Consume one attempt; 3 when the budget is spent, else None."""
+        try:
+            receipt = self.book.take(self.stage, piece=piece, key=key)
+        except ledger_mod.BudgetExhausted as exc:
+            err("budget spent: %s" % exc)
+            err("Report what is still open to the human instead of retrying. Exit 3.")
+            return ledger_mod.EXIT_BUDGET_EXHAUSTED
+        self.receipts.append(receipt)
+        return None
+
+    def give_back(self) -> None:
+        if self.receipts:
+            self.book.refund(self.stage, self.receipts)
+            self.receipts = []
+
+
+def _seat(cast: Dict[str, Any], stage: str) -> "tuple[Dict[str, Any], Provider]":
+    seat = cast_mod.seats(cast, stage)[0]
+    return seat, get_provider(str(seat.get("provider")))
+
+
+def _options(seat: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    return seat.get("options") or None
+
+
+def platform_problems(provider: Provider, role: str, seat: Dict[str, Any]) -> List[str]:
+    """The T2 plan's 4d step 1: the platform and the seat's static writing checks, before anything is made."""
+    refusal = platform_refusal(provider, role)
+    if refusal:
+        return [refusal]
+    return static_writing_problems(provider, role, _options(seat))
+
+
+def _refuse_lines(lines: Sequence[str], code: int = EXIT_REFUSED) -> int:
+    for line in lines:
+        err(line)
+    return code
+
+
+def _instruction_block(ctx: Context, role: str) -> str:
+    """The project instructions a writing run's prompt opens with, with a note per unreadable source."""
+    resolved = instructions.resolve(ctx.loaded, role)
+    for line in instructions.problem_notes([resolved], "running"):
+        err(line)
+    return instructions.run_block(resolved)
+
+
+def implementer_prompt(ctx: Context, plan_text: str, header: str = "") -> str:
+    """The implementer's prompt body: the instructions, a unit's header, then the whole plan."""
+    body = IMPLEMENTER_TEMPLATE.format(plan=plan_text.rstrip())
+    return _instruction_block(ctx, _TIMEOUT_ROLE["implementer"]) + header + body
+
+
+def fixer_prompt(ctx: Context, data: Dict[str, Any]) -> str:
+    """The fixer's prompt body: the accepted findings only (``render_fix_brief``), and the triage notes."""
+    notes = [
+        "- %s: %s" % (finding.get("id"), " ".join(str(finding["triage_note"]).split()))
+        for finding in review.accepted_findings(data)
+        if finding.get("triage_note")
+    ]
+    body = FIXER_TEMPLATE.format(
+        brief=review.render_fix_brief(data).rstrip(), notes="\n".join(notes) or "None."
+    )
+    return _instruction_block(ctx, _TIMEOUT_ROLE["fixer"]) + body
+
+
+def _launcher(
+    ctx: Context, seat: Dict[str, Any], provider: Provider, role: str, prompt: str, cwd: str
+) -> Callable[[], RunResult]:
+    """The run :func:`stage_runner.guarded` makes: the seat, its role's preamble, its deadlines."""
+    timeout = config_mod.run_timeout(ctx.loaded, _TIMEOUT_ROLE[role]).seconds
+    idle = config_mod.idle_timeout(ctx.loaded, MODE_IMPLEMENT).seconds
+    text = prompts.with_preamble(role, prompt)
+
+    def launch() -> RunResult:
+        return provider.run(
+            text,
+            MODE_IMPLEMENT,
+            cwd,
+            seat.get("model"),
+            timeout=timeout,
+            options=_options(seat),
+            idle_timeout=idle,
+            role=role,
+        )
+
+    return launch
+
+
+def _say_stop(stop: Dict[str, Any]) -> int:
+    for line in _stop_lines(stop):
+        err(line)
+    return EXIT_SCOPE_STOP
+
+
+def _run_text(summary: Dict[str, Any]) -> str:
+    return str(summary.get("error") or "exit status not ok")
+
+
+# --------------------------------------------------------------------------- implement
+
+
+def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, resume: bool = False) -> int:
+    """``implement [--unit NAME] [--continue] [--detach]``: run the implementer on the approved plan.
+
+    Exit 0; 1 when a run failed; 2 refused; 3 a budget spent; 5 the plan not
+    approved; 7 merge conflicts; 10 a scope stop. See the module docstring.
+    """
+    args = {"unit": unit or None, "continue": bool(resume)}
+    cast = cast_and_gate(ctx, "implement", args)
+    if isinstance(cast, int):
+        return cast
+    seat, provider = _seat(cast, "implement")
+    problems = platform_problems(provider, "implementer", seat)
+    if problems:
+        return _refuse_lines(["refusing to implement: %s" % p for p in problems])
+    if detach:
+        return detach_stage(ctx, "implement", args)
+    workspace = ctx.workspace
+    plan_text, plan_sha = approval_mod.read_plan(workspace)
+    settings = ctx.loaded.implementation_settings()
+    try:
+        checked = units_mod.check(plan_text, settings, units_mod.known_files(workspace.root))
+    except units_mod.UnitsError as exc:
+        return _refuse_lines(["%s: %s" % (workspace.relative(workspace.plan_path), exc)])
+    if not checked.units:
+        return _implement_in_place(ctx, seat, provider, plan_text)
+    if checked.problems:
+        return _refuse_lines(["the plan's units cannot be run:", *["  - %s" % p for p in checked.problems]])
+    for warning in checked.warnings:
+        err("warning: %s" % warning)
+    run = _UnitsRun(ctx, seat, provider, plan_text, plan_sha, checked.units)
+    with home_state.holding_live(_store(ctx), _IMPLEMENT.job, workspace.workflow):
+        return run.run(unit or None, bool(resume))
+
+
+def _implement_in_place(ctx: Context, seat: Dict[str, Any], provider: Provider, plan_text: str) -> int:
+    """One implementer run in the user's tree, guarded; its event once the checks passed."""
+    workspace, store = ctx.workspace, _store(ctx)
+    problems = launch_problems(provider, "implementer", MODE_IMPLEMENT, workspace.root, _options(seat))
+    if problems:
+        return _refuse_lines(["refusing to implement: %s" % p for p in problems])
+    spending = _Spending(ctx, "implementer")
+    spent = spending.spend()
+    if spent is not None:
+        return spent
+    launch = _launcher(ctx, seat, provider, "implementer", implementer_prompt(ctx, plan_text), workspace.root)
+    try:
+        found = stage_runner.guarded(
+            workspace,
+            store,
+            "implement",
+            workspace.root,
+            launch,
+            stage=_IMPLEMENT.job,
+            provider=provider,
+            role="implementer",
+            options=_options(seat),
+            job=ctx.job_id,
+        )
+    except stage_runner.GuardError as exc:
+        spending.give_back()
+        return _refuse_lines(["not running the implementer: %s" % exc])
+    if found.stop is not None:
+        return _say_stop(found.stop)
+    result: RunResult = found.value
+    summary = stage_runner.run_summary(seat, result)
+    event = stage_runner.charge_writing(
+        workspace,
+        ctx.loaded,
+        "implementer",
+        summary,
+        "ok" if result.ok else "failed",
+        {
+            "role": "implementer",
+            "answered": bool(result.ok),
+            "in_place": True,
+            "base_tree": found.base_tree,
+            "result_tree": found.result_tree or None,
+            "changed": list(found.changed),
+        },
+    )
+    if ctx.as_json:
+        emit_json(dict(event, workflow=workspace.workflow))
+    else:
+        out("implementer %s: %d file(s) changed" % (event["status"], len(found.changed)))
+        for path in found.changed:
+            out("  %s" % path)
+    if not result.ok:
+        err("the implementer failed: %s" % _run_text(summary))
+        return EXIT_FAILED
+    if not ctx.as_json:
+        out("next: test")
+    return EXIT_OK
+
+
+class _UnitsRun:
+    """One ``implement`` over a plan's units: its waves, each a batch of unit workers (T2 plan, section 5)."""
+
+    def __init__(
+        self,
+        ctx: Context,
+        seat: Dict[str, Any],
+        provider: Provider,
+        plan_text: str,
+        plan_sha: str,
+        found: Sequence[units_mod.Unit],
+    ) -> None:
+        self.ctx = ctx
+        self.workspace = ctx.workspace
+        self.store = _store(ctx)
+        self.seat = seat
+        self.provider = provider
+        self.plan_text = plan_text
+        self.plan_sha = plan_sha
+        self.found = list(found)
+        self.by_name = {u.name: u for u in found}
+        self.settings = ctx.loaded.implementation_settings()
+        self.events: List[Dict[str, Any]] = []
+        #: The batch's attempts, spent by :meth:`claim`.
+        self.spending = _Spending(ctx, "implementer")
+
+    def entries(self) -> Dict[str, Dict[str, Any]]:
+        return units_mod.records(units_mod.load_state(self.workspace), self.plan_sha)
+
+    def run(self, only: Optional[str], resume: bool) -> int:
+        units_run.reconcile(self.workspace)
+        if resume:
+            self.resolved()
+        else:
+            conflicted = stage_gate.conflicted_units(self.workspace, self.plan_sha)
+            if conflicted:
+                return _refuse_lines(
+                    [
+                        "%s has merge conflicts to resolve (%s); then run: implement --continue"
+                        % (name, self.brief(name))
+                        for name in sorted(conflicted)
+                    ],
+                    EXIT_CONFLICTS,
+                )
+        for wave in units_mod.schedule(self.found, self.settings.max_parallel):
+            if only is not None and only not in wave:
+                continue
+            entries = self.entries()
+            names = (
+                [only]
+                if only is not None
+                else [
+                    n
+                    for n in wave
+                    if units_mod.status_of(entries, n) not in (units_mod.MERGED, units_mod.SUCCEEDED)
+                ]
+            )
+            code = self.batch(names) if names else EXIT_OK
+            if code not in (EXIT_OK, EXIT_FAILED):
+                return code
+            merged = self.merge([only] if only is not None else wave)
+            if merged != EXIT_OK:
+                return merged
+            entries = self.entries()
+            failed = [n for n in wave if units_mod.status_of(entries, n) == units_mod.FAILED]
+            if code == EXIT_FAILED or failed:
+                err(
+                    "the implement stage failed: %s failed; the units that depend on it cannot start"
+                    % (", ".join(failed) or "a unit")
+                )
+                err("run it again with: implement --unit <name>")
+                return self.report(EXIT_FAILED)
+            if only is not None:
+                break
+        return self.report(EXIT_OK)
+
+    def report(self, code: int) -> int:
+        entries = self.entries()
+        rows = {u.name: units_mod.status_of(entries, u.name) for u in self.found}
+        if self.ctx.as_json:
+            emit_json({"workflow": self.workspace.workflow, "units": rows, "events": self.events})
+        else:
+            for name, status in rows.items():
+                out("unit %s: %s" % (name, status))
+            if code == EXIT_OK and all(s == units_mod.MERGED for s in rows.values()):
+                out("next: test")
+        return code
+
+    def brief(self, name: str) -> str:
+        return self.workspace.relative(os.path.join(self.workspace.units_dir, "%s-conflicts.md" % name))
+
+    def resolved(self) -> None:
+        """``--continue``: the conflicted units whose markers are gone (``stage_gate`` checked) are merged."""
+        for name, record in sorted(stage_gate.conflicted_units(self.workspace, self.plan_sha).items()):
+            conflicts = [str(p) for p in (record.get("conflicts") or []) if isinstance(p, str)]
+            units_mod.update(
+                self.workspace,
+                name,
+                {"status": units_mod.MERGED, "merged_at": ws.utcnow(), "resolved_files": conflicts},
+            )
+            self.workspace.record_event("units", "resolved", {"unit": name, "resolved_files": conflicts})
+
+    # -- one batch ---------------------------------------------------------
+
+    def claim(self, names: Sequence[str]) -> "tuple[Optional[int], List[units_run.Claimed]]":
+        """Claim, check and spend every unit of the batch before any starts; the refusal, or the claims.
+
+        The attempts are spent last, once every claim and launch check has
+        passed, so a refused batch leaves the budget as it found it.
+        """
+        workspace, loaded = self.workspace, self.ctx.loaded
+        key = units_mod.pass_key(workspace, "implementer")
+        copies = worktrees.copies_for(workspace.root, self.provider.worktree_files, loaded.project_path)
+        claims: List[units_run.Claimed] = []
+        self.spending = _Spending(self.ctx, "implementer")
+
+        def refused(code: int) -> "tuple[Optional[int], List[units_run.Claimed]]":
+            self.spending.give_back()
+            for claimed in claims:
+                units_run.release(workspace, claimed.name, claimed.previous)
+            return code, []
+
+        for name in names:
+            try:
+                claimed = units_run.claim(
+                    workspace,
+                    self.found,
+                    self.by_name[name],
+                    self.plan_sha,
+                    self.settings.max_parallel,
+                    copies,
+                    checked_copies=self.settings.worktree_files,
+                )
+            except units_run.Refused as exc:
+                err("unit %s: %s" % (name, exc))
+                return refused(EXIT_REFUSED)
+            claims.append(claimed)
+            if claimed.checks_skipped:
+                err(
+                    "note: %s: the environment could not be linked into its worktree; its checks run after "
+                    "the merge" % name
+                )
+            for skipped in claimed.copies_skipped:
+                err(
+                    "note: %s: %s not copied into its worktree (%s)"
+                    % (name, skipped.get("path"), skipped.get("reason"))
+                )
+        # 4d step 3, against each unit's own directory; a refusal removes every worktree just made.
+        for claimed in claims:
+            problems = launch_problems(
+                self.provider, "implementer", MODE_IMPLEMENT, claimed.cwd, _options(self.seat)
+            )
+            if problems:
+                err("refusing to run unit %s: %s" % (claimed.name, "; ".join(problems)))
+                return refused(EXIT_REFUSED)
+        for claimed in claims:
+            spent = self.spending.spend(piece=claimed.name, key=key)
+            if spent is not None:
+                return refused(spent)
+        return None, claims
+
+    def batch(self, names: Sequence[str]) -> int:
+        """Run ``names`` as one batch of unit workers, check it, finish it; 0, 1, 2, 3 or 10."""
+        workspace, store = self.workspace, self.store
+        code, claims = self.claim(names)
+        if code is not None:
+            return code
+        records = self.entries()
+        hooks = stage_runner.repository_hooks(workspace.root)
+        places: List[stage_runner.UnitPlace] = []
+        for claimed in claims:
+            record = records.get(claimed.name) or {}
+            if not record.get("base_tree"):
+                self.spending.give_back()
+                for each in claims:
+                    units_run.release(workspace, each.name, each.previous)
+                return _refuse_lines(["unit %s: its base tree could not be recorded" % claimed.name])
+            links = [str(link) for link in (record.get("links") or [])]
+            places.append(
+                stage_runner.unit_place(
+                    workspace, claimed.name, claimed.cwd, str(record["base_tree"]), links, hooks
+                )
+            )
+        batch = jobs_mod.new_job_id("batch")
+        # Each unit's job id is made, and recorded in the home, before its job's files
+        # exist: what every unit's guard leaves out of its workflow digest.
+        job_ids = {c.name: jobs_mod.new_job_id(_UNIT.job) for c in claims}
+        home_state.record_batch(
+            store,
+            batch,
+            workspace.workflow,
+            [c.name for c in claims],
+            list(job_ids.values()),
+            coordinator_job=self.ctx.job_id or "",
+        )
+        started = self.start(batch, claims, job_ids)
+        timeout = (
+            config_mod.run_timeout(self.ctx.loaded, "implementer").seconds
+            + config_mod.idle_timeout(self.ctx.loaded, MODE_IMPLEMENT).seconds
+            + BATCH_WAIT_SLACK
+        )
+        ended = (
+            jobs_mod.wait_many(
+                workspace,
+                list(started.values()),
+                timeout=timeout,
+                until=lambda _job: home_state.batch_stopped(store, batch) is not None,
+            )
+            if started
+            else []
+        )
+        stopped = self.stopped(batch, claims)
+        if stopped is not None:
+            return _say_stop(stopped)
+        late = [str(job.get("id")) for job in ended if job.get("waited_out")]
+        if late:
+            stage_runner.cancel_batch(workspace, store, batch)
+            err(
+                "units did not end in time (jobs %s): they were cancelled, and nothing was merged"
+                % ", ".join(late)
+            )
+            return EXIT_FAILED
+        stop, results = stage_runner.check_units(workspace, store, batch, places, hooks)
+        if stop is not None:
+            return _say_stop(stop)
+        failed = False
+        for claimed in claims:
+            outcome = home_state.read_unit_outcome(store, batch, claimed.name) or {}
+            ok = outcome.get("status") == "ok"
+            failed = failed or not ok
+            finished = units_run.finish(workspace, claimed.name, ok)
+            changed, result_tree = results.get(claimed.name, ((), ""))
+            self.charge(claimed, batch, outcome, finished.status, changed, result_tree)
+        return EXIT_FAILED if failed else EXIT_OK
+
+    def start(
+        self, batch: str, claims: Sequence[units_run.Claimed], job_ids: Mapping[str, str]
+    ) -> Dict[str, str]:
+        """One ``--stage unit`` job per claim; unit name -> job id (one that could not start is left out)."""
+        argv = [
+            WORKER_COMMAND,
+            STAGE_FLAG,
+            _UNIT.command,
+            "--prompt-file",
+            jobs_mod.PROMPT_FILE,
+            "--job-file",
+            jobs_mod.JOB_FILE,
+        ]
+        started: Dict[str, str] = {}
+        for claimed in claims:
+            args = {"unit": claimed.name, "batch": batch}
+            record = {"stage_run": dict(stage_run_record(self.ctx, _UNIT.command, args), batch=batch)}
+            prompt = json.dumps({"stage": _UNIT.command, "args": args}, sort_keys=True)
+            try:
+                job = jobs_mod.start(
+                    self.workspace,
+                    _UNIT.job,
+                    argv,
+                    prompt=prompt,
+                    unit=claimed.name,
+                    worktree=None if claimed.in_place else claimed.cwd,
+                    cwd=claimed.cwd,
+                    record=record,
+                    job_id=job_ids[claimed.name],
+                )
+            except ValueError as exc:
+                err("unit %s: its worker could not be started: %s" % (claimed.name, exc))
+                continue
+            if job.get("id"):
+                started[claimed.name] = str(job["id"])
+            if job.get("status") == "failed":
+                err("unit %s: its worker could not be started: %s" % (claimed.name, job.get("error")))
+        return started
+
+    def stopped(self, batch: str, claims: Sequence[units_run.Claimed]) -> Optional[Dict[str, Any]]:
+        """The stop the batch ended in, read without git: its flag, the recorded stop, or a unit's outcome."""
+        flag = home_state.batch_stopped(self.store, batch)
+        recorded = home_state.read_stop(self.store) or self.workspace.read_state().get("scope_stop")
+        outcomes = [home_state.read_unit_outcome(self.store, batch, c.name) or {} for c in claims]
+        if flag is None and recorded is None and not any(o.get("status") == "stopped" for o in outcomes):
+            return None
+        stage_runner.cancel_batch(self.workspace, self.store, batch)
+        found = recorded if isinstance(recorded, dict) else flag
+        return (
+            found if isinstance(found, dict) else {"kind": "unknown", "detail": "a unit of the batch stopped"}
+        )
+
+    def charge(
+        self,
+        claimed: units_run.Claimed,
+        batch: str,
+        outcome: Dict[str, Any],
+        status: str,
+        changed: Sequence[str],
+        result_tree: str,
+    ) -> None:
+        """A unit's ``implementer`` event and charge, from the outcome its worker wrote to the home."""
+        summary = outcome.get("run") if isinstance(outcome.get("run"), dict) else {}
+        summary = dict(summary or {"provider": self.seat.get("provider"), "invoked": False})
+        ok = outcome.get("status") == "ok"
+        if not ok and outcome.get("error") and not summary.get("error"):
+            summary["error"] = outcome.get("error")
+        event = stage_runner.charge_writing(
+            self.workspace,
+            self.ctx.loaded,
+            "implementer",
+            summary,
+            "ok" if ok else "failed",
+            {
+                "role": "implementer",
+                "answered": ok,
+                "unit": claimed.name,
+                "batch": batch,
+                "in_place": claimed.in_place,
+                "unit_status": status,
+                "checks_skipped": bool(claimed.checks_skipped or self.settings.unit_tests == "after_merge"),
+                "result_tree": result_tree or None,
+                "changed": list(changed),
+            },
+        )
+        self.events.append(event)
+        if not ok:
+            err("unit %s failed: %s" % (claimed.name, _run_text(summary)))
+
+    # -- merging -----------------------------------------------------------
+
+    def touched_by(self, name: str, paths: Sequence[str]) -> Dict[str, List[str]]:
+        """Each earlier-merged unit that changed one of ``paths``, and those (1.x ``units merge``)."""
+        touched: Dict[str, List[str]] = {}
+        entries = self.entries()
+        for unit in self.found:
+            entry = entries.get(unit.name) or {}
+            base, result = entry.get("base_tree"), entry.get("result_tree")
+            if unit.name == name or entry.get("status") != units_mod.MERGED or not base or not result:
+                continue
+            excludes = worktrees.excludes(self.workspace, [str(link) for link in (entry.get("links") or [])])
+            try:
+                changed = units_merge.changed_paths(self.workspace.root, str(base), str(result), excludes)
+            except units_merge.MergeError:
+                continue
+            shared = [path for path in paths if path in changed]
+            if shared:
+                touched[unit.name] = shared
+        return touched
+
+    def merge(self, names: Sequence[str]) -> int:
+        """Merge every finished, unmerged unit of ``names`` into the working tree, in order; 0, 1 or 7."""
+        workspace = self.workspace
+        for name in names:
+            record = self.entries().get(name) or {}
+            if record.get("status") != units_mod.SUCCEEDED:
+                continue
+            base, result = record.get("base_tree"), record.get("result_tree")
+            excludes = worktrees.excludes(workspace, [str(link) for link in (record.get("links") or [])])
+            try:
+                results = units_merge.plan_merge(workspace.root, name, str(base), str(result), excludes)
+                units_merge.apply(workspace, name, results)
+            except (units_merge.MergeError, atomic_file.Raced, OSError) as exc:
+                err("could not merge %s: %s" % (name, exc))
+                return EXIT_FAILED
+            outside = units_merge.outside_files(self.by_name[name].files, [entry.path for entry in results])
+            conflicts = [entry for entry in results if entry.action == units_merge.CONFLICT]
+            if conflicts:
+                paths = [entry.path for entry in conflicts]
+                units_merge.write_brief(
+                    workspace, name, conflicts, self.plan_text, self.touched_by(name, paths)
+                )
+                units_mod.update(
+                    workspace,
+                    name,
+                    {
+                        "status": units_mod.CONFLICTED,
+                        "conflicts": paths,
+                        "conflict_files": units_merge.conflict_files(workspace.root, conflicts),
+                        "outside_files": outside,
+                    },
+                )
+                workspace.record_event("units", "conflicted", {"unit": name, "conflicts": paths})
+                err("%s conflicts in %d file(s): %s" % (name, len(paths), ", ".join(paths)))
+                err("resolve them with the brief %s, then run: implement --continue" % self.brief(name))
+                self.report(EXIT_CONFLICTS)
+                return EXIT_CONFLICTS
+            units_mod.update(
+                workspace,
+                name,
+                {
+                    "status": units_mod.MERGED,
+                    "merged_at": ws.utcnow(),
+                    "conflicts": [],
+                    "outside_files": outside,
+                },
+            )
+            workspace.record_event("units", "merged", {"unit": name, "files": len(results)})
+            for path in outside:
+                err("note: %s changed %s, outside its files" % (name, path))
+        return EXIT_OK
+
+
+def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = "") -> int:
+    """``__worker --stage unit``: one unit of ``implement``'s batch, guarded; its outcome in the home.
+
+    Run only by a stage worker the coordinator started (``detach`` is never
+    true). Reads the claim the coordinator recorded, runs the implementer on
+    the unit's header and the plan in the unit's directory, and writes how it
+    ended -- ok, failed, refused or stopped, with the run's cost -- to
+    ``home_state.write_unit_outcome``: never to the workflow directory, which
+    every other unit of the batch is checking. Exit 0, 1, 2 or 10.
+    """
+    args = {"unit": unit, "batch": batch}
+    cast = cast_and_gate(ctx, "unit", args)
+    if isinstance(cast, int):
+        return cast
+    workspace, store = ctx.workspace, _store(ctx)
+
+    def ended(outcome: Dict[str, Any], code: int) -> int:
+        home_state.write_unit_outcome(store, batch, unit, dict(outcome, unit=unit, batch=batch))
+        return code
+
+    plan_text, plan_sha = approval_mod.read_plan(workspace)
+    try:
+        spec = next((u for u in units_mod.parse(plan_text) if u.name == unit), None)
+    except units_mod.UnitsError as exc:
+        spec, problem = None, str(exc)
+    else:
+        problem = "the plan has no unit %s" % unit
+    record = units_mod.records(units_mod.load_state(workspace), plan_sha).get(unit) or {}
+    if spec is None or record.get("status") != units_mod.RUNNING:
+        message = problem if spec is None else "unit %s is not claimed for this batch" % unit
+        err(message)
+        return ended({"status": "refused", "error": message}, EXIT_REFUSED)
+    in_place = bool(record.get("in_place"))
+    cwd = workspace.root if in_place else str(record.get("worktree") or "")
+    links = [str(link) for link in (record.get("links") or [])]
+    seat, provider = _seat(cast, "implement")
+    settings = ctx.loaded.implementation_settings()
+    header = units_mod.header(spec, plan_text, bool(record.get("checks_skipped")), settings.unit_tests)
+    launch = _launcher(ctx, seat, provider, "implementer", implementer_prompt(ctx, plan_text, header), cwd)
+    try:
+        found = stage_runner.guarded(
+            workspace,
+            store,
+            "unit",
+            cwd,
+            launch,
+            stage=_UNIT.job,
+            batch=batch,
+            links=links,
+            provider=provider,
+            role="implementer",
+            options=_options(seat),
+            job=ctx.job_id,
+        )
+    except stage_runner.GuardError as exc:
+        err("not running unit %s: %s" % (unit, exc))
+        return ended({"status": "refused", "error": str(exc)}, EXIT_REFUSED)
+    stop = found.stop if found.stop is not None else found.elsewhere
+    if stop is not None:
+        _say_stop(stop)
+        return ended({"status": "stopped", "stop": {"kind": stop.get("kind")}}, EXIT_SCOPE_STOP)
+    result: RunResult = found.value
+    summary = stage_runner.run_summary(seat, result)
+    status = "ok" if result.ok else "failed"
+    out("unit %s: %s" % (unit, status))
+    return ended(
+        {"status": status, "base_tree": found.base_tree, "run": summary},
+        EXIT_OK if result.ok else EXIT_FAILED,
+    )
+
+
+# --------------------------------------------------------------------------- fix
+
+
+def fix(ctx: Context, detach: bool = False) -> int:
+    """``fix [--detach]``: run the fixer on the accepted findings in ``fix-r<N>``, then bring the change back.
+
+    Exit 0; 1 when the run or the apply failed; 2 refused; 3 the fixer's
+    budget spent; 7 the change conflicts with the main tree (the worktree is
+    kept, the brief written); 10 a scope stop (the worktree is kept).
+    """
+    cast = cast_and_gate(ctx, "fix")
+    if isinstance(cast, int):
+        return cast
+    seat, provider = _seat(cast, "fix")
+    problems = platform_problems(provider, "fixer", seat)
+    if problems:
+        return _refuse_lines(["refusing to fix: %s" % p for p in problems])
+    if detach:
+        return detach_stage(ctx, "fix", {})
+    workspace, store = ctx.workspace, _store(ctx)
+    data = stage_gate.code_report(workspace)
+    iteration = int(data.get("iteration") or 0) or 1
+    name = "fix-r%d" % iteration
+    try:
+        made = worktrees.create(workspace, name)
+    except (worktrees.WorktreeError, OSError) as exc:
+        return _refuse_lines(["no worktree could be made for the fix: %s" % exc])
+    tree = str(made["worktree"])
+    links = [str(link) for link in (made.get("links") or [])]
+    problems = launch_problems(provider, "fixer", MODE_IMPLEMENT, tree, _options(seat))
+    if problems:
+        worktrees.remove(workspace.root, made, name)
+        return _refuse_lines(["refusing to fix: %s" % p for p in problems])
+    spending = _Spending(ctx, "review_fixer")
+    spent = spending.spend()
+    if spent is not None:
+        worktrees.remove(workspace.root, made, name)
+        return spent
+    launch = _launcher(ctx, seat, provider, "fixer", fixer_prompt(ctx, data), tree)
+    try:
+        found = stage_runner.guarded(
+            workspace,
+            store,
+            "fix",
+            tree,
+            launch,
+            stage=_FIX.job,
+            links=links,
+            provider=provider,
+            role="fixer",
+            options=_options(seat),
+            job=ctx.job_id,
+        )
+    except stage_runner.GuardError as exc:
+        spending.give_back()
+        worktrees.remove(workspace.root, made, name)
+        return _refuse_lines(["not running the fixer: %s" % exc])
+    if found.stop is not None:
+        err("the fixer's worktree is kept as it is: %s" % tree)
+        return _say_stop(found.stop)
+    result: RunResult = found.value
+    summary = stage_runner.run_summary(seat, result)
+    fields: Dict[str, Any] = {
+        "role": "fixer",
+        "iteration": iteration,
+        "findings": [str(f.get("id")) for f in review.accepted_findings(data)],
+        "worktree": name,
+        "base_tree": found.base_tree,
+        "result_tree": found.result_tree or None,
+        "changed": list(found.changed),
+        "answered": bool(result.ok and found.changed),
+    }
+    if not result.ok:
+        worktrees.remove(workspace.root, made, name)
+        stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "failed", fields)
+        err("the fixer failed: %s" % _run_text(summary))
+        return EXIT_FAILED
+    code, conflicts = _apply_fix(ctx, name, found, links)
+    if code == EXIT_FAILED:
+        fields.update(answered=False, worktree_kept=tree)
+        stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "failed", fields)
+        err("the fixer's worktree is kept: %s" % tree)
+        return EXIT_FAILED
+    if conflicts:
+        fields.update(conflicts=conflicts, worktree_kept=tree, brief=_fix_brief(workspace, name))
+    else:
+        worktrees.remove(workspace.root, made, name)
+    event = stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "ok", fields)
+    if ctx.as_json:
+        emit_json(dict(event, workflow=workspace.workflow))
+    else:
+        out(
+            "fixer ok: %d file(s) changed (%s)"
+            % (len(found.changed), ", ".join(fields["findings"]) or "no finding")
+        )
+        for path in found.changed:
+            out("  %s" % path)
+    if conflicts:
+        err(
+            "the fix conflicts with the working tree in %d file(s): %s"
+            % (len(conflicts), ", ".join(conflicts))
+        )
+        err("resolve them with the brief %s, then run: test" % fields["brief"])
+        err("the fixer's worktree is kept until then: %s" % tree)
+        return EXIT_CONFLICTS
+    if not ctx.as_json:
+        out("next: test")
+    return EXIT_OK
+
+
+def _fix_brief(workspace: ws.Workspace, name: str) -> str:
+    return workspace.relative(os.path.join(workspace.units_dir, "%s-conflicts.md" % name))
+
+
+def _apply_fix(
+    ctx: Context, name: str, found: stage_runner.Guarded, links: Sequence[str]
+) -> "tuple[int, List[str]]":
+    """Bring the fixer's change from its worktree into the main tree; the exit, and the conflicting paths."""
+    workspace = ctx.workspace
+    excludes = worktrees.excludes(workspace, list(links))
+    try:
+        results = units_merge.plan_merge(workspace.root, name, found.base_tree, found.result_tree, excludes)
+        units_merge.apply(workspace, name, results)
+    except (units_merge.MergeError, atomic_file.Raced, OSError) as exc:
+        err("could not apply the fix to the working tree: %s" % exc)
+        return EXIT_FAILED, []
+    conflicts = [entry for entry in results if entry.action == units_merge.CONFLICT]
+    if conflicts:
+        plan_text, _ = approval_mod.read_plan(workspace)
+        units_merge.write_brief(workspace, name, conflicts, plan_text, {})
+    return EXIT_OK, [entry.path for entry in conflicts]
+
+
+# --------------------------------------------------------------------------- detaching
+
+
+def _implement_job(ctx: Context, detach: bool = False, **args: Any) -> int:
+    """``implement`` as a stage worker runs it: ``continue`` is the job's key, and no Python name."""
+    return implement(ctx, detach, unit=args.get("unit") or None, resume=bool(args.get("continue")))
+
+
+#: The handler of each ``stage_gate`` row of this module that ``--detach`` can run.
+_HANDLERS: Dict[str, Callable[..., int]] = {
+    "implement": _implement_job,
+    "unit": unit_job,
+    "test": test,
+    "fix": fix,
+}
+
+#: This module's ``pipeline.DETACHED`` rows (``stage_worker.detachable`` merges them).
+DETACHABLE: Dict[str, "tuple[str, Callable[..., int]]"] = {
+    command: (str(row.gate), _HANDLERS[str(row.gate)])
+    for command, row in pipeline.DETACHED.items()
+    if row.gate in _HANDLERS
+}

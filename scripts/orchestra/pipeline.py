@@ -42,8 +42,12 @@ class Stage(NamedTuple):
         return self.command.replace(" ", "-")
 
 
-#: Every stage, in pipeline order. The code half (PR 2) fills the gate rows of
-#: ``implement``, ``review`` and ``fix``; their seats are cast at ``start`` already.
+#: Every stage, in pipeline order. ``test`` runs no seat: its event is ``test``,
+#: or ``re-test`` after a fix (``stages_build.test``). ``unit`` is no command
+#: a human types: it is the stage worker one work unit of ``implement`` runs
+#: in (``__worker --stage unit``), on the implement seat, and its own gate row
+#: so the worker asks ``stage_gate`` again before it runs. ``accept``, ``stop
+#: clear`` and ``design approve`` are human gates.
 TABLE: Tuple[Stage, ...] = (
     Stage("start", "start", None, None, "start"),
     Stage("questions ask", "questions_ask", "questions", "questioner", "architect_questions", True),
@@ -53,10 +57,18 @@ TABLE: Tuple[Stage, ...] = (
     Stage("design review", "design_review", "design_review", "design_reviewer", "design_review", True),
     Stage("triage --design", "triage_design", None, None, None),
     Stage("design approve", "design_approve", None, None, "design_approval"),
-    Stage("implement", None, "implement", "implementer", "implementer"),
-    Stage("review", None, "review", "code_reviewer", "review"),
-    Stage("fix", None, "fix", "fixer", "review_fixer"),
+    Stage("implement", "implement", "implement", "implementer", "implementer", True),
+    Stage("unit", "unit", None, None, None, True),
+    Stage("test", "test", None, None, "test", True),
+    Stage("review", "review", "review", "code_reviewer", "review", True),
+    Stage("triage", "triage", None, None, None),
+    Stage("fix", "fix", "fix", "fixer", "review_fixer", True),
+    Stage("accept", "accept", None, None, "workflow_acceptance"),
+    Stage("stop clear", "stop_clear", None, None, None),
 )
+
+#: The stages that are no command of the parser: run only by a stage worker.
+WORKER_ONLY: Tuple[str, ...] = ("unit",)
 
 #: The rows ``stage_gate.check`` knows.
 GATES: Tuple[str, ...] = tuple(s.gate for s in TABLE if s.gate)

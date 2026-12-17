@@ -1,0 +1,18 @@
+# Plan: a glad greeting
+
+## Goal
+`greet(name)` ends its greeting with an exclamation mark.
+
+## Proposed Change
+Append "!" to the text `greet` returns, and update its test.
+
+## Files to Modify
+- `lib.py`
+- `test_lib.py`
+
+## Implementation Steps
+1. Return `"Hello " + name + "!"` from `greet`.
+2. Expect `"Hello Ada!"` in `test_lib.py`.
+
+## Test Strategy
+`python -m unittest` in the repository's top.

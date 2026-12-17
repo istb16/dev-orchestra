@@ -28,6 +28,17 @@ The mock declares the push guard's sandbox and allows every option, so a
 writing role reaches it; it starts no process, and ``verified`` never clears
 it, so a writing role runs on it only under ``verified.probing()``.
 
+Edits, for the tests of 2.0's guarded writing runs: a run launched with a
+role, inside ``verified.probing()`` only, reads ``<role>.edits.json`` from
+``$DEV_ORCHESTRA2_MOCK_DIR`` -- ``{"files": {path: text}, "commit": bool,
+"touch": [paths]}`` -- and does to ``cwd`` what a writing role could: writes
+each file, touches each path (appending nothing, then setting its times), and
+with ``commit`` commits everything. Probing is a context of this process
+that no variable and no argument can set, so the knob cannot reach a run
+outside a test that asked for it. Each path must stay inside ``cwd`` once
+resolved, through no link; one that does not is refused (``MockEditError``)
+before anything is written.
+
 ``$DEV_ORCHESTRA2_MOCK_ACTIVITY`` is the tool lines a run reports to the
 installed activity sink, ``|``-separated; ``<marker>=>line`` reports a line
 only from a run whose prompt contains the marker.
@@ -42,7 +53,8 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Sequence
 
-from .. import activity, push_guard
+from .. import activity, push_guard, verified
+from .. import workspace as ws
 from ..clocks import Stopwatch
 from ..execution import EXIT_IDLE_STALL
 from .base import ModelCandidate, ModelResolutionError, Provider, ResolvedModel, RunResult, Usage
@@ -196,6 +208,8 @@ class MockProvider(Provider):
                 False, 1, "", "mock failure", command, duration, resolved, suspended=suspended, **session
             )
         response = _canned_response(mode, role)
+        if role and verified.is_probing():
+            _apply_edits(role, cwd)
         return RunResult(
             True,
             0,
@@ -354,6 +368,100 @@ def _should_fail(prompt: str) -> bool:
     if marker in ("1", "true", "all"):
         return True
     return marker in prompt
+
+
+class MockEditError(RuntimeError):
+    """An edits file that asks for a path outside the run's directory, or is malformed."""
+
+
+#: The identity a mock commit is made with, given on the command line so no
+#: configuration of the test machine is read or needed.
+_COMMIT_IDENTITY = (
+    "-c",
+    "user.name=mock",
+    "-c",
+    "user.email=mock@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+)
+
+
+def _edits(role: str) -> Optional[Dict[str, Any]]:
+    """``<role>.edits.json`` from ``$DEV_ORCHESTRA2_MOCK_DIR``, or None when there is none."""
+    directory = os.environ.get("DEV_ORCHESTRA2_MOCK_DIR")
+    if not directory:
+        return None
+    path = os.path.join(directory, "%s.edits.json" % role)
+    if not os.path.isfile(path):
+        return None
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise MockEditError("%s is not a JSON object" % path)
+    return data
+
+
+def edit_target(cwd: str, relative: Any) -> str:
+    """The absolute path ``relative`` names inside ``cwd``; ``MockEditError`` when it leaves it.
+
+    Refused: anything but a non-empty relative path; a ``..`` step; a step
+    that is a link (a symlink, or a junction ``realpath`` sees through); and
+    a path that, resolved, is not under ``normcase(realpath(cwd))`` -- the
+    comparison is case-folded where the filesystem is, so a case variant of
+    a directory outside ``cwd`` does not pass as inside it.
+    """
+    if not isinstance(relative, str) or not relative.strip():
+        raise MockEditError("an edit names no path: %r" % (relative,))
+    drive, _rest = os.path.splitdrive(relative)
+    # A leading separator is refused on its own: Windows counts "\x" as
+    # relative to the current drive, and Python 3.13 no longer calls it absolute.
+    if drive or os.path.isabs(relative) or relative.startswith(("/", "\\")):
+        raise MockEditError("an edit names an absolute path: %s" % relative)
+    parts = [p for p in relative.replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or ".." in parts:
+        raise MockEditError("an edit leaves the run's directory: %s" % relative)
+    base = os.path.normcase(os.path.realpath(cwd))
+    current = os.path.abspath(cwd)
+    for part in parts:
+        current = os.path.join(current, part)
+        if os.path.islink(current) or (
+            os.path.lexists(current)
+            and os.path.normcase(os.path.realpath(current))
+            != os.path.normcase(os.path.join(os.path.realpath(os.path.dirname(current)), part))
+        ):
+            raise MockEditError("an edit goes through a link: %s" % relative)
+    resolved = os.path.normcase(os.path.realpath(current))
+    if not resolved.startswith(base + os.sep):
+        raise MockEditError("an edit leaves the run's directory: %s" % relative)
+    return current
+
+
+def _apply_edits(role: str, cwd: str) -> None:
+    """Do what ``<role>.edits.json`` asks to ``cwd``: every path is checked before any is written."""
+    data = _edits(role)
+    if data is None:
+        return
+    files = data.get("files") or {}
+    touch = data.get("touch") or []
+    if not isinstance(files, dict) or not isinstance(touch, list):
+        raise MockEditError("an edits file's files must be an object and its touch a list")
+    writes = [(edit_target(cwd, path), text) for path, text in files.items()]
+    touches = [edit_target(cwd, path) for path in touch]
+    for _target, text in writes:
+        if not isinstance(text, str):
+            raise MockEditError("the text of an edit must be a string")
+    for target, text in writes:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    for target in touches:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "a", encoding="utf-8"):
+            pass
+        os.utime(target)
+    if data.get("commit"):
+        ws.git(["add", "-A"], cwd)
+        ws.git([*_COMMIT_IDENTITY, "commit", "-q", "--no-verify", "-m", "mock %s" % role], cwd)
 
 
 def _canned_response(mode: str, role: Optional[str] = None) -> str:

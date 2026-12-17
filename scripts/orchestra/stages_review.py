@@ -1,0 +1,425 @@
+"""The code review half of the 2.0 pipeline: ``review``, its ``triage``, and ``accept``.
+
+1.x ran a code round when the orchestrator judged one was due (``review
+run``), on a snapshot it may have taken earlier (``review snapshot``), with a
+panel the configuration's gates, trims and conditions decided. 2.0 makes it
+one command whose order is ``stage_gate``'s:
+
+- ``review`` is refused unless the last test passed on the current tree
+  (``review_tests.tested_status``), the previous round is fully triaged, and
+  the round is within ``review_loop.round_cap`` and the runtime budget -- all
+  ``stage_gate``'s, which hands this module the round it counted
+  (``stage_gate.CodeRound``). The snapshot is then always taken afresh with
+  ``tested=True``, so ``tested_tree`` -- the tree ``acceptance`` compares the
+  accepted tree with -- is kept whatever ``review.incremental_rounds`` says;
+  a change over ``review.context.max_chars`` is refused with 3 once it is
+  measured. The cast's review seats run through the fan-out (each launched
+  as ``code_reviewer`` with its preamble) and the round is consolidated as
+  1.x consolidated one. The panel is exactly the cast's seats: no gate, no
+  trim, no ``when``; the one seat left out is the ``tests`` perspective on a
+  change that is documentation only, and the round's event records it.
+- ``triage`` records the conductor's decision on a code finding, through the
+  report's lock (``review.set_triage``), as 1.x ``review triage`` did:
+  ``accepted`` needs a note, a pre-existing ``P`` note is no finding, and
+  there is no ``deferred``.
+- ``accept --note`` records the human's acceptance of the working tree
+  (``acceptance.record``, with ``confirmed_by: human``, the note verbatim and
+  the host session), its digest pinned in the 2.0 home under the state lock
+  before ``state.json`` is written. It is a human gate (T2 plan, 4c), and is
+  refused unless the code final pass and the trees allow it
+  (``stage_gate.AcceptView``). A cast that lost review diversity is said on
+  stderr.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from . import acceptance as acceptance_mod
+from . import cast as cast_mod
+from . import config as config_mod
+from . import context as context_mod
+from . import home_state, host, instructions, pipeline, review, stage_gate, stage_runner
+from . import ledger as ledger_mod
+from . import optimization as opt_mod
+from . import workspace as ws
+from .console import emit_json, err, out
+from .providers import MODE_REVIEW
+from .review_decisions import render_code_decisions
+from .stage_context import Context, cast_and_checked, cast_and_gate
+from .stage_context import store_of as _store
+from .stages_design import detach_stage
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_REFUSED = stage_gate.EXIT_REFUSED
+
+#: The perspective a documentation-only change does not need (``optimization``'s ``test`` rule).
+TESTS_PERSPECTIVE = "tests"
+
+#: The note ``review`` prints when ``review.whole_change_recheck`` took the whole change.
+RECHECK_NOTE = "note: snapshot scope: whole change (review.whole_change_recheck)"
+
+
+def _book(ctx: Context) -> ledger_mod.Ledger:
+    return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
+
+
+def docs_only_reason(meta: Dict[str, Any]) -> str:
+    """Why the ``tests`` seat sits this snapshot out, or "" when it runs.
+
+    Only for a change every touched path of which is documentation
+    (``optimization.is_doc``), read off the snapshot's ``changed_paths`` --
+    the reviewed files, and the names renames came from and withheld files.
+    A snapshot whose ``changed_paths`` names anything ``files`` does not (a
+    rename, a withheld file) keeps the seat: what moved or was hidden may be
+    code, and the seat is cheap beside a missed test.
+    """
+    files = [str(p) for p in meta.get("files") or []]
+    changed = [str(p) for p in meta.get("changed_paths") or []]
+    if not files or set(changed) != set(files):
+        return ""
+    needed, reason = opt_mod.rule_answer("test", "code", opt_mod.code_evidence(changed, files), {})
+    return "" if needed else reason
+
+
+def panel(cast: Dict[str, Any], meta: Dict[str, Any]) -> "tuple[List[Dict[str, Any]], List[Dict[str, Any]]]":
+    """The round's reviewers -- every review seat of the cast -- and the ones left out, each with why."""
+    reviewers = stage_runner.reviewers_for(cast, "review")
+    reason = docs_only_reason(meta)
+    running: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
+    seats = cast_mod.seats(cast, "review")
+    for reviewer, seat in zip(reviewers, seats, strict=True):
+        if reason and seat.get("name") == TESTS_PERSPECTIVE:
+            skipped.append({"id": reviewer.get("id"), "skipped": "docs-only", "reason": reason})
+            continue
+        running.append(reviewer)
+    return running, skipped
+
+
+def _consolidate(
+    workspace: ws.Workspace,
+    runs: Sequence[review.ReviewerRun],
+    reviewers: Sequence[Dict[str, Any]],
+    iteration: int,
+    lineage: str,
+    round_id: Optional[str],
+    blocking: Sequence[str],
+) -> "tuple[Dict[str, Any], List[str]]":
+    """The round's report from the seats that ran, saved under its lock (1.x ``_consolidate_round``).
+
+    Every seat that runs runs every round on a fresh snapshot, so the round's
+    own runs are the whole reviewer table: there is nothing of an earlier one
+    to keep. A seat left out reads no report, so an old one is not rebuilt in.
+    """
+    ids = [str(r.get("id")) for r in reviewers]
+    findings, stale = review.read_reports(workspace, ids, review.current_snapshot_stamp(workspace))
+    run_dicts = [run.to_dict() for run in runs]
+
+    def rebuilt(_previous: Dict[str, Any]) -> Dict[str, Any]:
+        return review.build_consolidation(
+            workspace, run_dicts, findings, iteration, lineage, completed_round=round_id, blocking=blocking
+        )
+
+    return review.update_consolidation(workspace, rebuilt) or {}, stale
+
+
+def _reviewer_line(run: review.ReviewerRun) -> str:
+    mark = "ok" if run.status == "ok" else ("PARTIAL" if run.status == "partial" else "FAILED")
+    return "%-7s %-24s %-8s %-18s %s" % (
+        mark,
+        run.reviewer.get("id"),
+        run.reviewer.get("provider"),
+        run.model_display or "?",
+        run.error or "%d finding(s)" % run.findings,
+    )
+
+
+def review_round(ctx: Context, detach: bool = False) -> int:
+    """``review [--detach]``: one code round over the tested tree, by the cast's review seats.
+
+    Exit 0 when at least one seat came back with a review; 1 when every seat
+    failed or was partial; 2 refused; 3 at the round cap, with the runtime
+    budget spent (both ``stage_gate``'s) or over ``max_chars`` (measured on
+    the snapshot, so after it is taken).
+    """
+    checked = cast_and_checked(ctx, "review")
+    if isinstance(checked, int):
+        return checked
+    cast, planned = checked
+    if detach:
+        return detach_stage(ctx, "review", {})
+    if not isinstance(planned, stage_gate.CodeRound):  # evaluate's review row returns one
+        err("the gate returned no code round to run")
+        return EXIT_REFUSED
+    workspace, loaded = ctx.workspace, ctx.loaded
+    settings = loaded.review_settings()
+    context_settings = dict(loaded.context_settings())
+    book = _book(ctx)
+    book.clear_stalls()
+    try:
+        meta = review.create_snapshot(
+            workspace,
+            None,
+            exclude=settings.get("exclude"),
+            incremental=planned.incremental,
+            surrounding=context_mod.surrounding_mode(context_settings.get("surrounding")),
+            watched=instructions.watched_paths(loaded),
+            recheck=planned.recheck,
+            tested=True,
+        )
+    except review.ReviewError as exc:
+        err(str(exc))
+        return EXIT_REFUSED
+    if planned.recheck:
+        err(RECHECK_NOTE)
+    max_chars = int(context_settings.get("max_chars") or 0)
+    inline_chars = int(context_settings.get("inline_chars") or 0)
+    change_chars = review.snapshot_chars(workspace)
+    adoption = context_mod.adopt(
+        workspace,
+        meta,
+        context_settings.get("surrounding"),
+        context_settings.get("surrounding_chars"),
+        change_chars,
+        max_chars,
+        inline_chars,
+        review.delivery_of(change_chars, inline_chars),
+    )
+    budget_chars = change_chars + adoption.context_chars
+    if review.over_context(budget_chars, max_chars):
+        for line in review.over_budget_note(
+            budget_chars, max_chars, change_chars, inline_chars, design=False
+        ):
+            err(line)
+        return ledger_mod.EXIT_BUDGET_EXHAUSTED
+    reviewers, skipped = panel(cast, meta)
+    iteration, lineage = planned.iteration, planned.lineage
+    max_findings = opt_mod.findings_cap(loaded.optimization_settings(), settings)
+    timeout = config_mod.review_timeout(loaded).seconds
+    blocks, notes = instructions.for_panel(loaded, reviewers, design=False)
+    for line in notes:
+        err(line)
+
+    def instructions_for(reviewer: Dict[str, Any]) -> str:
+        return blocks.get(str(reviewer.get("id")), "")
+
+    token = stage_runner.begin(
+        workspace,
+        loaded,
+        "review",
+        {"iteration": iteration, "reviewers": [str(r.get("id")) for r in reviewers]},
+        timeout,
+    )
+    options = review.FanoutOptions(
+        parallel=bool(settings.get("parallel", True)),
+        timeout=timeout,
+        idle_timeout=config_mod.idle_timeout(loaded, MODE_REVIEW).seconds,
+        max_findings=max_findings,
+        budget_chars=budget_chars,
+        inline_chars=inline_chars,
+        surrounding=adoption,
+        instructions_for=instructions_for,
+        # Once per round: every seat is handed the same premises.
+        decisions=render_code_decisions(workspace, lineage, meta),
+    )
+    try:
+        runs = stage_runner.run_reviewers(workspace, _store(ctx), "review", reviewers, options)
+    except review.ReviewError as exc:
+        book.end(token, "failed", {"error": str(exc), "iteration": iteration, "reviewers": []})
+        err(str(exc))
+        return EXIT_REFUSED
+    round_id = meta.get("round_id")
+    data, stale = _consolidate(
+        workspace, runs, reviewers, iteration, lineage, round_id, loaded.blocking_severities()
+    )
+    signature = review.findings_signature(data)
+    # With review.whole_change_recheck on, a clean whole-change round after a
+    # clean fix-only one is the loop closing, not a fix that changed nothing.
+    closing = loaded.whole_change_recheck() and signature == review.NO_FINDINGS_SIGNATURE
+    repeats = book.register_signature("review", signature, repeatable=not closing)
+    counts = data.get("counts") if isinstance(data.get("counts"), dict) else {}
+    stage_runner.finish_reviews(
+        workspace,
+        loaded,
+        "review",
+        runs,
+        {
+            "iteration": iteration,
+            "round_id": round_id or "",
+            "findings": (counts or {}).get("findings_total"),
+            "identical_rounds": repeats,
+            "skipped": skipped,
+            "tested_tree": meta.get("tested_tree"),
+            "scope": meta.get("scope"),
+        },
+        token=token,
+    )
+    for run in runs:
+        for warning in run.warnings:
+            err("warning: reviewer %s: %s" % (run.reviewer.get("id"), warning))
+    for entry in skipped:
+        err("note: %s sat this round out (%s): %s" % (entry["id"], entry["skipped"], entry["reason"]))
+    for reviewer_id in stale:
+        err("note: %s has no report for this snapshot; its earlier report was ignored" % reviewer_id)
+    if repeats > 1:
+        err(
+            "note: round %d produced the same findings as the previous round -- the last fix changed "
+            "nothing that the reviewers can see." % iteration
+        )
+    return _print_round(ctx, runs, data, iteration, planned.cap, skipped)
+
+
+def _print_round(
+    ctx: Context,
+    runs: Sequence[review.ReviewerRun],
+    data: Dict[str, Any],
+    iteration: int,
+    cap: int,
+    skipped: Sequence[Dict[str, Any]],
+) -> int:
+    ok, failed, partial = review.summarise_runs(runs)
+    findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
+    workspace = ctx.workspace
+    if ctx.as_json:
+        emit_json(
+            {
+                "ok": ok,
+                "failed": failed,
+                "partial": partial,
+                "iteration": iteration,
+                "max_iterations": cap,
+                "reviewers": [run.to_dict() for run in runs],
+                "skipped": list(skipped),
+                "findings": [f.get("id") for f in findings],
+                "counts": data.get("counts"),
+                "workflow": workspace.workflow,
+            }
+        )
+    else:
+        for run in runs:
+            out(_reviewer_line(run))
+        out("")
+        line = "%d successful, %d failed" % (ok, failed)
+        if partial:
+            line += ", %d partial (change handed over as a file)" % partial
+        out(line)
+        out(
+            "round %d of %d; findings: %s"
+            % (iteration, cap, ", ".join(str(f.get("id")) for f in findings) or "none")
+        )
+        out("Consolidated: %s" % workspace.relative(workspace.consolidated_md_path))
+        if findings:
+            out("next: triage <ID> --status accepted|rejected|duplicate|needs-investigation [--note T]")
+    if ok == 0 and (failed or partial):
+        return EXIT_FAILED
+    return EXIT_OK
+
+
+def triage(ctx: Context, ids: Sequence[str], status: str, note: Optional[str]) -> int:
+    """``triage ID… --status S [--note T]``: the conductor's decision on code findings."""
+    args = {"ids": list(ids), "status": status, "note": note}
+    cast = cast_and_gate(ctx, "triage", args)
+    if isinstance(cast, int):
+        return cast
+
+    def change(data: Dict[str, Any]) -> Dict[str, Any]:
+        for finding_id in ids:
+            review.set_triage(data, finding_id, status, note or "")
+        return data
+
+    try:
+        review.update_consolidation(ctx.workspace, change)
+    except review.ReviewError as exc:
+        err(str(exc))
+        return EXIT_REFUSED
+    out("%s: %s%s" % (", ".join(ids), status, " (%s)" % note if note else ""))
+    return EXIT_OK
+
+
+def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
+    """``accept --note "<human's words>"``: record the human's acceptance of the working tree.
+
+    Every refusal is ``stage_gate``'s (the human-gate checks first), and so
+    are the tree and the two relations recorded (``stage_gate.AcceptView``).
+    The record's digest is pinned in the 2.0 home by ``acceptance.record``'s
+    ``pin``, under the state lock and before ``state.json`` is written, as
+    ``design approve`` pins the approval.
+    """
+    checked = cast_and_checked(ctx, "accept", {"note": note}, env)
+    if isinstance(checked, int):
+        return checked
+    cast, view = checked
+    if not isinstance(view, stage_gate.AcceptView):  # evaluate's accept row returns one
+        err("the gate returned nothing to accept")
+        return EXIT_REFUSED
+    workspace, store = ctx.workspace, _store(ctx)
+
+    def pin(entry: Dict[str, Any]) -> None:
+        try:
+            home_state.record_gate(store, workspace.workflow, acceptance_mod.STAGE, entry)
+        except OSError as exc:
+            raise home_state.HomeStateError(str(exc)) from exc
+
+    try:
+        entry, previous = acceptance_mod.record(
+            workspace,
+            view.tree,
+            acceptance_mod.head_commit(workspace.root),
+            note,
+            view.reviewed,
+            view.tested,
+            confirmed_by="human",
+            session=host.session_id(),
+            pin=pin,
+        )
+    except acceptance_mod.AcceptanceError as exc:
+        err(str(exc))
+        return EXIT_REFUSED
+    except home_state.HomeStateError as exc:
+        err("not recording an acceptance: its digest could not be pinned in the 2.0 home (%s)" % exc)
+        return EXIT_REFUSED
+    # 1.x ``workflow accept``'s output, unchanged: what was replaced, then the two relations.
+    replaced = (
+        {"tree": previous.get("tree"), "accepted_at": previous.get("accepted_at")} if previous else None
+    )
+    if ctx.as_json:
+        emit_json(dict(entry, workflow=workspace.workflow, replaced=replaced))
+    else:
+        out("accepted tree %s for workflow %s" % (view.tree[:12], workspace.workflow))
+        if replaced:
+            out(
+                "replaces the acceptance of tree %s at %s"
+                % (str(replaced["tree"] or "")[:12], replaced["accepted_at"] or "an unrecorded time")
+            )
+        out(
+            "Reviewed: %s"
+            % acceptance_mod.relation_text(
+                view.reviewed, acceptance_mod.REVIEWED_SUBJECT, acceptance_mod.REVIEWED_UNKNOWN
+            )
+        )
+        out(
+            "Tested: %s"
+            % acceptance_mod.relation_text(
+                view.tested, acceptance_mod.TESTED_SUBJECT, acceptance_mod.TESTED_UNKNOWN
+            )
+        )
+    if view.final_pass == "done":
+        err("note: the last fix was re-tested, not re-reviewed -- say so in the report")
+    for line in cast_mod.diversity_notes(cast):
+        err("warning: %s" % line)
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------- detaching
+
+#: The handler of each ``stage_gate`` row of this module that ``--detach`` can run.
+_HANDLERS: Dict[str, Callable[..., int]] = {"review": review_round}
+
+#: This module's ``pipeline.DETACHED`` rows (``stage_worker.detachable`` merges them).
+DETACHABLE: Dict[str, Tuple[str, Callable[..., int]]] = {
+    command: (str(row.gate), _HANDLERS[str(row.gate)])
+    for command, row in pipeline.DETACHED.items()
+    if row.gate in _HANDLERS
+}

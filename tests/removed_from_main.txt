@@ -38,7 +38,7 @@ tests/test_cli_review.py::TestReviewPipeline::test_a_fix_only_round_keeps_a_trac
 tests/test_cli_review.py::TestReviewPipeline::test_a_fix_only_round_keeps_the_deletion_of_a_tracked_submodule	a	any	tests/test_snapshot_exclusions.py::TestUntrackedFileNames
 tests/test_cli_review.py::TestReviewPipeline::test_a_fix_only_round_reviews_a_nested_repository_that_became_a_directory	a	any	tests/test_snapshot_exclusions.py::TestUntrackedFileNames
 tests/test_cli_review.py	a	any	tests/test_review.py
-tests/test_cli_review.py::TestSnapshotPaths	b	round_progress	-
+tests/test_cli_review.py::TestSnapshotPaths	b	round_progress	tests/test_round_state.py
 tests/test_cli_run_units.py::TestWorktreeRuns::test_run_unit_whose_result_tree_could_not_be_written_is_failed	a	any	tests/test_write_tree.py::TestWhyNoTree::test_a_timeout_says_how_long_git_had
 tests/test_review_tests.py::TestStartBeforeTests::test_a_snapshot_git_cannot_write_the_tree_of_is_refused	a	any	tests/test_write_tree.py::TestWhyNoTree::test_a_timeout_says_how_long_git_had
 tests/test_review_tests.py::TestStartBeforeTests::test_an_earlier_diff_that_cannot_be_removed_keeps_the_git_reason	a	any	tests/test_write_tree.py::TestWhyNoTree::test_a_git_error_gives_its_last_line
@@ -71,7 +71,6 @@ tests/test_claude_hooks.py::TestDoctor	b	doctor	tests/test_claude_hooks.py::Test
 tests/test_reply_language.py::TestDoctorLanguage	a	any	tests/test_reply_language.py::TestJudgement::test_check_kind_follows_the_tag
 tests/test_reply_language.py::TestDoctorLanguage::test_language_line_explains_each_unenforced_case	b	doctor	tests/test_reply_language.py::TestJudgement::test_check_kind_follows_the_tag
 tests/test_units.py::TestJoin::test_units_clean_unknown_unit_exit_2	a	units clean	tests/test_units.py::TestStatus
-tests/test_units.py::TestJoin::test_units_clean_names_an_unknown_unit_by_its_own_error	b	units_run	tests/test_units.py::TestStatus
 tests/test_jobs_wait_default.py::TestStuckEndsTheWait	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_returns_early_when_job_turns_stuck
 tests/test_jobs_wait_default.py::TestSettings::test_describe_progress_shows_wait_only_when_different	b	summary	tests/test_jobs_wait_default.py::TestSettings::test_unusable_values_read_as_null
 tests/test_jobs_wait_default.py::TestUntil::test_turning_stuck_ends_the_wait	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_returns_early_when_job_turns_stuck
@@ -214,15 +213,14 @@ tests/test_project_write_options.py::TestClaude::test_run_with_the_mode_from_ext
 tests/test_project_write_options.py::TestClaude::test_a_read_only_run_is_not_refused_over_a_project_permission_mode	a	any	tests/test_project_write_options.py::TestClaude::test_a_read_only_role_is_not_refused_over_a_project_permission_mode
 tests/test_project_write_options.py::TestClaude::test_validate_and_doctor_report_the_refusal	a	any	tests/test_project_write_options.py::TestClaude::test_the_warnings_before_a_run_carry_the_refusal
 tests/test_project_write_options.py::TestCodex::test_run_refuses_before_anything_is_started	a	any	tests/test_project_write_options.py::TestCodex::test_a_project_sandbox_or_approve_is_refused
-tests/test_review_instructions.py::ReviewRunTest	ab	any	tests/test_review_instructions.py::FanoutTest
-tests/test_review_instructions.py::DesignRunTest	ab	any	tests/test_review_instructions.py::PromptTest::test_design_prompt_appends_after_guidance
+tests/test_review_instructions.py::ReviewRunTest	ab	any	tests/test_review_pipeline2.py::TestCodeReviewerInstructions
+tests/test_review_instructions.py::DesignRunTest	ab	any	tests/test_review_pipeline2.py::TestDesignReviewerInstructions
 tests/test_review_instructions.py::RiskTest::test_instruction_change_makes_the_round_high_risk	b	round_progress	tests/test_review_instructions.py::RiskTest::test_snapshot_records_what_round_plan_reads
-tests/test_review_pinning.py::TestDesignRoundPinning	ab	any	tests/test_review_pinning.py::TestFanoutEntries
-tests/test_review_pinning.py::TestCodeRoundPinning	ab	any	tests/test_review_pinning.py::TestFanoutEntries
+tests/test_review_pinning.py::TestDesignRoundPinning	ab	any	tests/test_review_pipeline2.py::TestWhatTheDesignSeatsAreRunWith
+tests/test_review_pinning.py::TestCodeRoundPinning	ab	any	tests/test_review_pipeline2.py::TestWhatTheCodeSeatsAreRunWith
 tests/test_review_pinning.py::TestStatusPinning	ab	any	tests/test_review_pinning.py::TestFanoutEntries
-tests/test_review_pinning.py::TestStatusFinalPassPinning	ab	any	tests/test_review_pinning.py::TestFanoutEntries
-tests/test_review_pre_existing.py::TestCli	a	any	tests/test_review_pre_existing.py::TestSplit
-tests/test_review_pre_existing.py::TestConsolidateCli	a	any	tests/test_review_pre_existing.py::TestConfiguredBlocking
+tests/test_review_pre_existing.py::TestCli	a	any	tests/test_review_pipeline2.py::TestPreExistingThroughTheCommands
+tests/test_review_pre_existing.py::TestConsolidateCli	a	any	tests/test_review_pipeline2.py::TestPreExistingThroughTheCommands
 tests/test_review_progress.py::TestReviewProgress	a	any	tests/test_review_progress.py::TestFanOutSinks
 tests/test_review_progress.py::TestDesignReviewProgress	ab	any	tests/test_review_progress.py::TestFanOutSinks
 tests/test_review_progress.py::TestQuietNotice	b	cli_review_round	tests/test_review_progress.py::TestFanOutSinks
@@ -251,8 +249,8 @@ tests/test_workflows.py::TestStrayTopLevelFiles	a	any	tests/test_workflows.py::T
 tests/test_workflows.py::TestAStrayExecutionDirectory	a	any	tests/test_workflows.py::TestResolution
 tests/test_workflows.py::TestTheStaleNoteThroughTheCli	ab	any	tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet
 tests/test_workflows.py::TestThroughTheCli	ab	any	tests/test_workflows.py::TestMayStillRun
-tests/test_concurrency.py::TestConcurrentTriage::test_the_review_commands_save_the_report_only_under_its_lock	b	cli_review	tests/test_concurrency.py::TestConcurrentTriage::test_no_writer_can_save_over_a_report_it_did_not_read_under_the_lock
-tests/test_concurrency.py::TestConcurrentTriage::test_a_triage_made_while_a_round_is_built_survives_it	b	cli_review	tests/test_concurrency.py::TestConcurrentTriage::test_no_writer_can_save_over_a_report_it_did_not_read_under_the_lock
+tests/test_concurrency.py::TestConcurrentTriage::test_the_review_commands_save_the_report_only_under_its_lock	b	cli_review	tests/test_review_pipeline2.py::TestTriageUnderTheReportsLock::test_review_and_triage_save_the_report_only_under_its_lock
+tests/test_concurrency.py::TestConcurrentTriage::test_a_triage_made_while_a_round_is_built_survives_it	b	cli_review	tests/test_review_pipeline2.py::TestTriageUnderTheReportsLock::test_a_triage_made_while_a_round_is_built_survives_it
 tests/test_review_brief.py::ReviewBriefTest	a	any	tests/test_review_brief.py::TestTheBrief
 tests/test_prompt_limits.py::TestTheCapInTheRunningPipeline	a	any	tests/test_prompt_limits.py::TestConfiguringTheCap
 tests/test_project_gates.py::TestGlobalOnly::test_config_validate_and_doctor_report_it	a	any	tests/test_project_gates.py::TestGlobalOnly::test_the_ignored_warnings_report_it
@@ -359,7 +357,7 @@ tests/test_review_decisions.py::FanoutWiringTest	m	-	tests/test_review.py::Fanou
 tests/test_review_decisions.py::ParseStampTest	m	-	tests/test_workspace.py::ParseStampTest
 tests/test_review_loop.py::TestScopeRecorded	m	-	tests/test_review.py::TestScopeRecorded
 tests/test_review_pre_existing.py::TestCli::test_a_p_id_cannot_be_triaged	m	-	tests/test_review_pre_existing.py::TestNotTriageMaterial::test_a_p_id_cannot_be_triaged
-tests/test_review_tests.py::TestStartBeforeTests	ab	any	tests/test_incremental_rounds.py::TestReviewedTree
+tests/test_review_tests.py::TestStartBeforeTests	ab	any	tests/test_review_pipeline2.py::TestReviewOnTheTestedTree
 tests/test_stdin_prompt.py::TestReadingStdin::test_the_console_code_page_is_what_garbled_it	m	-	tests/test_console.py::TestAWindowsPipeIsWrittenInUtf8::test_the_console_code_page_is_what_garbled_it
 tests/test_suggest_roles.py::TestPresetHelpers	m	-	tests/test_presets.py::TestPresetHelpers
 tests/test_units_judge_config.py::TestUnitsJudgeConfig	m	-	tests/test_config.py::TestUnitsJudgeConfig
@@ -373,7 +371,6 @@ tests/test_store_python.py	ab	any	tests/test_config.py
 tests/test_run_instructions.py	ab	any	tests/test_worker.py
 tests/test_instructions_visibility.py	a	any	tests/test_review_instructions.py
 tests/test_json_keys.py	ab	any	tests/test_review_brief.py::TestTheBrief
-tests/test_acceptance.py	ab	any	tests/test_workspace.py
 tests/test_agent_cli.py	ab	any	tests/test_providers.py
 tests/test_agent_main.py	ab	any	tests/test_providers.py
 tests/test_agent_registry.py	ab	any	tests/test_providers.py
@@ -413,7 +410,6 @@ tests/test_project_view.py	ab	any	tests/test_workspace.py
 tests/test_project_workflows.py	ab	any	tests/test_workspace.py
 tests/test_renderers.py	ab	any	tests/test_review.py
 tests/test_resume_line.py	ab	any	tests/test_providers.py
-tests/test_review_decisions.py	ab	any	tests/test_review.py
 tests/test_risk_judge.py	ab	any	tests/test_config.py
 tests/test_stdin_prompt.py	ab	any	tests/test_providers.py
 tests/test_suggest_roles.py	ab	any	tests/test_presets.py
@@ -435,3 +431,146 @@ tests/test_reply_language.py::TestTranscript::test_typed_command_after_leading_w
 tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_a_configured_sandbox_through_run	m	any	tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_a_configured_sandbox_through_launch
 tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_extra_args_from_options_through_run	m	any	tests/test_provider_contract.py::TestOptionsReachTheCommand::test_codex_passes_extra_args_from_options_through_launch
 tests/test_provider_contract.py::TestUserAdaptersPassTheGate::test_raw_arguments_still_reach_implement	m	any	tests/test_provider_contract.py::TestUserAdaptersPassTheGate::test_raw_arguments_still_reach_a_roleless_launch
+#
+# PR 2 part A brings acceptance and review_decisions back with their module
+# classes; what drives a 1.x command stays out until the code stages come.
+# Part B retargets TestAcceptCommand, TestForgedEvent and TestAcceptCliEdges
+# to 2.0's `accept`; what 2.0 refuses (any tree, an empty note) or has not
+# (`state record`, `workflow check-accepted`) stays out, test by test.
+tests/test_acceptance.py::TestAcceptCommand::test_a_difference_from_the_reviewed_snapshot_is_printed_not_refused	a	workflow accept	tests/test_acceptance.py::TestAcceptCommand::test_the_text_names_the_tree_and_both_relations
+tests/test_acceptance.py::TestCheckAccepted	a	workflow check-accepted	tests/test_acceptance.py::TestCurrent
+tests/test_acceptance.py::TestNoCommits	a	workflow accept	tests/test_acceptance.py::TestTree
+tests/test_acceptance.py::TestForgedEvent::test_state_record_refuses_the_stage	a	state record	tests/test_acceptance.py::TestForgedEvent
+tests/test_acceptance.py::TestNotAGitRepository	a	workflow accept	tests/test_acceptance.py::TestResolveTree
+tests/test_acceptance.py::TestAcceptCliEdges::test_an_empty_note_is_none	a	workflow accept	tests/test_acceptance.py::TestAcceptCliEdges
+tests/test_acceptance.py::TestAcceptCliEdges::test_a_bad_revision_with_no_acceptance_is_exit_2	a	workflow check-accepted	tests/test_acceptance.py::TestAcceptCliEdges
+tests/test_acceptance.py::TestDirtySubmodule::test_uncommitted_submodule_edits_refuse_acceptance	a	workflow accept	tests/test_acceptance.py::TestDirtySubmodule
+tests/test_acceptance.py::TestDirtySubmodule::test_accept_refuses_when_git_cannot_check_the_submodules	a	workflow accept	tests/test_acceptance.py::TestDirtySubmodule
+#
+# PR 2 part D (plan section 7, as the owner changed it): the returning review
+# tests drove 1.x commands 2.0 does not have, so each behaviour is checked
+# again through 2.0's commands under a new name, mostly in
+# tests/test_review_pipeline2.py. The 1.x ids stay out; the retarget is where
+# the behaviour is checked now. A class line covers the tests of the class
+# not listed one by one: those check what 2.0 deliberately does not have, as
+# each block says.
+#
+# TestStartBeforeTests: 2.0 binds every round to a passing test on its tree,
+# with no round alongside the tests (review.start_before_tests), no `state
+# record` and no `review status`: the tests about the waiting round stay out.
+tests/test_review_tests.py::TestStartBeforeTests::test_the_round_waits_for_a_test_result_on_its_tree	ab	any	tests/test_stages_review.py::TestReview::test_n5_no_passing_test_on_the_current_tree_is_refused
+tests/test_review_tests.py::TestStartBeforeTests::test_the_result_names_the_tree_it_ran_on	ab	any	tests/test_review_pipeline2.py::TestReviewOnTheTestedTree::test_the_round_records_the_tree_its_test_passed_on
+tests/test_review_tests.py::TestStartBeforeTests::test_a_retest_on_the_tree_makes_the_round_usable	ab	any	tests/test_pipeline_e2e.py::TestPipelineEndToEnd::test_every_stage_in_order
+tests/test_review_tests.py::TestStartBeforeTests::test_a_change_made_while_the_tests_ran_drops_the_round	ab	any	tests/test_stages_review.py::TestReview::test_n5_no_passing_test_on_the_current_tree_is_refused
+tests/test_review_tests.py::TestStartBeforeTests::test_a_failure_on_the_tree_drops_the_round_until_it_passes_there	ab	any	tests/test_review_pipeline2.py::TestReviewOnTheTestedTree::test_the_last_test_on_the_tree_decides
+tests/test_review_tests.py::TestStartBeforeTests::test_a_failure_after_a_pass_on_the_tree_drops_the_round	ab	any	tests/test_review_pipeline2.py::TestReviewOnTheTestedTree::test_the_last_test_on_the_tree_decides
+tests/test_review_tests.py::TestStartBeforeTests::test_a_failure_on_another_tree_after_the_pass_does_not_drop_the_round	ab	any	tests/test_review_pipeline2.py::TestReviewOnTheTestedTree::test_a_later_failure_on_another_tree_leaves_the_round_to_triage
+tests/test_review_tests.py::TestStartBeforeTests::test_the_round_keeps_counting_after_the_fix_changes_the_tree	ab	any	tests/test_pipeline_e2e.py::TestPipelineEndToEnd::test_every_stage_in_order
+tests/test_review_tests.py::TestStartBeforeTests::test_a_failure_on_an_earlier_tree_does_not_refuse_the_round	ab	any	tests/test_review_pipeline2.py::TestReviewOnTheTestedTree::test_a_failure_on_an_earlier_tree_does_not_refuse_the_round
+tests/test_review_tests.py::TestStartBeforeTests::test_a_tracked_workspace_file_changed_or_removed_is_still_the_same_tree	ab	any	tests/test_review_pipeline2.py::TestReviewOnTheTestedTree::test_a_change_inside_the_workflow_dir_after_the_test_is_the_same_tree
+tests/test_review_tests.py::TestStartBeforeTests::test_a_design_round_does_not_wait_for_the_tests	ab	any	tests/test_design_review.py::TestRunningIt::test_the_whole_panel_runs_on_a_small_plan
+#
+# TestReviewPipeline: what stays out under the class line is a hand-edited
+# snapshot (2.0 takes the snapshot itself every round, so none reaches a
+# round), `--force`, `--only`, `--full` and `--base` (review range is T5),
+# `--iteration`, `review status` and its coverage advice, `summary` (T3), and
+# an empty panel (a 2.0 cast always seats the review stage; `start` refuses
+# without a candidate).
+tests/test_cli_review.py::TestReviewPipeline	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline
+tests/test_cli_review.py::TestReviewPipeline::test_snapshot_then_review_then_triage_then_fix_brief	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_review_then_triage_then_fix_hands_the_fixer_the_accepted_finding
+tests/test_cli_review.py::TestReviewPipeline::test_a_round_leaves_out_the_sleep_of_every_reviewer	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_the_charge_is_the_panels_time_less_its_sleep
+tests/test_cli_review.py::TestReviewPipeline::test_review_run_refuses_a_round_past_the_budget	a	any	tests/test_stages_review.py::TestReview::test_n15_the_round_cap_exits_3
+tests/test_cli_review.py::TestReviewPipeline::test_an_identical_round_is_called_out	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_an_identical_round_is_called_out
+tests/test_cli_review.py::TestReviewPipeline::test_status_at_the_limit_asks_for_the_final_fix	a	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_the_last_round_owes_its_fix_then_its_re_test_then_is_done
+tests/test_cli_review.py::TestReviewPipeline::test_a_fix_after_the_last_round_waits_for_the_re_test	a	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_the_last_round_owes_its_fix_then_its_re_test_then_is_done
+tests/test_cli_review.py::TestReviewPipeline::test_the_last_fixer_attempt_does_not_stop_the_re_test	a	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_the_last_fixer_attempt_does_not_stop_the_re_test
+tests/test_cli_review.py::TestReviewPipeline::test_a_recorded_re_test_ends_the_loop	a	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_the_last_round_owes_its_fix_then_its_re_test_then_is_done
+tests/test_cli_review.py::TestReviewPipeline::test_a_failed_re_test_ends_the_loop_and_says_so	a	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_a_failed_re_test_still_ends_the_loop
+tests/test_cli_review.py::TestReviewPipeline::test_a_re_test_recorded_under_its_own_stage_name_ends_the_loop_too	a	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_the_last_round_owes_its_fix_then_its_re_test_then_is_done
+tests/test_cli_review.py::TestReviewPipeline::test_a_repeated_final_round_still_gets_its_fix	a	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_a_repeated_final_round_still_gets_its_fix
+tests/test_cli_review.py::TestReviewPipeline::test_a_failed_fixer_run_does_not_count	a	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_a_failed_or_empty_fixer_run_does_not_count
+tests/test_cli_review.py::TestReviewPipeline::test_an_empty_ok_fixer_run_does_not_count	a	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_a_failed_or_empty_fixer_run_does_not_count
+tests/test_cli_review.py::TestReviewPipeline::test_a_spent_fixer_budget_stops_before_the_fix	a	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_no_fixer_attempt_left_blocks_it
+tests/test_cli_review.py::TestReviewPipeline::test_a_last_round_with_nothing_accepted_stops_as_before	a	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_a_last_round_with_nothing_accepted_has_no_fix_to_wait_for
+tests/test_cli_review.py::TestReviewPipeline::test_run_allows_the_spare_round_only_on_a_recheck_snapshot	a	any	tests/test_review_pipeline2.py::TestTheSpareWholeChangeRound::test_the_spare_round_reviews_the_whole_change
+tests/test_cli_review.py::TestReviewPipeline::test_incremental_rounds_off_gets_no_spare_round	a	any	tests/test_review_pipeline2.py::TestTheSpareWholeChangeRound::test_no_spare_round_without_incremental_rounds
+tests/test_cli_review.py::TestReviewPipeline::test_another_base_starts_a_new_review_with_no_recheck	a	any	tests/test_round_state.py::TestCodeLoop::test_recheck_next_needs_a_report_of_the_same_lineage
+tests/test_cli_review.py::TestReviewPipeline::test_another_name_for_the_same_base_still_gets_the_recheck	a	any	tests/test_round_state.py::TestCodeLoop::test_recheck_next_needs_a_report_of_the_same_lineage
+tests/test_cli_review.py::TestReviewPipeline::test_an_untriaged_medium_after_a_fix_round_is_reviewed_whole	a	any	tests/test_review_loop.py::TestAboveLowLoops::test_nothing_accepted_is_whole_again_whatever_the_scope
+tests/test_cli_review.py::TestReviewPipeline::test_two_clean_rounds_are_not_a_repeat	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_two_clean_rounds_are_not_a_repeat_with_the_recheck_on
+tests/test_cli_review.py::TestReviewPipeline::test_two_clean_rounds_are_a_repeat_with_the_option_off	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_two_clean_rounds_are_a_repeat_with_the_recheck_off
+tests/test_cli_review.py::TestReviewPipeline::test_a_round_after_the_recheck_narrows_to_its_fix	a	any	tests/test_review_loop.py::TestAboveLowLoops::test_a_medium_loops_on_the_fix
+tests/test_cli_review.py::TestReviewPipeline::test_a_clean_recheck_after_a_clean_fix_round_is_not_a_repeat	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_two_clean_rounds_are_not_a_repeat_with_the_recheck_on
+tests/test_cli_review.py::TestReviewPipeline::test_the_spare_round_is_refused_with_the_option_off	a	any	tests/test_review_pipeline2.py::TestTheSpareWholeChangeRound::test_no_spare_round_with_the_recheck_off
+tests/test_cli_review.py::TestReviewPipeline::test_a_recheck_round_past_the_budget_gets_the_final_fix	a	any	tests/test_review_loop.py::TestSpareRoundOnlyOnce::test_a_medium_in_the_recheck_round_is_exhausted
+tests/test_cli_review.py::TestReviewPipeline::test_a_clean_whole_change_round_finishes	a	any	tests/test_review_pipeline2.py::TestTheSpareWholeChangeRound::test_a_clean_whole_change_round_finishes_with_its_fix
+tests/test_cli_review.py::TestReviewPipeline::test_a_clean_whole_change_round_with_nothing_accepted_has_no_final_fix	a	any	tests/test_review_pipeline2.py::TestTheSpareWholeChangeRound::test_a_clean_whole_change_round_with_nothing_accepted_owes_nothing
+tests/test_cli_review.py::TestReviewPipeline::test_partial_reviewer_failure_still_produces_a_report	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_one_seat_failing_still_produces_a_report
+tests/test_cli_review.py::TestReviewPipeline::test_every_reviewer_failing_returns_non_zero	a	any	tests/test_stages_review.py::TestReview::test_every_seat_failing_exits_1
+tests/test_cli_review.py::TestReviewPipeline::test_a_round_that_could_not_inline_the_change_is_not_reported_clean	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_a_change_not_inlined_is_not_reported_clean
+tests/test_cli_review.py::TestReviewPipeline::test_the_json_output_separates_partial_from_failed	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_the_json_output_separates_partial_from_failed
+tests/test_cli_review.py::TestReviewPipeline::test_an_ordinary_round_reports_its_coverage_and_says_nothing_new	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_an_ordinary_round_is_complete
+tests/test_cli_review.py::TestReviewPipeline::test_a_round_charges_every_reviewer_it_ran	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_the_charge_is_the_panels_time_less_its_sleep
+tests/test_cli_review.py::TestReviewPipeline::test_a_round_is_refused_once_the_runtime_budget_is_spent	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_a_round_refused_for_runtime_writes_nothing
+tests/test_cli_review.py::TestReviewPipeline::test_a_round_that_never_starts_is_charged_nothing	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_a_round_that_never_starts_is_charged_nothing
+tests/test_cli_review.py::TestReviewPipeline::test_zero_reviewers_skips_the_stage_without_failing	a	any	tests/test_cast.py::TestResolution::test_a_stage_with_no_available_seat_is_a_problem
+tests/test_cli_review.py::TestReviewPipeline::test_empty_snapshot_is_reported	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_a_change_already_committed_leaves_nothing_to_review
+tests/test_cli_review.py::TestReviewPipeline::test_workspace_is_self_ignoring_by_default	a	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_the_workspace_ignores_itself
+#
+# The pinning tests, split per test (plan section 7). What stays out under the
+# class lines: the panel gate and its order (d2, c2, c3; T5/T6), `--only`
+# (d3, c4, the stale-report notes of d5 and c7), `--force` (d8), the
+# surrounding context's flag and measurement (c2 surrounding, c8 context and
+# flag), the findings cap note after `--force` (c7), and the conditional
+# panel (g1-g5; T6). A refused reviewer (d7, c9) is one 2.0 never casts.
+tests/test_review_pinning.py::TestDesignRoundPinning::test_d1_the_round_budget_refusal	ab	any	tests/test_design_review.py::TestTheFinalRevision::test_a_revision_after_the_last_round_clears_the_pending_flag
+tests/test_review_pinning.py::TestDesignRoundPinning::test_d4_a_review_error_after_the_warning	ab	any	tests/test_review_pipeline2.py::TestWhatTheDesignSeatsAreRunWith::test_a_review_error_is_a_failed_round_charged_nothing
+tests/test_review_pinning.py::TestDesignRoundPinning::test_d5_the_identical_findings_note	ab	any	tests/test_review_pipeline2.py::TestWhatTheDesignSeatsAreRunWith::test_a_revision_the_reviewers_find_the_same_in_is_called_out
+tests/test_review_pinning.py::TestDesignRoundPinning::test_d6_the_report_and_the_event	ab	any	tests/test_review_pipeline2.py::TestWhatTheDesignSeatsAreRunWith::test_the_report_and_the_event
+tests/test_review_pinning.py::TestDesignRoundPinning::test_d6_every_reviewer_failed_ends_with_1	ab	any	tests/test_review_pipeline2.py::TestWhatTheDesignSeatsAreRunWith::test_every_seat_failed_says_so_in_the_json
+tests/test_review_pinning.py::TestDesignRoundPinning::test_d6_every_reviewer_partial_ends_with_1	ab	any	tests/test_review_pipeline2.py::TestWhatTheDesignSeatsAreRunWith::test_every_seat_partial_ends_with_1
+tests/test_review_pinning.py::TestDesignRoundPinning::test_d6_suspended_time_sits_after_the_charge	ab	any	tests/test_review_pipeline2.py::TestWhatTheDesignSeatsAreRunWith::test_suspended_time_sits_after_the_charge
+tests/test_review_pinning.py::TestDesignRoundPinning::test_d7_a_refused_reviewer_does_not_run	ab	any	tests/test_cast.py::TestResolution::test_a_reviewer_whose_reading_is_not_held_is_skipped_and_the_next_taken
+tests/test_review_pinning.py::TestDesignRoundPinning::test_d7_the_warning_is_said_once	ab	any	tests/test_cast.py::TestResolution::test_a_reviewer_whose_reading_is_not_held_is_skipped_and_the_next_taken
+tests/test_review_pinning.py::TestDesignRoundPinning::test_d9_what_the_panel_is_run_with	ab	any	tests/test_review_pipeline2.py::TestWhatTheDesignSeatsAreRunWith::test_the_round_runs_the_cast_seats_with_its_settings
+tests/test_review_pinning.py::TestDesignRoundPinning::test_d9_the_idle_timeout_from_the_setting	ab	any	tests/test_review_pipeline2.py::TestWhatTheDesignSeatsAreRunWith::test_the_idle_timeout_is_the_setting
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c1_the_round_budget_refusal	ab	any	tests/test_stages_review.py::TestReview::test_n15_the_round_cap_exits_3
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c1_force_passes_the_round_budget_and_is_charged	ab	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_a_repeated_final_round_still_gets_its_fix
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c2_an_incremental_round_without_the_flag_runs	ab	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_a_repeated_final_round_still_gets_its_fix
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c5_a_review_error_after_the_warning	ab	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_a_round_that_never_starts_is_charged_nothing
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c6_the_charge_and_the_usage_labels	ab	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_the_charge_is_the_panels_time_less_its_sleep
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c7_the_identical_findings_note_comes_before_the_cap_notes	ab	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_an_identical_round_is_called_out
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c8_plain	ab	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_the_report_and_the_event
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c8_every_reviewer_failed_ends_with_1	ab	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_every_seat_failing_says_so_in_the_json_too
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c8_every_reviewer_partial_ends_with_1	ab	any	tests/test_review_pipeline2.py::TestTheReviewPipeline::test_a_change_not_inlined_is_not_reported_clean
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c9_a_refused_reviewer_is_not_accounted	ab	any	tests/test_cast.py::TestResolution::test_a_reviewer_whose_reading_is_not_held_is_skipped_and_the_next_taken
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c10_what_the_panel_is_run_with	ab	any	tests/test_review_pipeline2.py::TestWhatTheCodeSeatsAreRunWith::test_the_round_runs_the_cast_seats_with_its_settings
+tests/test_review_pinning.py::TestCodeRoundPinning::test_c10_the_idle_timeout_from_the_setting	ab	any	tests/test_review_pipeline2.py::TestWhatTheCodeSeatsAreRunWith::test_the_idle_timeout_is_the_setting
+tests/test_review_pinning.py::TestCodeRoundPinning::test_review_batch_deadline_ignores_run_timeout	ab	any	tests/test_review_pipeline2.py::TestWhatTheCodeSeatsAreRunWith::test_the_round_deadline_ignores_the_run_timeouts
+tests/test_review_pinning.py::TestStatusFinalPassPinning::test_code_a_fix_without_a_re_test	ab	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_the_last_round_owes_its_fix_then_its_re_test_then_is_done
+tests/test_review_pinning.py::TestStatusFinalPassPinning::test_code_a_fix_and_a_re_test	ab	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_the_last_round_owes_its_fix_then_its_re_test_then_is_done
+tests/test_review_pinning.py::TestStatusFinalPassPinning::test_code_a_re_test_without_a_fix_is_still_owed_the_fix	ab	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_a_re_test_without_a_fix_is_still_owed_the_fix
+tests/test_review_pinning.py::TestStatusFinalPassPinning::test_code_no_fixer_attempt_left	ab	any	tests/test_review_pipeline2.py::TestTheLastRoundsFix::test_no_fixer_attempt_left_blocks_it
+tests/test_review_pinning.py::TestStatusFinalPassPinning::test_design_an_architect_run_that_left_the_plan_unchanged	ab	any	tests/test_review_pipeline2.py::TestDesignFinalPassInStatus::test_an_architect_run_that_left_the_plan_unchanged_is_the_revision
+tests/test_review_pinning.py::TestStatusFinalPassPinning::test_design_a_plan_already_implemented	ab	any	tests/test_review_pipeline2.py::TestDesignFinalPassInStatus::test_a_plan_already_implemented_is_not_asked_to_change
+tests/test_review_pinning.py::TestStatusFinalPassPinning::test_design_a_revision_still_owed	ab	any	tests/test_design_review.py::TestTheFinalRevision::test_a_revision_after_the_last_round_clears_the_pending_flag
+tests/test_review_pinning.py::TestStatusFinalPassPinning::test_design_no_architect_attempt_left	ab	any	tests/test_review_pipeline2.py::TestDesignFinalPassInStatus::test_no_architect_attempt_left_blocks_the_revision
+#
+# The fan-out checks of test_review_instructions: what stays out under the
+# class lines is a seat's own instructions (a cast seat carries none), the
+# project-file warning (config validate and doctor's, T3), and the design
+# round's auto decision (T6).
+tests/test_review_instructions.py::ReviewRunTest::test_reviewer_instructions_reach_the_prompt	ab	any	tests/test_review_pipeline2.py::TestCodeReviewerInstructions::test_the_reviewers_text_reaches_every_seat_after_its_preamble
+tests/test_review_instructions.py::ReviewRunTest::test_none_set_leaves_the_prompt_alone	ab	any	tests/test_review_pipeline2.py::TestCodeReviewerInstructions::test_none_set_leaves_the_prompt_without_the_block
+tests/test_review_instructions.py::ReviewRunTest::test_unread_file_noted_and_review_goes_on	ab	any	tests/test_review_pipeline2.py::TestCodeReviewerInstructions::test_an_unread_file_is_noted_once_and_the_round_goes_on
+tests/test_review_instructions.py::ReviewRunTest::test_a_file_two_seats_share_is_noted_once	ab	any	tests/test_review_pipeline2.py::TestCodeReviewerInstructions::test_an_unread_file_is_noted_once_and_the_round_goes_on
+tests/test_review_instructions.py::ReviewRunTest::test_round_reads_each_seat_once	ab	any	tests/test_review_pipeline2.py::TestCodeReviewerInstructions::test_the_round_reads_each_seat_once
+tests/test_review_instructions.py::DesignRunTest::test_design_and_seat_instructions_reach_the_prompt	ab	any	tests/test_review_pipeline2.py::TestDesignReviewerInstructions::test_the_design_text_reaches_the_design_seats_and_never_the_code_text
+tests/test_review_instructions.py::DesignRunTest::test_unread_design_files_are_noted	ab	any	tests/test_review_pipeline2.py::TestDesignReviewerInstructions::test_an_unread_design_file_is_noted_once
+tests/test_review_instructions.py::DesignRunTest::test_round_reads_each_design_seat_once	ab	any	tests/test_review_pipeline2.py::TestDesignReviewerInstructions::test_the_round_reads_each_design_seat_once
+#
+# The pre-existing notes through `review` and `triage`; `review show` stays out.
+tests/test_review_pre_existing.py::TestCli::test_show_accepted_leaves_pre_existing	a	any	tests/test_review_pipeline2.py::TestPreExistingThroughTheCommands::test_triaging_the_findings_leaves_the_pre_existing_notes
+tests/test_review_pre_existing.py::TestCli::test_legacy_report_shows_and_triages	a	any	tests/test_review_pipeline2.py::TestPreExistingThroughTheCommands::test_a_report_without_pre_existing_notes_is_triaged_as_before
+tests/test_review_pre_existing.py::TestConsolidateCli::test_consolidate_json	a	any	tests/test_review_pipeline2.py::TestPreExistingThroughTheCommands::test_a_round_sets_the_mild_pre_existing_notes_apart
+tests/test_review_pre_existing.py::TestConsolidateCli::test_configured_blocking_reaches_consolidate	a	any	tests/test_review_pipeline2.py::TestPreExistingThroughTheCommands::test_the_configured_blocking_severities_reach_the_round

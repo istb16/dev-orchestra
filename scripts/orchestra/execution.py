@@ -65,6 +65,8 @@ class ExecOutcome:
         orphans_possible: bool = False,
         suspended: float = 0.0,
         started: bool = True,
+        lingering: bool = False,
+        left_behind: bool = False,
     ) -> None:
         self.exit_code = exit_code
         self.stdout = stdout
@@ -85,6 +87,14 @@ class ExecOutcome:
         #: this process only: ``to_dict`` leaves it out, and a recorded outcome
         #: that never started says so by its exit code, ``EXIT_SPAWN_FAILED``.
         self.started = started
+        #: Something the child started still held its output after it exited.
+        self.lingering = lingering
+        #: POSIX: a member of the child's process group was still running
+        #: after the child exited and its output was read. With ``lingering``,
+        #: what 2.0's guarded run stops on as a survivor: a process the run
+        #: started that outlives it can act after the run's checks are made.
+        #: For the caller in this process only, as ``started`` is.
+        self.left_behind = left_behind
         #: Free for readers of this outcome to keep what they derive from it.
         #: Never serialised.
         self.cache: Dict[str, Any] = {}
@@ -217,6 +227,8 @@ def execute(
             idle_for=watched.idle_for,
             orphans_possible=orphans,
             suspended=suspended,
+            lingering=lingering,
+            left_behind=left_behind,
         )
     finally:
         execution_tree._stop.active.remove(proc)

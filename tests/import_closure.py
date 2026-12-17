@@ -69,8 +69,16 @@ SEEDS: Tuple[str, ...] = (
 )
 
 #: Moved although no seed imports it: the re-export facade T2 owns (open
-#: question 1), and the 1.x modules T2 PR 1 brings back byte-identical.
-CARRIED: Tuple[str, ...] = ("review", "review_tests", "review_loop")
+#: question 1), and the 1.x modules T2 brings back byte-identical -- PR 1's
+#: two, then PR 2's three (``acceptance`` with its one owned change).
+CARRIED: Tuple[str, ...] = (
+    "review",
+    "review_tests",
+    "review_loop",
+    "review_decisions",
+    "units_run",
+    "acceptance",
+)
 
 #: The modules 2.0 added to the package in T1. ``roles`` is reached from
 #: ``providers.base`` as well; ``push_guard`` is not imported by any seed until
@@ -79,7 +87,9 @@ CARRIED: Tuple[str, ...] = ("review", "review_tests", "review_loop")
 #: Then T2 PR 1's stage core: the home's records, the cast, the order, the
 #: reading runner, the preamble and the design final pass; and its commands:
 #: the host, the parser, the design stages, ``status`` and the stage worker,
-#: with the stage table and the context the stage commands share.
+#: with the stage table and the context the stage commands share. T2 PR 2
+#: adds the build stages (``implement``, ``test``, ``fix``, ``stop clear``)
+#: and the code review stages (``review``, ``triage``, ``accept``).
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -99,6 +109,8 @@ ADDED: Tuple[str, ...] = (
     "stages_design",
     "status",
     "stage_worker",
+    "stages_build",
+    "stages_review",
 )
 
 

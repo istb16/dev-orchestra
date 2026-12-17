@@ -205,6 +205,19 @@ def problem_notes(resolved: Iterable[Resolved], verb: str) -> List[str]:
     return notes
 
 
+def for_panel(
+    loaded: LoadedConfig, reviewers: Iterable[Dict[str, Any]], design: bool
+) -> Tuple[Dict[str, str], List[str]]:
+    """Each seat's review block by its id, and the ``note:`` lines for files that gave nothing.
+
+    Each seat's instructions are read once, for both: a round's prompts and
+    its notes come from the one reading.
+    """
+    resolved = {str(r.get("id")): for_seat(loaded, r, design=design) for r in reviewers}
+    blocks = {seat: review_block(found) for seat, found in resolved.items()}
+    return blocks, problem_notes(resolved.values(), "reviewing")
+
+
 def _seats(loaded: LoadedConfig) -> List[Tuple[Dict[str, Any], bool]]:
     """Each reviewer seat with its own ``instructions``, and whether it is a design seat.
 

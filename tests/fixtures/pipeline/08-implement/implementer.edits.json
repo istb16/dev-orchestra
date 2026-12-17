@@ -1,0 +1,6 @@
+{
+  "files": {
+    "lib.py": "def greet(name):\n    return \"Hello \" + name + \"!\"\n",
+    "test_lib.py": "import unittest\n\nfrom lib import greet\n\n\nclass GreetTest(unittest.TestCase):\n    def test_greet(self):\n        self.assertEqual(greet(\"Ada\"), \"Hello Ada!\")\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+  }
+}

@@ -392,6 +392,45 @@ class TestTheRules(unittest.TestCase):
         problems = self.problems([*self.full(), removal("test_kept", "b", "any", line=9)])
         self.assertIn("removed_from_main.txt:9: %stest_kept is still on main" % OLD, problems)
 
+    def test_n18_each_mistake_a_returning_port_can_make_is_reported(self):
+        """T2-N18: what T2's returning tests could get wrong in the accounting, each reported.
+
+        ``jobs`` plays a module that came back to main, ``TestOld::test_kept``
+        a returned test, and ``jobs wait`` a command whose subject is on main.
+        """
+        cases = (
+            (
+                "a staying-out test that touches a returned module, with no retarget",
+                "test_deleted_and_moved",
+                removal("test_deleted_and_moved", "b", "units_run"),
+                "uses jobs, which moved",
+            ),
+            (
+                "a returned test still listed",
+                "test_kept",
+                removal("test_kept", "b", "any", line=9),
+                "is still on main",
+            ),
+            (
+                "a moved class duplicated: listed as moved, yet back where it was",
+                "test_kept",
+                removal(
+                    "test_kept", "m", "jobs", "tests/test_old.py::TestElsewhere::test_moved_here", line=9
+                ),
+                "is still on main",
+            ),
+            (
+                "a command subject that is now on main",
+                "test_runs_a_kept_command",
+                removal("test_runs_a_kept_command", "a", "jobs wait"),
+                "runs no command whose subject is deleted",
+            ),
+        )
+        for name, test, entry, said in cases:
+            with self.subTest(case=name):
+                replaced = self.full(**{test: entry}) if test != "test_kept" else [*self.full(), entry]
+                self.assertIn(said, self.only(self.problems(replaced), test))
+
     def test_a_class_entry_covers_its_tests_and_the_most_specific_wins(self):
         whole = pa.Removal("tests/test_old.py::TestOld", "b", "any", "tests/test_old.py::TestElsewhere", 1)
         specific = removal("test_runs_a_deleted_command", "a", "doctor")

@@ -1,10 +1,14 @@
-"""The stage worker: a stage command handed to the background with ``--detach``.
+"""The stage worker: a stage command handed to the background with ``--detach``, or one unit of ``implement``.
 
-``questions ask --detach``, ``design --detach`` and ``design review --detach``
-make every check the foreground command makes, then start ``__worker --stage
-<name> --prompt-file P --job-file J`` with a ``stage_run`` in the job record
-(``stages_design.detach_stage``). The worker is the same handler run again,
-in-process, once it has made sure nothing moved under it (T2 plan, 4b):
+``questions ask``, ``design``, ``design review``, ``implement``, ``test``,
+``review`` and ``fix``, each with ``--detach``, make every check the
+foreground command makes, then start ``__worker --stage <name> --prompt-file
+P --job-file J`` with a ``stage_run`` in the job record
+(``stages_design.detach_stage``). ``implement`` starts one ``--stage unit``
+worker per unit of a batch the same way, with the batch in its
+``stage_run`` (``stages_build``). The worker is the same handler run again,
+in-process, with the arguments the job recorded, once it has made sure
+nothing moved under it (T2 plan, 4b):
 
 1. its argv is the job's own (``worker.check_job``), and parses as exactly
    ``--stage``, ``--prompt-file`` and ``--job-file``;
@@ -19,7 +23,7 @@ A refusal at any of these marks the job failed with ``stage_exit: 2`` (the
 scope stop's 10, or the gate's own exit) and runs nothing. Otherwise it claims
 the job, runs the handler with stdout and stderr captured, and finishes the
 job with the handler's exit code as ``stage_exit``: ``jobs wait`` exits with
-it, so a detached stage reports 3 or 6 as the foreground one would.
+it, so a detached stage reports 3, 5, 6, 7 or 10 as the foreground one would.
 
 A detached stage never reaches the single run's parser, its ``--mode`` or its
 ``--model``: the seat comes from the cast, as in the foreground.
@@ -31,6 +35,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 from types import ModuleType
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
@@ -43,7 +48,9 @@ from . import (
     pipeline,
     stage_context,
     stage_gate,
+    stages_build,
     stages_design,
+    stages_review,
 )
 from . import cast as cast_mod
 from . import jobs as jobs_mod
@@ -55,10 +62,13 @@ from .worker import COMMAND, STAGE_FLAG, Refusal, check_job
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
 
 #: The stage modules, each with a ``DETACHABLE`` of its own ``pipeline.DETACHED`` rows.
-STAGE_MODULES: Tuple[ModuleType, ...] = (stages_design,)
+STAGE_MODULES: Tuple[ModuleType, ...] = (stages_design, stages_build, stages_review)
+
+#: A detached stage's handler: ``handler(ctx, detach, **args)``, ``args`` being the job's.
+Handler = Callable[..., int]
 
 
-def detachable() -> Dict[str, "tuple[str, Callable[[stage_context.Context, bool], int]]"]:
+def detachable() -> Dict[str, "tuple[str, Handler]"]:
     """Every stage module's ``DETACHABLE``, merged: command -> (``stage_gate`` row, handler).
 
     Read at each call, not once: a module's table is the one source. A
@@ -68,7 +78,7 @@ def detachable() -> Dict[str, "tuple[str, Callable[[stage_context.Context, bool]
     command that is no such row: ``RuntimeError``, which ``--detach``
     reports before it starts a job (``stages_design.detach_stage``).
     """
-    merged: Dict[str, "tuple[str, Callable[[stage_context.Context, bool], int]]"] = {}
+    merged: Dict[str, "tuple[str, Handler]"] = {}
     for module in STAGE_MODULES:
         for command, entry in module.DETACHABLE.items():
             if command in merged:
@@ -131,6 +141,11 @@ def _checked(
         asked = None
     if asked != {"stage": args.stage, "args": stage_run.get("args")}:
         raise StageRefusal("the prompt file does not hold the stage and arguments the job recorded")
+    # Before open_context, which asks git for the top: after a scope stop no git call may
+    # follow (T2 plan, 4a), and a unit started after its batch stopped is refused here.
+    stopped = stage_context.stop_before_git(workspace.root, workspace.workflow)
+    if stopped:
+        raise StageRefusal(stopped.message, stopped.exit)
     try:
         ctx = stage_context.open_context(workspace.root, workspace.workflow, container=workspace.container)
     except stage_context.ContextError as exc:
@@ -170,6 +185,12 @@ def run(argv: Sequence[str], job_file: str, job: Dict[str, Any], workspace: ws.W
         else:
             err("worker: %s" % exc)
         return code
+    # The arguments _checked compared with the prompt file: the handler is run with them.
+    found = job.get("stage_run")
+    stage_run: Dict[str, Any] = found if isinstance(found, dict) else {}
+    # The job this worker runs, by the file it was started with: what its guarded
+    # runs leave out of the workflow digest (``stage_runner.guarded``'s ``job``).
+    ctx = ctx._replace(job_id=os.path.splitext(os.path.basename(job_file))[0])
     try:
         jobs_mod.claim(job_file)
     except jobs_mod.ClaimRefused as exc:
@@ -184,7 +205,7 @@ def run(argv: Sequence[str], job_file: str, job: Dict[str, Any], workspace: ws.W
     try:
         with contextlib.redirect_stdout(captured_out), contextlib.redirect_stderr(captured_err):
             with activity.recording(sink):
-                code = handler(ctx, False)
+                code = handler(ctx, False, **dict(stage_run.get("args") or {}))
     except Exception as exc:  # the outcome is recorded whatever went wrong
         error = "%s: %s" % (type(exc).__name__, exc)
     said = captured_err.getvalue().strip()

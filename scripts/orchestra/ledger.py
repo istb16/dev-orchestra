@@ -35,7 +35,7 @@ import math
 import os
 import time
 import uuid
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from . import execution_tree
 from . import workspace as ws
@@ -564,12 +564,21 @@ class Ledger:
         both open the same pass. A new pass replaces the stage's ``pieces``;
         a run without a ``piece`` leaves ``passes`` alone.
         """
+        return bool(self.take(stage, force, piece, key)["attempt"])
+
+    def take(self, stage: str, force: bool = False, piece: str = "", key: str = "") -> Dict[str, Any]:
+        """:meth:`consume`, returning what it changed: the receipt :meth:`refund` gives back.
+
+        ``attempt`` whether it spent an attempt, ``opened`` whether it opened
+        the pass ``key``, ``added`` the piece it added to that pass, or "".
+        """
         with self._locked():
             reasons = [] if force else self.check(stage, piece, key)
             if reasons:
                 raise BudgetExhausted("; ".join(reasons))
             ledger = self.load()
             spends = self._spends_attempt(ledger, stage, piece, key)
+            receipt: Dict[str, Any] = {"attempt": spends, "opened": False, "added": "", "key": key}
             if spends:
                 attempts = ledger.setdefault("attempts", {})
                 attempts[stage] = int(attempts.get(stage, 0)) + 1
@@ -578,12 +587,48 @@ class Ledger:
                 open_pass = passes.get(stage)
                 if not isinstance(open_pass, dict) or open_pass.get("key") != key:
                     passes[stage] = {"key": key, "pieces": [piece]}
+                    receipt.update(opened=True, added=piece)
                 elif piece not in (open_pass.get("pieces") or []):
                     open_pass["pieces"] = [*(open_pass.get("pieces") or []), piece]
+                    receipt["added"] = piece
             ledger["total_delegated_runs"] = int(ledger.get("total_delegated_runs") or 0) + 1
             ledger["last_activity_monotonic"] = time.time()
             self._write(ledger)
-            return spends
+            return receipt
+
+    def refund(self, stage: str, receipts: Sequence[Dict[str, Any]]) -> None:
+        """Give back what :meth:`take` took for runs that were refused before they launched.
+
+        Only what those receipts record, under the lock, so what another
+        process spent in between stays: each attempt and run, each piece it
+        added (while its pass is still the open one), and the pass itself only
+        when it opened it and no other piece joined since. A pass it replaced
+        is not brought back: a later piece opens a new one and spends for it.
+        """
+        if not receipts:
+            return
+        with self._locked():
+            ledger = self.load()
+            used = ledger.setdefault("attempts", {})
+            spent = sum(1 for r in receipts if r.get("attempt"))
+            used[stage] = max(int(used.get(stage, 0)) - spent, 0)
+            ledger["total_delegated_runs"] = max(
+                int(ledger.get("total_delegated_runs") or 0) - len(receipts), 0
+            )
+            passes = ledger.setdefault("passes", {})
+            # Latest first, so the receipt that opened the pass sees the pieces added after it gone.
+            for receipt in reversed(receipts):
+                current = passes.get(stage)
+                if not receipt.get("added") and not receipt.get("opened"):
+                    continue
+                if not isinstance(current, dict) or current.get("key") != receipt.get("key"):
+                    continue
+                pieces = [p for p in (current.get("pieces") or []) if p != receipt.get("added")]
+                if receipt.get("opened") and not pieces:
+                    passes.pop(stage, None)
+                else:
+                    current["pieces"] = pieces
+            self._write(ledger)
 
     # -- progress ----------------------------------------------------------
 

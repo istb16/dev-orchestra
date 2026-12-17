@@ -694,10 +694,9 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     settings = loaded.review_settings()
     max_findings = opt_mod.findings_cap(loaded.optimization_settings(), settings)
     timeout = config_mod.review_timeout(loaded).seconds
-    blocks = {
-        str(r.get("id")): instructions.review_block(instructions.for_seat(loaded, r, design=True))
-        for r in reviewers
-    }
+    blocks, notes = instructions.for_panel(loaded, reviewers, design=True)
+    for line in notes:
+        err(line)
 
     def prompt_for(reviewer: Dict[str, Any]) -> review.BuiltPrompt:
         return review.build_design_review_prompt(

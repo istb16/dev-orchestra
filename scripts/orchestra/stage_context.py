@@ -14,7 +14,7 @@ from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple, Union
 
 from . import cast as cast_mod
 from . import config as config_mod
-from . import home_state, stage_gate
+from . import config_paths, home_state, stage_gate
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import err
@@ -33,6 +33,8 @@ class Context(NamedTuple):
     #: None only for a read-only command run where the home cannot be opened.
     store: Optional[home_state.Store]
     as_json: bool = False
+    #: The id of the detached job this process runs as a stage worker; "" in the foreground.
+    job_id: str = ""
 
 
 def open_context(
@@ -69,6 +71,35 @@ def open_context(
         if need_store:
             raise ContextError(str(exc)) from None
     return Context(root, loaded, workspace, store, as_json)
+
+
+def stop_before_git(start: str, requested: str = "") -> Optional[stage_gate.Refusal]:
+    """The scope-stop refusal of the workflow a command run from ``start`` is in, found without git.
+
+    :func:`open_context` asks git for the repository's top; after a scope
+    stop no git call may be made at all (T2 plan, 4a), so the commands a
+    stop refuses ask this first. The home is found from the filesystem
+    (``home_state.open_store``), and so is the top (the nearest ``.git``,
+    as ``config_paths.repository_root`` finds it), from which the workflow's
+    ``state.json`` is read. None when there is no stop -- or no home or
+    workflow to read one from, which :func:`open_context` then reports.
+    """
+    try:
+        store = home_state.open_store(start)
+    except home_state.HomeStateError:
+        return None
+    stop = home_state.read_stop(store)
+    recorded = None
+    top = config_paths.repository_root(start)
+    if top is not None:
+        try:
+            loaded = config_mod.load(start, validate_result=False)
+            where = loaded.workspace_dir(top)
+            workflow, _origin = workflow_mod.resolve(where, requested)
+            recorded = ws.Workspace(top, where, workflow).read_state().get("scope_stop")
+        except (config_mod.ConfigError, workflow_mod.WorkflowError, OSError):
+            recorded = None
+    return stage_gate.stop_refusal(recorded, stop)
 
 
 def store_of(ctx: Context) -> home_state.Store:

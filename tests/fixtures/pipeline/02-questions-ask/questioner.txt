@@ -1,0 +1,7 @@
+## Question
+- Topic: Punctuation
+- Question: Should the greeting end with an exclamation mark or a full stop?
+- Why it matters: decides the exact text every caller prints
+- Option A: An exclamation mark
+- Option B: A full stop
+- Recommended: A -- the request says the greeting should sound glad

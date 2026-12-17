@@ -95,6 +95,12 @@ class TestEachModuleImportsAlone(unittest.TestCase):
             "stages_design",
             "status",
             "stage_worker",
+            # T2 PR 2: the ported modules, the build stages and the code review stages
+            "review_decisions",
+            "units_run",
+            "acceptance",
+            "stages_build",
+            "stages_review",
         ):
             self.assertIn("orchestra." + name, kept_modules())
 

@@ -7,7 +7,7 @@ from typing import Any, Dict
 
 from helpers import IsolatedCase
 
-from orchestra import round_state
+from orchestra import review_loop, round_state
 from orchestra import workspace as ws
 
 BLOCKING = [{"id": "F1", "severity": "high", "triage": "accepted"}]
@@ -124,6 +124,107 @@ class TestFromTheRecords(IsolatedCase):
         self.assertEqual(
             round_state.design_final_pass_from(workspace, unwritten, BLOCKING, **common)["state"], "pending"
         )
+
+
+def code_review(invoked: bool = True):
+    return {"stage": "review", "reviewers": [{"id": "r1", "invoked": invoked}]}
+
+
+def run(stage: str, status: str = "ok"):
+    return {"stage": stage, "status": status}
+
+
+class TestCodeFinalPass(unittest.TestCase):
+    """The code half (T2 PR 2): ``_code_final_pass`` and ``code_final_pass_from``, as 1.6.0 had them."""
+
+    def state(self, **overrides):
+        kwargs: Dict[str, Any] = {
+            "budget_left": False,
+            "finish": False,
+            "fixed_since": False,
+            "retested_since": False,
+            "fixer_left": 1,
+            "accepted": True,
+        }
+        kwargs.update(overrides)
+        wanted = kwargs.pop("wanted", BLOCKING)
+        return round_state._code_final_pass(wanted, **kwargs)
+
+    def test_each_state(self):
+        rows = (
+            ({"wanted": []}, None),
+            ({"budget_left": True}, None),
+            ({"fixed_since": True}, "retest"),
+            ({"fixed_since": True, "retested_since": True}, "done"),
+            ({"accepted": False}, "unaccepted"),
+            ({"fixer_left": 0}, "blocked"),
+            ({}, "pending"),
+            # A clean whole-change finish owes the fix of what was accepted, and nothing else.
+            ({"finish": True, "wanted": [], "budget_left": True}, "pending"),
+            ({"finish": True, "accepted": False}, None),
+        )
+        for overrides, expected in rows:
+            with self.subTest(overrides=overrides):
+                found = self.state(**overrides)
+                self.assertEqual(found["state"], expected)
+                self.assertEqual(found["pending"], expected == "pending")
+
+    def test_from_the_run_log(self):
+        common: Dict[str, Any] = {"budget_left": False, "fixer_left": 1, "accepted": True}
+        rows = (
+            ([code_review()], "pending"),
+            ([code_review(), run("review_fixer")], "retest"),
+            ([code_review(), run("review_fixer"), run("re-test")], "done"),
+            ([code_review(), run("review_fixer"), run("test")], "done"),
+            # A round that reviewed nothing is not the round the fix answers.
+            ([code_review(), run("review_fixer"), code_review(invoked=False)], "retest"),
+            ([code_review(), run("review_fixer", "failed")], "pending"),
+        )
+        for events, expected in rows:
+            with self.subTest(events=[e["stage"] for e in events]):
+                found = round_state.code_final_pass_from(events, BLOCKING, **common)
+                self.assertEqual(found["state"], expected)
+
+
+class TestCodeLoop(IsolatedCase):
+    """``code_loop_decision``, ``code_round_cap`` and ``recheck_next`` read the configuration's loop."""
+
+    def loaded(self, **review: Any):
+        from orchestra import config as config_mod
+
+        data: Dict[str, Any] = {"version": 2, "review": dict({"max_iterations": 3}, **review)}
+        config_mod.write_config_file(config_mod.global_config_path(), data, "global")
+        return config_mod.load(self.project, validate_result=False)
+
+    def test_the_round_cap_is_the_configured_one(self):
+        loaded = self.loaded()
+        self.assertEqual(round_state.code_round_cap(loaded, {}), loaded.code_max_iterations())
+        self.assertEqual(round_state.code_round_cap(loaded, "not a dict"), loaded.code_max_iterations())
+
+    def test_the_loop_decision_is_review_loops_on_the_configured_settings(self):
+        loaded = self.loaded()
+        data = {"findings": [{"id": "F1", "severity": "high", "triage": "accepted"}]}
+        for meta in ({}, {"scope": "full"}, "not a dict"):
+            with self.subTest(meta=meta):
+                expected = review_loop.decide(
+                    loaded.whole_change_recheck(),
+                    data,
+                    meta if isinstance(meta, dict) else {},
+                    loaded.blocking_severities(),
+                    1,
+                    3,
+                )
+                self.assertEqual(round_state.code_loop_decision(loaded, meta, data, 1, 3), expected)
+        clean = round_state.code_loop_decision(loaded, {}, {"findings": []}, 1, 3)
+        self.assertEqual(list(clean.wanted), [])
+
+    def test_recheck_next_needs_a_report_of_the_same_lineage(self):
+        loaded = self.loaded()
+        workspace = self.cli_workspace()
+        self.assertFalse(round_state.recheck_next(loaded, workspace, None, "lineage-a"))
+        report = {"lineage": "lineage-b", "iteration": 1, "findings": []}
+        ws.write_json(workspace.consolidated_json_path, report)
+        self.assertFalse(round_state.recheck_next(loaded, workspace, None, "lineage-a"))
 
 
 if __name__ == "__main__":
