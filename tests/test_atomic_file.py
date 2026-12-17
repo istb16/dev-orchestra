@@ -103,15 +103,16 @@ class TestWrite(AtomicFileCase):
         """What a durable write flushes and moves, in order."""
         events: List[str] = []
         real_fsync = os.fsync
-        real_rename = atomic_file.rename_over
 
         def fsync(fd: int) -> None:
             events.append("fsync")
             real_fsync(fd)
 
         def rename(src: str, dst: str) -> None:
+            # Not the real rename_over: with _IS_WINDOWS patched it would take
+            # the Windows handle rename, which needs ctypes.WinDLL.
             events.append("replace")
-            real_rename(src, dst)
+            os.replace(src, dst)
 
         with (
             mock.patch.object(atomic_file, "_IS_WINDOWS", windows),
@@ -139,10 +140,21 @@ class TestWrite(AtomicFileCase):
         fsync.assert_called_once()
 
     def test_fsync_directory_is_best_effort(self):
-        atomic_file._fsync_directory(os.path.join(self.tmp, "missing"))
+        with mock.patch.object(os, "fsync") as fsync:
+            atomic_file._fsync_directory(os.path.join(self.tmp, "missing"))
+        fsync.assert_not_called()
+
+    def test_fsync_directory_closes_the_directory_when_fsync_fails(self):
         os.makedirs(self.directory)
-        with mock.patch.object(os, "fsync", side_effect=OSError(22, "Invalid argument")):
+        fd = 99
+        with (
+            mock.patch.object(os, "open", return_value=fd),
+            mock.patch.object(os, "fsync", side_effect=OSError(22, "Invalid argument")) as fsync,
+            mock.patch.object(os, "close") as close,
+        ):
             atomic_file._fsync_directory(self.directory)
+        fsync.assert_called_once_with(fd)
+        close.assert_called_once_with(fd)
 
     @unittest.skipIf(os.name == "nt", "file modes are POSIX")
     def test_keep_mode_copies_the_replaced_files_mode(self):

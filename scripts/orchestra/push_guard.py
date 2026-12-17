@@ -183,21 +183,38 @@ def file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-def _git_read_file(path: str) -> str:
-    """:func:`file_sha256` of a file git only reads, where an empty file is
-    :data:`ABSENT`: git reads an empty config, ``alternates``, ``grafts`` or
-    ``packed-refs`` as no file at all. A sandbox that bind-mounts read-only
-    files over paths it protects (Claude Code's, on Linux) creates them
-    empty, and that is no change to what git does.
+def _git_read_file(git_dir: str, relative: str) -> str:
+    """:func:`file_sha256` of the file git only reads at ``relative`` (``/``
+    separated) under ``git_dir``, where an empty file is :data:`ABSENT`: git
+    reads an empty config, ``alternates``, ``grafts`` or ``packed-refs`` as
+    no file at all. A sandbox that bind-mounts read-only files over paths it
+    protects (Claude Code's, on Linux) creates them empty, and that is no
+    change to what git does.
 
-    Only a regular, unlinked, empty file counts: :func:`os.lstat`, so a
-    symlink or a hard link to an empty file is hashed and reported. Its
-    content is whatever its target holds later, outside any guarded window."""
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return file_sha256(path)
-    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == 0:
+    Only a regular, unlinked, empty file reached through no link counts.
+    Each component below ``git_dir`` is read with :func:`os.lstat`; the
+    first that is a symlink -- the file itself, or a directory such as
+    ``info`` -- is recorded as ``link -> <target>`` with the hash of what it
+    leads to, dangling or not. A hard link to an empty file is hashed. Either
+    way the content is whatever the target holds later, outside any guarded
+    window, so planting one is reported."""
+    parts = relative.split("/")
+    path = os.path.join(git_dir, *parts)
+    st: Optional[os.stat_result] = None
+    for index in range(len(parts)):
+        current = os.path.join(git_dir, *parts[: index + 1])
+        try:
+            st = os.lstat(current)
+        except OSError:
+            return file_sha256(path)
+        if stat.S_ISLNK(st.st_mode):
+            try:
+                target = os.readlink(current)
+            except OSError as exc:
+                target = "unreadable: %s" % exc.strerror
+            where = "" if index == len(parts) - 1 else "/".join(parts[: index + 1]) + " "
+            return "%slink -> %s %s" % (where, target, file_sha256(path))
+    if st is not None and stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == 0:
         return ABSENT
     return file_sha256(path)
 
@@ -634,15 +651,13 @@ class RefState:
             reflogs.update(_reflog_sizes(git_dir, "worktree"))
 
         files: Dict[str, str] = {
-            "packed-refs": _git_read_file(os.path.join(common_dir, "packed-refs")),
-            "config": _git_read_file(os.path.join(common_dir, "config")),
-            "common/config.worktree": _git_read_file(os.path.join(common_dir, "config.worktree")),
-            "worktree/config.worktree": _git_read_file(os.path.join(git_dir, "config.worktree")),
+            "packed-refs": _git_read_file(common_dir, "packed-refs"),
+            "config": _git_read_file(common_dir, "config"),
+            "common/config.worktree": _git_read_file(common_dir, "config.worktree"),
+            "worktree/config.worktree": _git_read_file(git_dir, "config.worktree"),
             # What changes which objects git reads, without a ref.
-            "objects/info/alternates": _git_read_file(
-                os.path.join(common_dir, "objects", "info", "alternates")
-            ),
-            "info/grafts": _git_read_file(os.path.join(common_dir, "info", "grafts")),
+            "objects/info/alternates": _git_read_file(common_dir, "objects/info/alternates"),
+            "info/grafts": _git_read_file(common_dir, "info/grafts"),
         }
         if os.path.normcase(git_dir) != os.path.normcase(common_dir):
             # A linked worktree's own refs (refs/bisect, refs/worktree, ...),

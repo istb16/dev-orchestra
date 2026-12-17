@@ -8,6 +8,7 @@ between two captures. Each repository lives in a temporary directory.
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import tempfile
 import unittest
@@ -474,6 +475,23 @@ class TestNoFalsePositive(RepoCase):
 
         self.assert_reported(self.changes(truncate), "packed-refs removed", "objects/info/alternates removed")
 
+    def test_an_absent_or_empty_config_reads_as_absent(self):
+        directory = os.path.join(self.tmp, "git-dir")
+        os.makedirs(directory)
+        self.assertEqual(push_guard._git_read_file(directory, "config"), push_guard.ABSENT)
+        self.write("config", "", directory)
+        self.assertEqual(push_guard._git_read_file(directory, "config"), push_guard.ABSENT)
+
+    def test_a_populated_config_truncated_to_empty_is_reported(self):
+        config = os.path.join(self.repo, ".git", "config")
+        self.assertGreater(os.path.getsize(config), 0)
+
+        def truncate() -> None:
+            with open(config, "w", encoding="utf-8"):
+                pass
+
+        self.assert_reported(self.changes(truncate), "config removed")
+
 
 class TestLinkedGitFiles(RepoCase):
     """F2: a link to an empty file is not the sandbox's empty file: its content
@@ -501,13 +519,44 @@ class TestLinkedGitFiles(RepoCase):
             self.skipTest("hard links cannot be made here")
         self.assert_reported(self.changes(lambda: os.link(target, grafts)), "info/grafts created")
 
+    @unittest.skipUnless(_SYMLINKS, "symbolic links cannot be made here")
+    def test_a_dangling_symlink_is_reported(self):
+        """Its target can be written after the guarded window, and git reads it then."""
+        target = os.path.join(self.tmp, "not-yet")
+        alternates = os.path.join(self.repo, ".git", "objects", "info", "alternates")
+        os.makedirs(os.path.dirname(alternates), exist_ok=True)
+        self.assert_reported(
+            self.changes(lambda: os.symlink(target, alternates)), "objects/info/alternates created"
+        )
+        self.assertEqual(
+            push_guard._git_read_file(os.path.join(self.repo, ".git"), "objects/info/alternates"),
+            "link -> %s %s" % (target, push_guard.ABSENT),
+        )
+
+    @unittest.skipUnless(_SYMLINKS, "symbolic links cannot be made here")
+    def test_a_linked_directory_above_an_empty_file_is_reported(self):
+        """``.git/info`` swapped for a link to a directory holding an empty ``grafts``."""
+        git_dir = os.path.join(self.repo, ".git")
+        info = os.path.join(git_dir, "info")
+        elsewhere = os.path.join(self.tmp, "elsewhere-info")
+        os.makedirs(elsewhere)
+        self.write("grafts", "", elsewhere)
+
+        def swap() -> None:
+            if os.path.isdir(info):
+                shutil.rmtree(info)
+            os.symlink(elsewhere, info, target_is_directory=True)
+
+        self.assert_reported(self.changes(swap), "info/grafts created")
+        self.assertTrue(push_guard._git_read_file(git_dir, "info/grafts").startswith("info link -> "))
+
     def test_a_path_lstat_cannot_read_falls_back_to_the_hash(self):
         filled = self.write("filled", "content\n", root=self.tmp)
-        empty = self.target()
+        self.target()
         with mock.patch.object(push_guard.os, "lstat", side_effect=OSError(13, "Permission denied")):
-            self.assertEqual(push_guard._git_read_file(filled), push_guard.file_sha256(filled))
-            self.assertNotEqual(push_guard._git_read_file(empty), push_guard.ABSENT)
-            self.assertEqual(push_guard._git_read_file(os.path.join(self.tmp, "missing")), push_guard.ABSENT)
+            self.assertEqual(push_guard._git_read_file(self.tmp, "filled"), push_guard.file_sha256(filled))
+            self.assertNotEqual(push_guard._git_read_file(self.tmp, "empty"), push_guard.ABSENT)
+            self.assertEqual(push_guard._git_read_file(self.tmp, "missing"), push_guard.ABSENT)
 
 
 class TestIgnore(RepoCase):

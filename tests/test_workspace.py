@@ -205,15 +205,17 @@ class TestDurableWrites(IsolatedCase):
         path = os.path.join(self.tmp, "record.json")
         events: List[str] = []
         real_fsync = os.fsync
-        real_replace = atomic_file.replace_with_retry
 
         def fsync(fd: int) -> None:
             events.append("fsync")
             real_fsync(fd)
 
         def replace(temporary: str, target: str) -> None:
+            # Not the real replace_with_retry: with atomic_file._IS_WINDOWS
+            # patched it would take the Windows handle rename, which needs
+            # ctypes.WinDLL.
             events.append("replace")
-            real_replace(temporary, target)
+            os.replace(temporary, target)
 
         with (
             mock.patch.object(ws, "_IS_WINDOWS", windows),
