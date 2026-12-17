@@ -21,6 +21,10 @@ the human, and triage findings. You never write the code or the plan yourself.
   Windows, which runs `scripts/dev_orchestra2.py`). Check with
   `dev-orchestra2 --version`.
 - The global 2.0 config sets `tests.commands`: `start` refuses without it.
+- The writing roles are cleared in that 2.0 home: `implement` refuses with
+  "no role clearance record" until the human runs the role probe of
+  `scripts/smoke_live.py` for each provider of the cast (CONTRIBUTING gives
+  the command), again for every new home.
 
 Run commands from the repository's top. Every command takes
 `[--workflow ID] [--json]`, before or after its name; `--json` is for you,
@@ -64,7 +68,7 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. 3 at the round cap: read `status`; `retest` -> `test`; `pending` -> `fix`; `done` -> ask the human whether to accept; anything else -> report to the human. Never run `review` again there. |
 | `triage ID… --status S [--note T]` | 0, 2, 10 | Rule (h). Then `fix` when anything was accepted, else ask the human whether to accept. |
 | `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`, unless the round cap is reached (then as `review` on 3). 7: rule (e). |
-| `accept --note 'WORDS'` | 0, 2, 10 | Rule (b). 0: the workflow is done; report the result. |
+| `accept --note 'WORDS'` | 0, 2, 10 | Rule (b). 0: the workflow is done; report the result. 2 naming `review.whole_change_recheck`: the last round saw the fix only; run `review` once more (the whole change, a round of its own) and triage it. |
 | `stop clear --note 'WORDS'` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
 | `jobs wait ID… [--timeout S]` | the stage's own; 0, 1, 2, 4 | Rule (i). 4: wait again. Any other exit means what it means for the stage. |
 | `jobs list` | 0, 2 | Read-only. |

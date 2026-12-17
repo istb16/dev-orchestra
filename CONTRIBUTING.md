@@ -63,6 +63,9 @@ than in this one:
   the cast's digest there and every later stage checks it, so a workflow
   started under one home is refused under another; native Windows and WSL are
   two homes.
+- The writing roles are cleared per home: before the first `implement` under a
+  home, run `python3 scripts/smoke_live.py --provider claude --role implementer
+  --role fixer --write-record` (and the same for `codex`). It spends tokens.
 
 ## Getting set up
 
