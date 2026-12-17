@@ -61,9 +61,9 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `design approve --note 'WORDS'` | 0, 2, 6, 10 | Rule (b). 0: `implement`. |
 | `implement [--unit NAME] [--continue] [--detach]` | 0, 1, 2, 3, 5, 7, 10 | Rule (f). 0: rule (g), then `test`. 5: ask the human to approve the plan as it is now. 7: rule (e); `implement --continue` once they resolved it. `--unit NAME` runs one unit of `## Units` again. |
 | `test [--detach]` | 0, 1, 2, 10 | Runs the frozen test commands, guarded. 0: after a `fix`, as in `fix`; otherwise `review`. 1: show the human the log it names and stop there. |
-| `review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. 3 at the round cap: the code final pass, as in `fix`. |
+| `review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. 3 at the round cap: read `status`; `retest` -> `test`; `pending` -> `fix`; `done` -> ask the human whether to accept; anything else -> report to the human. Never run `review` again there. |
 | `triage ID… --status S [--note T]` | 0, 2, 10 | Rule (h). Then `fix` when anything was accepted, else ask the human whether to accept. |
-| `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`. 7: rule (e). |
+| `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`, unless the round cap is reached (then as `review` on 3). 7: rule (e). |
 | `accept --note 'WORDS'` | 0, 2, 10 | Rule (b). 0: the workflow is done; report the result. |
 | `stop clear --note 'WORDS'` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
 | `jobs wait ID… [--timeout S]` | the stage's own; 0, 1, 2, 4 | Rule (i). 4: wait again. Any other exit means what it means for the stage. |
@@ -86,8 +86,9 @@ refusal.
 says so explicitly in this conversation, and pass their words verbatim, on
 one line, as `--note`: never words of your own, a summary or a translation.
 Pass the words as ONE single-quoted shell argument (`WORDS` in the table),
-writing each `'` in them as `'\''`, never inside double quotes: `$(…)` and
-backticks must reach the CLI as text. `questions answer --text` is the same.
+never inside double quotes, so that `$(…)` and backticks reach the CLI as
+text. In POSIX sh write each `'` in them as `'\''`; in PowerShell write each
+`'` as `''`. `questions answer --text` is the same.
 When you ask, tell them what the record is: attribution plus a live-run
 marker, not proof. Its known gaps:
 1. a host can run a gate command without the human's words;

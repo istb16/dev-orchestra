@@ -11,6 +11,7 @@ are named only by the rule that keeps them out of every allow rule.
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 import re
 import unittest
@@ -18,7 +19,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from helpers import REPO_ROOT
 
-from orchestra import PROGRAM, commands, miniyaml
+from orchestra import PROGRAM, commands, config, miniyaml, push_guard, stages_build
 from orchestra.review_common import TRIAGE_STATUSES
 
 SKILL = os.path.join(REPO_ROOT, "skills", "dev-orchestra2", "SKILL.md")
@@ -54,15 +55,17 @@ STAGE_HEADER = "| Command | Exits | Your next step |"
 EXIT_HEADER = "| Exit | Constant | Meaning |"
 _CELL_SPLIT = re.compile(r"(?<!\\)\|")
 _OPTION = re.compile(r"(?<![\w-])--[a-z][a-z-]*")
-_PUSH_OR_MERGE = re.compile(r"git\s+(?:-\S+\s+\S+\s+)*push|gh\s+pr\s+merge", re.I)
+_PUSH_OR_MERGE = re.compile(r"git\b[^\n]*?\bpush\b|gh\s+pr\s+merge", re.I)
 _ALLOW_RULE = re.compile(r"Bash\(")
 
-#: Each command's exits, read off its handler and the gates it passes through
-#: (``stages_*``, ``stage_gate``, ``status``): 10 for every command a scope
-#: stop refuses, 3 where a budget or round cap can refuse, 5 for ``implement``
-#: alone (the approval gate), 6 where questions can be open, 7 where merging
-#: can conflict. ``jobs wait`` returns the stage's own exit; the table lists
-#: the ones it can add itself.
+#: Each command's exits, written out by hand from its handler and the gates
+#: it passes through (``stages_*``, ``stage_gate``, ``status``); nothing here
+#: is derived from the code, so a handler that gains or loses an exit must be
+#: changed here and in the skill together. The pattern: 10 for every command a
+#: scope stop refuses, 3 where a budget or round cap can refuse, 5 for
+#: ``implement`` alone (the approval gate), 6 where questions can be open, 7
+#: where merging can conflict. ``jobs wait`` returns the stage's own exit; the
+#: table lists the ones it can add itself.
 EXPECTED_EXITS: Dict[str, Set[int]] = {
     "start": {0, 2, 10},
     "status": {0, 2},
@@ -94,8 +97,9 @@ UNLISTED: Dict[str, Set[str]] = {
     "jobs wait": {"--any", "--poll", "--since", "--activity"},
 }
 
-#: Options a row's "next step" names that belong to another command.
-CROSS_REFERENCES = frozenset({"--design"})
+#: Options a row's "next step" names that belong to another command, by the
+#: row that may name them.
+CROSS_REFERENCES: Dict[str, Set[str]] = {"design review": {"--design"}}
 
 
 def read_skill() -> str:
@@ -214,9 +218,15 @@ class TestStageTable(unittest.TestCase):
                 self.assertEqual(len(cells), 3)
                 command, text = command_of(cells[0], self.known)
                 self.assertTrue(command, "%s is no command of the parser" % text)
-                allowed = options_of(self.known[command]) | CROSS_REFERENCES
-                for option in _OPTION.findall(text) + _OPTION.findall(cells[2]):
-                    self.assertIn(option, allowed, "%s takes no %s" % (command, option))
+                own = options_of(self.known[command])
+                for option in _OPTION.findall(text):
+                    self.assertIn(option, own, "%s takes no %s" % (command, option))
+                elsewhere = CROSS_REFERENCES.get(command, set())
+                for option in _OPTION.findall(cells[2]):
+                    self.assertIn(option, own | elsewhere, "%s takes no %s" % (command, option))
+                    if option in elsewhere:
+                        self.assertIn("triage %s" % option, cells[2])
+                        self.assertIn(option, options_of(self.known["triage"]))
 
     def test_every_option_a_command_takes_is_in_its_rows(self):
         written: Dict[str, str] = {}
@@ -345,7 +355,13 @@ class TestRules(unittest.TestCase):
     def test_the_humans_words_go_in_as_one_single_quoted_argument(self):
         rule = next(block for block in paragraphs(self.text) if block.startswith("**(b)**"))
         flat = " ".join(rule.split())
-        for phrase in ("ONE single-quoted shell argument", "`'\\''`", "never inside double quotes", "--text"):
+        for phrase in (
+            "ONE single-quoted shell argument",
+            "never inside double quotes",
+            "In POSIX sh write each `'` in them as `'\\''`",
+            "in PowerShell write each `'` as `''`",
+            "--text",
+        ):
             self.assertIn(phrase, flat)
         for cells in table_rows(self.text, STAGE_HEADER):
             self.assertNotIn('"', cells[0])
@@ -356,7 +372,7 @@ class TestRules(unittest.TestCase):
             "e": ("Do not resolve the conflicts",),
             "f": ("native\nWindows", "DEV_ORCHESTRA2_HOME"),
             "g": ("unsandboxed", "scrubbed environment", "full environment", "`tests.guard: false`"),
-            "h": ("needs-investigation", "`--note`", "never\naccept or reject in bulk"),
+            "h": ("needs-investigation", "`accepted` needs `--note`", "never\naccept or reject in bulk"),
             "i": ("`jobs wait ID --timeout S`", "stage's own exit"),
         }
         for letter, needles in phrases.items():
@@ -370,10 +386,26 @@ class TestRules(unittest.TestCase):
         flat = " ".join(self.text.split())
         self.assertIn("read `status`: when the code final pass is `done`", flat)
         self.assertIn("ask whether to accept; else `review`", flat)
-        self.assertIn("3 at the round cap: the code final pass", flat)
+        self.assertIn("3 at the round cap: read `status`; `retest` -> `test`; `pending` -> `fix`", flat)
+        self.assertIn("`done` -> ask the human whether to accept; anything else -> report to the human", flat)
+        self.assertIn("Never run `review` again there", flat)
+        self.assertIn("unless the round cap is reached", flat)
 
     def test_the_reply_language_is_the_configs_global_or_project(self):
         self.assertIn("(global or project)", " ".join(self.text.split()))
+        merged = config.deep_merge({"language": {"reply": "ja"}}, {"language": {"reply": "en"}})
+        self.assertEqual(config.language_settings_of(merged)["reply"], "en")
+        undone = config.deep_merge({"language": {"reply": "ja"}}, {"language": {"reply": None}})
+        self.assertIsNone(config.language_settings_of(undone)["reply"])
+
+    def test_the_guarded_environment_is_scrubbed_and_the_unguarded_one_is_full(self):
+        flat = " ".join(self.text.split())
+        self.assertIn("scrubbed environment, or the full environment under `tests.guard: false`", flat)
+        guarded = push_guard.guard_env({"GITHUB_TOKEN": "y", "PLAIN": "z"})
+        self.assertNotIn("GITHUB_TOKEN", guarded)
+        self.assertEqual(guarded["PLAIN"], "z")
+        source = inspect.getsource(stages_build)
+        self.assertIn("push_guard.guard_env(os.environ) if guard else dict(os.environ)", source)
 
 
 if __name__ == "__main__":
