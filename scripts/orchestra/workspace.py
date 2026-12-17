@@ -15,7 +15,7 @@ import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, TypeGuard, TypeVar, Union
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, TypeGuard, TypeVar, Union
 
 from . import atomic_file
 
@@ -414,6 +414,16 @@ DESIGN_REVIEW = "design"
 WORKFLOW_MARKER = ".dev-orchestra2"
 
 
+#: The record files of a workflow directory (T3 plan, section 2), by name.
+NEXT_FILE = "next.json"
+ARTIFACTS_FILE = "artifacts.json"
+CHAIN_FILE = "chain.jsonl"
+INTERVENTIONS_FILE = "interventions.jsonl"
+APPROVALS_FILE = "approvals.jsonl"
+FALLBACKS_FILE = "fallbacks.jsonl"
+RECORD_FILES = (NEXT_FILE, ARTIFACTS_FILE, CHAIN_FILE, INTERVENTIONS_FILE, APPROVALS_FILE, FALLBACKS_FILE)
+
+
 def write_workflow_marker(directory: str) -> None:
     """Leave ``WORKFLOW_MARKER`` in a workflow directory, once; an existing one is kept."""
     try:
@@ -544,6 +554,36 @@ class Workspace:
     @property
     def state_path(self) -> str:
         return os.path.join(self.dir, "state.json")
+
+    # The record files of design 7 (T3 plan, section 2): ``records`` owns
+    # what is in them; they are named here with the workflow's other files.
+
+    @property
+    def next_path(self) -> str:
+        """What the CLI proposes next, and which command it followed (``next.json``)."""
+        return os.path.join(self.dir, NEXT_FILE)
+
+    @property
+    def artifacts_path(self) -> str:
+        """The derived cache of each tracked file's last journaled sha (``artifacts.json``)."""
+        return os.path.join(self.dir, ARTIFACTS_FILE)
+
+    @property
+    def chain_path(self) -> str:
+        """The journal every records write appends a node to (``chain.jsonl``)."""
+        return os.path.join(self.dir, CHAIN_FILE)
+
+    @property
+    def interventions_path(self) -> str:
+        return os.path.join(self.dir, INTERVENTIONS_FILE)
+
+    @property
+    def approvals_path(self) -> str:
+        return os.path.join(self.dir, APPROVALS_FILE)
+
+    @property
+    def fallbacks_path(self) -> str:
+        return os.path.join(self.dir, FALLBACKS_FILE)
 
     @property
     def units_path(self) -> str:
@@ -819,16 +859,71 @@ def write_text(path: str, text: str) -> None:
     _atomic_write(path, text)
 
 
+def append_jsonl(path: str, lines: Union[str, Sequence[str]]) -> None:
+    """Append ``lines`` (one JSON document each, no newline) to ``path``, flushed to disk.
+
+    One ``O_APPEND`` write of every line with its newline, then an fsync, so
+    a crash leaves the lines whole or absent and another appender's lines
+    never land inside them. The record files of design 7 grow this way; a
+    rename-over write would make every append a rewrite of the whole file.
+    """
+    found = [lines] if isinstance(lines, str) else list(lines)
+    if not found:
+        return
+    if any("\n" in line or "\r" in line for line in found):
+        raise ValueError("a JSONL line cannot hold a line break")
+    data = "".join(line + "\n" for line in found).encode("utf-8")
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(path, flags, 0o666)
+    try:
+        written = 0
+        while written < len(data):
+            written += os.write(descriptor, data[written:])
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+#: What :func:`_atomic_write` hands every write to once ``records.install``
+#: set it: ``hook(path, text, write)``, where ``write()`` does the write
+#: itself. The hook decides whether the file is journaled and calls
+#: ``write`` exactly once either way. None (the default) writes directly.
+WriteHook = Callable[[str, str, Callable[[], None]], None]
+_write_hook: Optional[WriteHook] = None
+
+
+def set_write_hook(hook: Optional[WriteHook]) -> Optional[WriteHook]:
+    """Install ``hook`` for every :func:`write_json` and :func:`write_text`; the one it replaced."""
+    global _write_hook
+    previous, _write_hook = _write_hook, hook
+    return previous
+
+
+def write_hook() -> Optional[WriteHook]:
+    """The installed write hook, or None."""
+    return _write_hook
+
+
 def _atomic_write(path: str, text: str) -> None:
-    """Write via a sibling temp file and one rename.
+    """Write via a sibling temp file and one rename, through the write hook when one is installed.
 
     The move is one ``atomic_file.rename_over``, so a reader sees either
     the old content or the new one, never a partial write. Detached workers and
     their parent share these files, and a reader landing in a truncate window
     used to get a parse error indistinguishable from "the file is not there".
     """
+    target = os.path.abspath(path)
+    hook = _write_hook
+    if hook is None:
+        _plain_write(target, text)
+        return
+    hook(target, text, lambda: _plain_write(target, text))
+
+
+def _plain_write(path: str, text: str) -> None:
     atomic_file.write(
-        os.path.abspath(path),
+        path,
         text,
         prefix=".tmp-",
         suffix=".part",

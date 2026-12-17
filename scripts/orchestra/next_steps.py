@@ -1,0 +1,199 @@
+"""What the CLI proposes after each command, and whether a command follows a proposal (T3 plan, section 3).
+
+Why its own module. ``next.json`` says which commands the pipeline expects
+next (``allowed[]``), and ``interventions.conclude`` counts a mutating
+command that matches none of them as an ``off-path-command``. The proposal
+and the matching are pure functions of what they are given -- the
+``status.report`` view and the command that just ran -- so the table can be
+tested row by row with no workflow on disk, and so ``status`` (which shows
+``next``) and ``conclude`` (which writes it) can never disagree.
+
+``view`` is ``status.report``'s dict, read for these keys (a missing one
+reads as empty):
+
+* ``questions.open``: the ids of the open questions;
+* ``design_review.final_pass``, ``.unsettled``, ``.accepted`` (the accepted
+  design findings still open; added to the view by T3 PR 1, part B);
+* ``code_review.final_pass``, ``.unsettled``, ``.accepted``;
+* ``whole_change_owed``: ``stage_gate.whole_change_owed``, which the caller
+  adds;
+* ``interrupted``: the ``{command, args}`` a scope stop interrupted, for the
+  proposal after ``stop clear`` (the ``issued_by`` of the ``next.json`` that
+  carried exit 10).
+
+``issued_by`` is ``next.json``'s: ``{command, args, exit, job, ...}``.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence
+
+#: The exits the table reads (T2's command table).
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_REFUSED = 2
+EXIT_CAP = 3
+EXIT_NOT_APPROVED = 5
+EXIT_QUESTIONS = 6
+EXIT_CONFLICTS = 7
+EXIT_SCOPE_STOP = 10
+
+#: The ``questions *`` commands, as one row.
+QUESTIONS = ("questions ask", "questions record", "questions answer")
+
+
+class InvocationLike(Protocol):
+    """What :func:`matches` reads of an invocation (``interventions.Invocation``)."""
+
+    @property
+    def command(self) -> str: ...
+
+    @property
+    def args(self) -> Mapping[str, Any]: ...
+
+
+def entry(command: str, gate: bool = False, **args: Any) -> Dict[str, Any]:
+    """One ``allowed[]`` entry: ``{command, args?}``, ``gate: true`` for a human gate."""
+    found: Dict[str, Any] = {"command": command}
+    if args:
+        found["args"] = dict(args)
+    if gate:
+        found["gate"] = True
+    return found
+
+
+def _section(view: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    found = view.get(name)
+    return found if isinstance(found, Mapping) else {}
+
+
+def _ids(section: Mapping[str, Any], key: str) -> List[str]:
+    found = section.get(key)
+    return [str(item) for item in found] if isinstance(found, (list, tuple)) else []
+
+
+def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """``allowed[]`` after ``issued_by`` ran, per the table of section 3.
+
+    A crash or a detached foreground (``exit`` null) proposes nothing; so do
+    exit 1 and a budget's exit 3. A refusal (exit 2) proposes the refused
+    command again, as it was given: it ran nothing, and it is the step the
+    pipeline was on. The plan's table has no row for exit 2; only a stage
+    worker refused in ``_checked`` writes ``next.json`` at it.
+    """
+    command = str(issued_by.get("command") or "")
+    code = issued_by.get("exit")
+    if code is None or isinstance(code, bool) or not isinstance(code, int):
+        return []
+    if code == EXIT_SCOPE_STOP:
+        return [entry("stop clear", gate=True)]
+    if code == EXIT_NOT_APPROVED:
+        return [entry("design approve", gate=True)]
+    if code == EXIT_FAILED:
+        return []
+    if code == EXIT_REFUSED:
+        args = issued_by.get("args")
+        return [entry(command, **(dict(args) if isinstance(args, Mapping) else {}))] if command else []
+    if code == EXIT_QUESTIONS and command in QUESTIONS:
+        questions = _section(view, "questions")
+        return [entry("questions answer", gate=True, ids=_ids(questions, "open")), entry("questions record")]
+    if code == EXIT_CONFLICTS and command == "implement":
+        return [entry("implement", **{"continue": True})]
+    if code == EXIT_CAP:
+        if command != "review":
+            return []  # a budget's exit 3
+        final = _section(view, "code_review").get("final_pass")
+        if final == "retest":
+            return [entry("test")]
+        if final == "pending":
+            return [entry("fix")]
+        if final == "done":
+            return [entry("accept", gate=True)]
+        return []
+    if code != EXIT_OK:
+        return []
+    return _after_success(view, command)
+
+
+def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]]:
+    design = _section(view, "design_review")
+    code = _section(view, "code_review")
+    if command == "start":
+        return [entry("questions ask"), entry("questions record"), entry("design")]
+    if command in QUESTIONS:
+        return [entry("design")]
+    if command == "design":
+        found = [entry("design review")]
+        if design.get("final_pass") == "done":
+            found.append(entry("design approve", gate=True))
+        return found
+    if command in ("design review", "triage --design"):
+        unsettled = _ids(design, "unsettled")
+        if unsettled:
+            return [entry("triage --design", ids=unsettled)]
+        if _ids(design, "accepted"):
+            return [entry("design")]
+        return [entry("design approve", gate=True), entry("design")]
+    if command == "design approve":
+        return [entry("implement")]
+    if command in ("implement", "fix"):
+        return [entry("test")]
+    if command == "test":
+        found = [entry("review")]
+        if code.get("final_pass") == "done":
+            found.append(entry("accept", gate=True))
+        return found
+    if command in ("review", "triage"):
+        unsettled = _ids(code, "unsettled")
+        if unsettled:
+            return [entry("triage", ids=unsettled)]
+        if _ids(code, "accepted"):
+            return [entry("fix")]
+        if view.get("whole_change_owed"):
+            return [entry("review")]
+        return [entry("accept", gate=True)]
+    if command == "stop clear":
+        interrupted = view.get("interrupted")
+        if isinstance(interrupted, Mapping) and interrupted.get("command"):
+            args = interrupted.get("args")
+            return [entry(str(interrupted["command"]), **(dict(args) if isinstance(args, Mapping) else {}))]
+        return []
+    return []
+
+
+def _unset(value: Any) -> bool:
+    return value is None or value is False or value == "" or value == [] or value == ()
+
+
+def _same_scalar(given: Any, allowed: Any) -> bool:
+    if _unset(given) and _unset(allowed):
+        return True
+    return given == allowed
+
+
+def entry_matches(allowed: Mapping[str, Any], invocation: InvocationLike) -> bool:
+    """Whether ``invocation`` is the ``allowed`` entry: the name equal; each key argument, a list
+    one a subset of the entry's and a scalar one equal. ``invocation.args`` holds only key arguments,
+    so ``--note``, ``--detach`` and the like play no part."""
+    if str(allowed.get("command") or "") != invocation.command:
+        return False
+    found = allowed.get("args")
+    wanted: Mapping[str, Any] = found if isinstance(found, Mapping) else {}
+    given = invocation.args or {}
+    for key in set(given) | set(wanted):
+        value, limit = given.get(key), wanted.get(key)
+        if isinstance(value, (list, tuple)) or isinstance(limit, (list, tuple)):
+            items = list(value) if isinstance(value, (list, tuple)) else ([] if _unset(value) else [value])
+            bound = list(limit) if isinstance(limit, (list, tuple)) else ([] if _unset(limit) else [limit])
+            if key not in wanted:
+                continue  # an entry that names no list allows any
+            if not set(map(str, items)) <= set(map(str, bound)):
+                return False
+        elif not _same_scalar(value, limit):
+            return False
+    return True
+
+
+def matches(allowed: Optional[Sequence[Mapping[str, Any]]], invocation: InvocationLike) -> bool:
+    """Whether ``invocation`` matches any entry of ``allowed``."""
+    return any(isinstance(item, Mapping) and entry_matches(item, invocation) for item in allowed or [])
