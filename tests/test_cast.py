@@ -236,6 +236,37 @@ class TestResolution(CastCase):
                 self.assertEqual(seats[1]["provider"], "mock")
         self.assertFalse(any("diversity lost" in w for w in found.warnings))
 
+    def test_a_one_vendor_design_panel_borrows_the_code_panel_seat_of_another_vendor(self):
+        """Design 2.2: ``standard``'s design panel is Claude's alone; codex in the code panel still sits."""
+        loaded = self.configure(
+            **panels(
+                [reviewer("m", "mock"), reviewer("o", "other")],
+                [reviewer("g", "mock"), reviewer("a", "mock", "architecture")],
+            )
+        )
+        found = self.resolve(loaded, FakeProbe(installed=("mock", "other")))
+        self.assertEqual(found.problems, [])
+        design = self.seats(found, "design_review")
+        self.assertEqual(
+            [(s["name"], s["provider"], s["from"]) for s in design],
+            [
+                ("correctness", "other", "reviewers[1]"),
+                ("architecture", "mock", "review.design.reviewers[1]"),
+            ],
+        )
+        self.assertEqual(design[0]["vendor"], {"differs_from": "design", "diversity": "kept"})
+        # The code panel keeps its own choice: the loan takes nothing from it.
+        self.assertEqual(self.seats(found, "review")[0]["from"], "reviewers[1]")
+        self.assertEqual(cast_mod.diversity_notes(found.cast), [])
+        self.assertFalse(any("design_review" in w for w in found.warnings), found.warnings)
+
+    def test_nothing_is_borrowed_when_the_other_vendor_cannot_sit(self):
+        loaded = self.configure(**panels([reviewer("o", "other")], [reviewer("g", "mock")]))
+        probe = FakeProbe(installed=("mock", "other"), enforcement={"other": "unenforced"})
+        found = self.resolve(loaded, probe)
+        design = self.seats(found, "design_review")
+        self.assertEqual((design[0]["provider"], design[0]["vendor"]["diversity"]), ("mock", "lost"))
+
     def test_with_one_vendor_the_general_seat_is_correctness_else_the_first(self):
         """F12: diversity lost -- the first general seat, and with none general, the first seat."""
         loaded = self.configure(

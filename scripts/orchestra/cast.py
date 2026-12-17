@@ -18,7 +18,10 @@ Resolution (T2 plan, "cast.json: shape and resolution"):
 
 - questions, design, implement, fix: the role's configured seat;
 - design review ``correctness``: the first available ``general`` design
-  reviewer, then any, whose provider differs from the design seat's;
+  reviewer, then any, whose provider differs from the design seat's; with
+  none, the code panel's seat chosen the same way, borrowed (design 2.2
+  asks for another vendor, and a fitted design panel may be one vendor's:
+  ``standard``'s is Claude's);
   ``architecture``: an ``architecture`` seat, else the first untaken
   ``general`` one, else the correctness seat's provider and model;
 - review ``correctness``: the same against the implement seat; ``tests``:
@@ -194,8 +197,17 @@ class _Picker:
         return self.seats[index]
 
 
+#: The panel a reviewing stage borrows its correctness seat from when its own has no other vendor.
+BORROWS_FROM: Mapping[str, str] = MappingProxyType({"design_review": "code_reviewer"})
+
+
 def _reviewing_stage(
-    stage: str, picker: _Picker, against: Optional[config_v2.Seat], warnings: List[str], problems: List[str]
+    stage: str,
+    picker: _Picker,
+    against: Optional[config_v2.Seat],
+    warnings: List[str],
+    problems: List[str],
+    lender: Optional[_Picker] = None,
 ) -> Optional[Dict[str, Any]]:
     role = STAGES[stage]
     if not picker.seats:
@@ -212,13 +224,24 @@ def _reviewing_stage(
     found = picker.first(lambda s: general(s) and differs(s))
     if found is None:
         found = picker.first(differs)
+    borrowed: Optional[config_v2.Seat] = None
+    if found is None and lender is not None and other is not None:
+        lent = lender.first(lambda s: general(s) and differs(s))
+        if lent is None:
+            lent = lender.first(differs)
+        if lent is not None:
+            borrowed = lender.take(lent)
     diversity = "kept"
-    if found is None:
+    if borrowed is not None:
+        correctness_seat = borrowed
+    elif found is None:
         diversity = "lost"
         found = picker.first(general)
         if found is None:
             found = 0
-    correctness_seat = picker.take(found)
+        correctness_seat = picker.take(found)
+    else:
+        correctness_seat = picker.take(found)
     correctness = _seat_entry(correctness_seat, "correctness")
     vendor: Dict[str, Any] = {"differs_from": DIFFERS_FROM[stage], "diversity": diversity}
     if diversity == "lost":
@@ -269,7 +292,10 @@ def resolve(loaded: LoadedConfig, workflow: str, probe: Optional[Probe] = None) 
         stages[stage] = _stage(role, [_seat_entry(seat, None)])
     for stage in PERSPECTIVES:
         picker = _Picker(view.of(STAGES[stage]), probe, skipped)
-        built = _reviewing_stage(stage, picker, chosen.get(DIFFERS_FROM[stage]), warnings, problems)
+        lends = BORROWS_FROM.get(stage)
+        # Its own skips are the lending stage's to report.
+        lender = _Picker(view.of(lends), probe, []) if lends else None
+        built = _reviewing_stage(stage, picker, chosen.get(DIFFERS_FROM[stage]), warnings, problems, lender)
         if built is not None:
             stages[stage] = built
     for stage in STAGES:
