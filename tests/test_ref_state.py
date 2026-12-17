@@ -530,7 +530,8 @@ class TestLinkedGitFiles(RepoCase):
         )
         self.assertEqual(
             push_guard._git_read_file(os.path.join(self.repo, ".git"), "objects/info/alternates"),
-            "link -> %s %s" % (target, push_guard.ABSENT),
+            # As readlink gives it: on Windows with a \\?\ prefix.
+            "link -> %s %s" % (os.readlink(alternates), push_guard.ABSENT),
         )
 
     @unittest.skipUnless(_SYMLINKS, "symbolic links cannot be made here")
