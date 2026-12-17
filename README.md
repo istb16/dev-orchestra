@@ -12,6 +12,8 @@
 > [`1.x`](https://github.com/istb16/dev-orchestra/tree/1.x) branch, the default one.
 > What follows describes 1.x; 2.0's design is in [`docs/v2/design.md`](docs/v2/design.md),
 > and [CONTRIBUTING](CONTRIBUTING.md) explains how the two lines are worked on.
+> 2.0's skill ([`skills/dev-orchestra2/SKILL.md`](skills/dev-orchestra2/SKILL.md)) and entry (`bin/dev-orchestra2`)
+> are on `main` for development only; [CONTRIBUTING](CONTRIBUTING.md#trying-20-during-development) says how to try them.
 
 **Stop letting AI review its own code.**
 

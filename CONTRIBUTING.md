@@ -8,8 +8,9 @@ most of them exist to keep it working as the underlying CLIs change.
 `main` is dev-orchestra 2.0, under development. It is not installable: the
 plugin manifests, the skill and the installers are gone from it until 2.0
 brings them back. The package is `scripts/orchestra/`, the entry is
-`python scripts/dev_orchestra2.py` (or `bin/dev-orchestra2`), and until the
-stage commands arrive it knows only `--version`. 2.0 keeps its own config
+`python scripts/dev_orchestra2.py` (or `bin/dev-orchestra2`), and its
+commands are the stages of one workflow (see "Trying 2.0 during development"
+below). 2.0 keeps its own config
 home (`dev-orchestra2`, moved by `DEV_ORCHESTRA2_HOME`; the global file is
 named by `DEV_ORCHESTRA2_CONFIG`), its own hook relay and its own settings
 backup, so it can sit beside an installed 1.x. Every environment variable it
@@ -33,6 +34,35 @@ on `main`.
 and `tests/test_isolation.py` scans for it. A test that left `main` with 1.x
 is listed in `tests/removed_from_main.txt`, which `tests/port_accounting.py`
 checks against the release it came from.
+
+## Trying 2.0 during development
+
+The stage commands and the skill, `skills/dev-orchestra2/SKILL.md`, can be
+tried from a checkout of `main`, in a scratch repository of your own rather
+than in this one:
+
+- Put the checkout's `bin/` on `PATH` (`export PATH="$PWD/bin:$PATH"` from the
+  checkout); `dev-orchestra2 --version` then answers. On Windows the wrapper is
+  `bin/dev-orchestra2.ps1`.
+- Link `skills/dev-orchestra2` into the scratch repository's
+  `.claude/skills/`, and keep the link untracked (`.git/info/exclude`). The
+  skill has `disable-model-invocation: true`, so it runs only when you type
+  `/dev-orchestra2`. It is not in this repository's `.claude/skills/`, so a
+  session here never loads it, and no manifest ships it until 2.0 does.
+- The global 2.0 config must set `tests.commands`, the argv lists `test` runs;
+  `start` refuses without it, and a project file's value is ignored.
+- The writing stages, `implement` (each of its units included) and `fix`, run
+  only under WSL, Linux or macOS. On native Windows they refuse.
+- `tests.guard: false`, also global only, runs the test commands with the full
+  environment instead of the push guard's (which drops `GIT_*`, `*_ASKPASS`,
+  `*_TOKEN` and `SSH_AUTH_SOCK`, and refuses git's protocols), and the test
+  event records `guarded: false`. This repository's own suite needs it: it
+  runs git itself. Neither setting is a sandbox: `test` runs code a role wrote,
+  with your credentials within reach.
+- Run each workflow under one 2.0 home (`DEV_ORCHESTRA2_HOME`). `start` records
+  the cast's digest there and every later stage checks it, so a workflow
+  started under one home is refused under another; native Windows and WSL are
+  two homes.
 
 ## Getting set up
 

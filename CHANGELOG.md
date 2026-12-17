@@ -15,6 +15,17 @@ authors can find it.
 
 `main` is now dev-orchestra 2.0, under development and not installable; 1.x continues on the `1.x` branch.
 
+### Added
+
+- **2.0 takes one task through every stage, from `start` to `accept`**
+  (#462). The entry `bin/dev-orchestra2` runs the stage commands (`start`,
+  `questions`, `design`, `design review`, `design approve`, `implement`,
+  `test`, `review`, `triage`, `fix`, `accept`, `stop clear`, `jobs`, `hooks`),
+  each reading its seats from the default cast `start` writes to `cast.json`.
+  The writing runs and `test` are guarded, and a change outside their scope is
+  a scope stop (exit 10). The skill `skills/dev-orchestra2/SKILL.md` drives
+  them, for development only; CONTRIBUTING says how to try it.
+
 ## [1.6.0] - 2026-12-08
 
 ### Added

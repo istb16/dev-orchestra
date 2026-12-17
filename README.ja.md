@@ -12,6 +12,8 @@
 > [`1.x`](https://github.com/istb16/dev-orchestra/tree/1.x) から入れます。
 > この先の説明は 1.x のものです。2.0 の設計は [`docs/v2/design.md`](docs/v2/design.md) に、
 > 2つの系統の進め方は [CONTRIBUTING](CONTRIBUTING.md) にあります。
+> 2.0 のスキル（[`skills/dev-orchestra2/SKILL.md`](skills/dev-orchestra2/SKILL.md)）と入口（`bin/dev-orchestra2`）は
+> 開発用に `main` にあるだけです。試し方は [CONTRIBUTING](CONTRIBUTING.md#trying-20-during-development) にあります。
 
 **AI に、自分のコードをレビューさせない。**
 
