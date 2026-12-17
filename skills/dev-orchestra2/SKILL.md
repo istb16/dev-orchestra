@@ -53,19 +53,19 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `status` | 0, 2 | Read-only, any time. |
 | `questions ask [--detach]` | 0, 1, 2, 3, 6, 10 | 6: show the human every open question, with its options. 0: `design`. 1: the reply is kept; report. |
 | `questions record --file F` | 0, 2, 6, 10 | Questions of your own, in the same blocks; all or none is recorded. 6 as above. |
-| `questions answer ID… --option KEY \| --text T \| --delegate [--revise]` | 0, 2, 6, 10 | The human's answer as they gave it, one kind only; `--revise` changes an answer. 6: more are open. 0: `design`. |
+| `questions answer ID… --option KEY \| --text T \| --delegate [--revise]` | 0, 2, 6, 10 | The human's answer as they gave it (`--text` as in rule (b)), one kind only; `--revise` changes an answer. 6: more are open. 0: `design`. |
 | `questions show [--open]` | 0, 2, 10 | Read-only. |
 | `design [--detach]` | 0, 1, 2, 3, 6, 10 | Runs the architect; the plan is what it prints. 0: `design review`, or after the final revision ask the human for approval. |
 | `design review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage --design`, then `design` to revise or ask the human for approval. 1: every reviewer failed or was partial; it may run again on the same plan; if it fails again, report. |
 | `triage --design ID… --status S [--note T]` | 0, 2, 10 | Rule (h). |
-| `design approve --note "<the human's words>"` | 0, 2, 6, 10 | Rule (b). 0: `implement`. |
+| `design approve --note 'WORDS'` | 0, 2, 6, 10 | Rule (b). 0: `implement`. |
 | `implement [--unit NAME] [--continue] [--detach]` | 0, 1, 2, 3, 5, 7, 10 | Rule (f). 0: rule (g), then `test`. 5: ask the human to approve the plan as it is now. 7: rule (e); `implement --continue` once they resolved it. `--unit NAME` runs one unit of `## Units` again. |
-| `test [--detach]` | 0, 1, 2, 10 | Runs the frozen test commands, guarded. 0: `review`. 1: show the human the log it names and stop there. |
-| `review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. |
+| `test [--detach]` | 0, 1, 2, 10 | Runs the frozen test commands, guarded. 0: after a `fix`, as in `fix`; otherwise `review`. 1: show the human the log it names and stop there. |
+| `review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. 3 at the round cap: the code final pass, as in `fix`. |
 | `triage ID… --status S [--note T]` | 0, 2, 10 | Rule (h). Then `fix` when anything was accepted, else ask the human whether to accept. |
-| `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then `review`. 7: rule (e). |
-| `accept --note "<the human's words>"` | 0, 2, 10 | Rule (b). 0: the workflow is done; report the result. |
-| `stop clear --note "<the human's words>"` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
+| `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`. 7: rule (e). |
+| `accept --note 'WORDS'` | 0, 2, 10 | Rule (b). 0: the workflow is done; report the result. |
+| `stop clear --note 'WORDS'` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
 | `jobs wait ID… [--timeout S]` | the stage's own; 0, 1, 2, 4 | Rule (i). 4: wait again. Any other exit means what it means for the stage. |
 | `jobs list` | 0, 2 | Read-only. |
 | `jobs show ID [--output]` | 0, 2 | Read-only. |
@@ -85,6 +85,9 @@ refusal.
 **(b)** Run `design approve`, `accept` and `stop clear` only after the human
 says so explicitly in this conversation, and pass their words verbatim, on
 one line, as `--note`: never words of your own, a summary or a translation.
+Pass the words as ONE single-quoted shell argument (`WORDS` in the table),
+writing each `'` in them as `'\''`, never inside double quotes: `$(…)` and
+backticks must reach the CLI as text. `questions answer --text` is the same.
 When you ask, tell them what the record is: attribution plus a live-run
 marker, not proof. Its known gaps:
 1. a host can run a gate command without the human's words;
@@ -111,8 +114,8 @@ Windows they refuse. Run the whole workflow under **one** 2.0 home
 (`DEV_ORCHESTRA2_HOME`): native Windows and WSL are two homes, and a workflow
 started under one is refused under the other.
 
-**(g)** **`test` runs role-written code unsandboxed**, with only the guard's
-environment (or none, under `tests.guard: false`). When the change touches
+**(g)** **`test` runs role-written code unsandboxed**, with the guard's
+scrubbed environment, or the full environment under `tests.guard: false`. When the change touches
 test infrastructure (`conftest.py`, a `Makefile`, `package.json` scripts, CI
 files, fixtures that run), read the diff and show it to the human before
 `test`.
@@ -129,7 +132,7 @@ the stage's own exit code, so read it as the stage's.
 
 ## Reply language
 
-Answer the human in their language, or in `language.reply` when the global
-config sets it. Keep commands, ids, paths, exit codes and the CLI's output in
+Answer the human in their language, or in `language.reply` when the config
+(global or project) sets it. Keep commands, ids, paths, exit codes and the CLI's output in
 their original form. Never translate the human's words before they go into
 `--note` or `questions answer --text`: they are recorded as given.

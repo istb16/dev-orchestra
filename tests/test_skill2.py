@@ -19,6 +19,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from helpers import REPO_ROOT
 
 from orchestra import PROGRAM, commands, miniyaml
+from orchestra.review_common import TRIAGE_STATUSES
 
 SKILL = os.path.join(REPO_ROOT, "skills", "dev-orchestra2", "SKILL.md")
 
@@ -53,7 +54,48 @@ STAGE_HEADER = "| Command | Exits | Your next step |"
 EXIT_HEADER = "| Exit | Constant | Meaning |"
 _CELL_SPLIT = re.compile(r"(?<!\\)\|")
 _OPTION = re.compile(r"(?<![\w-])--[a-z][a-z-]*")
-_PUSH_OR_MERGE = re.compile(r"git push|gh pr merge")
+_PUSH_OR_MERGE = re.compile(r"git\s+(?:-\S+\s+\S+\s+)*push|gh\s+pr\s+merge", re.I)
+_ALLOW_RULE = re.compile(r"Bash\(")
+
+#: Each command's exits, read off its handler and the gates it passes through
+#: (``stages_*``, ``stage_gate``, ``status``): 10 for every command a scope
+#: stop refuses, 3 where a budget or round cap can refuse, 5 for ``implement``
+#: alone (the approval gate), 6 where questions can be open, 7 where merging
+#: can conflict. ``jobs wait`` returns the stage's own exit; the table lists
+#: the ones it can add itself.
+EXPECTED_EXITS: Dict[str, Set[int]] = {
+    "start": {0, 2, 10},
+    "status": {0, 2},
+    "questions ask": {0, 1, 2, 3, 6, 10},
+    "questions record": {0, 2, 6, 10},
+    "questions answer": {0, 2, 6, 10},
+    "questions show": {0, 2, 10},
+    "design": {0, 1, 2, 3, 6, 10},
+    "design review": {0, 1, 2, 3, 10},
+    "triage": {0, 2, 10},
+    "design approve": {0, 2, 6, 10},
+    "implement": {0, 1, 2, 3, 5, 7, 10},
+    "test": {0, 1, 2, 10},
+    "review": {0, 1, 2, 3, 10},
+    "fix": {0, 1, 2, 3, 7, 10},
+    "accept": {0, 2, 10},
+    "stop clear": {0, 2},
+    "jobs wait": {0, 1, 2, 4},
+    "jobs list": {0, 2},
+    "jobs show": {0, 2},
+    "jobs cancel": {0, 1, 2},
+}
+
+#: Options a command's row may leave out on purpose: the ones that only tune
+#: how a human or script reads or paces it, or are rarely needed.
+UNLISTED: Dict[str, Set[str]] = {
+    "questions record": {"--by"},
+    "jobs show": {"--since", "--activity"},
+    "jobs wait": {"--any", "--poll", "--since", "--activity"},
+}
+
+#: Options a row's "next step" names that belong to another command.
+CROSS_REFERENCES = frozenset({"--design"})
 
 
 def read_skill() -> str:
@@ -147,8 +189,17 @@ class TestFrontmatter(unittest.TestCase):
 
     def test_it_names_the_entry_bin_puts_on_path(self):
         self.assertEqual(PROGRAM, "dev-orchestra2")
-        self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, "bin", PROGRAM)))
+        for parts in (
+            ("bin", PROGRAM),
+            ("bin", PROGRAM + ".ps1"),
+            ("scripts", "dev_orchestra2.py"),
+            ("scripts", "orchestra", "commands.py"),
+        ):
+            with self.subTest(path="/".join(parts)):
+                self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, *parts)))
         self.assertIn("`%s --version`" % PROGRAM, self.text)
+        for name in ("bin/dev-orchestra2.ps1", "scripts/dev_orchestra2.py", "orchestra/commands.py"):
+            self.assertIn(name, self.text)
 
 
 class TestStageTable(unittest.TestCase):
@@ -163,9 +214,20 @@ class TestStageTable(unittest.TestCase):
                 self.assertEqual(len(cells), 3)
                 command, text = command_of(cells[0], self.known)
                 self.assertTrue(command, "%s is no command of the parser" % text)
-                allowed = options_of(self.known[command])
-                for option in _OPTION.findall(text):
+                allowed = options_of(self.known[command]) | CROSS_REFERENCES
+                for option in _OPTION.findall(text) + _OPTION.findall(cells[2]):
                     self.assertIn(option, allowed, "%s takes no %s" % (command, option))
+
+    def test_every_option_a_command_takes_is_in_its_rows(self):
+        written: Dict[str, str] = {}
+        for cells in self.rows:
+            command = command_of(cells[0], self.known)[0]
+            written[command] = written.get(command, "") + " " + cells[0] + " " + cells[2]
+        for command, text in written.items():
+            with self.subTest(command=command):
+                named = set(_OPTION.findall(text))
+                taken = options_of(self.known[command]) - {"-h", "--help", "--workflow", "--json"}
+                self.assertEqual(taken - named - UNLISTED.get(command, set()), set())
 
     def test_every_command_a_host_runs_is_in_the_table(self):
         listed = [command_of(cells[0], self.known)[0] for cells in self.rows]
@@ -182,6 +244,11 @@ class TestStageTable(unittest.TestCase):
                 named = exits_of(cells[1])
                 self.assertIn(commands.EXIT_OK, named)
                 self.assertTrue(named <= values, "not an EXIT_* value: %s" % sorted(named - values))
+                command = command_of(cells[0], self.known)[0]
+                self.assertEqual(named, EXPECTED_EXITS[command])
+
+    def test_every_command_has_its_expected_exits(self):
+        self.assertEqual(set(EXPECTED_EXITS), set(self.known) - LEFT_OUT)
 
     def test_a_scope_stop_refuses_every_command_but_the_exempt_ones(self):
         for cells in self.rows:
@@ -192,6 +259,23 @@ class TestStageTable(unittest.TestCase):
                     self.assertIn(commands.EXIT_SCOPE_STOP, named)
                 elif command != "jobs wait":
                     self.assertNotIn(commands.EXIT_SCOPE_STOP, named)
+
+    def test_the_exempt_sentence_and_jobs_wait_match_the_code(self):
+        text = read_skill()
+        exempt = re.search(r"every command except (.+?) exits 10", " ".join(text.split()))
+        self.assertIsNotNone(exempt)
+        assert exempt is not None
+        listed = set(re.findall(r"`([a-z ]+)`", exempt.group(1)))
+        self.assertEqual({word.split()[0] for word in listed}, set(commands.STOP_EXEMPT))
+        rule = next(block for block in paragraphs(text) if block.startswith("**(d)**"))
+        self.assertIn("`jobs wait`", rule)
+
+    def test_the_status_list_is_the_triage_choices(self):
+        match = re.search(r"`S` is (.+?)\.", " ".join(read_skill().split()))
+        self.assertIsNotNone(match)
+        assert match is not None
+        listed = re.findall(r"`([a-z-]+)`", match.group(1))
+        self.assertEqual(listed, [s for s in TRIAGE_STATUSES if s != "needs-triage"])
 
     def test_jobs_wait_gives_the_stage_its_own_exit(self):
         row = next(cells for cells in self.rows if command_of(cells[0], self.known)[0] == "jobs wait")
@@ -247,7 +331,7 @@ class TestRules(unittest.TestCase):
                 continue
             with self.subTest(block=block[:60]):
                 self.assertIsNone(_PUSH_OR_MERGE.search(block))
-        self.assertIsNone(re.search(r"Bash\([^)]*(git push|gh pr merge)", self.text))
+        self.assertIsNone(_ALLOW_RULE.search(self.text))
 
     def test_the_gate_rule_states_the_residual_risk(self):
         rule = next(block for block in paragraphs(self.text) if block.startswith("**(b)**"))
@@ -255,9 +339,41 @@ class TestRules(unittest.TestCase):
             self.assertIn(gate, rule)
         self.assertIn("verbatim", rule)
         risk = self.text[self.text.index("**(b)**") : self.text.index("**(c)**")]
-        for item in ("1. ", "2. ", "3. ", "4. "):
-            self.assertIn(item, risk)
+        self.assertEqual(re.findall(r"^(\d)\. ", risk, re.M), ["1", "2", "3", "4"])
         self.assertIn("unsandboxed", risk)
+
+    def test_the_humans_words_go_in_as_one_single_quoted_argument(self):
+        rule = next(block for block in paragraphs(self.text) if block.startswith("**(b)**"))
+        flat = " ".join(rule.split())
+        for phrase in ("ONE single-quoted shell argument", "`'\\''`", "never inside double quotes", "--text"):
+            self.assertIn(phrase, flat)
+        for cells in table_rows(self.text, STAGE_HEADER):
+            self.assertNotIn('"', cells[0])
+
+    def test_each_rule_says_what_it_is_for(self):
+        phrases = {
+            "d": ("touch nothing", "`stop clear`"),
+            "e": ("Do not resolve the conflicts",),
+            "f": ("native\nWindows", "DEV_ORCHESTRA2_HOME"),
+            "g": ("unsandboxed", "scrubbed environment", "full environment", "`tests.guard: false`"),
+            "h": ("needs-investigation", "`--note`", "never\naccept or reject in bulk"),
+            "i": ("`jobs wait ID --timeout S`", "stage's own exit"),
+        }
+        for letter, needles in phrases.items():
+            rule = next(block for block in paragraphs(self.text) if block.startswith("**(%s)**" % letter))
+            flat = " ".join(rule.split())
+            for needle in needles:
+                with self.subTest(rule=letter, phrase=needle):
+                    self.assertIn(" ".join(needle.split()), flat)
+
+    def test_the_final_pass_is_for_the_human_to_accept(self):
+        flat = " ".join(self.text.split())
+        self.assertIn("read `status`: when the code final pass is `done`", flat)
+        self.assertIn("ask whether to accept; else `review`", flat)
+        self.assertIn("3 at the round cap: the code final pass", flat)
+
+    def test_the_reply_language_is_the_configs_global_or_project(self):
+        self.assertIn("(global or project)", " ".join(self.text.split()))
 
 
 if __name__ == "__main__":
