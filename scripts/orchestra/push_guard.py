@@ -183,6 +183,20 @@ def file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
+def _git_read_file(path: str) -> str:
+    """:func:`file_sha256` of a file git only reads, where an empty file is
+    :data:`ABSENT`: git reads an empty config, ``alternates``, ``grafts`` or
+    ``packed-refs`` as no file at all. A sandbox that bind-mounts read-only
+    files over paths it protects (Claude Code's, on Linux) creates them
+    empty, and that is no change to what git does."""
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) == 0:
+            return ABSENT
+    except OSError:
+        pass
+    return file_sha256(path)
+
+
 def work_tree_top(cwd: str) -> Optional[str]:
     """The directory holding the ``.git`` of the work tree ``cwd`` is in, or
     None. Read from the filesystem: a launch is described before any git call."""
@@ -615,13 +629,15 @@ class RefState:
             reflogs.update(_reflog_sizes(git_dir, "worktree"))
 
         files: Dict[str, str] = {
-            "packed-refs": file_sha256(os.path.join(common_dir, "packed-refs")),
-            "config": file_sha256(os.path.join(common_dir, "config")),
-            "common/config.worktree": file_sha256(os.path.join(common_dir, "config.worktree")),
-            "worktree/config.worktree": file_sha256(os.path.join(git_dir, "config.worktree")),
+            "packed-refs": _git_read_file(os.path.join(common_dir, "packed-refs")),
+            "config": _git_read_file(os.path.join(common_dir, "config")),
+            "common/config.worktree": _git_read_file(os.path.join(common_dir, "config.worktree")),
+            "worktree/config.worktree": _git_read_file(os.path.join(git_dir, "config.worktree")),
             # What changes which objects git reads, without a ref.
-            "objects/info/alternates": file_sha256(os.path.join(common_dir, "objects", "info", "alternates")),
-            "info/grafts": file_sha256(os.path.join(common_dir, "info", "grafts")),
+            "objects/info/alternates": _git_read_file(
+                os.path.join(common_dir, "objects", "info", "alternates")
+            ),
+            "info/grafts": _git_read_file(os.path.join(common_dir, "info", "grafts")),
         }
         if os.path.normcase(git_dir) != os.path.normcase(common_dir):
             # A linked worktree's own refs (refs/bisect, refs/worktree, ...),

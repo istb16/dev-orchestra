@@ -422,6 +422,21 @@ class TestNoFalsePositive(RepoCase):
     def test_two_captures_of_an_unchanged_repository(self):
         self.assertEqual(self.changes(lambda: None), ())
 
+    def test_empty_files_a_sandbox_mounts_over_are_no_change(self):
+        """Claude Code's Linux sandbox creates these empty, to mount over; git reads them as absent."""
+        git_dir = os.path.join(self.repo, ".git")
+
+        def plant() -> None:
+            for relative in ("config.worktree", "objects/info/alternates", "info/grafts", "packed-refs"):
+                self.write(relative, "", git_dir)
+
+        self.assertEqual(self.changes(plant), ())
+
+    def test_the_same_files_with_content_are_still_reported(self):
+        git_dir = os.path.join(self.repo, ".git")
+        changes = self.changes(lambda: self.write("objects/info/alternates", "/elsewhere/objects\n", git_dir))
+        self.assert_reported(changes, "objects/info/alternates created")
+
 
 class TestIgnore(RepoCase):
     """N9b: the caller's own refs can be passed over; the run's branch never."""
