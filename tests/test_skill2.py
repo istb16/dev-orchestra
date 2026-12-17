@@ -87,6 +87,7 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "jobs list": {0, 2},
     "jobs show": {0, 2},
     "jobs cancel": {0, 1, 2},
+    "intervene": {0, 2},
 }
 
 #: Options a command's row may leave out on purpose: the ones that only tune
@@ -323,8 +324,8 @@ class TestRules(unittest.TestCase):
     def setUp(self):
         self.text = read_skill()
 
-    def test_rules_a_to_i_are_there_in_order(self):
-        places = [self.text.find("**(%s)**" % letter) for letter in "abcdefghi"]
+    def test_rules_a_to_k_are_there_in_order(self):
+        places = [self.text.find("**(%s)**" % letter) for letter in "abcdefghijk"]
         self.assertNotIn(-1, places)
         self.assertEqual(places, sorted(places))
 
@@ -374,6 +375,9 @@ class TestRules(unittest.TestCase):
             "g": ("unsandboxed", "scrubbed environment", "full environment", "`tests.guard: false`"),
             "h": ("needs-investigation", "`accepted` needs `--note`", "never\naccept or reject in bulk"),
             "i": ("`jobs wait ID --timeout S`", "stage's own exit"),
+            # T3: what the CLI cannot see is reported; what it proposes is followed.
+            "j": ("with `intervene` before the next stage", "caused a scope stop"),
+            "k": ("Follow `status`'s `next`", "manual re-run", "`jobs cancel`", "human gates never are"),
         }
         for letter, needles in phrases.items():
             rule = next(block for block in paragraphs(self.text) if block.startswith("**(%s)**" % letter))

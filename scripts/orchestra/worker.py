@@ -214,7 +214,23 @@ def _timeout(job: Dict[str, Any]) -> int:
 
 
 def main(argv: Sequence[str], root: Optional[str] = None) -> int:
-    """Run the job ``argv`` names; ``argv`` starts with :data:`COMMAND`."""
+    """Run the job ``argv`` names; ``argv`` starts with :data:`COMMAND`.
+
+    Every tracked write the job makes is journaled (``records.install``, T3
+    plan section 2), and taken off again when it returns, so a process that
+    runs a worker in-process (a test) journals only the worker's writes.
+    """
+    from . import records  # lazy: the T1 entry's import closure stays as it was
+
+    previous = ws.write_hook()  # a worker run in-process (a test's) puts back the caller's
+    records.install()
+    try:
+        return _main(argv, root)
+    finally:
+        ws.set_write_hook(previous)
+
+
+def _main(argv: Sequence[str], root: Optional[str]) -> int:
     argv = list(argv)
     # Already done by the entry; again here, so no way into the worker skips it.
     push_guard.harden_cli_git_env()

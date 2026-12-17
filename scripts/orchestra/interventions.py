@@ -39,6 +39,14 @@ reason, removed_required, forced)``, ``intervene(ctx, sub_kind, reason)``,
 
 ``ctx`` is a ``stage_context.Context`` (or anything with a ``workspace``,
 and a ``store`` for the approvals' pins); this module does not import it.
+
+How the commands use it (T3 PR 1, part B): ``commands.dispatch`` names the
+command (``begin``); ``stage_context.cast_and_checked`` -- or a handler that
+never reaches it -- observes it (``observe_pending``); a refusal of the cast
+or the gate lets the observation go (``discard``: no kinds, no
+``next.json``); the detach helpers say what ``jobs.start`` did
+(``note_detached``), so ``dispatch`` concludes a started job with ``exit:
+null`` and writes nothing for one that never started.
 """
 
 from __future__ import annotations
@@ -342,6 +350,72 @@ def observed(ctx: Any) -> Optional[Observation]:
     return _observed.get(_key(_workspace(ctx)))
 
 
+# --------------------------------------------------------------------------- the command being run
+
+#: The command this process runs, as ``commands.dispatch`` gave it (:func:`begin`).
+_current: Optional[Invocation] = None
+
+#: What the detach helpers did with ``jobs.start``, per workflow directory: the
+#: job id once it started, "" once it refused or failed to spawn.
+_detached: Dict[str, str] = {}
+
+
+def begin(invocation: Optional[Invocation]) -> None:
+    """Name the command this process is running; ``None`` forgets it (and every detach outcome)."""
+    global _current
+    _current = invocation
+    _detached.clear()
+    if invocation is not None:
+        records.set_actor(invocation.command)
+
+
+def current() -> Optional[Invocation]:
+    """The command :func:`begin` named, if any."""
+    return _current
+
+
+def observe_pending(ctx: Any) -> Optional[Observation]:
+    """``observe`` the command :func:`begin` named, once per workflow; None when there is none.
+
+    What ``stage_context.cast_and_checked`` calls before the cast is loaded,
+    and a handler that never reaches it at its entry. A handler run outside
+    ``commands.dispatch`` (a test's direct call, a stage worker) has no
+    command named and records nothing here. ``records.RecordsError`` (and
+    ``RecordsBusy``) as :func:`observe`.
+    """
+    if _current is None:
+        return None
+    found = observed(ctx)
+    if found is not None:
+        return found
+    return observe(ctx, _current)
+
+
+def note_detached(ctx: Any, job_id: str) -> None:
+    """A detach helper's ``jobs.start`` succeeded with ``job_id``; "" when it refused or failed to spawn."""
+    _detached[_key(_workspace(ctx))] = str(job_id or "")
+
+
+def discard(ctx: Any) -> None:
+    """Forget this process's observation of ``ctx``'s workflow, writing no kind and no ``next.json``.
+
+    For a detached command whose ``jobs.start`` refused or failed to spawn:
+    the foreground writes nothing (F12). Tracked writes the hook could not
+    journal are still committed, as ``late`` nodes.
+    """
+    workspace = _workspace(ctx)
+    _observed.pop(_key(workspace), None)
+    late = records.take_late(workspace)
+    if late:
+        with records.locked(workspace) as held:
+            held.commit(late=late)
+
+
+def detached_job(ctx: Any) -> Optional[str]:
+    """What :func:`note_detached` said for ``ctx``'s workflow: the job id, "" (none) or None (not asked)."""
+    return _detached.get(_key(_workspace(ctx)))
+
+
 def next_record(
     workspace: ws.Workspace, issued_by: Mapping[str, Any], allowed: Sequence[Mapping[str, Any]]
 ) -> Any:
@@ -426,7 +500,11 @@ def conclude(
             and carried.get("job") == job
             and carried.get("exit") is not None
         )
-        if not worker and observation is not None and held.next_seq() != observation.next_seq:
+        # Classified again only against a ``next.json`` a later commit wrote (a
+        # newer ``seq``): one a role forged during the run carries none, and the
+        # chain check has made that a scope stop already.
+        moved = held.next_seq()
+        if not worker and observation is not None and moved is not None and moved != observation.next_seq:
             if not worker_outcome:
                 kinds = classify(workspace, inv, current)
         appends = [

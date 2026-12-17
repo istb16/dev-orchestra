@@ -14,7 +14,7 @@ from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple, Union
 
 from . import cast as cast_mod
 from . import config as config_mod
-from . import config_paths, home_state, stage_gate
+from . import config_paths, home_state, interventions, records, stage_gate
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import err
@@ -71,6 +71,37 @@ def open_context(
         if need_store:
             raise ContextError(str(exc)) from None
     return Context(root, loaded, workspace, store, as_json)
+
+
+def open_context_without_git(
+    start: str, requested: str = "", as_json: bool = False, need_store: bool = True
+) -> Context:
+    """:func:`open_context` for a command a scope stop does not refuse, found with no git call.
+
+    After a stop no git call may be made (T2 plan, 4a), yet ``status``,
+    ``jobs``, ``intervene`` and ``stop clear`` still run and read or write the
+    records (T3 plan, section 3). The repository's top is the nearest ``.git``
+    entry (``config_paths.repository_root``) and the workflow is resolved
+    there, as :func:`stop_before_git` does; the configuration is told that
+    top, so nothing later asks git for it. ``records`` makes no git call.
+    """
+    top = config_paths.repository_root(start)
+    if top is None:
+        raise ContextError("no repository here: no .git entry above %s" % start)
+    try:
+        loaded = config_mod.load(start, validate_result=False)
+        loaded._root = top  # the top found on the filesystem, so `root` asks git nothing
+        where = loaded.workspace_dir(top)
+        workflow, _origin = workflow_mod.resolve(where, requested)
+    except (config_mod.ConfigError, workflow_mod.WorkflowError) as exc:
+        raise ContextError(str(exc)) from None
+    store: Optional[home_state.Store] = None
+    try:
+        store = home_state.open_store(top)
+    except home_state.HomeStateError as exc:
+        if need_store:
+            raise ContextError(str(exc)) from None
+    return Context(top, loaded, ws.Workspace(top, where, workflow), store, as_json)
 
 
 def stop_before_git(start: str, requested: str = "") -> Optional[stage_gate.Refusal]:
@@ -133,6 +164,51 @@ def cast_and_gate(
     return found if isinstance(found, int) else found[0]
 
 
+def observe_records(ctx: Context) -> Optional[int]:
+    """``interventions.observe`` the command ``commands.dispatch`` named; exit 2 when the records refuse.
+
+    Verifies the records and commits what the verify found, then classifies
+    the command (T3 plan, section 3). Called by :func:`cast_and_checked`
+    before the cast is loaded, and at its entry by a handler that never
+    reaches it (``stop clear``, ``jobs cancel``). A records lock held past its
+    wait, or a workflow with no usable git directory for the head, refuses
+    the command before anything runs. A handler run outside ``dispatch``
+    observes nothing.
+    """
+    try:
+        interventions.observe_pending(ctx)
+    except records.RecordsError as exc:
+        err(str(exc))
+        return stage_gate.EXIT_REFUSED
+    return None
+
+
+def secret_refused(text: Optional[str]) -> Optional[int]:
+    """Exit 2, said, when the human's ``text`` would be stored with a secret in it; None otherwise.
+
+    For ``--note`` on every human gate and ``questions answer --text``: the
+    words are kept verbatim (``approvals.jsonl``, ``state.json``), so one that
+    ``ws.redact`` would mask is refused rather than stored.
+    """
+    refusal = records.secret_refusal(text if isinstance(text, str) else None)
+    if not refusal:
+        return None
+    err(refusal)
+    return stage_gate.EXIT_REFUSED
+
+
+def mirror_approval(ctx: Context, gate: str, text: Optional[str], **fields: Any) -> None:
+    """Append ``gate``'s ``approvals.jsonl`` line, after the gate's own record in ``state.json``.
+
+    ``state.json`` stays the source the gates are judged by: a mirror that
+    cannot be written is said on stderr and leaves the gate recorded.
+    """
+    try:
+        interventions.record_approval(ctx, gate, text, **fields)
+    except records.RecordsError as exc:
+        err("warning: the %s line of approvals.jsonl was not written: %s" % (gate, exc))
+
+
 def cast_and_checked(
     ctx: Context,
     gate: str,
@@ -148,12 +224,31 @@ def cast_and_checked(
     stopped = stage_gate.scope_stop_refusal(ctx.workspace, store)
     if stopped:
         return refuse(stopped)
+    # The records are verified before the cast is read or the row checked, so
+    # an edit made by hand is recorded even when the row then refuses.
+    busy = observe_records(ctx)
+    if busy is not None:
+        return busy
     try:
         cast = cast_mod.load(ctx.workspace, store)
     except cast_mod.CastError as exc:
         err(str(exc))
-        return stage_gate.EXIT_REFUSED
+        return refused_by_gate(ctx, stage_gate.EXIT_REFUSED)
     found = stage_gate.evaluate(gate, ctx.workspace, cast, ctx.loaded, store, args or {}, env)
     if isinstance(found, stage_gate.Refusal):
-        return refuse(found)
+        return refused_by_gate(ctx, refuse(found))
     return cast, found
+
+
+def refused_by_gate(ctx: Context, code: int) -> int:
+    """``code``, once the command's observation is let go: a refusal of the gate writes no record.
+
+    Whatever its exit (2, 3, 5, 6, 10), a command the cast or the gate refused
+    ran nothing, so neither its kinds nor a new ``next.json`` are written
+    (T3 plan, P3b and N6); what ``observe``'s verify found is kept.
+    """
+    try:
+        interventions.discard(ctx)
+    except records.RecordsError as exc:
+        err("warning: %s" % exc)
+    return code

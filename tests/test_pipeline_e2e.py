@@ -27,7 +27,7 @@ from helpers import CliCase, fixture_path, has_git, mock_writing, refused_cli_la
 from orchestra import acceptance as acceptance_mod
 from orchestra import approval as approval_mod
 from orchestra import cast as cast_mod
-from orchestra import home_state, prompts, status, worktrees
+from orchestra import home_state, pipeline, prompts, stage_context, stage_gate, status, worktrees
 from orchestra import questions as questions_mod
 from orchestra import workspace as ws
 from orchestra.providers import get_provider
@@ -128,6 +128,42 @@ class TestPipelineEndToEnd(CliCase):
     def code_report(self) -> Dict[str, Any]:
         return ws.read_json(self.workspace().consolidated_json_path, {}) or {}
 
+    def assert_next(self, command: str, code: int, allowed: List[Any]) -> None:
+        """``next.json`` names ``command`` at ``code`` and proposes ``allowed`` (names, or (name, args))."""
+        found = ws.read_json(self.workspace().next_path, None)
+        self.assertIsInstance(found, dict, "no next.json after %s" % command)
+        issued = found["issued_by"]
+        self.assertEqual((issued["command"], issued["exit"], issued["job"]), (command, code, None))
+        shown = [
+            (entry["command"], entry["args"]) if "args" in entry else entry["command"]
+            for entry in found["allowed"]
+        ]
+        self.assertEqual(shown, allowed, found)
+        self.assert_proposals_allowed(found["allowed"])
+
+    def assert_proposals_allowed(self, allowed: List[Dict[str, Any]]) -> None:
+        """T3 P10's property: the gate lets every proposed command run now (``stage_gate.check``)."""
+        ctx = stage_context.open_context(self.project)
+        store = stage_context.store_of(ctx)
+        cast = cast_mod.load(ctx.workspace, store)
+        for entry in allowed:
+            args: Dict[str, Any] = dict(entry.get("args") or {})
+            if entry["command"] in ("triage", "triage --design"):
+                args["status"] = "rejected"
+            if entry.get("gate"):
+                args["note"] = "Proposed, and checked against the gate."
+            row = pipeline.by_command(entry["command"]).gate
+            assert row is not None
+            refusal = stage_gate.check(row, ctx.workspace, cast, ctx.loaded, store, args)
+            self.assertIsNone(refusal, "%s was proposed but the gate refuses it" % entry["command"])
+
+    def records_of(self, name: str) -> List[Dict[str, Any]]:
+        path = os.path.join(self.workspace().dir, name)
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+
     # -- the pipeline -----------------------------------------------------
 
     def test_every_stage_in_order(self):
@@ -153,18 +189,22 @@ class TestPipelineEndToEnd(CliCase):
         self.assertIn("diversity lost", err)
         digests = home_state.workflow_digests(store, workspace.workflow) or {}
         self.assertEqual(digests[cast_mod.FILE], home_state.file_sha256(cast_mod.cast_path(workspace)))
+        self.assert_next("start", 0, ["questions ask", "questions record", "design"])
 
         # 2. questions ask: the questioner asks, and the stage waits for the human
         self.step("02-questions-ask", "questions", "ask", expected=6)
         self.assertEqual(self.roles_run(), ["questioner"])
         recorded = questions_mod.read(self.state())
         self.assertEqual([q["id"] for q in recorded["questions"]], ["Q1"])
+        self.assert_next("questions ask", 6, [("questions answer", {"ids": ["Q1"]}), "questions record"])
 
         # 3. questions answer
         self.step("03-questions-answer", "questions", "answer", "Q1", "--text", "An exclamation mark.")
+        self.assert_next("questions answer", 0, ["design"])
 
         # 4. design: the plan is the architect's reply, byte for byte
         self.step("04-design", "design")
+        self.assert_next("design", 0, ["design review"])
         with open(os.path.join(step_dir("04-design"), "architect.txt"), "rb") as handle:
             architect = handle.read()
         with open(workspace.plan_path, "rb") as handle:
@@ -179,14 +219,17 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(self.roles_run(mark), ["design_reviewer", "design_reviewer"])
         design = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
         self.assertEqual([f["id"] for f in design["findings"]], ["F1"])
+        self.assert_next("design review", 0, [("triage --design", {"ids": ["F1"]})])
 
         # 6. triage --design
         self.step(
             "06-triage-design", "triage", "--design", "F1", "--status", "rejected", "--note", "No callers."
         )
+        self.assert_next("triage --design", 0, ["design approve", "design"])
 
         # 7. design approve: the 6.0 fields, the note verbatim, the pin in the home
         self.step("07-design-approve", "design", "approve", "--note", APPROVE_NOTE)
+        self.assert_next("design approve", 0, ["implement"])
         approval = self.state()[approval_mod.STAGE]
         self.assertEqual(approval["note"], APPROVE_NOTE)
         self.assertEqual(approval["confirmed_by"], "human")
@@ -204,6 +247,7 @@ class TestPipelineEndToEnd(CliCase):
         self.assertNotIn("scope_stop", self.state())
         self.assertEqual(home_state.live_markers(store), [])
         self.assertEqual(self.events("implementer")[-1]["status"], "ok")
+        self.assert_next("implement", 0, ["test"])
 
         # 9. test: guarded, on the tree as it is
         self.step("09-test", "test")
@@ -211,6 +255,7 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(tested["status"], "ok")
         self.assertEqual(tested["tree"], self.current_tree())
         self.assertIs(tested["guarded"], True)
+        self.assert_next("test", 0, ["review"])
 
         # 10. review: the tested tree kept, F1, each seat launched as code_reviewer
         mark = len(self.traced())
@@ -220,12 +265,15 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(set(self.roles_run(mark)), {"code_reviewer"})
         self.assertEqual(len(self.roles_run(mark)), len(cast_mod.seats(cast, "review")))
         self.assertEqual([f["id"] for f in self.code_report()["findings"]], ["F1"])
+        self.assert_next("review", 0, [("triage", {"ids": ["F1"]})])
 
         # 11. triage
         self.step("11-triage", "triage", "F1", "--status", "accepted", "--note", "Add the comma.")
+        self.assert_next("triage", 0, ["fix"])
 
         # 12. fix, in its own worktree, brought back
         self.step("12-fix", "fix", writing=True)
+        self.assert_next("fix", 0, ["test"])
         self.assertEqual(self.file_text("lib.py"), self.edits_text("12-fix", "fixer", "lib.py"))
         fixed = self.events("review_fixer")[-1]
         self.assertEqual((fixed["status"], fixed["findings"]), ("ok", ["F1"]))
@@ -238,6 +286,7 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(retested["status"], "ok")
         self.assertEqual(retested["tree"], self.current_tree())
         self.assertNotEqual(retested["tree"], tested["tree"])
+        self.assert_next("test", 0, ["review"])
 
         # 14. review again: round 2, no findings
         self.step("14-review", "review")
@@ -245,17 +294,25 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(report["iteration"], 2)
         self.assertEqual(report["findings"], [])
         self.assertEqual(self.events("review")[-1]["tested_tree"], retested["tree"])
-        # Round 2 reviewed the fix only: with review.whole_change_recheck on,
-        # accept is refused until the whole change has its clean round.
+        # Round 2 reviewed the fix only: the whole change's round is what comes next.
+        self.assert_next("review", 0, ["review"])
+        # With review.whole_change_recheck on, accept is refused until the
+        # whole change has its clean round; the refusal leaves next.json as it was.
+        with open(workspace.next_path, "rb") as handle:
+            next_before = handle.read()
         with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_DIR": step_dir("14-review")}):
             self.assertIn("whole_change_recheck", self.refused_untouched(2, "accept", "--note", ACCEPT_NOTE))
+        with open(workspace.next_path, "rb") as handle:
+            self.assertEqual(handle.read(), next_before)
         self.step("14-review", "review")
         report = self.code_report()
         self.assertEqual(report["snapshot"]["scope"], "whole")
         self.assertEqual(report["findings"], [])
+        self.assert_next("review", 0, ["accept"])
 
         # 15. accept: the tree reviewed and tested; the lost diversity said
         _out, err = self.step("15-accept", "accept", "--note", ACCEPT_NOTE)
+        self.assert_next("accept", 0, [])
         accepted = self.state()[acceptance_mod.STAGE]
         self.assertEqual(accepted["note"], ACCEPT_NOTE)
         self.assertEqual(accepted["tree"], retested["tree"])
@@ -278,6 +335,30 @@ class TestPipelineEndToEnd(CliCase):
         )
         self.assertIsNone(shown["scope_stop"])
         self.assertEqual(shown["live_runs"], [])
+        # The records (T3): every step followed the proposal, so nothing is counted; the
+        # chain verifies; the three human gates that ran each left their approvals line.
+        self.assertEqual(self.records_of("interventions.jsonl"), [])
+        self.assertEqual(shown["records"]["interventions"]["total"], 0)
+        self.assertIs(shown["records"]["verified"], True)
+        self.assertEqual(shown["next"], {"issued_by": shown["next"]["issued_by"], "allowed": []})
+        approvals = self.records_of("approvals.jsonl")
+        self.assertEqual(
+            [(line["gate"], line["note"]) for line in approvals],
+            [
+                ("questions_answer", "An exclamation mark."),
+                ("design_approve", APPROVE_NOTE),
+                ("accept", ACCEPT_NOTE),
+            ],
+        )
+        self.assertEqual(approvals[0]["answer"], {"ids": ["Q1"], "kind": "text", "revise": False})
+        self.assertIsNone(approvals[0]["pin"])
+        self.assertEqual(approvals[1]["pin"], pinned[approval_mod.STAGE])
+        self.assertEqual(approvals[2]["tree"], accepted["tree"])
+        self.assertEqual(
+            approvals[2]["pin"],
+            (home_state.gate_digests(store, workspace.workflow) or {})[acceptance_mod.STAGE],
+        )
+        self.assertTrue(all(line["confirmed_by"] == "human" for line in approvals))
         # No real provider CLI was started (the guard refuses and records any attempt).
         self.assertEqual(refused_cli_launches()[refused_before:], [])
 

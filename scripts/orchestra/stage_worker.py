@@ -25,6 +25,11 @@ the job, runs the handler with stdout and stderr captured, and finishes the
 job with the handler's exit code as ``stage_exit``: ``jobs wait`` exits with
 it, so a detached stage reports 3, 5, 6, 7 or 10 as the foreground one would.
 
+Whichever way it ends -- the handler's exit, 1 when the handler raised, or a
+refusal above at that refusal's own exit -- the worker writes ``next.json``
+for its stage (:func:`conclude`, T3 plan section 1), with no intervention
+kinds: the foreground counted those. A unit's worker writes none.
+
 A detached stage never reaches the single run's parser, its ``--mode`` or its
 ``--model``: the seat comes from the cast, as in the foreground.
 """
@@ -45,7 +50,9 @@ from . import (
     approval,
     execution_tree,
     home_state,
+    interventions,
     pipeline,
+    records,
     stage_context,
     stage_gate,
     stages_build,
@@ -173,6 +180,66 @@ def _checked(
     return args.stage, ctx
 
 
+def _invocation(job: Dict[str, Any]) -> Optional[interventions.Invocation]:
+    """The command the job runs, as the records name it; None for a unit (its coordinator concludes)."""
+    found = job.get("stage_run")
+    stage_run: Dict[str, Any] = found if isinstance(found, dict) else {}
+    stage = stage_run.get("stage")
+    if not isinstance(stage, str) or interventions.command_class(stage) is None:
+        return None
+    given = stage_run.get("args") if isinstance(stage_run.get("args"), dict) else {}
+    return interventions.invocation(stage, dict(given or {}))
+
+
+def _view(
+    workspace: ws.Workspace, ctx: Optional[stage_context.Context], command: str, code: int
+) -> Dict[str, Any]:
+    """The view ``next_steps.propose`` reads (``status.proposal_view``); empty when it cannot be built."""
+    from . import status as status_mod  # lazy: only a worker that concludes reads it
+
+    try:
+        if ctx is None:
+            if stage_context.stop_before_git(workspace.root, workspace.workflow):
+                return {}
+            ctx = stage_context.open_context(
+                workspace.root, workspace.workflow, container=workspace.container
+            )
+        return status_mod.proposal_view(ctx, command, code)
+    except Exception:  # a view that cannot be built proposes from nothing
+        return {}
+
+
+def conclude(
+    workspace: ws.Workspace,
+    job_file: str,
+    job: Dict[str, Any],
+    code: int,
+    ctx: Optional[stage_context.Context],
+) -> None:
+    """Write ``next.json`` for the stage this worker ran (or was refused), at ``code``; no kinds.
+
+    Every path of :func:`run` ends here (T3 plan, section 1): the handler's
+    exit, 1 when it raised, and a refusal in :func:`_checked` at its own exit
+    (2, 10, ...). The foreground counted the command's kinds already. A
+    unit's worker writes nothing: its coordinator concludes after the batch.
+    """
+    invocation = _invocation(job)
+    if invocation is None:
+        return
+    job_id = os.path.splitext(os.path.basename(job_file))[0]
+    try:
+        interventions.conclude(
+            workspace,
+            code,
+            view=_view(workspace, ctx, invocation.command, code),
+            job=job_id,
+            worker=True,
+            invocation=invocation,
+        )
+    except records.RecordsError as exc:
+        err("worker: the stage's records were not written: %s" % exc)
+
+
 def run(argv: Sequence[str], job_file: str, job: Dict[str, Any], workspace: ws.Workspace) -> int:
     """Run the detached stage ``argv`` names; the stage's exit code, or the refusal's."""
     try:
@@ -184,6 +251,7 @@ def run(argv: Sequence[str], job_file: str, job: Dict[str, Any], workspace: ws.W
             err("worker: %s; the job was left as it is (%s)" % (exc, left))
         else:
             err("worker: %s" % exc)
+            conclude(workspace, job_file, job, code, None)
         return code
     # The arguments _checked compared with the prompt file: the handler is run with them.
     found = job.get("stage_run")
@@ -218,6 +286,7 @@ def run(argv: Sequence[str], job_file: str, job: Dict[str, Any], workspace: ws.W
             detail={"stage_exit": 1},
             workspace=workspace,
         )
+        conclude(workspace, job_file, job, 1, ctx)
         return 1
     if code != 0 and said:
         error = said
@@ -232,4 +301,5 @@ def run(argv: Sequence[str], job_file: str, job: Dict[str, Any], workspace: ws.W
         detail=detail,
         workspace=workspace,
     )
+    conclude(workspace, job_file, job, code, ctx)
     return code

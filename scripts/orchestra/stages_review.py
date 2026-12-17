@@ -46,7 +46,7 @@ from . import workspace as ws
 from .console import emit_json, err, out
 from .providers import MODE_REVIEW
 from .review_decisions import render_code_decisions
-from .stage_context import Context, cast_and_checked, cast_and_gate
+from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, secret_refused
 from .stage_context import store_of as _store
 from .stages_design import detach_stage
 
@@ -354,6 +354,9 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
     if not isinstance(view, stage_gate.AcceptView):  # evaluate's accept row returns one
         err("the gate returned nothing to accept")
         return EXIT_REFUSED
+    refused = secret_refused(note)
+    if refused is not None:
+        return refused
     workspace, store = ctx.workspace, _store(ctx)
 
     def pin(entry: Dict[str, Any]) -> None:
@@ -380,6 +383,7 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
     except home_state.HomeStateError as exc:
         err("not recording an acceptance: its digest could not be pinned in the 2.0 home (%s)" % exc)
         return EXIT_REFUSED
+    mirror_approval(ctx, "accept", note, tree=view.tree)
     # 1.x ``workflow accept``'s output, unchanged: what was replaced, then the two relations.
     replaced = (
         {"tree": previous.get("tree"), "accepted_at": previous.get("accepted_at")} if previous else None
