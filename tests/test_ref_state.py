@@ -8,6 +8,7 @@ between two captures. Each repository lives in a temporary directory.
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import tempfile
 import unittest
@@ -421,6 +422,142 @@ class TestNoFalsePositive(RepoCase):
 
     def test_two_captures_of_an_unchanged_repository(self):
         self.assertEqual(self.changes(lambda: None), ())
+
+    def test_empty_files_a_sandbox_mounts_over_are_no_change(self):
+        """Claude Code's Linux sandbox creates these empty, to mount over; git reads them as absent."""
+        git_dir = os.path.join(self.repo, ".git")
+
+        def plant() -> None:
+            for relative in ("config.worktree", "objects/info/alternates", "info/grafts", "packed-refs"):
+                self.write(relative, "", git_dir)
+
+        self.assertEqual(self.changes(plant), ())
+
+    def test_an_empty_config_worktree_in_a_linked_worktree_is_no_change(self):
+        linked = self.worktree()
+        git_dir = os.path.join(self.repo, ".git", "worktrees", os.path.basename(linked))
+        self.assertTrue(os.path.isdir(git_dir), git_dir)
+        self.assertEqual(self.changes(lambda: self.write("config.worktree", "", git_dir), cwd=linked), ())
+
+    def test_the_same_files_with_content_are_still_reported(self):
+        git_dir = os.path.join(self.repo, ".git")
+        changes = self.changes(lambda: self.write("objects/info/alternates", "/elsewhere/objects\n", git_dir))
+        self.assert_reported(changes, "objects/info/alternates created")
+
+    def test_an_empty_file_that_gains_content_is_reported(self):
+        """The sandbox's own state before a role writes: the empty files are there at the baseline."""
+        git_dir = os.path.join(self.repo, ".git")
+        for relative in ("config.worktree", "objects/info/alternates", "info/grafts"):
+            self.write(relative, "", git_dir)
+
+        def fill() -> None:
+            self.write("config.worktree", "[core]\n\tbare = false\n", git_dir)
+            self.write("objects/info/alternates", "/elsewhere/objects\n", git_dir)
+
+        self.assert_reported(
+            self.changes(fill), "common/config.worktree created", "objects/info/alternates created"
+        )
+
+    def test_a_populated_file_truncated_to_empty_is_reported(self):
+        """Content to empty is content to absent for git: a real change."""
+        self.run_git("tag", "v1")
+        self.run_git("pack-refs")
+        packed = os.path.join(self.repo, ".git", "packed-refs")
+        self.assertGreater(os.path.getsize(packed), 0)
+        alternates = self.write(
+            "objects/info/alternates", "/elsewhere/objects\n", os.path.join(self.repo, ".git")
+        )
+
+        def truncate() -> None:
+            for path in (packed, alternates):
+                with open(path, "w", encoding="utf-8"):
+                    pass
+
+        self.assert_reported(self.changes(truncate), "packed-refs removed", "objects/info/alternates removed")
+
+    def test_an_absent_or_empty_config_reads_as_absent(self):
+        directory = os.path.join(self.tmp, "git-dir")
+        os.makedirs(directory)
+        self.assertEqual(push_guard._git_read_file(directory, "config"), push_guard.ABSENT)
+        self.write("config", "", directory)
+        self.assertEqual(push_guard._git_read_file(directory, "config"), push_guard.ABSENT)
+
+    def test_a_populated_config_truncated_to_empty_is_reported(self):
+        config = os.path.join(self.repo, ".git", "config")
+        self.assertGreater(os.path.getsize(config), 0)
+
+        def truncate() -> None:
+            with open(config, "w", encoding="utf-8"):
+                pass
+
+        self.assert_reported(self.changes(truncate), "config removed")
+
+
+class TestLinkedGitFiles(RepoCase):
+    """F2: a link to an empty file is not the sandbox's empty file: its content
+    is whatever the target holds later, so it is reported."""
+
+    def target(self) -> str:
+        return self.write("empty", "", root=self.tmp)
+
+    @unittest.skipUnless(_SYMLINKS, "symbolic links cannot be made here")
+    def test_a_symlink_to_an_empty_file_is_reported(self):
+        target = self.target()
+        alternates = os.path.join(self.repo, ".git", "objects", "info", "alternates")
+        os.makedirs(os.path.dirname(alternates), exist_ok=True)
+        self.assert_reported(
+            self.changes(lambda: os.symlink(target, alternates)), "objects/info/alternates created"
+        )
+
+    def test_a_hard_link_to_an_empty_file_is_reported(self):
+        target = self.target()
+        grafts = os.path.join(self.repo, ".git", "info", "grafts")
+        os.makedirs(os.path.dirname(grafts), exist_ok=True)
+        try:
+            os.link(target, os.path.join(self.tmp, "probe"))
+        except OSError:
+            self.skipTest("hard links cannot be made here")
+        self.assert_reported(self.changes(lambda: os.link(target, grafts)), "info/grafts created")
+
+    @unittest.skipUnless(_SYMLINKS, "symbolic links cannot be made here")
+    def test_a_dangling_symlink_is_reported(self):
+        """Its target can be written after the guarded window, and git reads it then."""
+        target = os.path.join(self.tmp, "not-yet")
+        alternates = os.path.join(self.repo, ".git", "objects", "info", "alternates")
+        os.makedirs(os.path.dirname(alternates), exist_ok=True)
+        self.assert_reported(
+            self.changes(lambda: os.symlink(target, alternates)), "objects/info/alternates created"
+        )
+        self.assertEqual(
+            push_guard._git_read_file(os.path.join(self.repo, ".git"), "objects/info/alternates"),
+            # As readlink gives it: on Windows with a \\?\ prefix.
+            "link -> %s %s" % (os.readlink(alternates), push_guard.ABSENT),
+        )
+
+    @unittest.skipUnless(_SYMLINKS, "symbolic links cannot be made here")
+    def test_a_linked_directory_above_an_empty_file_is_reported(self):
+        """``.git/info`` swapped for a link to a directory holding an empty ``grafts``."""
+        git_dir = os.path.join(self.repo, ".git")
+        info = os.path.join(git_dir, "info")
+        elsewhere = os.path.join(self.tmp, "elsewhere-info")
+        os.makedirs(elsewhere)
+        self.write("grafts", "", elsewhere)
+
+        def swap() -> None:
+            if os.path.isdir(info):
+                shutil.rmtree(info)
+            os.symlink(elsewhere, info, target_is_directory=True)
+
+        self.assert_reported(self.changes(swap), "info/grafts created")
+        self.assertTrue(push_guard._git_read_file(git_dir, "info/grafts").startswith("info link -> "))
+
+    def test_a_path_lstat_cannot_read_falls_back_to_the_hash(self):
+        filled = self.write("filled", "content\n", root=self.tmp)
+        self.target()
+        with mock.patch.object(push_guard.os, "lstat", side_effect=OSError(13, "Permission denied")):
+            self.assertEqual(push_guard._git_read_file(self.tmp, "filled"), push_guard.file_sha256(filled))
+            self.assertNotEqual(push_guard._git_read_file(self.tmp, "empty"), push_guard.ABSENT)
+            self.assertEqual(push_guard._git_read_file(self.tmp, "missing"), push_guard.ABSENT)
 
 
 class TestIgnore(RepoCase):

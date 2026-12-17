@@ -95,8 +95,66 @@ class TestWrite(AtomicFileCase):
             atomic_file.write(self.path, b"plain")
             fsync.assert_not_called()
             atomic_file.write(self.path, b"durable", durable=True)
-            fsync.assert_called_once()
+            # The temporary file, then on POSIX the directory.
+            self.assertEqual(fsync.call_count, 1 if atomic_file._IS_WINDOWS else 2)
         self.assertEqual(self.read_bytes(), b"durable")
+
+    def durable_events(self, windows: bool) -> List[str]:
+        """What a durable write flushes and moves, in order."""
+        events: List[str] = []
+        real_fsync = os.fsync
+
+        def fsync(fd: int) -> None:
+            events.append("fsync")
+            real_fsync(fd)
+
+        def rename(src: str, dst: str) -> None:
+            # Not the real rename_over: with _IS_WINDOWS patched it would take
+            # the Windows handle rename, which needs ctypes.WinDLL.
+            events.append("replace")
+            os.replace(src, dst)
+
+        with (
+            mock.patch.object(atomic_file, "_IS_WINDOWS", windows),
+            mock.patch.object(os, "fsync", fsync),
+            mock.patch.object(atomic_file, "rename_over", rename),
+            mock.patch.object(atomic_file, "_fsync_directory", lambda d: events.append("directory:" + d)),
+        ):
+            atomic_file.write(self.path, b"durable", durable=True)
+        self.assertEqual(self.read_bytes(), b"durable")
+        return events
+
+    def test_durable_flushes_the_file_before_the_move_and_the_directory_after(self):
+        self.assertEqual(
+            self.durable_events(windows=False), ["fsync", "replace", "directory:" + self.directory]
+        )
+
+    def test_durable_on_windows_flushes_no_directory(self):
+        self.assertEqual(self.durable_events(windows=True), ["fsync", "replace"])
+
+    @unittest.skipIf(os.name == "nt", "a directory cannot be opened for fsync on Windows")
+    def test_fsync_directory_flushes_an_opened_directory(self):
+        os.makedirs(self.directory)
+        with mock.patch.object(os, "fsync", wraps=os.fsync) as fsync:
+            atomic_file._fsync_directory(self.directory)
+        fsync.assert_called_once()
+
+    def test_fsync_directory_is_best_effort(self):
+        with mock.patch.object(os, "fsync") as fsync:
+            atomic_file._fsync_directory(os.path.join(self.tmp, "missing"))
+        fsync.assert_not_called()
+
+    def test_fsync_directory_closes_the_directory_when_fsync_fails(self):
+        os.makedirs(self.directory)
+        fd = 99
+        with (
+            mock.patch.object(os, "open", return_value=fd),
+            mock.patch.object(os, "fsync", side_effect=OSError(22, "Invalid argument")) as fsync,
+            mock.patch.object(os, "close") as close,
+        ):
+            atomic_file._fsync_directory(self.directory)
+        fsync.assert_called_once_with(fd)
+        close.assert_called_once_with(fd)
 
     @unittest.skipIf(os.name == "nt", "file modes are POSIX")
     def test_keep_mode_copies_the_replaced_files_mode(self):

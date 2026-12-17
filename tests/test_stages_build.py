@@ -623,10 +623,12 @@ class TestTheTestStage(BuildCase):
                 script = "open(%r, 'a').write(' ')\n" % self.next_state_path() if stage_exit else "print(1)\n"
                 self.set_commands(python(script))
                 stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)
+                before = {str(j["id"]) for j in jobs_mod.list_jobs(self.workspace())}
                 with mock.patch.object(jobs_mod, "subprocess", stand_in):
                     code, out, err = run_cli("test", "--detach")
                 self.assertEqual(code, 0, out + err)
-                job = jobs_mod.list_jobs(self.workspace())[0]
+                # Not ``list_jobs()[0]``: its stamp is in seconds; the earlier subtest's job can tie.
+                (job,) = [j for j in jobs_mod.list_jobs(self.workspace()) if str(j["id"]) not in before]
                 self.assertEqual(job["stage_run"]["stage"], "test")
                 with (
                     contextlib.redirect_stderr(io.StringIO()),
@@ -1332,10 +1334,15 @@ class TestImplementUnits(ImplementCase):
                     with self.by_place("implementer", edits):
                         self.assertEqual(self.implement()[0], 7)
                 stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)
+                # The job this detach adds: ``list_jobs`` orders by a start
+                # stamp in seconds, so the earlier subtest's job can tie with it.
+                before = {str(j["id"]) for j in jobs_mod.list_jobs(self.workspace())}
                 with mock_writing(), mock.patch.object(jobs_mod, "subprocess", stand_in):
                     code, out, err = run_cli("implement", "--detach")
                 self.assertEqual(code, 0, out + err)
-                job = jobs_mod.list_jobs(self.workspace())[0]
+                added = [j for j in jobs_mod.list_jobs(self.workspace()) if str(j["id"]) not in before]
+                self.assertEqual(len(added), 1, added)
+                job = added[0]
                 if stage_exit == 5:
                     ws.write_text(self.workspace().plan_path, PLAN + "\nChanged after the detach.\n")
                 with (
@@ -1543,10 +1550,12 @@ class TestFix(ImplementCase):
     def detached_fix(self, stage_exit: int, edits: Dict[str, Any], main: Any = None) -> None:
         """P9: ``fix --detach``, its worker run here; the job's top-level ``stage_exit`` and ``jobs wait``."""
         stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)
+        before = {str(j["id"]) for j in jobs_mod.list_jobs(self.workspace())}
         with mock_writing(), mock.patch.object(jobs_mod, "subprocess", stand_in):
             code, out, err = run_cli("fix", "--detach")
         self.assertEqual(code, 0, out + err)
-        job = jobs_mod.list_jobs(self.workspace())[0]
+        # Not ``list_jobs()[0]``: its start stamp is in seconds, and an earlier job can tie.
+        (job,) = [j for j in jobs_mod.list_jobs(self.workspace()) if str(j["id"]) not in before]
         self.assertEqual(job["stage_run"]["stage"], "fix")
         if stage_exit == 3:
             book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))

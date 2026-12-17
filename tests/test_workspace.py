@@ -6,11 +6,12 @@ import os
 import re
 import unittest
 from datetime import datetime, timedelta, timezone
+from typing import List
 from unittest import mock
 
 from helpers import IsolatedCase
 
-from orchestra import providers
+from orchestra import atomic_file, providers
 from orchestra import workspace as ws
 from orchestra.providers import base
 
@@ -192,6 +193,47 @@ class ParseStampTest(unittest.TestCase):
         self.assertEqual(ws.parse_stamp("0001-01-01T05:00:00+05:00"), datetime(1, 1, 1, tzinfo=utc))
         last = datetime(9999, 12, 31, 23, 59, 59, tzinfo=utc)
         self.assertEqual(ws.parse_stamp("9999-12-31T18:59:59-05:00"), last)
+
+
+class TestDurableWrites(IsolatedCase):
+    """A record is flushed before its move on POSIX, and its directory after:
+    a new file a stopped VM left unflushed came back empty (the T2 live run
+    under WSL)."""
+
+    def events(self, windows: bool) -> List[str]:
+        """What two writes flush and move, in order."""
+        path = os.path.join(self.tmp, "record.json")
+        events: List[str] = []
+        real_fsync = os.fsync
+
+        def fsync(fd: int) -> None:
+            events.append("fsync")
+            real_fsync(fd)
+
+        def replace(temporary: str, target: str) -> None:
+            # Not the real replace_with_retry: with atomic_file._IS_WINDOWS
+            # patched it would take the Windows handle rename, which needs
+            # ctypes.WinDLL.
+            events.append("replace")
+            os.replace(temporary, target)
+
+        with (
+            mock.patch.object(ws, "_IS_WINDOWS", windows),
+            mock.patch.object(atomic_file, "_IS_WINDOWS", windows),
+            mock.patch.object(os, "fsync", fsync),
+            mock.patch.object(atomic_file, "replace_with_retry", replace),
+            mock.patch.object(atomic_file, "_fsync_directory", lambda directory: events.append("directory")),
+        ):
+            ws.write_json(path, {"a": 1})
+            ws.write_text(path + ".md", "text\n")
+        self.assertEqual(ws.read_json(path, None), {"a": 1})
+        return events
+
+    def test_posix_flushes_each_write_before_its_move_and_the_directory_after(self):
+        self.assertEqual(self.events(windows=False), ["fsync", "replace", "directory"] * 2)
+
+    def test_windows_does_not(self):
+        self.assertEqual(self.events(windows=True), ["replace"] * 2)
 
 
 if __name__ == "__main__":

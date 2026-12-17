@@ -833,6 +833,14 @@ def _atomic_write(path: str, text: str) -> None:
         prefix=".tmp-",
         suffix=".part",
         replace=atomic_file.replace_with_retry,
+        # Flushed before the move on POSIX: ext4 flushes a rename over an
+        # existing file, not one that creates the file, so a VM stopped soon
+        # after (WSL idling out) left new records -- the cast, the plan, the
+        # home's workflow record -- empty while state.json survived. The
+        # directory is flushed after the move too, so a new record is not
+        # lost. Not on
+        # Windows, where no writing stage runs and a flush per write is slow.
+        durable=not _IS_WINDOWS,
     )
 
 
