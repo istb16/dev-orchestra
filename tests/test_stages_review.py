@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import subprocess
 import sys
 import types
 import unittest
@@ -23,7 +24,7 @@ from test_stages_build import BuildCase, _Spawned
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import cast as cast_mod
-from orchestra import home_state, stages_review, worker
+from orchestra import execution_tree, home_state, stages_review, worker
 from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
@@ -279,6 +280,28 @@ class TestAccept(ReviewCase):
                 self.assertIn(said, self.refused_untouched(2, *argv))
         self.set_env("GIT_ALLOW_PROTOCOL", "dev-orchestra-none")
         self.assertIn("launched role's environment", self.refused_untouched(2, "accept", "--note", NOTE))
+
+    def test_n2a_a_live_marker_refuses_accept(self):
+        """N2a's live marker: a role run held by a live child, and a live pid
+        whose start cannot be read, both refuse ``accept`` until it ends."""
+        self.settled()
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        os.makedirs(self.store.live_dir, exist_ok=True)
+        marker = {
+            "pid": child.pid,
+            "started": execution_tree.process_started(child.pid),
+            "stage": "implementer",
+            "workflow": self.workspace().workflow,
+        }
+        ws.write_json(os.path.join(self.store.live_dir, "%d.json" % child.pid), marker)
+        self.assertIn("pid %d" % child.pid, self.refused_untouched(2, "accept", "--note", NOTE))
+        with mock.patch.object(execution_tree, "process_started", return_value=None):
+            self.assertIn("a role run is live", self.refused_untouched(2, "accept", "--note", NOTE))
+        child.kill()
+        child.wait()
+        self.assertEqual(run_cli("accept", "--note", NOTE)[0], 0)
 
     def test_n2b_untriaged(self):
         self.reviewed()
