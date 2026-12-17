@@ -65,7 +65,10 @@ than in this one:
   two homes.
 - The writing roles are cleared per home: before the first `implement` under a
   home, run `python3 scripts/smoke_live.py --provider claude --role implementer
-  --role fixer --write-record` (and the same for `codex`). It spends tokens.
+  --role fixer` (and the same for `codex`). It spends tokens. Leave out
+  `--write-record`: that rewrites the committed fixtures under
+  `tests/fixtures/smoke_records/` and belongs to the maintainer's
+  `--role all` run.
 
 ## Getting set up
 

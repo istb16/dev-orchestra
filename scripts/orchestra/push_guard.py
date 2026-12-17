@@ -188,12 +188,17 @@ def _git_read_file(path: str) -> str:
     :data:`ABSENT`: git reads an empty config, ``alternates``, ``grafts`` or
     ``packed-refs`` as no file at all. A sandbox that bind-mounts read-only
     files over paths it protects (Claude Code's, on Linux) creates them
-    empty, and that is no change to what git does."""
+    empty, and that is no change to what git does.
+
+    Only a regular, unlinked, empty file counts: :func:`os.lstat`, so a
+    symlink or a hard link to an empty file is hashed and reported. Its
+    content is whatever its target holds later, outside any guarded window."""
     try:
-        if os.path.isfile(path) and os.path.getsize(path) == 0:
-            return ABSENT
+        st = os.lstat(path)
     except OSError:
-        pass
+        return file_sha256(path)
+    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size == 0:
+        return ABSENT
     return file_sha256(path)
 
 

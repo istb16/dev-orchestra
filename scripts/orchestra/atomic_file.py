@@ -66,7 +66,8 @@ def write(
     A ``str`` is written as UTF-8, its newlines as they are. The temporary file
     is ``prefix`` + random + ``suffix`` in ``path``'s directory; without a
     ``prefix`` it is named after the file, ``.settings.json.<random>.tmp``.
-    ``durable`` flushes it to disk before the move, and ``keep_mode`` gives it
+    ``durable`` flushes it to disk before the move, and on POSIX the
+    directory after it, and ``keep_mode`` gives it
     the mode of the file it replaces. With ``follow_link`` a ``path`` that is a
     link -- a dotfile manager's, say -- has its target replaced, and the
     temporary file is made beside that. With ``expected`` (the bytes read
@@ -105,6 +106,26 @@ def write(
         except OSError:
             pass
         raise
+    if durable and not _IS_WINDOWS:
+        # A rename that creates the file is not on disk until its directory is.
+        _fsync_directory(directory)
+
+
+def _fsync_directory(directory: str) -> None:
+    """Flush ``directory``'s entries to disk, POSIX only; best effort.
+
+    The file's data is already flushed by then, and a filesystem that refuses
+    a directory fsync (EINVAL on some) leaves nothing better to do."""
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def replace_with_retry(temporary: str, target: str, attempts: int = 25, fallback: bool = True) -> None:
