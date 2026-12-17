@@ -100,6 +100,26 @@ class TestReview(ReviewCase):
         self.assertEqual(event["tested_tree"], ws.write_tree(self.project))
         self.assertEqual(event["skipped"], [])
 
+    def test_the_whole_change_round_is_the_next_round_not_a_retry(self):
+        """After a clean fix-only round 2, the whole-change round on the same tree is round 3 of 3."""
+        data = self.reviewed()
+        ids = [str(f["id"]) for f in data["findings"]]
+        self.assertEqual(run_cli("triage", *ids, "--status", "accepted", "--note", "Fix it.")[0], 0)
+        self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
+        with mock_writing():
+            code, out, err = run_cli("fix")
+        self.assertEqual(code, 0, out + err)
+        self.run_tests()
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual((self.report()["iteration"], self.report()["snapshot"]["scope"]), (2, "fix"))
+        self.assertIn("round 2 of 2;", out)
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual((self.report()["iteration"], self.report()["snapshot"]["scope"]), (3, "whole"))
+        self.assertIn("round 3 of 3;", out)
+
     def test_n5_no_passing_test_on_the_current_tree_is_refused(self):
         self.change()
         self.assertIn("no test passed", self.refused_untouched(2, "review"))
