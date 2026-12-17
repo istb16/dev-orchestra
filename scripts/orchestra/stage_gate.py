@@ -804,15 +804,18 @@ def code_round(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, An
     next one, or the first of a new review (``review_lineage``). The spare
     whole-change round is ``round_state.recheck_next``'s, asked of the report
     and snapshot still on disk, as 1.x asked it before taking the snapshot.
+    That round is owed on the very tree the clean fix-only round reviewed,
+    and takes a snapshot of another scope: the next round, not a retry, as
+    1.x counted it from the snapshot it had just taken.
     """
     book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
     lineage = review_lineage(workspace, book.workflow_id())
+    recheck = whole_change_owed(workspace, loaded, lineage)
     snapshot = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
-    same = bool(tree) and str((snapshot or {}).get("tested_tree") or "") == tree
+    same = bool(tree) and not recheck and str((snapshot or {}).get("tested_tree") or "") == tree
     sha = str((snapshot or {}).get("sha256") or "") if same else ""
     iteration = next_iteration(workspace, lineage, sha)
     incremental = bool(loaded.review_settings().get("incremental_rounds", True))
-    recheck = whole_change_owed(workspace, loaded, lineage)
     cap = loaded.code_max_iterations() + (1 if recheck and loaded.whole_change_recheck() else 0)
     return CodeRound(iteration, cap, lineage, tree, recheck, incremental)
 
