@@ -196,3 +196,25 @@ class ParseStampTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDurableWrites(IsolatedCase):
+    """A record is flushed before its move on POSIX: a new file a stopped VM
+    left unflushed came back empty (the T2 live run under WSL)."""
+
+    def written(self, windows: bool) -> int:
+        path = os.path.join(self.tmp, "record.json")
+        with (
+            mock.patch.object(ws, "_IS_WINDOWS", windows),
+            mock.patch.object(os, "fsync", wraps=os.fsync) as fsync,
+        ):
+            ws.write_json(path, {"a": 1})
+            ws.write_text(path + ".md", "text\n")
+        self.assertEqual(ws.read_json(path, None), {"a": 1})
+        return fsync.call_count
+
+    def test_posix_flushes_each_write(self):
+        self.assertEqual(self.written(windows=False), 2)
+
+    def test_windows_does_not(self):
+        self.assertEqual(self.written(windows=True), 0)
