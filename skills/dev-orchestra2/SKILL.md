@@ -1,0 +1,135 @@
+---
+name: dev-orchestra2
+description: Take one task through dev-orchestra 2.0's stages (questions, design, design review, approval, implement, test, review, triage, fix, accept) with the dev-orchestra2 command. For development on main only; run it when the human asks for it.
+disable-model-invocation: true
+---
+
+# dev-orchestra 2.0 (development)
+
+You are the conductor. The CLI runs every role (architect, reviewers,
+implementer, fixer) from the cast `start` writes, keeps the order and records
+everything; you run its commands, read their exits, put what the CLI asks to
+the human, and triage findings. You never write the code or the plan yourself.
+
+## When to use it
+
+- The human asks to run a task through dev-orchestra 2.0 in a scratch
+  repository. 2.0 is under development on `main` and is not installable:
+  1.x (`/dev-orchestra`) is the release, and this skill is not it.
+- `bin/` of a dev-orchestra checkout is on `PATH`, so the entry is
+  `dev-orchestra2` (`bin/dev-orchestra2`, or `bin/dev-orchestra2.ps1` on
+  Windows, which runs `scripts/dev_orchestra2.py`). Check with
+  `dev-orchestra2 --version`.
+- The global 2.0 config sets `tests.commands`: `start` refuses without it.
+
+Run commands from the repository's top. Every command takes
+`[--workflow ID] [--json]`, before or after its name; `--json` is for you,
+the text is for the human. `status` tells where the workflow is at any time.
+
+## The stages
+
+The exit codes, as `orchestra/commands.py` names them:
+
+| Exit | Constant | Meaning |
+| --- | --- | --- |
+| 0 | `EXIT_OK` | done |
+| 1 | `EXIT_FAILED` | the stage ran and failed (the role's CLI, or every reviewer) |
+| 2 | `EXIT_REFUSED` | refused: the order, a gate, the cast or an argument; nothing ran |
+| 3 | `EXIT_BUDGET_EXHAUSTED` | a budget, a round cap or a size limit is spent |
+| 4 | `EXIT_STILL_RUNNING` | `jobs wait` returned with a job still running |
+| 5 | `EXIT_APPROVAL_REQUIRED` | the plan is not approved |
+| 6 | `EXIT_QUESTIONS_PENDING` | questions wait for the human's answers |
+| 7 | `EXIT_CONFLICTS` | merge conflicts, for the human |
+| 10 | `EXIT_SCOPE_STOP` | a scope stop is recorded: touch nothing |
+
+On every exit: 2, read the reason it prints and fix the order or the argument,
+never retry blindly; 3, report what is still open to the human and do not
+retry; 10, rule (d). While a stop is recorded, every command except `status`,
+`jobs`, `hooks` and `stop clear` exits 10 before it does anything.
+
+| Command | Exits | Your next step |
+| --- | --- | --- |
+| `start --request FILE` | 0, 2, 10 | Write the human's task to a file (or `-` for stdin). 0: `questions ask`. It warns when only one vendor is available: tell the human. |
+| `status` | 0, 2 | Read-only, any time. |
+| `questions ask [--detach]` | 0, 1, 2, 3, 6, 10 | 6: show the human every open question, with its options. 0: `design`. 1: the reply is kept; report. |
+| `questions record --file F` | 0, 2, 6, 10 | Questions of your own, in the same blocks; all or none is recorded. 6 as above. |
+| `questions answer ID… --option KEY \| --text T \| --delegate [--revise]` | 0, 2, 6, 10 | The human's answer as they gave it, one kind only; `--revise` changes an answer. 6: more are open. 0: `design`. |
+| `questions show [--open]` | 0, 2, 10 | Read-only. |
+| `design [--detach]` | 0, 1, 2, 3, 6, 10 | Runs the architect; the plan is what it prints. 0: `design review`, or after the final revision ask the human for approval. |
+| `design review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage --design`, then `design` to revise or ask the human for approval. 1: every reviewer failed or was partial; it may run again on the same plan; if it fails again, report. |
+| `triage --design ID… --status S [--note T]` | 0, 2, 10 | Rule (h). |
+| `design approve --note "<the human's words>"` | 0, 2, 6, 10 | Rule (b). 0: `implement`. |
+| `implement [--unit NAME] [--continue] [--detach]` | 0, 1, 2, 3, 5, 7, 10 | Rule (f). 0: rule (g), then `test`. 5: ask the human to approve the plan as it is now. 7: rule (e); `implement --continue` once they resolved it. `--unit NAME` runs one unit of `## Units` again. |
+| `test [--detach]` | 0, 1, 2, 10 | Runs the frozen test commands, guarded. 0: `review`. 1: show the human the log it names and stop there. |
+| `review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. |
+| `triage ID… --status S [--note T]` | 0, 2, 10 | Rule (h). Then `fix` when anything was accepted, else ask the human whether to accept. |
+| `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then `review`. 7: rule (e). |
+| `accept --note "<the human's words>"` | 0, 2, 10 | Rule (b). 0: the workflow is done; report the result. |
+| `stop clear --note "<the human's words>"` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
+| `jobs wait ID… [--timeout S]` | the stage's own; 0, 1, 2, 4 | Rule (i). 4: wait again. Any other exit means what it means for the stage. |
+| `jobs list` | 0, 2 | Read-only. |
+| `jobs show ID [--output]` | 0, 2 | Read-only. |
+| `jobs cancel ID` | 0, 1, 2 | Only on the human's say-so. 1: the job did not stop. |
+
+`S` is `accepted`, `rejected`, `duplicate` or `needs-investigation`.
+`--detach` starts the stage as a job and prints its id; nothing else
+changes. `hooks install|uninstall|status` is the human's setup, not a stage.
+
+## The rules that do not bend
+
+**(a)** Change a workflow only through `dev-orchestra2` commands. Never edit,
+move or delete anything under `.ai/` (the workflow directory, `state.json`,
+`cast.json`, `plan.md`, `execution/`) or the 2.0 home, not even to "fix" a
+refusal.
+
+**(b)** Run `design approve`, `accept` and `stop clear` only after the human
+says so explicitly in this conversation, and pass their words verbatim, on
+one line, as `--note`: never words of your own, a summary or a translation.
+When you ask, tell them what the record is: attribution plus a live-run
+marker, not proof. Its known gaps:
+1. a host can run a gate command without the human's words;
+2. code that runs unsandboxed during `test` can delete the marker and call a
+   gate command; it can also read `~/.ssh` keys, the `gh` keyring and other
+   credential files, and can push or merge with them;
+3. a process that escapes the run's process group, or a scheduled task, can
+   act after the marker is released;
+4. code you run yourself later is outside the guard.
+
+**(c)** Never run `git push` or `gh pr merge` without the human's yes for that
+push or that merge, and never put either in an allow rule or suggest one: they
+stay behind Claude Code's permission prompt.
+
+**(d)** On exit 10, from a command or from `jobs wait`, touch nothing: no git
+command, no file edit, no other stage, no clean-up. Report the stop's kind and
+detail, as printed, to the human. Only they decide on `stop clear`.
+
+**(e)** Exit 7 is for the human: show the conflicted paths and the brief the
+CLI wrote. Do not resolve the conflicts yourself.
+
+**(f)** `implement` and `fix` run only under WSL, Linux or macOS; on native
+Windows they refuse. Run the whole workflow under **one** 2.0 home
+(`DEV_ORCHESTRA2_HOME`): native Windows and WSL are two homes, and a workflow
+started under one is refused under the other.
+
+**(g)** **`test` runs role-written code unsandboxed**, with only the guard's
+environment (or none, under `tests.guard: false`). When the change touches
+test infrastructure (`conftest.py`, a `Makefile`, `package.json` scripts, CI
+files, fixtures that run), read the diff and show it to the human before
+`test`.
+
+**(h)** Triage is your judgement, finding by finding, from the code: never
+accept or reject in bulk to move on. `accepted` needs `--note` saying what
+the fix is to do; use `needs-investigation` when you cannot tell, and settle
+it before going on.
+
+**(i)** Run the long stages (`questions ask`, `design`, `design review`,
+`implement`, `test`, `review`, `fix`) in background Bash, or with `--detach`
+and then `jobs wait ID --timeout S` in background Bash. `jobs wait` returns
+the stage's own exit code, so read it as the stage's.
+
+## Reply language
+
+Answer the human in their language, or in `language.reply` when the global
+config sets it. Keep commands, ids, paths, exit codes and the CLI's output in
+their original form. Never translate the human's words before they go into
+`--note` or `questions answer --text`: they are recorded as given.
