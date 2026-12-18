@@ -366,13 +366,18 @@ def _entry(path: str) -> Optional[str]:
     return "%06o %d %d %s" % (own.st_mode, own.st_size, own.st_mtime_ns, home_state.file_sha256(path))
 
 
-def _walk(top: str, label: str, skip: Sequence[str] = ()) -> Dict[str, str]:
+def _walk(
+    top: str, label: str, skip: Sequence[str] = (), leave_out: Optional[Callable[[str], bool]] = None
+) -> Dict[str, str]:
     """``label/<relative>`` -> :func:`_entry` for ``top`` and everything below it, links not followed.
 
-    ``skip`` are absolute directories left out with all they hold.
+    ``skip`` are absolute directories left out with all they hold;
+    ``leave_out(path)`` says which files (or links) are left out.
     """
     own = _entry(top)
     if own is not None:
+        if leave_out is not None and leave_out(top):
+            return {}
         return {label: own}
     found: Dict[str, str] = {}
     skipped = {os.path.normcase(os.path.abspath(path)) for path in skip}
@@ -389,6 +394,8 @@ def _walk(top: str, label: str, skip: Sequence[str] = ()) -> Dict[str, str]:
         dirs[:] = kept
         for name in sorted(files):
             path = os.path.join(parent, name)
+            if leave_out is not None and leave_out(path):
+                continue
             relative = os.path.relpath(path, top).replace(os.sep, "/")
             found["%s/%s" % (label, relative)] = _entry(path) or "directory"
     return found
@@ -416,13 +423,15 @@ def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] =
     and the workspace container but for this workflow's directory, which the
     workflow digest covers. Git's ignore rules play no part: an ignored file
     is protected as much as a tracked one, and a file dirty before the run
-    is recorded as it is, so only a change during the run counts. The
-    records' head (``records.head_path``, under git's common directory) is
-    never walked: the foreground writes it while a run runs, and the chain
-    check after the run is what finds a role's edit to it.
+    is recorded as it is, so only a change during the run counts. This
+    workflow's records head (``records.head_path``, under git's common
+    directory), its lock and its temporary files are never walked: the
+    foreground writes them while a run runs, and the chain check after the
+    run is what finds a role's edit to the head. Other workflows' heads
+    beside it are walked like any other protected file.
     """
     found: Dict[str, str] = {}
-    heads = _head_dirs(workspace)
+    heads = _head_skip(workspace)
     tops: List[str] = []
     for top in (os.path.abspath(cwd), os.path.abspath(workspace.root)):
         if os.path.normcase(top) not in [os.path.normcase(t) for t in tops]:
@@ -439,23 +448,24 @@ def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] =
             if name.casefold() == ".git" and _entry(path) is None:
                 continue
             if _protected_top(name) or name.casefold() in _FOLDED_FILES:
-                found.update(_walk(path, "%s:%s" % (label, name), skip=heads))
+                found.update(_walk(path, "%s:%s" % (label, name), leave_out=heads))
         for relative in PROTECTED_FILES:
             found.update(
-                _walk(os.path.join(top, *relative.split("/")), "%s:%s" % (label, relative), skip=heads)
+                _walk(os.path.join(top, *relative.split("/")), "%s:%s" % (label, relative), leave_out=heads)
             )
     for index, directory in enumerate(hooks):
-        found.update(_walk(directory, "hooks%d" % index, skip=heads))
-    found.update(_walk(workspace.container, "container", skip=[workspace.dir, *heads]))
+        found.update(_walk(directory, "hooks%d" % index, leave_out=heads))
+    found.update(_walk(workspace.container, "container", skip=[workspace.dir], leave_out=heads))
     return found
 
 
-def _head_dirs(workspace: ws.Workspace) -> List[str]:
-    """The directory the records' heads are in, when the workspace has one: never walked."""
+def _head_skip(workspace: ws.Workspace) -> Optional[Callable[[str], bool]]:
+    """Which files are this workflow's head and what is written beside it for it, when it has one."""
     try:
-        return [os.path.dirname(records.head_path(workspace))]
+        head = records.head_path(workspace)
     except records.RecordsError:
-        return []
+        return None
+    return lambda path: records.is_head_file(head, path)
 
 
 def _own_job_files(

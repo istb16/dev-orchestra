@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import activity, execution_launch, execution_tree, worktrees
 from . import config as config_mod
@@ -644,11 +644,21 @@ def wait_many(
 
 
 def cancel(workspace: ws.Workspace, job_id: str) -> Dict[str, Any]:
+    return cancel_reporting(workspace, job_id)[0]
+
+
+def cancel_reporting(workspace: ws.Workspace, job_id: str) -> Tuple[Dict[str, Any], bool]:
+    """:func:`cancel`, and whether this call is what ended the job as ``cancelled``.
+
+    False for a job already finished (cancelled earlier included), one whose
+    worker could not be confirmed stopped, and one that finished on its own
+    before the cancel reached it.
+    """
     job = read_job(workspace, job_id)
     if job is None:
         raise KeyError(job_id)
     if job.get("status") in FINISHED:
-        return job
+        return job, False
     pid = int(job.get("pid") or 0)
     alive = _worker_alive(pid, job) if pid else False
     killed = False
@@ -689,7 +699,7 @@ def cancel(workspace: ws.Workspace, job_id: str) -> Dict[str, Any]:
             job["not_stopped"] = (
                 "pid %d was not stopped: it may no longer be the worker, which may still be running" % pid
             )
-        return job
+        return job, False
     error = "cancelled by request%s" % ("" if killed else " (the worker may still be running)")
     # Written by the worker's SIGTERM handler before it exited, so it is there
     # by now when the kill was confirmed.
@@ -714,8 +724,10 @@ def cancel(workspace: ws.Workspace, job_id: str) -> Dict[str, Any]:
         if not by_this_request:
             current["finished_at"] = ws.utcnow()
         current["error"] = error
+        ended.append(True)
 
-    return update(job_path(workspace, job_id), cancelled, default=job)
+    ended: List[bool] = []
+    return update(job_path(workspace, job_id), cancelled, default=job), bool(ended)
 
 
 def _read_stop_note(path: str) -> List[str]:

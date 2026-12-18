@@ -32,7 +32,9 @@ import unittest
 from typing import Any, Dict, Iterator, List, Optional
 from unittest import mock
 
-from helpers import SCRIPTS_DIR, git_shim, mock_writing, run_cli
+from helpers import SCRIPTS_DIR, IsolatedCase, git_shim, mock_writing, run_cli
+from test_acceptance import CommandCase as AcceptCommandCase
+from test_commands import DesignCase
 from test_review_pipeline2 import PipelineCase
 from test_stage_worker import StageWorkerCase, _Spawned
 from test_stages_build import PLAN, ImplementCase, units_plan
@@ -43,6 +45,7 @@ from orchestra import workspace as ws
 from orchestra.providers import mock as mock_provider
 
 NOTE = "Cleared: the stop was mine to look at."
+SECRET_NOTE = "Approved, token ghp_abcdefghijklmnopqrstuv"
 
 
 # --------------------------------------------------------------------------- reading the records
@@ -142,8 +145,26 @@ def cancelled_by_request(workspace: ws.Workspace, job_id: str) -> Dict[str, Any]
     return jobs_mod.update(jobs_mod.job_path(workspace, job_id), cancel)
 
 
+def cancel_ending(workspace: ws.Workspace, job_id: str) -> Any:
+    """``jobs.cancel_reporting`` for a job this call stopped (:func:`cancelled_by_request`)."""
+    return cancelled_by_request(workspace, job_id), True
+
+
+@contextlib.contextmanager
+def failing_conclude(failure: BaseException) -> Iterator[None]:
+    """``interventions.conclude`` run for real, its commit raising ``failure`` (a busy lock, a disk error)."""
+    real = interventions.conclude
+
+    def concluding(*args: Any, **kwargs: Any) -> Any:
+        with mock.patch.object(records.Held, "commit", side_effect=failure):
+            return real(*args, **kwargs)
+
+    with mock.patch.object(interventions, "conclude", concluding):
+        yield
+
+
 class _NeverAcquired:
-    """``ws.file_lock`` that never gets its lock, as a holder stuck past the wait would leave it."""
+    """``ws.owned_lock`` that never gets its lock, as a holder stuck past the wait would leave it."""
 
     def __init__(self, path: str, **_: Any) -> None:
         self.path = os.path.abspath(path) + ".lock"
@@ -242,7 +263,7 @@ class TestWhatIsCounted(PipelineCase):
         found = next_of(workspace)
         self.assertEqual((found["issued_by"]["exit"], found["issued_by"]["job"]), (None, job["id"]))
         self.assertEqual(found["allowed"], [])
-        with mock.patch.object(jobs_mod, "cancel", lambda w, j: cancelled_by_request(w, j)):
+        with mock.patch.object(jobs_mod, "cancel_reporting", cancel_ending):
             code, out, err = run_cli("jobs", "cancel", str(job["id"]))
         self.assertEqual(code, 0, out + err)
         self.assertEqual(self.kinds(), [interventions.OFF_PATH])
@@ -354,7 +375,7 @@ class TestWhatIsCounted(PipelineCase):
     def test_n9_the_records_lock_held_refuses_before_anything_runs(self):
         self.tested()
         before = record_bytes(self.workspace())
-        with mock.patch.object(records.ws, "file_lock", _NeverAcquired):
+        with mock.patch.object(records.ws, "owned_lock", _NeverAcquired):
             code, out, err = run_cli("review")
         self.assertEqual(code, 2, out + err)
         self.assertIn("records lock held", err)
@@ -379,6 +400,80 @@ class TestWhatIsCounted(PipelineCase):
         self.assertEqual(self.kinds(), [])
         self.assertTrue(records.verify(workspace, dry_run=True).clean)
 
+    def test_f8_a_foreground_handler_that_raises(self):
+        """The exception reaches the caller; ``next.json`` says the crash; nothing is left over."""
+        from orchestra import stages_build
+
+        def boom(ctx: Any, detach: bool) -> int:
+            interventions.observe_pending(ctx)
+            raise RuntimeError("boom")
+
+        self.tested()
+        with mock.patch.object(stages_build, "test", boom):
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                run_cli("test")
+        found = next_of(self.workspace())
+        self.assertEqual(
+            (found["issued_by"]["command"], found["issued_by"]["exit"], found["allowed"]), ("test", None, [])
+        )
+        self.assertIsNone(interventions.current())
+        self.assertEqual(interventions._detached, {})
+        self.assertEqual(interventions._observed, {})
+        # A records failure while concluding does not hide the handler's exception.
+        with mock.patch.object(stages_build, "test", boom), failing_conclude(OSError("disk full")):
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                run_cli("test")
+        self.assertIsNone(interventions.current())
+        self.assertEqual(interventions._observed, {})
+
+    def test_f10_f12_a_records_failure_at_conclude_leaves_the_exit(self):
+        """``RecordsError``, a busy lock or an ``OSError`` at ``conclude``: a warning, exit 0 kept."""
+        self.tested()
+        for failure in (records.RecordsError("broken"), records.RecordsBusy("pid 1"), OSError("disk full")):
+            with self.subTest(failure=type(failure).__name__):
+                with failing_conclude(failure):
+                    code, out, err = run_cli("test")
+                self.assertEqual(code, 0, out + err)
+                self.assertIn("this command's records were not written", err)
+                self.assertEqual(interventions._observed, {})
+
+    def test_f10_a_view_that_cannot_be_built_proposes_nothing(self):
+        from orchestra import status as status_mod
+
+        self.tested()
+        with mock.patch.object(status_mod, "proposal_view", side_effect=ValueError("no view")):
+            code, out, err = run_cli("test")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("the next step could not be worked out", err)
+        found = next_of(self.workspace())
+        self.assertEqual((found["issued_by"]["command"], found["issued_by"]["exit"]), ("test", 0))
+        self.assertEqual(found["allowed"], [])
+
+    def test_f7_f9_jobs_cancel_of_a_finished_or_unknown_job_records_nothing(self):
+        self.tested()
+        job = detached("review")
+        workspace = self.workspace()
+
+        def succeeded(current: Dict[str, Any]) -> None:
+            current.update(status="succeeded", finished_at=ws.utcnow())
+
+        jobs_mod.update(jobs_mod.job_path(workspace, str(job["id"])), succeeded)
+        cases = (
+            ("succeeded", lambda: None, str(job["id"]), 0),
+            # Cancelled before this call: cancelling it again is no new cancel.
+            ("cancelled", lambda: cancelled_by_request(workspace, str(job["id"])), str(job["id"]), 0),
+            ("unknown", lambda: None, "no-such-job", 2),
+        )
+        for label, prepare, job_id, expected in cases:
+            with self.subTest(label=label):
+                prepare()
+                before = record_bytes(workspace)
+                code, out, err = run_cli("jobs", "cancel", job_id)
+                self.assertEqual(code, expected, out + err)
+                self.assertEqual(record_bytes(workspace), before)
+                self.assertEqual(interventions._observed, {})
+        self.assertEqual(self.kinds(), [])
+
     def test_p8b_under_a_stop_the_exempt_commands_record_with_no_git_call(self):
         self.tested()
         job = detached("review")
@@ -388,7 +483,7 @@ class TestWhatIsCounted(PipelineCase):
         self.assertEqual(self.kinds(), [interventions.SCOPE_STOP])
         with (
             git_shim(self) as log,
-            mock.patch.object(jobs_mod, "cancel", lambda w, j: cancelled_by_request(w, j)),
+            mock.patch.object(jobs_mod, "cancel_reporting", cancel_ending),
         ):
             said = run_cli("intervene", "--kind", "hand-git", "--reason", "Reset the branch by hand.")
             self.assertEqual(said[0], 0, said)
@@ -479,6 +574,18 @@ class TestTheDesignHalf(StageWorkerCase):
         self.assertIn("holds a secret", err)
         self.assertEqual((self.state_bytes(), record_bytes(self.workspace())), before)
 
+    def test_f11_stop_clear_with_a_secret_in_the_note_is_refused(self):
+        self.assertEqual(run_cli("questions", "ask")[0], 6)
+        store = home_state.open_store(self.project)
+        with journaled():
+            stage_runner.record_scope_stop(self.workspace(), store, "ref", ["x"])
+        before = (self.state_bytes(), record_bytes(self.workspace()))
+        code, _out, err = run_cli("stop", "clear", "--note", SECRET_NOTE)
+        self.assertEqual(code, 2, err)
+        self.assertIn("holds a secret", err)
+        self.assertEqual((self.state_bytes(), record_bytes(self.workspace())), before)
+        self.assertIsNotNone(home_state.read_stop(store))
+
     def test_n6b_a_worker_refused_in_checked_writes_next_json_at_that_exit(self):
         job = self.detach("questions", "ask")
         ws.write_text(str(job["prompt_file"]), '{"stage": "design", "args": {}}')
@@ -501,6 +608,59 @@ class TestTheDesignHalf(StageWorkerCase):
         self.assertEqual((found["issued_by"]["exit"], found["issued_by"]["job"]), (10, job["id"]))
         self.assertEqual(found["allowed"], [{"command": "stop clear", "gate": True}])
         self.assertEqual(self.kinds(), [interventions.SCOPE_STOP])
+
+
+class TestDesignApproveWithASecret(DesignCase):
+    """F11: ``design approve --note`` holding a secret, past the gate: refused, nothing stored."""
+
+    def test_refused_and_nothing_written(self):
+        self.reviewed()
+        self.accept_all()
+        workspace = self.workspace()
+        before = (self.state_bytes(), record_bytes(workspace))
+        code, _out, err = run_cli("design", "approve", "--note", SECRET_NOTE)
+        self.assertEqual(code, 2, err)
+        self.assertIn("holds a secret", err)
+        self.assertEqual((self.state_bytes(), record_bytes(workspace)), before)
+        self.ok("design", "approve", "--note", NOTE)  # the gate itself let it through
+
+
+class TestAcceptWithASecret(AcceptCommandCase):
+    """F11: ``accept --note`` holding a secret, past the gate: refused, nothing stored."""
+
+    def test_refused_and_nothing_written(self):
+        workspace = self.workspace()
+        before = (self.state_bytes(), record_bytes(workspace))
+        code, _out, err = run_cli("accept", "--note", SECRET_NOTE)
+        self.assertEqual(code, 2, err)
+        self.assertIn("holds a secret", err)
+        self.assertEqual((self.state_bytes(), record_bytes(workspace)), before)
+        self.assertEqual(run_cli("accept", "--note", "ok")[0], 0)  # the gate itself let it through
+
+
+class TestInterveneWithoutAWorkflow(IsolatedCase):
+    """F15: ``intervene`` with no workflow to record in: refused, and nothing made."""
+
+    def files(self) -> List[str]:
+        found = []
+        for parent, dirs, names in os.walk(self.project):
+            dirs[:] = [d for d in dirs if d != "objects"]
+            found += [os.path.relpath(os.path.join(parent, n), self.project) for n in names]
+        return sorted(found)
+
+    def test_in_a_repository_with_no_workflow(self):
+        self.init_git_repo()
+        before = self.files()
+        code, out, err = run_cli("intervene", "--kind", "other", "--reason", "x")
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(self.files(), before)
+        self.assertFalse(os.path.exists(os.path.join(self.project, ".git", "dev-orchestra")))
+
+    def test_outside_any_repository(self):
+        before = self.files()
+        code, out, err = run_cli("intervene", "--kind", "other", "--reason", "x")
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(self.files(), before)
 
 
 class TestEveryCommandIsClassified(unittest.TestCase):

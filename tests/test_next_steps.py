@@ -113,6 +113,17 @@ class TestTheTable(unittest.TestCase):
             found = propose(view(code_review={"final_pass": final}), issued("review", 3))
             self.assertEqual(found, expected, final)
 
+    def test_review_at_its_round_cap_with_no_known_final_pass(self):
+        for final in (None, "unheard-of"):
+            found = propose(view(code_review={"final_pass": final}), issued("review", 3))
+            self.assertEqual(found, [], final)
+
+    def test_exit_6_and_7_outside_their_rows(self):
+        for command in ("design", "implement", "test", "review"):
+            self.assertEqual(propose(view(questions={"open": ["Q1"]}), issued(command, 6)), [], command)
+        for command in ("design", "test", "review", "fix"):
+            self.assertEqual(propose(view(), issued(command, 7)), [], command)
+
     def test_stop_clear_proposes_what_the_stop_interrupted(self):
         interrupted = view(interrupted={"command": "implement", "args": {"unit": "A"}})
         self.assertEqual(propose(interrupted, issued("stop clear", 0)), [entry("implement", unit="A")])
@@ -176,6 +187,12 @@ class TestMatches(unittest.TestCase):
             matches([entry("implement", **{"continue": True})], interventions.Invocation("implement", {}))
         )
         self.assertTrue(matches([entry("implement")], interventions.Invocation("implement", {})))
+
+    def test_an_entry_that_names_no_list_allows_any(self):
+        self.assertTrue(matches([entry("triage")], interventions.Invocation("triage", {"ids": ["F9"]})))
+
+    def test_a_scalar_key_the_entry_lacks_does_not(self):
+        self.assertFalse(matches([entry("implement")], interventions.Invocation("implement", {"unit": "A"})))
 
     def test_other_names_do_not(self):
         self.assertFalse(matches([entry("review")], interventions.Invocation("test", {})))

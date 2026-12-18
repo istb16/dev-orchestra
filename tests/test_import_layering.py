@@ -89,14 +89,29 @@ _ALLOWED = {
     # the worker load no stage, ``status`` and ``jobs`` no stage module.
     ("commands.py", "main", ".worker"),
     ("commands.py", "dispatch", ".stage_context"),
-    ("commands.py", "dispatch", ".stages_design"),
+    ("commands.py", "_handle", ".stages_design"),
     ("commands.py", "_status_or_jobs", ".status"),
+    # ``hooks`` and ``--version`` load no records (T3).
+    ("commands.py", "main", ".records"),
+    ("commands.py", "main", ".workspace"),
+    ("commands.py", "dispatch", ".interventions"),
+    ("commands.py", "_conclude", ".interventions"),
+    ("commands.py", "_conclude", ".records"),
+    ("commands.py", "_conclude", ".status"),
+    ("commands.py", "_intervene", ".interventions"),
+    ("commands.py", "_intervene", ".records"),
+    ("commands.py", "_intervene", ".console"),
+    # Only a worker that concludes reads the status view.
+    ("stage_worker.py", "_view", ".status"),
+    ("worker.py", "main", ".records"),
+    # Windows liveness, only when a records lock looks stale.
+    ("workspace.py", "_break_if_stale", ".execution_tree"),
     # Only ``implement``, ``test``, ``fix`` and ``stop clear`` load the build stages,
     # and only ``review``, code ``triage`` and ``accept`` the review stages.
     ("commands.py", "_build", ".stages_build"),
     ("commands.py", "_review", ".stages_review"),
     # A single run never needs the stage handlers.
-    ("worker.py", "main", ".stage_worker"),
+    ("worker.py", "_main", ".stage_worker"),
     # Cycle: stage_worker imports stages_design.
     ("stages_design.py", "detach_stage", ".stage_worker"),
 }

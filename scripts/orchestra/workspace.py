@@ -888,8 +888,9 @@ def append_jsonl(path: str, lines: Union[str, Sequence[str]]) -> None:
 #: What :func:`_atomic_write` hands every write to once ``records.install``
 #: set it: ``hook(path, text, write)``, where ``write()`` does the write
 #: itself. The hook decides whether the file is journaled and calls
-#: ``write`` exactly once either way. None (the default) writes directly.
-WriteHook = Callable[[str, str, Callable[[], None]], None]
+#: ``write`` exactly once either way. ``text`` is None for a removal
+#: (:func:`remove_file`). None (the default) writes directly.
+WriteHook = Callable[[str, Optional[str], Callable[[], None]], None]
 _write_hook: Optional[WriteHook] = None
 
 
@@ -919,6 +920,23 @@ def _atomic_write(path: str, text: str) -> None:
         _plain_write(target, text)
         return
     hook(target, text, lambda: _plain_write(target, text))
+
+
+def remove_file(path: str) -> None:
+    """Remove the file ``path``, through the write hook as a removal; nothing when it is not there.
+
+    A file the CLI wrote and now removes is journaled as removed, so the
+    next verify does not take the removal for an edit made by hand. Raises
+    as ``os.unlink`` does when the file is there but cannot be removed.
+    """
+    target = os.path.abspath(path)
+    if not os.path.lexists(target):
+        return
+    hook = _write_hook
+    if hook is None:
+        os.unlink(target)
+        return
+    hook(target, None, lambda: os.unlink(target))
 
 
 def _plain_write(path: str, text: str) -> None:
@@ -1048,6 +1066,78 @@ class file_lock:  # lowercase: it is used as a context manager, not a value
     def __exit__(self, *exc_info) -> None:
         if not self.acquired:
             return
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
+class owned_lock(file_lock):
+    """:class:`file_lock` that breaks a lock only when its holder is gone, and releases only its own.
+
+    For a section that may outlast ``stale_after`` while its holder is alive
+    (a slow disk, a paused process): :class:`file_lock`'s break by age alone
+    would let a second writer in beside it. Here the holder's pid, the first
+    part of the lock's token, is asked: a lock is broken only when that
+    process is gone (or the token holds no pid once ``stale_after`` passed).
+    The break renames the lock aside first and checks that the token moved
+    is the one judged dead, so a lock taken meanwhile by a live holder is put
+    back rather than removed. On release the token is read again, and the
+    lock file is left alone when it is not this holder's any more.
+    """
+
+    #: The token this holder wrote, once acquired.
+    token = ""
+
+    def __enter__(self) -> "owned_lock":
+        super().__enter__()
+        if self.acquired:
+            self.token = self._holder()
+        return self
+
+    def _break_if_stale(self) -> bool:
+        holder = self._holder()
+        pid_text = holder.split(":", 1)[0]
+        if pid_text.isdigit():
+            from .execution_tree import pid_alive  # lazy: the lock is the only user here
+
+            if pid_alive(int(pid_text)):
+                return False
+        else:
+            # No pid yet: being written, or not a token at all.
+            try:
+                age = time.time() - os.path.getmtime(self.path)
+            except OSError:
+                return True
+            if age <= self.stale_after:
+                return False
+        aside = "%s.stale-%s" % (self.path, uuid.uuid4().hex[:12])
+        try:
+            os.rename(self.path, aside)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        try:
+            moved = _read_shared(aside)[:64]
+        except (OSError, UnicodeDecodeError):
+            moved = ""
+        if moved != holder:
+            # Taken meanwhile by another: put it back unless yet another holds the name now.
+            try:
+                os.link(aside, self.path)
+            except OSError:
+                pass
+            _remove_quietly(aside)
+            return False
+        _remove_quietly(aside)
+        return True
+
+    def __exit__(self, *exc_info) -> None:
+        if not self.acquired:
+            return
+        if self._holder() != self.token:
+            return  # broken and taken by another: not ours to remove
         try:
             os.unlink(self.path)
         except OSError:

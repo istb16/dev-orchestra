@@ -427,14 +427,44 @@ class TestHeadAndLock(RecordsCase):
         lock = records.head_path(self.workspace) + ".lock"
         os.makedirs(os.path.dirname(lock), exist_ok=True)
         with open(lock, "w", encoding="ascii") as handle:
-            handle.write("4242:live")
+            handle.write("%d:live" % os.getpid())
         with (
             mock.patch.object(records, "LOCK_TIMEOUT", 0.1),
             mock.patch.object(records, "LOCK_MAX_WAIT", 0.2),
         ):
             with self.assertRaises(records.RecordsBusy) as caught:
                 records.verify(self.workspace)
-        self.assertIn("records lock held by pid 4242", str(caught.exception))
+        self.assertIn("records lock held by pid %d" % os.getpid(), str(caught.exception))
+
+    def test_an_old_lock_whose_holder_is_alive_is_not_broken(self):
+        """F2: age alone breaks nothing; the lock of a live holder stays, whatever its age."""
+        lock = records.head_path(self.workspace) + ".lock"
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+        token = "%d:slow-holder" % os.getpid()
+        with open(lock, "w", encoding="ascii") as handle:
+            handle.write(token)
+        old = time.time() - 600
+        os.utime(lock, (old, old))
+        with (
+            mock.patch.object(records, "LOCK_TIMEOUT", 0.1),
+            mock.patch.object(records, "LOCK_MAX_WAIT", 0.2),
+        ):
+            with self.assertRaises(records.RecordsBusy):
+                records.verify(self.workspace)
+        with open(lock, encoding="ascii") as handle:
+            self.assertEqual(handle.read(), token)
+
+    def test_a_holder_whose_lock_was_taken_does_not_remove_it(self):
+        """F2: the release removes the lock only while it is still this holder's."""
+        with records.locked(self.workspace) as held:
+            lock = held.head + ".lock"
+            other = "%d:another-holder" % os.getpid()
+            os.remove(lock)
+            with open(lock, "w", encoding="ascii") as handle:
+                handle.write(other)
+        with open(lock, encoding="ascii") as handle:
+            self.assertEqual(handle.read(), other)
+        os.remove(lock)
 
     def test_a_busy_lock_in_the_hook_writes_late(self):
         """N9 (hook half): the file is written, a warning, and a ``late`` node at the next commit."""
@@ -580,6 +610,148 @@ class TestChainCheck(RecordsCase):
         open(self.path("chain.broken-1.jsonl"), "w").close()
         skipped = {os.path.basename(p) for p in records.digest_skip(self.workspace)}
         self.assertEqual(skipped, {*records.RECORD_FILES, "chain.broken-1.jsonl"})
+
+    def test_a_head_deleted_during_a_run_is_a_break_not_a_reanchor(self):
+        """F1: the head deleted and well-formed nodes added after the mark: a break, nothing settled."""
+        self.write_next("x")
+        mark = records.chain_mark(self.workspace)
+        records.append(self.workspace, ws.APPROVALS_FILE, {"schema": 1, "note": "forged"})
+        os.remove(records.head_path(self.workspace))
+        detail = records.chain_check(self.workspace, mark)
+        self.assertEqual(detail, {"chain": "broken", "files": ["head"]})
+        self.assertEqual([n for n in self.nodes() if n["op"] == "reanchor"], [])
+        self.assertTrue(os.path.isfile(self.path("chain.broken-1.jsonl")))
+
+    def test_nodes_past_the_mark_the_head_does_not_cover_are_a_break(self):
+        """F1: nodes after the mark that no holder of the lock covered with the head."""
+        self.write_next("x")
+        mark = records.chain_mark(self.workspace)
+        head = self.read_bytes(records.head_path(self.workspace)) or b""
+        self.write_next("written past the head")
+        with open(records.head_path(self.workspace), "wb") as handle:
+            handle.write(head)
+        detail = records.chain_check(self.workspace, mark)
+        self.assertEqual(detail, {"chain": "broken", "files": ["chain.jsonl"]})
+
+    def test_a_head_missing_with_no_mark_is_still_made_again(self):
+        """F1: with no journal at capture, a missing head is made again, as before."""
+        self.write_next("x")
+        os.remove(records.head_path(self.workspace))
+        self.assertIsNone(records.chain_check(self.workspace, None))
+        self.assertEqual(len([n for n in self.nodes() if n["op"] == "reanchor"]), 1)
+
+
+class TestPreservedSegments(RecordsCase):
+    """F4: the rotated segments are checked against the hashes the segment pinned."""
+
+    def rotated(self) -> str:
+        self.write_next("x")
+        head = self.head()
+        head["hash"] = "0" * 64
+        with open(records.head_path(self.workspace), "w", encoding="utf-8") as handle:
+            json.dump(head, handle)
+        self.assertIsNotNone(records.verify(self.workspace).broken)
+        self.assertTrue(records.verify(self.workspace).clean)
+        return self.path("chain.broken-1.jsonl")
+
+    def test_an_altered_or_removed_segment_is_one_break(self):
+        for label in ("altered", "removed"):
+            with self.subTest(label=label):
+                kept = self.rotated() if label == "altered" else self.path("chain.broken-2.jsonl")
+                if label == "altered":
+                    with open(kept, "ab") as handle:
+                        handle.write(b'{"seq": 1}\n')
+                else:
+                    os.remove(kept)
+                found = records.verify(self.workspace)
+                self.assertIsNotNone(found.broken)
+                assert found.broken is not None
+                self.assertEqual(found.broken["files"], [os.path.basename(kept)])
+                for _ in range(2):
+                    self.assertTrue(records.verify(self.workspace).clean)
+
+    def test_a_segment_altered_during_a_run_is_a_scope_stop_break(self):
+        kept = self.rotated()
+        mark = records.chain_mark(self.workspace)
+        with open(kept, "ab") as handle:
+            handle.write(b"forged\n")
+        detail = records.chain_check(self.workspace, mark)
+        self.assertEqual(detail, {"chain": "broken", "files": ["chain.broken-1.jsonl"]})
+
+    def test_each_segment_node_pins_every_kept_segment(self):
+        self.rotated()
+        first = records._file_sha(self.path("chain.broken-1.jsonl"))
+        with open(self.workspace.chain_path, "ab") as handle:
+            handle.write(b"not a node\n")
+        records.verify(self.workspace)
+        segment = self.nodes()[0]
+        self.assertEqual(segment["broken_file"], "chain.broken-2.jsonl")
+        self.assertEqual(segment["preserved"]["chain.broken-1.jsonl"], first)
+        self.assertEqual(segment["preserved"]["chain.broken-2.jsonl"], segment["broken_sha"])
+
+
+class TestRemovals(RecordsCase):
+    def test_a_file_the_cli_removes_is_journaled_and_no_edit(self):
+        """F5: ``ws.remove_file`` of a tracked file is a ``replace`` with no sha, not an edit."""
+        ws.write_text(self.workspace.plan_path, "# plan v1\n")
+        ws.remove_file(self.workspace.plan_path)
+        self.assertFalse(os.path.exists(self.workspace.plan_path))
+        node = self.nodes()[-1]
+        self.assertEqual((node["op"], node["file"], node["sha256"]), ("replace", "plan.md", None))
+        self.assertTrue(records.verify(self.workspace).clean)
+        self.assertEqual(self.interventions(), [])
+        ws.remove_file(self.workspace.plan_path)  # nothing there: nothing journaled
+        self.assertEqual(self.nodes()[-1], node)
+
+
+class TestOneReadPerSection(RecordsCase):
+    def test_a_tracked_write_follows_on_from_the_last_artifacts(self):
+        """F3: after the first, a tracked write replays nothing, and gives what a replay would."""
+        ws.write_text(self.workspace.plan_path, "# plan v1\n")
+        with mock.patch.object(records, "derived_artifacts", wraps=records.derived_artifacts) as replayed:
+            for number in range(3):
+                self.workspace.record_event("test", "ok")
+                ws.write_text(self.workspace.plan_path, "# plan v%d\n" % (number + 2))
+        self.assertEqual(replayed.call_count, 0)
+        self.assertEqual(
+            ws.read_json(self.workspace.artifacts_path), records.derived_artifacts(WORKFLOW, self.nodes())
+        )
+        self.assertTrue(records.verify(self.workspace).clean)
+
+    def test_the_journal_is_parsed_from_where_the_last_parse_ended(self):
+        ws.write_text(self.workspace.plan_path, "# plan v1\n")
+        records._read_journal(self.workspace.chain_path)
+        ws.write_text(self.workspace.plan_path, "# plan v2\n")
+        raw = self.read_bytes(self.workspace.chain_path)
+        found = records._read_journal(self.workspace.chain_path)
+        self.assertEqual(found, records._parse_journal(raw))
+        # An edit inside what was parsed is not hidden by the earlier parse.
+        lines = (raw or b"").split(b"\n")
+        lines[1] = lines[1].replace(b'"plan.md"', b'"plan.mx"')
+        with open(self.workspace.chain_path, "wb") as handle:
+            handle.write(b"\n".join(lines))
+        self.assertTrue(records._read_journal(self.workspace.chain_path).problem)
+
+
+class TestTheGuardedWalk(RecordsCase):
+    def test_only_this_workflow_s_head_is_left_out(self):
+        """F6: another workflow's head beside this one's is walked; this one's, its lock and temp are not."""
+        from orchestra import stage_runner
+
+        self.write_next("x")
+        head = records.head_path(self.workspace)
+        directory = os.path.dirname(head)
+        other = os.path.join(directory, "other.0123456789ab.json")
+        for path in (
+            other,
+            head + ".lock",
+            os.path.join(directory, "." + os.path.basename(head) + ".x.part"),
+        ):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("{}")
+        found = stage_runner.protected_baseline(self.workspace, self.project, hooks=[directory])
+        names = {label.rsplit("/", 1)[-1] for label in found if label.startswith("hooks0")}
+        self.assertEqual(names, {os.path.basename(other)})
 
 
 if __name__ == "__main__":

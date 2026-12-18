@@ -412,10 +412,14 @@ def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
     A detached command whose ``jobs.start`` refused or failed to spawn writes
     nothing; one whose job started concludes with ``exit: null`` and the job.
     The view ``next_steps.propose`` reads is built here, before the lock is
-    taken. A records failure here is said; the command's exit stands.
+    taken. A records failure here (``RecordsError``, or an ``OSError``
+    writing them) is said; the command's exit -- or its exception -- stands.
+    A command that crashed after its job started keeps the job in
+    ``issued_by``.
     """
+    # lazy: ``hooks`` and ``--version`` load no records
     from . import interventions, records
-    from . import status as status_mod
+    from . import status as status_mod  # lazy: only a concluding command reads the view
 
     try:
         if interventions.observed(ctx) is None and invocation.command != "start":
@@ -429,13 +433,15 @@ def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
             interventions.conclude(ctx, None, job=job)
             return
         view: dict = {}
+        no_view = False
         if code is not None and interventions.command_class(invocation.command) in interventions.WRITES_NEXT:
             try:
                 view = status_mod.proposal_view(ctx, invocation.command, code)
-            except Exception as exc:  # a view that cannot be built proposes from nothing
+            except Exception as exc:  # a view that cannot be built proposes nothing
                 err("warning: the next step could not be worked out: %s" % exc)
-        interventions.conclude(ctx, code, view=view, invocation=invocation)
-    except records.RecordsError as exc:
+                no_view = True
+        interventions.conclude(ctx, code, view=view, job=job or None, invocation=invocation, no_view=no_view)
+    except (records.RecordsError, OSError) as exc:
         err("warning: this command's records were not written: %s" % exc)
 
 
@@ -512,8 +518,9 @@ def _intervene(ctx: Any, args: argparse.Namespace) -> int:
     a reason over one line, one holding a secret, or an unknown kind. A scope
     stop does not refuse it, and it makes no git call.
     """
+    # lazy: ``hooks`` and ``--version`` load no records
     from . import interventions, records
-    from .console import emit_json
+    from .console import emit_json  # lazy: only ``intervene --json`` prints
 
     if not os.path.isdir(ctx.workspace.dir):
         err("no workflow here to record a hand action in: run `start --request FILE` first")

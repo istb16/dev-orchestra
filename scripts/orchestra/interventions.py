@@ -445,13 +445,16 @@ def conclude(
     invocation: Optional[Invocation] = None,
     issued_by: Optional[Mapping[str, Any]] = None,
     fallback: Optional[str] = None,
+    no_view: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Write the command's kinds and the new ``next.json``, under the lock; the ``next.json`` written.
 
     ``code`` is the command's exit; None for a crash (from ``finally``) and
     for a detached foreground once ``jobs.start`` succeeded (with ``job``):
     ``allowed`` is then ``[]``. ``view`` is ``status.report``'s view for
-    ``next_steps.propose``, built by the caller before this takes the lock.
+    ``next_steps.propose``, built by the caller before this takes the lock;
+    ``no_view`` when it could not be built: ``allowed`` is ``[]`` too, as a
+    proposal from no view could name a step the workflow is not at.
 
     * Exit 2 writes no kinds and no ``next.json`` (byte-identical).
     * ``worker``: a stage worker; ``next.json`` is written at every exit,
@@ -489,7 +492,7 @@ def conclude(
     }
     if issued_by:
         issued.update(records.redact_value(dict(issued_by)))
-    allowed = [] if issued.get("exit") is None else next_steps.propose(view or {}, issued)
+    allowed = [] if issued.get("exit") is None or no_view else next_steps.propose(view or {}, issued)
     with records.locked(workspace) as held:
         current = held.read_next()
         kinds = list(observation.kinds) if observation is not None and not worker else []

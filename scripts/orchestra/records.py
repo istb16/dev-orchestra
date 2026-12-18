@@ -36,7 +36,7 @@ nodes to the journal, flushed; (2) write the head with the new ``seq`` and
 with ``open: null`` and rewrite ``artifacts.json``. Whatever is cut short is
 settled by the next commit or ``verify`` (:class:`Held`).
 
-The lock (:func:`locked`) is ``ws.file_lock`` on the head, held for one
+The lock (:func:`locked`) is ``ws.owned_lock`` on the head, held for one
 commit or one verify only, never across a handler or a run; it is not
 re-entrant, so nothing here that holds it calls a function that takes it.
 On a busy lock :class:`RecordsBusy` is raised.
@@ -63,7 +63,7 @@ import threading
 import uuid
 from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import home_state
+from . import atomic_file, home_state
 from . import workflow as workflow_mod
 from . import workspace as ws
 
@@ -257,6 +257,22 @@ def head_path(workspace: ws.Workspace) -> str:
     )
 
 
+def is_head_file(head: str, path: str) -> bool:
+    """Whether ``path`` is the head ``head`` or one of the files written beside it for it.
+
+    Its lock (``<head>.lock``, and the lock moved aside to be broken), and
+    the temporary file a write of it makes (``.<head>.<random>.part``):
+    what changes while a run runs, when the foreground commits. Another
+    workflow's head is none of these.
+    """
+    if os.path.normcase(os.path.dirname(os.path.abspath(path))) != os.path.normcase(
+        os.path.dirname(os.path.abspath(head))
+    ):
+        return False
+    name, own = os.path.normcase(os.path.basename(path)), os.path.normcase(os.path.basename(head))
+    return name in (own, own + ".lock") or name.startswith((own + ".lock.stale-", "." + own + "."))
+
+
 def _holder_of(lock_path: str) -> str:
     """The pid in the lock's token (``<pid>:<uuid>``), or ""."""
     data = _read_bytes(lock_path) or b""
@@ -273,12 +289,13 @@ _local = threading.local()
 def locked(workspace: ws.Workspace) -> Iterator["Held"]:
     """Hold the records lock of ``workspace`` for one bounded section; :class:`RecordsBusy` when it is held.
 
-    ``ws.file_lock(<head>, timeout=30, max_wait=120)``: its 30 s stale break
-    frees only a dead holder, as no section holding this lock runs a
-    handler, a role or git.
+    ``ws.owned_lock(<head>, timeout=30, max_wait=120)``: a lock is broken
+    only when the process its token names is gone, never by age alone, and
+    released only by the holder whose token it still is -- a slow section
+    is waited for, not run beside.
     """
     path = head_path(workspace)
-    lock = ws.file_lock(path, timeout=LOCK_TIMEOUT, max_wait=LOCK_MAX_WAIT)
+    lock = ws.owned_lock(path, timeout=LOCK_TIMEOUT, max_wait=LOCK_MAX_WAIT)
     with lock:
         if not lock.acquired:
             raise RecordsBusy(_holder_of(lock.path))
@@ -307,15 +324,24 @@ class _Journal(NamedTuple):
     problem: str
 
 
-def _parse_journal(raw: Optional[bytes]) -> _Journal:
-    """The nodes of a segment and their hashes, and what is structurally wrong with it ("" if nothing)."""
+def _parse_journal(raw: Optional[bytes], prior: Optional[_Journal] = None) -> _Journal:
+    """The nodes of a segment and their hashes, and what is structurally wrong with it ("" if nothing).
+
+    ``prior`` is a sound parse of a prefix of ``raw`` (whole lines): only
+    the lines after it are parsed and checked.
+    """
     if raw is None:
         return _Journal(None, [], [], "")
     nodes: List[Dict[str, Any]] = []
     hashes: List[str] = []
     if raw and not raw.endswith(b"\n"):
         return _Journal(raw, nodes, hashes, "the journal ends in a partial line")
-    for number, line in enumerate(raw.split(b"\n")[:-1] if raw else [], start=1):
+    start = 0
+    if prior is not None and prior.raw is not None and prior.nodes and not prior.problem:
+        nodes, hashes, start = list(prior.nodes), list(prior.hashes), len(prior.raw)
+    known = len(nodes)
+    body = raw[start:]
+    for number, line in enumerate(body.split(b"\n")[:-1] if body else [], start=known + 1):
         try:
             node = json.loads(line.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
@@ -328,7 +354,7 @@ def _parse_journal(raw: Optional[bytes]) -> _Journal:
         return _Journal(raw, nodes, hashes, "")
     if nodes[0].get("op") != "segment":
         return _Journal(raw, nodes, hashes, "the journal does not start with a segment node")
-    for index in range(1, len(nodes)):
+    for index in range(max(1, known), len(nodes)):
         if nodes[index].get("prev_hash") != hashes[index - 1]:
             return _Journal(
                 raw, nodes, hashes, "node %s does not link to the one before it" % nodes[index]["seq"]
@@ -338,6 +364,25 @@ def _parse_journal(raw: Optional[bytes]) -> _Journal:
         if nodes[index].get("op") == "segment":
             return _Journal(raw, nodes, hashes, "a second segment node inside the journal")
     return _Journal(raw, nodes, hashes, "")
+
+
+#: The last sound parse of each journal this process read, by path: a later
+#: read whose bytes start with it parses only what was appended since.
+_parsed: Dict[str, _Journal] = {}
+
+
+def _read_journal(path: str) -> _Journal:
+    """The journal at ``path``, parsed; only its new lines when this process parsed the rest before."""
+    raw = _read_bytes(path)
+    key = _key(path)
+    prior = _parsed.get(key)
+    usable = prior is not None and raw is not None and prior.raw is not None and raw.startswith(prior.raw)
+    journal = _parse_journal(raw, prior if usable else None)
+    if journal.raw is not None and journal.nodes and not journal.problem:
+        _parsed[key] = journal
+    else:
+        _parsed.pop(key, None)
+    return journal
 
 
 def _loose_nodes(raw: Optional[bytes]) -> List[Dict[str, Any]]:
@@ -447,6 +492,43 @@ def derived_artifacts(
     }
 
 
+#: The nodes ``artifacts.json`` can follow one by one: none of them changes an earlier node.
+_INCREMENTAL = ("append", "replace", "reanchor")
+
+#: The ``artifacts.json`` this process last wrote, by path: (its sha, its content).
+_artifacts_memo: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+
+
+def _advance_artifacts(previous: Mapping[str, Any], added: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """``previous`` (``artifacts.json`` at the node before ``added``) moved on past ``added``.
+
+    The same as :func:`derived_artifacts` of the whole segment, when every
+    node of ``added`` is in :data:`_INCREMENTAL`.
+    """
+    artifacts = {
+        str(k): dict(v) for k, v in _mapping(previous.get("artifacts")).items() if isinstance(v, dict)
+    }
+    reanchored = [seq for seq in previous.get("reanchored") or [] if ws.is_int(seq)]
+    seq = previous.get("seq")
+    for node in added:
+        seq = node["seq"]
+        name = node.get("file")
+        if node.get("op") == "replace" and isinstance(name, str):
+            artifacts[name] = {
+                "sha256": node.get("sha256"),
+                "written_by": node.get("by"),
+                "at": node.get("ts"),
+            }
+        elif node.get("op") == "reanchor":
+            reanchored.append(seq)
+    return {
+        **dict(previous),
+        "seq": seq,
+        "artifacts": {name: artifacts[name] for name in sorted(artifacts)},
+        "reanchored": reanchored,
+    }
+
+
 # --------------------------------------------------------------------------- verification
 
 
@@ -504,6 +586,8 @@ class _Op(NamedTuple):
     adopt: bool = False
     sha: Optional[str] = None
     extra: Optional[Dict[str, Any]] = None
+    #: a replace that removes the file (``write`` removes it): its sha is None
+    removes: bool = False
 
 
 class Held:
@@ -516,6 +600,8 @@ class Held:
     def __init__(self, workspace: ws.Workspace, head: str) -> None:
         self.workspace = workspace
         self.head = head
+        #: The journal as this section last read or wrote it: read once per section.
+        self._cached: Optional[_Journal] = None
 
     # -- reads -----------------------------------------------------------
 
@@ -523,7 +609,9 @@ class Held:
         return os.path.join(self.workspace.dir, *name.split("/"))
 
     def _journal(self) -> _Journal:
-        return _parse_journal(_read_bytes(self.workspace.chain_path))
+        if self._cached is None:
+            self._cached = _read_journal(self.workspace.chain_path)
+        return self._cached
 
     def _read_head(self) -> Tuple[bool, Optional[Dict[str, Any]]]:
         """(whether the head file is there, its content when it is a head)."""
@@ -559,23 +647,46 @@ class Held:
 
     def _write_head(self, segment: int, seq: int, digest: str, open_commit: Optional[str]) -> None:
         os.makedirs(os.path.dirname(self.head), exist_ok=True)
-        ws.write_json(
+        value = {
+            "schema": SCHEMA,
+            "workflow": self.workspace.workflow,
+            "dir": os.path.realpath(self.workspace.dir),
+            "segment": segment,
+            "seq": seq,
+            "hash": digest,
+            "open": open_commit,
+        }
+        # Its temporary file is named after it (``.<head>.<random>.part``), so
+        # a guarded run's walk can leave out this head's writes alone
+        # (:func:`is_head_file`).
+        atomic_file.write(
             self.head,
-            {
-                "schema": SCHEMA,
-                "workflow": self.workspace.workflow,
-                "dir": os.path.realpath(self.workspace.dir),
-                "segment": segment,
-                "seq": seq,
-                "hash": digest,
-                "open": open_commit,
-            },
+            json.dumps(value, indent=2, ensure_ascii=False) + "\n",
+            suffix=".part",
+            replace=atomic_file.replace_with_retry,
+            durable=os.name != "nt",
         )
 
-    def _write_artifacts(self, journal: _Journal) -> None:
-        ws.write_json(
-            self.workspace.artifacts_path, derived_artifacts(self.workspace.workflow, journal.nodes)
-        )
+    def _write_artifacts(self, journal: _Journal, added: Sequence[Dict[str, Any]] = ()) -> None:
+        """``artifacts.json`` for ``journal``: the last one this process wrote plus ``added``, if it can.
+
+        The last one is used only when the file on disk is still the one
+        written (by its sha) and ``added`` follows it with nothing that
+        changes an earlier node (no ``settle`` or ``segment``); otherwise the
+        segment is replayed.
+        """
+        path = self.workspace.artifacts_path
+        value: Optional[Dict[str, Any]] = None
+        memo = _artifacts_memo.get(_key(path))
+        if added and memo is not None and all(n.get("op") in _INCREMENTAL for n in added):
+            sha, previous = memo
+            if previous.get("seq") == added[0]["seq"] - 1 and _file_sha(path) == sha:
+                value = _advance_artifacts(previous, added)
+        if value is None:
+            value = derived_artifacts(self.workspace.workflow, journal.nodes)
+        text = json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+        ws.write_text(path, text)
+        _artifacts_memo[_key(path)] = (sha256_text(text), value)
 
     def _pins(self, known: Sequence[str]) -> Dict[str, Any]:
         jsonl = {}
@@ -599,12 +710,13 @@ class Held:
         """Steps 1-4 for ``ops``, after the journal's last node (or ``base``: seq, hash, segment)."""
         if not ops:
             return []
+        prior: Optional[_Journal] = None
         if base is None:
-            journal = self._journal()
-            if not journal.nodes:
+            prior = self._journal()
+            if not prior.nodes:
                 raise RecordsError("a commit needs a segment to follow")
-            segment = int(journal.nodes[0].get("segment") or 0)
-            base = (journal.nodes[-1]["seq"], journal.hashes[-1], segment)
+            segment = int(prior.nodes[0].get("segment") or 0)
+            base = (prior.nodes[-1]["seq"], prior.hashes[-1], segment)
         last_seq, last_hash, segment = base
         commit = uuid.uuid4().hex[:12]
         lines: List[str] = []
@@ -634,7 +746,9 @@ class Held:
                 path = self._path(op.file)
                 actions.append(lambda path=path, line=line: ws.append_jsonl(path, line))
             elif op.op == "replace" and op.file:
-                if op.adopt:
+                if op.removes and op.write is not None:
+                    actions.append(op.write)
+                elif op.adopt:
                     node["sha256"] = op.sha
                 else:
                     text = op.build(seq, last_hash) if op.build is not None else ""
@@ -647,7 +761,13 @@ class Held:
             lines.append(text)
             nodes.append(node)
             last_seq, last_hash = seq, sha256_text(text)
+        self._cached = None  # read again should anything below fail
         ws.append_jsonl(self.workspace.chain_path, lines)
+        if prior is not None and prior.raw is not None:
+            data = "".join(line + "\n" for line in lines).encode("utf-8")
+            hashes = [sha256_text(line) for line in lines]
+            self._cached = _Journal(prior.raw + data, [*prior.nodes, *nodes], [*prior.hashes, *hashes], "")
+            _parsed[_key(self.workspace.chain_path)] = self._cached
         _step("journal")
         self._write_head(segment, last_seq, last_hash, commit)
         _step("head-open")
@@ -657,7 +777,7 @@ class Held:
                 _step("write")
         _step("before-close")
         self._write_head(segment, last_seq, last_hash, None)
-        self._write_artifacts(self._journal())
+        self._write_artifacts(self._journal(), nodes)
         return nodes
 
     # -- what every commit does first ------------------------------------
@@ -666,14 +786,20 @@ class Held:
         op = _Op("segment", extra={"segment": 0, "reason": "genesis", "pins": self._pins([])})
         return op, (0, "", 0)
 
-    def _check(self, mode: str, dry_run: bool, record_break: bool = True) -> Verification:
+    def _check(
+        self, mode: str, dry_run: bool, record_break: bool = True, mark: Optional[Mark] = None
+    ) -> Verification:
         """The verification of section 2, as far as ``mode`` goes.
 
         ``prepare`` (before every commit): the structure, the head, and an
-        interrupted commit. ``verify``: everything, the tracked files too.
+        interrupted commit. ``verify``: everything, the tracked files too,
+        and the rotated segments against the hashes the segment pinned.
         ``chain`` (after a guarded run): everything but the tracked files,
         which the run's workflow digest covers; any finding in a record file
-        is a break there.
+        is a break there. With ``mark`` (a journal there before the run), a
+        missing head is a break rather than made again, and so are nodes
+        past ``mark`` the head does not cover: no holder of the lock wrote
+        them.
         """
         result = _Findings()
         journal = self._journal()
@@ -689,12 +815,27 @@ class Held:
         if not journal.nodes:  # an empty file and no head: as if there were none
             return result.done(dry_run)
         segment = int(journal.nodes[0].get("segment") or 0)
+        guarded = mode == "chain" and mark is not None
         index: Optional[int] = None
         if present:
             problem, index = _head_problem(head, journal, segment, self.workspace)
             if problem:
                 files = ["chain.jsonl"] if "journal" in problem else ["head"]
                 return self._break(journal, head, files, problem, result, dry_run, record_break)
+        elif guarded:
+            return self._break(journal, None, ["head"], "the head is missing", result, dry_run, record_break)
+        if mode in ("verify", "chain"):
+            altered = self._preserved_problem(journal.nodes[0])
+            if altered:
+                return self._break(
+                    journal,
+                    head,
+                    [altered],
+                    "%s differs from the hash its segment pinned" % altered,
+                    result,
+                    dry_run,
+                    record_break,
+                )
         nodes = list(journal.nodes)
         ops: List[_Op] = []
         if not present:
@@ -702,6 +843,16 @@ class Held:
             ops.append(_Op("reanchor"))
             index = len(nodes) - 1
         assert index is not None
+        if guarded and mark is not None and any(n["seq"] > mark.seq for n in nodes[index + 1 :]):
+            return self._break(
+                journal,
+                head,
+                ["chain.jsonl"],
+                "nodes no holder of the lock wrote",
+                result,
+                dry_run,
+                record_break,
+            )
         # With no head, the last commit may have been cut short before its
         # head was written (the first commit of a workflow, say): it is
         # settled as an open one, so a write it did not make is no break.
@@ -922,8 +1073,13 @@ class Held:
         if head and ws.is_int(head.get("seq")):
             seqs.append(head["seq"])
         start = max([0, *seqs])
+        # The kept segments as they are now: an altered one was found above and
+        # is pinned as found, so the next verify does not break again for it.
+        preserved = self._preserved_now()
         if broken_name is not None:
             os.replace(self.workspace.chain_path, self._path(broken_name))
+            preserved[broken_name] = broken_sha
+        self._cached = None
         ops = [
             _Op(
                 "segment",
@@ -932,6 +1088,7 @@ class Held:
                     "reason": reason,
                     "broken_file": broken_name,
                     "broken_sha": broken_sha,
+                    "preserved": preserved,
                     "pins": self._pins(known),
                 },
             )
@@ -940,6 +1097,32 @@ class Held:
             ops.append(_Op("append", ws.INTERVENTIONS_FILE, build=_stamped(line)))
         self._commit(ops, base=(start, broken_sha or "", number))
         return result.done(dry_run)
+
+    def _preserved_problem(self, first: Mapping[str, Any]) -> str:
+        """The first rotated segment that differs from the hash ``first`` (the segment node) pinned, or "".
+
+        A segment node pins the one it rotated (``broken_file``,
+        ``broken_sha``) and every one kept before it (``preserved``): the
+        evidence of earlier breaks, which the guarded digest leaves out.
+        """
+        pinned: Dict[str, Any] = dict(_mapping(first.get("preserved")))
+        broken = first.get("broken_file")
+        if isinstance(broken, str) and broken:
+            pinned[broken] = first.get("broken_sha")
+        for name in sorted(pinned):
+            if not _BROKEN.match(name):
+                continue
+            if _file_sha(self._path(name)) != pinned[name]:
+                return name
+        return ""
+
+    def _preserved_now(self) -> Dict[str, Any]:
+        """Every rotated segment kept now, by its sha."""
+        found: Dict[str, Any] = {}
+        for number in self._broken_numbers():
+            name = "chain.broken-%d.jsonl" % number
+            found[name] = _file_sha(self._path(name))
+        return found
 
     def _broken_numbers(self) -> List[int]:
         found = []
@@ -959,12 +1142,13 @@ class Held:
     def chain_check(self, mark: Optional[Mark]) -> Optional[Dict[str, Any]]:
         """After a guarded run: ``{chain: "broken", files}`` when the records were touched, else None.
 
-        The journal is verified (record files only) and ``mark`` -- the last
-        node :func:`chain_mark` noted at capture -- must still be in it. On a
-        break the segment is rotated with no ``artifact-edit``: the caller
-        records the stop as ``scope-stop``.
+        The journal is verified (record files and rotated segments only) and
+        ``mark`` -- the last node :func:`chain_mark` noted at capture -- must
+        still be in it, with the head there and covering every node after it.
+        On a break the segment is rotated with no ``artifact-edit``: the
+        caller records the stop as ``scope-stop``.
         """
-        found = self._check("chain", dry_run=False, record_break=False)
+        found = self._check("chain", dry_run=False, record_break=False, mark=mark)
         if found.broken is not None:
             return {"chain": "broken", "files": list(found.broken["files"])}
         if mark is None:
@@ -1020,10 +1204,17 @@ class Held:
         nodes = self.commit([(name, build)])
         return json.loads(nodes[-1]["line"])
 
-    def write_tracked(self, relative: str, text: str, write: Callable[[], None]) -> None:
-        """The write hook's commit: journal ``relative`` as a ``replace`` and do ``write`` as its step 3."""
+    def write_tracked(self, relative: str, text: Optional[str], write: Callable[[], None]) -> None:
+        """The write hook's commit: journal ``relative`` as a ``replace`` and do ``write`` as its step 3.
+
+        ``text`` None is a removal: the ``replace`` carries ``sha256: null``.
+        """
         self._check("prepare", dry_run=False)
-        self._ensure_and_commit([_Op("replace", relative, build=lambda _s, _h: text, write=write)])
+        if text is None:
+            op = _Op("replace", relative, write=write, removes=True)
+        else:
+            op = _Op("replace", relative, build=lambda _s, _h: text, write=write)
+        self._ensure_and_commit([op])
 
     def _ensure_and_commit(self, ops: List[_Op], late: bool = False) -> List[Dict[str, Any]]:
         if not ops:
@@ -1152,7 +1343,7 @@ def verify(workspace: ws.Workspace, dry_run: bool = False) -> Verification:
 
 def chain_mark(workspace: ws.Workspace) -> Optional[Mark]:
     """The journal's last node, read without the lock: what a guarded run notes at capture."""
-    return _mark_of(_parse_journal(_read_bytes(workspace.chain_path)))
+    return _mark_of(_read_journal(workspace.chain_path))
 
 
 def chain_check(workspace: ws.Workspace, mark: Optional[Mark]) -> Optional[Dict[str, Any]]:
@@ -1239,8 +1430,8 @@ def _warn(text: str) -> None:
         sys.stderr.flush()
 
 
-def _hook(path: str, text: str, write: Callable[[], None]) -> None:
-    """Journal a tracked write under the lock; any other write is made as it is."""
+def _hook(path: str, text: Optional[str], write: Callable[[], None]) -> None:
+    """Journal a tracked write (``text`` None: a removal) under the lock; any other is made as it is."""
     found = _workflow_of(path)
     if found is None or not tracked(found[1]) or getattr(_local, "in_hook", False):
         write()

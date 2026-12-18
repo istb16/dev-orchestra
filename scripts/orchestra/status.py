@@ -22,6 +22,7 @@ else is true.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import time
@@ -645,19 +646,22 @@ def jobs_cancel(ctx: Context, job_id: str) -> int:
     A job that was running and is now cancelled writes ``next.json`` with
     the cancelled job's ``issued_by`` (exit 1, ``cancelled_by``) and nothing
     allowed; the cancel itself is counted when it was not proposed (T3 plan,
-    section 1). A job already finished is left as it was, and nothing is
-    recorded.
+    section 1). A job already finished -- cancelled before this call
+    included -- is left as it was, and nothing is recorded; so is an
+    unknown job id (exit 2).
     """
     busy = observe_records(ctx)
     if busy is not None:
         return busy
     try:
-        job = jobs_mod.cancel(ctx.workspace, job_id)
+        job, ended = jobs_mod.cancel_reporting(ctx.workspace, job_id)
     except KeyError:
         err("no such job: %s" % job_id)
+        with contextlib.suppress(records.RecordsError):
+            interventions.discard(ctx)
         return EXIT_REFUSED
     try:
-        if job.get("status") == "cancelled":
+        if ended:
             interventions.conclude(ctx, EXIT_FAILED, issued_by=cancelled_issued_by(job))
         else:
             interventions.discard(ctx)

@@ -763,9 +763,11 @@ class TestForgedEvent(CommandCase):
 
 class TestAcceptCliEdges(CommandCase):
     def test_a_credential_note_is_redacted_in_the_output_and_the_state(self):
+        """2.0 (T3) refuses such a note instead, so nothing of it is stored."""
         secret = "sk-" + "a1b2c3d4e5f6a7b8c9d0e1f2"
-        payload = self.accept_json("--note", "yes " + secret)
-        self.assertNotIn(secret, payload["note"])
+        code, _out, _err = run_cli("accept", "--note", "yes " + secret)
+        self.assertEqual(code, 2)
+        self.assertIsNone(acceptance.entry_of(self.state()))
         self.assertNotIn(secret, json.dumps(self.state()))
 
 
