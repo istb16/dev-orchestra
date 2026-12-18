@@ -154,7 +154,7 @@ class TestExits(DesignCase):
 
     def test_1x_and_unknown_commands_exit_2(self):
         for argv in (
-            ("doctor",),
+            ("summary",),
             ("run", "architect"),
             ("review", "run"),
             ("config", "show"),
@@ -835,7 +835,8 @@ class TestStart(CliCase):
             code, out, err = run_cli("start", "--request", "-", "--json")
         self.assertEqual(code, 0, out + err)
         data = json.loads(out)
-        self.assertEqual(set(data), {"workflow", "cast", "digests", "warnings", "seats"})
+        self.assertEqual(set(data), {"workflow", "cast", "digests", "warnings", "seats", "task"})
+        self.assertEqual(data["task"]["task"], "workflow:" + self.workspace().workflow)
         self.assertEqual(data["workflow"], self.workspace().workflow)
         self.assertEqual(set(data["digests"]), {"cast.json", "test-commands.json"})
         self.assertEqual(

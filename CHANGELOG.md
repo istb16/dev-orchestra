@@ -37,6 +37,13 @@ authors can find it.
   whose head is kept in git's directory, so an edit to them is found; a role
   that touches them during a guarded run is a scope stop. The records are
   advisory: the host can still rewrite them.
+- **2.0 measures each task: `report metrics` and `doctor`** (#463). `start
+  --task ID` links a workflow to its issue. `report metrics` shows, per task,
+  whether the accepted change reached main and when, what its runs cost up to
+  then, the interventions per accepted task, and the reviewer scorecard by
+  perspective. `doctor` checks the configuration, the home, the hooks and each
+  workflow's records, and runs under a scope stop too. `status` shows each
+  review's coverage again.
 
 ## [1.6.0] - 2026-12-08
 

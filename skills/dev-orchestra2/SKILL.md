@@ -49,11 +49,11 @@ The exit codes, as `orchestra/commands.py` names them:
 On every exit: 2, read the reason it prints and fix the order or the argument,
 never retry blindly; 3, report what is still open to the human and do not
 retry; 10, rule (d). While a stop is recorded, every command except `status`,
-`jobs`, `hooks`, `intervene` and `stop clear` exits 10 before it does anything.
+`jobs`, `hooks`, `intervene`, `doctor` and `stop clear` exits 10 before it does anything.
 
 | Command | Exits | Your next step |
 | --- | --- | --- |
-| `start --request FILE` | 0, 2, 10 | Write the human's task to a file (or `-` for stdin). 0: `questions ask`. It warns when only one vendor is available: tell the human. |
+| `start --request FILE [--task ID]` | 0, 2, 10 | Write the human's task to a file (or `-` for stdin); `--task` is the issue it is for (`#463` or `463`). 0: `questions ask`. It warns when only one vendor is available: tell the human. |
 | `status` | 0, 2 | Read-only, any time. Its `next` is what to run next: rule (k). |
 | `questions ask [--detach]` | 0, 1, 2, 3, 6, 10 | 6: show the human every open question, with its options. 0: `design`. 1: the reply is kept; report. |
 | `questions record --file F` | 0, 2, 6, 10 | Questions of your own, in the same blocks; all or none is recorded. 6 as above. |
@@ -75,6 +75,8 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `jobs show ID [--output]` | 0, 2 | Read-only. |
 | `jobs cancel ID` | 0, 1, 2 | Only on the human's say-so; it is counted (rule (k)). 1: the job did not stop. |
 | `intervene --kind K --reason 'WORDS'` | 0, 2 | Rule (j). `K` is `hand-git`, `hand-worktree`, `hand-edit-code` or `other`. 2: no reason, more than one line, or a secret in it; restate it. |
+| `report metrics [--task ID] [--main REF]` | 0, 2, 10 | Read-only: per task, merged or not, its cost through the merge, the interventions, the reviewer scorecard. Show it when the human asks. 2: an unknown task or a ref that names no commit. |
+| `doctor` | 0, 1 | Read-only, any time, a stop included. 1: show the human each `problem` line; never fix the records yourself (rule (a)). |
 
 `S` is `accepted`, `rejected`, `duplicate` or `needs-investigation`.
 `--detach` starts the stage as a job and prints its id; nothing else

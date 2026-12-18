@@ -91,7 +91,9 @@ CARRIED: Tuple[str, ...] = (
 #: adds the build stages (``implement``, ``test``, ``fix``, ``stop clear``)
 #: and the code review stages (``review``, ``triage``, ``accept``). T3 PR 1
 #: adds the records of design 7 (``records``), the intervention detection
-#: (``interventions``) and the proposals of ``next.json`` (``next_steps``).
+#: (``interventions``) and the proposals of ``next.json`` (``next_steps``);
+#: T3 PR 2 the measures (``metrics``, ``scorecard``, ``scorecard_render``)
+#: and ``doctor`` (``health``).
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -117,6 +119,12 @@ ADDED: Tuple[str, ...] = (
     "records",
     "interventions",
     "next_steps",
+    # T3 PR 2: the measures per task, ``doctor``'s checks, and the reviewer
+    # scorecard copied out of 1.x's ``optimization_report`` and its renderer.
+    "metrics",
+    "health",
+    "scorecard",
+    "scorecard_render",
 )
 
 

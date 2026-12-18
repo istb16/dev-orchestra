@@ -1,0 +1,663 @@
+"""``report metrics``: tasks, ``merged``, the cost window, interventions and the scorecard (T3 PR 2).
+
+P12a-P12j build a real git repository in a temporary directory and the
+workflows' records by hand, with the dates of commits and of the reflog set
+through ``GIT_COMMITTER_DATE``, so ``merged_at`` and the cost window are
+exact. P13 runs the command; N12 refuses a task id that could name a path.
+``TestPerspectiveStats`` holds the 1.x ``TestTheScorecardThroughTheCli``
+tests (rule ``m`` in ``removed_from_main.txt``), over 2.0's records: the
+reviewer ids ``<provider>-<perspective>`` are scored by perspective.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import types
+import unittest
+from datetime import datetime, timezone
+from typing import Any, Dict, Iterator, List, Optional
+
+from helpers import TEST_WORKFLOW, CliCase, IsolatedCase, has_git, run_cli
+
+from orchestra import acceptance as acceptance_mod
+from orchestra import home_state, metrics, review_consolidation
+from orchestra import scorecard as scorecard_mod
+from orchestra import workflow as workflow_mod
+from orchestra import workspace as ws
+
+
+def stamp(hour: int, minute: int = 0) -> str:
+    """A run-log stamp on the fixtures' day."""
+    return "2026-09-01T%02d:%02d:00Z" % (hour, minute)
+
+
+def run_event(stage: str, at: str, cost: Optional[float], invoked: bool = True) -> Dict[str, Any]:
+    """A single run's run-end event; ``cost`` None is a run with no price."""
+    usage: Dict[str, Any] = {} if cost is None else {"cost_usd": cost}
+    return {"stage": stage, "status": "ok", "at": at, "invoked": invoked, "usage": usage}
+
+
+def review_event(at: str, *costs: float, stage: str = "review") -> Dict[str, Any]:
+    reviewers = [
+        {"id": "mock-correctness", "status": "ok", "invoked": True, "usage": {"cost_usd": cost}}
+        for cost in costs
+    ]
+    return {"stage": stage, "status": "ok", "at": at, "round_id": "r-" + at, "reviewers": reviewers}
+
+
+@unittest.skipUnless(has_git(), "git is required")
+class MetricsCase(IsolatedCase):
+    """A repository on ``main`` with one commit, and helpers to add workflows of a task."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.init_git_repo()
+        self.git("symbolic-ref", "HEAD", "refs/heads/main")
+        self.write("app.py", "one\n")
+        self.write("lib.py", "one\n")
+        ws.Workspace(self.project).ensure()  # .ai/ ignores itself
+        self.commit_at(stamp(0), "init")
+        self.base = self.head()
+        self.linked = 0
+
+    @contextlib.contextmanager
+    def dated(self, at: str) -> Iterator[None]:
+        """Commits and reflog entries made inside are dated ``at``."""
+        when = datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        value = "@%d +0000" % int(when.timestamp())
+        saved = {key: os.environ.get(key) for key in ("GIT_COMMITTER_DATE", "GIT_AUTHOR_DATE")}
+        os.environ["GIT_COMMITTER_DATE"] = value
+        os.environ["GIT_AUTHOR_DATE"] = value
+        try:
+            yield
+        finally:
+            for key, old in saved.items():
+                if old is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = old
+
+    def commit_at(self, at: str, message: str = "wip") -> str:
+        with self.dated(at):
+            self.commit_all(message)
+        return self.head()
+
+    def head(self) -> str:
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def workflow(
+        self,
+        name: str,
+        task: Optional[str] = "1",
+        kind: str = workflow_mod.TASK_INITIAL,
+        events: Optional[List[Dict[str, Any]]] = None,
+        ledger: Optional[Dict[str, Any]] = None,
+    ) -> ws.Workspace:
+        workspace = ws.Workspace(self.project, workflow=name).ensure()
+        state: Dict[str, Any] = {"events": list(events or [])}
+        if ledger is not None:
+            state["ledger"] = ledger
+        workspace.write_state(state)
+        if task is not None:
+            link = workflow_mod.write_task(workspace.dir, task, kind, self.base)
+            self.linked += 1
+            link["linked_at"] = stamp(0, self.linked)
+            ws.write_json(workflow_mod.task_path(workspace.dir), link)
+        return workspace
+
+    def add_events(self, workspace: ws.Workspace, *events: Dict[str, Any]) -> None:
+        state = workspace.read_state()
+        state.setdefault("events", []).extend(events)
+        workspace.write_state(state)
+
+    def accept(self, workspace: ws.Workspace, tree: Any = "", at: str = "") -> Any:
+        """Record the working tree (or ``tree``) as accepted; the tree recorded."""
+        if tree == "":
+            tree = acceptance_mod.working_tree(self.project)
+        state = workspace.read_state()
+        state[acceptance_mod.STAGE] = {"tree": tree, "accepted_at": at or ws.utcnow()}
+        workspace.write_state(state)
+        return tree
+
+    def ctx(self) -> Any:
+        store = home_state.open_store(self.project)
+        workspace = ws.Workspace(self.project)
+        return types.SimpleNamespace(root=self.project, workspace=workspace, store=store, as_json=False)
+
+    def report(self, main: Optional[str] = None, task: Optional[str] = None) -> Dict[str, Any]:
+        return metrics.build(self.ctx(), task, main)
+
+    def task(self, name: str = "1", main: Optional[str] = None) -> Dict[str, Any]:
+        found = [entry for entry in self.report(main)["tasks"] if entry["task"] == name]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+
+class TestMerged(MetricsCase):
+    """P12a-P12f, P12h, P12i: ``merged`` is found from the accepted content."""
+
+    def test_p12a_a_no_ff_merge_dates_the_task_and_bounds_its_cost(self):
+        a = self.workflow(
+            "wf-a",
+            events=[
+                run_event("architect", stamp(1), 1.0),
+                run_event("implementer", stamp(2), 2.0),
+                review_event(stamp(3), 0.5, 0.5),
+            ],
+        )
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.accept(a, at=stamp(3, 30))
+        carrier = self.commit_at(stamp(4), "the task")
+        b = self.workflow(
+            "wf-b", kind=workflow_mod.TASK_POST_ACCEPTANCE, events=[run_event("implementer", stamp(5), 1.0)]
+        )
+        self.git("checkout", "-q", "main")
+        with self.dated(stamp(6)):
+            self.git("merge", "--no-ff", "-q", "-m", "merge feature", "feature")
+        self.add_events(b, run_event("review_fixer", stamp(7), 3.0))
+
+        task = self.task()
+        self.assertEqual(task["state"], metrics.MERGED)
+        self.assertEqual(task["merged_sha"], carrier)
+        self.assertEqual((task["merged_at"], task["merged_at_source"]), (stamp(6), metrics.SOURCE_MERGE))
+        self.assertEqual(task["runs"], 5)
+        self.assertAlmostEqual(task["cost_usd"], 5.0)
+        self.assertEqual([run["at"] for run in task["after_merge"]], [stamp(7)])
+        self.assertTrue(task["in_comparison"])
+        kinds = {entry["workflow"]: entry["kind"] for entry in task["workflows"]}
+        self.assertEqual(kinds, {"wf-a": "initial", "wf-b": "post-acceptance"})
+
+    def test_p12b_a_direct_commit_to_main_is_dated_by_the_reflog(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.write("app.py", "two\n")
+        self.accept(a)
+        carrier = self.commit_at(stamp(4), "the task")
+        task = self.task()
+        self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
+        self.assertEqual((task["merged_at"], task["merged_at_source"]), (stamp(4), metrics.SOURCE_REFLOG))
+
+    def test_p12c_an_unrelated_commit_to_the_same_path_is_not_the_task(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.write("app.py", "two\n")
+        self.accept(a)
+        self.write("app.py", "three\n")
+        self.commit_at(stamp(4), "someone else")
+        task = self.task()
+        self.assertEqual(task["state"], metrics.ACCEPTED)
+        self.assertIsNone(task["merged_sha"])
+        self.assertFalse(task["in_comparison"])
+
+    def test_p12d_nothing_committed_is_unmerged(self):
+        a = self.workflow("wf-a")
+        self.write("app.py", "two\n")
+        self.accept(a)
+        task = self.task()
+        self.assertEqual((task["state"], task["merged_at"]), (metrics.ACCEPTED, None))
+
+    def test_p12e_a_fast_forward_counts_a_run_made_before_it(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.accept(a)
+        carrier = self.commit_at(stamp(4), "the task")
+        self.add_events(a, run_event("implementer", stamp(5), 2.0))
+        self.git("checkout", "-q", "main")
+        with self.dated(stamp(6)):
+            self.git("merge", "--ff-only", "-q", "feature")
+        task = self.task()
+        self.assertEqual(task["merged_sha"], carrier)
+        self.assertEqual((task["merged_at"], task["merged_at_source"]), (stamp(6), metrics.SOURCE_REFLOG))
+        self.assertEqual(task["runs"], 2)
+        self.assertAlmostEqual(task["cost_usd"], 3.0)
+        self.assertEqual(task["after_merge"], [])
+
+    def test_p12f_a_fast_forward_with_no_reflog_is_a_lower_bound(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.accept(a)
+        self.commit_at(stamp(4), "the task")
+        self.git("checkout", "-q", "main")
+        with self.dated(stamp(6)):
+            self.git("merge", "--ff-only", "-q", "feature")
+        os.remove(os.path.join(self.project, ".git", "logs", "refs", "heads", "main"))
+        task = self.task()
+        self.assertEqual(task["state"], metrics.MERGED)
+        self.assertEqual(task["merged_at"], stamp(4))
+        self.assertEqual(task["merged_at_source"], metrics.SOURCE_COMMIT_DATE)
+
+    def test_p12h_a_commit_that_leaves_out_an_accepted_path_is_unmerged(self):
+        a = self.workflow("wf-a")
+        self.write("app.py", "two\n")
+        self.write("lib.py", "two\n")
+        self.accept(a)
+        self.git("add", "app.py")
+        with self.dated(stamp(4)):
+            self.git("commit", "-qm", "half of it")
+        self.assertEqual(self.task()["state"], metrics.ACCEPTED)
+
+    def test_p12i_no_tree_or_an_unreadable_one_is_said(self):
+        for tree in (None, "f" * 40):
+            with self.subTest(tree=tree):
+                a = self.workflow("wf-a")
+                self.accept(a, tree=tree)
+                report = self.report()
+                task = report["tasks"][0]
+                self.assertEqual(task["state"], metrics.ACCEPTED)
+                self.assertIn(metrics.NO_TREE, "\n".join(metrics.render(report)))
+                self.assertNotIn("_reason", metrics.public(report)["tasks"][0])
+
+    def test_the_finding_is_cached_and_sticky(self):
+        a = self.workflow("wf-a")
+        self.write("app.py", "two\n")
+        tree = self.accept(a)
+        carrier = self.commit_at(stamp(4), "the task")
+        self.task()
+        store = home_state.open_store(self.project)
+        cached = ws.read_json(store.task_path("1"), None)
+        self.assertEqual((cached["tree"], cached["merged_sha"], cached["main"]), (tree, carrier, "main"))
+        # Main moves on and drops the commit: the finding stands (doctor says it no longer holds).
+        self.git("reset", "-q", "--hard", self.base)
+        self.assertEqual(self.task()["merged_sha"], carrier)
+
+
+class TestTheWindowAndMain(MetricsCase):
+    """P12g, P12j: what the cost counts, and which ref is main."""
+
+    def test_p12g_pre_design_after_merge_and_the_merge_instant(self):
+        a = self.workflow(
+            "wf-a",
+            events=[
+                run_event("architect_questions", stamp(1), 0.4),
+                run_event("architect", stamp(2), 1.0),
+                run_event("implementer", stamp(4), 2.0),
+                run_event("review_fixer", stamp(5), 3.0),
+            ],
+        )
+        self.write("app.py", "two\n")
+        self.accept(a)
+        self.commit_at(stamp(4), "the task")
+        task = self.task()
+        self.assertEqual(task["merged_at"], stamp(4))
+        self.assertAlmostEqual(task["pre_design_usd"], 0.4)
+        self.assertAlmostEqual(task["cost_usd"], 3.0)
+        self.assertEqual(task["runs"], 2)
+        self.assertEqual([run["stage"] for run in task["after_merge"]], ["review_fixer"])
+
+    def test_p12j_main_falls_back_in_order(self):
+        root = self.project
+        self.assertEqual(metrics.resolve_main(root, None), ("main", self.base))
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.assertEqual(metrics.resolve_main(root, None), ("origin/HEAD", self.base))
+        self.git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+        self.git("branch", "-m", "main", "master")
+        self.assertEqual(metrics.resolve_main(root, None), ("master", self.base))
+        self.git("branch", "-m", "master", "trunk")
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.assertEqual(metrics.resolve_main(root, None), (None, None))
+        self.assertEqual(metrics.resolve_main(root, "trunk"), ("trunk", self.base))
+        for bad in ("-x", "nope", ""):
+            with self.subTest(ref=bad), self.assertRaises(metrics.MetricsError):
+                metrics.resolve_main(root, bad)
+
+    def test_p12j_an_accepted_unmerged_task_is_out_of_the_comparison(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.write("app.py", "two\n")
+        self.accept(a)
+        report = self.report()
+        self.assertFalse(report["tasks"][0]["in_comparison"])
+        self.assertEqual(report["cost_per_issue"]["merged_tasks"], 0)
+        self.assertIn("excluded from the cost comparison", "\n".join(metrics.render(report)))
+
+    def test_p12j_an_unpriced_run_is_a_floor_and_the_ledger_gap_is_unattributed(self):
+        ledger = {"tokens": {"by_stage": {"architect": {"runs": 2, "cost_usd": 10.0}}}}
+        self.workflow(
+            "wf-a",
+            events=[run_event("architect", stamp(1), 3.0), run_event("implementer", stamp(2), None)],
+            ledger=ledger,
+        )
+        task = self.task()
+        self.assertEqual((task["runs"], task["priced_runs"], task["cost_label"]), (2, 1, "floor"))
+        self.assertAlmostEqual(task["unattributed"], 7.0)
+        self.assertEqual(task["state"], metrics.RUNNING)
+
+    def test_a_run_no_cli_was_invoked_for_is_no_run(self):
+        events = [
+            run_event("architect", stamp(1), 1.0),
+            run_event("implementer", stamp(2), 5.0, invoked=False),
+        ]
+        self.workflow("wf-a", events=events)
+        self.assertEqual(self.task()["runs"], 1)
+
+
+class TestTheTaskLink(MetricsCase):
+    """N12: a ``task.json`` edited to a task that could name a path is refused."""
+
+    def test_n12_a_task_edited_to_a_path_is_refused(self):
+        for edited in ("a:b", "../x", "A", ""):
+            with self.subTest(task=edited):
+                workspace = self.workflow("wf-a")
+                link = ws.read_json(workflow_mod.task_path(workspace.dir), {})
+                ws.write_json(workflow_mod.task_path(workspace.dir), dict(link, task=edited))
+                task, _link, problem = workflow_mod.read_task(workspace.dir, "wf-a")
+                self.assertEqual(task, "workflow:wf-a")
+                self.assertIn("invalid task", problem)
+                names = [entry["task"] for entry in self.report()["tasks"]]
+                self.assertEqual(names, ["workflow:wf-a"])
+
+    def test_n12_the_cache_file_name_is_hashed(self):
+        store = home_state.open_store(self.project)
+        for task in ("../x", "a:b", "workflow:wf-a", "463"):
+            with self.subTest(task=task):
+                path = store.task_path(task)
+                expected = os.path.realpath(os.path.join(store.base, "tasks"))
+                self.assertEqual(os.path.realpath(os.path.dirname(path)), expected)
+                name = os.path.basename(path)
+                self.assertRegex(name, r"^[0-9a-f]{16}\.json$")
+
+    def test_n12_parse_task(self):
+        self.assertEqual(workflow_mod.parse_task("#463"), "463")
+        self.assertEqual(workflow_mod.parse_task(" 463 "), "463")
+        for bad in ("a:b", "../x", "#", "", "-1", "A"):
+            with self.subTest(task=bad), self.assertRaises(workflow_mod.WorkflowError):
+                workflow_mod.parse_task(bad)
+
+    def test_a_workflow_without_a_link_is_its_own_task(self):
+        self.workflow("wf-a", task=None)
+        self.assertEqual([entry["task"] for entry in self.report()["tasks"]], ["workflow:wf-a"])
+
+    def test_an_unknown_task_is_refused(self):
+        self.workflow("wf-a")
+        with self.assertRaises(metrics.MetricsError):
+            self.report(task="99")
+        self.assertEqual([entry["task"] for entry in self.report(task="#1")["tasks"]], ["1"])
+
+
+#: ``report metrics --json``'s keys (T3 plan, section 7).
+TOP_KEYS = [
+    "schema",
+    "advisory",
+    "main",
+    "targets",
+    "tasks",
+    "interventions",
+    "cost_per_issue",
+    "real_bugs",
+    "perspectives",
+    "overrides",
+    "chain",
+]
+TASK_KEYS = [
+    "task",
+    "state",
+    "merged_sha",
+    "merged_at",
+    "merged_at_source",
+    "cost_usd",
+    "pre_design_usd",
+    "runs",
+    "priced_runs",
+    "cost_label",
+    "in_comparison",
+    "after_merge",
+    "unattributed",
+    "workflows",
+    "interventions",
+    "interventions_verified",
+]
+
+
+class TestTheCommand(CliCase):
+    """P13: ``report metrics`` as typed, its text and its ``--json``."""
+
+    def metrics_json(self, *argv: str) -> Dict[str, Any]:
+        code, out, err = run_cli("report", "metrics", "--json", *argv)
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def test_p13_the_text_and_the_json(self):
+        code, out, err = run_cli("start", "--request", self.request_file, "--task", "#1")
+        self.assertEqual(code, 0, err)
+        link = ws.read_json(workflow_mod.task_path(self.workspace().dir), {})
+        self.assertEqual((link["task"], link["kind"], link["schema"]), ("1", "initial", 1))
+        code, out, err = run_cli("report", "metrics")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.startswith("report metrics -- advisory: %s\n" % metrics.ADVISORY))
+        self.assertIn("\nTasks\n  1 ", out)
+        self.assertIn("running", out)
+        self.assertIn(
+            "Real bugs in the release sweep: not measured -- no .ai/releases/*/sweep.json (T5); "
+            "target <= 11 (docs/v2/baseline-1.6.0.md)",
+            out,
+        )
+        self.assertIn("Chain: 1 of 1 workflow verified", out)
+        data = self.metrics_json()
+        self.assertEqual(list(data), TOP_KEYS)
+        self.assertEqual(list(data["tasks"][0]), TASK_KEYS)
+        self.assertEqual(data["targets"]["cost_per_issue_usd"], 6.45)
+        self.assertEqual(data["overrides"], {"cast_set": None})
+        self.assertEqual(data["real_bugs"]["status"], "not-measured")
+        self.assertEqual(data["tasks"][0]["interventions"]["total"], 0)
+        self.assertIs(data["tasks"][0]["interventions_verified"], True)
+
+    def test_p13_real_bugs_are_read_from_a_sweep(self):
+        self.start()
+        path = os.path.join(self.project, ".ai", "releases", "v2.0.0", "sweep.json")
+        os.makedirs(os.path.dirname(path))
+        ws.write_json(path, {"release": "v2.0.0", "real_bugs": 3})
+        bugs = self.metrics_json()["real_bugs"]
+        releases = [{"release": "v2.0.0", "real_bugs": 3}]
+        self.assertEqual(bugs, {"status": "measured", "reason": None, "releases": releases})
+        out = run_cli("report", "metrics")[1]
+        self.assertIn("Real bugs in the release sweep: 3 in v2.0.0; target <= 11", out)
+
+    def test_p13_the_perspective_rekey_matches_the_scorecard(self):
+        workspace = self.workspace().ensure()
+        sha = "e" * 64
+        usage = {"cost_usd": 1.0}
+        runs = [
+            {
+                "id": "claude-correctness",
+                "model": "opus",
+                "status": "ok",
+                "snapshot": sha[:12],
+                "usage": usage,
+            },
+            {"id": "codex-tests", "model": "gpt", "status": "ok", "snapshot": sha[:12], "usage": {}},
+        ]
+        workspace.record_event("review", "ok", {"iteration": 1, "round_id": "r", "reviewers": runs})
+        reporters = ["claude-correctness", "codex-tests"]
+        finding = {"id": "F1", "key": "k", "reported_by": reporters, "triage": "accepted"}
+        report = {"iteration": 1, "snapshot": {"sha256": sha, "round_id": "r"}, "findings": [finding]}
+        ws.write_json(workspace.consolidated_json_path, report)
+        card = self.metrics_json()["perspectives"]["code"]
+        self.assertEqual(sorted(card["reviewers"]), ["correctness", "tests"])
+        self.assertEqual(list(card["reviewers"]["correctness"]["models"]["usual"]["per_model"]), ["opus"])
+        # The same figures as the scorecard over the records with the ids replaced by hand.
+        rekeyed_runs = [dict(run, id=run["id"].split("-", 1)[1]) for run in runs]
+        event = dict(workspace.read_state()["events"][-1], reviewers=rekeyed_runs)
+        rekeyed_finding = dict(finding, reported_by=["correctness", "tests"])
+        rounds = [dict(report, findings=[rekeyed_finding], live=True)]
+        expected = scorecard_mod.reviewer_scorecard([{"stage": "code", "events": [event], "rounds": rounds}])[
+            "code"
+        ]
+        self.assertEqual(card, json.loads(json.dumps(expected)))
+
+    def test_p13_refusals_and_the_stop(self):
+        self.start()
+        self.assertEqual(run_cli("report", "metrics", "--main=-x")[0], 2)
+        self.assertEqual(run_cli("report", "metrics", "--main", "nope")[0], 2)
+        self.assertEqual(run_cli("report", "metrics", "--task", "99")[0], 2)
+        self.assertEqual(run_cli("report", "metrics", "--task", "a:b")[0], 2)
+        store = home_state.open_store(self.project)
+        home_state.record_stop(store, home_state.STOP_KINDS[0], TEST_WORKFLOW, "x")
+        self.assertEqual(run_cli("report", "metrics")[0], 10)
+
+    def test_n12_start_refuses_a_task_that_could_name_a_path(self):
+        for bad in ("a:b", "../x"):
+            with self.subTest(task=bad):
+                code, _out, err = run_cli("start", "--request", self.request_file, "--task", bad)
+                self.assertEqual(code, 2)
+                self.assertIn("invalid task id", err)
+                self.assertFalse(os.path.exists(workflow_mod.task_path(self.workspace().dir)))
+
+    def test_a_second_workflow_of_an_accepted_task_is_post_acceptance(self):
+        first = ws.Workspace(self.project, workflow="first").ensure()
+        workflow_mod.write_task(first.dir, "7", workflow_mod.TASK_INITIAL, None)
+        first.write_state({acceptance_mod.STAGE: {"tree": "a" * 40}})
+        code, _out, err = run_cli("start", "--request", self.request_file, "--task", "7")
+        self.assertEqual(code, 0, err)
+        link = ws.read_json(workflow_mod.task_path(self.workspace().dir), {})
+        self.assertEqual(link["kind"], workflow_mod.TASK_POST_ACCEPTANCE)
+
+
+FINDING = {"id": "F1", "key": "k", "severity": "medium", "title": "subtracts"}
+SNAP = "b" * 64
+
+
+class TestPerspectiveStats(CliCase):
+    """What each round found and what the owner kept of it, read back by
+    ``report metrics`` from the archived report of every round, by perspective."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.workflow = self.workspace().ensure()
+
+    def scorecard(self, *before: str) -> Dict[str, Any]:
+        code, out, err = run_cli(*before, "report", "metrics", "--json")
+        self.assertEqual(code, 0, err)
+        return json.loads(out)["perspectives"]
+
+    def text(self) -> str:
+        code, out, err = run_cli("report", "metrics")
+        self.assertEqual(code, 0, err)
+        return out
+
+    def round(self, round_id: str, triage: str = "accepted", set_at: str = "t1", workspace=None) -> None:
+        """One round of both seats, its report archived and live."""
+        workspace = workspace or self.workflow
+        runs = [
+            {"id": "mock-correctness", "model": "mock", "status": "ok", "snapshot": SNAP[:12], "usage": {}},
+            {"id": "mock-tests", "model": "mock", "status": "ok", "snapshot": SNAP[:12], "usage": {}},
+        ]
+        workspace.record_event("review", "ok", {"iteration": 1, "round_id": round_id, "reviewers": runs})
+        finding = dict(FINDING, reported_by=["mock-correctness"], triage=triage, triage_set_at=set_at)
+        self.report_of(workspace, round_id, [finding])
+
+    def report_of(self, workspace, round_id: str, findings: List[Dict[str, Any]]) -> None:
+        report = {"iteration": 1, "snapshot": {"sha256": SNAP, "round_id": round_id}, "findings": findings}
+        os.makedirs(workspace.rounds_dir, exist_ok=True)
+        ws.write_json(workspace.round_report_path(review_consolidation.round_key(report)), report)
+        ws.write_json(workspace.consolidated_json_path, report)
+
+    def reviewed_and_accepted(self) -> None:
+        self.round("r1")
+
+    def archived(self) -> List[str]:
+        return ws.list_files(self.workflow.rounds_dir, ".json")
+
+    def test_a_triaged_round_is_scored_from_its_archive(self):
+        self.reviewed_and_accepted()
+        card = self.scorecard()["code"]
+        self.assertEqual(card["reviewers"]["correctness"]["accepted"], 1)
+        self.assertEqual(card["panel"]["accepted"], 1)
+        self.assertEqual((card["rounds_read"], card["rounds_recorded"]), (1, 1))
+        self.assertEqual(len(self.archived()), 1)
+
+    def test_putting_a_finding_back_withdraws_its_acceptance(self):
+        self.reviewed_and_accepted()
+        finding = dict(FINDING, reported_by=["mock-correctness"], triage="needs-triage", triage_set_at="t2")
+        self.report_of(self.workflow, "r1", [finding])
+        panel = self.scorecard()["code"]["panel"]
+        self.assertEqual((panel["accepted"], panel["open"]), (0, 1))
+
+    def test_the_same_tree_frozen_again_is_a_second_round_not_a_second_finding(self):
+        self.reviewed_and_accepted()
+        self.round("r2")
+        self.assertEqual(len(self.archived()), 2)
+        card = self.scorecard()["code"]
+        self.assertEqual((card["rounds_recorded"], card["rounds_read"]), (2, 2))
+        self.assertEqual(card["panel"]["accepted"], 1)
+
+    def test_a_round_every_reviewer_failed_is_declared_unreviewed(self):
+        """2.0 records such a round ``failed``; it is still a round its seats were paid for."""
+        self.reviewed_and_accepted()
+        runs = [{"id": "mock-correctness", "status": "failed", "snapshot": SNAP[:12], "usage": {}}]
+        self.workflow.record_event("review", "failed", {"iteration": 2, "round_id": "r2", "reviewers": runs})
+        card = self.scorecard()["code"]
+        self.assertEqual((card["rounds_recorded"], card["rounds_read"], card["rounds_unreviewed"]), (2, 1, 1))
+        self.assertEqual(card["panel"]["accepted"], 1)
+        self.assertEqual(card["reviewers"]["correctness"]["failed_runs"], 1)
+        said = "1 of 2 recorded round(s) had a report to read; 1 round(s) no reviewer reviewed."
+        self.assertIn(said, self.text())
+
+    def test_every_workflow_is_read_and_workflow_narrows_it_to_one(self):
+        self.reviewed_and_accepted()
+        other = ws.Workspace(self.project, workflow="elsewhere").ensure()
+        run = {"id": "x", "status": "ok", "snapshot": "b" * 12, "usage": {"billed_tokens": 10}}
+        other.record_event("review", "ok", {"iteration": 1, "round_id": "r", "reviewers": [run]})
+        finding = {"id": "F1", "key": "k", "reported_by": ["x"], "triage": "accepted"}
+        report = {"iteration": 1, "snapshot": {"sha256": "b" * 64, "round_id": "r"}, "findings": [finding]}
+        ws.write_json(other.consolidated_json_path, report)
+
+        both = self.scorecard()["code"]
+        self.assertEqual((both["rounds_read"], both["workflows_read"]), (2, 2))
+        one = self.scorecard("--workflow", "elsewhere")["code"]
+        self.assertEqual((one["rounds_read"], one["workflows_read"]), (1, 1))
+        self.assertEqual(sorted(one["reviewers"]), ["x"])
+
+    def test_a_workflow_with_no_report_prints_no_scorecard(self):
+        """A table of zeroes would read as a panel that found nothing."""
+        run = {"id": "mock-correctness", "status": "ok", "snapshot": "c" * 12, "usage": {"billed_tokens": 10}}
+        self.workflow.record_event("review", "ok", {"iteration": 1, "reviewers": [run]})
+        out = self.text()
+        self.assertNotIn("Reviewer scorecard", out)
+        self.assertNotIn("Review effort", out)
+        self.assertEqual(self.scorecard()["code"]["rounds_read"], 0)
+
+    def test_the_text_says_what_the_figures_can_and_cannot_claim(self):
+        self.reviewed_and_accepted()
+        out = self.text()
+        self.assertIn("Reviewer scorecard, code review: 1 of 1 recorded round(s) had a report to read.", out)
+        self.assertIn("Review effort, code and design together:", out)
+        self.assertIn("rates withheld under 10 decided", out)
+        self.assertIn("upper bound", out)
+        self.assertNotIn("biased", out)
+        self.assertNotIn("either way", out)
+        self.assertNotIn("understates", out)
+        for line in out.splitlines():
+            if "floor" in line and "Cost totals" not in line:
+                self.assertTrue(line.startswith("  1 ") or line.startswith("Cost per issue"), line)
+
+    def test_a_round_with_no_report_to_read_is_declared(self):
+        self.reviewed_and_accepted()
+        run = {"id": "mock-correctness", "status": "ok", "snapshot": "c" * 12, "usage": {"billed_tokens": 10}}
+        self.workflow.record_event("review", "ok", {"iteration": 2, "round_id": "gone", "reviewers": [run]})
+        out = self.text()
+        self.assertIn("1 of 2 recorded round(s) had a report to read.", out)
+        self.assertIn("biased", out)
+        self.assertIn("either way", out)
+        self.assertNotIn("understates", out)
+
+
+class TestRekeying(unittest.TestCase):
+    def test_a_perspective_id_is_its_perspective(self):
+        self.assertEqual(metrics.perspective_of("claude-correctness"), "correctness")
+        self.assertEqual(metrics.perspective_of("my-provider-architecture"), "architecture")
+        self.assertEqual(metrics.perspective_of("codex-tests"), "tests")
+        self.assertEqual(metrics.perspective_of("x"), "x")
+        self.assertEqual(metrics.perspective_of(None), "?")
+
+    def test_a_finding_reported_by_two_seats_of_one_perspective_is_reported_once(self):
+        both = ["claude-correctness", "codex-correctness"]
+        item = {"rounds": [{"findings": [{"reported_by": list(both)}]}]}
+        self.assertEqual(metrics.rekeyed(item)["rounds"][0]["findings"][0]["reported_by"], ["correctness"])
+        self.assertEqual(item["rounds"][0]["findings"][0]["reported_by"], both)
+
+
+if __name__ == "__main__":
+    unittest.main()

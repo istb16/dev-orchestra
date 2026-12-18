@@ -4,15 +4,17 @@ The design half: ``start``, ``status``, ``questions ask|record|answer|show``,
 ``design``, ``design review``, ``design approve`` and ``triage --design``.
 The code half: ``implement``, ``test``, ``review``, ``triage``, ``fix``,
 ``accept`` and ``stop clear``. Beside them ``jobs wait|list|show|cancel``,
-``intervene``, ``hooks install|uninstall|status``, ``--version`` and the
+``intervene``, ``hooks install|uninstall|status``, ``report metrics``
+(``metrics``), ``doctor`` (``health``; not 1.x's), ``--version`` and the
 ``__worker`` a detached job -- or one unit of ``implement`` -- is started
-with. A 1.x command (``doctor``, ``run``, ``config``, ``units``...) is no
-command here and exits 2 as argparse refuses any unknown choice.
+with. A 1.x command (``run``, ``config``, ``units``...) is no command here
+and exits 2 as argparse refuses any unknown choice.
 
 While a scope stop is recorded, every command but ``status``, ``jobs``,
-``hooks``, ``intervene`` and ``stop clear`` exits 10 before it asks git
-anything (``stage_context.stop_before_git``); those open their context with
-no git call (``stage_context.open_context_without_git``).
+``hooks``, ``intervene``, ``doctor`` and ``stop clear`` exits 10 before it
+asks git anything (``stage_context.stop_before_git``); those open their
+context with no git call (``stage_context.open_context_without_git``).
+``doctor`` exits 0 or 1, a configuration that does not load included.
 
 The records (T3): each command is named for them (``interventions.begin``),
 observed before its cast is loaded -- the records verified, what was edited
@@ -68,8 +70,8 @@ EXIT_CONFLICTS = units_mod.EXIT_CONFLICTS
 EXIT_SCOPE_STOP = stage_gate.EXIT_SCOPE_STOP
 
 #: The commands a recorded scope stop does not refuse: they read, record a
-#: hand action, or lift it. ``doctor`` joins them with the command (T3 PR 2).
-STOP_EXEMPT = ("status", "jobs", "hooks", "stop", "intervene")
+#: hand action, or lift it. ``doctor`` skips its merged check under one.
+STOP_EXEMPT = ("status", "jobs", "hooks", "stop", "intervene", "doctor")
 
 
 class UsageError(Exception):
@@ -146,6 +148,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     start = _sub(commands, "start", "resolve the cast, freeze the tests and keep the request")
     start.add_argument("--request", required=True, metavar="FILE", help="the task, as a file (- for stdin)")
+    start.add_argument(
+        "--task", default=None, metavar="ID", help="the issue this workflow is for (#463 or 463)"
+    )
 
     _sub(commands, "status", "where this workflow is")
 
@@ -239,6 +244,16 @@ def build_parser() -> argparse.ArgumentParser:
     h_uninstall = _sub(h_sub, "uninstall", "take them out")
     h_uninstall.add_argument("--dry-run", action="store_true")
     _sub(h_sub, "status", "whether they are installed")
+
+    report = _sub(commands, "report", "what the records measure")
+    r_sub = report.add_subparsers(dest="report_command", metavar="ACTION", required=True)
+    r_metrics = _sub(r_sub, "metrics", "per task: merged, cost, interventions, the reviewer scorecard")
+    r_metrics.add_argument("--task", default=None, metavar="ID", help="only this task (#463 or 463)")
+    r_metrics.add_argument(
+        "--main", default=None, metavar="REF", help="main's ref (else origin/HEAD, main, master)"
+    )
+
+    _sub(commands, "doctor", "check the configuration, the home, the hooks and the records")
     return parser
 
 
@@ -301,6 +316,7 @@ def command_name(args: argparse.Namespace) -> str:
         "stop": "stop_command",
         "jobs": "jobs_command",
         "hooks": "hooks_command",
+        "report": "report_command",
     }.get(command)
     if action is not None and getattr(args, action, None):
         return "%s %s" % (command, getattr(args, action))
@@ -380,7 +396,9 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
     if stopped and command not in STOP_EXEMPT:
         return stage_context.refuse(stopped)
 
-    read_only = command in ("status", "jobs") or (command == "questions" and args.questions_command == "show")
+    read_only = command in ("status", "jobs", "report", "doctor") or (
+        command == "questions" and args.questions_command == "show"
+    )
     try:
         if stopped:
             ctx = stage_context.open_context_without_git(
@@ -391,13 +409,18 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
                 cwd, _workflow(args), as_json=as_json, create=command == "start", need_store=not read_only
             )
     except stage_context.ContextError as exc:
+        if command == "doctor":
+            # lazy: only ``doctor`` loads its checks
+            from . import health
+
+            return health.doctor_without_context(str(exc), as_json)
         err(str(exc))
         return EXIT_REFUSED
     invocation = interventions.invocation(command_name(args), _key_args(args), _option_strings(argv, args))
     interventions.begin(invocation)
     code: Optional[int] = None
     try:
-        code = _handle(ctx, args)
+        code = _handle(ctx, args, stopped is not None)
         return code
     finally:
         try:
@@ -445,11 +468,13 @@ def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
         err("warning: this command's records were not written: %s" % exc)
 
 
-def _handle(ctx: Any, args: argparse.Namespace) -> int:
-    """The handler of ``args``' command, once its context is open."""
+def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False) -> int:
+    """The handler of ``args``' command, once its context is open; ``stopped`` under a scope stop."""
     command = args.command
     if command == "intervene":
         return _intervene(ctx, args)
+    if command in ("report", "doctor"):
+        return _report_or_doctor(ctx, args, stopped)
     if command in ("status", "jobs"):
         return _status_or_jobs(ctx, args)
     if command in ("implement", "test", "fix", "stop"):
@@ -461,7 +486,7 @@ def _handle(ctx: Any, args: argparse.Namespace) -> int:
     from . import stages_design as stages
 
     if command == "start":
-        return stages.start(ctx, args.request)
+        return stages.start(ctx, args.request, args.task)
     if command == "questions":
         action = args.questions_command
         if action == "ask":
@@ -538,6 +563,24 @@ def _intervene(ctx: Any, args: argparse.Namespace) -> int:
     else:
         out("recorded outside-cli (%s) for workflow %s" % (args.kind, ctx.workspace.workflow))
     return EXIT_OK
+
+
+def _report_or_doctor(ctx: Any, args: argparse.Namespace, stopped: bool) -> int:
+    """``report metrics`` and ``doctor``: they read the records of every workflow here."""
+    if args.command == "doctor":
+        # lazy: only ``doctor`` loads its checks
+        from . import health
+
+        return health.doctor(ctx, stopped)
+    # lazy: only ``report metrics`` loads the metrics and the scorecard
+    from . import metrics
+
+    return metrics.report_metrics(ctx, args.task, args.main, _workflow_given(args))
+
+
+def _workflow_given(args: argparse.Namespace) -> Optional[str]:
+    """``--workflow`` as given on the command line, None when it was not: ``report`` narrows only to that."""
+    return getattr(args, "workflow_local", None) or args.workflow or None
 
 
 def _status_or_jobs(ctx: Any, args: argparse.Namespace) -> int:

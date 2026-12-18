@@ -4,6 +4,7 @@
 runs from (or why it does not load), the stages done, the questions, the
 design rounds against their cap, the approval, the code rounds with their
 final pass (``stage_gate.code_final_pass``, the one ``accept`` reads), the
+coverage each review's last report recorded (``coverage_of``), the
 acceptance, the live runs, the scope stop and the ``fix-r<N>`` worktrees
 ``fix`` kept (listed, never removed). It reads; it never writes, so
 it can be asked at any time, by the conductor or the human, without changing
@@ -167,6 +168,7 @@ def report(ctx: Context) -> Dict[str, Any]:
             ],
             "accepted": [str(f.get("id")) for f in stage_gate.accepted_findings(code)],
         },
+        "coverage": {"code": coverage_of(code), "design": coverage_of(design.data)},
         "acceptance": {"tree": accepted.get("tree")} if isinstance(accepted, dict) else None,
         "live_runs": [{"stage": m.get("stage"), "pid": m.get("pid")} for m in live],
         "scope_stop": stop,
@@ -175,6 +177,32 @@ def report(ctx: Context) -> Dict[str, Any]:
         "next": next_section(workspace),
         "records": records_section(workspace),
     }
+
+
+def coverage_of(data: Any) -> Optional[Dict[str, Any]]:
+    """The ``coverage`` of a consolidated report, as 1.x's ``review status`` reported it.
+
+    No report at all is the only real "none": nothing has been reviewed. A
+    report with no ``coverage`` block is a round from before coverage was
+    recorded, and calling it ``round none, change none`` would claim it had
+    been measured and found empty: it is None, and said as such.
+    """
+    if not isinstance(data, dict) or not data:
+        return {
+            "round": "none",
+            "change": "none",
+            "unverified_since": None,
+            "change_chars": None,
+            "inline_chars": None,
+        }
+    coverage = data.get("coverage")
+    return coverage if isinstance(coverage, dict) else None
+
+
+def _coverage_line(label: str, coverage: Optional[Dict[str, Any]]) -> str:
+    if coverage is None:
+        return "%s coverage: not recorded -- this report predates it" % label
+    return "%s coverage: round %s, change %s" % (label, coverage.get("round"), coverage.get("change"))
 
 
 def next_section(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
@@ -346,6 +374,7 @@ def render(data: Dict[str, Any]) -> List[str]:
     if d["unsettled"]:
         line += "; to triage: %s" % ", ".join(d["unsettled"])
     lines.append(line)
+    lines.append(_coverage_line("design review", data["coverage"]["design"]))
     a = data["approval"]
     lines.append("plan approval: %s (design.require_approval: %s)" % (a["state"], a["require_approval"]))
     c = data["code_review"]
@@ -358,6 +387,7 @@ def render(data: Dict[str, Any]) -> List[str]:
         if c["accepted"]:
             line += "; accepted: %s" % ", ".join(c["accepted"])
         lines.append(line)
+    lines.append(_coverage_line("code review", data["coverage"]["code"]))
     if data["acceptance"] is not None:
         lines.append("accepted tree: %s" % str(data["acceptance"]["tree"] or "")[:12])
     for run in data["live_runs"]:

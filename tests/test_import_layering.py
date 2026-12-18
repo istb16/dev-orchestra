@@ -113,6 +113,12 @@ _ALLOWED = {
     # and only ``review``, code ``triage`` and ``accept`` the review stages.
     ("commands.py", "_build", ".stages_build"),
     ("commands.py", "_review", ".stages_review"),
+    # Only ``doctor`` loads its checks, and only ``report metrics`` the
+    # metrics and the scorecard; a ``doctor`` whose context does not open
+    # still reports through them.
+    ("commands.py", "dispatch", ".health"),
+    ("commands.py", "_report_or_doctor", ".health"),
+    ("commands.py", "_report_or_doctor", ".metrics"),
     # A single run never needs the stage handlers.
     ("worker.py", "_main", ".stage_worker"),
     # Cycle: stage_worker imports stages_design.

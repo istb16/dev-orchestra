@@ -9,7 +9,8 @@ from ``cast.json`` (``cast.load``), whose order is ``stage_gate.check``'s,
 and whose prompt the CLI builds from what the workflow recorded:
 
 - ``start`` resolves the cast once, freezes the global ``tests.commands``,
-  records both digests in the 2.0 home, and keeps the request;
+  records both digests in the 2.0 home, keeps the request, and links the
+  workflow to its task (``task.json``, T3);
 - ``questions ask`` runs the questioner seat on the request and records the
   blocks it prints (``questions record`` and ``questions answer`` are the
   conductor's and the human's side, ported from 1.x ``cli_questions``);
@@ -49,6 +50,7 @@ from . import (
     stage_gate,
     stage_runner,
 )
+from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import config as config_mod
@@ -56,6 +58,7 @@ from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import optimization as opt_mod
 from . import questions as questions_mod
+from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out
 from .providers import MODE_PLAN, MODE_REVIEW
@@ -183,9 +186,35 @@ def _read_input(path: str, what: str) -> Optional[str]:
         return None
 
 
-def start(ctx: Context, request_arg: str) -> int:
-    """``start --request FILE|-``: resolve and write the cast, freeze the tests, keep the request."""
+def task_kind(workspace: ws.Workspace, task: str) -> str:
+    """``post-acceptance`` when another workflow of ``task`` here is accepted; ``initial`` otherwise."""
+    for name in workflow_mod.names(workspace.container):
+        if name == workspace.workflow:
+            continue
+        other = ws.Workspace(workspace.root, workspace.container, name)
+        linked, _link, _problem = workflow_mod.read_task(other.dir, name)
+        if linked == task and acceptance_mod.entry_of(other.read_state()) is not None:
+            return workflow_mod.TASK_POST_ACCEPTANCE
+    return workflow_mod.TASK_INITIAL
+
+
+def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int:
+    """``start --request FILE|- [--task ID]``: resolve and write the cast, freeze the tests, keep the request.
+
+    ``task.json`` links the workflow to its task (T3 plan, section 6): the
+    ``--task`` given, or the workflow's own ``workflow:<id>``, with the
+    commit HEAD names as ``base_sha`` -- where ``report metrics`` starts
+    looking for the commit that carried the accepted change.
+    """
     workspace, loaded, store = ctx.workspace, ctx.loaded, _store(ctx)
+    try:
+        if task_arg is None:
+            task = workflow_mod.own_task(workspace.workflow)
+        else:
+            task = workflow_mod.parse_task(task_arg)
+    except workflow_mod.WorkflowError as exc:
+        err(str(exc))
+        return EXIT_REFUSED
     text = _read_input(request_arg, "request file")
     if text is None:
         return EXIT_REFUSED
@@ -203,10 +232,13 @@ def start(ctx: Context, request_arg: str) -> int:
         err(str(exc))
         return EXIT_REFUSED
     ws.write_text(stage_gate.request_path(workspace), text)
+    link = workflow_mod.write_task(
+        workspace.dir, task, task_kind(workspace, task), acceptance_mod.head_commit(workspace.root)
+    )
     workspace.record_event(
         "start",
         "ok",
-        {"digests": digests, "warnings": list(resolution.warnings)},
+        {"digests": digests, "warnings": list(resolution.warnings), "task": task},
     )
     for warning in resolution.warnings:
         err("warning: %s" % warning)
@@ -219,10 +251,12 @@ def start(ctx: Context, request_arg: str) -> int:
                 "digests": digests,
                 "warnings": list(resolution.warnings),
                 "seats": {stage: cast_mod.seats(cast, stage) for stage in cast_mod.STAGES},
+                "task": link,
             }
         )
         return EXIT_OK
     out("started workflow %s" % workspace.workflow)
+    out("  task: %s (%s)" % (task, link["kind"]))
     out("  cast: %s" % workspace.relative(cast_mod.cast_path(workspace)))
     for stage in cast_mod.STAGES:
         labels = ", ".join(cast_mod.seat_label(seat) for seat in cast_mod.seats(cast, stage))

@@ -29,6 +29,14 @@ resolves to the same workflow without two sessions having to agree on a file.
 Workflow directories are never pruned; when a new one is created,
 `stale_elsewhere` names the others that have gone quiet so the first command
 can say so.
+
+A workflow belongs to one *task* (T3 plan, section 6): what the Epic measures
+is per task -- an issue -- and a task can take several workflows, one after
+another. `start --task ID` writes the link as `task.json` (`write_task`); a
+workflow started without one is its own task, `workflow:<id>`. The id is the
+issue's (`#463` is read as `463`), checked against `config_common`'s id
+pattern, so it can never name a path; `read_task` refuses a link edited to
+anything else and falls back to the workflow's own task.
 """
 
 from __future__ import annotations
@@ -42,6 +50,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from . import workspace as ws
+from .config_common import is_valid_reviewer_id
 
 #: Environment variable a caller sets to name the workflow itself. 2.0's own
 #: name: 1.x's ``DEV_ORCHESTRA_WORKFLOW``, set for 1.x, must not steer 2.0.
@@ -186,6 +195,77 @@ def create_dir(container: str, workflow: str) -> bool:
     return True
 
 
+# --------------------------------------------------------------------------- the task link
+
+#: The link from a workflow to its task, in the workflow's directory.
+TASK_FILE = "task.json"
+TASK_SCHEMA = 1
+
+#: The task of a workflow started without ``--task``: ``workflow:<id>``.
+OWN_TASK_PREFIX = "workflow:"
+
+#: ``kind``: the first workflow of its task, or one started once another was accepted.
+TASK_INITIAL = "initial"
+TASK_POST_ACCEPTANCE = "post-acceptance"
+
+
+def parse_task(value: str) -> str:
+    """A task id given from outside (``--task``), normalised; :class:`WorkflowError` when it is none.
+
+    ``#463`` is read as ``463``. What is left must match ``config_common``'s
+    id pattern -- lower-case letters, digits, dot, dash and underscore, not
+    starting with a sign -- so a task id never holds a separator or ``..``.
+    """
+    text = (value or "").strip()
+    if text.startswith("#"):
+        text = text[1:]
+    if not is_valid_reviewer_id(text):  # the same id pattern as a reviewer's
+        raise WorkflowError(
+            "invalid task id %r: use the issue number, or lower-case letters, digits, dot, dash or underscore"
+            % value
+        )
+    return text
+
+
+def own_task(workflow: str) -> str:
+    """The task a workflow started without ``--task`` belongs to."""
+    return OWN_TASK_PREFIX + workflow
+
+
+def task_path(directory: str) -> str:
+    """``task.json`` of the workflow directory ``directory``."""
+    return os.path.join(directory, TASK_FILE)
+
+
+def write_task(directory: str, task: str, kind: str, base_sha: Optional[str]) -> Dict[str, Any]:
+    """Write ``task.json`` (``{schema, task, kind, base_sha, linked_at}``); the link written."""
+    link = {"schema": TASK_SCHEMA, "task": task, "kind": kind, "base_sha": base_sha, "linked_at": ws.utcnow()}
+    ws.write_json(task_path(directory), link)
+    return link
+
+
+def read_task(directory: str, workflow: str) -> Tuple[str, Dict[str, Any], str]:
+    """``(task, link, problem)`` of the workflow in ``directory``.
+
+    ``link`` is ``task.json`` as read (``{}`` when there is none); ``problem``
+    says why it was refused -- a task that is neither a valid id nor this
+    workflow's own -- and the task is then the workflow's own. A file name is
+    never built from the task: the home cache hashes it.
+    """
+    own = own_task(workflow)
+    found = ws.read_json(task_path(directory), None)
+    if found is None:
+        return own, {}, ""
+    if not isinstance(found, dict):
+        return own, {}, "%s is not a JSON object" % TASK_FILE
+    task = found.get("task")
+    if task == own:
+        return own, found, ""
+    if not isinstance(task, str) or not is_valid_reviewer_id(task):  # the same id pattern as a reviewer's
+        return own, found, "%s names an invalid task %r; read as %s" % (TASK_FILE, task, own)
+    return task, found, ""
+
+
 # --------------------------------------------------------------------------- listing
 
 
@@ -200,8 +280,9 @@ def _number(value: Any, cast: Callable[[Any], Union[int, float]]) -> Union[int, 
 def _meta(container: str, workflow: str) -> Dict[str, Any]:
     """What is known about one workflow, read from what it has written.
 
-    A malformed ``state.json`` reads as nothing recorded: it belongs to another
-    workflow, and it must not break a command that only lists it.
+    ``task`` is the task it is linked to (:func:`read_task`). A malformed
+    ``state.json`` reads as nothing recorded: it belongs to another workflow,
+    and it must not break a command that only lists it.
     """
     directory = workflow_dir(container, workflow)
     state = ws.read_json(os.path.join(directory, "state.json"), {})
@@ -214,9 +295,11 @@ def _meta(container: str, workflow: str) -> Dict[str, Any]:
     last = events[-1] if events else {}
     raw_in_flight = ledger.get("in_flight")
     in_flight = raw_in_flight if isinstance(raw_in_flight, dict) else {}
+    task, _link, _problem = read_task(directory, workflow)
     return {
         "workflow": workflow,
         "dir": directory,
+        "task": task,
         "started_at": str(ledger.get("started_at") or ""),
         "updated_at": str(state.get("updated_at") or ""),
         "last_activity_monotonic": float(_number(ledger.get("last_activity_monotonic"), float)),
