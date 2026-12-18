@@ -92,7 +92,14 @@ from . import workspace as ws
 from .console import emit_json, err, out
 from .providers import MODE_IMPLEMENT, Provider, RunResult, get_provider, launch_problems
 from .providers.base import platform_refusal, static_writing_problems
-from .stage_context import Context, cast_and_gate
+from .stage_context import (
+    Context,
+    cast_and_gate,
+    mirror_approval,
+    observe_records,
+    redaction_refused,
+    refused_by_gate,
+)
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
 from .stages_design import detach_stage, stage_run_record
@@ -327,9 +334,15 @@ def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
     is run: what the stop was about is the human's to look at.
     """
     workspace, store = ctx.workspace, _store(ctx)
+    busy = observe_records(ctx)
+    if busy is not None:
+        return busy
     refusal = stage_gate.check("stop_clear", workspace, None, ctx.loaded, store, {"note": note}, env)
     if refusal:
-        return _refuse(refusal)
+        return refused_by_gate(ctx, _refuse(refusal))
+    refused = redaction_refused(note)
+    if refused is not None:
+        return refused
     cleared = home_state.read_stop(store)
     with ws.file_lock(workspace.state_path):
         state = workspace.read_state()
@@ -347,6 +360,7 @@ def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
         ws.append_event(state, event)
         workspace.write_state(state)
     home_state.clear_stop(store)
+    mirror_approval(ctx, "stop_clear", note, stop=cleared if cleared is not None else recorded)
     if ctx.as_json:
         emit_json(dict(event, workflow=workspace.workflow))
     else:

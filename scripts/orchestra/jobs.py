@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import activity, execution_launch, execution_tree, worktrees
 from . import config as config_mod
@@ -35,6 +35,9 @@ FINISHED = ("succeeded", "failed", "cancelled", "abandoned")
 
 #: The pid a cancel signalled, written before the signal (:func:`cancel`).
 CANCEL_REQUESTED = "cancel_requested_pid"
+
+#: The request token of the cancel that ended the job and reports it (:func:`cancel_reporting`).
+CANCEL_ENDED_BY = "cancel_ended_by"
 
 #: ``jobs wait`` returned with a job still running: a bounded wait ran out,
 #: which is an outcome to report and wait again on, not a failure.
@@ -231,7 +234,7 @@ def _plain_id(job_id: str) -> bool:
     return not any(sep in job_id for sep in ("/", "\\", ":", "\0"))
 
 
-def trusted_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
+def checked_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
     """The job's own output file when its record may be trusted to name it; None when not.
 
     The job record is a file in the repository, which a role can write: its
@@ -263,13 +266,13 @@ def trusted_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str
 def read_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
     """A job's output: "" when the record names none or it is not there yet; None when refused.
 
-    Refused by :func:`trusted_output`, or by what the one open finds
+    Refused by :func:`checked_output`, or by what the one open finds
     (:func:`_read_own_output`): the check of the path and the read are not
     two steps a swapped file could slip between.
     """
     if not job.get("output_file"):
         return ""
-    path = trusted_output(workspace, job)
+    path = checked_output(workspace, job)
     return None if path is None else _read_own_output(path)
 
 
@@ -284,7 +287,7 @@ def _read_own_output(path: str) -> Optional[str]:
     and without blocking on a FIFO, then judged by the handle itself: a
     regular file with one link only -- a hard link to a file elsewhere passes
     every check of its path -- and the very file the path names now, not a
-    link, so a swap after :func:`trusted_output` looked is refused too. ""
+    link, so a swap after :func:`checked_output` looked is refused too. ""
     when there is no file yet.
     """
     flags = (
@@ -644,11 +647,21 @@ def wait_many(
 
 
 def cancel(workspace: ws.Workspace, job_id: str) -> Dict[str, Any]:
+    return cancel_reporting(workspace, job_id)[0]
+
+
+def cancel_reporting(workspace: ws.Workspace, job_id: str) -> Tuple[Dict[str, Any], bool]:
+    """:func:`cancel`, and whether this call is what ended the job as ``cancelled``.
+
+    False for a job already finished (cancelled earlier included), one whose
+    worker could not be confirmed stopped, and one that finished on its own
+    before the cancel reached it.
+    """
     job = read_job(workspace, job_id)
     if job is None:
         raise KeyError(job_id)
     if job.get("status") in FINISHED:
-        return job
+        return job, False
     pid = int(job.get("pid") or 0)
     alive = _worker_alive(pid, job) if pid else False
     killed = False
@@ -689,7 +702,7 @@ def cancel(workspace: ws.Workspace, job_id: str) -> Dict[str, Any]:
             job["not_stopped"] = (
                 "pid %d was not stopped: it may no longer be the worker, which may still be running" % pid
             )
-        return job
+        return job, False
     error = "cancelled by request%s" % ("" if killed else " (the worker may still be running)")
     # Written by the worker's SIGTERM handler before it exited, so it is there
     # by now when the kill was confirmed.
@@ -700,22 +713,30 @@ def cancel(workspace: ws.Workspace, job_id: str) -> Dict[str, Any]:
     def cancelled(current: Dict[str, Any]) -> None:
         # Read again under the lock: a worker that finished before the kill
         # reached it has written its outcome, and that outcome stands. A
-        # ``cancelled`` a reader wrote from this cancel's own request (it ran
-        # between the kill and this write) is this cancel's end: its error
-        # and the worker's stop notes replace the reader's generic one.
-        by_this_request = (
+        # ``cancelled`` a reader wrote from a cancel request (it ran between
+        # the kill and this write) is a cancel's end, which the first cancel
+        # to get here claims: its error and the worker's stop notes replace
+        # the reader's generic one. Two cancels of one job overlapping both
+        # get here; only the one whose token is written reports the end.
+        if current.get(CANCEL_ENDED_BY):
+            return
+        by_request = (
             current.get("status") == "cancelled"
             and int(current.get("pid") or 0) == pid
             and current.get(CANCEL_REQUESTED) == pid
         )
-        if current.get("status") in FINISHED and not by_this_request:
+        if current.get("status") in FINISHED and not by_request:
             return
         current["status"] = "cancelled"
-        if not by_this_request:
+        if not by_request:
             current["finished_at"] = ws.utcnow()
         current["error"] = error
+        current[CANCEL_ENDED_BY] = request
+        ended.append(True)
 
-    return update(job_path(workspace, job_id), cancelled, default=job)
+    request = uuid.uuid4().hex
+    ended: List[bool] = []
+    return update(job_path(workspace, job_id), cancelled, default=job), bool(ended)
 
 
 def _read_stop_note(path: str) -> List[str]:
@@ -849,7 +870,7 @@ def finish(
     """Called by the worker: record the outcome, whatever happened.
 
     ``workspace`` is the one the worker checked the job file against. The
-    output goes only where :func:`trusted_output` says, judged on the record
+    output goes only where :func:`checked_output` says, judged on the record
     as it is now, under the lock: the record is a file a role running during
     the job can write, and the path it named at the start is no promise about
     the path it names at the end. A record that no longer names the job's own
@@ -864,7 +885,7 @@ def finish(
         if detail:
             job.update(detail)
         if output:
-            target = trusted_output(workspace, job)
+            target = checked_output(workspace, job)
             if target is None:
                 said = "%s; %s" % (said, OUTPUT_REFUSED) if said else OUTPUT_REFUSED
             else:

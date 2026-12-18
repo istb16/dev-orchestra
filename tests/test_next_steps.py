@@ -1,0 +1,227 @@
+"""``next_steps.propose`` row by row, and ``matches`` (T3 plan, section 3; P10 table rows, P10b).
+
+The property test over the e2e paths and the parser walk are T3 PR 1,
+part B's: they need the commands.
+"""
+
+from __future__ import annotations
+
+import unittest
+from typing import Any, Dict, List, Optional
+
+import helpers  # noqa: F401 -- puts scripts/ on the path
+
+from orchestra import interventions, next_steps
+from orchestra.next_steps import entry, matches, propose
+
+
+def issued(command: str, code: Optional[int], **args: Any) -> Dict[str, Any]:
+    return {"command": command, "args": args, "exit": code, "job": None}
+
+
+def view(**sections: Any) -> Dict[str, Any]:
+    found: Dict[str, Any] = {
+        "questions": {"open": []},
+        "design_review": {"final_pass": None, "unsettled": [], "accepted": []},
+        "code_review": {"final_pass": None, "unsettled": [], "accepted": []},
+        "whole_change_owed": False,
+    }
+    for key, value in sections.items():
+        if isinstance(value, dict) and isinstance(found.get(key), dict):
+            found[key] = {**found[key], **value}
+        else:
+            found[key] = value
+    return found
+
+
+def names(allowed: List[Dict[str, Any]]) -> List[str]:
+    return [item["command"] for item in allowed]
+
+
+class TestTheTable(unittest.TestCase):
+    """P10: one test per row of section 3's table."""
+
+    def test_after_start(self):
+        self.assertEqual(
+            names(propose(view(), issued("start", 0))), ["questions ask", "questions record", "design"]
+        )
+
+    def test_questions_asked_something(self):
+        for command in ("questions ask", "questions record", "questions answer"):
+            found = propose(view(questions={"open": ["Q1", "Q2"]}), issued(command, 6))
+            self.assertEqual(
+                found,
+                [entry("questions answer", gate=True, ids=["Q1", "Q2"]), entry("questions record")],
+            )
+
+    def test_questions_done(self):
+        for command in ("questions ask", "questions record", "questions answer"):
+            self.assertEqual(propose(view(), issued(command, 0)), [entry("design")])
+
+    def test_after_design(self):
+        self.assertEqual(propose(view(), issued("design", 0)), [entry("design review")])
+        done = view(design_review={"final_pass": "done"})
+        self.assertEqual(
+            propose(done, issued("design", 0)), [entry("design review"), entry("design approve", gate=True)]
+        )
+
+    def test_after_design_review_and_its_triage(self):
+        for command in ("design review", "triage --design"):
+            unsettled = view(design_review={"unsettled": ["F1"]})
+            self.assertEqual(propose(unsettled, issued(command, 0)), [entry("triage --design", ids=["F1"])])
+            accepted = view(design_review={"accepted": ["F2"]})
+            self.assertEqual(propose(accepted, issued(command, 0)), [entry("design")])
+            self.assertEqual(
+                propose(view(), issued(command, 0)), [entry("design approve", gate=True), entry("design")]
+            )
+
+    def test_after_design_approve(self):
+        self.assertEqual(propose(view(), issued("design approve", 0)), [entry("implement")])
+
+    def test_any_exit_5(self):
+        for command in ("implement", "test", "review"):
+            self.assertEqual(propose(view(), issued(command, 5)), [entry("design approve", gate=True)])
+
+    def test_implement(self):
+        self.assertEqual(propose(view(), issued("implement", 0)), [entry("test")])
+        self.assertEqual(propose(view(), issued("implement", 7)), [entry("implement", **{"continue": True})])
+
+    def test_fix(self):
+        self.assertEqual(propose(view(), issued("fix", 0)), [entry("test")])
+
+    def test_after_test(self):
+        self.assertEqual(propose(view(), issued("test", 0)), [entry("review")])
+        done = view(code_review={"final_pass": "done"})
+        self.assertEqual(propose(done, issued("test", 0)), [entry("review"), entry("accept", gate=True)])
+
+    def test_after_review_and_triage(self):
+        for command in ("review", "triage"):
+            unsettled = view(code_review={"unsettled": ["F1", "F2"]})
+            self.assertEqual(propose(unsettled, issued(command, 0)), [entry("triage", ids=["F1", "F2"])])
+            accepted = view(code_review={"accepted": ["F3"]})
+            self.assertEqual(propose(accepted, issued(command, 0)), [entry("fix")])
+            owed = view(whole_change_owed=True)
+            self.assertEqual(propose(owed, issued(command, 0)), [entry("review")])
+            self.assertEqual(propose(view(), issued(command, 0)), [entry("accept", gate=True)])
+
+    def test_review_at_its_round_cap(self):
+        for final, expected in (
+            ("retest", [entry("test")]),
+            ("pending", [entry("fix")]),
+            ("done", [entry("accept", gate=True)]),
+        ):
+            found = propose(view(code_review={"final_pass": final}), issued("review", 3))
+            self.assertEqual(found, expected, final)
+
+    def test_review_at_its_round_cap_with_no_known_final_pass(self):
+        for final in (None, "unheard-of"):
+            found = propose(view(code_review={"final_pass": final}), issued("review", 3))
+            self.assertEqual(found, [], final)
+
+    def test_exit_6_and_7_outside_their_rows(self):
+        for command in ("design", "implement", "test", "review"):
+            self.assertEqual(propose(view(questions={"open": ["Q1"]}), issued(command, 6)), [], command)
+        for command in ("design", "test", "review", "fix"):
+            self.assertEqual(propose(view(), issued(command, 7)), [], command)
+
+    def test_stop_clear_proposes_what_the_stop_interrupted(self):
+        interrupted = view(interrupted={"command": "implement", "args": {"unit": "A"}})
+        self.assertEqual(propose(interrupted, issued("stop clear", 0)), [entry("implement", unit="A")])
+        self.assertEqual(propose(view(), issued("stop clear", 0)), [])
+
+    def test_accept(self):
+        self.assertEqual(propose(view(), issued("accept", 0)), [])
+
+    def test_failure_budget_and_crash_propose_nothing(self):
+        for command in ("design", "implement", "test", "review", "fix"):
+            self.assertEqual(propose(view(), issued(command, 1)), [])
+            self.assertEqual(propose(view(), issued(command, None)), [])
+        self.assertEqual(propose(view(code_review={"final_pass": "done"}), issued("design review", 3)), [])
+        self.assertEqual(propose(view(), issued("test", 3)), [])
+
+    def test_any_exit_10(self):
+        for command in ("implement", "test", "design", "jobs cancel"):
+            self.assertEqual(propose(view(), issued(command, 10)), [entry("stop clear", gate=True)])
+
+    def test_a_detached_foreground_proposes_nothing(self):
+        self.assertEqual(propose(view(), {"command": "review", "args": {}, "exit": None, "job": "j1"}), [])
+
+    def test_a_refusal_proposes_the_refused_command(self):
+        """Exit 2 has no row: a refused stage worker proposes its command again."""
+        self.assertEqual(propose(view(), issued("implement", 2, unit="A")), [entry("implement", unit="A")])
+
+    def test_every_gate_entry_names_a_gate_command(self):
+        """Part of P10's property: every entry marked ``gate`` is a gate-class command."""
+        views = [
+            view(),
+            view(questions={"open": ["Q1"]}),
+            view(design_review={"final_pass": "done"}),
+            view(code_review={"final_pass": "done"}),
+        ]
+        for command in interventions.CLASSES:
+            for code in (0, 1, 2, 3, 5, 6, 7, 10, None):
+                for found_view in views:
+                    for item in propose(found_view, issued(command, code)):
+                        self.assertIn(item["command"], interventions.CLASSES)
+                        if item.get("gate"):
+                            self.assertEqual(interventions.command_class(item["command"]), interventions.GATE)
+
+
+class TestMatches(unittest.TestCase):
+    """P10b."""
+
+    def test_an_id_subset_matches(self):
+        allowed = [entry("triage", ids=["F1", "F2"])]
+        self.assertTrue(matches(allowed, interventions.Invocation("triage", {"ids": ["F2"]})))
+        self.assertTrue(matches(allowed, interventions.Invocation("triage", {"ids": ["F1", "F2"]})))
+
+    def test_an_id_outside_does_not(self):
+        allowed = [entry("triage", ids=["F1", "F2"])]
+        self.assertFalse(matches(allowed, interventions.Invocation("triage", {"ids": ["F3"]})))
+
+    def test_an_implement_unit_mismatch_does_not(self):
+        self.assertFalse(
+            matches([entry("implement", unit="A")], interventions.Invocation("implement", {"unit": "B"}))
+        )
+        self.assertFalse(
+            matches([entry("implement", **{"continue": True})], interventions.Invocation("implement", {}))
+        )
+        self.assertTrue(matches([entry("implement")], interventions.Invocation("implement", {})))
+
+    def test_an_entry_that_names_no_list_allows_any(self):
+        self.assertTrue(matches([entry("triage")], interventions.Invocation("triage", {"ids": ["F9"]})))
+
+    def test_a_scalar_key_the_entry_lacks_does_not(self):
+        self.assertFalse(matches([entry("implement")], interventions.Invocation("implement", {"unit": "A"})))
+
+    def test_other_names_do_not(self):
+        self.assertFalse(matches([entry("review")], interventions.Invocation("test", {})))
+        self.assertFalse(matches([], interventions.Invocation("test", {})))
+
+    def test_note_and_detach_are_ignored(self):
+        found = interventions.invocation(
+            "design review",
+            {"note": "hello", "detach": True},
+            ["design", "review", "--detach", "--note", "hello"],
+        )
+        self.assertEqual(dict(found.args), {})
+        self.assertTrue(found.detached)
+        self.assertTrue(matches([entry("design review")], found))
+        approve = interventions.invocation("questions answer", {"ids": ["Q1"], "note": "x"}, ["--note", "x"])
+        self.assertEqual(dict(approve.args), {"ids": ["Q1"]})
+        self.assertTrue(matches([entry("questions answer", gate=True, ids=["Q1", "Q2"])], approve))
+
+    def test_design_detach_is_detected_as_detached(self):
+        found = interventions.invocation("design", {"design_detach": True}, ["design", "--detach"])
+        self.assertTrue(found.detached)
+        self.assertFalse(interventions.invocation("design", {"design_detach": False}, ["design"]).detached)
+
+    def test_the_exit_constants_are_the_cli_s(self):
+        from orchestra import stage_gate
+
+        self.assertEqual(next_steps.EXIT_REFUSED, stage_gate.EXIT_REFUSED)
+        self.assertEqual(next_steps.EXIT_SCOPE_STOP, stage_gate.EXIT_SCOPE_STOP)
+
+
+if __name__ == "__main__":
+    unittest.main()

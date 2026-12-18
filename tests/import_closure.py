@@ -89,7 +89,9 @@ CARRIED: Tuple[str, ...] = (
 #: the host, the parser, the design stages, ``status`` and the stage worker,
 #: with the stage table and the context the stage commands share. T2 PR 2
 #: adds the build stages (``implement``, ``test``, ``fix``, ``stop clear``)
-#: and the code review stages (``review``, ``triage``, ``accept``).
+#: and the code review stages (``review``, ``triage``, ``accept``). T3 PR 1
+#: adds the records of design 7 (``records``), the intervention detection
+#: (``interventions``) and the proposals of ``next.json`` (``next_steps``).
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -111,6 +113,10 @@ ADDED: Tuple[str, ...] = (
     "stage_worker",
     "stages_build",
     "stages_review",
+    # T3 PR 1: the records, their journal, and the intervention detection.
+    "records",
+    "interventions",
+    "next_steps",
 )
 
 

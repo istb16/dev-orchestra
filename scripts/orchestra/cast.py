@@ -376,7 +376,7 @@ def write(
         except home_state.HomeStateError:
             for leftover in (path, commands_path):
                 try:
-                    os.remove(leftover)
+                    ws.remove_file(leftover)
                 except OSError:
                     pass
             raise

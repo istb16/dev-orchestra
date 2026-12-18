@@ -461,7 +461,7 @@ def workspace_dir_of(data: Dict[str, Any]) -> str:
     return directory if isinstance(directory, str) and directory.strip() else ".ai"
 
 
-def trusted_project_layer(project_layer: Dict[str, Any], root: Optional[str] = None) -> Dict[str, Any]:
+def vetted_project_layer(project_layer: Dict[str, Any], root: Optional[str] = None) -> Dict[str, Any]:
     """The project layer less what only the global file may set (``config_trust``).
 
     The one place the rules are applied: ``compose`` merges this, the
@@ -479,7 +479,7 @@ def workspace_dir_in(
     """``workspace.dir`` as the commands use it in ``root``, before it is joined to it.
 
     ``workspace_dir_of(data)``, unless that is the project file's value and
-    ``trusted_project_layer`` drops it in ``root``: then the global file's
+    ``vetted_project_layer`` drops it in ``root``: then the global file's
     value, or ``.ai``. The global file's value and the default are the user's
     own and are not checked, so a ``.ai`` the user links elsewhere keeps
     working.
@@ -502,7 +502,7 @@ def workspace_dir_origin(
 ) -> str:
     """Which file the ``workspace_dir_in`` value came from: ``project``, ``global`` or ``default``.
 
-    A project value ``trusted_project_layer`` drops in ``root`` is not the
+    A project value ``vetted_project_layer`` drops in ``root`` is not the
     project's: the global file's value, or the default, is used instead.
     """
     directory = workspace_dir_in(root, data, global_layer, project_layer)
@@ -530,7 +530,7 @@ def projects_dir_in(
 
     ``(value, "project" | "global")``, or ``(None, "")`` when none is in
     force. The same rules as ``workspace_dir_in``: a project value
-    ``trusted_project_layer`` drops in ``root`` gives way to the global
+    ``vetted_project_layer`` drops in ``root`` gives way to the global
     file's, and to none when the global file sets none.
     """
     directory = projects_dir_of(data)

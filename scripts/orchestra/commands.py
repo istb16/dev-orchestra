@@ -4,14 +4,23 @@ The design half: ``start``, ``status``, ``questions ask|record|answer|show``,
 ``design``, ``design review``, ``design approve`` and ``triage --design``.
 The code half: ``implement``, ``test``, ``review``, ``triage``, ``fix``,
 ``accept`` and ``stop clear``. Beside them ``jobs wait|list|show|cancel``,
-``hooks install|uninstall|status``, ``--version`` and the ``__worker`` a
-detached job -- or one unit of ``implement`` -- is started with. A 1.x command
-(``doctor``, ``run``, ``config``, ``units``...) is no command here and exits 2
-as argparse refuses any unknown choice.
+``intervene``, ``hooks install|uninstall|status``, ``--version`` and the
+``__worker`` a detached job -- or one unit of ``implement`` -- is started
+with. A 1.x command (``doctor``, ``run``, ``config``, ``units``...) is no
+command here and exits 2 as argparse refuses any unknown choice.
 
 While a scope stop is recorded, every command but ``status``, ``jobs``,
-``hooks`` and ``stop clear`` exits 10 before it asks git anything
-(``stage_context.stop_before_git``).
+``hooks``, ``intervene`` and ``stop clear`` exits 10 before it asks git
+anything (``stage_context.stop_before_git``); those open their context with
+no git call (``stage_context.open_context_without_git``).
+
+The records (T3): each command is named for them (``interventions.begin``),
+observed before its cast is loaded -- the records verified, what was edited
+by hand recorded, the command classified against ``next.json`` -- and
+concluded after its handler returns, or raises: its kinds
+(``off-path-command``, ``manual-rerun``) and the new ``next.json`` are
+written then. A refusal (2) writes neither. ``intervene --kind K --reason
+TEXT`` records a hand action the CLI cannot see (``outside-cli``).
 
 Every command takes ``[--workflow ID] [--json]``, before or after its name.
 The exit codes:
@@ -40,7 +49,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from typing import Any, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 from . import PROGRAM, WORKER_COMMAND, __version__, activity, approval, host, ledger, stage_gate
 from . import jobs as jobs_mod
@@ -58,8 +67,9 @@ EXIT_QUESTIONS_PENDING = questions_mod.EXIT_QUESTIONS_PENDING
 EXIT_CONFLICTS = units_mod.EXIT_CONFLICTS
 EXIT_SCOPE_STOP = stage_gate.EXIT_SCOPE_STOP
 
-#: The commands a recorded scope stop does not refuse: they read, or lift it.
-STOP_EXEMPT = ("status", "jobs", "hooks", "stop")
+#: The commands a recorded scope stop does not refuse: they read, record a
+#: hand action, or lift it. ``doctor`` joins them with the command (T3 PR 2).
+STOP_EXEMPT = ("status", "jobs", "hooks", "stop", "intervene")
 
 
 class UsageError(Exception):
@@ -216,6 +226,12 @@ def build_parser() -> argparse.ArgumentParser:
     j_cancel = _sub(j_sub, "cancel", "stop a running job")
     j_cancel.add_argument("job_id")
 
+    intervene = _sub(commands, "intervene", "record a hand action taken outside the CLI")
+    intervene.add_argument(
+        "--kind", required=True, metavar="KIND", help="hand-git, hand-worktree, hand-edit-code or other"
+    )
+    intervene.add_argument("--reason", default=None, help="what was done by hand, on one line")
+
     hooks = _sub(commands, "hooks", "the reply-language hooks of Claude Code")
     h_sub = hooks.add_subparsers(dest="hooks_command", metavar="ACTION", required=True)
     h_install = _sub(h_sub, "install", "add the hooks, or bring them up to date")
@@ -251,7 +267,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return exc.code if isinstance(exc.code, int) else EXIT_OK
     if args.command != "hooks":
         host.refresh()
-    return dispatch(args)
+    if args.command == "hooks":
+        return dispatch(args, argv)
+    # lazy: ``hooks`` and ``--version`` load no records
+    from . import records
+    from . import workspace as ws
+
+    # Every tracked write of this command is journaled (T3 plan, section 2);
+    # taken off again after it, so a process that runs several commands (a
+    # test) journals only theirs.
+    previous = ws.write_hook()
+    records.install()
+    try:
+        return dispatch(args, argv)
+    finally:
+        ws.set_write_hook(previous)
 
 
 def _workflow(args: argparse.Namespace) -> str:
@@ -262,8 +292,74 @@ def _as_json(args: argparse.Namespace) -> bool:
     return bool(args.json or getattr(args, "json_local", False))
 
 
-def dispatch(args: argparse.Namespace) -> int:
-    """Send parsed ``args`` to their handler. Handlers are imported here, so ``--version`` loads none."""
+def command_name(args: argparse.Namespace) -> str:
+    """The command as ``interventions.CLASSES`` names it (``design review``, ``triage --design``)."""
+    command = str(args.command)
+    action = {
+        "questions": "questions_command",
+        "design": "design_command",
+        "stop": "stop_command",
+        "jobs": "jobs_command",
+        "hooks": "hooks_command",
+    }.get(command)
+    if action is not None and getattr(args, action, None):
+        return "%s %s" % (command, getattr(args, action))
+    if command == "triage" and getattr(args, "design", False):
+        return "triage --design"
+    return command
+
+
+def command_names() -> List[str]:
+    """Every command the parser takes, as :func:`command_name` names it: the parser walked (P10)."""
+    found: List[str] = []
+    for name, sub in _subparsers(build_parser()).items():
+        nested = _subparsers(sub)
+        if not nested or not _subparsers_required(sub):
+            found.append(name)
+        found.extend("%s %s" % (name, child) for child in nested)
+        if name == "triage":
+            found.append("triage --design")
+    return found
+
+
+def _subparsers_action(parser: argparse.ArgumentParser) -> Any:
+    # argparse keeps its subparsers among its actions, with no public accessor.
+    return next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+
+
+def _subparsers(parser: argparse.ArgumentParser) -> "dict[str, argparse.ArgumentParser]":
+    action = _subparsers_action(parser)
+    return dict(action.choices) if action is not None else {}
+
+
+def _subparsers_required(parser: argparse.ArgumentParser) -> bool:
+    action = _subparsers_action(parser)
+    return bool(action is not None and action.required)
+
+
+def _key_args(args: argparse.Namespace) -> dict:
+    """The parsed arguments under the key names ``interventions.KEY_ARGS`` uses."""
+    given = dict(vars(args))
+    given["continue"] = given.pop("continue_run", None)
+    return given
+
+
+def _option_strings(argv: Optional[Sequence[str]], args: argparse.Namespace) -> List[str]:
+    """The option strings given on the command line (``--detach`` whatever its dest)."""
+    if argv is None:
+        found = [name for name in ("detach", "design_detach") if getattr(args, name, False)]
+        return ["--detach"] if found else []
+    return [word.split("=", 1)[0] for word in argv if word.startswith("--")]
+
+
+def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> int:
+    """Send parsed ``args`` to their handler. Handlers are imported here, so ``--version`` loads none.
+
+    Around the handler: the command is named for the records
+    (``interventions.begin``), observed before its cast is loaded
+    (``stage_context.cast_and_checked``), and concluded once it returns --
+    or raises, from ``finally`` (T3 plan, section 3).
+    """
     command = args.command
     cwd = os.getcwd()
     as_json = _as_json(args)
@@ -275,23 +371,85 @@ def dispatch(args: argparse.Namespace) -> int:
         return host.hooks_status(as_json, cwd)
 
     # lazy: ``hooks`` loads no workflow
-    from . import stage_context
+    from . import interventions, stage_context
 
-    if command not in STOP_EXEMPT:
-        # Before open_context, which asks git for the repository's top: after
-        # a scope stop no git call is made (T2 plan, 4a).
-        stopped = stage_context.stop_before_git(cwd, _workflow(args))
-        if stopped:
-            return stage_context.refuse(stopped)
+    # Asked of every command, before open_context, which asks git for the
+    # repository's top: after a scope stop no git call is made (T2 plan, 4a).
+    # A command the stop does not refuse opens its context without git.
+    stopped = stage_context.stop_before_git(cwd, _workflow(args))
+    if stopped and command not in STOP_EXEMPT:
+        return stage_context.refuse(stopped)
 
     read_only = command in ("status", "jobs") or (command == "questions" and args.questions_command == "show")
     try:
-        ctx = stage_context.open_context(
-            cwd, _workflow(args), as_json=as_json, create=command == "start", need_store=not read_only
-        )
+        if stopped:
+            ctx = stage_context.open_context_without_git(
+                cwd, _workflow(args), as_json=as_json, need_store=not read_only
+            )
+        else:
+            ctx = stage_context.open_context(
+                cwd, _workflow(args), as_json=as_json, create=command == "start", need_store=not read_only
+            )
     except stage_context.ContextError as exc:
         err(str(exc))
         return EXIT_REFUSED
+    invocation = interventions.invocation(command_name(args), _key_args(args), _option_strings(argv, args))
+    interventions.begin(invocation)
+    code: Optional[int] = None
+    try:
+        code = _handle(ctx, args)
+        return code
+    finally:
+        try:
+            _conclude(ctx, invocation, code)
+        finally:
+            interventions.begin(None)
+
+
+def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
+    """``interventions.conclude`` for the command ``dispatch`` ran; ``code`` None for a crash.
+
+    A detached command whose ``jobs.start`` refused or failed to spawn writes
+    nothing; one whose job started concludes with ``exit: null`` and the job.
+    The view ``next_steps.propose`` reads is built here, before the lock is
+    taken. A records failure here (``RecordsError``, or an ``OSError``
+    writing them) is said; the command's exit -- or its exception -- stands.
+    A command that crashed after its job started keeps the job in
+    ``issued_by``.
+    """
+    # lazy: ``hooks`` and ``--version`` load no records
+    from . import interventions, records
+    from . import status as status_mod  # lazy: only a concluding command reads the view
+
+    try:
+        if interventions.observed(ctx) is None and invocation.command != "start":
+            interventions.discard(ctx)
+            return
+        job = interventions.detached_job(ctx)
+        if invocation.detached and job == "":
+            interventions.discard(ctx)
+            return
+        if invocation.detached and job and code == EXIT_OK:
+            interventions.conclude(ctx, None, job=job)
+            return
+        view: dict = {}
+        no_view = False
+        if code is not None and interventions.command_class(invocation.command) in interventions.WRITES_NEXT:
+            try:
+                view = status_mod.proposal_view(ctx, invocation.command, code)
+            except Exception as exc:  # a view that cannot be built proposes nothing
+                err("warning: the next step could not be worked out: %s" % exc)
+                no_view = True
+        interventions.conclude(ctx, code, view=view, job=job or None, invocation=invocation, no_view=no_view)
+    except (records.RecordsError, OSError) as exc:
+        err("warning: this command's records were not written: %s" % exc)
+
+
+def _handle(ctx: Any, args: argparse.Namespace) -> int:
+    """The handler of ``args``' command, once its context is open."""
+    command = args.command
+    if command == "intervene":
+        return _intervene(ctx, args)
     if command in ("status", "jobs"):
         return _status_or_jobs(ctx, args)
     if command in ("implement", "test", "fix", "stop"):
@@ -350,6 +508,36 @@ def _review(ctx: Any, args: argparse.Namespace) -> int:
     if args.command == "accept":
         return stages_review.accept(ctx, args.note)
     return stages_review.triage(ctx, args.ids, args.status, args.note)
+
+
+def _intervene(ctx: Any, args: argparse.Namespace) -> int:
+    """``intervene --kind K --reason TEXT``: one ``outside-cli`` record of a hand action (rule j).
+
+    The conductor's own report of what it, or the human, did outside the CLI:
+    a git command, a worktree, code edited by hand. Refused (2) with no reason,
+    a reason over one line, one holding a secret, or an unknown kind. A scope
+    stop does not refuse it, and it makes no git call.
+    """
+    # lazy: ``hooks`` and ``--version`` load no records
+    from . import interventions, records
+    from .console import emit_json  # lazy: only ``intervene --json`` prints
+
+    if not os.path.isdir(ctx.workspace.dir):
+        err("no workflow here to record a hand action in: run `start --request FILE` first")
+        return EXIT_REFUSED
+    try:
+        record = interventions.intervene(ctx, args.kind, args.reason)
+    except interventions.InterventionError as exc:
+        err(str(exc))
+        return EXIT_REFUSED
+    except records.RecordsError as exc:
+        err(str(exc))
+        return EXIT_REFUSED
+    if ctx.as_json:
+        emit_json(record)
+    else:
+        out("recorded outside-cli (%s) for workflow %s" % (args.kind, ctx.workspace.workflow))
+    return EXIT_OK
 
 
 def _status_or_jobs(ctx: Any, args: argparse.Namespace) -> int:

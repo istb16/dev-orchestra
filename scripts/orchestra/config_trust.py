@@ -6,7 +6,7 @@ its own plan through: ``design.require_approval``, the user's say before
 anything is implemented, and a ``workspace.dir`` outside the repository,
 which moves the approval record -- ``state.json`` and the plan beside it -- to
 wherever the file points. Both are taken from the global config alone:
-``config.trusted_project_layer`` merges the project layer without them, and
+``config.vetted_project_layer`` merges the project layer without them, and
 ``config_policy`` says what was left out. A ``workspace.dir`` that leaves
 only through a link in the repository needs the repository to tell, so it
 is dropped only where one is given (``ignored``'s ``root``).

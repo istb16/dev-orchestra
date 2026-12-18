@@ -22,6 +22,8 @@ else is true.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -29,12 +31,12 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, stage_gate
+from . import home_state, interventions, records, stage_gate
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import workspace as ws
 from .console import emit_json, err, out
-from .stage_context import Context
+from .stage_context import Context, observe_records
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -170,7 +172,126 @@ def report(ctx: Context) -> Dict[str, Any]:
         "scope_stop": stop,
         "running_jobs": [{"id": j.get("id"), "stage": j.get("stage")} for j in running],
         "kept_fix_worktrees": kept_fix_worktrees(state),
+        "next": next_section(workspace),
+        "records": records_section(workspace),
     }
+
+
+def next_section(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
+    """What ``next.json`` says the pipeline expects now: ``{issued_by, allowed}``, or None before any.
+
+    The conductor follows it (the skill's rule k): a mutating command that
+    matches no ``allowed`` entry is counted as an ``off-path-command``.
+    """
+    found = ws.read_json(workspace.next_path, None)
+    if not isinstance(found, dict):
+        return None
+    allowed = found.get("allowed")
+    return {
+        "issued_by": found.get("issued_by"),
+        "allowed": list(allowed) if isinstance(allowed, list) else [],
+    }
+
+
+def records_section(workspace: ws.Workspace) -> Dict[str, Any]:
+    """The records as a dry-run verify finds them, and the interventions recorded, by kind.
+
+    Nothing is written: an edit found here is recorded by the next command
+    that observes (``interventions.observe``), not by ``status``.
+    """
+    counts: Dict[str, int] = dict.fromkeys(interventions.KINDS, 0)
+    for line in _jsonl(workspace.interventions_path):
+        kind = line.get("kind")
+        if isinstance(kind, str):
+            counts[kind] = counts.get(kind, 0) + 1
+    section: Dict[str, Any] = {
+        "interventions": {"total": sum(counts.values()), "by_kind": counts},
+        "approvals": len(_jsonl(workspace.approvals_path)),
+        "verified": None,
+        "broken": None,
+        "unrecorded_edits": [],
+        "reanchored": False,
+        "error": None,
+    }
+    try:
+        found = records.verify(workspace, dry_run=True)
+    except records.RecordsError as exc:
+        section["error"] = str(exc)
+        return section
+    section["verified"] = found.clean
+    section["broken"] = found.broken
+    section["unrecorded_edits"] = [edit.get("path") for edit in found.edits]
+    section["reanchored"] = bool(found.reanchors)
+    return section
+
+
+def _jsonl(path: str) -> List[Dict[str, Any]]:
+    found: List[Dict[str, Any]] = []
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return found
+    for line in lines:
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            found.append(value)
+    return found
+
+
+def interrupted(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
+    """The command a scope stop interrupted, ``{command, args}``: what ``stop clear`` proposes again.
+
+    Read from ``next.json`` while it still carries the stop's exit 10 (the
+    stopped command's, or its stage worker's); None when it does not.
+    """
+    found = ws.read_json(workspace.next_path, None)
+    issued = found.get("issued_by") if isinstance(found, dict) else None
+    if not isinstance(issued, dict) or issued.get("exit") != stage_gate.EXIT_SCOPE_STOP:
+        return None
+    args = issued.get("args")
+    return {"command": issued.get("command"), "args": dict(args) if isinstance(args, dict) else {}}
+
+
+#: The exits whose proposal reads the workflow's state (``next_steps.propose``).
+_VIEW_EXITS = (0, 3, 6)
+
+
+def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, Any]:
+    """The view ``next_steps.propose`` reads after ``command`` exited ``code``, built before ``conclude``.
+
+    :func:`report`, plus what only the proposal reads (so ``status --json``
+    keeps its keys): ``design_review.accepted`` (the accepted findings of a
+    round over the current plan, which a revision still owes),
+    ``whole_change_owed`` (``stage_gate.whole_change_owed``) and
+    ``interrupted``. ``stop clear`` reads only ``interrupted``, so it asks
+    git nothing; an exit whose row reads no state gets an empty view.
+    """
+    if command == "stop clear":
+        return {"interrupted": interrupted(ctx.workspace)}
+    if code not in _VIEW_EXITS:
+        return {}
+    view = report(ctx)
+    state = ctx.workspace.read_state()
+    design = stage_gate.design_view(ctx.workspace, state)
+    accepted: List[str] = []
+    if design.of_current_plan:
+        accepted = [
+            str(f.get("id"))
+            for f in design.data.get("findings") or []
+            if isinstance(f, dict) and f.get("triage") == "accepted"
+        ]
+    view["design_review"] = dict(view["design_review"], accepted=accepted)
+    view["whole_change_owed"] = (
+        bool(stage_gate.code_report(ctx.workspace).get("snapshot"))
+        and command in ("review", "triage")
+        and stage_gate.whole_change_owed(ctx.workspace, ctx.loaded)
+    )
+    view["interrupted"] = interrupted(ctx.workspace)
+    return view
 
 
 def status(ctx: Context) -> int:
@@ -252,7 +373,54 @@ def render(data: Dict[str, Any]) -> List[str]:
             "kept fix worktree: %s at %s (nothing removes it: remove it when done)"
             % (kept["name"], kept["path"])
         )
+    lines.extend(_next_lines(data.get("next")))
+    lines.extend(_records_lines(data.get("records")))
     return lines
+
+
+def _entry_text(entry: Any) -> str:
+    if not isinstance(entry, dict):
+        return str(entry)
+    text = str(entry.get("command") or "")
+    found = entry.get("args")
+    args: Dict[str, Any] = found if isinstance(found, dict) else {}
+    for key, value in args.items():
+        if key == "ids":
+            text += " " + (" ".join(str(v) for v in value) if isinstance(value, list) else str(value))
+        elif value is True:
+            text += " --%s" % key
+        else:
+            text += " --%s %s" % (key, value)
+    return text + (" (human gate)" if entry.get("gate") else "")
+
+
+def _next_lines(found: Any) -> List[str]:
+    if not isinstance(found, dict):
+        return []
+    allowed = found.get("allowed") or []
+    carried = found.get("issued_by")
+    issued: Dict[str, Any] = carried if isinstance(carried, dict) else {}
+    if allowed:
+        return ["next: %s" % "; or ".join(_entry_text(entry) for entry in allowed)]
+    if issued.get("exit") is None and issued.get("job"):
+        return ["next: jobs wait %s" % issued["job"]]
+    return ["next: nothing proposed after `%s` -- report to the human" % issued.get("command")]
+
+
+def _records_lines(found: Any) -> List[str]:
+    if not isinstance(found, dict):
+        return []
+    if found.get("error"):
+        return ["records: not verified -- %s" % found["error"]]
+    counts = (found.get("interventions") or {}).get("by_kind") or {}
+    shown = ", ".join("%s %d" % (kind, count) for kind, count in counts.items() if count)
+    total = (found.get("interventions") or {}).get("total") or 0
+    line = "records: %d intervention(s)%s" % (total, " (%s)" % shown if shown else "")
+    if found.get("broken"):
+        line += "; the chain is broken (%s)" % found["broken"].get("reason")
+    elif found.get("unrecorded_edits"):
+        line += "; edited by hand, not yet recorded: %s" % ", ".join(map(str, found["unrecorded_edits"]))
+    return [line]
 
 
 # --------------------------------------------------------------------------- jobs
@@ -430,7 +598,9 @@ def jobs_wait(
             )
             out("")
             out("next: jobs wait %s%s%s" % (ids, " --any" if any_ else "", cursor_text))
-    if any(job.get("waited_out") for job in found):
+    waited_out = [str(job.get("id")) for job in found if job.get("waited_out")]
+    if waited_out:
+        _note_wait_out(ctx, waited_out, wait_for)
         return jobs_mod.EXIT_STILL_RUNNING
     finished = [job for job in found if job.get("status") in jobs_mod.FINISHED]
     for job in finished:
@@ -440,13 +610,63 @@ def jobs_wait(
     return EXIT_OK
 
 
-def jobs_cancel(ctx: Context, job_id: str) -> int:
-    """Stop a running job. No unit runs in PR 1, so there is no worktree to clean up."""
+def _note_wait_out(ctx: Context, job_ids: Sequence[str], timeout: float) -> None:
+    """One ``wait-loop`` record for this exit 4 (T3 plan, section 4); the job is left running."""
     try:
-        job = jobs_mod.cancel(ctx.workspace, job_id)
+        interventions.note_wait_out(ctx, ", ".join(job_ids), timeout)
+    except records.RecordsError as exc:
+        err("warning: the wait-loop record was not written: %s" % exc)
+
+
+def cancelled_issued_by(job: Dict[str, Any]) -> Dict[str, Any]:
+    """The ``issued_by`` ``jobs cancel`` writes in ``next.json``: the cancelled job's command, exit 1.
+
+    The command and its key arguments are the job's ``stage_run`` (a unit's
+    is ``implement --unit NAME``), so running it again is a ``manual-rerun``.
+    """
+    found = job.get("stage_run")
+    stage_run: Dict[str, Any] = found if isinstance(found, dict) else {}
+    command = str(stage_run.get("stage") or job.get("stage") or "")
+    given = stage_run.get("args") if isinstance(stage_run.get("args"), dict) else {}
+    if command == "unit":
+        command, given = "implement", {"unit": (given or {}).get("unit")}
+    invocation = interventions.invocation(command, dict(given or {}))
+    return {
+        "command": invocation.command,
+        "args": dict(invocation.args),
+        "exit": EXIT_FAILED,
+        "job": job.get("id"),
+        "cancelled_by": "jobs cancel",
+    }
+
+
+def jobs_cancel(ctx: Context, job_id: str) -> int:
+    """Stop a running job. No unit runs in PR 1, so there is no worktree to clean up.
+
+    A job that was running and is now cancelled writes ``next.json`` with
+    the cancelled job's ``issued_by`` (exit 1, ``cancelled_by``) and nothing
+    allowed; the cancel itself is counted when it was not proposed (T3 plan,
+    section 1). A job already finished -- cancelled before this call
+    included -- is left as it was, and nothing is recorded; so is an
+    unknown job id (exit 2).
+    """
+    busy = observe_records(ctx)
+    if busy is not None:
+        return busy
+    try:
+        job, ended = jobs_mod.cancel_reporting(ctx.workspace, job_id)
     except KeyError:
         err("no such job: %s" % job_id)
+        with contextlib.suppress(records.RecordsError):
+            interventions.discard(ctx)
         return EXIT_REFUSED
+    try:
+        if ended:
+            interventions.conclude(ctx, EXIT_FAILED, issued_by=cancelled_issued_by(job))
+        else:
+            interventions.discard(ctx)
+    except (records.RecordsError, OSError) as exc:
+        err("warning: the job was cancelled, but its records were not written: %s" % exc)
     if ctx.as_json:
         emit_json(job)
     else:

@@ -121,7 +121,7 @@ def create_snapshot(
         # A snapshot taken with the setting off has no context, and an older
         # file left beside it would describe a diff that is no longer there.
         try:
-            os.unlink(workspace.surrounding_path)
+            ws.remove_file(workspace.surrounding_path)
         except OSError:
             pass
     units = _units_meta(workspace)
@@ -640,7 +640,7 @@ def _remove_stale_diff(workspace: ws.Workspace, reason: str) -> None:
     removal fails too.
     """
     try:
-        os.unlink(workspace.snapshot_path)
+        ws.remove_file(workspace.snapshot_path)
     except FileNotFoundError:
         pass
     except OSError as exc:
@@ -1340,7 +1340,7 @@ def write_design_snapshot(
         ws.write_text(workspace.snapshot_decisions_path, decisions_text)
         meta["decisions"] = workspace.relative(workspace.snapshot_decisions_path)
     elif os.path.exists(workspace.snapshot_decisions_path):
-        os.remove(workspace.snapshot_decisions_path)
+        ws.remove_file(workspace.snapshot_decisions_path)
     ws.write_json(workspace.snapshot_meta_path, meta)
     return meta
 

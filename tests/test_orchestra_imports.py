@@ -101,6 +101,10 @@ class TestEachModuleImportsAlone(unittest.TestCase):
             "acceptance",
             "stages_build",
             "stages_review",
+            # T3 PR 1: the records, their journal, and the intervention detection
+            "records",
+            "interventions",
+            "next_steps",
         ):
             self.assertIn("orchestra." + name, kept_modules())
 

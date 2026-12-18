@@ -50,10 +50,22 @@ import contextlib
 import hashlib
 import os
 import stat
+import sys
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import cast as cast_mod
-from . import home_state, pipeline, prompts, push_guard, review_fanout, stage_gate, units_merge, worktrees
+from . import (
+    home_state,
+    interventions,
+    pipeline,
+    prompts,
+    push_guard,
+    records,
+    review_fanout,
+    stage_gate,
+    units_merge,
+    worktrees,
+)
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import roles as roles_mod
@@ -354,13 +366,18 @@ def _entry(path: str) -> Optional[str]:
     return "%06o %d %d %s" % (own.st_mode, own.st_size, own.st_mtime_ns, home_state.file_sha256(path))
 
 
-def _walk(top: str, label: str, skip: Sequence[str] = ()) -> Dict[str, str]:
+def _walk(
+    top: str, label: str, skip: Sequence[str] = (), leave_out: Optional[Callable[[str], bool]] = None
+) -> Dict[str, str]:
     """``label/<relative>`` -> :func:`_entry` for ``top`` and everything below it, links not followed.
 
-    ``skip`` are absolute directories left out with all they hold.
+    ``skip`` are absolute directories left out with all they hold;
+    ``leave_out(path)`` says which files (or links) are left out.
     """
     own = _entry(top)
     if own is not None:
+        if leave_out is not None and leave_out(top):
+            return {}
         return {label: own}
     found: Dict[str, str] = {}
     skipped = {os.path.normcase(os.path.abspath(path)) for path in skip}
@@ -377,6 +394,8 @@ def _walk(top: str, label: str, skip: Sequence[str] = ()) -> Dict[str, str]:
         dirs[:] = kept
         for name in sorted(files):
             path = os.path.join(parent, name)
+            if leave_out is not None and leave_out(path):
+                continue
             relative = os.path.relpath(path, top).replace(os.sep, "/")
             found["%s/%s" % (label, relative)] = _entry(path) or "directory"
     return found
@@ -404,9 +423,15 @@ def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] =
     and the workspace container but for this workflow's directory, which the
     workflow digest covers. Git's ignore rules play no part: an ignored file
     is protected as much as a tracked one, and a file dirty before the run
-    is recorded as it is, so only a change during the run counts.
+    is recorded as it is, so only a change during the run counts. This
+    workflow's records head (``records.head_path``, under git's common
+    directory), its lock and its temporary files are never walked: the
+    foreground writes them while a run runs, and the chain check after the
+    run is what finds a role's edit to the head. Other workflows' heads
+    beside it are walked like any other protected file.
     """
     found: Dict[str, str] = {}
+    heads = _head_skip(workspace)
     tops: List[str] = []
     for top in (os.path.abspath(cwd), os.path.abspath(workspace.root)):
         if os.path.normcase(top) not in [os.path.normcase(t) for t in tops]:
@@ -423,13 +448,24 @@ def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] =
             if name.casefold() == ".git" and _entry(path) is None:
                 continue
             if _protected_top(name) or name.casefold() in _FOLDED_FILES:
-                found.update(_walk(path, "%s:%s" % (label, name)))
+                found.update(_walk(path, "%s:%s" % (label, name), leave_out=heads))
         for relative in PROTECTED_FILES:
-            found.update(_walk(os.path.join(top, *relative.split("/")), "%s:%s" % (label, relative)))
+            found.update(
+                _walk(os.path.join(top, *relative.split("/")), "%s:%s" % (label, relative), leave_out=heads)
+            )
     for index, directory in enumerate(hooks):
-        found.update(_walk(directory, "hooks%d" % index))
-    found.update(_walk(workspace.container, "container", skip=[workspace.dir]))
+        found.update(_walk(directory, "hooks%d" % index, leave_out=heads))
+    found.update(_walk(workspace.container, "container", skip=[workspace.dir], leave_out=heads))
     return found
+
+
+def _head_skip(workspace: ws.Workspace) -> Optional[Callable[[str], bool]]:
+    """Which files are this workflow's head and what is written beside it for it, when it has one."""
+    try:
+        head = records.head_path(workspace)
+    except records.RecordsError:
+        return None
+    return lambda path: records.is_head_file(head, path)
 
 
 def _own_job_files(
@@ -462,9 +498,13 @@ def workflow_digest(workspace: ws.Workspace, skip: Sequence[str] = ()) -> str:
 
     By content and type, not times. ``skip`` are absolute files left out:
     the files of the run's own job (and its batch's) and the test log,
-    which are written while the run runs.
+    which are written while the run runs. The record files
+    (``records.digest_skip``: ``next.json``, ``chain*.jsonl``,
+    ``interventions.jsonl``...) are always left out: the foreground writes
+    them while a run runs (``intervene``, ``jobs cancel``, ``jobs wait``), and
+    the chain guards them instead (:func:`guarded`'s check after the run).
     """
-    skipped = {os.path.normcase(os.path.abspath(path)) for path in skip}
+    skipped = {os.path.normcase(os.path.abspath(path)) for path in [*skip, *records.digest_skip(workspace)]}
     entries = _walk(workspace.dir, "workflow")
     digest = hashlib.sha256()
     for label in sorted(entries):
@@ -635,16 +675,27 @@ def record_scope_stop(
     kind: str,
     detail: Any,
     batch: Optional[str] = None,
+    stage: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Record a scope stop everywhere it is read, and stop the batch; makes no git call.
 
     The 2.0 home's ``stop.json`` first (a run can write ``state.json``, not
-    the home), then ``state["scope_stop"]`` -- left as it is when the run
+    the home), then the records' ``scope-stop`` (``interventions
+    .record_scope_stop``, de-duplicated by the stop's ``at``; ``stage`` is
+    its stage), then ``state["scope_stop"]`` -- left as it is when the run
     made ``state.json`` unreadable, which the home's record outlasts -- then,
     for a batch, its stop flag under its lock and a signal to each of its
     other jobs (``jobs.cancel``: no worktree is removed, nothing is merged).
     """
     entry = home_state.record_stop(store, kind, workspace.workflow, detail)
+    # The records' ``scope-stop``, next to the home's record (and to the
+    # segment rotation of a broken chain, which the check just made); one per
+    # stop, whichever process of a batch records it first (by its ``at``).
+    try:
+        interventions.record_scope_stop(workspace, kind, detail, entry.get("at"), stage)
+    except records.RecordsError as exc:
+        with contextlib.suppress(Exception):
+            sys.stderr.write("dev-orchestra: the scope-stop record was not written: %s\n" % exc)
     recorded = {"kind": kind, "detail": detail, "at": entry.get("at"), "pid": os.getpid()}
     with contextlib.suppress(OSError), ws.file_lock(workspace.state_path):
         data = ws.read_json(workspace.state_path, None)
@@ -737,7 +788,13 @@ def guarded(
         own = [*_own_job_files(workspace, batch, store, job), *skip]
         existed = set(_job_dir_names(workspace))
         before = _capture(workspace, cwd, links, own)
+        mark = records.chain_mark(workspace)
         value = run()
+        # First, and with no git: the records, which the workflow digest leaves out.
+        broken = chain_hit(workspace, mark)
+        if broken is not None:
+            entry = record_scope_stop(workspace, store, broken[0], broken[1], batch, stage)
+            return Guarded(value, entry, (), None, before.tree)
         # A batch's other jobs are started, claimed and finished while this one
         # runs: the files of theirs that were not there before are theirs, not a change.
         late = [p for p in _own_job_files(workspace, batch, store, job) if os.path.basename(p) not in existed]
@@ -752,8 +809,29 @@ def guarded(
             hit, changed, result_tree = _check(workspace, cwd, before, value, ignore, links, own)
             if hit is None:
                 return Guarded(value, None, changed, None, before.tree, result_tree)
-        entry = record_scope_stop(workspace, store, hit[0], hit[1], batch)
+        entry = record_scope_stop(workspace, store, hit[0], hit[1], batch, stage)
     return Guarded(value, entry, (), None, before.tree)
+
+
+def chain_hit(workspace: ws.Workspace, mark: Optional[records.Mark]) -> "Optional[tuple[str, Any]]":
+    """The records after a guarded run, under their lock and with no git: a ``protected`` hit, or None.
+
+    ``mark`` is the journal's last node as the run's capture noted it
+    (``records.chain_mark``). A record file, ``next.json`` or the head that
+    does not match the journal, or a journal that lost that node, is a scope
+    stop of kind ``protected`` with ``{chain: "broken", files}``; the segment
+    has been rotated by then (``records.chain_check``), so the next verify
+    records nothing more. A records lock still held past its wait is a stop
+    too: the records could not be checked. Without a usable head (no git
+    directory for it) there is nothing to check.
+    """
+    try:
+        found = records.chain_check(workspace, mark)
+    except records.RecordsBusy as exc:
+        return ("protected", {"chain": "unverified", "reason": str(exc)})
+    except records.RecordsError:
+        return None
+    return None if found is None else ("protected", found)
 
 
 def _job_dir_names(workspace: ws.Workspace) -> List[str]:

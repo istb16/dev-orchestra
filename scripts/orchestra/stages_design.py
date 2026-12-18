@@ -38,7 +38,17 @@ import os
 import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from . import WORKER_COMMAND, home_state, host, instructions, pipeline, review, stage_gate, stage_runner
+from . import (
+    WORKER_COMMAND,
+    home_state,
+    host,
+    instructions,
+    interventions,
+    pipeline,
+    review,
+    stage_gate,
+    stage_runner,
+)
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import config as config_mod
@@ -50,7 +60,7 @@ from . import workspace as ws
 from .console import emit_json, err, out
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
-from .stage_context import Context, cast_and_checked, cast_and_gate
+from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, redaction_refused
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
 from .worker import STAGE_FLAG
@@ -415,6 +425,9 @@ def questions_answer(
     if text is not None and not text.strip():
         err("--text is empty: record the human's own words")
         return EXIT_REFUSED
+    refused = redaction_refused(text)
+    if refused is not None:
+        return refused
     workspace = ctx.workspace
     kind = "option" if option is not None else ("text" if text is not None else "delegated")
     try:
@@ -424,6 +437,12 @@ def questions_answer(
     except questions_mod.QuestionError as exc:
         err(str(exc))
         return EXIT_REFUSED
+    mirror_approval(
+        ctx,
+        "questions_answer",
+        text if text is not None else option,
+        answer={"ids": [str(i) for i in ids], "kind": kind, "revise": bool(revise)},
+    )
     for question in answered:
         out("%s: %s" % (question["id"], question["answer"]["text"]))
     still_open = questions_mod.open_ids(questions_mod.read(workspace.read_state()))
@@ -840,6 +859,9 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
     if isinstance(cast, int):
         return cast
+    refused = redaction_refused(note)
+    if refused is not None:
+        return refused
     workspace, loaded, store = ctx.workspace, ctx.loaded, _store(ctx)
     plan_text, digest = approval_mod.read_plan(workspace)
     data = _design_data(workspace)
@@ -881,6 +903,14 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     except home_state.HomeStateError as exc:
         err("not recording an approval: its digest could not be pinned in the 2.0 home (%s)" % exc)
         return EXIT_REFUSED
+    has_decisions = os.path.isfile(workspace.decisions_path)
+    mirror_approval(
+        ctx,
+        "design_approve",
+        note,
+        plan_sha256=digest or None,
+        decisions_sha256=home_state.file_sha256(workspace.decisions_path) if has_decisions else None,
+    )
     plan_relative = workspace.relative(workspace.plan_path)
     if ctx.as_json:
         emit_json(dict(entry, workflow=workspace.workflow))
@@ -986,15 +1016,20 @@ def detach_stage(ctx: Context, stage: str, args: Dict[str, Any]) -> int:
         jobs_mod.JOB_FILE,
     ]
     prompt = json.dumps({"stage": stage, "args": dict(args)}, sort_keys=True)
+    # The job id is made first, so the foreground's ``next.json`` can name it
+    # once the job has started -- and only then (T3 plan, section 1).
+    interventions.note_detached(ctx, "")
     try:
         job_stage = pipeline.by_command(stage).job
-        job = jobs_mod.start(ctx.workspace, job_stage, argv, prompt=prompt, record=record)
+        job_id = jobs_mod.new_job_id(job_stage)
+        job = jobs_mod.start(ctx.workspace, job_stage, argv, prompt=prompt, record=record, job_id=job_id)
     except ValueError as exc:
         err(str(exc))
         return EXIT_REFUSED
     if job.get("status") == "failed":
         err("the stage worker could not be started: %s" % job.get("error"))
         return EXIT_FAILED
+    interventions.note_detached(ctx, job_id)
     if ctx.as_json:
         emit_json(job)
     else:

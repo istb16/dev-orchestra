@@ -34,7 +34,17 @@ from test_design_review import PLAN, DesignReviewCase
 from test_review_pre_existing import REPORT
 from test_stages_review import FINDING, ReviewCase
 
-from orchestra import commands, instructions, prompts, review, review_consolidation, review_fanout
+from orchestra import (
+    commands,
+    instructions,
+    interventions,
+    next_steps,
+    prompts,
+    records,
+    review,
+    review_consolidation,
+    review_fanout,
+)
 from orchestra import config as config_mod
 from orchestra import ledger as ledger_mod
 from orchestra import optimization as opt_mod
@@ -179,6 +189,39 @@ class PipelineCase(ReviewCase):
     def book(self) -> ledger_mod.Ledger:
         return ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
 
+    def implemented(self, stage: str = "implementer") -> None:
+        """The writing run's event, as ``implement`` (or ``fix``) leaves it: journaled, ``test`` proposed.
+
+        The fixture stands for a command the CLI ran, so the records see it as
+        one (T3): its write goes through the journal's hook, and ``next.json``
+        is the one that command's ``conclude`` would write.
+        """
+        records.install()
+        try:
+            super().implemented(stage)
+        finally:
+            records.uninstall()
+        issued = {
+            "command": "fix" if stage == "review_fixer" else "implement",
+            "args": {},
+            "exit": 0,
+            "job": None,
+            "session_id": None,
+            "fallback": None,
+        }
+        workspace = self.workspace()
+        with records.locked(workspace) as held:
+            held.commit(
+                next_record=interventions.next_record(workspace, issued, next_steps.propose({}, issued))
+            )
+
+    def assert_no_interventions(self) -> None:
+        """The path followed every proposal (T3 P10): ``interventions.jsonl`` holds nothing."""
+        path = self.workspace().interventions_path
+        lines = ws.read_text(path).splitlines() if os.path.exists(path) else []
+        self.assertEqual(lines, [])
+        self.assertEqual(self.status()["records"]["interventions"]["total"], 0)
+
 
 # --------------------------------------------------------------------------- the tested tree
 
@@ -259,6 +302,7 @@ class TestTheReviewPipeline(PipelineCase):
         self.assertIn(self.finding_ids()[0], prompt)
         self.assertIn("print the right word", prompt)
         self.assertIn("Fix it as it says.", prompt)
+        self.assert_no_interventions()
 
     def test_an_ordinary_round_is_complete(self):
         self.change()
@@ -459,6 +503,7 @@ class TestTheLastRoundsFix(PipelineCase):
         code, out, err = run_cli("accept", "--note", "Accepted after the final fix.")
         self.assertEqual(code, 0, out + err)
         self.assertIn("re-tested, not re-reviewed", err)
+        self.assert_no_interventions()
 
     def test_a_re_test_without_a_fix_is_still_owed_the_fix(self):
         self.last_round()
@@ -546,7 +591,9 @@ class TestTheSpareWholeChangeRound(PipelineCase):
         self.triage_all()
         self.fix(FIXED % 1)
         self.round_ok(LOW_FINDING)
-        self.triage_all()
+        # Round 2's Low is the finding round 1 accepted, kept with its triage:
+        # `fix` is what comes next, and triaging it again would be off the path.
+        self.assertEqual([f["triage"] for f in self.report()["findings"]], ["accepted"])
         self.fix(FIXED % 2)
         self.run_tests()
 
@@ -559,6 +606,7 @@ class TestTheSpareWholeChangeRound(PipelineCase):
         self.assertIn("whole change (review.whole_change_recheck)", err)
         event = self.events("review")[-1]
         self.assertEqual((event["iteration"], event["scope"]), (3, "whole"))
+        self.assert_no_interventions()
 
     def test_no_spare_round_with_the_recheck_off(self):
         self.two_rounds(whole_change_recheck=False)
@@ -591,6 +639,7 @@ class TestTheSpareWholeChangeRound(PipelineCase):
         self.assertEqual(self.final_pass(), "done")
         code, out, err = run_cli("accept", "--note", "Accepted: only Lows were left, and they are fixed.")
         self.assertEqual(code, 0, out + err)
+        self.assert_no_interventions()
 
     def test_a_clean_whole_change_round_with_nothing_accepted_owes_nothing(self):
         self.settings(code={"max_iterations": 1}, whole_change_recheck=True)

@@ -25,6 +25,18 @@ authors can find it.
   The writing runs and `test` are guarded, and a change outside their scope is
   a scope stop (exit 10). The skill `skills/dev-orchestra2/SKILL.md` drives
   them, for development only; CONTRIBUTING says how to try it.
+- **2.0 records what each command proposes next and counts the manual
+  interventions** (#463). Every command that changes a workflow writes
+  `next.json`, the commands it expects next, which `status` shows as `next`.
+  A command off that path, the same command again after a failure, `jobs
+  cancel`, a `jobs wait` that runs out, an edit made by hand to a file the CLI
+  wrote, and a scope stop are each recorded in `interventions.jsonl`. The new
+  `intervene --kind K --reason TEXT` records a hand action the CLI cannot see,
+  and is not refused under a scope stop. The human gates are mirrored in
+  `approvals.jsonl`. Every write to these records is chained in `chain.jsonl`,
+  whose head is kept in git's directory, so an edit to them is found; a role
+  that touches them during a guarded run is a scope stop. The records are
+  advisory: the host can still rewrite them.
 
 ## [1.6.0] - 2026-12-08
 

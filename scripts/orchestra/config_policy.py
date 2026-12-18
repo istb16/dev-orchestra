@@ -511,7 +511,7 @@ class Ignored(NamedTuple):
 def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
     """One entry per setting the project file makes that only the global config may.
 
-    ``config.trusted_project_layer`` has already left them out, a
+    ``config.vetted_project_layer`` has already left them out, a
     ``workspace.dir`` a link takes out of the repository where the workspace
     is resolved in ``loaded.root``; this says so, in the same repository,
     with what is in force instead and the command that would set it.
