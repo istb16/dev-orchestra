@@ -46,7 +46,7 @@ from . import workspace as ws
 from .console import emit_json, err, out
 from .providers import MODE_REVIEW
 from .review_decisions import render_code_decisions
-from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, secret_refused
+from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, redaction_refused
 from .stage_context import store_of as _store
 from .stages_design import detach_stage
 
@@ -354,7 +354,7 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
     if not isinstance(view, stage_gate.AcceptView):  # evaluate's accept row returns one
         err("the gate returned nothing to accept")
         return EXIT_REFUSED
-    refused = secret_refused(note)
+    refused = redaction_refused(note)
     if refused is not None:
         return refused
     workspace, store = ctx.workspace, _store(ctx)

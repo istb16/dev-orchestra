@@ -97,8 +97,8 @@ from .stage_context import (
     cast_and_gate,
     mirror_approval,
     observe_records,
+    redaction_refused,
     refused_by_gate,
-    secret_refused,
 )
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
@@ -340,7 +340,7 @@ def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
     refusal = stage_gate.check("stop_clear", workspace, None, ctx.loaded, store, {"note": note}, env)
     if refusal:
         return refused_by_gate(ctx, _refuse(refusal))
-    refused = secret_refused(note)
+    refused = redaction_refused(note)
     if refused is not None:
         return refused
     cleared = home_state.read_stop(store)

@@ -183,14 +183,14 @@ def observe_records(ctx: Context) -> Optional[int]:
     return None
 
 
-def secret_refused(text: Optional[str]) -> Optional[int]:
+def redaction_refused(text: Optional[str]) -> Optional[int]:
     """Exit 2, said, when the human's ``text`` would be stored with a secret in it; None otherwise.
 
     For ``--note`` on every human gate and ``questions answer --text``: the
     words are kept verbatim (``approvals.jsonl``, ``state.json``), so one that
     ``ws.redact`` would mask is refused rather than stored.
     """
-    refusal = records.secret_refusal(text if isinstance(text, str) else None)
+    refusal = records.redaction_refusal(text if isinstance(text, str) else None)
     if not refusal:
         return None
     err(refusal)

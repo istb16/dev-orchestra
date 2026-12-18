@@ -636,7 +636,7 @@ def check_reason(text: Optional[str]) -> str:
         raise InterventionError("a reason is required: say in one line what was done by hand")
     if "\n" in value or "\r" in value:
         raise InterventionError("the reason must be one line")
-    refusal = records.secret_refusal(value)
+    refusal = records.redaction_refusal(value)
     if refusal:
         raise InterventionError(refusal)
     return value
@@ -670,7 +670,7 @@ def approval_record(
     ``design_approve`` and ``accept``; null, with ``gate_basis`` saying so,
     for ``stop_clear`` and ``questions_answer``. ``text`` (the note, or the
     answer's text) is stored verbatim: the caller has refused one holding a
-    secret (``records.secret_refusal``).
+    secret (``records.redaction_refusal``).
     """
     if gate not in GATE_RECORDS:
         raise ValueError("unknown gate %r" % gate)

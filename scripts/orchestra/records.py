@@ -47,7 +47,7 @@ with :class:`Held` (``verify``, ``read_next``, ``commit``), :func:`verify`
 with ``dry_run`` for the read-only commands, :func:`chain_mark` and
 :func:`chain_check` for a guarded run, :func:`fallback`,
 :data:`RECORD_FILES` and :func:`digest_skip` for the guarded digest, and
-:func:`secret_refusal` / :func:`redact_value`.
+:func:`redaction_refusal` / :func:`redact_value`.
 """
 
 from __future__ import annotations
@@ -87,7 +87,7 @@ LOCK_MAX_WAIT = 120.0
 ARTIFACT_EDIT = "artifact-edit"
 
 #: Said when free text the human gives would be stored with a secret in it.
-SECRET_REFUSAL = "this looks like it holds a secret; ask the human to restate it"
+REDACTION_REFUSAL = "this looks like it holds a secret; ask the human to restate it"
 
 
 class RecordsError(RuntimeError):
@@ -138,8 +138,8 @@ def _file_sha(path: str) -> Optional[str]:
     return None if data is None else sha256_bytes(data)
 
 
-def secret_refusal(text: Optional[str]) -> str:
-    """:data:`SECRET_REFUSAL` when ``ws.redact`` would change ``text``; "" when it may be stored verbatim.
+def redaction_refusal(text: Optional[str]) -> str:
+    """:data:`REDACTION_REFUSAL` when ``ws.redact`` would change ``text``; "" when it may be stored verbatim.
 
     For ``--note``, ``questions answer --text`` and ``intervene --reason``:
     the human's words are stored as they are, so one that holds a secret is
@@ -147,7 +147,7 @@ def secret_refusal(text: Optional[str]) -> str:
     """
     if not text:
         return ""
-    return "" if ws.redact(text) == text else SECRET_REFUSAL
+    return "" if ws.redact(text) == text else REDACTION_REFUSAL
 
 
 def redact_value(value: Any) -> Any:
@@ -273,7 +273,7 @@ def is_head_file(head: str, path: str) -> bool:
 
 
 def _holder_of(lock_path: str) -> str:
-    """The pid in the lock's token (``<pid>:<uuid>``), or ""."""
+    """The pid in the lock's stamp (``<pid>:<uuid>``), or ""."""
     data = _read_bytes(lock_path) or b""
     text = data[:64].decode("ascii", errors="replace")
     pid = text.split(":", 1)[0]

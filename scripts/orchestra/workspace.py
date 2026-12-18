@@ -1074,7 +1074,7 @@ class file_lock:  # lowercase: it is used as a context manager, not a value
 
 
 #: The byte :class:`owned_lock` locks on Windows (``msvcrt``; ``fcntl`` on
-#: POSIX, each imported where it is used): past the token, whose
+#: POSIX, each imported where it is used): past the stamp, whose
 #: read a lock on its bytes would refuse there.
 _LOCK_BYTE = 1 << 20
 
@@ -1116,7 +1116,7 @@ class owned_lock:  # lowercase: it is used as a context manager, not a value
 
     The file at ``<path>.lock`` is never removed: a waiter holding it open
     would lock a file no longer at that name, beside the next holder. Each
-    holder writes its token (``<pid>:<uuid>``) into it, for who holds it and
+    holder writes its stamp (``<pid>:<uuid>``) into it, for who holds it and
     so a wait sees the lock change hands. As with :class:`file_lock`, the
     wait is ``timeout`` per holder and ``max_wait`` in all; past it
     ``acquired`` stays False, and the caller decides.
@@ -1127,12 +1127,12 @@ class owned_lock:  # lowercase: it is used as a context manager, not a value
         self.timeout = timeout
         self.max_wait = max_wait
         self.acquired = False
-        #: The token this holder wrote, once acquired.
-        self.token = ""
+        #: The stamp (``<pid>:<uuid>``) this holder wrote, once acquired.
+        self.stamp = ""
         self._descriptor: Optional[int] = None
 
     def _holder(self) -> str:
-        """The token of the last holder, or "" when it cannot be read."""
+        """The stamp of the last holder, or "" when it cannot be read."""
         try:
             return _read_shared(self.path)[:64]
         except (OSError, UnicodeDecodeError):
@@ -1165,14 +1165,14 @@ class owned_lock:  # lowercase: it is used as a context manager, not a value
                     return self
                 time.sleep(0.05)
         self.acquired = True
-        self.token = "%d:%s" % (os.getpid(), uuid.uuid4().hex)
-        data = self.token.encode("ascii")
+        self.stamp = "%d:%s" % (os.getpid(), uuid.uuid4().hex)
+        data = self.stamp.encode("ascii")
         try:
             os.lseek(self._descriptor, 0, os.SEEK_SET)
             os.write(self._descriptor, data)
             os.ftruncate(self._descriptor, len(data))
         except OSError:
-            pass  # the token only says who holds it; the lock is held without it
+            pass  # the stamp only says who holds it; the lock is held without it
         return self
 
     def _close(self) -> None:

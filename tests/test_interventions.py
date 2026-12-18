@@ -453,7 +453,7 @@ class TestRecorders(InterventionsCase):
                     interventions.intervene(self.ctx, sub_kind, reason)
         with self.assertRaises(interventions.InterventionError) as caught:
             interventions.intervene(self.ctx, "other", "pasted %s" % TOKEN)
-        self.assertEqual(str(caught.exception), records.SECRET_REFUSAL)
+        self.assertEqual(str(caught.exception), records.REDACTION_REFUSAL)
         self.assertEqual(self.found(), [])
 
 

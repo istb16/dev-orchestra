@@ -60,7 +60,7 @@ from . import workspace as ws
 from .console import emit_json, err, out
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
-from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, secret_refused
+from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, redaction_refused
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
 from .worker import STAGE_FLAG
@@ -425,7 +425,7 @@ def questions_answer(
     if text is not None and not text.strip():
         err("--text is empty: record the human's own words")
         return EXIT_REFUSED
-    refused = secret_refused(text)
+    refused = redaction_refused(text)
     if refused is not None:
         return refused
     workspace = ctx.workspace
@@ -859,7 +859,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
     if isinstance(cast, int):
         return cast
-    refused = secret_refused(note)
+    refused = redaction_refused(note)
     if refused is not None:
         return refused
     workspace, loaded, store = ctx.workspace, ctx.loaded, _store(ctx)

@@ -505,9 +505,9 @@ class TestHeadAndLock(RecordsCase):
         with mock.patch.object(ws, "_read_shared", side_effect=OSError("sharing violation")):
             with ws.owned_lock(os.path.join(self.tmp, "x")) as lock:
                 self.assertTrue(lock.acquired)
-                self.assertTrue(lock.token.startswith("%d:" % os.getpid()))
+                self.assertTrue(lock.stamp.startswith("%d:" % os.getpid()))
         with open(lock.path, encoding="ascii") as handle:
-            self.assertEqual(handle.read(), lock.token)
+            self.assertEqual(handle.read(), lock.stamp)
         with ws.owned_lock(os.path.join(self.tmp, "x"), timeout=0.1, max_wait=0.2) as again:
             self.assertTrue(again.acquired)
 
@@ -564,8 +564,8 @@ class TestTrackedRule(unittest.TestCase):
     def test_redaction_helpers(self):
         """N10 (helpers): text ``ws.redact`` would mask is refused; ``args`` are stored redacted."""
         token = "ghp_" + "a" * 30
-        self.assertEqual(records.secret_refusal("token %s" % token), records.SECRET_REFUSAL)
-        self.assertEqual(records.secret_refusal("Approved: wrap keeps long words whole."), "")
+        self.assertEqual(records.redaction_refusal("token %s" % token), records.REDACTION_REFUSAL)
+        self.assertEqual(records.redaction_refusal("Approved: wrap keeps long words whole."), "")
         self.assertEqual(records.redact_value({"ids": ["F1", token]}), {"ids": ["F1", "[redacted]"]})
 
 
