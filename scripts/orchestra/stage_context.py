@@ -21,7 +21,15 @@ from .console import err
 
 
 class ContextError(Exception):
-    """The command has no workflow to run in: a configuration, a home or a workflow id refused."""
+    """The command has no workflow to run in: a configuration, a home or a workflow id refused.
+
+    ``check`` names which: ``config``, ``home``, ``workflow`` or ``repository``
+    (``doctor`` reports the failure under it).
+    """
+
+    def __init__(self, message: str, check: str = "config") -> None:
+        super().__init__(message)
+        self.check = check
 
 
 class Context(NamedTuple):
@@ -61,15 +69,17 @@ def open_context(
             workflow = workflow_mod.ensure(where, requested)
         else:
             workflow, _origin = workflow_mod.resolve(where, requested)
-    except (config_mod.ConfigError, workflow_mod.WorkflowError) as exc:
-        raise ContextError(str(exc)) from None
+    except config_mod.ConfigError as exc:
+        raise ContextError(str(exc), "config") from None
+    except workflow_mod.WorkflowError as exc:
+        raise ContextError(str(exc), "workflow") from None
     workspace = ws.Workspace(root, where, workflow)
     store: Optional[home_state.Store] = None
     try:
         store = home_state.open_store(root)
     except home_state.HomeStateError as exc:
         if need_store:
-            raise ContextError(str(exc)) from None
+            raise ContextError(str(exc), "home") from None
     return Context(root, loaded, workspace, store, as_json)
 
 
@@ -87,20 +97,22 @@ def open_context_without_git(
     """
     top = config_paths.repository_root(start)
     if top is None:
-        raise ContextError("no repository here: no .git entry above %s" % start)
+        raise ContextError("no repository here: no .git entry above %s" % start, "repository")
     try:
         loaded = config_mod.load(start, validate_result=False)
         loaded._root = top  # the top found on the filesystem, so `root` asks git nothing
         where = loaded.workspace_dir(top)
         workflow, _origin = workflow_mod.resolve(where, requested)
-    except (config_mod.ConfigError, workflow_mod.WorkflowError) as exc:
-        raise ContextError(str(exc)) from None
+    except config_mod.ConfigError as exc:
+        raise ContextError(str(exc), "config") from None
+    except workflow_mod.WorkflowError as exc:
+        raise ContextError(str(exc), "workflow") from None
     store: Optional[home_state.Store] = None
     try:
         store = home_state.open_store(top)
     except home_state.HomeStateError as exc:
         if need_store:
-            raise ContextError(str(exc)) from None
+            raise ContextError(str(exc), "home") from None
     return Context(top, loaded, ws.Workspace(top, where, workflow), store, as_json)
 
 
@@ -136,7 +148,7 @@ def stop_before_git(start: str, requested: str = "") -> Optional[stage_gate.Refu
 def store_of(ctx: Context) -> home_state.Store:
     """The context's store; a stage command's context always has one."""
     if ctx.store is None:  # open_context(need_store=True) never leaves it so
-        raise ContextError("the 2.0 home cannot be opened")
+        raise ContextError("the 2.0 home cannot be opened", "home")
     return ctx.store
 
 

@@ -50,7 +50,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from . import workspace as ws
-from .config_common import is_valid_reviewer_id
+from .config_common import is_valid_id
 
 #: Environment variable a caller sets to name the workflow itself. 2.0's own
 #: name: 1.x's ``DEV_ORCHESTRA_WORKFLOW``, set for 1.x, must not steer 2.0.
@@ -219,7 +219,7 @@ def parse_task(value: str) -> str:
     text = (value or "").strip()
     if text.startswith("#"):
         text = text[1:]
-    if not is_valid_reviewer_id(text):  # the same id pattern as a reviewer's
+    if not is_valid_id(text):
         raise WorkflowError(
             "invalid task id %r: use the issue number, or lower-case letters, digits, dot, dash or underscore"
             % value
@@ -261,7 +261,7 @@ def read_task(directory: str, workflow: str) -> Tuple[str, Dict[str, Any], str]:
     task = found.get("task")
     if task == own:
         return own, found, ""
-    if not isinstance(task, str) or not is_valid_reviewer_id(task):  # the same id pattern as a reviewer's
+    if not isinstance(task, str) or not is_valid_id(task):
         return own, found, "%s names an invalid task %r; read as %s" % (TASK_FILE, task, own)
     return task, found, ""
 

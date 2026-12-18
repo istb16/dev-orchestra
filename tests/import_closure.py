@@ -121,6 +121,7 @@ ADDED: Tuple[str, ...] = (
     "next_steps",
     # T3 PR 2: the measures per task, ``doctor``'s checks, and the reviewer
     # scorecard copied out of 1.x's ``optimization_report`` and its renderer.
+    "tasks",
     "metrics",
     "health",
     "scorecard",

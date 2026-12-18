@@ -13,10 +13,12 @@ import contextlib
 import json
 import os
 from typing import Iterator
+from unittest import mock
 
 from helpers import CliCase, git_shim, run_cli
 
-from orchestra import health, home_state, metrics, records, stage_runner
+from orchestra import claude_hooks, health, home_state, metrics, records, stage_runner
+from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
 
 
@@ -101,6 +103,59 @@ class TestDoctor(DoctorCase):
         self.write(".dev-orchestra.yaml", "[1]\n")
         out = self.doctor(1)
         self.assertIn("problem config:", out)
+
+    def test_a_configuration_that_does_not_load_says_so_in_json(self):
+        self.write(".dev-orchestra.yaml", "[1]\n")
+        code, out, err = run_cli("doctor", "--json")
+        self.assertEqual(code, 1, err)
+        data = json.loads(out)
+        self.assertEqual((data["ok"], data["problems"] >= 1), (False, True))
+        self.assertEqual({line["check"] for line in data["checks"]}, {"config"})
+        self.assertEqual({line["level"] for line in data["checks"]}, {"problem"})
+
+    def test_a_refused_workflow_id_is_reported_under_workflow_not_config(self):
+        code, out, err = run_cli("doctor", "--workflow", "../x", "--json")
+        self.assertEqual(code, 1, err)
+        data = json.loads(out)
+        self.assertEqual((data["ok"], data["problems"]), (False, 1))
+        shown = [(line["check"], line["level"]) for line in data["checks"]]
+        self.assertEqual(shown, [("workflow", "problem")])
+        code, out, err = run_cli("doctor", "--workflow", "../x")
+        self.assertEqual(code, 1, err)
+        self.assertIn("problem workflow:", out)
+        self.assertIn("doctor: 1 problem", out)
+
+    def test_stale_hooks_are_a_problem(self):
+        for state in (claude_hooks.STATUS_STALE, claude_hooks.STATUS_UNREADABLE):
+            reported = {"status": state}
+            with self.subTest(state=state), mock.patch.object(claude_hooks, "status", return_value=reported):
+                out = self.doctor(1)
+                self.assertIn("problem hooks: the reply-language hooks are %s:" % state, out)
+                self.assertIn("run `hooks install`", out)
+
+    def test_a_reanchored_chain_is_a_note(self):
+        every = {self.workspace().workflow: {"reanchored": True, "verified": True}}
+        with mock.patch.object(metrics, "records_of", return_value=every):
+            out = self.doctor(0)
+        self.assertIn("note    workflow %s: the chain was re-anchored" % self.workspace().workflow, out)
+
+    def test_a_task_link_that_was_refused_is_a_problem(self):
+        directory = self.workspace().dir
+        link = ws.read_json(workflow_mod.task_path(directory), {})
+        ws.write_json(workflow_mod.task_path(directory), dict(link, task="A"))
+        out = self.doctor(1)
+        self.assertIn("names an invalid task", out)
+
+    def test_no_main_is_a_note(self):
+        out = self.doctor(0)
+        self.assertIn("note    merged: no main found", out)
+
+    def test_control_characters_of_a_record_are_not_sent_to_the_terminal(self):
+        every = {self.workspace().workflow: {"error": "bad \x1b[2J line\nforged"}}
+        with mock.patch.object(metrics, "records_of", return_value=every):
+            out = self.doctor(1)
+        self.assertNotIn("\x1b", out)
+        self.assertIn("bad \\x1b[2J line\\x0aforged", out)
 
 
 class TestDoctorUnderAStop(DoctorCase):

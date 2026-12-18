@@ -116,6 +116,12 @@ class TestTheEvidence(unittest.TestCase):
                 range_shas = SHORT.findall(doc["Introducing range"].replace("^..", "` `"))
                 self.assertEqual(range_shas, [row["introducing_merge"][:10]] * 2)
                 self.assertEqual(doc["Fix PR"], row["fix_pr"])
+                self.assertEqual(doc["Location (at the fix's parent)"], "`%s`" % row["location"])
+
+    def test_a_followed_row_names_the_file_the_code_first_lived_in(self):
+        for row in self.evidence:
+            with self.subTest(row=row["id"]):
+                self.assertEqual(bool(row["followed_from"]), row["method"] == "log -L")
 
     def test_each_fix_pr_has_one_merge(self):
         merges: Dict[str, set] = {}

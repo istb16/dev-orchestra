@@ -46,9 +46,12 @@ From local git only, with the PR texts of the fix and introducing PRs:
   with the first release tag that contains it (`git tag --contains`).
 
 Every sha is recorded in full in `baseline-1.6.0-evidence.tsv`: the blamed
-commit with its subject line, the introducing merge, and the fix merge.
+commit with its subject line, the introducing merge, the fix merge, the
+`location`, and (for `log -L`) the file the code first lived in
+(`followed_from`).
 `tests/test_baseline_doc.py` checks that this document and the file agree;
-`scripts/check_baseline.py` checks the ancestry against the tags (CI, job
+`scripts/check_baseline.py` checks the ancestry against the tags and that
+`git blame` of the location names the blamed commit (CI, job
 `port-accounting`).
 
 Where git disagrees with the issue's attribution, the row follows git and

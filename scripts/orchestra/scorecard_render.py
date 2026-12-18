@@ -295,3 +295,7 @@ def _scorecard_rows(scorecard: Dict[str, Any]) -> List[str]:
     lines.append("  %s; %s" % (cost, _scorecard_per_accepted(total)))
     lines.extend(_SCORECARD_TOTAL.splitlines())
     return lines
+
+
+#: The name other modules call (``metrics``); the body above is the copied one.
+rows = _scorecard_rows

@@ -396,24 +396,31 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
     if stopped and command not in STOP_EXEMPT:
         return stage_context.refuse(stopped)
 
-    read_only = command in ("status", "jobs", "report", "doctor") or (
+    # These run where the home cannot be opened. Not all of them are read-only:
+    # ``report`` and ``doctor`` write the home's merged cache when they have one
+    # (and say so when they could not).
+    store_optional = command in ("status", "jobs", "report", "doctor") or (
         command == "questions" and args.questions_command == "show"
     )
     try:
         if stopped:
             ctx = stage_context.open_context_without_git(
-                cwd, _workflow(args), as_json=as_json, need_store=not read_only
+                cwd, _workflow(args), as_json=as_json, need_store=not store_optional
             )
         else:
             ctx = stage_context.open_context(
-                cwd, _workflow(args), as_json=as_json, create=command == "start", need_store=not read_only
+                cwd,
+                _workflow(args),
+                as_json=as_json,
+                create=command == "start",
+                need_store=not store_optional,
             )
     except stage_context.ContextError as exc:
         if command == "doctor":
             # lazy: only ``doctor`` loads its checks
             from . import health
 
-            return health.doctor_without_context(str(exc), as_json)
+            return health.doctor_without_context(str(exc), as_json, exc.check)
         err(str(exc))
         return EXIT_REFUSED
     invocation = interventions.invocation(command_name(args), _key_args(args), _option_strings(argv, args))

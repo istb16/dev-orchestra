@@ -18,11 +18,12 @@ import types
 import unittest
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional
+from unittest import mock
 
 from helpers import TEST_WORKFLOW, CliCase, IsolatedCase, has_git, run_cli
 
 from orchestra import acceptance as acceptance_mod
-from orchestra import home_state, metrics, review_consolidation
+from orchestra import config_common, home_state, metrics, review_consolidation
 from orchestra import scorecard as scorecard_mod
 from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
@@ -377,6 +378,222 @@ class TestTheTaskLink(MetricsCase):
         self.assertEqual([entry["task"] for entry in self.report(task="#1")["tasks"]], ["1"])
 
 
+class TestTheFigures(MetricsCase):
+    """The Epic's two target figures with real numbers: cost per issue, interventions per accepted task."""
+
+    def merge_task(self, task: str, events: List[Dict[str, Any]], path: str, at: str) -> ws.Workspace:
+        """A workflow of ``task`` whose accepted change (``path`` edited) is committed to main at ``at``."""
+        workspace = self.workflow("wf-" + task, task=task, events=events)
+        self.write(path, "two %s\n" % task)
+        self.accept(workspace)
+        self.commit_at(at, "task " + task)
+        return workspace
+
+    def test_the_mean_counts_merged_tasks_only_and_a_floor_is_said(self):
+        self.merge_task(
+            "1",
+            [run_event("architect", stamp(1), 2.0), run_event("implementer", stamp(2), 4.0)],
+            "app.py",
+            stamp(3),
+        )
+        self.merge_task(
+            "2",
+            [run_event("architect", stamp(4), 3.0), run_event("implementer", stamp(5), None)],
+            "lib.py",
+            stamp(6),
+        )
+        # Accepted, not on main, and dear: it is not in the mean.
+        unmerged = self.workflow("wf-3", task="3", events=[run_event("architect", stamp(7), 100.0)])
+        self.write("c.py", "x\n")
+        self.accept(unmerged)
+        report = self.report()
+        cost = report["cost_per_issue"]
+        self.assertEqual(cost["merged_tasks"], 2)
+        self.assertAlmostEqual(cost["mean_usd"], 4.5)
+        self.assertEqual((cost["within_target"], cost["floor"], cost["target_usd"]), (True, True, 6.45))
+        labels = {task["task"]: task["cost_label"] for task in report["tasks"]}
+        self.assertEqual(labels, {"1": "complete", "2": "floor", "3": "complete"})
+        text = "\n".join(metrics.render(report))
+        self.assertIn("Cost per issue through merge: 2 merged tasks, mean $4.50, a floor", text)
+
+    def within_target(self, cost: float) -> Any:
+        self.merge_task("1", [run_event("architect", stamp(1), cost)], "app.py", stamp(2))
+        found = self.report()["cost_per_issue"]
+        self.assertAlmostEqual(found["mean_usd"], cost)
+        return found["within_target"]
+
+    def test_the_target_itself_is_within(self):
+        self.assertIs(self.within_target(6.45), True)
+
+    def test_a_mean_above_the_target_is_not_within(self):
+        self.assertIs(self.within_target(6.46), False)
+
+    def test_interventions_per_accepted_task_and_by_kind(self):
+        self.merge_task("1", [run_event("architect", stamp(1), 1.0)], "app.py", stamp(2))
+        self.workflow("wf-b", task="1", kind=workflow_mod.TASK_POST_ACCEPTANCE)
+        unmerged = self.workflow("wf-c", task="2")
+        self.write("lib.py", "two\n")
+        self.accept(unmerged)
+        self.workflow("wf-d", task="3")  # running: not accepted, so not in the divisor
+        seen = {
+            "wf-1": {"interventions": {"by_kind": {"hand-git": 2}}, "verified": True},
+            "wf-b": {"interventions": {"by_kind": {"hand-git": 1, "other": 1}}, "verified": True},
+            "wf-c": {"interventions": {"by_kind": {"hand-edit-code": 3}}, "verified": True},
+            "wf-d": {"interventions": {"by_kind": {"other": 4}}, "verified": True},
+        }
+        with mock.patch.object(metrics, "records_of", return_value=seen):
+            report = self.report()
+        by_task = {task["task"]: task for task in report["tasks"]}
+        self.assertEqual(by_task["1"]["interventions"], {"total": 4, "by_kind": {"hand-git": 3, "other": 1}})
+        self.assertEqual(by_task["2"]["interventions"]["total"], 3)
+        self.assertEqual(by_task["3"]["state"], metrics.RUNNING)
+        per = report["interventions"]
+        self.assertEqual((per["accepted_tasks"], per["total"], per["per_task"]), (2, 7, 3.5))
+        self.assertEqual(per["by_kind"], {"hand-git": 1.5, "other": 0.5, "hand-edit-code": 1.5})
+        text = "\n".join(metrics.render(report))
+        self.assertIn("Manual interventions per accepted task: 3.50 (7 over 2)", text)
+
+    def not_verified(self, seen: Dict[str, Any]) -> None:
+        self.workflow("wf-a")
+        with mock.patch.object(metrics, "records_of", return_value={"wf-a": seen}):
+            report = self.report()
+        self.assertIs(report["tasks"][0]["interventions_verified"], False)
+        self.assertIn("(records not verified)", "\n".join(metrics.render(report)))
+
+    def test_a_reanchored_chain_is_not_verified(self):
+        self.not_verified({"verified": True, "reanchored": True})
+
+    def test_a_broken_chain_is_not_verified(self):
+        self.not_verified({"verified": False, "broken": {"reason": "x"}})
+
+
+class TestTheEdges(MetricsCase):
+    """The cache, the window and the search at their edges."""
+
+    def commit_task(self, events: Optional[List[Dict[str, Any]]] = None, at: str = "") -> str:
+        workspace = self.workflow("wf-a", events=events)
+        self.write("app.py", "two\n")
+        self.accept(workspace, at=at)
+        return self.commit_at(stamp(4), "the task")
+
+    def test_a_cached_finding_for_another_tree_is_not_trusted(self):
+        workspace = self.workflow("wf-a")
+        self.write("app.py", "two\n")
+        self.accept(workspace)
+        store = home_state.open_store(self.project)
+        found = {"merged": True, "sha": self.base, "at": stamp(1), "tree": "f" * 40}
+        found["source"] = metrics.SOURCE_REFLOG
+        metrics.write_cache(store, "1", found, "main")
+        self.assertEqual(self.task()["state"], metrics.ACCEPTED)
+
+    def test_a_cached_finding_is_for_the_ref_it_was_found_on(self):
+        workspace = self.workflow("wf-a")
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.accept(workspace)
+        self.commit_at(stamp(4), "the task")
+        self.git("checkout", "-q", "main")
+        self.assertEqual(self.task(main="feature")["state"], metrics.MERGED)
+        # main does not hold it: the finding about feature must not say it does.
+        self.assertEqual(self.task()["state"], metrics.ACCEPTED)
+
+    def test_a_cache_edited_to_a_source_this_module_never_writes_is_searched_again(self):
+        self.commit_task()
+        self.assertEqual(self.task()["state"], metrics.MERGED)
+        store = home_state.open_store(self.project)
+        path = store.task_path("1")
+        cached = ws.read_json(path, {})
+        ws.write_json(path, dict(cached, merged_at_source="\x1b[2Jfake"))
+        self.assertIn(self.task()["merged_at_source"], metrics.SOURCES)
+
+    def test_a_task_with_no_design_run_is_not_complete_at_zero(self):
+        self.commit_task(events=[run_event("implementer", stamp(2), 2.0)])
+        report = self.report()
+        task = report["tasks"][0]
+        self.assertEqual(task["state"], metrics.MERGED)
+        shown = (task["cost_label"], task["runs"], task["in_comparison"])
+        self.assertEqual(shown, ("no-design-run", 0, False))
+        self.assertAlmostEqual(task["pre_design_usd"], 2.0)
+        self.assertEqual(report["cost_per_issue"]["merged_tasks"], 0)
+        text = "\n".join(metrics.render(report))
+        self.assertIn("no design run recorded", text)
+        self.assertIn("excluded from the cost comparison", text)
+
+    def test_an_earlier_accepted_workflow_is_used_when_the_latest_has_no_carrier(self):
+        first = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.write("app.py", "two\n")
+        self.accept(first, at=stamp(2))
+        carrier = self.commit_at(stamp(4), "the task")
+        later = self.workflow("wf-b", kind=workflow_mod.TASK_POST_ACCEPTANCE)
+        self.write("lib.py", "two\n")
+        self.accept(later, at=stamp(5))
+        task = self.task()
+        self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
+
+    def test_workflow_narrows_the_report_and_an_unknown_one_is_refused(self):
+        self.workflow("wf-a", task="1")
+        self.workflow("wf-b", task="2")
+        shown = metrics.build(self.ctx(), None, None, "wf-b")
+        self.assertEqual([task["task"] for task in shown["tasks"]], ["2"])
+        with self.assertRaises(metrics.MetricsError):
+            metrics.build(self.ctx(), None, None, "nope")
+
+    def test_the_search_reaches_a_carrier_buried_under_later_commits(self):
+        carrier = self.commit_task()
+        for number in range(52):  # more than the 50 the search once stopped at
+            self.write("app.py", "later %d\n" % number)
+            self.commit_at(stamp(5), "someone else %d" % number)
+        task = self.task()
+        self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
+
+    def test_a_search_cut_at_the_cap_says_so_and_is_not_unmerged(self):
+        self.commit_task()
+        for number in range(4):
+            self.write("app.py", "later %d\n" % number)
+            self.commit_at(stamp(5), "someone else %d" % number)
+        with mock.patch.object(metrics, "CARRIER_LIMIT", 2):
+            report = self.report()
+        task = report["tasks"][0]
+        self.assertEqual((task["state"], task["in_comparison"]), (metrics.ACCEPTED, False))
+        text = "\n".join(metrics.render(report))
+        self.assertIn("not found within 2 commits", text)
+        self.assertNotIn("unmerged (accepted)", text)
+
+    def test_a_finding_that_could_not_be_cached_is_said(self):
+        self.commit_task()
+        ctx = self.ctx()
+        ctx.store = None
+        report = metrics.build(ctx)
+        self.assertEqual(report["tasks"][0]["state"], metrics.MERGED)
+        self.assertIn("Not cached", "\n".join(metrics.render(report)))
+        self.assertNotIn("_uncached", metrics.public(report)["tasks"][0])
+
+    def test_the_real_bugs_reason_names_the_container_that_was_read(self):
+        found = metrics.real_bugs(os.path.join(self.project, "work"), self.project)
+        self.assertEqual(found["status"], "not-measured")
+        self.assertIn("no work/releases/*/sweep.json", found["reason"])
+
+    def test_control_characters_of_a_record_are_not_printed(self):
+        self.workflow("wf-a")
+        seen = {"wf-a": {"verified": True, "error": "bad \x1b[2J line"}}
+        with mock.patch.object(metrics, "records_of", return_value=seen):
+            report = self.report()
+        text = "\n".join(metrics.render(report))
+        self.assertNotIn("\x1b", text)
+        self.assertIn("bad \\x1b[2J line", text)
+
+    def test_one_id_rule_for_tasks_and_reviewers(self):
+        for value in ("a.b-1", "463", "A", "-x", "", "a b"):
+            with self.subTest(value=value):
+                valid = config_common.is_valid_id(value)
+                self.assertEqual(config_common.is_valid_reviewer_id(value), valid)
+                if valid:
+                    self.assertEqual(workflow_mod.parse_task(value), value)
+                else:
+                    with self.assertRaises(workflow_mod.WorkflowError):
+                        workflow_mod.parse_task(value)
+
+
 #: ``report metrics --json``'s keys (T3 plan, section 7).
 TOP_KEYS = [
     "schema",
@@ -513,6 +730,26 @@ class TestTheCommand(CliCase):
         self.assertEqual(code, 0, err)
         link = ws.read_json(workflow_mod.task_path(self.workspace().dir), {})
         self.assertEqual(link["kind"], workflow_mod.TASK_POST_ACCEPTANCE)
+
+    def test_an_acceptance_with_no_usable_tree_still_makes_the_next_workflow_post_acceptance(self):
+        # The same meaning of "accepted" as ``report metrics`` has (``tasks.is_accepted``).
+        first = ws.Workspace(self.project, workflow="first").ensure()
+        workflow_mod.write_task(first.dir, "7", workflow_mod.TASK_INITIAL, None)
+        first.write_state({acceptance_mod.STAGE: {"accepted_at": "2026-09-01T00:00:00Z"}})
+        code, _out, err = run_cli("start", "--request", self.request_file, "--task", "7")
+        self.assertEqual(code, 0, err)
+        link = ws.read_json(workflow_mod.task_path(self.workspace().dir), {})
+        self.assertEqual(link["kind"], workflow_mod.TASK_POST_ACCEPTANCE)
+
+    def test_a_sweep_that_names_its_release_with_control_characters_is_not_echoed(self):
+        self.start()
+        path = os.path.join(self.project, ".ai", "releases", "v2.0.0", "sweep.json")
+        os.makedirs(os.path.dirname(path))
+        ws.write_json(path, {"release": "v9\x1b[2J", "real_bugs": 3})
+        out = run_cli("report", "metrics")[1]
+        self.assertNotIn("\x1b", out)
+        self.assertIn("3 in v2.0.0", out)
+        self.assertEqual(self.metrics_json()["real_bugs"]["releases"][0]["release"], "v2.0.0")
 
 
 FINDING = {"id": "F1", "key": "k", "severity": "medium", "title": "subtracts"}

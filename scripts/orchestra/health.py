@@ -16,21 +16,22 @@ is skipped, and said to be. Exit 0, or 1 when something is wrong.
 
 from __future__ import annotations
 
-import json
+import os
 from typing import Any, Dict, List
 
-from . import acceptance as acceptance_mod
-from . import approval as approval_mod
-from . import claude_hooks, config_policy, home_state, host, metrics
+from . import claude_hooks, config_policy, home_state, host, metrics, stage_gate
 from . import config as config_mod
+from . import status as status_mod
+from . import tasks as tasks_mod
 from . import workspace as ws
 from .console import emit_json, out
 
 EXIT_OK = 0
 EXIT_PROBLEM = 1
 
-#: The gates whose record in ``state.json`` must have a line in ``approvals.jsonl``.
-GATE_LINES = ((approval_mod.STAGE, "design_approve"), (acceptance_mod.STAGE, "accept"))
+#: The gates whose record in ``state.json`` must have a line in ``approvals.jsonl``:
+#: the gate commands' own records (``stage_gate.REWRITES``), but not the tests'.
+GATE_LINES = tuple((key, gate) for gate, key in stage_gate.REWRITES.items() if key != stage_gate.TEST_EVENTS)
 
 #: Said under a stop, in place of the merged check.
 MERGED_SKIPPED = "merged check skipped: a scope stop is recorded, so no git call is made"
@@ -72,7 +73,30 @@ def _home(ctx: Any, found: Findings) -> None:
     except home_state.HomeStateError as exc:
         found.problem("home", str(exc))
         return
+    problem = _home_problem(str(store.base))
+    if problem:
+        found.problem("home", problem)
+        return
     found.ok("home", "the 2.0 home is usable (%s)" % store.base)
+
+
+def _home_problem(path: str) -> str:
+    """Why ``path`` cannot hold records, "" when it can: nothing is created to find out.
+
+    ``open_store`` only checks where the home is. The nearest part of the path
+    that exists must be a directory the user can write in.
+    """
+    probe = path
+    while not os.path.lexists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    if not os.path.isdir(probe):
+        return "the 2.0 home %s cannot be created: %s is not a directory" % (path, probe)
+    if not os.access(probe, os.W_OK | os.X_OK):
+        return "the 2.0 home %s cannot be written: %s is not writable" % (path, probe)
+    return ""
 
 
 def _hooks(found: Findings) -> None:
@@ -85,18 +109,10 @@ def _hooks(found: Findings) -> None:
 
 
 def _approval_gates(path: str) -> List[str]:
-    gates: List[str] = []
-    for line in ws.read_text(path, "").splitlines():
-        try:
-            value = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(value, dict) and isinstance(value.get("gate"), str):
-            gates.append(value["gate"])
-    return gates
+    return [line["gate"] for line in status_mod.read_jsonl(path) if isinstance(line.get("gate"), str)]
 
 
-def _workflow(member: metrics.Member, seen: Dict[str, Any], found: Findings) -> None:
+def _workflow(member: tasks_mod.Member, seen: Dict[str, Any], found: Findings) -> None:
     check = "workflow %s" % member.workflow
     before = found.problems
     if member.problem:
@@ -119,7 +135,7 @@ def _workflow(member: metrics.Member, seen: Dict[str, Any], found: Findings) -> 
         found.ok(check, "the records verify (task %s)" % member.task)
 
 
-def _merged(ctx: Any, group: Dict[str, List[metrics.Member]], found: Findings) -> None:
+def _merged(ctx: Any, group: Dict[str, List[tasks_mod.Member]], found: Findings) -> None:
     try:
         ref, main = metrics.resolve_main(ctx.root, None)
     except metrics.MetricsError as exc:  # never with no ref given; kept for the reader
@@ -130,7 +146,8 @@ def _merged(ctx: Any, group: Dict[str, List[metrics.Member]], found: Findings) -
         return
     for task, members in group.items():
         cached = metrics.read_cache(ctx.store, task)
-        if cached is not None:
+        # A finding cached against another ref says nothing of this one.
+        if cached is not None and cached.get("main") == ref:
             code, _, _ = ws.git(["merge-base", "--is-ancestor", str(cached["merged_sha"]), main], ctx.root)
             if code != 0:
                 found.problem(
@@ -139,11 +156,13 @@ def _merged(ctx: Any, group: Dict[str, List[metrics.Member]], found: Findings) -
                     % (task, str(cached["merged_sha"])[:7], ref),
                 )
                 continue
-        if not any(metrics.is_accepted(member) for member in members):
+        if not any(tasks_mod.is_accepted(member) for member in members):
             continue
         merged = metrics.merged_of(ctx.root, ctx.store, task, members, ref, main, write=True)
         said = "merged" if merged["merged"] else merged["reason"] or metrics.UNMERGED
         found.ok("merged", "task %s: %s" % (task, said))
+        if merged.get("uncached"):
+            found.note("merged", "task %s: the merged finding could not be cached (no usable home)" % task)
 
 
 def check(ctx: Any, stopped: bool) -> Findings:
@@ -152,7 +171,7 @@ def check(ctx: Any, stopped: bool) -> Findings:
     _config(ctx, found)
     _home(ctx, found)
     _hooks(found)
-    every = metrics.members(ctx.root, ctx.workspace.container)
+    every = tasks_mod.members(ctx.root, ctx.workspace.container)
     seen = metrics.records_of(every)
     for member in every:
         _workflow(member, seen[member.workflow], found)
@@ -161,7 +180,7 @@ def check(ctx: Any, stopped: bool) -> Findings:
     if stopped:
         found.note("merged", MERGED_SKIPPED)
     else:
-        _merged(ctx, metrics.by_task(every), found)
+        _merged(ctx, tasks_mod.by_task(every), found)
     return found
 
 
@@ -173,17 +192,22 @@ def doctor(ctx: Any, stopped: bool) -> int:
         emit_json({"ok": code == EXIT_OK, "problems": found.problems, "checks": found.lines})
         return code
     for line in found.lines:
-        out("%-7s %s: %s" % (line["level"], line["check"], line["text"]))
+        # Control characters of what the records say are shown, not sent to the terminal.
+        out(metrics.plain_text("%-7s %s: %s" % (line["level"], line["check"], line["text"])))
     out("doctor: %s" % ("ok" if code == EXIT_OK else ws.plural(found.problems, "problem")))
     return code
 
 
-def doctor_without_context(message: str, as_json: bool) -> int:
-    """``doctor`` when no context opens (a configuration that does not load): exit 1, said."""
+def doctor_without_context(message: str, as_json: bool, check: str = "config") -> int:
+    """``doctor`` when no context opens: exit 1, said under the check it failed (``ContextError.check``).
+
+    That is a configuration that does not load, a workflow id refused, no
+    repository here or a home that cannot be opened.
+    """
     if as_json:
-        line = {"check": "config", "level": "problem", "text": message}
+        line = {"check": check, "level": "problem", "text": message}
         emit_json({"ok": False, "problems": 1, "checks": [line]})
     else:
-        out("problem config: %s" % message)
+        out(metrics.plain_text("problem %s: %s" % (check, message)))
         out("doctor: 1 problem")
     return EXIT_PROBLEM

@@ -40,8 +40,9 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 from datetime import timezone
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
 from . import cast as cast_mod
@@ -52,6 +53,7 @@ from . import (
     pipeline,
     records,
     review_consolidation,
+    review_snapshot,
     review_tests,
     scorecard_render,
 )
@@ -60,6 +62,7 @@ from . import status as status_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out
+from .tasks import Member, by_task, is_accepted, members
 
 SCHEMA = 1
 
@@ -67,10 +70,10 @@ SCHEMA = 1
 ADVISORY = "these records sit where the host can write (design 7.1)"
 
 #: The Epic's targets: cost per issue through merge at most 1.5 times 1.6.0's
-#: mean, and at most as many real bugs in a release sweep as 1.6.0 had.
+#: mean, and at most half of 1.6.0's 22 real bugs in a release sweep (design.md).
 BASELINE_USD = 4.30
 COST_FACTOR = 1.5
-TARGET_USD = 6.45
+TARGET_USD = round(BASELINE_USD * COST_FACTOR, 2)
 REAL_BUGS_TARGET = 11
 BASELINE_DOC = "docs/v2/baseline-1.6.0.md"
 
@@ -84,12 +87,26 @@ SOURCE_MERGE = "merge-commit"
 SOURCE_REFLOG = "reflog"
 SOURCE_COMMIT_DATE = "commit-date (no reflog; a lower bound)"
 
+SOURCES = (SOURCE_MERGE, SOURCE_REFLOG, SOURCE_COMMIT_DATE)
+
 #: Why an accepted task is not merged.
 NO_TREE = "unmerged (no accepted tree)"
 UNMERGED = "unmerged"
+#: Said, not ``unmerged``, when the search stopped at the cap before it was through.
+NOT_FOUND_WITHIN = "not found within %d commits"
 
-#: The commits searched for the carrier, newest first, at most.
-CARRIER_LIMIT = 50
+#: A safety cap on the commits of ``base..main`` that touch the accepted paths.
+#: Past it the search says so instead of calling the task unmerged.
+CARRIER_LIMIT = 5000
+
+#: ``cost_label`` of a task with no design run recorded: left out of the comparison.
+NO_DESIGN_RUN = "no-design-run"
+
+#: A release's name as a sweep file may give it.
+_RELEASE_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+
+#: Record-sourced text, as the terminal gets it: control characters shown as ``\xNN``.
+plain_text = review_snapshot.shown_name
 
 #: The run-log stages a run of a seat ends with; the reviewing ones hold a round.
 RUN_STAGES: Tuple[str, ...] = tuple(pipeline.CAST_EVENTS.values())
@@ -105,54 +122,6 @@ CACHE_SCHEMA = 1
 
 class MetricsError(ValueError):
     """``report metrics`` refused: no workspace, a bad ref, an unknown task (exit 2)."""
-
-
-# --------------------------------------------------------------------------- the linked workflows
-
-
-class Member(NamedTuple):
-    """One workflow of a task, as read from its directory."""
-
-    workflow: str
-    workspace: ws.Workspace
-    state: Dict[str, Any]
-    task: str
-    link: Dict[str, Any]
-    #: Why ``task.json`` was refused, "" when it was not.
-    problem: str
-
-
-def members(root: str, container: str) -> List[Member]:
-    """Every 2.0 workflow in ``container``, with its task.
-
-    Only directories with 2.0's marker: 1.x puts its workflows at the same
-    path, and they are no task's.
-    """
-    found: List[Member] = []
-    for name in workflow_mod.names(container):
-        directory = workflow_mod.workflow_dir(container, name)
-        if not os.path.isfile(os.path.join(directory, ws.WORKFLOW_MARKER)):
-            continue
-        workspace = ws.Workspace(root, container, name)
-        state = workspace.read_state()
-        if not isinstance(state, dict):
-            state = {}
-        task, link, problem = workflow_mod.read_task(directory, name)
-        found.append(Member(name, workspace, state, task, link, problem))
-    return found
-
-
-def by_task(found: Sequence[Member]) -> Dict[str, List[Member]]:
-    """``found`` grouped by task, the tasks sorted by name."""
-    grouped: Dict[str, List[Member]] = {}
-    for member in found:
-        grouped.setdefault(member.task, []).append(member)
-    return {task: grouped[task] for task in sorted(grouped)}
-
-
-def is_accepted(member: Member) -> bool:
-    """Whether the workflow recorded an acceptance, with a usable tree or not."""
-    return isinstance(member.state.get(acceptance_mod.STAGE), dict)
 
 
 # --------------------------------------------------------------------------- main
@@ -237,28 +206,36 @@ def _paths_of(member: Member, entry: Dict[str, Any], base: Optional[str]) -> Lis
     return files
 
 
-def carrier(member: Member, entry: Dict[str, Any], base: Optional[str], main: str) -> Optional[str]:
-    """The oldest commit of ``base..main`` (at most :data:`CARRIER_LIMIT`) whose tree is the accepted one.
+def carrier(
+    member: Member, entry: Dict[str, Any], base: Optional[str], main: str
+) -> Tuple[Optional[str], bool]:
+    """``(commit, capped)``: the oldest commit of ``base..main`` whose tree is the accepted one.
+
+    The whole range is searched, ``base`` bounding it. Only past the safety
+    cap (:data:`CARRIER_LIMIT` commits touching the accepted paths) is the
+    search cut, to the newest commits, and ``capped`` says so: with no
+    carrier found then, the task is not known to be unmerged.
 
     Oldest first: with a ``--no-ff`` merge both the task's commit and the
     merge carry the tree, and the commit is the carrier.
     """
     root = member.workspace.root
     paths = _paths_of(member, entry, base)
-    args = ["log", "--format=%H %T", "-n", str(CARRIER_LIMIT), "--end-of-options"]
+    args = ["log", "--format=%H %T", "-n", str(CARRIER_LIMIT + 1), "--end-of-options"]
     args.append("%s..%s" % (base, main) if base else main)
     if paths:
         args.append("--")
         args.extend(":(literal)" + path for path in paths)
-    found = _lines(root, args)
+    found = _lines(root, args) or []
+    capped = len(found) > CARRIER_LIMIT
     tree = str(entry["tree"])
-    for line in reversed(found or []):
+    for line in reversed(found[:CARRIER_LIMIT]):
         commit, _sep, commit_tree = line.partition(" ")
         if not ws.is_tree_id(commit) or not ws.is_tree_id(commit_tree):
             continue
         if commit_tree == tree or acceptance_mod.check(member.workspace, entry, commit_tree)["matches"]:
-            return commit
-    return None
+            return commit, capped
+    return None, capped
 
 
 def _reflog_time(root: str, ref: str, commit: str, main: str) -> Optional[str]:
@@ -335,6 +312,7 @@ def find_merged(
     if not accepted:
         return _no_merge("")
     usable = False
+    capped = False
     base = _base_of(root, group) if main else None
     for member in accepted:
         entry = acceptance_mod.entry_of(member.state)
@@ -343,7 +321,8 @@ def find_merged(
         usable = True
         if main is None:
             continue
-        found = carrier(member, entry, base, main)
+        found, cut = carrier(member, entry, base, main)
+        capped = capped or cut
         if found is None:
             continue
         code, _, _ = ws.git(["merge-base", "--is-ancestor", found, main], root)
@@ -351,6 +330,8 @@ def find_merged(
             continue
         at, source = merged_at(root, found, ref, main, base)
         return {"merged": True, "reason": "", "sha": found, "at": at, "source": source, "tree": entry["tree"]}
+    if capped:
+        return _no_merge(NOT_FOUND_WITHIN % CARRIER_LIMIT)
     return _no_merge(UNMERGED if usable else NO_TREE)
 
 
@@ -367,33 +348,47 @@ def read_cache(store: Optional[home_state.Store], task: str) -> Optional[Dict[st
     return found
 
 
-def write_cache(store: home_state.Store, task: str, merged: Dict[str, Any], ref: Optional[str]) -> None:
-    """Keep a ``merged`` finding; nothing for one that is not merged."""
+def write_cache(store: home_state.Store, task: str, merged: Dict[str, Any], ref: Optional[str]) -> bool:
+    """Keep a ``merged`` finding; False when it could not be written (nothing is kept for one not merged)."""
     if not merged.get("merged"):
-        return
+        return True
     path = store.task_path(task)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    ws.write_json(
-        path,
-        {
-            "schema": CACHE_SCHEMA,
-            "task": task,
-            "tree": merged["tree"],
-            "merged_sha": merged["sha"],
-            "merged_at": merged["at"],
-            "merged_at_source": merged["source"],
-            "main": ref,
-            "found_at": ws.utcnow(),
-        },
-    )
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        ws.write_json(
+            path,
+            {
+                "schema": CACHE_SCHEMA,
+                "task": task,
+                "tree": merged["tree"],
+                "merged_sha": merged["sha"],
+                "merged_at": merged["at"],
+                "merged_at_source": merged["source"],
+                "main": ref,
+                "found_at": ws.utcnow(),
+            },
+        )
+    except OSError:
+        return False
+    return True
 
 
-def _from_cache(cached: Optional[Dict[str, Any]], group: Sequence[Member]) -> Optional[Dict[str, Any]]:
-    """The cached finding when it is for a tree a workflow of the task accepted."""
-    if cached is None:
+def _from_cache(
+    cached: Optional[Dict[str, Any]], group: Sequence[Member], ref: Optional[str]
+) -> Optional[Dict[str, Any]]:
+    """The cached finding when it is for ``ref`` and for a tree a workflow of the task accepted.
+
+    A finding is only as good as the main it was found on: one cached against
+    another ref is not reused. The date and its source are read back only when
+    they are what this module writes.
+    """
+    if cached is None or cached.get("main") != ref:
         return None
     trees = {str((acceptance_mod.entry_of(member.state) or {}).get("tree") or "") for member in group}
     if cached.get("tree") not in trees:
+        return None
+    at = cached.get("merged_at")
+    if cached.get("merged_at_source") not in SOURCES or (at is not None and ws.parse_stamp(at) is None):
         return None
     return {
         "merged": True,
@@ -416,12 +411,12 @@ def merged_of(
     write: bool,
 ) -> Dict[str, Any]:
     """The task's ``merged`` finding: the sticky cache, else searched (and kept when ``write``)."""
-    cached = _from_cache(read_cache(store, task), group)
+    cached = _from_cache(read_cache(store, task), group, ref)
     if cached is not None:
         return cached
     found = find_merged(root, group, ref, main)
-    if write and store is not None:
-        write_cache(store, task, found, ref)
+    if write and found["merged"] and (store is None or not write_cache(store, task, found, ref)):
+        found["uncached"] = True  # said in the output: the finding is searched again next time
     return found
 
 
@@ -470,7 +465,9 @@ def cost_window(group: Sequence[Member], merged_at_stamp: Optional[str]) -> Dict
 
     Runs before the first design run are ``pre_design``; runs after
     ``merged_at`` are listed in ``after_merge``. A task not merged counts
-    every run from its first design run on.
+    every run from its first design run on. A task with no design run to start
+    from (none invoked, or none with a readable ``at``) has no window: it is
+    labelled :data:`NO_DESIGN_RUN`, never ``complete`` at $0.
     """
     runs = [run for member in group for run in runs_of(member)]
     designs = [ws.epoch_of(run["at"]) for run in runs if run["stage"] == DESIGN_STAGE]
@@ -489,12 +486,13 @@ def cost_window(group: Sequence[Member], merged_at_stamp: Optional[str]) -> Dict
             counted.append(run)
     priced = [run for run in counted if run["cost_usd"] is not None]
     every = sum(run["cost_usd"] or 0.0 for run in runs)
+    label = NO_DESIGN_RUN if first is None else "floor" if len(priced) < len(counted) else "complete"
     return {
         "cost_usd": round(sum(run["cost_usd"] or 0.0 for run in counted), 6),
         "pre_design_usd": round(sum(run["cost_usd"] or 0.0 for run in pre), 6),
         "runs": len(counted),
         "priced_runs": len(priced),
-        "cost_label": "floor" if len(priced) < len(counted) else "complete",
+        "cost_label": label,
         "after_merge": after,
         "unattributed": round(sum(_ledger_cost(member) for member in group) - every, 6),
     }
@@ -661,8 +659,12 @@ def perspectives(group: Sequence[Member]) -> Dict[str, Any]:
 # --------------------------------------------------------------------------- real bugs
 
 
-def real_bugs(container: str) -> Dict[str, Any]:
-    """The real bugs each release sweep found, from ``<container>/releases/*/sweep.json`` (T5)."""
+def real_bugs(container: str, root: str) -> Dict[str, Any]:
+    """The real bugs each release sweep found, from ``<container>/releases/*/sweep.json`` (T5).
+
+    ``root`` is the repository's, which the reason names the container
+    relative to.
+    """
     directory = os.path.join(container, "releases")
     paths: List[str] = []
     if os.path.isdir(directory):
@@ -671,7 +673,12 @@ def real_bugs(container: str) -> Dict[str, Any]:
             if os.path.isfile(path):
                 paths.append(path)
     if not paths:
-        return {"status": "not-measured", "reason": "no .ai/releases/*/sweep.json (T5)", "releases": []}
+        try:
+            shown_container = os.path.relpath(container, root)
+        except ValueError:  # another drive
+            shown_container = container
+        where = os.path.join(shown_container, "releases", "*", "sweep.json")
+        return {"status": "not-measured", "reason": "no %s (T5)" % where.replace(os.sep, "/"), "releases": []}
     releases: List[Dict[str, Any]] = []
     for path in paths:
         data = ws.read_json(path, None)
@@ -679,7 +686,9 @@ def real_bugs(container: str) -> Dict[str, Any]:
             name = data.get("release")
             releases.append(
                 {
-                    "release": str(name) if name else os.path.basename(os.path.dirname(path)),
+                    "release": name
+                    if isinstance(name, str) and _RELEASE_NAME.match(name)
+                    else os.path.basename(os.path.dirname(path)),
                     "real_bugs": data["real_bugs"],
                 }
             )
@@ -740,7 +749,7 @@ def task_entry(
             "runs": window["runs"],
             "priced_runs": window["priced_runs"],
             "cost_label": window["cost_label"],
-            "in_comparison": state == MERGED,
+            "in_comparison": state == MERGED and window["cost_label"] != NO_DESIGN_RUN,
             "after_merge": window["after_merge"],
             "unattributed": window["unattributed"],
             "workflows": [
@@ -758,6 +767,7 @@ def task_entry(
     )
     # Said in the text, beside the state; not a key of tasks[] (section 7).
     entry["_reason"] = merged["reason"]
+    entry["_uncached"] = bool(merged.get("uncached"))
     return entry
 
 
@@ -822,7 +832,7 @@ def build(
         "tasks": tasks,
         "interventions": _per_accepted(tasks),
         "cost_per_issue": _cost_per_issue(tasks),
-        "real_bugs": real_bugs(container),
+        "real_bugs": real_bugs(container, root),
         "perspectives": perspectives(every),
         "overrides": {"cast_set": None},
         "chain": chain_section(every, found),
@@ -850,13 +860,18 @@ def _state_text(task: Dict[str, Any]) -> str:
         day = str(task["merged_at"] or "")[:10] or "?"
         return "merged %s (%s, %s)" % (day, str(task["merged_sha"])[:7], task["merged_at_source"])
     if task["state"] == ACCEPTED:
-        return NO_TREE if task.get("_reason") == NO_TREE else "unmerged (accepted)"
+        reason = str(task.get("_reason") or "")
+        if reason == NO_TREE:
+            return NO_TREE
+        return "accepted (%s)" % reason if reason.startswith("not found within") else "unmerged (accepted)"
     return RUNNING
 
 
 def _cost_text(task: Dict[str, Any]) -> str:
     text = _usd(task["cost_usd"])
     notes: List[str] = []
+    if task["cost_label"] == NO_DESIGN_RUN:
+        notes.append("no design run recorded, so no window to count")
     if task["cost_label"] == "floor":
         notes.append("a floor: %d of %d runs priced" % (task["priced_runs"], task["runs"]))
     if task["pre_design_usd"]:
@@ -873,7 +888,7 @@ def _cost_text(task: Dict[str, Any]) -> str:
 
 
 def render(report: Dict[str, Any]) -> List[str]:
-    """``report`` as the text ``report metrics`` prints."""
+    """``report`` as the text ``report metrics`` prints, a control character shown as ``\\xNN``."""
     lines = ["report metrics -- advisory: %s" % report["advisory"]]
     main = report["main"]
     lines.append(
@@ -893,6 +908,12 @@ def render(report: Dict[str, Any]) -> List[str]:
                 ws.plural(count, "intervention"),
                 "" if task["interventions_verified"] else " (records not verified)",
             )
+        )
+    uncached = [str(task["task"]) for task in report["tasks"] if task.get("_uncached")]
+    if uncached:
+        lines.append(
+            "Not cached (the home cannot be written): the merged finding of %s; searched again next time"
+            % ", ".join(uncached)
         )
     per = report["interventions"]
     if per["accepted_tasks"]:
@@ -931,9 +952,11 @@ def render(report: Dict[str, Any]) -> List[str]:
             "Real bugs in the release sweep: not measured -- %s; target <= %d (%s)"
             % (bugs["reason"], REAL_BUGS_TARGET, BASELINE_DOC)
         )
-    lines.extend(scorecard_render._scorecard_rows(report["perspectives"]))
+    lines.extend(scorecard_render.rows(report["perspectives"]))
     lines.append(_chain_text(report["chain"]))
-    return lines
+    # Every string here may come from a file the host can edit: a release name,
+    # a cached date, a reviewer id or model name, a journal's words.
+    return [plain_text(line) for line in lines]
 
 
 def _kinds(by_kind: Dict[str, Any]) -> List[str]:

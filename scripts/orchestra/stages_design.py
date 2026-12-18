@@ -58,6 +58,7 @@ from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import optimization as opt_mod
 from . import questions as questions_mod
+from . import tasks as tasks_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out
@@ -188,12 +189,8 @@ def _read_input(path: str, what: str) -> Optional[str]:
 
 def task_kind(workspace: ws.Workspace, task: str) -> str:
     """``post-acceptance`` when another workflow of ``task`` here is accepted; ``initial`` otherwise."""
-    for name in workflow_mod.names(workspace.container):
-        if name == workspace.workflow:
-            continue
-        other = ws.Workspace(workspace.root, workspace.container, name)
-        linked, _link, _problem = workflow_mod.read_task(other.dir, name)
-        if linked == task and acceptance_mod.entry_of(other.read_state()) is not None:
+    for member in tasks_mod.members(workspace.root, workspace.container):
+        if member.workflow != workspace.workflow and member.task == task and tasks_mod.is_accepted(member):
             return workflow_mod.TASK_POST_ACCEPTANCE
     return workflow_mod.TASK_INITIAL
 

@@ -75,8 +75,8 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `jobs show ID [--output]` | 0, 2 | Read-only. |
 | `jobs cancel ID` | 0, 1, 2 | Only on the human's say-so; it is counted (rule (k)). 1: the job did not stop. |
 | `intervene --kind K --reason 'WORDS'` | 0, 2 | Rule (j). `K` is `hand-git`, `hand-worktree`, `hand-edit-code` or `other`. 2: no reason, more than one line, or a secret in it; restate it. |
-| `report metrics [--task ID] [--main REF]` | 0, 2, 10 | Read-only: per task, merged or not, its cost through the merge, the interventions, the reviewer scorecard. Show it when the human asks. 2: an unknown task or a ref that names no commit. |
-| `doctor` | 0, 1 | Read-only, any time, a stop included. 1: show the human each `problem` line; never fix the records yourself (rule (a)). |
+| `report metrics [--task ID] [--main REF]` | 0, 2, 10 | Writes only the home's merged cache (and says so when it cannot): per task, merged or not, its cost through the merge, the interventions, the reviewer scorecard. Show it when the human asks. 2: an unknown task or a ref that names no commit. |
+| `doctor` | 0, 1 | Writes only the home's merged cache, any time, a stop included. 1: show the human each `problem` line; never fix the records yourself (rule (a)). |
 
 `S` is `accepted`, `rejected`, `duplicate` or `needs-investigation`.
 `--detach` starts the stage as a job and prints its id; nothing else

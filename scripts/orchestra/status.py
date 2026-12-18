@@ -270,6 +270,10 @@ def _jsonl(path: str) -> List[Dict[str, Any]]:
     return found
 
 
+#: The one reader of a ``.jsonl`` record file, for ``health`` too.
+read_jsonl = _jsonl
+
+
 def interrupted(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
     """The command a scope stop interrupted, ``{command, args}``: what ``stop clear`` proposes again.
 
