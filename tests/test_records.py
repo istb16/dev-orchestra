@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import unittest
 from typing import Any, Dict, List, Optional
@@ -29,6 +30,28 @@ WORKFLOW = "t3-records"
 
 class _Kill(BaseException):
     """A process killed at a commit step: nothing after it runs."""
+
+
+def _short_wait() -> contextlib.ExitStack:
+    """The records lock's wait, short enough for a test."""
+    stack = contextlib.ExitStack()
+    stack.enter_context(mock.patch.object(records, "LOCK_TIMEOUT", 0.1))
+    stack.enter_context(mock.patch.object(records, "LOCK_MAX_WAIT", 0.2))
+    return stack
+
+
+#: Run in a child: hold the records lock of the head ``argv[2]`` until killed.
+_HOLD = textwrap.dedent(
+    """
+    import sys, time
+    sys.path.insert(0, sys.argv[1])
+    from orchestra import workspace as ws
+    with ws.owned_lock(sys.argv[2]) as lock:
+        assert lock.acquired
+        print("held", flush=True)
+        time.sleep(600)
+    """
+)
 
 
 class RecordsCase(IsolatedCase):
@@ -411,67 +434,89 @@ class TestHeadAndLock(RecordsCase):
         self.assertTrue(records.verify(self.workspace).clean)
         self.assertEqual(len(self.lines(ws.APPROVALS_FILE)), 2)
 
-    def test_a_stale_lock_is_broken(self):
-        """P9e: a records lock older than 30 s is broken and the commit goes ahead."""
+    def test_a_lock_file_a_dead_holder_left_is_no_lock(self):
+        """P9e: only the OS holds the lock: a file left with any token, however old, stops nothing."""
         lock = records.head_path(self.workspace) + ".lock"
         os.makedirs(os.path.dirname(lock), exist_ok=True)
-        with open(lock, "w", encoding="ascii") as handle:
-            handle.write("999999:dead")
-        old = time.time() - 60
-        os.utime(lock, (old, old))
-        self.approve("after a dead holder")
-        self.assertEqual(len(self.lines(ws.APPROVALS_FILE)), 1)
-        self.assertFalse(os.path.lexists(lock))
+        for token in ("999999:dead", "%d:this-process" % os.getpid(), ""):
+            with self.subTest(token=token):
+                with open(lock, "w", encoding="ascii") as handle:
+                    handle.write(token)
+                with _short_wait():
+                    self.approve("after %r" % token)
+        self.assertEqual(len(self.lines(ws.APPROVALS_FILE)), 3)
+        head = records.head_path(self.workspace)
+        self.assertEqual(
+            set(os.listdir(os.path.dirname(lock))), {os.path.basename(head), os.path.basename(lock)}
+        )
 
-    def test_a_busy_lock_raises_with_the_holder(self):
-        lock = records.head_path(self.workspace) + ".lock"
-        os.makedirs(os.path.dirname(lock), exist_ok=True)
-        with open(lock, "w", encoding="ascii") as handle:
-            handle.write("%d:live" % os.getpid())
-        with (
-            mock.patch.object(records, "LOCK_TIMEOUT", 0.1),
-            mock.patch.object(records, "LOCK_MAX_WAIT", 0.2),
-        ):
-            with self.assertRaises(records.RecordsBusy) as caught:
-                records.verify(self.workspace)
-        self.assertIn("records lock held by pid %d" % os.getpid(), str(caught.exception))
-
-    def test_an_old_lock_whose_holder_is_alive_is_not_broken(self):
-        """F2: age alone breaks nothing; the lock of a live holder stays, whatever its age."""
-        lock = records.head_path(self.workspace) + ".lock"
-        os.makedirs(os.path.dirname(lock), exist_ok=True)
-        token = "%d:slow-holder" % os.getpid()
-        with open(lock, "w", encoding="ascii") as handle:
-            handle.write(token)
-        old = time.time() - 600
-        os.utime(lock, (old, old))
-        with (
-            mock.patch.object(records, "LOCK_TIMEOUT", 0.1),
-            mock.patch.object(records, "LOCK_MAX_WAIT", 0.2),
-        ):
-            with self.assertRaises(records.RecordsBusy):
-                records.verify(self.workspace)
-        with open(lock, encoding="ascii") as handle:
-            self.assertEqual(handle.read(), token)
-
-    def test_a_holder_whose_lock_was_taken_does_not_remove_it(self):
-        """F2: the release removes the lock only while it is still this holder's."""
+    def test_a_held_lock_waits_and_raises_with_the_holder(self):
+        """F1/F4: a live holder is never broken, whatever its age; the wait ends in ``RecordsBusy``."""
         with records.locked(self.workspace) as held:
             lock = held.head + ".lock"
-            other = "%d:another-holder" % os.getpid()
-            os.remove(lock)
-            with open(lock, "w", encoding="ascii") as handle:
-                handle.write(other)
-        with open(lock, encoding="ascii") as handle:
-            self.assertEqual(handle.read(), other)
-        os.remove(lock)
+            old = time.time() - 600
+            os.utime(lock, (old, old))
+            with _short_wait(), self.assertRaises(records.RecordsBusy) as caught:
+                records.verify(self.workspace)
+            self.assertIn("records lock held by pid %d" % os.getpid(), str(caught.exception))
+        self.assertTrue(records.verify(self.workspace).clean)
+
+    def test_a_holder_in_another_thread_is_waited_for(self):
+        """Threads of one process exclude each other: the second section starts after the first ends."""
+        order: List[str] = []
+        entered = threading.Event()
+
+        def first() -> None:
+            with records.locked(self.workspace):
+                order.append("first in")
+                entered.set()
+                time.sleep(0.3)
+                order.append("first out")
+
+        thread = threading.Thread(target=first)
+        thread.start()
+        self.assertTrue(entered.wait(10))
+        with records.locked(self.workspace):
+            order.append("second in")
+        thread.join()
+        self.assertEqual(order, ["first in", "first out", "second in"])
+
+    def test_a_holder_killed_hard_frees_the_lock(self):
+        """F4: a holder killed inside its section, its pid perhaps reused: the next section goes ahead."""
+        head = records.head_path(self.workspace)
+        os.makedirs(os.path.dirname(head), exist_ok=True)
+        child = subprocess.Popen(
+            [sys.executable, "-c", _HOLD, SCRIPTS_DIR, head],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.addCleanup(child.wait)
+        assert child.stdout is not None
+        self.assertEqual(child.stdout.readline().strip(), b"held")
+        with _short_wait(), self.assertRaises(records.RecordsBusy):
+            records.verify(self.workspace)
+        child.kill()
+        child.communicate(timeout=60)
+        self.approve("after a killed holder")
+        self.assertEqual(len(self.lines(ws.APPROVALS_FILE)), 1)
+
+    def test_the_token_is_the_one_written(self):
+        """F11/F12: the holder keeps the token it wrote, not a read-back that may fail."""
+        with mock.patch.object(ws, "_read_shared", side_effect=OSError("sharing violation")):
+            with ws.owned_lock(os.path.join(self.tmp, "x")) as lock:
+                self.assertTrue(lock.acquired)
+                self.assertTrue(lock.token.startswith("%d:" % os.getpid()))
+        with open(lock.path, encoding="ascii") as handle:
+            self.assertEqual(handle.read(), lock.token)
+        with ws.owned_lock(os.path.join(self.tmp, "x"), timeout=0.1, max_wait=0.2) as again:
+            self.assertTrue(again.acquired)
 
     def test_a_busy_lock_in_the_hook_writes_late(self):
         """N9 (hook half): the file is written, a warning, and a ``late`` node at the next commit."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         stderr = io.StringIO()
         with (
-            mock.patch.object(ws.file_lock, "__enter__", lambda self: self),
+            mock.patch.object(ws.owned_lock, "__enter__", lambda self: self),
             contextlib.redirect_stderr(stderr),
         ):
             ws.write_text(self.workspace.plan_path, "# plan v2\n")
@@ -654,21 +699,24 @@ class TestPreservedSegments(RecordsCase):
         self.assertTrue(records.verify(self.workspace).clean)
         return self.path("chain.broken-1.jsonl")
 
-    def test_an_altered_or_removed_segment_is_one_break(self):
-        for label in ("altered", "removed"):
-            with self.subTest(label=label):
-                kept = self.rotated() if label == "altered" else self.path("chain.broken-2.jsonl")
-                if label == "altered":
-                    with open(kept, "ab") as handle:
-                        handle.write(b'{"seq": 1}\n')
-                else:
-                    os.remove(kept)
-                found = records.verify(self.workspace)
-                self.assertIsNotNone(found.broken)
-                assert found.broken is not None
-                self.assertEqual(found.broken["files"], [os.path.basename(kept)])
-                for _ in range(2):
-                    self.assertTrue(records.verify(self.workspace).clean)
+    def assert_one_break(self, kept: str) -> None:
+        found = records.verify(self.workspace)
+        self.assertIsNotNone(found.broken)
+        assert found.broken is not None
+        self.assertEqual(found.broken["files"], [os.path.basename(kept)])
+        for _ in range(2):
+            self.assertTrue(records.verify(self.workspace).clean)
+
+    def test_an_altered_segment_is_one_break(self):
+        kept = self.rotated()
+        with open(kept, "ab") as handle:
+            handle.write(b'{"seq": 1}\n')
+        self.assert_one_break(kept)
+
+    def test_a_removed_segment_is_one_break(self):
+        kept = self.rotated()
+        os.remove(kept)
+        self.assert_one_break(kept)
 
     def test_a_segment_altered_during_a_run_is_a_scope_stop_break(self):
         kept = self.rotated()
@@ -703,15 +751,103 @@ class TestRemovals(RecordsCase):
         ws.remove_file(self.workspace.plan_path)  # nothing there: nothing journaled
         self.assertEqual(self.nodes()[-1], node)
 
+    def test_a_removal_that_fails_is_settled_not_an_edit(self):
+        """F14: the unlink raises after the removal was journaled: the commit is settled, the file kept."""
+        ws.write_text(self.workspace.plan_path, "# plan v1\n")
+        with (
+            mock.patch.object(ws.os, "unlink", side_effect=PermissionError("in use")),
+            self.assertRaises(PermissionError),
+        ):
+            ws.remove_file(self.workspace.plan_path)
+        self.assertEqual(ws.read_text(self.workspace.plan_path), "# plan v1\n")
+        self.assertEqual((self.nodes()[-1]["op"], self.nodes()[-1]["sha256"]), ("replace", None))
+        self.assertIsNotNone(self.head()["open"])
+        found = records.verify(self.workspace)
+        self.assertTrue(found.clean, found)
+        self.assertTrue(found.settled)
+        self.assertEqual(self.interventions(), [])
+        self.assertTrue(records.verify(self.workspace).clean)
+
 
 class TestOneReadPerSection(RecordsCase):
     def test_a_tracked_write_follows_on_from_the_last_artifacts(self):
         """F3: after the first, a tracked write replays nothing, and gives what a replay would."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
-        with mock.patch.object(records, "derived_artifacts", wraps=records.derived_artifacts) as replayed:
+        with (
+            mock.patch.object(records, "derived_artifacts", wraps=records.derived_artifacts) as replayed,
+            mock.patch.object(records, "_replay", wraps=records._replay) as replays,
+        ):
             for number in range(3):
                 self.workspace.record_event("test", "ok")
                 ws.write_text(self.workspace.plan_path, "# plan v%d\n" % (number + 2))
+        self.assertEqual(replayed.call_count, 0)
+        self.assertEqual(replays.call_count, 0)  # F3: nor does the check before each commit
+        self.assertEqual(
+            ws.read_json(self.workspace.artifacts_path), records.derived_artifacts(WORKFLOW, self.nodes())
+        )
+        self.assertTrue(records.verify(self.workspace).clean)
+
+    def write_plan(self, text: str) -> int:
+        """``plan.md`` written through the hook; how often the segment was replayed for artifacts.json."""
+        with mock.patch.object(records, "derived_artifacts", wraps=records.derived_artifacts) as replayed:
+            ws.write_text(self.workspace.plan_path, text)
+        self.assertEqual(
+            ws.read_json(self.workspace.artifacts_path), records.derived_artifacts(WORKFLOW, self.nodes())
+        )
+        return replayed.call_count
+
+    def test_artifacts_json_edited_between_commits_is_replayed(self):
+        """F6: the file on disk is not the one last written: the segment is replayed."""
+        ws.write_text(self.workspace.plan_path, "# plan v1\n")
+        with open(self.workspace.artifacts_path, "a", encoding="utf-8") as handle:
+            handle.write("\n")
+        self.assertGreater(self.write_plan("# plan v2\n"), 0)
+
+    def test_a_commit_by_another_process_is_replayed(self):
+        """F6: the last artifacts this process wrote are older than the node before the commit."""
+        ws.write_text(self.workspace.plan_path, "# plan v1\n")
+        key = records._key(self.workspace.artifacts_path)
+        older = records._artifacts_memo[key]
+        with open(self.workspace.artifacts_path, "rb") as handle:
+            older_bytes = handle.read()
+        ws.write_text(self.workspace.plan_path, "# plan v2\n")
+        # As another process would leave it: this one's memo and the file are of an older commit.
+        records._artifacts_memo[key] = older
+        with open(self.workspace.artifacts_path, "wb") as handle:
+            handle.write(older_bytes)
+        self.assertGreater(self.write_plan("# plan v3\n"), 0)
+        self.assertEqual(self.write_plan("# plan v4\n"), 0)
+
+    def test_a_settle_is_replayed(self):
+        """F6: a commit that settles an interrupted one changes an earlier node: the segment is replayed."""
+        ws.write_text(self.workspace.plan_path, "# plan v1\n")
+
+        def fault(name: str) -> None:
+            if name == "head-open":
+                raise _Kill(name)
+
+        records._fault = fault
+        with self.assertRaises(_Kill):
+            ws.write_text(self.workspace.plan_path, "# plan cut short\n")
+        records._fault = None
+        self.assertGreater(self.write_plan("# plan v2\n"), 0)
+        self.assertIn("settle", [n["op"] for n in self.nodes()])
+        self.assertTrue(records.verify(self.workspace).clean)
+
+    def test_a_reanchor_and_an_append_follow_on(self):
+        """F6: a ``reanchor`` and an ``append`` follow on from the last artifacts as a replay would."""
+        ws.write_text(self.workspace.plan_path, "# plan v1\n")
+        os.remove(records.head_path(self.workspace))
+        self.write_plan("# plan v2\n")  # with the head gone the last commit is settled too: replayed
+        nodes = self.nodes()
+        at = [n["op"] for n in nodes].index("reanchor")
+        before = records.derived_artifacts(WORKFLOW, nodes, nodes[at - 1]["seq"])
+        self.assertEqual(
+            records._advance_artifacts(before, nodes[at : at + 1]),
+            records.derived_artifacts(WORKFLOW, nodes, nodes[at]["seq"]),
+        )
+        with mock.patch.object(records, "derived_artifacts", wraps=records.derived_artifacts) as replayed:
+            self.approve("an append")
         self.assertEqual(replayed.call_count, 0)
         self.assertEqual(
             ws.read_json(self.workspace.artifacts_path), records.derived_artifacts(WORKFLOW, self.nodes())

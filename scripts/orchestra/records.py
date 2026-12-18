@@ -260,17 +260,16 @@ def head_path(workspace: ws.Workspace) -> str:
 def is_head_file(head: str, path: str) -> bool:
     """Whether ``path`` is the head ``head`` or one of the files written beside it for it.
 
-    Its lock (``<head>.lock``, and the lock moved aside to be broken), and
-    the temporary file a write of it makes (``.<head>.<random>.part``):
-    what changes while a run runs, when the foreground commits. Another
-    workflow's head is none of these.
+    Its lock (``<head>.lock``) and the temporary file a write of it makes
+    (``.<head>.<random>.part``): what changes while a run runs, when the
+    foreground commits. Another workflow's head is none of these.
     """
     if os.path.normcase(os.path.dirname(os.path.abspath(path))) != os.path.normcase(
         os.path.dirname(os.path.abspath(head))
     ):
         return False
     name, own = os.path.normcase(os.path.basename(path)), os.path.normcase(os.path.basename(head))
-    return name in (own, own + ".lock") or name.startswith((own + ".lock.stale-", "." + own + "."))
+    return name in (own, own + ".lock") or name.startswith("." + own + ".")
 
 
 def _holder_of(lock_path: str) -> str:
@@ -289,10 +288,9 @@ _local = threading.local()
 def locked(workspace: ws.Workspace) -> Iterator["Held"]:
     """Hold the records lock of ``workspace`` for one bounded section; :class:`RecordsBusy` when it is held.
 
-    ``ws.owned_lock(<head>, timeout=30, max_wait=120)``: a lock is broken
-    only when the process its token names is gone, never by age alone, and
-    released only by the holder whose token it still is -- a slow section
-    is waited for, not run beside.
+    ``ws.owned_lock(<head>, timeout=30, max_wait=120)``: a lock the OS
+    holds for as long as its holder's file is open, so a holder that died
+    frees it and a slow section is waited for, never run beside.
     """
     path = head_path(workspace)
     lock = ws.owned_lock(path, timeout=LOCK_TIMEOUT, max_wait=LOCK_MAX_WAIT)
@@ -792,8 +790,9 @@ class Held:
         """The verification of section 2, as far as ``mode`` goes.
 
         ``prepare`` (before every commit): the structure, the head, and an
-        interrupted commit. ``verify``: everything, the tracked files too,
-        and the rotated segments against the hashes the segment pinned.
+        interrupted commit; its ``reanchors`` are left empty. ``verify``:
+        everything, the tracked files too, and the rotated segments against
+        the hashes the segment pinned.
         ``chain`` (after a guarded run): everything but the tracked files,
         which the run's workflow digest covers; any finding in a record file
         is a break there. With ``mark`` (a journal there before the run), a
@@ -923,7 +922,11 @@ class Held:
                     )
                 found_sha = _file_sha(self.workspace.artifacts_path)
                 result.edits.append({"path": ws.ARTIFACTS_FILE, "expected": "derived", "found": found_sha})
-        result.reanchors = _replay(nodes).reanchored + ([0] if result.reanchored else [])
+        # ``prepare`` runs before every commit and its result is not read: the
+        # reanchors would cost a replay of the whole segment per write.
+        reporting = mode != "prepare"
+        if reporting:
+            result.reanchors = _replay(nodes).reanchored + ([0] if result.reanchored else [])
         for edit in result.edits:
             line = _integrity_record(self.workspace, edit)
             result.records.append(line)
@@ -933,7 +936,8 @@ class Held:
         if not dry_run:
             if ops:
                 self._commit(ops)
-                result.reanchors = _replay(self._journal().nodes).reanchored
+                if reporting:
+                    result.reanchors = _replay(self._journal().nodes).reanchored
             elif result.rebuilt:
                 self._write_artifacts(self._journal())
         return result.done(dry_run)

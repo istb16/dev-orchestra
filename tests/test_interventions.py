@@ -339,7 +339,7 @@ class TestTheLockBusy(InterventionsCase):
         """N9 (observe half): nothing written, the command exits 2 before anything runs."""
         self.seed("implement", 0)
         before = (self.next_bytes(), records._read_bytes(self.workspace.chain_path))
-        with mock.patch.object(ws.file_lock, "__enter__", lambda self: self):
+        with mock.patch.object(ws.owned_lock, "__enter__", lambda self: self):
             with self.assertRaises(records.RecordsBusy):
                 interventions.observe(self.ctx, Invocation("test"))
         self.assertEqual((self.next_bytes(), records._read_bytes(self.workspace.chain_path)), before)
@@ -351,7 +351,7 @@ class TestTheLockBusy(InterventionsCase):
         interventions.observe(self.ctx, Invocation("test"))
         stderr = io.StringIO()
         with (
-            mock.patch.object(ws.file_lock, "__enter__", lambda self: self),
+            mock.patch.object(ws.owned_lock, "__enter__", lambda self: self),
             contextlib.redirect_stderr(stderr),
         ):
             self.workspace.record_event("test", "ok")

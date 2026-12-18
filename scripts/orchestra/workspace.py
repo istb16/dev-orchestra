@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import math
@@ -1072,76 +1073,119 @@ class file_lock:  # lowercase: it is used as a context manager, not a value
             pass
 
 
-class owned_lock(file_lock):
-    """:class:`file_lock` that breaks a lock only when its holder is gone, and releases only its own.
+#: The byte :class:`owned_lock` locks on Windows (``msvcrt``; ``fcntl`` on
+#: POSIX, each imported where it is used): past the token, whose
+#: read a lock on its bytes would refuse there.
+_LOCK_BYTE = 1 << 20
 
-    For a section that may outlast ``stale_after`` while its holder is alive
-    (a slow disk, a paused process): :class:`file_lock`'s break by age alone
-    would let a second writer in beside it. Here the holder's pid, the first
-    part of the lock's token, is asked: a lock is broken only when that
-    process is gone (or the token holds no pid once ``stale_after`` passed).
-    The break renames the lock aside first and checks that the token moved
-    is the one judged dead, so a lock taken meanwhile by a live holder is put
-    back rather than removed. On release the token is read again, and the
-    lock file is left alone when it is not this holder's any more.
+
+def _try_os_lock(descriptor: int) -> None:
+    """Take the OS lock on ``descriptor`` without waiting; ``OSError`` when another holds it."""
+    if sys.platform == "win32":
+        import msvcrt  # Windows only
+
+        os.lseek(descriptor, _LOCK_BYTE, os.SEEK_SET)
+        msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl  # POSIX only
+
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _os_unlock(descriptor: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt  # Windows only
+
+        os.lseek(descriptor, _LOCK_BYTE, os.SEEK_SET)
+        msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl  # POSIX only
+
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+
+
+class owned_lock:  # lowercase: it is used as a context manager, not a value
+    """An exclusive lock the OS holds on an open file: never broken while its holder lives.
+
+    For a section that may outlast any age a break could wait for (a slow
+    disk, a paused process), such as the records': ``flock`` on POSIX, one
+    byte by ``msvcrt.locking`` on Windows. The OS frees the lock when its
+    holder's file is closed, which a holder that dies -- killed hard too --
+    does, so there is no stale lock to judge by pid or age. Each holder has
+    its own open file, so threads of one process exclude each other too.
+
+    The file at ``<path>.lock`` is never removed: a waiter holding it open
+    would lock a file no longer at that name, beside the next holder. Each
+    holder writes its token (``<pid>:<uuid>``) into it, for who holds it and
+    so a wait sees the lock change hands. As with :class:`file_lock`, the
+    wait is ``timeout`` per holder and ``max_wait`` in all; past it
+    ``acquired`` stays False, and the caller decides.
     """
 
-    #: The token this holder wrote, once acquired.
-    token = ""
+    def __init__(self, path: str, timeout: float = 5.0, max_wait: float = 60.0) -> None:
+        self.path = os.path.abspath(path) + ".lock"
+        self.timeout = timeout
+        self.max_wait = max_wait
+        self.acquired = False
+        #: The token this holder wrote, once acquired.
+        self.token = ""
+        self._descriptor: Optional[int] = None
+
+    def _holder(self) -> str:
+        """The token of the last holder, or "" when it cannot be read."""
+        try:
+            return _read_shared(self.path)[:64]
+        except (OSError, UnicodeDecodeError):
+            return ""
 
     def __enter__(self) -> "owned_lock":
-        super().__enter__()
-        if self.acquired:
-            self.token = self._holder()
+        started = time.monotonic()
+        deadline = started + self.timeout
+        seen = ""
+        parent = os.path.dirname(self.path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        while True:
+            try:
+                if self._descriptor is None:
+                    self._descriptor = os.open(
+                        self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644
+                    )
+                _try_os_lock(self._descriptor)
+                break
+            except OSError:
+                now = time.monotonic()
+                holder = self._holder()
+                if holder and holder != seen:
+                    # It changed hands, so waiting is getting somewhere.
+                    seen = holder
+                    deadline = now + self.timeout
+                if now >= deadline or now - started >= self.max_wait:
+                    self._close()
+                    return self
+                time.sleep(0.05)
+        self.acquired = True
+        self.token = "%d:%s" % (os.getpid(), uuid.uuid4().hex)
+        data = self.token.encode("ascii")
+        try:
+            os.lseek(self._descriptor, 0, os.SEEK_SET)
+            os.write(self._descriptor, data)
+            os.ftruncate(self._descriptor, len(data))
+        except OSError:
+            pass  # the token only says who holds it; the lock is held without it
         return self
 
-    def _break_if_stale(self) -> bool:
-        holder = self._holder()
-        pid_text = holder.split(":", 1)[0]
-        if pid_text.isdigit():
-            from .execution_tree import pid_alive  # lazy: the lock is the only user here
-
-            if pid_alive(int(pid_text)):
-                return False
-        else:
-            # No pid yet: being written, or not a token at all.
-            try:
-                age = time.time() - os.path.getmtime(self.path)
-            except OSError:
-                return True
-            if age <= self.stale_after:
-                return False
-        aside = "%s.stale-%s" % (self.path, uuid.uuid4().hex[:12])
-        try:
-            os.rename(self.path, aside)
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return False
-        try:
-            moved = _read_shared(aside)[:64]
-        except (OSError, UnicodeDecodeError):
-            moved = ""
-        if moved != holder:
-            # Taken meanwhile by another: put it back unless yet another holds the name now.
-            try:
-                os.link(aside, self.path)
-            except OSError:
-                pass
-            _remove_quietly(aside)
-            return False
-        _remove_quietly(aside)
-        return True
+    def _close(self) -> None:
+        if self._descriptor is not None:
+            with contextlib.suppress(OSError):
+                os.close(self._descriptor)
+            self._descriptor = None
 
     def __exit__(self, *exc_info) -> None:
-        if not self.acquired:
-            return
-        if self._holder() != self.token:
-            return  # broken and taken by another: not ours to remove
-        try:
-            os.unlink(self.path)
-        except OSError:
-            pass
+        if self.acquired and self._descriptor is not None:
+            with contextlib.suppress(OSError):
+                _os_unlock(self._descriptor)
+        self._close()
 
 
 _Default = TypeVar("_Default")

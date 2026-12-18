@@ -665,7 +665,7 @@ def jobs_cancel(ctx: Context, job_id: str) -> int:
             interventions.conclude(ctx, EXIT_FAILED, issued_by=cancelled_issued_by(job))
         else:
             interventions.discard(ctx)
-    except records.RecordsError as exc:
+    except (records.RecordsError, OSError) as exc:
         err("warning: the job was cancelled, but its records were not written: %s" % exc)
     if ctx.as_json:
         emit_json(job)

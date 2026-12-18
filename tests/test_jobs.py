@@ -654,6 +654,53 @@ class TestWriteBackUnderTheLock(JobCase):
         # reader's generic one.
         self.assertEqual(raw["error"], "cancelled by request; the CLI's process group may still be running")
 
+    def cancel_reporting(self, kill_tree, pid_alive=False):
+        """The real ``cancel_reporting`` of a running ``a-1``, its kill answered by ``kill_tree``."""
+        from orchestra import execution_tree
+
+        with (
+            mock.patch.object(jobs_mod, "_worker_alive", lambda pid, job: True),
+            mock.patch.object(execution_tree, "kill_tree", kill_tree),
+            mock.patch.object(execution_tree, "pid_alive", lambda pid: pid_alive),
+        ):
+            return jobs_mod.cancel_reporting(self.workspace, "a-1")
+
+    def test_cancel_reporting_says_whether_this_call_ended_the_job(self):
+        """F7: True for a live worker this call killed; False for every cancel that did not end the job."""
+        self.record("a-1", pid=4242)
+        job, ended = self.cancel_reporting(lambda *args, **kwargs: True)
+        self.assertEqual((job["status"], ended), ("cancelled", True))
+        self.assertTrue(job[jobs_mod.CANCEL_ENDED_BY])
+        with self.subTest("already finished"):
+            job, ended = self.cancel_reporting(lambda *args, **kwargs: True)
+            self.assertEqual((job["status"], ended), ("cancelled", False))
+        with self.subTest("not confirmed stopped"):
+            self.record("a-1", pid=4242)
+            job, ended = self.cancel_reporting(lambda *args, **kwargs: False, pid_alive=True)
+            self.assertEqual((job["status"], ended), ("running", False))
+            self.assertIn("not_stopped", job)
+        with self.subTest("finished on its own first"):
+            self.record("a-1", pid=4242)
+            job, ended = self.cancel_reporting(self.finish_then(True))
+            self.assertEqual((job["status"], ended), ("succeeded", False))
+
+    def test_of_two_overlapping_cancels_one_reports_the_end(self):
+        """F2: both reach the write; the one whose token is written first reports it, the other does not."""
+        self.record("a-1", pid=4242)
+        inner = []
+
+        def kill_tree(*args, **kwargs):
+            if not inner:
+                inner.append(None)  # the second cancel's own kill does not start a third
+                inner[0] = jobs_mod.cancel_reporting(self.workspace, "a-1")
+            return True
+
+        job, ended = self.cancel_reporting(kill_tree)
+        self.assertEqual(job["status"], "cancelled")
+        self.assertEqual(sorted([ended, inner[0][1]]), [False, True])
+        raw = ws.read_json(jobs_mod.job_path(self.workspace, "a-1"))
+        self.assertEqual(raw[jobs_mod.CANCEL_ENDED_BY], inner[0][0][jobs_mod.CANCEL_ENDED_BY])
+
     def test_a_worker_lost_before_the_request_is_written_stays_abandoned(self):
         """The worker dies on its own between cancel's read and its request,
         and a reader records that: the crash is not relabelled a cancel."""

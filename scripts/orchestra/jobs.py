@@ -36,6 +36,9 @@ FINISHED = ("succeeded", "failed", "cancelled", "abandoned")
 #: The pid a cancel signalled, written before the signal (:func:`cancel`).
 CANCEL_REQUESTED = "cancel_requested_pid"
 
+#: The request token of the cancel that ended the job and reports it (:func:`cancel_reporting`).
+CANCEL_ENDED_BY = "cancel_ended_by"
+
 #: ``jobs wait`` returned with a job still running: a bounded wait ran out,
 #: which is an outcome to report and wait again on, not a failure.
 EXIT_STILL_RUNNING = 4
@@ -710,22 +713,28 @@ def cancel_reporting(workspace: ws.Workspace, job_id: str) -> Tuple[Dict[str, An
     def cancelled(current: Dict[str, Any]) -> None:
         # Read again under the lock: a worker that finished before the kill
         # reached it has written its outcome, and that outcome stands. A
-        # ``cancelled`` a reader wrote from this cancel's own request (it ran
-        # between the kill and this write) is this cancel's end: its error
-        # and the worker's stop notes replace the reader's generic one.
-        by_this_request = (
+        # ``cancelled`` a reader wrote from a cancel request (it ran between
+        # the kill and this write) is a cancel's end, which the first cancel
+        # to get here claims: its error and the worker's stop notes replace
+        # the reader's generic one. Two cancels of one job overlapping both
+        # get here; only the one whose token is written reports the end.
+        if current.get(CANCEL_ENDED_BY):
+            return
+        by_request = (
             current.get("status") == "cancelled"
             and int(current.get("pid") or 0) == pid
             and current.get(CANCEL_REQUESTED) == pid
         )
-        if current.get("status") in FINISHED and not by_this_request:
+        if current.get("status") in FINISHED and not by_request:
             return
         current["status"] = "cancelled"
-        if not by_this_request:
+        if not by_request:
             current["finished_at"] = ws.utcnow()
         current["error"] = error
+        current[CANCEL_ENDED_BY] = request
         ended.append(True)
 
+    request = uuid.uuid4().hex
     ended: List[bool] = []
     return update(job_path(workspace, job_id), cancelled, default=job), bool(ended)
 

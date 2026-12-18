@@ -64,6 +64,11 @@ _ALLOWED = {
     ("execution_tree.py", "process_started", "ctypes"),
     ("workspace.py", "_read_shared", "ctypes"),
     ("workspace.py", "_read_shared", "msvcrt"),
+    ("workspace.py", "_try_os_lock", "msvcrt"),
+    ("workspace.py", "_os_unlock", "msvcrt"),
+    # POSIX only.
+    ("workspace.py", "_try_os_lock", "fcntl"),
+    ("workspace.py", "_os_unlock", "fcntl"),
     ("worktrees.py", "_link", "_winapi"),
     # Plugin loading.
     ("providers/__init__.py", "_bootstrap", ".agy"),
@@ -104,8 +109,6 @@ _ALLOWED = {
     # Only a worker that concludes reads the status view.
     ("stage_worker.py", "_view", ".status"),
     ("worker.py", "main", ".records"),
-    # Windows liveness, only when a records lock looks stale.
-    ("workspace.py", "_break_if_stale", ".execution_tree"),
     # Only ``implement``, ``test``, ``fix`` and ``stop clear`` load the build stages,
     # and only ``review``, code ``triage`` and ``accept`` the review stages.
     ("commands.py", "_build", ".stages_build"),

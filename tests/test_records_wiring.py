@@ -278,6 +278,20 @@ class TestWhatIsCounted(PipelineCase):
         self.assertEqual(self.kinds(), [interventions.OFF_PATH, interventions.MANUAL_RERUN])
         self.assertEqual(self.detail(interventions.MANUAL_RERUN)["failed"]["job"], job["id"])
 
+    def test_f9_jobs_cancel_whose_records_fail_to_write_keeps_its_result(self):
+        """An ``OSError`` writing the cancel's records is a warning; the cancel's output and exit stand."""
+        self.tested()
+        job = detached("review")
+        with (
+            mock.patch.object(jobs_mod, "cancel_reporting", cancel_ending),
+            failing_conclude(OSError("disk full")),
+        ):
+            code, out, err = run_cli("jobs", "cancel", str(job["id"]))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("the job was cancelled, but its records were not written: disk full", err)
+        self.assertIn(str(job["id"]), out)
+        self.assertEqual(interventions._observed, {})
+
     def test_p2b_a_detached_review_whose_worker_exits_1_then_review_again(self):
         self.tested()
         job = detached("review")
@@ -425,6 +439,25 @@ class TestWhatIsCounted(PipelineCase):
                 run_cli("test")
         self.assertIsNone(interventions.current())
         self.assertEqual(interventions._observed, {})
+
+    def test_f8_a_detached_handler_that_raises_after_its_job_started_keeps_the_job(self):
+        from orchestra import stages_build
+
+        def started_then_boom(ctx: Any, detach: bool) -> int:
+            self.assertTrue(detach)
+            interventions.observe_pending(ctx)
+            interventions.note_detached(ctx, "test-started")
+            raise RuntimeError("boom")
+
+        self.tested()
+        with mock.patch.object(stages_build, "test", started_then_boom):
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                run_cli("test", "--detach")
+        issued_by = next_of(self.workspace())["issued_by"]
+        self.assertEqual(
+            (issued_by["command"], issued_by["exit"], issued_by["job"]), ("test", None, "test-started")
+        )
+        self.assertEqual(interventions._detached, {})
 
     def test_f10_f12_a_records_failure_at_conclude_leaves_the_exit(self):
         """``RecordsError``, a busy lock or an ``OSError`` at ``conclude``: a warning, exit 0 kept."""
