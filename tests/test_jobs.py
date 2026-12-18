@@ -87,7 +87,7 @@ class TestReadingAJobsOutput(JobCase):
         for job_id in ("..", ".", "a/b", "a\\b", "c:secret", "", "../secret", "a\0b"):
             with self.subTest(job_id=job_id):
                 job = {"id": job_id, "output_file": jobs_mod.output_path(self.workspace, job_id)}
-                self.assertIsNone(jobs_mod.trusted_output(self.workspace, job))
+                self.assertIsNone(jobs_mod.checked_output(self.workspace, job))
                 self.assertIsNone(jobs_mod.read_output(self.workspace, job))
 
     def test_a_nul_in_the_id_is_refused_by_the_id_check_itself(self):
@@ -117,7 +117,7 @@ class TestReadingAJobsOutput(JobCase):
             os.link(outside, jobs_mod.output_path(self.workspace, "stage-1"))
         except (OSError, NotImplementedError) as exc:
             self.skipTest("hard links are not available here: %s" % exc)
-        self.assertIsNotNone(jobs_mod.trusted_output(self.workspace, job))
+        self.assertIsNotNone(jobs_mod.checked_output(self.workspace, job))
         self.assertIsNone(jobs_mod.read_output(self.workspace, job))
 
     def test_an_output_file_swapped_after_the_check_is_refused(self):
@@ -126,7 +126,7 @@ class TestReadingAJobsOutput(JobCase):
         ws.write_text(outside, "TOKEN=hunter2\n")
         job = self.own()
         own = jobs_mod.output_path(self.workspace, "stage-1")
-        checked = jobs_mod.trusted_output
+        checked = jobs_mod.checked_output
 
         def swap(how):
             def check_then_swap(workspace, record):
@@ -141,7 +141,7 @@ class TestReadingAJobsOutput(JobCase):
             with self.subTest(swap=name):
                 ws.write_text(own, "the review\n")
                 try:
-                    with mock.patch.object(jobs_mod, "trusted_output", swap(how)):
+                    with mock.patch.object(jobs_mod, "checked_output", swap(how)):
                         found = jobs_mod.read_output(self.workspace, job)
                 except (OSError, NotImplementedError) as exc:
                     self.skipTest("%s is not available here: %s" % (name, exc))
@@ -172,7 +172,7 @@ class TestReadingAJobsOutput(JobCase):
         make_dir_link(jobs_mod.jobs_dir(self.workspace), elsewhere)
         try:
             job = {"id": "planted", "output_file": jobs_mod.output_path(self.workspace, "planted")}
-            self.assertIsNone(jobs_mod.trusted_output(self.workspace, job))
+            self.assertIsNone(jobs_mod.checked_output(self.workspace, job))
             self.assertIsNone(jobs_mod.read_output(self.workspace, job))
         finally:
             remove_link(jobs_mod.jobs_dir(self.workspace))

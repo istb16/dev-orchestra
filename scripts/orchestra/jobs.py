@@ -234,7 +234,7 @@ def _plain_id(job_id: str) -> bool:
     return not any(sep in job_id for sep in ("/", "\\", ":", "\0"))
 
 
-def trusted_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
+def checked_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
     """The job's own output file when its record may be trusted to name it; None when not.
 
     The job record is a file in the repository, which a role can write: its
@@ -266,13 +266,13 @@ def trusted_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str
 def read_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
     """A job's output: "" when the record names none or it is not there yet; None when refused.
 
-    Refused by :func:`trusted_output`, or by what the one open finds
+    Refused by :func:`checked_output`, or by what the one open finds
     (:func:`_read_own_output`): the check of the path and the read are not
     two steps a swapped file could slip between.
     """
     if not job.get("output_file"):
         return ""
-    path = trusted_output(workspace, job)
+    path = checked_output(workspace, job)
     return None if path is None else _read_own_output(path)
 
 
@@ -287,7 +287,7 @@ def _read_own_output(path: str) -> Optional[str]:
     and without blocking on a FIFO, then judged by the handle itself: a
     regular file with one link only -- a hard link to a file elsewhere passes
     every check of its path -- and the very file the path names now, not a
-    link, so a swap after :func:`trusted_output` looked is refused too. ""
+    link, so a swap after :func:`checked_output` looked is refused too. ""
     when there is no file yet.
     """
     flags = (
@@ -870,7 +870,7 @@ def finish(
     """Called by the worker: record the outcome, whatever happened.
 
     ``workspace`` is the one the worker checked the job file against. The
-    output goes only where :func:`trusted_output` says, judged on the record
+    output goes only where :func:`checked_output` says, judged on the record
     as it is now, under the lock: the record is a file a role running during
     the job can write, and the path it named at the start is no promise about
     the path it names at the end. A record that no longer names the job's own
@@ -885,7 +885,7 @@ def finish(
         if detail:
             job.update(detail)
         if output:
-            target = trusted_output(workspace, job)
+            target = checked_output(workspace, job)
             if target is None:
                 said = "%s; %s" % (said, OUTPUT_REFUSED) if said else OUTPUT_REFUSED
             else:

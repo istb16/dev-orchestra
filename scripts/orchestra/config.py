@@ -75,7 +75,7 @@ from .config_common import (  # noqa: F401 - re-exported
     stamp_version,
     test_command_problem,
     tests_settings_of,
-    trusted_project_layer,
+    vetted_project_layer,
     whole_seconds,
     workspace_dir_in,
     workspace_dir_of,
@@ -1098,8 +1098,8 @@ def compose(
     ]
     # Without what only the global file may set: a project file can come with
     # the branch under review (``config_trust``).
-    trusted = trusted_project_layer(project_layer)
-    data = deep_merge(deep_merge(deep_merge(defaults, values), global_layer), trusted)
+    project_overlay = vetted_project_layer(project_layer)
+    data = deep_merge(deep_merge(deep_merge(defaults, values), global_layer), project_overlay)
     # Each file's extras join the panel it inherits, so every reader of
     # ``reviewers`` sees them; ``origins`` keeps whose each one is.
     reviewers, origins, folded = fold_extras(data.get("reviewers"), global_layer, project_layer)
