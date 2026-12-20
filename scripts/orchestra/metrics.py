@@ -53,7 +53,6 @@ from . import (
     pipeline,
     records,
     review_consolidation,
-    review_snapshot,
     review_tests,
     scorecard_render,
 )
@@ -61,7 +60,7 @@ from . import scorecard as scorecard_mod
 from . import status as status_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
-from .console import emit_json, err, out
+from .console import emit_json, err, out, plain
 from .tasks import Member, by_task, is_accepted, members
 
 SCHEMA = 1
@@ -95,18 +94,18 @@ UNMERGED = "unmerged"
 #: Said, not ``unmerged``, when the search stopped at the cap before it was through.
 NOT_FOUND_WITHIN = "not found within %d commits"
 
-#: A safety cap on the commits of ``base..main`` that touch the accepted paths.
-#: Past it the search says so instead of calling the task unmerged.
-CARRIER_LIMIT = 5000
+#: A cap on the commits of ``base..main`` that touch the accepted paths, each one
+#: checked with a git call of its own. Past it the search says so instead of
+#: calling the task unmerged.
+CARRIER_LIMIT = 200
+#: The same with no paths to narrow the list (no base): a much smaller one.
+CARRIER_LIMIT_NO_PATHS = 50
 
 #: ``cost_label`` of a task with no design run recorded: left out of the comparison.
 NO_DESIGN_RUN = "no-design-run"
 
 #: A release's name as a sweep file may give it.
 _RELEASE_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
-
-#: Record-sourced text, as the terminal gets it: control characters shown as ``\xNN``.
-plain_text = review_snapshot.shown_name
 
 #: The run-log stages a run of a seat ends with; the reviewing ones hold a round.
 RUN_STAGES: Tuple[str, ...] = tuple(pipeline.CAST_EVENTS.values())
@@ -192,7 +191,12 @@ def _base_of(root: str, group: Sequence[Member]) -> Optional[str]:
 
 
 def _paths_of(member: Member, entry: Dict[str, Any], base: Optional[str]) -> List[str]:
-    """The paths the accepted change touched, workflow artifacts left out; [] when unknown."""
+    """The paths the accepted change touched, as acceptance counts them; [] when unknown.
+
+    Only this workflow's own folder is left out (``acceptance.outside_workspace``):
+    project configuration files are accepted content, and a merge that drops
+    one does not hold the change.
+    """
     if base is None:
         return []
     root = member.workspace.root
@@ -202,8 +206,7 @@ def _paths_of(member: Member, entry: Dict[str, Any], base: Optional[str]) -> Lis
     paths = review_tests.tree_diff_paths(root, base_tree, str(entry["tree"]))
     if not paths:
         return []
-    files, _orchestrator = review_tests.split_artifacts(member.workspace, paths)
-    return files
+    return acceptance_mod.outside_workspace(member.workspace, paths)
 
 
 def _first_parent_line(root: str, base: Optional[str], main: str) -> Optional[set]:
@@ -217,9 +220,12 @@ def _first_parent_line(root: str, base: Optional[str], main: str) -> Optional[se
 def _integrating(root: str, commit: str, line: Optional[set], main: str) -> Optional[str]:
     """The commit that first brings ``commit`` onto main's first-parent line: itself, or the merge.
 
-    None when ``commit`` is off the line and no merge of it can be found.
+    None when ``commit`` is off the line and no merge of it can be found, and
+    when the line itself could not be listed: nothing can be verified then.
     """
-    if line is None or commit in line:
+    if line is None:
+        return None
+    if commit in line:
         return commit
     merges = _lines(
         root,
@@ -242,13 +248,15 @@ def _tree_of(root: str, commit: str) -> Optional[str]:
 
 def carrier(
     member: Member, entry: Dict[str, Any], base: Optional[str], main: str
-) -> Tuple[Optional[str], bool]:
-    """``(commit, capped)``: the oldest commit of ``base..main`` whose tree is the accepted one.
+) -> Tuple[Optional[str], int]:
+    """``(commit, cut)``: the oldest commit of ``base..main`` whose tree is the accepted one.
 
-    The whole range is searched, ``base`` bounding it. Only past the safety
-    cap (:data:`CARRIER_LIMIT` commits touching the accepted paths) is the
-    search cut, to the newest commits, and ``capped`` says so: with no
-    carrier found then, the task is not known to be unmerged.
+    The range is searched, ``base`` bounding it. Past the cap -- at most
+    :data:`CARRIER_LIMIT` commits touching the accepted paths, or
+    :data:`CARRIER_LIMIT_NO_PATHS` when there are no paths to narrow the list
+    -- the search is cut, to the newest commits, and ``cut`` is that cap
+    (0 when it was not cut): with no carrier found then, the task is not
+    known to be unmerged. The cap bounds the git calls, one per candidate.
 
     Oldest first: with a ``--no-ff`` merge both the task's commit and the
     merge carry the tree, and the commit is the carrier. A carrier found on a
@@ -258,16 +266,17 @@ def carrier(
     """
     root = member.workspace.root
     paths = _paths_of(member, entry, base)
-    args = ["log", "--format=%H %T", "-n", str(CARRIER_LIMIT + 1), "--end-of-options"]
+    limit = CARRIER_LIMIT if paths else CARRIER_LIMIT_NO_PATHS
+    args = ["log", "--format=%H %T", "-n", str(limit + 1), "--end-of-options"]
     args.append("%s..%s" % (base, main) if base else main)
     if paths:
         args.append("--")
         args.extend(":(literal)" + path for path in paths)
     found = _lines(root, args) or []
-    capped = len(found) > CARRIER_LIMIT
+    cut = limit if len(found) > limit else 0
     tree = str(entry["tree"])
     line = _first_parent_line(root, base, main)
-    for item in reversed(found[:CARRIER_LIMIT]):
+    for item in reversed(found[:limit]):
         commit, _sep, commit_tree = item.partition(" ")
         if not ws.is_tree_id(commit) or not ws.is_tree_id(commit_tree):
             continue
@@ -278,8 +287,8 @@ def carrier(
             continue
         if joined != commit and not _keeps_change(member, entry, _tree_of(root, joined), paths):
             continue
-        return commit, capped
-    return None, capped
+        return commit, cut
+    return None, cut
 
 
 def _keeps_change(
@@ -380,8 +389,17 @@ def _accepted_newest_first(group: Sequence[Member]) -> List[Member]:
     return found
 
 
-def _no_merge(reason: str) -> Dict[str, Any]:
-    return {"merged": False, "reason": reason, "sha": None, "at": None, "source": None, "tree": None}
+def _no_merge(reason: str, capped: bool = False) -> Dict[str, Any]:
+    """An unmerged finding; ``capped`` when the search was cut before it was through."""
+    return {
+        "merged": False,
+        "reason": reason,
+        "capped": capped,
+        "sha": None,
+        "at": None,
+        "source": None,
+        "tree": None,
+    }
 
 
 def find_merged(
@@ -395,7 +413,7 @@ def find_merged(
     if not accepted:
         return _no_merge("")
     usable = False
-    capped = False
+    cut_at = 0
     base = _base_of(root, group) if main else None
     for member in accepted:
         entry = acceptance_mod.entry_of(member.state)
@@ -405,13 +423,13 @@ def find_merged(
         if main is None:
             continue
         found, cut = carrier(member, entry, base, main)
-        capped = capped or cut
+        cut_at = cut_at or cut
         if found is None:
             continue
         at, source = merged_at(root, found, ref, main, base)
         return {"merged": True, "reason": "", "sha": found, "at": at, "source": source, "tree": entry["tree"]}
-    if capped:
-        return _no_merge(NOT_FOUND_WITHIN % CARRIER_LIMIT)
+    if cut_at:
+        return _no_merge(NOT_FOUND_WITHIN % cut_at, capped=True)
     return _no_merge(UNMERGED if usable else NO_TREE)
 
 
@@ -462,22 +480,27 @@ def write_cache(store: home_state.Store, task: str, merged: Dict[str, Any], ref:
     return True
 
 
+def cache_applies(cached: Optional[Dict[str, Any]], group: Sequence[Member], ref: Optional[str]) -> bool:
+    """Whether a cached finding is one to use for ``group`` on ``ref``: the one rule, for ``doctor`` too.
+
+    A finding is only as good as the main it was found on: one cached against
+    another ref does not apply. Nor does one for a tree no workflow of the
+    task accepted, or whose date or source is not what this module writes.
+    """
+    if cached is None or cached.get("main") != ref:
+        return False
+    trees = {str((acceptance_mod.entry_of(member.state) or {}).get("tree") or "") for member in group}
+    if cached.get("tree") not in trees:
+        return False
+    at = cached.get("merged_at")
+    return cached.get("merged_at_source") in SOURCES and (at is None or ws.parse_stamp(at) is not None)
+
+
 def _from_cache(
     cached: Optional[Dict[str, Any]], group: Sequence[Member], ref: Optional[str]
 ) -> Optional[Dict[str, Any]]:
-    """The cached finding when it is for ``ref`` and for a tree a workflow of the task accepted.
-
-    A finding is only as good as the main it was found on: one cached against
-    another ref is not reused. The date and its source are read back only when
-    they are what this module writes.
-    """
-    if cached is None or cached.get("main") != ref:
-        return None
-    trees = {str((acceptance_mod.entry_of(member.state) or {}).get("tree") or "") for member in group}
-    if cached.get("tree") not in trees:
-        return None
-    at = cached.get("merged_at")
-    if cached.get("merged_at_source") not in SOURCES or (at is not None and ws.parse_stamp(at) is None):
+    """The cached finding when it applies (:func:`cache_applies`), as a ``merged`` finding."""
+    if cached is None or not cache_applies(cached, group, ref):
         return None
     return {
         "merged": True,
@@ -857,6 +880,8 @@ def task_entry(
     # Said in the text, beside the state; not a key of tasks[] (section 7).
     entry["_reason"] = merged["reason"]
     entry["_uncached"] = bool(merged.get("uncached"))
+    # A key of tasks[], not prose: the search stopped at its cap, so "unmerged" is not known.
+    entry["search_capped"] = bool(merged.get("capped"))
     return entry
 
 
@@ -952,7 +977,7 @@ def _state_text(task: Dict[str, Any]) -> str:
         reason = str(task.get("_reason") or "")
         if reason == NO_TREE:
             return NO_TREE
-        return "accepted (%s)" % reason if reason.startswith("not found within") else "unmerged (accepted)"
+        return "accepted (%s)" % reason if task.get("search_capped") else "unmerged (accepted)"
     return RUNNING
 
 
@@ -1045,7 +1070,7 @@ def render(report: Dict[str, Any]) -> List[str]:
     lines.append(_chain_text(report["chain"]))
     # Every string here may come from a file the host can edit: a release name,
     # a cached date, a reviewer id or model name, a journal's words.
-    return [plain_text(line) for line in lines]
+    return [plain(line) for line in lines]
 
 
 def _kinds(by_kind: Dict[str, Any]) -> List[str]:

@@ -856,6 +856,27 @@ def read_json(path: str, default: Any = None) -> Any:
     return default
 
 
+def read_jsonl(path: str) -> List[Dict[str, Any]]:
+    """The JSON objects of a ``.jsonl`` record file.
+
+    An unreadable file, or a line that is no object, is left out.
+    """
+    found: List[Dict[str, Any]] = []
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return found
+    for line in lines:
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            found.append(value)
+    return found
+
+
 def write_text(path: str, text: str) -> None:
     _atomic_write(path, text)
 

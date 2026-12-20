@@ -15,8 +15,8 @@ import tempfile
 import unittest
 from typing import Any, Dict, List, Optional
 
-import check_baseline  # helpers puts scripts/ on the path
-from helpers import has_git, remove_tree
+import check_baseline
+from helpers import has_git, remove_tree  # puts scripts/ on the path
 
 COLUMNS = (
     "id",
@@ -73,6 +73,18 @@ class TestCheckBaseline(unittest.TestCase):
         git(cls.root, "tag", "v1.5.0")
         cls.intro = merge_branch(cls.root, "t1", {"b.txt": "bug\n", "old.txt": "moved\n"})
         cls.fix = merge_branch(cls.root, "t2", {"b.txt": "fixed\n"})
+        # A merge inside a side branch: it is in v1.6.0, but not on its first-parent line.
+        git(cls.root, "checkout", "-q", "-b", "side", "main")
+        git(cls.root, "checkout", "-q", "-b", "sub", "side")
+        write(cls.root, "s1.txt", "sub\n")
+        commit(cls.root, "work on sub")
+        git(cls.root, "checkout", "-q", "side")
+        write(cls.root, "s2.txt", "side\n")
+        commit(cls.root, "work on side")
+        git(cls.root, "merge", "-q", "--no-ff", "-m", "merge sub", "sub")
+        cls.inner = git(cls.root, "rev-parse", "HEAD")
+        git(cls.root, "checkout", "-q", "main")
+        git(cls.root, "merge", "-q", "--no-ff", "-m", "merge side", "side")
         git(cls.root, "tag", "v1.6.0")
         cls.late = merge_branch(cls.root, "t3", {"c.txt": "later\n"})
 
@@ -81,7 +93,7 @@ class TestCheckBaseline(unittest.TestCase):
             "id": "r1",
             "method": "blame",
             "evidence_sha": self.intro["commit"],
-            "evidence_subject": "s",
+            "evidence_subject": "work on t1",
             "introduced_by": "#1",
             "introducing_merge": self.intro["merge"],
             "fix_pr": "#2",
@@ -131,6 +143,19 @@ class TestCheckBaseline(unittest.TestCase):
         self.assertProblem(
             "does not come after", introducing_merge=self.fix["merge"], fix_merge=self.intro["merge"]
         )
+
+    def test_a_merge_that_is_an_ordinary_commit(self):
+        self.assertProblem("introducing merge is not a merge commit", introducing_merge=self.intro["commit"])
+        self.assertProblem("fix merge is not a merge commit", fix_merge=self.fix["commit"])
+
+    def test_a_merge_off_the_release_first_parent_line(self):
+        self.assertProblem("fix merge is not on v1.6.0's first-parent line", fix_merge=self.inner)
+        self.assertProblem(
+            "introducing merge is not on v1.6.0's first-parent line", introducing_merge=self.inner
+        )
+
+    def test_a_stored_subject_that_is_not_gits(self):
+        self.assertProblem("evidence_subject is not the subject", evidence_subject="another subject")
 
     def test_blame_that_names_another_commit(self):
         self.assertProblem("blame of a.txt:1", location="a.txt:1")

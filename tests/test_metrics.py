@@ -628,6 +628,177 @@ class TestTheEdges(MetricsCase):
         self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
         self.assertEqual((task["merged_at"], task["merged_at_source"]), (stamp(5), metrics.SOURCE_MERGE))
 
+    def merge_with_main_ahead(self, *, other: str = "lib.py") -> Any:
+        """A workflow that accepts ``app.py`` and ``lib.py`` on a branch, merged after main changed ``other``.
+
+        ``-X ours`` settles a conflict for main: with ``other`` the file the
+        task also changed, the merge keeps only half of the task.
+        """
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.write("lib.py", "feature\n")
+        self.accept(a)
+        self.commit_at(stamp(3), "the task")
+        self.git("checkout", "-q", "main")
+        self.write(other, "main\n")
+        self.commit_at(stamp(4), "someone else")
+        with self.dated(stamp(5)):
+            self.git("merge", "--no-ff", "-q", "-X", "ours", "-m", "merge feature", "feature")
+        return a
+
+    def test_a_merge_that_drops_an_accepted_configuration_change_is_not_merged(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.write(".dev-orchestra.yaml", "# feature\nversion: 2\n")
+        self.accept(a)
+        self.commit_at(stamp(3), "the task")
+        self.git("checkout", "-q", "main")
+        self.write(".dev-orchestra.yaml", "# main\nversion: 2\n")
+        self.commit_at(stamp(4), "someone else")
+        with self.dated(stamp(5)):
+            self.git("merge", "--no-ff", "-q", "-X", "ours", "-m", "merge feature", "feature")
+        self.assertEqual(self.git("show", "HEAD:app.py").stdout.strip(), "two")
+        self.assertIn("# main", self.git("show", "HEAD:.dev-orchestra.yaml").stdout)
+        self.assertEqual(self.task()["state"], metrics.ACCEPTED)
+
+    def test_with_no_base_the_whole_tree_must_match_after_a_merge_that_diverges(self):
+        a = self.merge_with_main_ahead()
+        link = ws.read_json(workflow_mod.task_path(a.dir), {})
+        ws.write_json(workflow_mod.task_path(a.dir), dict(link, base_sha="e" * 40))
+        group = tasks_mod.by_task(tasks_mod.members(self.project, self.ctx().workspace.container))["1"]
+        self.assertIsNone(metrics._base_of(self.project, group))
+        self.assertEqual(self.task()["state"], metrics.ACCEPTED)
+
+    def test_a_tree_diff_that_fails_is_not_a_kept_change(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.accept(a)
+        self.commit_at(stamp(3), "the task")
+        self.git("checkout", "-q", "main")
+        self.write("other.py", "another change\n")
+        self.commit_at(stamp(4), "another task")
+        with self.dated(stamp(5)):
+            self.git("merge", "--no-ff", "-q", "-m", "merge feature", "feature")
+        self.assertEqual(self.task()["state"], metrics.MERGED)  # as it is without the failure
+        real = metrics.review_tests.tree_diff_paths
+        calls: List[int] = []
+
+        def fails_the_second(root: str, a_tree: str, b_tree: str) -> Optional[List[str]]:
+            calls.append(1)
+            return real(root, a_tree, b_tree) if len(calls) == 1 else None
+
+        store = home_state.open_store(self.project)
+        os.remove(store.task_path("1"))
+        with mock.patch.object(metrics.review_tests, "tree_diff_paths", fails_the_second):
+            task = self.task()
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertEqual(task["state"], metrics.ACCEPTED)
+
+    def test_a_commit_off_the_line_with_no_merge_is_not_integrated(self):
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        side = self.commit_at(stamp(3), "never merged")
+        self.assertIsNone(metrics._integrating(self.project, side, set(), "main"))
+        self.assertEqual(metrics._integrating(self.project, side, {side}, "main"), side)
+
+    def test_a_first_parent_line_that_cannot_be_listed_verifies_nothing(self):
+        self.merge_with_main_ahead(other="other.py")  # the merge keeps the whole change
+        self.assertEqual(self.task()["state"], metrics.MERGED)
+        os.remove(home_state.open_store(self.project).task_path("1"))
+        with mock.patch.object(metrics, "_first_parent_line", return_value=None):
+            task = self.task()
+        self.assertEqual((task["state"], task["merged_sha"]), (metrics.ACCEPTED, None))
+
+    def test_a_search_cut_with_no_base_is_cut_at_the_smaller_cap(self):
+        a = self.workflow("wf-a")
+        link = ws.read_json(workflow_mod.task_path(a.dir), {})
+        ws.write_json(workflow_mod.task_path(a.dir), dict(link, base_sha="e" * 40))
+        self.write("app.py", "two\n")
+        self.accept(a)
+        self.commit_at(stamp(4), "the task")
+        for number in range(3):
+            self.write("app.py", "later %d\n" % number)
+            self.commit_at(stamp(5), "someone else %d" % number)
+        self.assertLess(metrics.CARRIER_LIMIT_NO_PATHS, metrics.CARRIER_LIMIT)
+        with mock.patch.object(metrics, "CARRIER_LIMIT_NO_PATHS", 2):
+            task = self.task()
+        self.assertEqual((task["state"], task["search_capped"]), (metrics.ACCEPTED, True))
+
+    def test_a_search_with_paths_uses_the_larger_cap(self):
+        carrier = self.commit_task()
+        for number in range(3):
+            self.write("app.py", "later %d\n" % number)
+            self.commit_at(stamp(5), "someone else %d" % number)
+        with mock.patch.object(metrics, "CARRIER_LIMIT_NO_PATHS", 1):
+            task = self.task()
+        self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
+
+    def commit_later(self, count: int) -> None:
+        for number in range(count):
+            self.write("app.py", "later %d\n" % number)
+            self.commit_at(stamp(5), "someone else %d" % number)
+
+    def test_exactly_the_cap_with_the_carrier_oldest_is_merged_and_not_capped(self):
+        carrier = self.commit_task()
+        self.commit_later(2)
+        with mock.patch.object(metrics, "CARRIER_LIMIT", 3):
+            task = self.task()
+        shown = (task["state"], task["merged_sha"], task["search_capped"])
+        self.assertEqual(shown, (metrics.MERGED, carrier, False))
+
+    def test_exactly_the_cap_with_no_carrier_is_unmerged_not_capped(self):
+        a = self.workflow("wf-a")
+        self.write("app.py", "two\n")
+        self.accept(a)
+        self.commit_later(3)  # the accepted tree is never committed
+        with mock.patch.object(metrics, "CARRIER_LIMIT", 3):
+            report = self.report()
+        task = report["tasks"][0]
+        self.assertEqual((task["state"], task["search_capped"]), (metrics.ACCEPTED, False))
+        text = "\n".join(metrics.render(report))
+        self.assertIn("unmerged (accepted)", text)
+        self.assertNotIn("not found within", text)
+        self.commit_later(1)
+        with mock.patch.object(metrics, "CARRIER_LIMIT", 3):
+            self.assertTrue(self.task()["search_capped"])
+
+    def test_a_capped_search_is_a_json_key_and_not_read_from_the_prose(self):
+        self.commit_task()
+        self.commit_later(4)
+        with (
+            mock.patch.object(metrics, "CARRIER_LIMIT", 2),
+            mock.patch.object(metrics, "NOT_FOUND_WITHIN", "gave up after %d"),
+        ):
+            report = self.report()
+        self.assertIs(metrics.public(report)["tasks"][0]["search_capped"], True)
+        self.assertIn("accepted (gave up after 2)", "\n".join(metrics.render(report)))
+
+    def test_a_cached_date_that_does_not_parse_is_searched_again(self):
+        carrier = self.commit_task()
+        self.assertEqual(self.task()["state"], metrics.MERGED)
+        path = home_state.open_store(self.project).task_path("1")
+        ws.write_json(path, dict(ws.read_json(path, {}), merged_at="garbage"))
+        with mock.patch.object(metrics, "find_merged", wraps=metrics.find_merged) as searched:
+            task = self.task()
+        self.assertEqual(searched.call_count, 1)
+        self.assertEqual((task["merged_sha"], task["merged_at"]), (carrier, stamp(4)))
+
+    def test_the_cache_rule_is_one_predicate(self):
+        self.commit_task()
+        self.task()
+        group = tasks_mod.by_task(tasks_mod.members(self.project, self.ctx().workspace.container))["1"]
+        cached = metrics.read_cache(home_state.open_store(self.project), "1")
+        assert cached is not None
+        self.assertTrue(metrics.cache_applies(cached, group, "main"))
+        self.assertFalse(metrics.cache_applies(cached, group, "other"))
+        self.assertFalse(metrics.cache_applies(dict(cached, merged_at="garbage"), group, "main"))
+        self.assertFalse(metrics.cache_applies(dict(cached, merged_at_source="x"), group, "main"))
+        self.assertFalse(metrics.cache_applies(dict(cached, tree="f" * 40), group, "main"))
+        self.assertFalse(metrics.cache_applies(None, group, "main"))
+
     def test_a_symbolic_main_is_read_through_its_target_reflog(self):
         a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
         self.write("app.py", "two\n")
@@ -831,6 +1002,7 @@ TASK_KEYS = [
     "workflows",
     "interventions",
     "interventions_verified",
+    "search_capped",
 ]
 
 

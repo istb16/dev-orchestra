@@ -12,9 +12,11 @@ For every row it checks that:
 - each sha names a commit in this repository;
 - the evidence commit is in the introducing merge and not before it: it is
   not in the merge's first parent and not in ``v1.5.0``;
-- the introducing merge is in ``v1.6.0`` and not in ``v1.5.0``;
-- the fix merge is in ``v1.6.0`` and not in ``v1.5.0``, and comes after the
-  introducing merge;
+- ``evidence_subject`` is git's subject of the evidence commit;
+- the introducing merge is a merge commit on ``v1.6.0``'s first-parent line
+  and not in ``v1.5.0``;
+- the fix merge is a merge commit on ``v1.6.0``'s first-parent line and not
+  in ``v1.5.0``, and comes after the introducing merge;
 - ``method=blame``: ``git blame`` of ``location`` at the fix merge's first
   parent names the evidence commit;
 - ``method=log -L``: the code moved since, so the evidence commit changed the
@@ -63,6 +65,23 @@ def _is_ancestor(root: str, older: str, newer: str) -> bool:
     return _git(root, "merge-base", "--is-ancestor", older, newer).returncode == 0
 
 
+def _is_merge(root: str, sha: str) -> bool:
+    """Whether ``sha`` has two parents or more."""
+    found = _git(root, "rev-list", "--parents", "-n", "1", "--end-of-options", sha)
+    return found.returncode == 0 and len(found.stdout.split()) > 2
+
+
+def _first_parent_line(root: str, ref: str) -> frozenset:
+    """The commits on ``ref``'s first-parent line; empty when git cannot list them."""
+    found = _git(root, "rev-list", "--first-parent", "--end-of-options", ref)
+    return frozenset(found.stdout.split()) if found.returncode == 0 else frozenset()
+
+
+def _subject(root: str, sha: str) -> Optional[str]:
+    found = _git(root, "show", "-s", "--format=%s", "--end-of-options", sha)
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
 def _blamed(root: str, fix: str, location: str) -> Optional[str]:
     """The commit git blame names for ``location`` at ``fix``'s first parent."""
     found = LOCATION.match(location)
@@ -83,6 +102,7 @@ def _changed(root: str, sha: str, path: str) -> bool:
 def problems(rows: Sequence[Mapping[str, Optional[str]]], root: str = REPO_ROOT) -> List[str]:
     """Every way the rows disagree with the history; empty when they all hold."""
     found = []
+    release_line = _first_parent_line(root, RELEASE)
     for row in rows:
         rid = row.get("id") or "?"
         shas = {key: row.get(key) for key in SHA_KEYS}
@@ -103,9 +123,16 @@ def problems(rows: Sequence[Mapping[str, Optional[str]]], root: str = REPO_ROOT)
             found.append("%s: the evidence commit is already in the introducing merge's first parent" % rid)
         if _is_ancestor(root, evidence, PREVIOUS):
             found.append("%s: the evidence commit is already in %s" % (rid, PREVIOUS))
+        stored = (row.get("evidence_subject") or "").strip()
+        if stored != _subject(root, evidence):
+            found.append("%s: evidence_subject is not the subject of the evidence commit" % rid)
         for label, sha in (("introducing", introducing), ("fix", fix)):
+            if not _is_merge(root, sha):
+                found.append("%s: the %s merge is not a merge commit" % (rid, label))
             if not _is_ancestor(root, sha, RELEASE):
                 found.append("%s: the %s merge is not in %s" % (rid, label, RELEASE))
+            elif sha not in release_line:
+                found.append("%s: the %s merge is not on %s's first-parent line" % (rid, label, RELEASE))
             if _is_ancestor(root, sha, PREVIOUS):
                 found.append("%s: the %s merge is already in %s" % (rid, label, PREVIOUS))
         if not _is_ancestor(root, introducing, fix):

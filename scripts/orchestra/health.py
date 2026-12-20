@@ -21,10 +21,9 @@ from typing import Any, Dict, List
 
 from . import claude_hooks, config_policy, home_state, host, metrics, stage_gate
 from . import config as config_mod
-from . import status as status_mod
 from . import tasks as tasks_mod
 from . import workspace as ws
-from .console import emit_json, out
+from .console import emit_json, out, plain
 
 EXIT_OK = 0
 EXIT_PROBLEM = 1
@@ -77,7 +76,8 @@ def _home(ctx: Any, found: Findings) -> None:
     if problem:
         found.problem("home", problem)
         return
-    found.ok("home", "the 2.0 home is usable (%s)" % store.base)
+    note = "best effort on Windows, where ACLs are not read"
+    found.ok("home", "the 2.0 home is usable (%s; %s)" % (store.base, note))
 
 
 def _home_problem(path: str) -> str:
@@ -85,6 +85,11 @@ def _home_problem(path: str) -> str:
 
     ``open_store`` only checks where the home is. The nearest part of the path
     that exists must be a directory the user can write in.
+
+    Best effort on Windows: ``os.access`` there reflects only the read-only
+    attribute of a directory, not its ACLs, so a directory the user cannot
+    write to can pass. No file is created to find out: ``doctor`` stays
+    read-only.
     """
     probe = path
     while not os.path.lexists(probe):
@@ -109,7 +114,7 @@ def _hooks(found: Findings) -> None:
 
 
 def _approval_gates(path: str) -> List[str]:
-    return [line["gate"] for line in status_mod.read_jsonl(path) if isinstance(line.get("gate"), str)]
+    return [line["gate"] for line in ws.read_jsonl(path) if isinstance(line.get("gate"), str)]
 
 
 def _workflow(member: tasks_mod.Member, seen: Dict[str, Any], found: Findings) -> None:
@@ -146,8 +151,8 @@ def _merged(ctx: Any, group: Dict[str, List[tasks_mod.Member]], found: Findings)
         return
     for task, members in group.items():
         cached = metrics.read_cache(ctx.store, task)
-        # A finding cached against another ref says nothing of this one.
-        if cached is not None and cached.get("main") == ref:
+        # A finding report metrics would not use (another ref, a tree no workflow accepted) says nothing.
+        if cached is not None and metrics.cache_applies(cached, members, ref):
             if not metrics.cache_holds(ctx.root, cached, main):
                 found.problem(
                     "merged",
@@ -192,7 +197,7 @@ def doctor(ctx: Any, stopped: bool) -> int:
         return code
     for line in found.lines:
         # Control characters of what the records say are shown, not sent to the terminal.
-        out(metrics.plain_text("%-7s %s: %s" % (line["level"], line["check"], line["text"])))
+        out(plain("%-7s %s: %s" % (line["level"], line["check"], line["text"])))
     out("doctor: %s" % ("ok" if code == EXIT_OK else ws.plural(found.problems, "problem")))
     return code
 
@@ -207,6 +212,6 @@ def doctor_without_context(message: str, as_json: bool, check: str = "config") -
         line = {"check": check, "level": "problem", "text": message}
         emit_json({"ok": False, "problems": 1, "checks": [line]})
     else:
-        out(metrics.plain_text("problem %s: %s" % (check, message)))
+        out(plain("problem %s: %s" % (check, message)))
         out("doctor: 1 problem")
     return EXIT_PROBLEM

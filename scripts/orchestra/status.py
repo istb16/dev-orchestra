@@ -24,7 +24,6 @@ else is true.
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -32,11 +31,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, interventions, records, review_snapshot, stage_gate
+from . import home_state, interventions, records, stage_gate
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import workspace as ws
-from .console import emit_json, err, out
+from .console import emit_json, err, out, plain
 from .stage_context import Context, observe_records
 
 EXIT_OK = 0
@@ -220,7 +219,7 @@ def _coverage_value(value: Any) -> str:
     """
     if isinstance(value, str) and value in COVERAGE_VALUES:
         return value
-    return "invalid (%s)" % review_snapshot.shown_name(str(value))
+    return "invalid (%s)" % plain(str(value))
 
 
 def next_section(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
@@ -246,13 +245,13 @@ def records_section(workspace: ws.Workspace) -> Dict[str, Any]:
     that observes (``interventions.observe``), not by ``status``.
     """
     counts: Dict[str, int] = dict.fromkeys(interventions.KINDS, 0)
-    for line in _jsonl(workspace.interventions_path):
+    for line in ws.read_jsonl(workspace.interventions_path):
         kind = line.get("kind")
         if isinstance(kind, str):
             counts[kind] = counts.get(kind, 0) + 1
     section: Dict[str, Any] = {
         "interventions": {"total": sum(counts.values()), "by_kind": counts},
-        "approvals": len(_jsonl(workspace.approvals_path)),
+        "approvals": len(ws.read_jsonl(workspace.approvals_path)),
         "verified": None,
         "broken": None,
         "unrecorded_edits": [],
@@ -269,27 +268,6 @@ def records_section(workspace: ws.Workspace) -> Dict[str, Any]:
     section["unrecorded_edits"] = [edit.get("path") for edit in found.edits]
     section["reanchored"] = bool(found.reanchors)
     return section
-
-
-def _jsonl(path: str) -> List[Dict[str, Any]]:
-    found: List[Dict[str, Any]] = []
-    try:
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
-    except (OSError, UnicodeDecodeError):
-        return found
-    for line in lines:
-        try:
-            value = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(value, dict):
-            found.append(value)
-    return found
-
-
-#: The one reader of a ``.jsonl`` record file, for ``health`` too.
-read_jsonl = _jsonl
 
 
 def interrupted(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:

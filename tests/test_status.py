@@ -202,5 +202,22 @@ class TestJobs(CliCase):
                 self.assertEqual(status_mod.job_exit(job), expected)
 
 
+class TestCoverageValues(unittest.TestCase):
+    """``_coverage_line``: a coverage value the report may hold is shown, any other one is shown escaped."""
+
+    def test_the_allowed_values_are_shown_as_they_are(self):
+        line = status_mod._coverage_line("code review", {"round": "complete", "change": "none"})
+        self.assertEqual(line, "code review coverage: round complete, change none")
+
+    def test_an_escape_sequence_is_not_sent_to_the_terminal(self):
+        line = status_mod._coverage_line("code review", {"round": "\x1b[2J", "change": "complete"})
+        self.assertNotIn("\x1b", line)
+        self.assertEqual(line, "code review coverage: round invalid (\\x1b[2J), change complete")
+
+    def test_a_value_that_is_not_text_is_invalid(self):
+        line = status_mod._coverage_line("code review", {"round": 5, "change": None})
+        self.assertEqual(line, "code review coverage: round invalid (5), change invalid (None)")
+
+
 if __name__ == "__main__":
     unittest.main()
