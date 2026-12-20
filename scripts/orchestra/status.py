@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, interventions, records, stage_gate
+from . import home_state, interventions, records, review_snapshot, stage_gate
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import workspace as ws
@@ -202,7 +202,25 @@ def coverage_of(data: Any) -> Optional[Dict[str, Any]]:
 def _coverage_line(label: str, coverage: Optional[Dict[str, Any]]) -> str:
     if coverage is None:
         return "%s coverage: not recorded -- this report predates it" % label
-    return "%s coverage: round %s, change %s" % (label, coverage.get("round"), coverage.get("change"))
+    return "%s coverage: round %s, change %s" % (
+        label,
+        _coverage_value(coverage.get("round")),
+        _coverage_value(coverage.get("change")),
+    )
+
+
+#: What ``coverage.round`` and ``coverage.change`` may be (``review_consolidation``).
+COVERAGE_VALUES = ("complete", "unverified", "none")
+
+
+def _coverage_value(value: Any) -> str:
+    """A coverage value when it is an allowed one; else what it holds, control characters shown as ``\\xNN``.
+
+    The report is a file a role can write: an escape sequence in it must not reach the terminal.
+    """
+    if isinstance(value, str) and value in COVERAGE_VALUES:
+        return value
+    return "invalid (%s)" % review_snapshot.shown_name(str(value))
 
 
 def next_section(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:

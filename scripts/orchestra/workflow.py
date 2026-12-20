@@ -280,8 +280,7 @@ def _number(value: Any, cast: Callable[[Any], Union[int, float]]) -> Union[int, 
 def _meta(container: str, workflow: str) -> Dict[str, Any]:
     """What is known about one workflow, read from what it has written.
 
-    ``task`` is the task it is linked to (:func:`read_task`). A malformed
-    ``state.json`` reads as nothing recorded: it belongs to another workflow,
+    A malformed ``state.json`` reads as nothing recorded: it belongs to another workflow,
     and it must not break a command that only lists it.
     """
     directory = workflow_dir(container, workflow)
@@ -295,11 +294,9 @@ def _meta(container: str, workflow: str) -> Dict[str, Any]:
     last = events[-1] if events else {}
     raw_in_flight = ledger.get("in_flight")
     in_flight = raw_in_flight if isinstance(raw_in_flight, dict) else {}
-    task, _link, _problem = read_task(directory, workflow)
     return {
         "workflow": workflow,
         "dir": directory,
-        "task": task,
         "started_at": str(ledger.get("started_at") or ""),
         "updated_at": str(state.get("updated_at") or ""),
         "last_activity_monotonic": float(_number(ledger.get("last_activity_monotonic"), float)),

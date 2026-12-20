@@ -206,6 +206,40 @@ def _paths_of(member: Member, entry: Dict[str, Any], base: Optional[str]) -> Lis
     return files
 
 
+def _first_parent_line(root: str, base: Optional[str], main: str) -> Optional[set]:
+    """The commits of main's first-parent line after ``base``; None when git could not list them."""
+    found = _lines(
+        root, ["rev-list", "--first-parent", "--end-of-options", "%s..%s" % (base, main) if base else main]
+    )
+    return None if found is None else set(found)
+
+
+def _integrating(root: str, commit: str, line: Optional[set], main: str) -> Optional[str]:
+    """The commit that first brings ``commit`` onto main's first-parent line: itself, or the merge.
+
+    None when ``commit`` is off the line and no merge of it can be found.
+    """
+    if line is None or commit in line:
+        return commit
+    merges = _lines(
+        root,
+        [
+            "rev-list",
+            "--first-parent",
+            "--reverse",
+            "--ancestry-path",
+            "--end-of-options",
+            "%s..%s" % (commit, main),
+        ],
+    )
+    return merges[0] if merges else None
+
+
+def _tree_of(root: str, commit: str) -> Optional[str]:
+    found = _lines(root, ["show", "-s", "--format=%T", "--end-of-options", commit])
+    return found[0] if found and ws.is_tree_id(found[0]) else None
+
+
 def carrier(
     member: Member, entry: Dict[str, Any], base: Optional[str], main: str
 ) -> Tuple[Optional[str], bool]:
@@ -217,7 +251,10 @@ def carrier(
     carrier found then, the task is not known to be unmerged.
 
     Oldest first: with a ``--no-ff`` merge both the task's commit and the
-    merge carry the tree, and the commit is the carrier.
+    merge carry the tree, and the commit is the carrier. A carrier found on a
+    side branch counts only when the commit that first brings it onto main's
+    first-parent line (the merge) holds the accepted content too: a conflict
+    resolved by dropping one of the changes does not make the task merged.
     """
     root = member.workspace.root
     paths = _paths_of(member, entry, base)
@@ -229,13 +266,63 @@ def carrier(
     found = _lines(root, args) or []
     capped = len(found) > CARRIER_LIMIT
     tree = str(entry["tree"])
-    for line in reversed(found[:CARRIER_LIMIT]):
-        commit, _sep, commit_tree = line.partition(" ")
+    line = _first_parent_line(root, base, main)
+    for item in reversed(found[:CARRIER_LIMIT]):
+        commit, _sep, commit_tree = item.partition(" ")
         if not ws.is_tree_id(commit) or not ws.is_tree_id(commit_tree):
             continue
-        if commit_tree == tree or acceptance_mod.check(member.workspace, entry, commit_tree)["matches"]:
-            return commit, capped
+        if commit_tree != tree and not acceptance_mod.check(member.workspace, entry, commit_tree)["matches"]:
+            continue
+        joined = _integrating(root, commit, line, main)
+        if joined is None:
+            continue
+        if joined != commit and not _keeps_change(member, entry, _tree_of(root, joined), paths):
+            continue
+        return commit, capped
     return None, capped
+
+
+def _keeps_change(
+    member: Member, entry: Dict[str, Any], joined_tree: Optional[str], paths: List[str]
+) -> bool:
+    """Whether the merge's tree holds the accepted content at every path the accepted change touched.
+
+    Only those paths: main may have moved on elsewhere between the
+    acceptance and the merge, and that does not undo the task. Without the
+    paths (no base), the whole accepted tree must match.
+    """
+    if joined_tree is None:
+        return False
+    tree = str(entry["tree"])
+    if joined_tree == tree:
+        return True
+    if not paths:
+        return bool(acceptance_mod.check(member.workspace, entry, joined_tree)["matches"])
+    differing = review_tests.tree_diff_paths(member.workspace.root, tree, joined_tree)
+    return differing is not None and not set(differing) & set(paths)
+
+
+def _reflog_ref(root: str, ref: str) -> str:
+    """The ref whose reflog git keeps for ``ref``.
+
+    A symbolic one (``origin/HEAD``) is followed to its target: git keeps no
+    reflog for it.
+    """
+    # ``--end-of-options`` is echoed back by ``rev-parse``: the name is the
+    # last line. Only a full ``refs/`` name is followed further, so nothing
+    # that could read as an option reaches ``symbolic-ref``.
+    code, out, _ = ws.git(["rev-parse", "--symbolic-full-name", "--end-of-options", ref], root)
+    names = [line for line in out.strip().splitlines() if line != "--end-of-options"] if code == 0 else []
+    full = names[-1] if names else ""
+    if not full.startswith("refs/"):
+        return ref
+    for _hop in range(5):
+        code, out, _ = ws.git(["symbolic-ref", "-q", full], root)
+        target = out.strip()
+        if code != 0 or not target.startswith("refs/"):
+            break
+        full = target
+    return full
 
 
 def _reflog_time(root: str, ref: str, commit: str, main: str) -> Optional[str]:
@@ -244,7 +331,15 @@ def _reflog_time(root: str, ref: str, commit: str, main: str) -> Optional[str]:
     holding = set(descendants or [])
     holding.add(commit)
     entries = _lines(
-        root, ["reflog", "show", "--date=iso-strict", "--format=%H%x09%gd", "--end-of-options", ref]
+        root,
+        [
+            "reflog",
+            "show",
+            "--date=iso-strict",
+            "--format=%H%x09%gd",
+            "--end-of-options",
+            _reflog_ref(root, ref),
+        ],
     )
     for line in reversed(entries or []):
         sha, _sep, selector = line.partition("\t")
@@ -263,23 +358,11 @@ def merged_at(
     root: str, commit: str, ref: Optional[str], main: str, base: Optional[str]
 ) -> Tuple[Optional[str], str]:
     """``(merged_at, merged_at_source)`` of the carrier ``commit`` on ``main``."""
-    first_parent = _lines(
-        root, ["rev-list", "--first-parent", "--end-of-options", "%s..%s" % (base, main) if base else main]
-    )
-    if first_parent is not None and commit not in first_parent:
-        merges = _lines(
-            root,
-            [
-                "rev-list",
-                "--first-parent",
-                "--reverse",
-                "--ancestry-path",
-                "--end-of-options",
-                "%s..%s" % (commit, main),
-            ],
-        )
-        if merges:
-            return _committer_date(root, merges[0]), SOURCE_MERGE
+    line = _first_parent_line(root, base, main)
+    if line is not None and commit not in line:
+        merge = _integrating(root, commit, line, main)
+        if merge is not None:
+            return _committer_date(root, merge), SOURCE_MERGE
     if ref:
         found = _reflog_time(root, ref, commit, main)
         if found is not None:
@@ -325,9 +408,6 @@ def find_merged(
         capped = capped or cut
         if found is None:
             continue
-        code, _, _ = ws.git(["merge-base", "--is-ancestor", found, main], root)
-        if code != 0:
-            continue
         at, source = merged_at(root, found, ref, main, base)
         return {"merged": True, "reason": "", "sha": found, "at": at, "source": source, "tree": entry["tree"]}
     if capped:
@@ -346,6 +426,15 @@ def read_cache(store: Optional[home_state.Store], task: str) -> Optional[Dict[st
     if not isinstance(found, dict) or found.get("task") != task or not ws.is_tree_id(found.get("merged_sha")):
         return None
     return found
+
+
+def cache_holds(root: str, cached: Dict[str, Any], main: str) -> bool:
+    """Whether a cached finding's commit is still on ``main``.
+
+    ``report metrics`` never rechecks a cached finding; ``doctor`` does.
+    """
+    code, _, _ = ws.git(["merge-base", "--is-ancestor", str(cached["merged_sha"]), main], root)
+    return code == 0
 
 
 def write_cache(store: home_state.Store, task: str, merged: Dict[str, Any], ref: Optional[str]) -> bool:

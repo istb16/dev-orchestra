@@ -25,6 +25,7 @@ from helpers import TEST_WORKFLOW, CliCase, IsolatedCase, has_git, run_cli
 from orchestra import acceptance as acceptance_mod
 from orchestra import config_common, home_state, metrics, review_consolidation
 from orchestra import scorecard as scorecard_mod
+from orchestra import tasks as tasks_mod
 from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
 
@@ -34,7 +35,7 @@ def stamp(hour: int, minute: int = 0) -> str:
     return "2026-09-01T%02d:%02d:00Z" % (hour, minute)
 
 
-def run_event(stage: str, at: str, cost: Optional[float], invoked: bool = True) -> Dict[str, Any]:
+def run_event(stage: str, at: Optional[str], cost: Optional[float], invoked: bool = True) -> Dict[str, Any]:
     """A single run's run-end event; ``cost`` None is a run with no price."""
     usage: Dict[str, Any] = {} if cost is None else {"cost_usd": cost}
     return {"stage": stage, "status": "ok", "at": at, "invoked": invoked, "usage": usage}
@@ -581,6 +582,211 @@ class TestTheEdges(MetricsCase):
         text = "\n".join(metrics.render(report))
         self.assertNotIn("\x1b", text)
         self.assertIn("bad \\x1b[2J line", text)
+
+    def test_a_carrier_whose_merge_dropped_part_of_the_change_is_not_merged(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.write("lib.py", "feature\n")
+        self.accept(a)
+        self.commit_at(stamp(3), "the task")
+        self.git("checkout", "-q", "main")
+        self.write("lib.py", "main\n")
+        self.commit_at(stamp(4), "someone else")
+        with self.dated(stamp(5)):
+            # The conflict in lib.py is resolved for main: the merge keeps only half of the task.
+            self.git("merge", "--no-ff", "-q", "-X", "ours", "-m", "merge feature", "feature")
+        self.assertEqual(self.git("show", "HEAD:app.py").stdout.strip(), "two")
+        self.assertEqual(self.git("show", "HEAD:lib.py").stdout.strip(), "main")
+        self.assertEqual(self.task()["state"], metrics.ACCEPTED)
+
+    def test_a_clean_merge_of_the_carrier_is_merged(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.accept(a)
+        carrier = self.commit_at(stamp(3), "the task")
+        self.git("checkout", "-q", "main")
+        with self.dated(stamp(5)):
+            self.git("merge", "--no-ff", "-q", "-m", "merge feature", "feature")
+        task = self.task()
+        self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
+        self.assertEqual((task["merged_at"], task["merged_at_source"]), (stamp(5), metrics.SOURCE_MERGE))
+
+    def test_a_merge_after_main_moved_on_elsewhere_is_merged(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.accept(a)
+        carrier = self.commit_at(stamp(3), "the task")
+        self.git("checkout", "-q", "main")
+        self.write("other.py", "another change\n")
+        self.commit_at(stamp(4), "another task")
+        with self.dated(stamp(5)):
+            self.git("merge", "--no-ff", "-q", "-m", "merge feature", "feature")
+        task = self.task()
+        self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
+        self.assertEqual((task["merged_at"], task["merged_at_source"]), (stamp(5), metrics.SOURCE_MERGE))
+
+    def test_a_symbolic_main_is_read_through_its_target_reflog(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.write("app.py", "two\n")
+        self.accept(a)
+        with self.dated(stamp(4)):
+            self.commit_all("the task")
+        carrier = self.head()
+        # A remote-style main: refs/remotes/origin/main has a reflog, origin/HEAD (symbolic) has none.
+        with self.dated(stamp(6)):
+            self.git("update-ref", "--create-reflog", "-m", "fetch", "refs/remotes/origin/main", carrier)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.git("branch", "-m", "main", "trunk")
+        self.git("symbolic-ref", "HEAD", "refs/heads/trunk")
+        self.assertEqual(metrics.resolve_main(self.project, None), ("origin/HEAD", carrier))
+        self.assertEqual(metrics._reflog_ref(self.project, "origin/HEAD"), "refs/remotes/origin/main")
+        task = self.task()
+        self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
+        self.assertEqual((task["merged_at"], task["merged_at_source"]), (stamp(6), metrics.SOURCE_REFLOG))
+
+    def test_the_base_is_the_earliest_one_that_is_still_a_commit(self):
+        a = self.workflow("wf-a")
+        b = self.workflow("wf-b", kind=workflow_mod.TASK_POST_ACCEPTANCE)
+        self.write("lib.py", "two\n")
+        second = self.commit_at(stamp(1), "second")
+        for workspace, sha in ((a, "f" * 40), (b, second)):
+            link = ws.read_json(workflow_mod.task_path(workspace.dir), {})
+            ws.write_json(workflow_mod.task_path(workspace.dir), dict(link, base_sha=sha))
+        group = tasks_mod.by_task(tasks_mod.members(self.project, self.ctx().workspace.container))["1"]
+        self.assertEqual(metrics._base_of(self.project, group), second)
+        link = ws.read_json(workflow_mod.task_path(b.dir), {})
+        ws.write_json(workflow_mod.task_path(b.dir), dict(link, base_sha="e" * 40))
+        group = tasks_mod.by_task(tasks_mod.members(self.project, self.ctx().workspace.container))["1"]
+        self.assertIsNone(metrics._base_of(self.project, group))
+        # With no base the whole of main is searched: the task is still found.
+        self.write("app.py", "two\n")
+        self.accept(a)
+        carrier = self.commit_at(stamp(4), "the task")
+        task = self.task()
+        self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
+
+    def test_a_run_with_no_readable_date_is_counted_and_a_reviewer_not_invoked_is_not(self):
+        skipped = review_event(stamp(3), 1.0)
+        skipped["reviewers"].append(
+            {"id": "mock-tests", "status": "skipped", "invoked": False, "usage": {"cost_usd": 9.0}}
+        )
+        events = [
+            run_event("architect", stamp(1), 1.0),
+            run_event("implementer", "not a date", 2.0),
+            run_event("implementer", None, 4.0),
+            skipped,
+        ]
+        self.commit_task_with(events)
+        task = self.task()
+        self.assertEqual(task["state"], metrics.MERGED)
+        self.assertEqual((task["runs"], task["after_merge"]), (4, []))
+        self.assertAlmostEqual(task["cost_usd"], 8.0)
+
+    def commit_task_with(self, events: List[Dict[str, Any]]) -> str:
+        workspace = self.workflow("wf-a", events=events)
+        self.write("app.py", "two\n")
+        self.accept(workspace)
+        return self.commit_at(stamp(4), "the task")
+
+    def test_the_chain_section_says_each_way_a_journal_can_be_wrong(self):
+        names = ("wf-ok", "wf-broken", "wf-edited", "wf-anchored", "wf-error")
+        spaces = {name: self.workflow(name, task=None) for name in names}
+        with open(spaces["wf-anchored"].chain_path, "w", encoding="utf-8") as handle:
+            handle.write("not json\n")
+            handle.write(json.dumps({"op": "reanchor", "ts": stamp(2)}) + "\n")
+            handle.write(json.dumps({"op": "reanchor", "ts": stamp(5)}) + "\n")
+        for name in ("chain.broken-1.jsonl", "chain.jsonl.bak", "other.jsonl"):
+            with open(os.path.join(spaces["wf-broken"].dir, name), "w", encoding="utf-8") as handle:
+                handle.write("")
+        self.assertEqual(metrics._reanchored_at(spaces["wf-anchored"]), stamp(5))
+        self.assertIsNone(metrics._reanchored_at(spaces["wf-ok"]))
+        self.assertEqual(metrics._rotated(spaces["wf-broken"]), 1)
+        self.assertEqual(metrics._rotated(spaces["wf-ok"]), 0)
+        group = tasks_mod.members(self.project, self.ctx().workspace.container)
+        seen = {
+            "wf-ok": {"verified": True},
+            "wf-broken": {"verified": False, "broken": {"reason": "a node changed"}},
+            "wf-edited": {"verified": True, "unrecorded_edits": ["state.json"]},
+            "wf-anchored": {"verified": True, "reanchored": True},
+            "wf-error": {"error": "unreadable"},
+        }
+        section = metrics.chain_section(group, seen)
+        self.assertEqual(
+            section,
+            {
+                "workflows": 5,
+                "verified": 3,
+                "broken": ["wf-broken"],
+                "unrecorded_edits": ["wf-edited"],
+                "reanchored": [{"workflow": "wf-anchored", "unverified_before": stamp(5)}],
+                "rotated": 1,
+                "errors": [{"workflow": "wf-error", "error": "unreadable"}],
+            },
+        )
+        text = metrics._chain_text(section)
+        self.assertIn("Chain: 3 of 5 workflows verified", text)
+        self.assertIn("; broken: wf-broken", text)
+        self.assertIn("; edited by hand, not yet recorded: wf-edited", text)
+        self.assertIn("; wf-anchored re-anchored (unverified before %s)" % stamp(5), text)
+        self.assertIn("; 1 segment rotated", text)
+        self.assertIn("; wf-error not verified: unreadable", text)
+
+    def test_real_bugs_skips_a_sweep_it_cannot_read(self):
+        container = os.path.join(self.project, "work")
+        shapes = {
+            "not-json": "{",
+            "a-list": "[1]",
+            "no-count": {"release": "v1"},
+            "text-count": {"release": "v1", "real_bugs": "3"},
+            "bool-count": {"release": "v1", "real_bugs": True},
+            "float-count": {"release": "v1", "real_bugs": 2.5},
+        }
+        for name, content in shapes.items():
+            directory = os.path.join(container, "releases", name)
+            os.makedirs(directory)
+            path = os.path.join(directory, "sweep.json")
+            if isinstance(content, str):
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(content)
+            else:
+                ws.write_json(path, content)
+        found = metrics.real_bugs(container, self.project)
+        self.assertEqual(found["status"], "not-measured")
+        self.assertEqual(found["releases"], [])
+        self.assertIn("no sweep.json holds a real_bugs count", found["reason"])
+
+    def test_real_bugs_lists_every_release_and_names_one_without_a_release_key_by_its_folder(self):
+        container = os.path.join(self.project, "work")
+        sweeps = {
+            "v1": {"release": "v1.0.0", "real_bugs": 5},
+            "v2": {"real_bugs": 0},
+            "bad": {"real_bugs": "x"},
+        }
+        for folder, content in sweeps.items():
+            os.makedirs(os.path.join(container, "releases", folder))
+            ws.write_json(os.path.join(container, "releases", folder, "sweep.json"), content)
+        found = metrics.real_bugs(container, self.project)
+        self.assertEqual(found["status"], "measured")
+        self.assertEqual(
+            found["releases"], [{"release": "v1.0.0", "real_bugs": 5}, {"release": "v2", "real_bugs": 0}]
+        )
+
+    def test_read_task_refuses_a_file_that_is_not_an_object_and_reads_a_valid_other_id(self):
+        workspace = self.workflow("wf-a", task=None)
+        path = workflow_mod.task_path(workspace.dir)
+        ws.write_json(path, ["463"])
+        task, link, problem = workflow_mod.read_task(workspace.dir, "wf-a")
+        self.assertEqual((task, link), ("workflow:wf-a", {}))
+        self.assertIn("not a JSON object", problem)
+        ws.write_json(path, {"task": "463"})
+        self.assertEqual(workflow_mod.read_task(workspace.dir, "wf-a"), ("463", {"task": "463"}, ""))
+        ws.write_json(path, {"task": "workflow:wf-b"})  # another workflow's own task: not an id
+        task, _link, problem = workflow_mod.read_task(workspace.dir, "wf-a")
+        self.assertEqual(task, "workflow:wf-a")
+        self.assertIn("invalid task", problem)
 
     def test_one_id_rule_for_tasks_and_reviewers(self):
         for value in ("a.b-1", "463", "A", "-x", "", "a b"):

@@ -148,8 +148,7 @@ def _merged(ctx: Any, group: Dict[str, List[tasks_mod.Member]], found: Findings)
         cached = metrics.read_cache(ctx.store, task)
         # A finding cached against another ref says nothing of this one.
         if cached is not None and cached.get("main") == ref:
-            code, _, _ = ws.git(["merge-base", "--is-ancestor", str(cached["merged_sha"]), main], ctx.root)
-            if code != 0:
+            if not metrics.cache_holds(ctx.root, cached, main):
                 found.problem(
                     "merged",
                     "task %s is cached as merged at %s, which is no longer on %s"
