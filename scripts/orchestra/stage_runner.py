@@ -68,6 +68,7 @@ from . import (
     stage_gate,
     worktrees,
 )
+from . import fallback as fallback_mod
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import protected as protected_mod
@@ -75,7 +76,15 @@ from . import roles as roles_mod
 from . import workspace as ws
 from .config import LoadedConfig
 from .execution import ExecOutcome
-from .providers import MODE_IMPLEMENT, Provider, RunResult, get_provider, launch_problems
+from .providers import (
+    MODE_IMPLEMENT,
+    Provider,
+    RunResult,
+    UnknownProviderError,
+    get_provider,
+    launch_problems,
+)
+from .providers.base import MISSING_EXIT, ModelResolutionError
 
 #: The 1.x event stage each cast stage records, so ``round_state`` and the
 #: ported modules read 2.0's run log as they read 1.x's (``pipeline.TABLE``).
@@ -124,6 +133,75 @@ def run_seat(
             idle_timeout=idle_timeout,
             role=row.name,
         )
+
+
+class SeatRun(NamedTuple):
+    """What :func:`run_seat_falling_back` made of a seat: the run the stage reads, and the ones before it."""
+
+    #: The seat the last run was made on: the cast's, or a fallback of it.
+    seat: Dict[str, Any]
+    result: RunResult
+    #: The last run's failure class; "" when the stage can read it.
+    failure_class: str
+    chain: fallback_mod.Chain
+    #: Every run before the last, with the seat each was made on.
+    earlier: Tuple[Tuple[Dict[str, Any], RunResult], ...] = ()
+
+
+def _missing(error: str) -> RunResult:
+    """The result of a run that could not be started: its provider or its model is not there."""
+    return RunResult(False, MISSING_EXIT, "", error, [], 0.0, invoked=False)
+
+
+def run_seat_falling_back(
+    workspace: ws.Workspace,
+    store: home_state.Store,
+    stage: str,
+    seat: Dict[str, Any],
+    prompt: str,
+    timeout: int = 1800,
+    idle_timeout: Optional[float] = None,
+    *,
+    cast: Dict[str, Any],
+    allow: Sequence[str],
+    unreadable: Callable[[RunResult], bool],
+    rule: str,
+    job: str = "",
+    history: bool = False,
+) -> SeatRun:
+    """:func:`run_seat` under the fallback policy (``fallback.py``): retried, reminded or handed over.
+
+    ``unreadable`` tells an ok run whose reply the stage cannot read
+    (``unparsed``); ``rule`` is the role's output rule the reminder repeats.
+    Each switch is written to ``fallbacks.jsonl`` before the next run;
+    ``history`` says the prompt carries the repository's history (``sent``).
+    """
+    chain = fallback_mod.Chain(seat, allow)
+    text = prompt
+    earlier: List[Tuple[Dict[str, Any], RunResult]] = []
+    while True:
+        current = chain.seat
+        try:
+            result = run_seat(workspace, store, stage, current, text, timeout, idle_timeout)
+        except (ModelResolutionError, UnknownProviderError) as exc:
+            result = _missing(str(exc))
+        found = fallback_mod.classify(str(current.get("provider")), result, unreadable)
+        action = chain.ran(found, fallback_mod.error_of(result.stderr, result.stdout, result.exit_code))
+        if action in (fallback_mod.DONE, fallback_mod.FAIL, fallback_mod.BLOCKED_DIRTY):
+            return SeatRun(current, result, found, chain, tuple(earlier))
+        earlier.append((current, result))
+        text = prompt
+        if action == fallback_mod.REMIND:
+            text = fallback_mod.with_reminder(prompt, rule)
+        elif action == fallback_mod.SWITCH:
+            fallback_mod.record(
+                workspace,
+                cast,
+                stage,
+                chain.switches[-1],
+                sent=fallback_mod.sent(prompt, scope=True, history=history),
+                job=job,
+            )
 
 
 def reviewers_for(cast: Dict[str, Any], stage: str) -> List[Dict[str, Any]]:
@@ -212,6 +290,7 @@ def finish(
     result: RunResult,
     detail: Optional[Dict[str, Any]] = None,
     token: Optional[str] = None,
+    earlier: Sequence[Tuple[Dict[str, Any], RunResult]] = (),
 ) -> Dict[str, Any]:
     """Record a reading seat's run: its cost in the ledger, then its event in the run log.
 
@@ -219,10 +298,16 @@ def finish(
     ``failed``, with the provider, the model, the duration and whether a CLI
     started; ``detail`` adds the handler's own fields. With the ``token`` of
     :func:`begin` the in-flight entry is closed and the run's measured time,
-    less its sleep, charged to the runtime budget. Returns the event.
+    less its sleep, charged to the runtime budget. ``earlier`` are the runs a
+    retry or a fallback made before this one (``SeatRun.earlier``): each is
+    charged under its own provider, and its time with this one's. Returns the
+    event.
     """
     _reading_role(stage)
     event_stage = EVENT_STAGES[stage]
+    for before_seat, before in earlier:
+        spent = before.usage.to_dict() if before.usage is not None else {}
+        _charge(workspace, loaded, event_stage, spent, str(before_seat.get("provider") or ""))
     usage = result.usage.to_dict() if result.usage is not None else {}
     _charge(workspace, loaded, event_stage, usage, str(seat.get("provider") or ""))
     fields: Dict[str, Any] = {
@@ -237,7 +322,9 @@ def finish(
         lines = (result.stderr or result.stdout or "").strip().splitlines()
         fields["error"] = lines[-1] if lines else "exit code %s" % result.exit_code
     fields.update(detail or {})
-    suspended = float(result.suspended or 0.0)
+    runs = [*(before for _seat, before in earlier), result]
+    suspended = sum(float(run.suspended or 0.0) for run in runs)
+    measured = sum(float(run.duration) for run in runs)
     return _record(
         workspace,
         loaded,
@@ -245,7 +332,7 @@ def finish(
         "ok" if result.ok else "failed",
         fields,
         token,
-        max(float(result.duration) - suspended, 0.0),
+        max(measured - suspended, 0.0),
         suspended,
     )
 
@@ -271,7 +358,18 @@ def finish_reviews(
     event_stage = EVENT_STAGES[stage]
     entries = [run.to_dict() for run in runs]
     for run, entry in zip(runs, entries, strict=True):
-        if run.invoked:
+        # The runs a retry, a reminder or a fallback made first, each under its own provider.
+        for before in run.earlier:
+            if before.ran:
+                _charge(
+                    workspace,
+                    loaded,
+                    event_stage,
+                    before.usage.to_dict(),
+                    str(before.reviewer.get("provider") or ""),
+                )
+        # Its own start, not the chain's: a last fallback whose CLI is missing ran nothing.
+        if run.ran:
             _charge(workspace, loaded, event_stage, entry["usage"], str(entry.get("provider") or ""))
     status = "ok" if any(run.status == "ok" for run in runs) else "failed"
     fields: Dict[str, Any] = {"reviewers": entries}
@@ -317,6 +415,48 @@ class Guarded(NamedTuple):
     #: A fix only: the modify and add entries outside the brief's allowed set,
     #: which the caller records and does not apply (``changeset.classify``).
     rejected: Tuple[changeset.Change, ...] = ()
+    #: ``implement`` and ``fix`` only: the run left the tree as it found it
+    #: (``fallback``'s ``tree_clean``) -- no stop, the result tree is the base
+    #: tree, and the ignored-file manifest is unchanged. False whenever any
+    #: part could not be told.
+    clean: bool = False
+
+
+#: The guarded kinds whose run may be handed to another vendor, and so take the ignored-file manifest.
+FALLBACK_KINDS = ("implement", "fix")
+
+
+def ignored_manifest(
+    cwd: str, excludes: Sequence[str], skip: Sequence[str] = ()
+) -> Optional[Dict[str, Tuple[int, int]]]:
+    """Every ignored untracked file of ``cwd`` with its ``(size, mtime_ns)``; None when it cannot be read.
+
+    ``git ls-files --others --ignored --exclude-standard`` less the guard's
+    ``excludes`` and the files ``skip`` names (the run's own job files):
+    what a run may have written that no tree records. ``lstat`` only.
+    """
+    args = ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", "."]
+    args.extend(":(exclude)%s" % exclude for exclude in excludes)
+    code, text, _ = ws.git(args, cwd)
+    if code != 0:
+        return None
+    skipped = {os.path.normcase(os.path.abspath(path)) for path in skip}
+    found: Dict[str, Tuple[int, int]] = {}
+    for relative in text.split("\0"):
+        if not relative:
+            continue
+        path = os.path.join(cwd, *relative.split("/"))
+        if os.path.normcase(os.path.abspath(path)) in skipped:
+            continue
+        try:
+            entry = os.lstat(path)
+        except FileNotFoundError:
+            found[relative] = (-1, -1)
+            continue
+        except OSError:
+            return None
+        found[relative] = (entry.st_size, entry.st_mtime_ns)
+    return found
 
 
 class ResultCheck(NamedTuple):
@@ -817,6 +957,7 @@ def guarded(
         own = [*_own_job_files(workspace, batch, store, job), *skip]
         existed = set(_job_dir_names(workspace))
         before = _capture(workspace, cwd, links, own, loaded)
+        manifest = ignored_manifest(cwd, before.excludes, own) if kind in FALLBACK_KINDS else None
         mark = records.chain_mark(workspace)
         value = run()
         # First, and with no git: the records, which the workflow digest leaves out.
@@ -839,8 +980,13 @@ def guarded(
             checked = _check(workspace, cwd, before, value, ignore, links, own, sets)
             hit = checked.hit
             if hit is None:
+                clean = (
+                    manifest is not None
+                    and checked.tree == before.tree
+                    and ignored_manifest(cwd, before.excludes, own) == manifest
+                )
                 return Guarded(
-                    value, None, checked.changed, None, before.tree, checked.tree, checked.rejected
+                    value, None, checked.changed, None, before.tree, checked.tree, checked.rejected, clean
                 )
         entry = record_scope_stop(workspace, store, hit[0], hit[1], batch, stage)
     return Guarded(value, entry, (), None, before.tree)

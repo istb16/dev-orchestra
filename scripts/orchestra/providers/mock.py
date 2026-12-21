@@ -50,6 +50,19 @@ writing report must (T4); ``$DEV_ORCHESTRA2_MOCK_NO_CONFLICTS`` leaves it out,
 and ``<role>.reminder.txt`` is the reply to the one reminder run, which applies
 no ``<role>.edits.json`` (a reminder only prints the report again).
 ``$DEV_ORCHESTRA2_MOCK_HOLD`` names a file a run waits for before it answers.
+
+Failures by class, for the fallback tests (T4 plan, "Expected
+``fallbacks.jsonl`` sequences"): ``$DEV_ORCHESTRA2_MOCK_FAILURES`` names a
+JSON file of ``{provider: [class, ...]}``; each run of that provider (the
+mock's ``name``, so a subclass registered as a user adapter has its own
+script) takes the first class off its list, under the file's lock, and fails
+as that class would (:data:`SCRIPTED`): ``auth``, ``missing``, ``quota``,
+``timeout``, ``stall``, ``crash``, ``unparsed`` (an ok run whose reply no
+reader can parse) and ``quota-after-edit`` (the role's edits are made, then
+the run fails as ``quota``). An empty list, or none, runs as usual.
+``$DEV_ORCHESTRA2_MOCK_AUTH`` is a JSON object of ``{provider: status}``
+:meth:`MockProvider.auth_probe` answers with (``ok`` otherwise), and no run is
+made for it.
 """
 
 from __future__ import annotations
@@ -66,7 +79,17 @@ from .. import roles as roles_mod
 from .. import workspace as ws
 from ..clocks import Stopwatch
 from ..execution import EXIT_IDLE_STALL
-from .base import ModelCandidate, ModelResolutionError, Provider, ResolvedModel, RunResult, Usage
+from .base import (
+    AUTH_OK,
+    MISSING_EXIT,
+    AuthProbe,
+    ModelCandidate,
+    ModelResolutionError,
+    Provider,
+    ResolvedModel,
+    RunResult,
+    Usage,
+)
 
 #: Asking for this family raises, so tests can exercise the resolution-failure
 #: path on a machine with no provider CLI installed at all.
@@ -94,9 +117,24 @@ class MockProvider(Provider):
     push_guard_sandbox = True
     #: Starts no process, so it has no sandbox to lack on any platform.
     sandbox_platforms = None
+    #: What a scripted ``auth`` and ``quota`` failure print (:data:`SCRIPTED`).
+    auth_rejection_patterns = (r"mock: authentication rejected",)
+    quota_patterns = (r"mock: usage limit reached",)
 
     def which(self) -> Optional[str]:
         return "mock"
+
+    def auth_probe(self, timeout: int = 60) -> AuthProbe:
+        """``$DEV_ORCHESTRA2_MOCK_AUTH``'s status for this provider, ``ok`` otherwise; no run is made."""
+        raw = os.environ.get("DEV_ORCHESTRA2_MOCK_AUTH")
+        try:
+            found = json.loads(raw) if raw else {}
+        except ValueError:
+            found = {}
+        status = found.get(self.name) if isinstance(found, dict) else None
+        if not isinstance(status, str) or not status:
+            return AuthProbe(AUTH_OK, "the mock needs no credential")
+        return AuthProbe(status, "mock: the probe was told to report %s" % status)
 
     def version(self) -> "tuple[Optional[str], Optional[str]]":
         return "mock 0", None
@@ -159,7 +197,7 @@ class MockProvider(Provider):
             mode, resolved, cwd, extra_args, options, resume_session, **(command_kwargs or {})
         )
         role = (command_kwargs or {}).get("role")
-        _trace(mode, command, resume_session, prompt, role, self._child_env(env) if role else None)
+        _trace(mode, command, resume_session, prompt, role, self._child_env(env) if role else None, self.name)
         # Before the delay and every early return, so a test can watch a
         # running job's activity, and a failed run's.
         sink = activity.current()
@@ -212,6 +250,13 @@ class MockProvider(Provider):
                 suspended=suspended,
                 **session,
             )
+        scripted = _scripted_failure(self.name)
+        if scripted:
+            if scripted == QUOTA_AFTER_EDIT and role and verified.is_probing():
+                _apply_edits(role, cwd)
+            return _scripted_result(
+                scripted, command, duration, resolved, suspended, session, self.executable
+            )
         if self.fail or _should_fail(prompt):
             return RunResult(
                 False, 1, "", "mock failure", command, duration, resolved, suspended=suspended, **session
@@ -249,6 +294,10 @@ def _mock_context(prompt: str) -> Optional[int]:
     return len(prompt) // 4
 
 
+#: How much of the end of each prompt a trace line keeps.
+TRACE_TAIL_CHARS = 2000
+
+
 def _trace(
     mode: str,
     command: Sequence[str],
@@ -256,6 +305,7 @@ def _trace(
     prompt: str,
     role: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
+    provider: str = "mock",
 ) -> None:
     path = os.environ.get("DEV_ORCHESTRA2_MOCK_TRACE")
     if not path:
@@ -265,6 +315,9 @@ def _trace(
         "command": list(command),
         "resume_session": resume_session,
         "prompt_chars": len(prompt),
+        "provider": provider,
+        # What the prompt ends with: a retry's format reminder is appended last.
+        "prompt_tail": prompt[-TRACE_TAIL_CHARS:],
     }
     if role is not None:
         line["role"] = role
@@ -368,6 +421,75 @@ def _mock_activity(prompt: str) -> List[str]:
         elif marker and marker in prompt:
             lines.append(line)
     return lines
+
+
+#: The scripted class that makes the role's edits before it fails as ``quota``.
+QUOTA_AFTER_EDIT = "quota-after-edit"
+
+#: What each scripted failure class returns: (ok, exit, stdout, stderr, timed out, stalled).
+SCRIPTED: Dict[str, "tuple[bool, int, str, str, bool, bool]"] = {
+    "auth": (False, 1, "", "mock: authentication rejected (401 unauthorized)", False, False),
+    "quota": (False, 1, "", "mock: usage limit reached", False, False),
+    QUOTA_AFTER_EDIT: (False, 1, "", "mock: usage limit reached", False, False),
+    "timeout": (False, 124, "", "mock: hit its deadline", True, False),
+    "stall": (False, EXIT_IDLE_STALL, "", "no output (mock stall)", False, True),
+    "crash": (False, 1, "", "mock: crashed", False, False),
+    "unparsed": (True, 0, "mock: a reply nobody can read\n", "", False, False),
+}
+
+
+def _scripted_failure(name: str) -> str:
+    """The next class ``$DEV_ORCHESTRA2_MOCK_FAILURES`` holds for provider ``name``.
+
+    It is taken off the list; "" for none.
+    """
+    path = os.environ.get("DEV_ORCHESTRA2_MOCK_FAILURES")
+    if not path:
+        return ""
+    with ws.file_lock(path):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, ValueError):
+            return ""
+        queue = data.get(name) if isinstance(data, dict) else None
+        if not isinstance(queue, list) or not queue:
+            return ""
+        found = str(queue.pop(0))
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+    return found
+
+
+def _scripted_result(
+    kind: str,
+    command: Sequence[str],
+    duration: float,
+    resolved: ResolvedModel,
+    suspended: float,
+    session: Dict[str, Any],
+    executable: str,
+) -> RunResult:
+    """The run a scripted failure class gives; ``missing`` is a CLI that was never started."""
+    if kind == "missing":
+        return RunResult(False, MISSING_EXIT, "", "mock: CLI not installed", [executable], 0.0, invoked=False)
+    if kind not in SCRIPTED:
+        raise MockEditError("unknown scripted failure %r" % kind)
+    ok, code, stdout, stderr, timed_out, stalled = SCRIPTED[kind]
+    return RunResult(
+        ok,
+        code,
+        stdout,
+        stderr,
+        command,
+        duration,
+        resolved,
+        timed_out=timed_out,
+        stalled=stalled,
+        suspended=suspended,
+        usage=_mock_usage("", stdout),
+        **session,
+    )
 
 
 def _should_fail(prompt: str) -> bool:
@@ -536,7 +658,8 @@ def _canned_response(mode: str, role: Optional[str] = None, prompt: str = "") ->
 
     The role comes first because two roles share a mode -- the architect and
     the questioner both plan, every reviewer reviews -- and a pipeline test
-    needs each to say its own thing from one directory. A writing role's
+    needs each to say its own thing from one directory. The architect's
+    built-in reply opens with a heading, as a plan must. A writing role's
     reminder run (its prompt carries ``prompts.CONFLICTS_REMINDER``) reads
     ``<role>.reminder.txt`` first. The built-in reply of a writing role ends
     with ``## Conflicts`` / ``None.``, unless ``DEV_ORCHESTRA2_MOCK_NO_CONFLICTS``
@@ -558,6 +681,9 @@ def _canned_response(mode: str, role: Optional[str] = None, prompt: str = "") ->
     if mode == "review":
         return "NO_FINDINGS\n"
     stub = "[mock %s response]\n" % mode
+    if role == "architect":
+        # A plan opens with a heading; a reply with none is ``unparsed`` (T4).
+        return "# " + stub
     if _writing(role) and not os.environ.get("DEV_ORCHESTRA2_MOCK_NO_CONFLICTS"):
         return stub.rstrip("\n") + DEFAULT_CONFLICTS
     return stub

@@ -71,6 +71,9 @@ GATE = "gate"
 SELF_REPORT = "self-report"
 OUTSIDE = "outside"
 OVERRIDE = "override"
+#: ``drive`` (T4): never observed or concluded, so it writes no record and no
+#: ``next.json``; each step it runs is the ``--detach`` foreground the host's own would be.
+DRIVER = "driver"
 
 #: Every command, by class (section 3). A command not listed is unclassified.
 CLASSES: Dict[str, str] = {
@@ -81,6 +84,8 @@ CLASSES: Dict[str, str] = {
     "jobs show": READ_ONLY,
     "report metrics": READ_ONLY,
     "doctor": READ_ONLY,
+    "drive status": READ_ONLY,
+    "drive": DRIVER,
     "jobs wait": WAIT,
     "questions ask": MUTATING,
     "questions record": MUTATING,

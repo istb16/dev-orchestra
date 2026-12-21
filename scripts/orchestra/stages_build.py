@@ -36,6 +36,13 @@ heading is given one reminder run, then failed. ``implement``'s change set
 is checked against the approval's set (``diffcheck``): a change outside it
 is the scope stop ``outside-plan``.
 
+An in-place ``implement`` run, or a fixer run, that failed for want of a
+credential, a CLI or quota is handed to the seat's next allowed fallback
+(``fallback.py``, T4 plan 2.4) only when it left its tree as it found it
+(``Guarded.clean``); otherwise it fails with ``fallback: blocked-dirty``. A
+fixer's fallback gets a fresh ``fix-r<N>`` worktree. A unit is never handed
+over (T9).
+
 The writing stages' events and ledger charges are written only after their
 guarded checks passed: before then the CLI writes nothing to the workflow
 directory.
@@ -60,6 +67,10 @@ and other credential files, and can push or merge with them; it can also
 remove the live marker and call a gate command, or leave a process behind
 that acts after the run (T2 plan, 4c items 2 and 3). The guarded run catches
 what it does to the repository while it runs, not what it does elsewhere.
+``drive`` stops before ``test`` (exit 14) only when the change since the last
+test touches a listed test-infrastructure file (``protected.TEST_INFRA``):
+code reached by any other route -- ``tests/*.py``, ``sitecustomize.py``,
+helper scripts -- runs with no human look first.
 
 ``stop clear --note "<human's words>"`` lifts a recorded scope stop: the
 home's record and ``state["scope_stop"]`` both. It is a human gate --
@@ -71,7 +82,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import (
     WORKER_COMMAND,
@@ -96,6 +107,7 @@ from . import (
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import config as config_mod
+from . import fallback as fallback_mod
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import protected as protected_mod
@@ -656,6 +668,110 @@ def _run_text(summary: Dict[str, Any]) -> str:
     return str(summary.get("error") or "exit status not ok")
 
 
+# --------------------------------------------------------------------------- writing fallback
+
+
+class _Writing(NamedTuple):
+    """A writing seat's guarded runs under the fallback policy (``fallback.py``): the last one, read."""
+
+    found: stage_runner.Guarded
+    ran: _Ran
+    #: The seat the last run was made on: the cast's, or a fallback of it.
+    seat: Dict[str, Any]
+    chain: fallback_mod.Chain
+    #: The summaries of the runs handed over from, oldest first: charged, but not the event's run.
+    earlier: Tuple[Dict[str, Any], ...] = ()
+
+
+def _run_writing(
+    ctx: Context,
+    cast: Dict[str, Any],
+    stage: str,
+    role: str,
+    seat: Dict[str, Any],
+    provider: Provider,
+    prompt: str,
+    guard: Callable[[Dict[str, Any], Provider], stage_runner.Guarded],
+    prepare: Callable[[Dict[str, Any], Provider], List[str]],
+) -> _Writing:
+    """Run ``guard(seat, provider)`` (one guarded writing run), handing it over as ``fallback.py`` says.
+
+    A failure of class ``auth``, ``missing`` or ``quota`` on a run that left
+    its tree clean (``Guarded.clean``) switches to the seat's next allowed
+    fallback: ``prepare(seat, provider)`` readies it (a fresh worktree for the
+    fixer) and says what refuses it, which ends the chain exhausted; else the
+    switch is written to ``fallbacks.jsonl`` and the run made again. Any other
+    failure is the run's. ``GuardError`` is the caller's. No budget attempt
+    is spent on a fallback.
+    """
+    chain = fallback_mod.Chain(seat, cast_mod.fallback_allow(ctx.loaded), writes=True)
+    earlier: List[Dict[str, Any]] = []
+    while True:
+        current = chain.seat
+        found = guard(current, provider)
+        ran = _ran(current, found.value)
+        if found.stop is not None:
+            return _Writing(found, ran, current, chain, tuple(earlier))
+        result = ran.result
+        # ``fallback.classify``, as a reading seat's; a report with no ``## Conflicts`` is the
+        # run's own failure, not its provider's, so an answered run is "" here.
+        found_class = fallback_mod.classify(provider, ran.result)
+        error = fallback_mod.error_of(result.stderr, result.stdout, result.exit_code)
+        action = chain.ran(found_class, error, found.clean)
+        if action == fallback_mod.BLOCKED_DIRTY:
+            err(
+                "the %s failed (%s) after changing the tree; it is not handed to another provider "
+                "(fallback: %s)" % (role, found_class, fallback_mod.BLOCKED_DIRTY)
+            )
+        if action != fallback_mod.SWITCH:
+            return _Writing(found, ran, current, chain, tuple(earlier))
+        following = chain.seat
+        try:
+            following_provider = get_provider(str(following.get("provider")))
+            problems = platform_problems(following_provider, role, following) or prepare(
+                following, following_provider
+            )
+        except Exception as exc:  # a fallback that cannot be loaded is not there
+            following_provider, problems = provider, [str(exc)]
+        if problems:
+            chain.refuse_switch()
+            for problem in problems:
+                err("the %s's fallback to %s cannot run: %s" % (role, following.get("provider"), problem))
+            return _Writing(found, ran, current, chain, tuple(earlier))
+        fallback_mod.record(
+            ctx.workspace,
+            cast,
+            stage,
+            chain.switches[-1],
+            sent=fallback_mod.sent(prompt, scope=True),
+            job=ctx.job_id,
+        )
+        err(
+            "the %s on %s failed (%s); handing it to %s"
+            % (role, current.get("provider"), found_class, following.get("provider"))
+        )
+        earlier.append(ran.summary)
+        provider = following_provider
+
+
+def _summary_with_earlier(ctx: Context, event_stage: str, writing: _Writing) -> Dict[str, Any]:
+    """The last run's summary with the time of the runs handed over from; their usage is charged here,
+    each under its own provider."""
+    summary = dict(writing.ran.summary)
+    book = _book(ctx)
+    for before in writing.earlier:
+        usage = before.get("usage")
+        if before.get("invoked") and isinstance(usage, dict):
+            book.record_usage(event_stage, dict(usage), str(before.get("provider") or ""))
+        summary["duration_seconds"] = round(
+            float(summary.get("duration_seconds") or 0.0) + float(before.get("duration_seconds") or 0.0), 2
+        )
+        summary["suspended_seconds"] = float(summary.get("suspended_seconds") or 0.0) + float(
+            before.get("suspended_seconds") or 0.0
+        )
+    return summary
+
+
 # --------------------------------------------------------------------------- implement
 
 
@@ -687,7 +803,7 @@ def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, re
     if approved is None:
         return EXIT_REFUSED
     if not checked.units:
-        return _implement_in_place(ctx, seat, provider, plan_text, approved)
+        return _implement_in_place(ctx, cast, seat, provider, plan_text, approved)
     if checked.problems:
         return _refuse_lines(["the plan's units cannot be run:", *["  - %s" % p for p in checked.problems]])
     for warning in checked.warnings:
@@ -726,9 +842,15 @@ def _approved_paths(
 
 
 def _implement_in_place(
-    ctx: Context, seat: Dict[str, Any], provider: Provider, plan_text: str, approved: changeset.PathSet
+    ctx: Context,
+    cast: Dict[str, Any],
+    seat: Dict[str, Any],
+    provider: Provider,
+    plan_text: str,
+    approved: changeset.PathSet,
 ) -> int:
-    """One implementer run in the user's tree, guarded; its event once the checks passed."""
+    """One implementer run in the user's tree, guarded, handed to a fallback as ``fallback.py`` says;
+    its event once the checks passed."""
     workspace, store = ctx.workspace, _store(ctx)
     problems = launch_problems(provider, "implementer", MODE_IMPLEMENT, workspace.root, _options(seat))
     if problems:
@@ -741,30 +863,37 @@ def _implement_in_place(
     spent = spending.spend()
     if spent is not None:
         return spent
-    launch = _launcher(ctx, seat, provider, "implementer", prompt, workspace.root)
-    try:
-        found = stage_runner.guarded(
+
+    def guard(current: Dict[str, Any], runner: Provider) -> stage_runner.Guarded:
+        return stage_runner.guarded(
             workspace,
             store,
             "implement",
             workspace.root,
-            launch,
+            _launcher(ctx, current, runner, "implementer", prompt, workspace.root),
             stage=_IMPLEMENT.job,
-            provider=provider,
+            provider=runner,
             role="implementer",
-            options=_options(seat),
+            options=_options(current),
             job=ctx.job_id,
             loaded=ctx.loaded,
             approved=approved,
         )
+
+    def prepare(current: Dict[str, Any], runner: Provider) -> List[str]:
+        return launch_problems(runner, "implementer", MODE_IMPLEMENT, workspace.root, _options(current))
+
+    try:
+        writing = _run_writing(ctx, cast, "implement", "implementer", seat, provider, prompt, guard, prepare)
     except stage_runner.GuardError as exc:
         spending.give_back()
         return _refuse_lines(["not running the implementer: %s" % exc])
+    found = writing.found
     if found.stop is not None:
         return _say_stop(found.stop)
     diffcheck.after_pass(workspace, found.changed)
-    ran = _ran(seat, found.value)
-    summary = ran.summary
+    ran = writing.ran
+    summary = _summary_with_earlier(ctx, "implementer", writing)
     event = stage_runner.charge_writing(
         workspace,
         ctx.loaded,
@@ -779,6 +908,7 @@ def _implement_in_place(
             "result_tree": found.result_tree or None,
             "changed": list(found.changed),
             **ran.fields(),
+            **writing.chain.fields(),
         },
     )
     if ctx.as_json:
@@ -789,7 +919,7 @@ def _implement_in_place(
             out("  %s" % path)
     if not ran.ok:
         err("the implementer failed: %s" % _run_text(summary))
-        if ran.missing:
+        if ran.missing or writing.chain.blocked:
             err("the working tree is left as the implementer left it")
         return EXIT_FAILED
     if not ctx.as_json:
@@ -1350,32 +1480,58 @@ def fix(ctx: Context, detach: bool = False) -> int:
     if spent is not None:
         worktrees.remove(workspace.root, made, name)
         return spent
-    launch = _launcher(ctx, seat, provider, "fixer", prompt, tree, links)
-    try:
-        found = stage_runner.guarded(
+    # The worktree a run is made in: a switch to a fallback makes a fresh one (``prepare``).
+    held: Dict[str, Any] = {"made": made, "tree": tree, "links": links}
+
+    def guard(current: Dict[str, Any], runner: Provider) -> stage_runner.Guarded:
+        return stage_runner.guarded(
             workspace,
             store,
             "fix",
-            tree,
-            launch,
+            held["tree"],
+            _launcher(ctx, current, runner, "fixer", prompt, held["tree"], held["links"]),
             stage=_FIX.job,
-            links=links,
-            provider=provider,
+            links=held["links"],
+            provider=runner,
             role="fixer",
-            options=_options(seat),
+            options=_options(current),
             job=ctx.job_id,
             loaded=ctx.loaded,
             allowed=brief.allowed,
         )
+
+    def prepare(current: Dict[str, Any], runner: Provider) -> List[str]:
+        found_problems = launch_problems(runner, "fixer", MODE_IMPLEMENT, held["tree"], _options(current))
+        if found_problems:
+            return found_problems
+        # The failed run left its worktree clean: it goes, and the fallback gets a fresh one.
+        worktrees.remove(workspace.root, held["made"], name)
+        try:
+            fresh = worktrees.create(workspace, name)
+        except (worktrees.WorktreeError, OSError) as exc:
+            held["made"] = None
+            return ["no worktree could be made for the fallback: %s" % exc]
+        held.update(
+            made=fresh,
+            tree=str(fresh["worktree"]),
+            links=[str(link) for link in (fresh.get("links") or [])],
+        )
+        return []
+
+    try:
+        writing = _run_writing(ctx, cast, "fix", "fixer", seat, provider, prompt, guard, prepare)
     except stage_runner.GuardError as exc:
         spending.give_back()
-        worktrees.remove(workspace.root, made, name)
+        if held["made"] is not None:
+            worktrees.remove(workspace.root, held["made"], name)
         return _refuse_lines(["not running the fixer: %s" % exc])
+    made, tree, links = held["made"], str(held["tree"]), list(held["links"])
+    found = writing.found
     if found.stop is not None:
         err("the fixer's worktree is kept as it is: %s" % tree)
         return _say_stop(found.stop)
-    ran = _ran(seat, found.value)
-    summary = ran.summary
+    ran = writing.ran
+    summary = _summary_with_earlier(ctx, "review_fixer", writing)
     rejected = [change.path for change in found.rejected]
     applied = [path for path in found.changed if path not in rejected]
     fields: Dict[str, Any] = {
@@ -1389,15 +1545,18 @@ def fix(ctx: Context, detach: bool = False) -> int:
         "answered": bool(ran.ok and applied),
         "fix_brief": workspace.relative(handoffs.fix_brief_path(workspace)),
         **ran.fields(),
+        **writing.chain.fields(),
     }
     if not ran.ok:
-        if ran.missing:
+        # A report with no Conflicts, or a run that failed after changing its worktree, keeps it.
+        kept = ran.missing or writing.chain.blocked
+        if kept:
             fields["worktree_kept"] = tree
-        else:
+        elif made is not None:
             worktrees.remove(workspace.root, made, name)
         stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "failed", fields)
         err("the fixer failed: %s" % _run_text(summary))
-        if ran.missing:
+        if kept:
             err("nothing was applied; the fixer's worktree is kept: %s" % tree)
         return EXIT_FAILED
     if found.rejected:

@@ -11,13 +11,14 @@ one row, and ``cast.STAGES``, ``stage_gate.STAGES``,
 by ``stage_worker.detachable``) are read off it, so a stage added in PR 2 is
 added once -- with its handler, in its own module.
 
-Nothing from this package is imported here.
+Nothing from this package is imported here, but for :func:`run_seconds`'s
+lazy read of the configuration.
 """
 
 from __future__ import annotations
 
 from types import MappingProxyType
-from typing import Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Mapping, NamedTuple, Optional, Tuple
 
 
 class Stage(NamedTuple):
@@ -86,6 +87,14 @@ CAST_EVENTS: Mapping[str, str] = MappingProxyType(
 #: The stages ``--detach`` runs in a stage worker, by command name.
 DETACHED: Mapping[str, Stage] = MappingProxyType({s.command: s for s in TABLE if s.detachable})
 
+#: ``drive``'s own stops, which no stage gives (``commands`` and ``drive`` alias them); 8 and 9 stay
+#: reserved. Triage the findings; the accept gate; a step for the host; a test-infrastructure file
+#: changed since the last test.
+EXIT_TRIAGE = 11
+EXIT_ACCEPT_GATE = 12
+EXIT_HOST_STEP = 13
+EXIT_TEST_INFRA = 14
+
 
 def by_command(command: str) -> Stage:
     """The row of ``command``; ``KeyError`` for a command the table does not hold."""
@@ -93,3 +102,40 @@ def by_command(command: str) -> Stage:
         if stage.command == command:
             return stage
     raise KeyError(command)
+
+
+#: How many runs one seat may make in a stage: the run, and one retry or reminder (``fallback.decide``).
+RUNS_PER_SEAT = 2
+
+#: A :data:`RUN_TIMEOUTS` value: the stage's seat runs under ``review.timeout_seconds``.
+REVIEW_TIMEOUT = "review"
+
+#: The deadline one run of each seat-running stage is given, by command: :data:`REVIEW_TIMEOUT`, or
+#: the ``run.timeout_seconds`` role (1.x names). ``unit`` runs on the implement seat.
+RUN_TIMEOUTS: Mapping[str, str] = MappingProxyType(
+    {
+        "questions ask": "architect",
+        "design": "architect",
+        "design review": REVIEW_TIMEOUT,
+        "implement": "implementer",
+        "unit": "implementer",
+        "review": REVIEW_TIMEOUT,
+        "fix": "review_fixer",
+    }
+)
+
+
+def run_seconds(loaded: Any, stage: str) -> Optional[float]:
+    """The deadline of one run of ``stage``'s seat under ``loaded``; None for a stage that runs none.
+
+    The one rule both a detached stage's bound (``stages_design.job_seconds``)
+    and the bound of a job that records none (``jobs.job_deadline``) read.
+    """
+    key = RUN_TIMEOUTS.get(stage)
+    if key is None:
+        return None
+    from . import config as config_mod  # lazy: the table above stays free of this package
+
+    if key == REVIEW_TIMEOUT:
+        return float(config_mod.review_timeout(loaded).seconds)
+    return float(config_mod.run_timeout(loaded, key).seconds)

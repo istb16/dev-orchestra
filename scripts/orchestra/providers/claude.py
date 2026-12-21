@@ -187,6 +187,18 @@ _AUTH_REJECTIONS = (
     r"\b(api error|error|status(\s+code)?|http(/\d(\.\d)?)?)\W{0,3}401\b",
     r"\b401\W+unauthori[sz]ed\b",
 )
+#: How the CLI says a usage or rate limit stopped the run (T4: the failure
+#: class ``quota``; best known wording, a miss is a ``crash``). Read on stderr
+#: only (``Provider.failure_lines``); a 429 only as a status, as a 401 is above.
+_QUOTA_PATTERNS = (
+    r"usage limit",
+    r"rate[_ ]limit",
+    r"\b(api error|error|status(\s+code)?|http(/\d(\.\d)?)?)\W{0,3}429\b",
+    r"\b429\W+too many requests\b",
+    r"overloaded_error",
+    r"limit (will )?reset",
+    r"out of (extra )?usage",
+)
 
 #: Versions whose resumed sessions were measured to stay read-only, by the
 #: checks smoke_live.py runs. Keyed by the first line of `claude --version`.
@@ -566,6 +578,7 @@ class ClaudeProvider(Provider):
     auth_env = _AUTH_ENV
     auth_probe_family = "haiku"
     auth_rejection_patterns = _AUTH_REJECTIONS
+    quota_patterns = _QUOTA_PATTERNS
 
     def read_only_widening_args(self, directory: str) -> List[str]:
         return ["--add-dir", directory]
@@ -1139,7 +1152,10 @@ def _answer_from_events(events: Sequence[Dict[str, Any]]) -> "tuple[Optional[str
             if isinstance(result, str) and result.strip():
                 note = ""
                 if event.get("is_error"):
-                    note = "the CLI reported is_error on its result event"
+                    # The CLI's own error, not the model's text: put on stderr, where
+                    # ``classify_failure`` reads a rejection or a limit.
+                    first = result.strip().splitlines()[0][:300]
+                    note = "the CLI reported is_error on its result event: %s" % first
                 return result, note
             break
 

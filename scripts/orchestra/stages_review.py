@@ -40,6 +40,7 @@ from . import cast as cast_mod
 from . import config as config_mod
 from . import context as context_mod
 from . import diffcheck, handoffs, home_state, host, instructions, pipeline, review, stage_gate, stage_runner
+from . import fallback as fallback_mod
 from . import ledger as ledger_mod
 from . import optimization as opt_mod
 from . import units as units_mod
@@ -213,6 +214,14 @@ def review_round(ctx: Context, detach: bool = False) -> int:
         {"iteration": iteration, "reviewers": [str(r.get("id")) for r in reviewers]},
         timeout,
     )
+    fallbacks = fallback_mod.ReviewerFallbacks(
+        workspace,
+        cast,
+        "review",
+        cast_mod.fallback_allow(loaded),
+        review.render_limits(max_findings),
+        ctx.job_id,
+    )
     options = review.FanoutOptions(
         parallel=bool(settings.get("parallel", True)),
         timeout=timeout,
@@ -224,6 +233,7 @@ def review_round(ctx: Context, detach: bool = False) -> int:
         instructions_for=instructions_for,
         # Once per round: every seat is handed the same premises.
         decisions=render_code_decisions(workspace, lineage, meta),
+        on_failure=fallbacks,
     )
     try:
         runs = stage_runner.run_reviewers(workspace, _store(ctx), "review", reviewers, options)
@@ -254,6 +264,7 @@ def review_round(ctx: Context, detach: bool = False) -> int:
             "skipped": skipped,
             "tested_tree": meta.get("tested_tree"),
             "scope": meta.get("scope"),
+            **fallbacks.fields(),
         },
         token=token,
     )
@@ -449,7 +460,7 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
         )
     if view.final_pass == "done":
         err("note: the last fix was re-tested, not re-reviewed -- say so in the report")
-    for line in cast_mod.diversity_notes(cast):
+    for line in cast_mod.diversity_notes(cast, workspace):
         err("warning: %s" % line)
     for line in handoffs.event_notes(workspace.read_state()):
         err("note: %s" % line)

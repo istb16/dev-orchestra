@@ -2003,6 +2003,32 @@ class TestCodexAroundTheRun(_CodexHome):
         self.assertEqual((result.stdout, result.ok), ("", False))
         self.assertTrue(result.stderr.startswith("codex printed no final message (-o was empty)"))
 
+    def test_the_streams_own_errors_reach_stderr(self):
+        """A limit or a refused login reported only as ``--json`` events is classified from stderr,
+        though the stream is cleared. The event shapes follow what the CLI prints (written here, not
+        recorded)."""
+        for message, expected in (
+            ("exceeded retry limit, last status: 429 Too Many Requests", "quota"),
+            ("unexpected status 401 Unauthorized", "auth"),
+        ):
+            with self.subTest(message=message):
+                stdout = codex_fixture("exec-json-ready.jsonl").split("\n", 1)[0] + "\n"
+                stdout += json.dumps({"type": "error", "message": message}) + "\n"
+                stdout += json.dumps({"type": "turn.failed", "error": {"message": message}}) + "\n"
+                _CodexExecute(self, stdout=stdout, answer="", exit_code=1)
+                result = self.run_codex()
+                self.assertEqual((result.stdout, result.ok), ("", False))
+                self.assertIn("codex: %s" % message, result.stderr.splitlines())
+                self.assertEqual(self.provider.classify_failure(result), expected)
+
+    def test_a_streams_error_on_an_answered_run_is_left_alone(self):
+        """A reconnect notice on a run that answered is no failure, and nothing is added to stderr."""
+        stdout = json.dumps({"type": "error", "message": "Reconnecting... 1/5"}) + "\n"
+        _CodexExecute(self, stdout=stdout, answer="READY")
+        result = self.run_codex()
+        self.assertTrue(result.ok, result.stderr)
+        self.assertNotIn("Reconnecting", result.stderr)
+
     def test_a_failed_fork_is_not_checked(self):
         confirmed = []
         setattr(self.provider, "_confirm_fork", lambda result, parent: confirmed.append(parent))

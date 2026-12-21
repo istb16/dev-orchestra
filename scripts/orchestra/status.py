@@ -18,7 +18,8 @@ ask`` that asked something exits 6, a detached ``implement`` exits 5 when the
 plan is no longer approved and 7 on merge conflicts, and any stage exits 10
 on a scope stop. A job without one (a single run's) exits 0 or 1 by its
 status. A wait that ran out exits 4 (``jobs.EXIT_STILL_RUNNING``) whatever
-else is true.
+else is true; with no ``--timeout`` that is only past the job's own deadline
+(T4).
 """
 
 from __future__ import annotations
@@ -130,7 +131,8 @@ def report(ctx: Context) -> Dict[str, Any]:
             for stage in cast_mod.STAGES
         },
         "cast_problem": cast_problem or None,
-        "diversity_notes": cast_mod.diversity_notes(cast) if cast is not None else [],
+        "diversity_notes": cast_mod.diversity_notes(cast, workspace) if cast is not None else [],
+        "fallback_allow": cast_mod.fallback_allow(loaded),
         "done": _done(state),
         "questions": {
             "state": info["state"],
@@ -367,6 +369,7 @@ def render(data: Dict[str, Any]) -> List[str]:
             lines.append("  %-13s %s" % (stage, ", ".join(seats)))
     for note in data["diversity_notes"]:
         lines.append("  note: %s" % note)
+    lines.append(cast_mod.allowlist_text(data["fallback_allow"]))
     done = data["done"]
     lines.append(
         "done: %s" % (", ".join("%s (%s)" % item for item in done.items()) if done else "nothing yet")
@@ -496,16 +499,8 @@ def _with_activity(job: Dict[str, Any], act: Optional[Dict[str, Any]]) -> Dict[s
     return {**job, "activity": act}
 
 
-def job_exit(job: Dict[str, Any]) -> int:
-    """The exit ``jobs wait`` gives for one job: 4 while it runs, else its ``stage_exit``, else 0 or 1."""
-    if job.get("waited_out") or job.get("status") not in jobs_mod.FINISHED:
-        return jobs_mod.EXIT_STILL_RUNNING
-    code = job.get("stage_exit")
-    if isinstance(code, int) and not isinstance(code, bool):
-        return code
-    if job.get("output_written") is False:
-        return EXIT_FAILED
-    return EXIT_OK if job.get("status") == "succeeded" else EXIT_FAILED
+#: The exit ``jobs wait`` gives for one job (``jobs.job_exit``, which ``drive`` reads too).
+job_exit = jobs_mod.job_exit
 
 
 def job_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str]:
@@ -616,7 +611,14 @@ def jobs_wait(
     since: Sequence[Tuple[Optional[str], int]] = (),
     latest: int = 10,
 ) -> int:
-    """Bounded wait. Exit 4 when it ran out, else the first non-zero job exit, else 0."""
+    """Bounded wait. Exit 4 when it ran out, else the first non-zero job exit, else 0.
+
+    Without ``--timeout`` it waits until the jobs end or the latest of their
+    own deadlines (``jobs.job_deadline``), saying every
+    ``progress.wait_seconds`` that they still run (T4 plan, 2.7): exit 4,
+    still recorded as a ``wait-loop``, comes only past that deadline. An
+    explicit ``--timeout`` waits that long, as before.
+    """
     workspace = ctx.workspace
     for job_id in job_ids:
         if jobs_mod.read_job(workspace, job_id) is None:
@@ -626,9 +628,12 @@ def jobs_wait(
     if cursors is None:
         return EXIT_REFUSED
     progress = ctx.loaded.progress_settings()
-    wait_for = float(progress.wait_seconds) if timeout is None else timeout
     until = _turns_stuck(workspace, job_ids, progress.quiet_notice_seconds)
-    found = jobs_mod.wait_many(workspace, list(job_ids), any_, timeout=wait_for, poll=poll, until=until)
+    if timeout is None:
+        found, wait_for = _wait_to_deadline(ctx, job_ids, any_, poll, until, float(progress.wait_seconds))
+    else:
+        wait_for = timeout
+        found = jobs_mod.wait_many(workspace, list(job_ids), any_, timeout=wait_for, poll=poll, until=until)
     reports = []
     for job in found:
         cursor = cursors.get(str(job.get("id")), 0)
@@ -671,6 +676,53 @@ def jobs_wait(
         if code:
             return code
     return EXIT_OK
+
+
+def _wait_to_deadline(
+    ctx: Context,
+    job_ids: Sequence[str],
+    any_: bool,
+    poll: float,
+    until: Optional[Callable[[Dict[str, Any]], bool]],
+    every: float,
+) -> Tuple[List[Dict[str, Any]], float]:
+    """``jobs wait`` with no ``--timeout``: the jobs as they ended or stood at their deadline, and it.
+
+    Waits in pieces of ``every`` seconds, saying on stderr after each one
+    that a job still runs -- or that it may be stuck, when ``until`` says so
+    -- and goes on until the jobs end or the latest deadline among them.
+    ``until`` true for a running job ends the wait there, as it always did.
+    """
+    workspace = ctx.workspace
+    jobs = [jobs_mod.read_job(workspace, job_id) or {"id": job_id} for job_id in job_ids]
+    left = max(jobs_mod.remaining_seconds(ctx.loaded, job) for job in jobs)
+    total = left
+    end = time.monotonic() + left
+    piece = max(every, 1.0)
+    stuck: List[bool] = []
+
+    def noted(job: Dict[str, Any]) -> bool:
+        hit = until is not None and bool(until(job))
+        if hit:
+            stuck.append(True)
+        return hit
+
+    watch = noted if until is not None else None
+    while True:
+        remaining = max(end - time.monotonic(), 0.0)
+        found = jobs_mod.wait_many(
+            workspace, list(job_ids), any_, timeout=min(piece, remaining), poll=poll, until=watch
+        )
+        done = [job for job in found if job.get("status") in jobs_mod.FINISHED]
+        if (done and (any_ or len(done) == len(found))) or stuck or time.monotonic() >= end:
+            return found, total
+        for job in found:
+            if job.get("status") in jobs_mod.FINISHED:
+                continue
+            err(
+                "note: job %s is still running (%s s so far; its deadline is in %d s)"
+                % (job.get("id"), jobs_mod.elapsed_seconds(job), int(max(end - time.monotonic(), 0)))
+            )
 
 
 def _note_wait_out(ctx: Context, job_ids: Sequence[str], timeout: float) -> None:

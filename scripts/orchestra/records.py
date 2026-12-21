@@ -1395,10 +1395,15 @@ def fallback(
     sent: Mapping[str, Any],
     diversity: str,
     job: Optional[str] = None,
+    phase: str = "run",
+    attempts: int = 1,
 ) -> Dict[str, Any]:
     """Append one ``fallbacks.jsonl`` line (section 5): a seat handed from one provider to another.
 
     T4 calls it; ``error`` is stored redacted. Counted as no intervention.
+    ``phase`` (``run``, or ``preflight`` for a seat ``start`` replaced) and
+    ``attempts`` (the runs made on the from-seat; 0 at preflight) are T4's
+    additive keys under schema 1; ``to`` is always a mapping.
     """
     record = {
         "schema": SCHEMA,
@@ -1406,6 +1411,8 @@ def fallback(
         "workflow": workspace.workflow,
         "stage": stage,
         "seat": seat,
+        "phase": phase,
+        "attempts": int(attempts),
         "from": dict(from_),
         "to": dict(to),
         "failure_class": failure_class,

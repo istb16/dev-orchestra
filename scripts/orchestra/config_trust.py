@@ -38,6 +38,18 @@ TESTS_GUARD = "tests.guard"
 TESTS_KEYS = (TESTS_COMMANDS, TESTS_GUARD)
 #: A project ``tests`` that is not a mapping at all: the whole block is left out.
 TESTS = "tests"
+#: Which vendors a failed run may be handed to, whether ``start`` probes
+#: credentials first, and whether a fix's rejected files keep their content
+#: (T4): each decides what code leaves the machine or stays on disk.
+PROVIDERS_FALLBACK_ALLOW = "providers.fallback_allow"
+PROVIDERS_PREFLIGHT = "providers.preflight"
+FIX_KEEP_REJECTED = "fix.keep_rejected_content"
+#: The T4 keys, each taken from the global config alone.
+GLOBAL_ONLY_KEYS = (PROVIDERS_FALLBACK_ALLOW, PROVIDERS_PREFLIGHT, FIX_KEEP_REJECTED)
+#: The blocks holding them: a project one that is not a mapping is left out whole, as :data:`TESTS` is.
+PROVIDERS = "providers"
+FIX = "fix"
+GLOBAL_ONLY_BLOCKS = (PROVIDERS, FIX)
 
 
 def outside_repository(directory: Any) -> bool:
@@ -99,7 +111,10 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
     where a Project's definition is kept, follows the same rules. Every
     ``tests.*`` value is one, whatever it says; a null means the default
     and is not. A non-null ``tests`` that is not a mapping is one as a whole
-    (:data:`TESTS`): merged, it would replace the global block.
+    (:data:`TESTS`): merged, it would replace the global block. So is every
+    non-null :data:`GLOBAL_ONLY_KEYS` value, and a non-null block of
+    :data:`GLOBAL_ONLY_BLOCKS` that is not a mapping, as a whole: merged, a
+    ``providers: []`` would drop the global ``providers.fallback_allow``.
     """
     found: List[Tuple[str, Any]] = []
     design = project_layer.get("design")
@@ -113,6 +128,17 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
                 found.append((key, tests[name]))
     elif tests is not None:
         found.append((TESTS, tests))
+    for block_name in GLOBAL_ONLY_BLOCKS:
+        block = project_layer.get(block_name)
+        if block is None:
+            continue
+        if not isinstance(block, dict):
+            found.append((block_name, block))
+            continue
+        for key in GLOBAL_ONLY_KEYS:
+            owner, _, name = key.partition(".")
+            if owner == block_name and block.get(name) is not None:
+                found.append((key, block[name]))
     for key in (WORKSPACE_DIR, PROJECTS_DIR):
         block_name, _, name = key.partition(".")
         block = project_layer.get(block_name)
@@ -131,7 +157,7 @@ def without_ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -
     for key in keys:
         block, _, name = key.partition(".")
         if not name:
-            kept.pop(block, None)  # a whole block (TESTS)
+            kept.pop(block, None)  # a whole block (TESTS, GLOBAL_ONLY_BLOCKS)
             continue
         kept[block] = {k: v for k, v in kept[block].items() if k != name}
     return kept

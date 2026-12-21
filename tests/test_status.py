@@ -85,6 +85,7 @@ STATUS_KEYS = [
     "cast",
     "cast_problem",
     "diversity_notes",
+    "fallback_allow",
     "done",
     "questions",
     "design_review",

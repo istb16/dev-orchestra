@@ -49,6 +49,11 @@ MEANINGS: Dict[str, str] = {
     "EXIT_QUESTIONS_PENDING": "questions",
     "EXIT_CONFLICTS": "conflicts",
     "EXIT_SCOPE_STOP": "scope stop",
+    # T4: drive's own stops.
+    "EXIT_TRIAGE": "triage",
+    "EXIT_ACCEPT_GATE": "accept gate",
+    "EXIT_HOST_STEP": "host step",
+    "EXIT_TEST_INFRA": "test infrastructure",
 }
 
 STAGE_HEADER = "| Command | Exits | Your next step |"
@@ -90,6 +95,9 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "intervene": {0, 2},
     "report metrics": {0, 2, 10},
     "doctor": {0, 1},
+    # T4: a stage's stop as the stage gives it, and drive's own 11-14.
+    "drive": {0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14},
+    "drive status": {0, 2},
 }
 
 #: Options a command's row may leave out on purpose: the ones that only tune
@@ -268,7 +276,8 @@ class TestStageTable(unittest.TestCase):
             command = command_of(cells[0], self.known)[0]
             with self.subTest(command=command):
                 named = exits_of(cells[1])
-                if command.split()[0] not in commands.STOP_EXEMPT:
+                exempt = command.split()[0] in commands.STOP_EXEMPT
+                if not (exempt or command in commands.STOP_EXEMPT_ACTIONS):
                     self.assertIn(commands.EXIT_SCOPE_STOP, named)
                 elif command != "jobs wait":
                     self.assertNotIn(commands.EXIT_SCOPE_STOP, named)
@@ -279,7 +288,9 @@ class TestStageTable(unittest.TestCase):
         self.assertIsNotNone(exempt)
         assert exempt is not None
         listed = set(re.findall(r"`([a-z ]+)`", exempt.group(1)))
-        self.assertEqual({word.split()[0] for word in listed}, set(commands.STOP_EXEMPT))
+        actions = set(commands.STOP_EXEMPT_ACTIONS)
+        self.assertLessEqual(actions, listed)
+        self.assertEqual({word.split()[0] for word in listed - actions}, set(commands.STOP_EXEMPT))
         rule = next(block for block in paragraphs(text) if block.startswith("**(d)**"))
         self.assertIn("`jobs wait`", rule)
 
@@ -326,8 +337,8 @@ class TestRules(unittest.TestCase):
     def setUp(self):
         self.text = read_skill()
 
-    def test_rules_a_to_k_are_there_in_order(self):
-        places = [self.text.find("**(%s)**" % letter) for letter in "abcdefghijk"]
+    def test_rules_a_to_l_are_there_in_order(self):
+        places = [self.text.find("**(%s)**" % letter) for letter in "abcdefghijkl"]
         self.assertNotIn(-1, places)
         self.assertEqual(places, sorted(places))
 
@@ -374,12 +385,27 @@ class TestRules(unittest.TestCase):
             "d": ("touch nothing", "`stop clear`"),
             "e": ("Do not resolve the conflicts",),
             "f": ("native\nWindows", "DEV_ORCHESTRA2_HOME"),
-            "g": ("unsandboxed", "scrubbed environment", "full environment", "`tests.guard: false`"),
+            "g": (
+                "unsandboxed",
+                "scrubbed environment",
+                "full environment",
+                "`tests.guard: false`",
+                # T4 decision 7: the drive stop covers the listed files only, and says so.
+                "`drive` stops with 14 before `test` for the listed files only",
+                "`tests/*.py`, `sitecustomize.py`, helper scripts",
+            ),
             "h": ("needs-investigation", "`accepted` needs `--note`", "never\naccept or reject in bulk"),
-            "i": ("`jobs wait ID --timeout S`", "stage's own exit"),
+            "i": (
+                "Run `drive` in background Bash",
+                "Never loop on `jobs wait`",
+                "`jobs cancel` the job `drive status` names",
+                "stage's own exit",
+            ),
             # T3: what the CLI cannot see is reported; what it proposes is followed.
             "j": ("with `intervene` before the next stage", "caused a scope stop"),
             "k": ("Follow `status`'s `next`", "manual re-run", "`jobs cancel`", "human gates never are"),
+            # T4: the Overrides-instruction marker is shown, and changes no prompt until T8.
+            "l": ("Overrides-instruction:", "changes nothing in any prompt yet", "`design approve`"),
         }
         for letter, needles in phrases.items():
             rule = next(block for block in paragraphs(self.text) if block.startswith("**(%s)**" % letter))

@@ -104,9 +104,14 @@ class TestTheClassTable(IsolatedCase):
             interventions.SELF_REPORT,
             interventions.OUTSIDE,
             interventions.OVERRIDE,
+            interventions.DRIVER,
         }
         self.assertLessEqual(set(interventions.CLASSES.values()), known)
         self.assertEqual(interventions.command_class("jobs cancel"), interventions.MUTATING)
+        # T4: the driver is never observed, and writes nothing; drive status only reads.
+        self.assertEqual(interventions.command_class("drive"), interventions.DRIVER)
+        self.assertEqual(interventions.command_class("drive status"), interventions.READ_ONLY)
+        self.assertNotIn(interventions.DRIVER, interventions.WRITES_NEXT)
         self.assertEqual(interventions.command_class("task accept"), interventions.GATE)
         self.assertIsNone(interventions.command_class("no such command"))
         for command in interventions.KEY_ARGS:

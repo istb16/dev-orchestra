@@ -63,6 +63,32 @@ authors can find it.
   prompts put the human decisions first, and their report must end with a
   `## Conflicts` section (one reminder run, then the run fails). `design
   approve` shows `Overrides-instruction:` markers; they change no prompt yet.
+- **2.0 hands a failed run to another vendor, checks the logins at `start`,
+  and drives the pipeline itself: `drive`** (#464). Each seat of `cast.json`
+  lists its `fallback[]`. A reading run that fails for want of a login, a CLI
+  or quota moves to the next allowed vendor at once; one that timed out,
+  stalled, crashed or answered in an unreadable form is run once more (with a
+  format reminder for the last), then moved. An in-place `implement` or a `fix`
+  moves only when its failed run left the tree untouched (else
+  `fallback: blocked-dirty`); a fixer's fallback gets a fresh worktree; units do
+  not move yet. Each move is one `fallbacks.jsonl` line, with `diversity: lost`
+  when every review seat ends up on the implementer's vendor. `start` asks
+  every configured provider whether its login works (`providers.preflight`),
+  seats around one that is refused, and prints where code may be sent on a
+  failure (`providers.fallback_allow`); a seat that would move, for any reason,
+  to a vendor the allowlist leaves out and no configured seat already uses
+  refuses `start` instead. Both keys, and
+  `fix.keep_rejected_content`, are read from the global config only; a project
+  `providers` or `fix` that is not a mapping is ignored as a whole. `drive`
+  runs each step `next.json` proposes as a detached job and waits for it itself, until a step needs the
+  host or the human: new exits 11 (triage), 12 (the accept gate), 13 (a host
+  step) and 14 (a listed test-infrastructure file changed since the last
+  test). `drive status` shows its step and job; `jobs cancel` on that job stops
+  the step. `jobs wait` without `--timeout` now waits until the job's own
+  deadline, and exits 4 only past it. A detached stage's job records that
+  deadline: every run it may make one after another, fallbacks, a review's
+  reviewers when `review.parallel` is false and an `implement`'s unit batches
+  included.
 
 ## [1.6.0] - 2026-12-08
 
