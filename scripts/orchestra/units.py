@@ -124,6 +124,20 @@ def _body(plan_text: str, level: int, title_matches: Callable[[str], bool]) -> O
     return None
 
 
+def heading_span(plan_text: str, level: int, title: str) -> Optional["tuple[int, int]"]:
+    """Where the first heading of ``level`` titled ``title`` (outside code fences) stands; None with none.
+
+    As 0-based line indexes: the heading's line, and one past the section's
+    end -- the next heading of the same level or higher, or the end of the
+    text. Read by ``instructions.markers`` (``## Decisions``), which places a
+    marker in the section by its line number.
+    """
+    for found_level, found_title, start, end in _sections(plan_text):
+        if found_level == level and found_title.strip() == title:
+            return start, end
+    return None
+
+
 def _yaml_block(lines: List[str]) -> Optional[str]:
     """The first fenced ``yaml`` block in ``lines``, without its fences."""
     inside: Optional[List[str]] = None
@@ -526,9 +540,25 @@ def _files_body(plan_text: str) -> List[str]:
     return _body(plan_text, 2, lambda title: title.strip() == _FILES_HEADING) or []
 
 
+_TOKEN_RE = re.compile(r"`([^`\s]+)`")
+
+
+def file_tokens(plan_text: str) -> List[str]:
+    """The backticked words under ``## Files to Modify``, lines inside a code fence skipped; as written.
+
+    The one reader of that section's tokens: ``listed_files`` and
+    ``diffcheck.tokens`` both call it.
+    """
+    found: List[str] = []
+    for fenced in plan_text_mod.fenced_lines(_files_body(plan_text)):
+        if fenced.part == plan_text_mod.OUTSIDE:
+            found += _TOKEN_RE.findall(fenced.text)
+    return found
+
+
 def listed_files(plan_text: str) -> List[str]:
-    """The backticked paths under ``## Files to Modify``."""
-    return [normalise(path) for line in _files_body(plan_text) for path in re.findall(r"`([^`\s]+)`", line)]
+    """The backticked paths under ``## Files to Modify`` (:func:`file_tokens`), normalised."""
+    return [normalise(path) for path in file_tokens(plan_text)]
 
 
 def literal_listed_files(plan_text: str) -> List[str]:

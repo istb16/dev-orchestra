@@ -24,7 +24,9 @@ back before it and again after it:
 4. the run;
 5. checked, the checks that need no git first -- a process the run started
    that outlived it, the workflow directory, the protected paths -- then the
-   refs, then the change set against the deny-list and for new links;
+   refs, then the change set (``changeset.classify``: git directories, paths
+   outside the repository, protected paths, new links, and the fix's allowed
+   set or the approval's set);
 6. any hit is a **scope stop**: written to ``state["scope_stop"]`` and the
    2.0 home, set on the batch, the batch's other jobs cancelled by signal,
    and from there on no git call is made anywhere in the repository: the
@@ -55,6 +57,7 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Seq
 
 from . import cast as cast_mod
 from . import (
+    changeset,
     home_state,
     interventions,
     pipeline,
@@ -63,11 +66,11 @@ from . import (
     records,
     review_fanout,
     stage_gate,
-    units_merge,
     worktrees,
 )
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
+from . import protected as protected_mod
 from . import roles as roles_mod
 from . import workspace as ws
 from .config import LoadedConfig
@@ -284,21 +287,7 @@ def finish_reviews(
 EXIT_SCOPE_STOP = stage_gate.EXIT_SCOPE_STOP
 
 #: What :func:`guarded` wraps: the three writing runs, and ``test``.
-GUARDED_KINDS = ("implement", "unit", "fix", "test")
-
-#: Directories at the top of a work tree whose whole content is protected.
-PROTECTED_DIRS = (".claude", ".codex", ".husky", ".githooks")
-
-#: Files at the top of a work tree that are protected, beside every
-#: ``.dev-orchestra.*`` and ``.git*`` entry and the agent config ``push_guard``
-#: names.
-PROTECTED_FILES: Tuple[str, ...] = (
-    ".mcp.json",
-    "CLAUDE.md",
-    "AGENTS.md",
-    *sorted({path for paths in push_guard.REPOSITORY_AGENT_CONFIG.values() for path in paths}),
-    *push_guard.WORKTREE_AGENT_CONFIG,
-)
+GUARDED_KINDS = changeset.RUN_KINDS
 
 #: Where ``push_guard.RefState`` names a ``core.hooksPath`` in its files.
 _HOOKS_LABEL = "core.hooksPath "
@@ -325,6 +314,22 @@ class Guarded(NamedTuple):
     base_tree: str = ""
     #: The result tree written after it (step 5); "" after a stop, and for a unit.
     result_tree: str = ""
+    #: A fix only: the modify and add entries outside the brief's allowed set,
+    #: which the caller records and does not apply (``changeset.classify``).
+    rejected: Tuple[changeset.Change, ...] = ()
+
+
+class ResultCheck(NamedTuple):
+    """What :func:`result_check` found."""
+
+    #: ``(kind, detail)`` of the first stop, or None.
+    hit: "Optional[tuple[str, Any]]"
+    #: The change set; () after a stop.
+    changed: Tuple[str, ...]
+    #: The result tree; "" after a stop.
+    tree: str
+    #: A fix only: the entries outside its allowed set.
+    rejected: Tuple[changeset.Change, ...] = ()
 
 
 class _Before(NamedTuple):
@@ -334,12 +339,8 @@ class _Before(NamedTuple):
     hooks: Tuple[str, ...]
     protected: Dict[str, str]
     digest: str
-
-
-def _is_link(path: str) -> bool:
-    """A symbolic link, or a Windows junction (which ``islink`` does not see before 3.12)."""
-    isjunction = getattr(os.path, "isjunction", None)
-    return os.path.islink(path) or bool(isjunction and isjunction(path))
+    #: The protected paths the baseline was taken of, and the change set is checked against.
+    paths: protected_mod.ProtectedSet
 
 
 def _entry(path: str) -> Optional[str]:
@@ -354,7 +355,7 @@ def _entry(path: str) -> Optional[str]:
         return "absent"
     except OSError as exc:
         return "unreadable: %s" % exc.strerror
-    if _is_link(path):
+    if ws.is_link(path):
         try:
             return "link %s" % os.readlink(path)
         except OSError as exc:
@@ -401,27 +402,27 @@ def _walk(
     return found
 
 
-#: The protected names case-folded: on a filesystem that folds case (Windows,
-#: macOS), ``.CLAUDE/x`` written in a worktree lands in the main tree's ``.claude/``.
-_FOLDED_DIRS = frozenset(name.casefold() for name in PROTECTED_DIRS)
-_FOLDED_FILES = frozenset(path.casefold() for path in PROTECTED_FILES)
-
-
-def _protected_top(name: str) -> bool:
-    """Whether a name at the top of a work tree is protected with all it holds, whatever its case."""
-    folded = name.casefold()
-    return folded in _FOLDED_DIRS or folded.startswith((".dev-orchestra.", ".git"))
-
-
-def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] = ()) -> Dict[str, str]:
+def protected_baseline(
+    workspace: ws.Workspace,
+    cwd: str,
+    hooks: Sequence[str],
+    paths: protected_mod.ProtectedSet,
+) -> Dict[str, str]:
     """The protected paths as they are now, by a walk of the filesystem (T2 plan, 4a).
 
-    For the run's directory and the repository's top (once when they are
-    one): every ``.dev-orchestra.*`` and ``.git*`` entry at the top (a
-    ``.git`` directory is the ref check's), :data:`PROTECTED_DIRS` and
-    :data:`PROTECTED_FILES`; each ``core.hooksPath`` directory in ``hooks``;
-    and the workspace container but for this workflow's directory, which the
-    workflow digest covers. Git's ignore rules play no part: an ignored file
+    ``paths`` is the protected set (``protected.ProtectedSet``, built once by
+    :func:`_capture` or the units coordinator with the configuration in
+    force): the baseline before a run and the one after it are taken of that
+    same object, which is why it is required. For the run's directory
+    and the repository's top (once when they are one): every name at the top
+    the set protects with all it holds (a ``.git`` directory is the ref
+    check's) and each path of its ``walk_roots``; each ``core.hooksPath``
+    directory in ``hooks``; and the workspace container. This workflow's
+    directory -- and its place under the run's directory -- is never walked,
+    even where the container is a protected name at the top: the workflow
+    digest covers it, and the orchestrator writes the run's job files there
+    while the run runs. Git's ignore
+    rules play no part: an ignored file
     is protected as much as a tracked one, and a file dirty before the run
     is recorded as it is, so only a change during the run counts. This
     workflow's records head (``records.head_path``, under git's common
@@ -436,8 +437,15 @@ def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] =
     for top in (os.path.abspath(cwd), os.path.abspath(workspace.root)):
         if os.path.normcase(top) not in [os.path.normcase(t) for t in tops]:
             tops.append(top)
+    own_dir = ws.inside_root(workspace.dir, workspace.root)
     for index, top in enumerate(tops):
         label = "cwd" if index == 0 else "root"
+        # This workflow's directory -- and its place in a worktree -- is the
+        # workflow digest's, never the protected walk's: the orchestrator
+        # writes its job files there while the run runs.
+        skip = [workspace.dir]
+        if own_dir:
+            skip.append(os.path.join(top, *own_dir.split("/")))
         try:
             names = sorted(os.listdir(top))
         except OSError as exc:
@@ -447,11 +455,16 @@ def protected_baseline(workspace: ws.Workspace, cwd: str, hooks: Sequence[str] =
             path = os.path.join(top, name)
             if name.casefold() == ".git" and _entry(path) is None:
                 continue
-            if _protected_top(name) or name.casefold() in _FOLDED_FILES:
-                found.update(_walk(path, "%s:%s" % (label, name), leave_out=heads))
-        for relative in PROTECTED_FILES:
+            if paths.top_name(name):
+                found.update(_walk(path, "%s:%s" % (label, name), skip=skip, leave_out=heads))
+        for relative in paths.walk_roots():
             found.update(
-                _walk(os.path.join(top, *relative.split("/")), "%s:%s" % (label, relative), leave_out=heads)
+                _walk(
+                    os.path.join(top, *relative.split("/")),
+                    "%s:%s" % (label, relative),
+                    skip=skip,
+                    leave_out=heads,
+                )
             )
     for index, directory in enumerate(hooks):
         found.update(_walk(directory, "hooks%d" % index, leave_out=heads))
@@ -527,45 +540,6 @@ def _hooks_of(refs: push_guard.RefState) -> Tuple[str, ...]:
     )
 
 
-def _inside(path: str, top: str) -> Optional[str]:
-    """``path`` relative to ``top`` with ``/``, when it lies inside it; None otherwise."""
-    try:
-        relative = os.path.relpath(os.path.abspath(path), os.path.abspath(top))
-    except ValueError:  # another drive
-        return None
-    if relative == "." or relative.startswith(".."):
-        return None
-    return relative.replace(os.sep, "/")
-
-
-def denied_paths(
-    workspace: ws.Workspace, cwd: str, paths: Sequence[str], hooks: Sequence[str] = ()
-) -> List[str]:
-    """The ``paths`` (relative to ``cwd``) the deny-list matches: the protected paths, as a change set.
-
-    T2's minimum, which T4's filter replaces. A file a test runs
-    (``conftest.py``, a ``Makefile``) is ordinary code and is not on it.
-    """
-    prefixes = [name + "/" for name in _FOLDED_DIRS]
-    container = _inside(workspace.container, cwd)
-    if container:
-        prefixes.append(container.casefold() + "/")
-    for directory in hooks:
-        relative = _inside(directory, cwd)
-        if relative:
-            prefixes.append(relative.casefold() + "/")
-    found = []
-    for path in paths:
-        folded = path.casefold()
-        if (
-            folded in _FOLDED_FILES
-            or ("/" not in path and _protected_top(path))
-            or any(folded.startswith(prefix) for prefix in prefixes)
-        ):
-            found.append(path)
-    return found
-
-
 def _survivors(value: Any) -> List[str]:
     """What outlived the run, from its ``RunResult`` or ``ExecOutcome`` (or a list of them)."""
     items = value if isinstance(value, (list, tuple)) else [value]
@@ -580,18 +554,51 @@ def _survivors(value: Any) -> List[str]:
     return found
 
 
-def _capture(workspace: ws.Workspace, cwd: str, links: Sequence[str], skip: Sequence[str]) -> _Before:
-    """Step 3: the refs, the base tree, the protected baseline, the workflow digest."""
+def run_excludes(workspace: ws.Workspace, links: Sequence[str]) -> Tuple[str, ...]:
+    """What a guarded run's tree leaves out: the workspace container and the run's ``links``."""
+    return tuple(worktrees.excludes(workspace, links))
+
+
+def run_tree(workspace: ws.Workspace, cwd: str, links: Sequence[str]) -> ws.WrittenTree:
+    """The tree of ``cwd`` as the guard takes it (:func:`run_excludes`); ``tree`` "" when unreadable.
+
+    Whatever else takes a tree inside a guarded window (the conflicts
+    reminder) uses this, so it and the guard agree on what the tree is.
+    """
+    return ws.write_tree_or_error(cwd, run_excludes(workspace, links))
+
+
+def _capture(
+    workspace: ws.Workspace,
+    cwd: str,
+    links: Sequence[str],
+    skip: Sequence[str],
+    loaded: LoadedConfig,
+) -> _Before:
+    """Step 3: the refs, the base tree, the protected baseline, the workflow digest.
+
+    The protected set is built here, once, with ``loaded``'s instruction and
+    project-config files; the check after the run reads the same object.
+    """
     refs = push_guard.RefState.capture(cwd)
     if refs.error:
         raise GuardError("the run's directory cannot be guarded: %s" % refs.error)
-    excludes = tuple(worktrees.excludes(workspace, links))
+    excludes = run_excludes(workspace, links)
     written = ws.write_tree_or_error(cwd, excludes)
     if not written.tree:
         raise GuardError("the working tree could not be recorded before the run: %s" % written.error)
     hooks = _hooks_of(refs)
-    protected = protected_baseline(workspace, cwd, hooks)
-    return _Before(refs, written.tree, excludes, hooks, protected, workflow_digest(workspace, skip))
+    paths = protected_mod.ProtectedSet.build(workspace, loaded, hooks)
+    protected = protected_baseline(workspace, cwd, hooks, paths)
+    return _Before(refs, written.tree, excludes, hooks, protected, workflow_digest(workspace, skip), paths)
+
+
+class _Sets(NamedTuple):
+    """The sets a guarded run's change set is checked against (``changeset.classify``)."""
+
+    kind: str
+    allowed: Optional[changeset.PathSet] = None
+    approved: Optional[changeset.PathSet] = None
 
 
 def _differences(before: Mapping[str, str], after: Mapping[str, str]) -> List[str]:
@@ -606,7 +613,8 @@ def _check(
     ignore: Sequence[str],
     links: Sequence[str],
     skip: Sequence[str],
-) -> "tuple[Optional[tuple[str, Any]], Tuple[str, ...], str]":
+    sets: _Sets,
+) -> ResultCheck:
     """Step 5: the first hit as ``(kind, detail)``, or None, the change set and the result tree.
 
     The checks that need no git come first, so a run that wrote where it must
@@ -615,11 +623,21 @@ def _check(
     """
     hit = _check_without_git(workspace, cwd, before, value, skip)
     if hit is not None:
-        return hit, (), ""
+        return ResultCheck(hit, (), "")
     moved = before.refs.compare(push_guard.RefState.capture(cwd), ignore)
     if moved:
-        return ("ref", list(moved)), (), ""
-    return result_check(workspace, cwd, before.tree, before.excludes, before.hooks, links)
+        return ResultCheck(("ref", list(moved)), (), "")
+    return result_check(
+        workspace,
+        cwd,
+        before.tree,
+        before.excludes,
+        links,
+        kind=sets.kind,
+        allowed=sets.allowed,
+        approved=sets.approved,
+        paths=before.paths,
+    )
 
 
 def _check_without_git(
@@ -631,7 +649,7 @@ def _check_without_git(
         return ("survivor", survivors)
     if workflow_digest(workspace, skip) != before.digest:
         return ("workflow", "the workflow directory changed during the run")
-    changed = _differences(before.protected, protected_baseline(workspace, cwd, before.hooks))
+    changed = _differences(before.protected, protected_baseline(workspace, cwd, before.hooks, before.paths))
     if changed:
         return ("protected", changed)
     return None
@@ -642,31 +660,35 @@ def result_check(
     cwd: str,
     base_tree: str,
     excludes: Sequence[str],
-    hooks: Sequence[str],
     links: Sequence[str],
-) -> "tuple[Optional[tuple[str, Any]], Tuple[str, ...], str]":
-    """The result tree of ``cwd`` against ``base_tree``: the deny-list and new links.
+    *,
+    paths: protected_mod.ProtectedSet,
+    kind: str = "implement",
+    allowed: Optional[changeset.PathSet] = None,
+    approved: Optional[changeset.PathSet] = None,
+) -> ResultCheck:
+    """The result tree of ``cwd`` against ``base_tree``, classified by ``changeset.classify``.
 
-    Returns the hit, or None, the change set and the result tree. The
-    guarded run's own last step, and what ``implement``'s coordinator runs
-    for each unit once every unit has ended (T2 plan, section 5): a unit
-    worker writes no tree after its run.
+    Returns the hit, or None, the change set, the result tree and, for a
+    fix, the entries outside ``allowed`` it leaves out. ``kind`` is the run
+    kind; ``allowed`` the fix brief's set, ``approved`` the approval's
+    (``implement`` and ``unit``); ``paths`` the protected set the baseline
+    was taken of (required: never a weaker one built here). The guarded run's own last
+    step, and what ``implement``'s coordinator runs for each unit once every
+    unit has ended (T2 plan, section 5): a unit worker writes no tree after
+    its run.
     """
     written = ws.write_tree_or_error(cwd, excludes)
     if not written.tree:
-        return ("denied", "the working tree could not be recorded after the run: %s" % written.error), (), ""
-    try:
-        paths = units_merge.changed_paths(cwd, base_tree, written.tree, excludes)
-    except Exception as exc:  # a change set that cannot be read is a stop, never a pass
-        return ("denied", "the change set could not be read: %s" % exc), (), ""
-    denied = denied_paths(workspace, cwd, paths, hooks)
-    if denied:
-        return ("denied", denied), (), ""
-    exempt = set(links)
-    linked = [p for p in paths if p not in exempt and _is_link(os.path.join(cwd, *p.split("/")))]
-    if linked:
-        return ("denied", ["%s is a link" % p for p in linked]), (), ""
-    return None, tuple(paths), written.tree
+        return ResultCheck(
+            ("unreadable", "the working tree could not be recorded after the run: %s" % written.error), (), ""
+        )
+    found = changeset.classify(
+        workspace.root, cwd, base_tree, written.tree, excludes, links, paths, kind, allowed, approved
+    )
+    if found.hit is not None:
+        return ResultCheck(found.hit, (), "")
+    return ResultCheck(None, found.changed, written.tree, found.rejected)
 
 
 def record_scope_stop(
@@ -743,6 +765,7 @@ def guarded(
     run: Callable[[], Any],
     *,
     stage: str,
+    loaded: LoadedConfig,
     ignore: Sequence[str] = (),
     batch: Optional[str] = None,
     links: Sequence[str] = (),
@@ -751,6 +774,8 @@ def guarded(
     options: Optional[Dict[str, Any]] = None,
     skip: Sequence[str] = (),
     job: str = "",
+    allowed: Optional[changeset.PathSet] = None,
+    approved: Optional[changeset.PathSet] = None,
 ) -> Guarded:
     """Run ``run()`` in ``cwd`` under the steps of the module docstring; its value and any stop.
 
@@ -762,7 +787,11 @@ def guarded(
     into ``cwd``, ``skip`` files of the workflow directory the caller writes
     while the run runs (the test log), ``job`` the id of the detached job
     this process runs ("" in the foreground), whose files are written while
-    the run runs. ``GuardError`` when the run is
+    the run runs. ``loaded`` (required, for every kind ``test`` included)
+    adds the instruction files and the project config in force to the
+    protected paths; ``allowed`` (a fix) and
+    ``approved`` (``implement``) are the sets ``changeset.classify`` checks
+    the change set against. ``GuardError`` when the run is
     refused before it starts; after a stop the caller makes no git call and
     exits :data:`EXIT_SCOPE_STOP`.
 
@@ -787,7 +816,7 @@ def guarded(
     with home_state.holding_live(store, stage, workspace.workflow):
         own = [*_own_job_files(workspace, batch, store, job), *skip]
         existed = set(_job_dir_names(workspace))
-        before = _capture(workspace, cwd, links, own)
+        before = _capture(workspace, cwd, links, own, loaded)
         mark = records.chain_mark(workspace)
         value = run()
         # First, and with no git: the records, which the workflow digest leaves out.
@@ -806,9 +835,13 @@ def guarded(
             if hit is None:
                 return Guarded(value, None, (), None, before.tree)
         else:
-            hit, changed, result_tree = _check(workspace, cwd, before, value, ignore, links, own)
+            sets = _Sets(kind, allowed, approved)
+            checked = _check(workspace, cwd, before, value, ignore, links, own, sets)
+            hit = checked.hit
             if hit is None:
-                return Guarded(value, None, changed, None, before.tree, result_tree)
+                return Guarded(
+                    value, None, checked.changed, None, before.tree, checked.tree, checked.rejected
+                )
         entry = record_scope_stop(workspace, store, hit[0], hit[1], batch, stage)
     return Guarded(value, entry, (), None, before.tree)
 
@@ -881,13 +914,26 @@ class UnitPlace(NamedTuple):
     links: Tuple[str, ...]
     #: :func:`protected_baseline` of ``cwd``, before the batch started.
     protected: Dict[str, str]
+    #: The protected set that baseline was taken of.
+    paths: protected_mod.ProtectedSet
 
 
 def unit_place(
-    workspace: ws.Workspace, name: str, cwd: str, base_tree: str, links: Sequence[str], hooks: Sequence[str]
+    workspace: ws.Workspace,
+    name: str,
+    cwd: str,
+    base_tree: str,
+    links: Sequence[str],
+    hooks: Sequence[str],
+    paths: protected_mod.ProtectedSet,
 ) -> UnitPlace:
-    """A unit's place, with its protected baseline taken now (before its worker starts)."""
-    return UnitPlace(name, cwd, base_tree, tuple(links), protected_baseline(workspace, cwd, hooks))
+    """A unit's place, with its protected baseline taken now (before its worker starts).
+
+    ``paths`` is the batch's protected set, built once by the coordinator
+    (``protected.ProtectedSet.build`` with the configuration in force).
+    """
+    baseline = protected_baseline(workspace, cwd, hooks, paths)
+    return UnitPlace(name, cwd, base_tree, tuple(links), baseline, paths)
 
 
 def repository_hooks(cwd: str) -> Tuple[str, ...]:
@@ -907,15 +953,17 @@ def check_units(
     batch: str,
     places: Sequence[UnitPlace],
     hooks: Sequence[str],
+    approved: Optional[changeset.PathSet] = None,
 ) -> "tuple[Optional[Dict[str, Any]], Dict[str, tuple[Tuple[str, ...], str]]]":
     """The coordinator's check of a batch whose every unit has ended (T2 plan, section 5).
 
     Under the batch's lock, and only while its stop flag is clear: each
     unit's protected paths against the baseline taken before the batch (no
-    git, so first, for every unit), then each one's result tree against the
-    deny-list and for new links. Returns the stop recorded -- or the one
-    already flagged -- and nothing else; or None and each unit's change set
-    and result tree. After a stop no git call is made.
+    git, so first, for every unit), then each one's result tree, classified
+    by ``changeset.classify`` against the protected paths and ``approved``
+    (the approval's set). Returns the stop recorded -- or the one already
+    flagged -- and nothing else; or None and each unit's change set and
+    result tree. After a stop no git call is made.
     """
     hit: Optional["tuple[str, Any]"] = None
     results: Dict[str, "tuple[Tuple[str, ...], str]"] = {}
@@ -924,20 +972,28 @@ def check_units(
         if flag is not None:
             return flag, {}
         for place in places:
-            changed = _differences(place.protected, protected_baseline(workspace, place.cwd, hooks))
+            now = protected_baseline(workspace, place.cwd, hooks, place.paths)
+            changed = _differences(place.protected, now)
             if changed:
                 hit = ("protected", _tagged(place.name, changed))
                 break
         if hit is None:
             for place in places:
                 excludes = worktrees.excludes(workspace, list(place.links))
-                found, paths, tree = result_check(
-                    workspace, place.cwd, place.base_tree, excludes, hooks, place.links
+                found = result_check(
+                    workspace,
+                    place.cwd,
+                    place.base_tree,
+                    excludes,
+                    place.links,
+                    kind="unit",
+                    approved=approved,
+                    paths=place.paths,
                 )
-                if found is not None:
-                    hit = (found[0], _tagged(place.name, found[1]))
+                if found.hit is not None:
+                    hit = (found.hit[0], _tagged(place.name, found.hit[1]))
                     break
-                results[place.name] = (paths, tree)
+                results[place.name] = (found.changed, found.tree)
         if hit is not None:
             home_state.set_batch_stop_held(directory, batch, hit[0], hit[1])
     if hit is not None:

@@ -8,6 +8,7 @@ them (T3 PR 1, part B) are tested with the commands.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -787,6 +788,21 @@ class TestOneReadPerSection(RecordsCase):
         )
         self.assertTrue(records.verify(self.workspace).clean)
 
+    def test_instructions_sha_incremental_and_replay(self):
+        """T-R1: ``instructions_sha`` is the latest ``instructions.json`` digest, through both paths."""
+        path = os.path.join(self.workspace.dir, *records.INSTRUCTIONS_FILE.split("/"))
+        ws.write_text(path, '{"schema": 1}\n')
+        ws.write_text(self.workspace.plan_path, "# plan v1\n")
+        with open(path, "rb") as handle:
+            expected = hashlib.sha256(handle.read()).hexdigest()
+        incremental = ws.read_json(self.workspace.artifacts_path)
+        replayed = records.derived_artifacts(WORKFLOW, self.nodes())
+        self.assertEqual(incremental["instructions_sha"], expected)
+        self.assertEqual(replayed["instructions_sha"], expected)
+        self.assertEqual(incremental, replayed)
+        self.assertTrue(records.verify(self.workspace).clean)
+        self.assertEqual([i for i in self.interventions() if i.get("kind") == "artifact-edit"], [])
+
     def write_plan(self, text: str) -> int:
         """``plan.md`` written through the hook; how often the segment was replayed for artifacts.json."""
         with mock.patch.object(records, "derived_artifacts", wraps=records.derived_artifacts) as replayed:
@@ -872,7 +888,7 @@ class TestOneReadPerSection(RecordsCase):
 class TestTheGuardedWalk(RecordsCase):
     def test_only_this_workflow_s_head_is_left_out(self):
         """F6: another workflow's head beside this one's is walked; this one's, its lock and temp are not."""
-        from orchestra import stage_runner
+        from orchestra import protected, stage_runner
 
         self.write_next("x")
         head = records.head_path(self.workspace)
@@ -885,7 +901,8 @@ class TestTheGuardedWalk(RecordsCase):
         ):
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write("{}")
-        found = stage_runner.protected_baseline(self.workspace, self.project, hooks=[directory])
+        paths = protected.ProtectedSet.build(self.workspace, None, [directory])
+        found = stage_runner.protected_baseline(self.workspace, self.project, [directory], paths)
         names = {label.rsplit("/", 1)[-1] for label in found if label.startswith("hooks0")}
         self.assertEqual(names, {os.path.basename(other)})
 

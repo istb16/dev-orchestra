@@ -282,8 +282,12 @@ def record(
     last_revision_reviewed: bool = True,
     unreviewed_round: Optional[str] = None,
     pin: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    extra: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Write state["design_approval"] and append the run-log event under one lock.
+
+    ``extra`` are keys added to both the entry and the event, as they are
+    (``design approve``'s ``approved_set`` and ``overrides_instruction``, T4).
 
     ``pin`` is given the finished entry under that lock, before
     ``state.json`` is written (``design approve`` pins its digest in the 2.0
@@ -339,8 +343,10 @@ def record(
             "note": note,
             "last_revision_reviewed": bool(last_revision_reviewed),
             "unreviewed_round": entry["unreviewed_round"],
+            **(extra or {}),
         },
     )
+    entry.update(extra or {})
     with ws.file_lock(workspace.state_path):
         state = workspace.read_state()
         still_open = questions_mod.open_ids(questions_mod.read(state))

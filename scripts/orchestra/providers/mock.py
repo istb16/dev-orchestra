@@ -31,9 +31,11 @@ it, so a writing role runs on it only under ``verified.probing()``.
 Edits, for the tests of 2.0's guarded writing runs: a run launched with a
 role, inside ``verified.probing()`` only, reads ``<role>.edits.json`` from
 ``$DEV_ORCHESTRA2_MOCK_DIR`` -- ``{"files": {path: text}, "commit": bool,
-"touch": [paths]}`` -- and does to ``cwd`` what a writing role could: writes
-each file, touches each path (appending nothing, then setting its times), and
-with ``commit`` commits everything. Probing is a context of this process
+"touch": [paths], "delete": [paths], "rename": {old: new}, "chmod": {path:
+mode}, "symlink": {path: target}}`` -- and does to ``cwd`` what a writing role
+could: writes each file, touches each path (appending nothing, then setting
+its times), deletes, renames, changes modes, makes links, and with ``commit``
+commits everything. Probing is a context of this process
 that no variable and no argument can set, so the knob cannot reach a run
 outside a test that asked for it. Each path must stay inside ``cwd`` once
 resolved, through no link; one that does not is refused (``MockEditError``)
@@ -42,6 +44,12 @@ before anything is written.
 ``$DEV_ORCHESTRA2_MOCK_ACTIVITY`` is the tool lines a run reports to the
 installed activity sink, ``|``-separated; ``<marker>=>line`` reports a line
 only from a run whose prompt contains the marker.
+
+A writing role's built-in reply ends with ``## Conflicts`` / ``None.``, as a
+writing report must (T4); ``$DEV_ORCHESTRA2_MOCK_NO_CONFLICTS`` leaves it out,
+and ``<role>.reminder.txt`` is the reply to the one reminder run, which applies
+no ``<role>.edits.json`` (a reminder only prints the report again).
+``$DEV_ORCHESTRA2_MOCK_HOLD`` names a file a run waits for before it answers.
 """
 
 from __future__ import annotations
@@ -53,7 +61,8 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Sequence
 
-from .. import activity, push_guard, verified
+from .. import activity, prompts, push_guard, verified
+from .. import roles as roles_mod
 from .. import workspace as ws
 from ..clocks import Stopwatch
 from ..execution import EXIT_IDLE_STALL
@@ -207,8 +216,10 @@ class MockProvider(Provider):
             return RunResult(
                 False, 1, "", "mock failure", command, duration, resolved, suspended=suspended, **session
             )
-        response = _canned_response(mode, role)
-        if role and verified.is_probing():
+        _hold()
+        response = _canned_response(mode, role, prompt)
+        # A reminder run only prints the report again: the edits are the first run's.
+        if role and verified.is_probing() and prompts.CONFLICTS_REMINDER not in prompt:
             _apply_edits(role, cwd)
         return RunResult(
             True,
@@ -436,20 +447,36 @@ def edit_target(cwd: str, relative: Any) -> str:
     return current
 
 
+def _mapping(data: Dict[str, Any], key: str) -> Dict[str, Any]:
+    found = data.get(key) or {}
+    if not isinstance(found, dict) or not all(isinstance(v, str) for v in found.values()):
+        raise MockEditError("an edits file's %s must be an object of strings" % key)
+    return found
+
+
 def _apply_edits(role: str, cwd: str) -> None:
-    """Do what ``<role>.edits.json`` asks to ``cwd``: every path is checked before any is written."""
+    """Do what ``<role>.edits.json`` asks to ``cwd``: every path is checked before any is written.
+
+    ``files`` (path -> text), ``touch`` (paths), ``delete`` (paths), ``rename``
+    (old -> new), ``chmod`` (path -> ``"755"`` or ``"644"``, POSIX only) and
+    ``symlink`` (path -> target, written as given), then ``commit``.
+    """
     data = _edits(role)
     if data is None:
         return
-    files = data.get("files") or {}
+    files = _mapping(data, "files")
     touch = data.get("touch") or []
-    if not isinstance(files, dict) or not isinstance(touch, list):
-        raise MockEditError("an edits file's files must be an object and its touch a list")
+    delete = data.get("delete") or []
+    if not isinstance(touch, list) or not isinstance(delete, list):
+        raise MockEditError("an edits file's touch and delete must be lists")
+    renames = [
+        (edit_target(cwd, old), edit_target(cwd, new)) for old, new in _mapping(data, "rename").items()
+    ]
+    modes = [(edit_target(cwd, path), mode) for path, mode in _mapping(data, "chmod").items()]
+    links = [(edit_target(cwd, path), target) for path, target in _mapping(data, "symlink").items()]
     writes = [(edit_target(cwd, path), text) for path, text in files.items()]
     touches = [edit_target(cwd, path) for path in touch]
-    for _target, text in writes:
-        if not isinstance(text, str):
-            raise MockEditError("the text of an edit must be a string")
+    deletes = [edit_target(cwd, path) for path in delete]
     for target, text in writes:
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "w", encoding="utf-8", newline="\n") as handle:
@@ -459,21 +486,67 @@ def _apply_edits(role: str, cwd: str) -> None:
         with open(target, "a", encoding="utf-8"):
             pass
         os.utime(target)
+    for target in deletes:
+        os.remove(target)
+    for old, new in renames:
+        os.makedirs(os.path.dirname(new), exist_ok=True)
+        os.replace(old, new)
+    for target, mode in modes:
+        os.chmod(target, int(mode, 8))
+    for path, target in links:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.symlink(target, path)
     if data.get("commit"):
         ws.git(["add", "-A"], cwd)
         ws.git([*_COMMIT_IDENTITY, "commit", "-q", "--no-verify", "-m", "mock %s" % role], cwd)
 
 
-def _canned_response(mode: str, role: Optional[str] = None) -> str:
+#: How long :func:`_hold` waits for its file before it gives up.
+HOLD_LIMIT_SECONDS = 60.0
+
+
+class HoldTimeout(RuntimeError):
+    """``DEV_ORCHESTRA2_MOCK_HOLD``'s file never appeared: the test that set it failed first."""
+
+
+def _hold(limit: float = HOLD_LIMIT_SECONDS) -> None:
+    """Wait, polling every 50 ms, until the file ``DEV_ORCHESTRA2_MOCK_HOLD`` names exists.
+
+    For a test that must act while a run is in flight (a killed driver,
+    say): the run goes on only once the test creates the file. Bounded by
+    ``limit`` seconds, then :class:`HoldTimeout`: a test that failed before
+    it made the file must fail, not hang the suite.
+    """
+    path = os.environ.get("DEV_ORCHESTRA2_MOCK_HOLD")
+    if not path:
+        return
+    deadline = time.monotonic() + limit
+    while not os.path.exists(path):
+        if time.monotonic() >= deadline:
+            raise HoldTimeout("DEV_ORCHESTRA2_MOCK_HOLD: %s did not appear within %.0f s" % (path, limit))
+        time.sleep(0.05)
+
+
+#: The section a writing role's report ends with, which the default reply carries.
+DEFAULT_CONFLICTS = "\n\n## Conflicts\n\nNone.\n"
+
+
+def _canned_response(mode: str, role: Optional[str] = None, prompt: str = "") -> str:
     """The run's reply: ``<role>.txt``, then ``<mode>.txt``, then the fallbacks.
 
     The role comes first because two roles share a mode -- the architect and
     the questioner both plan, every reviewer reviews -- and a pipeline test
-    needs each to say its own thing from one directory.
+    needs each to say its own thing from one directory. A writing role's
+    reminder run (its prompt carries ``prompts.CONFLICTS_REMINDER``) reads
+    ``<role>.reminder.txt`` first. The built-in reply of a writing role ends
+    with ``## Conflicts`` / ``None.``, unless ``DEV_ORCHESTRA2_MOCK_NO_CONFLICTS``
+    is set.
     """
     directory = os.environ.get("DEV_ORCHESTRA2_MOCK_DIR")
     if directory:
         names = ([role] if role else []) + [mode]
+        if role and prompts.CONFLICTS_REMINDER in prompt:
+            names.insert(0, "%s.reminder" % role)
         for name in names:
             candidate = os.path.join(directory, "%s.txt" % name)
             if os.path.isfile(candidate):
@@ -484,7 +557,19 @@ def _canned_response(mode: str, role: Optional[str] = None) -> str:
         return inline
     if mode == "review":
         return "NO_FINDINGS\n"
-    return "[mock %s response]\n" % mode
+    stub = "[mock %s response]\n" % mode
+    if _writing(role) and not os.environ.get("DEV_ORCHESTRA2_MOCK_NO_CONFLICTS"):
+        return stub.rstrip("\n") + DEFAULT_CONFLICTS
+    return stub
+
+
+def _writing(role: Optional[str]) -> bool:
+    if not role:
+        return False
+    try:
+        return roles_mod.role(role).writes
+    except roles_mod.RoleError:
+        return False
 
 
 def build_provider(executable: Optional[str] = None) -> MockProvider:

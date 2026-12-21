@@ -44,16 +44,27 @@ import hashlib
 import json
 import os
 import time
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import config_paths, execution_tree, verified
+from . import config_paths, execution_tree, stop_kinds, verified
 from . import workspace as ws
 from .providers.base import writable_roots
 
 SCHEMA = 1
 
-#: The kinds a scope stop records (section 4a).
-STOP_KINDS = ("ref", "workflow", "protected", "denied", "survivor")
+#: The stop ``stages_build.fix`` records when a rollback could not restore every
+#: file (``stop_kinds``, the leaf that owns the stop vocabulary).
+PARTIAL_APPLY = stop_kinds.PARTIAL_APPLY
+
+#: The kinds a scope stop records (``stop_kinds.STOP_KINDS``).
+STOP_KINDS: Tuple[str, ...] = stop_kinds.STOP_KINDS
+
+#: Kinds an earlier version recorded, which ``read_stop`` and ``status`` still
+#: read and :func:`record_stop` no longer writes: T2's ``denied``.
+LEGACY_STOP_KINDS: Tuple[str, ...] = ("denied",)
+
+#: The workflow record's key for the digest of ``execution/instructions.json`` (T4 plan, 1.7).
+INSTRUCTIONS_KEY = "instructions"
 
 #: Why a home inside the repository is refused.
 HOME_INSIDE = (
@@ -233,6 +244,30 @@ def workflow_digests(store: Store, workflow: str) -> Optional[Dict[str, str]]:
     return {str(name): str(digest) for name, digest in files.items()}
 
 
+def record_instructions(store: Store, workflow: str, digest: str) -> None:
+    """Add the digest of ``execution/instructions.json`` to the workflow's record, once.
+
+    ``start`` calls it after :func:`record_workflow`. ``HomeStateError`` when
+    the workflow has no record here, or already has an instructions digest.
+    """
+    path = store.workflow_path(workflow)
+    with ws.file_lock(path):
+        data = _read(path)
+        if data is None:
+            raise HomeStateError("workflow %s has no record in the 2.0 home" % workflow)
+        if data.get(INSTRUCTIONS_KEY) is not None:
+            raise HomeStateError("workflow %s already has its instructions recorded" % workflow)
+        data[INSTRUCTIONS_KEY] = digest
+        ws.write_json(path, data)
+
+
+def instructions_digest(store: Store, workflow: str) -> Optional[str]:
+    """The digest ``start`` recorded for ``instructions.json``; None for a workflow started before T4."""
+    data = _read(store.workflow_path(workflow))
+    found = data.get(INSTRUCTIONS_KEY) if data else None
+    return found if isinstance(found, str) and found else None
+
+
 def record_gate(store: Store, workflow: str, name: str, value: Any) -> str:
     """Pin the gate record ``name`` (``design_approval``, ``workflow_acceptance``, a test event).
 
@@ -287,8 +322,11 @@ def gate_problem(store: Store, workflow: str, name: str, value: Any) -> str:
 def record_stop(store: Store, kind: str, workflow: str, detail: Any) -> Dict[str, Any]:
     """Write the scope stop; the first one stays, a later one is added to it.
 
-    ``ValueError`` for a kind not in :data:`STOP_KINDS`.
+    ``ValueError`` for a kind not in :data:`STOP_KINDS`, a legacy kind
+    (:data:`LEGACY_STOP_KINDS`) included: one recorded earlier is still read.
     """
+    if kind in LEGACY_STOP_KINDS:
+        raise ValueError("stop kind %r is read from older records, no longer recorded" % kind)
     if kind not in STOP_KINDS:
         raise ValueError("unknown stop kind %r" % kind)
     os.makedirs(store.base, exist_ok=True)

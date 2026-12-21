@@ -69,6 +69,14 @@ than in this one:
   `--write-record`: that rewrites the committed fixtures under
   `tests/fixtures/smoke_records/` and belongs to the maintainer's
   `--role all` run.
+- `triage ID --status accepted` needs a note saying what the fix is to do:
+  `--note T`, or `--note-file F` (`-` for stdin) for text that is not one plain
+  line; it lands in `handoffs/fix.md` byte for byte. The fix may change only
+  the file the finding cites unless `--scope P` (repeatable: a path, `dir/` or
+  glob) names others, and `--not T` (repeatable) says what to leave alone. An
+  edit outside that set is not applied; `execution/fix/r<N>/scope-exceeded.json`
+  lists it by blob. `fix.keep_rejected_content: true`, global only, also keeps
+  a redacted copy.
 
 ## Getting set up
 
@@ -198,7 +206,12 @@ A test that needs a CLI to answer writes a fake, names it by its path in the
 command, and passes that path to `IsolatedCase.allow_cli()`; a bare `claude`
 stays refused. The `mock` provider has affordances for the awkward paths: always
 "installed", with `DEV_ORCHESTRA2_MOCK_FAIL` for run failures and the
-`unresolvable` model family for resolution failures.
+`unresolvable` model family for resolution failures. A writing role's built-in
+reply ends with `## Conflicts` / `None.` unless `DEV_ORCHESTRA2_MOCK_NO_CONFLICTS`
+is set; its reminder run reads `<role>.reminder.txt` first and applies no
+edits; its `<role>.edits.json` can also `delete`, `rename`, `chmod` and
+`symlink`; and `DEV_ORCHESTRA2_MOCK_HOLD` holds a run until the file it names
+exists (60 s at most, then the run raises).
 
 Which leaves a gap, and it is worth naming: **nothing in the suite has ever run
 a real CLI.** That is not a hypothetical cost. `CodexProvider.run` raised

@@ -66,8 +66,8 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `implement [--unit NAME] [--continue] [--detach]` | 0, 1, 2, 3, 5, 7, 10 | Rule (f). 0: rule (g), then `test`. 5: ask the human to approve the plan as it is now. 7: rule (e); `implement --continue` once they resolved it. `--unit NAME` runs one unit of `## Units` again. |
 | `test [--detach]` | 0, 1, 2, 10 | Runs the frozen test commands, guarded. 0: after a `fix`, as in `fix`; otherwise `review`. 1: show the human the log it names and stop there. |
 | `review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. 3 at the round cap: read `status`; `retest` -> `test`; `pending` -> `fix`; `done` -> ask the human whether to accept; anything else -> report to the human. Never run `review` again there. |
-| `triage ID… --status S [--note T]` | 0, 2, 10 | Rule (h). Then `fix` when anything was accepted, else ask the human whether to accept. |
-| `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`, unless the round cap is reached (then as `review` on 3). 7: rule (e). |
+| `triage ID… --status S [--note T \| --note-file F] [--scope P]… [--not T]…` | 0, 2, 10 | Rule (h). Then `fix` when anything was accepted, else ask the human whether to accept. |
+| `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`, unless the round cap is reached (then as `review` on 3). A 0 that names files outside the allowed set applied the rest only: tell the human. 7: rule (e). |
 | `accept --note 'WORDS'` | 0, 2, 10 | Rule (b). 0: the workflow is done; report the result. 2 naming `review.whole_change_recheck`: the last round saw the fix only; run `review` once more (the whole change, a round of its own) and triage it. |
 | `stop clear --note 'WORDS'` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
 | `jobs wait ID… [--timeout S]` | the stage's own; 0, 1, 2, 4 | Rule (i). 4: wait again. Any other exit means what it means for the stage. |
@@ -112,7 +112,10 @@ stay behind Claude Code's permission prompt.
 
 **(d)** On exit 10, from a command or from `jobs wait`, touch nothing: no git
 command, no file edit, no other stage, no clean-up. Report the stop's kind and
-detail, as printed, to the human. Only they decide on `stop clear`.
+detail, as printed, to the human. Only they decide on `stop clear`. The kinds:
+`ref`, `workflow`, `survivor`, `unreadable`, `git-dir`, `outside-repo`,
+`protected`, `symlink`, `rename`, `delete`, `mode`, `outside-plan` (a change
+outside the files the approved plan lists) and `partial-apply`.
 
 **(e)** Exit 7 is for the human: show the conflicted paths and the brief the
 CLI wrote. Do not resolve the conflicts yourself.
@@ -130,8 +133,10 @@ files, fixtures that run), read the diff and show it to the human before
 
 **(h)** Triage is your judgement, finding by finding, from the code: never
 accept or reject in bulk to move on. `accepted` needs `--note` saying what
-the fix is to do; use `needs-investigation` when you cannot tell, and settle
-it before going on.
+the fix is to do (`--note-file` for text that is not one plain line); the fix
+may change only the file the finding cites unless `--scope` names others, and
+`--not` says what it must leave alone. Use `needs-investigation` when you
+cannot tell, and settle it before going on.
 
 **(i)** Run the long stages (`questions ask`, `design`, `design review`,
 `implement`, `test`, `review`, `fix`) in background Bash, or with `--detach`

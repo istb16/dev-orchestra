@@ -90,6 +90,7 @@ STATUS_KEYS = [
     "design_review",
     "approval",
     "code_review",
+    "fix",
     "coverage",
     "acceptance",
     "live_runs",
