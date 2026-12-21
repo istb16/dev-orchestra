@@ -270,6 +270,29 @@ def validate(
         block = data.get(key)
         if block is not None:
             problems.extend(check(block))
+    if data.get("providers") is not None:
+        problems.extend(_validate_providers(data["providers"], providers))
+    return problems
+
+
+def _validate_providers(block: Any, providers: List[str]) -> List[str]:
+    """``providers.fallback_allow`` (a list of provider names) and ``providers.preflight`` (a bool)."""
+    if not isinstance(block, dict):
+        return ["providers must be a mapping"]
+    problems: List[str] = []
+    allow = block.get("fallback_allow")
+    if allow is not None:
+        if not isinstance(allow, list) or not all(isinstance(name, str) and name for name in allow):
+            problems.append("providers.fallback_allow must be a list of provider names")
+        else:
+            problems.extend(
+                "providers.fallback_allow: unknown provider %r" % name
+                for name in allow
+                if name not in providers
+            )
+    preflight = block.get("preflight")
+    if preflight is not None and not isinstance(preflight, bool):
+        problems.append("providers.preflight must be true or false")
     return problems
 
 
@@ -321,6 +344,8 @@ def _key_schema() -> Dict[str, Any]:
     schema["projects"] = {"dir": None}
     # T4: read from the global file only (``stages_build``); a project file's is ignored.
     schema["fix"] = {"keep_rejected_content": None}
+    # T4: the fallback allowlist and preflight, global-only as ``fix`` is (``config_trust``).
+    schema["providers"] = {"fallback_allow": None, "preflight": None}
     # 2.0's seats; ``validate`` refuses an unknown or never-launched role.
     schema[ROLES_KEY] = {name: {"provider": None, "model": model} for name in roles_mod.LAUNCHED}
     return schema

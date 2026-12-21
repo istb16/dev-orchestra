@@ -77,6 +77,28 @@ than in this one:
   edit outside that set is not applied; `execution/fix/r<N>/scope-exceeded.json`
   lists it by blob. `fix.keep_rejected_content: true`, global only, also keeps
   a redacted copy.
+- A run that fails for want of a login, a CLI or quota is handed to the seat's
+  next `fallback[]` in `cast.json` (a reading run also after a second timeout,
+  stall, crash or unreadable reply); each hand-over is a line of
+  `fallbacks.jsonl`. `providers.fallback_allow` (the vendors code may be sent
+  to; by default every one configured for a role the cast seats) and `providers.preflight` (`start`
+  checks each provider's login first; `true` by default) are global only, as
+  is `fix.keep_rejected_content`; a project file's value, or a project
+  `providers` or `fix` block that is not a mapping, is ignored with a warning.
+  `start` prints the allowlist in force, and refuses when an unavailable
+  provider (a refused login, a missing CLI, a failed check) would move a seat
+  to a vendor the allowlist leaves out and no configured seat already uses.
+- `drive`, in a background shell, runs each step `next.json` proposes as a
+  `--detach` job and waits for it itself, until a step needs you (exits 11 to
+  14 besides the stages' own). Its lock, heartbeat, status and log are in the
+  2.0 home under `repos/<id>/drive/<workflow>/`; `drive status` reads them,
+  and `jobs cancel` on the job it names stops the running step. Its stop
+  before `test` (14) covers the listed test-infrastructure files only
+  (`protected.TEST_INFRA`): code reached any other way, `tests/*.py` or a
+  `sitecustomize.py`, runs with no look first, and `test` is not sandboxed.
+  `jobs wait` with no `--timeout` waits until the job's own deadline, which a
+  detached stage writes on its job (`deadline_seconds`): every run it may make
+  one after another, fallbacks and serial reviewers or unit batches included.
 
 ## Getting set up
 

@@ -26,7 +26,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import activity, execution_launch, execution_tree, worktrees
+from . import activity, execution_launch, execution_tree, pipeline, worktrees
 from . import config as config_mod
 from . import workspace as ws
 
@@ -542,7 +542,7 @@ def start(
     # The worker is this same CLI, re-entered with --job-file. Its stdio goes
     # nowhere: everything it wants to say goes into the job file instead, so
     # nothing depends on a parent staying alive to read a pipe.
-    command = [sys.executable, _entry_point(), *argv]
+    command = [sys.executable, entry_point(), *argv]
     try:
         proc = subprocess.Popen(
             command,
@@ -572,8 +572,84 @@ def start(
     return update(job_path(workspace, job_id), spawned, default=job)
 
 
-def _entry_point() -> str:
+def entry_point() -> str:
+    """The CLI script a worker, or a ``drive`` step's foreground, is started as (``dev_orchestra2.py``)."""
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dev_orchestra2.py")
+
+
+# --------------------------------------------------------------------------- deadlines and exits
+
+#: The job key a detached 2.0 stage records its whole-job bound under (``stages_design.job_seconds``);
+#: ``timeout_seconds`` stays the run timeout a single-run worker enforces.
+DEADLINE_KEY = "deadline_seconds"
+
+#: The seats a job that records no bound is assumed to run one after another: its seat and one fallback.
+SEATS_ASSUMED = 2
+
+#: Added to a job's deadline: the stage's own work around its runs.
+DEADLINE_SLACK_SECONDS = 600.0
+
+#: The longest run deadline assumed when the configuration cannot say.
+FALLBACK_RUN_SECONDS = 3600.0
+
+
+def _positive(value: Any) -> Optional[float]:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return float(value)
+    return None
+
+
+def job_deadline(loaded: Any, job: Dict[str, Any]) -> float:
+    """Seconds from a job's start after which it is past its deadline.
+
+    The job's own :data:`DEADLINE_KEY` when it has one: a 2.0 stage's
+    ``--detach`` records the bound of every run it may make in series
+    (``stages_design.job_seconds``). A single-run job's ``timeout_seconds``
+    is the run timeout its worker enforces: that plus
+    :data:`DEADLINE_SLACK_SECONDS`, so the wait outlasts the run being ended.
+    A job with neither gets a bound from its stage's run deadline
+    (``pipeline.run_seconds``; :data:`FALLBACK_RUN_SECONDS` for a stage that
+    names none or a configuration that cannot say), times
+    ``pipeline.RUNS_PER_SEAT`` and :data:`SEATS_ASSUMED`, plus the slack.
+    """
+    given = _positive(job.get(DEADLINE_KEY))
+    if given is not None:
+        return given
+    run = _positive(job.get("timeout_seconds"))
+    if run is not None:
+        return run + DEADLINE_SLACK_SECONDS
+    found = job.get("stage_run")
+    stage_run: Dict[str, Any] = found if isinstance(found, dict) else {}
+    stage = str(stage_run.get("stage") or job.get("stage") or "")
+    try:
+        base = pipeline.run_seconds(loaded, stage)
+    except Exception:  # a configuration that cannot say gives the longest writing deadline we know
+        base = None
+    if base is None:
+        base = FALLBACK_RUN_SECONDS
+    return base * pipeline.RUNS_PER_SEAT * SEATS_ASSUMED + DEADLINE_SLACK_SECONDS
+
+
+def remaining_seconds(loaded: Any, job: Dict[str, Any]) -> float:
+    """How long until ``job`` is past :func:`job_deadline`; 0.0 once it is."""
+    elapsed = elapsed_seconds(dict(job)) or 0
+    return max(job_deadline(loaded, job) - float(elapsed), 0.0)
+
+
+def job_exit(job: Dict[str, Any]) -> int:
+    """The exit ``jobs wait`` (and a ``drive`` step) gives for one job.
+
+    :data:`EXIT_STILL_RUNNING` while it runs, else its ``stage_exit``, else 0
+    (succeeded) or 1.
+    """
+    if job.get("waited_out") or job.get("status") not in FINISHED:
+        return EXIT_STILL_RUNNING
+    code = job.get("stage_exit")
+    if isinstance(code, int) and not isinstance(code, bool):
+        return code
+    if job.get("output_written") is False:
+        return 1
+    return 0 if job.get("status") == "succeeded" else 1
 
 
 #: The longest a wait sleeps between polls while ``until`` watches the jobs:

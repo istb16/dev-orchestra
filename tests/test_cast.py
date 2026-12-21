@@ -14,16 +14,17 @@ import json
 import os
 import unittest
 from types import SimpleNamespace
-from typing import Any, ClassVar, Dict, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, Optional, Tuple
 from unittest import mock
 
-from helpers import CliCase, IsolatedCase, mock_writing, user_adapter_source
+from helpers import CliCase, IsolatedCase, mock_writing, run_cli, user_adapter_source
 
 from orchestra import cast as cast_mod
 from orchestra import config as config_mod
-from orchestra import home_state
+from orchestra import config_trust, config_v2, home_state, stages_build
 from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
+from orchestra.config_policy import global_only_write, project_ignored, project_ignored_warnings
 from orchestra.providers.base import Detection
 
 PACKAGE_DIR = os.path.join(
@@ -84,6 +85,11 @@ class CastCase(IsolatedCase):
 
     def seats(self, resolution, stage):
         return resolution.cast["stages"][stage]["perspectives"]
+
+
+def cast_ctx(loaded: config_mod.LoadedConfig) -> Any:
+    """What a stage reads of its context to tell whether a fix keeps rejected content: the configuration."""
+    return SimpleNamespace(loaded=loaded)
 
 
 def reviewer(rid: str, provider: str, role: str = "") -> Dict[str, Any]:
@@ -388,6 +394,268 @@ class TestTwoVendors(CastCase):
         self.assertFalse(any("diversity lost" in w for w in found.warnings))
 
 
+class TestFallbacks(CastCase):
+    """T4 2.2: each seat's ``fallback[]``, per allowed vendor other than its own."""
+
+    def two_vendors(self, **blocks: Any) -> config_mod.LoadedConfig:
+        return self.configure(
+            roles={"questioner": {"provider": "other"}},
+            **panels(
+                [reviewer("m", "mock"), reviewer("o", "other")],
+                [reviewer("m", "mock"), reviewer("o", "other")],
+            ),
+            **blocks,
+        )
+
+    def fallbacks(self, resolution: Any, stage: str) -> Any:
+        return [(e["provider"], e["from"]) for e in self.seats(resolution, stage)[0]["fallback"]]
+
+    def test_the_same_role_first_then_the_same_mode(self):
+        found = self.resolve(self.two_vendors(), FakeProbe(installed=("mock", "other")))
+        self.assertEqual(found.problems, [])
+        self.assertEqual(cast_mod.fallback_allow(self.two_vendors()), ["mock", "other"])
+        # The architect has no seat on "other"; the questioner, of its mode, has.
+        self.assertEqual(self.fallbacks(found, "design"), [("other", "roles.questioner")])
+        # The correctness seat sits on "other"; the same role on mock is its fallback.
+        self.assertEqual(self.seats(found, "review")[0]["provider"], "other")
+        self.assertEqual(self.fallbacks(found, "review"), [("mock", "reviewers[0]")])
+        # No writing seat on "other": the implementer has none.
+        self.assertEqual(self.fallbacks(found, "implement"), [])
+        for entry in self.seats(found, "design")[0]["fallback"]:
+            self.assertEqual(set(entry), {"provider", "model", "from"})
+
+    def test_the_allowlist_limits_them(self):
+        loaded = self.two_vendors(providers={"fallback_allow": ["mock"]})
+        self.assertEqual(cast_mod.fallback_allow(loaded), ["mock"])
+        found = self.resolve(loaded, FakeProbe(installed=("mock", "other")))
+        self.assertEqual(self.fallbacks(found, "design"), [])
+        self.assertEqual(self.fallbacks(found, "review"), [("mock", "reviewers[0]")])
+        self.assertEqual(cast_mod.allowlist_text([]).split(":")[0], "code may be sent to")
+
+    def test_an_unavailable_vendor_is_no_fallback(self):
+        probe = FakeProbe(installed=("mock", "other"), errors={"other": "x"})
+        found = self.resolve(self.two_vendors(), probe)
+        self.assertEqual(self.fallbacks(found, "design"), [])
+
+    def test_a_single_vendor_install_has_none(self):
+        loaded = self.configure(
+            roles={"code_reviewer": {"provider": "mock"}, "design_reviewer": {"provider": "mock"}}
+        )
+        found = self.resolve(loaded)
+        for stage in cast_mod.STAGES:
+            for seat in self.seats(found, stage):
+                with self.subTest(stage=stage, seat=seat.get("name")):
+                    self.assertEqual(seat["fallback"], [])
+
+
+class TestPreflightProbe(CastCase):
+    """T4 2.5: a provider whose credential is refused is unavailable before any seat is chosen."""
+
+    def test_rejected_and_missing_are_unavailable(self):
+        for status, failure in (("rejected", "auth"), ("missing", "auth")):
+            with self.subTest(status=status):
+                self.set_env("DEV_ORCHESTRA2_MOCK_AUTH", json.dumps({"mock": status}))
+                probe = cast_mod.PreflightProbe(["mock"])
+                found = probe.detect("mock")
+                self.assertTrue(found.installed)
+                self.assertEqual(found.error, "%s%s" % (cast_mod.PREFLIGHT_PREFIX, status))
+                self.assertEqual(probe.failure_class("mock"), failure)
+                loaded = self.configure(
+                    roles={"code_reviewer": {"provider": "mock"}, "design_reviewer": {"provider": "mock"}}
+                )
+                resolution = cast_mod.resolve(loaded, self.workspace.workflow, probe)
+                self.assertTrue(resolution.problems)
+                self.assertTrue(any(cast_mod.PREFLIGHT_PREFIX in p for p in resolution.problems))
+
+    def test_an_error_keeps_the_provider_with_a_warning(self):
+        self.set_env("DEV_ORCHESTRA2_MOCK_AUTH", json.dumps({"mock": "error"}))
+        probe = cast_mod.PreflightProbe(["mock"])
+        self.assertIsNone(probe.detect("mock").error)
+        self.assertEqual(len(probe.warnings), 1)
+        self.assertIn("could not be checked", probe.warnings[0])
+
+    def test_an_uninstalled_provider_is_not_probed(self):
+        probe = cast_mod.PreflightProbe(["absent", "mock"])
+        self.assertEqual(list(probe.probed), ["mock"])
+        self.assertEqual(probe.failure_class("absent"), "missing")
+
+    def test_preflight_off(self):
+        loaded = self.configure(providers={"preflight": False})
+        self.assertFalse(cast_mod.preflight_enabled(loaded))
+        self.assertTrue(cast_mod.preflight_enabled(self.configure()))
+
+
+class TestGlobalOnlyKeys(CliCase):
+    """T-F23: where code may be sent, and what is kept on disk, are taken from the global config only."""
+
+    def test_fallback_allow_global_only(self):
+        self.configure(providers={"fallback_allow": ["mock"]})
+        config_mod.write_config_file(
+            os.path.join(self.project, ".dev-orchestra.yaml"),
+            {
+                "providers": {"fallback_allow": ["mock", "codex"], "preflight": False},
+                "fix": {"keep_rejected_content": True},
+            },
+            "project",
+        )
+        loaded = config_mod.load(self.project)
+        self.assertEqual(cast_mod.fallback_allow(loaded), ["mock"])
+        self.assertTrue(cast_mod.preflight_enabled(loaded))
+        fix = loaded.data.get("fix") if isinstance(loaded.data.get("fix"), dict) else {}
+        # The project's value never reaches the merged data, and the fix stage reads the global file's.
+        self.assertNotIn("keep_rejected_content", fix or {})
+        self.assertFalse(stages_build._keep_rejected_content(cast_ctx(loaded)))
+        warnings = project_ignored_warnings(loaded)
+        # F14: each entry names its key, which ``start`` filters on rather than the line's wording.
+        keys = [entry.key for entry in project_ignored(loaded)]
+        for key in ("providers.fallback_allow", "providers.preflight", "fix.keep_rejected_content"):
+            with self.subTest(key=key):
+                self.assertTrue(any(line.startswith(key + ":") for line in warnings), warnings)
+                self.assertIn(key, keys)
+        code, out, err = run_cli("start", "--request", self.request_file)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(cast_mod.allowlist_text(["mock"]), out)
+        for key in ("providers.fallback_allow", "providers.preflight", "fix.keep_rejected_content"):
+            with self.subTest(key=key):
+                self.assertIn("warning: %s:" % key, err)
+
+    def test_the_global_value_turns_keeping_on(self):
+        self.configure(fix={"keep_rejected_content": True})
+        loaded = config_mod.load(self.project)
+        self.assertTrue(stages_build._keep_rejected_content(cast_ctx(loaded)))
+
+    def test_a_project_block_that_is_no_mapping_is_left_out_whole(self):
+        """F6: ``providers: []`` (or ``false``, or ``fix: []``) in the project file would replace the global
+        block when merged; it is left out as a whole, and said."""
+        project_file = os.path.join(self.project, ".dev-orchestra.yaml")
+        self.configure(
+            providers={"fallback_allow": ["mock"], "preflight": False}, fix={"keep_rejected_content": True}
+        )
+        for block, value in (("providers", []), ("providers", False), ("providers", "none"), ("fix", [])):
+            with self.subTest(block=block, value=value):
+                config_mod.write_config_file(project_file, {block: value}, "project")
+                loaded = config_mod.load(self.project, validate_result=False)
+                self.assertEqual(cast_mod.fallback_allow(loaded), ["mock"])
+                self.assertFalse(cast_mod.preflight_enabled(loaded))
+                self.assertEqual(loaded.data.get("fix"), {"keep_rejected_content": True})
+                self.assertEqual(config_trust.ignored({block: value}), [(block, value)])
+                warnings = project_ignored_warnings(loaded)
+                self.assertTrue(any(line.startswith(block + ":") for line in warnings), warnings)
+                self.assertEqual(config_trust.written_ignored(block, value), [(block, value)])
+                self.assertIn("is taken only from the global config", global_only_write(block, value))
+        self.assertEqual(config_trust.ignored({"providers": None, "fix": None}), [])
+        self.assertEqual(config_trust.ignored({"providers": {}, "fix": {}}), [])
+        config_mod.write_config_file(project_file, {"providers": []}, "project")
+        code, out, err = run_cli("start", "--request", self.request_file)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("warning: providers: [] is set in the project config", err)
+        self.assertIn(cast_mod.allowlist_text(["mock"]), out)
+
+
+class TestProvidersValidation(unittest.TestCase):
+    """F27: ``providers`` in a configuration, as ``validate`` reads it."""
+
+    def problems(self, block: Any) -> List[str]:
+        data = config_mod.default_config()
+        data["providers"] = block
+        return [p for p in config_mod.validate(data) if p.startswith("providers")]
+
+    def test_each_shape(self):
+        listed = "providers.fallback_allow must be a list of provider names"
+        for block, expected in (
+            ({}, []),
+            ({"fallback_allow": ["mock"], "preflight": True}, []),
+            ({"fallback_allow": [], "preflight": False}, []),
+            ({"fallback_allow": None, "preflight": None}, []),
+            ([], ["providers must be a mapping"]),
+            ("mock", ["providers must be a mapping"]),
+            (False, ["providers must be a mapping"]),
+            ({"fallback_allow": "mock"}, [listed]),
+            ({"fallback_allow": [""]}, [listed]),
+            ({"fallback_allow": ["mock", 3]}, [listed]),
+            ({"fallback_allow": {"mock": True}}, [listed]),
+            ({"fallback_allow": ["mock", "nope"]}, ["providers.fallback_allow: unknown provider 'nope'"]),
+            ({"preflight": "yes"}, ["providers.preflight must be true or false"]),
+            ({"preflight": 1}, ["providers.preflight must be true or false"]),
+        ):
+            with self.subTest(block=block):
+                self.assertEqual(self.problems(block), expected)
+        self.assertEqual(self.problems(None), [])
+
+
+class TestStructuredRefusals(CastCase):
+    """F3: the seats the configuration refuses are a set of ``(role, source)``, not read off the text."""
+
+    def refused_implementer(self) -> config_mod.LoadedConfig:
+        data: Dict[str, Any] = {
+            "version": 2,
+            "roles": {name: spec for name, spec in WRITERS_AND_PLANNERS.items() if name != "implementer"},
+            "implementer": {"provider": "codex", "options": {"sandbox": "danger-full-access"}},
+        }
+        config_mod.write_config_file(config_mod.global_config_path(), data, "global")
+        return config_mod.load(self.project, validate_result=False)
+
+    def test_a_refused_seat_is_in_the_set_and_no_fallback(self):
+        view = config_v2.seats(self.refused_implementer())
+        self.assertIn(("implementer", "implementer"), view.refused)
+        seat = view.of("implementer")[0]
+        self.assertTrue(view.is_refused(seat))
+        self.assertFalse(view.is_refused(view.of("fixer")[0]))
+        # Reworded problems change nothing: membership is read from ``refused``.
+        reworded = config_v2.SeatView(view.seats, ("reworded",) * len(view.problems), view.refused)
+        probe = FakeProbe(installed=("mock", "codex"))
+        found = cast_mod._fallbacks(reworded, probe, "fixer", "mock", ["mock", "codex"])
+        self.assertNotIn("implementer", [entry["from"] for entry in found])
+
+    def test_the_set_names_every_seat_a_problem_names(self):
+        view = config_v2.seats(self.refused_implementer())
+        self.assertTrue(view.problems)
+        self.assertEqual(
+            {problem.split(": ", 1)[0] for problem in view.problems},
+            {"%s (%s)" % key for key in view.refused},
+        )
+
+
+class TestReplaced(CastCase):
+    """F5: ``Resolution.replaced`` is what ``resolve`` did, paired by stage and perspective."""
+
+    def test_a_seat_dropped_for_the_correctness_seat_is_paired_by_name(self):
+        """The ``tests`` seat's vendor is not installed: the correctness seat sits it, and the entry names
+        ``tests`` -- with no second resolution, and no pairing by index."""
+        loaded = self.configure(
+            **panels(
+                [reviewer("o", "other", "general"), reviewer("t", "third", "test")],
+                [reviewer("o", "other", "general")],
+            )
+        )
+        found = self.resolve(loaded, FakeProbe(installed=("mock", "other")))
+        self.assertEqual(found.problems, [])
+        self.assertEqual(
+            list(found.replaced),
+            [
+                {
+                    "stage": "review",
+                    "seat": "tests",
+                    "from": {"provider": "third", "model": None},
+                    "to": {"provider": "other", "model": None},
+                    "failure_class": "missing",
+                    "error": "third is not installed: third not found on PATH",
+                }
+            ],
+        )
+
+    def test_nothing_replaced_when_every_seat_is_available(self):
+        loaded = self.configure(**panels([reviewer("o", "other")], [reviewer("o", "other")]))
+        self.assertEqual(self.resolve(loaded, FakeProbe(installed=("mock", "other"))).replaced, ())
+
+    def test_the_failure_class_is_the_probes_not_the_error_text(self):
+        """F4: a detection error that merely begins with ``preflight: `` is no ``auth``."""
+        probe = FakeProbe(installed=("mock",), errors={"mock": "preflight: something else"})
+        self.assertEqual(probe.failure_class("mock"), "crash")
+        self.assertEqual(probe.failure_class("absent"), "missing")
+        self.assertEqual(cast_mod.Probe().warnings, [])
+
+
 class LoadCase(CastCase):
     def setUp(self):
         super().setUp()
@@ -446,6 +714,8 @@ class TestWriting(LoadCase):
                 "role": "test",
                 "seat_role": "code_reviewer",
                 "perspective": "tests",
+                # The seat's fallback[], which fallback.ReviewerFallbacks reads; none on one vendor.
+                "fallback": [],
             },
         )
 

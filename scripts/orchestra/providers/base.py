@@ -507,6 +507,28 @@ AUTH_REJECTED = "rejected"
 AUTH_MISSING = "missing"
 AUTH_ERROR = "error"
 
+#: The failure classes of a run (T4 plan, 2.3): :meth:`Provider.classify_failure`
+#: gives every one but ``unparsed``, which only the reader of a reply can tell.
+FAILURE_MISSING = "missing"
+FAILURE_AUTH = "auth"
+FAILURE_QUOTA = "quota"
+FAILURE_TIMEOUT = "timeout"
+FAILURE_STALL = "stall"
+FAILURE_UNPARSED = "unparsed"
+FAILURE_CRASH = "crash"
+FAILURE_CLASSES = (
+    FAILURE_MISSING,
+    FAILURE_AUTH,
+    FAILURE_QUOTA,
+    FAILURE_TIMEOUT,
+    FAILURE_STALL,
+    FAILURE_UNPARSED,
+    FAILURE_CRASH,
+)
+
+#: The exit a run gives when its CLI is not there (:meth:`Provider._preflight`).
+MISSING_EXIT = 127
+
 
 class AuthProbe(NamedTuple):
     """What :meth:`Provider.auth_probe` found: a status and why, never a credential."""
@@ -725,6 +747,11 @@ class Provider:
     #: How this CLI says a credential was refused, as regular expressions
     #: over a failed run's output (case-insensitive).
     auth_rejection_patterns: ClassVar[Tuple[str, ...]] = ()
+
+    #: How this CLI says a usage or rate limit stopped the run, as regular
+    #: expressions over a failed run's output (case-insensitive): the failure
+    #: class ``quota`` (:meth:`classify_failure`).
+    quota_patterns: ClassVar[Tuple[str, ...]] = ()
 
     def __init__(self, executable: Optional[str] = None) -> None:
         if executable:
@@ -1817,6 +1844,46 @@ class Provider:
             return AuthProbe(AUTH_ERROR, "the request did not finish in time")
         last = _last_line(result.stderr) or _last_line(result.stdout)
         return AuthProbe(AUTH_ERROR, "exit %d%s" % (result.exit_code, ": " + last if last else ""))
+
+    def classify_failure(self, result: RunResult) -> str:
+        """The failure class of a run that did not come back ok (T4 plan, 2.3); "" for an ok run.
+
+        ``missing`` when no CLI was started for want of one (exit 127, not
+        invoked); ``auth`` when a line of :meth:`failure_lines` matches
+        :attr:`auth_rejection_patterns`; ``quota`` when one matches
+        :attr:`quota_patterns`; ``timeout`` and ``stall`` from the run's
+        deadlines; ``crash`` for anything else. A rejection or a limit line
+        wins over a deadline: a CLI that printed one and hung retrying was
+        refused. Whether an answer that came back ok could be read
+        (``unparsed``) is the caller's to say.
+        """
+        if result.ok:
+            return ""
+        if not result.invoked and result.exit_code == MISSING_EXIT:
+            return FAILURE_MISSING
+        lines = self.failure_lines(result)
+        for patterns, found in (
+            (self.auth_rejection_patterns, FAILURE_AUTH),
+            (self.quota_patterns, FAILURE_QUOTA),
+        ):
+            if any(re.search(pattern, line, re.IGNORECASE) for pattern in patterns for line in lines):
+                return found
+        if result.stalled:
+            return FAILURE_STALL
+        if result.timed_out:
+            return FAILURE_TIMEOUT
+        return FAILURE_CRASH
+
+    def failure_lines(self, result: RunResult) -> List[str]:
+        """The lines :meth:`classify_failure` reads for a rejection or a limit: the CLI's own, stderr.
+
+        Never stdout or ``partial_output``: they hold the model's text, and a
+        reply that reads code about rate limits, or cites "line 429", is no
+        limit. An adapter whose CLI reports its errors elsewhere puts them on
+        stderr itself (Claude's ``is_error`` result event, Codex's ``error`` and
+        ``turn.failed`` events).
+        """
+        return (result.stderr or "").splitlines()
 
     # -- helpers -----------------------------------------------------------
 

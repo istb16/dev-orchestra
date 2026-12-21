@@ -10,6 +10,7 @@ from . import config as config_mod
 from . import context as context_mod
 from . import workspace as ws
 from .providers import MODE_REVIEW, ModelResolutionError, RunResult, Usage, get_provider
+from .providers.base import FAILURE_CRASH, FAILURE_MISSING, FAILURE_UNPARSED
 from .review_common import (
     DEFAULT_MAX_FINDINGS,
     DESIGN_DECISIONS_SECTION,
@@ -434,6 +435,7 @@ class ReviewerRun:
         invoked: bool = False,
         warnings: Optional[Sequence[str]] = None,
         suspended: float = 0.0,
+        failure_class: str = "",
     ) -> None:
         if stamp is None:
             stamp = RoundStamp.empty()
@@ -459,6 +461,10 @@ class ReviewerRun:
         #: construct a run without one -- an unknown provider, a model that
         #: will not resolve -- are exactly the ones that spent nothing.
         self.invoked = invoked
+        #: Whether this run itself started a CLI: what its own cost is charged
+        #: on. ``invoked`` becomes true for the last of several runs when any
+        #: of them started one (the panel saw the change); this does not.
+        self.ran = invoked
         #: How much of the change this reviewer was handed: see ``BuiltPrompt``.
         #: "" for a run that fell over before there was a prompt to build.
         self.delivery = stamp.delivery
@@ -494,6 +500,18 @@ class ReviewerRun:
         #: What the adapter said about the run whatever its outcome, as
         #: ``RunResult.warnings`` carries it.
         self.warnings = list(warnings or ())
+        #: The run's failure class (``providers.base.FAILURE_CLASSES``), what
+        #: ``FanoutOptions.on_failure`` decides on; "" for a run that did not
+        #: fail, or one refused before it ran (a refusal, a raise), which no
+        #: other run would answer differently.
+        self.failure_class = failure_class
+        #: Every run made for this reviewer when there was more than one (a
+        #: retry, a reminder, a fallback): ``{provider, model, class}`` each,
+        #: oldest first. Empty for a single run.
+        self.attempts: List[Dict[str, Any]] = []
+        #: The runs made for this reviewer before this one, oldest first: each is
+        #: charged under its own provider (``stage_runner.finish_reviews``).
+        self.earlier: List["ReviewerRun"] = []
 
     def to_dict(self) -> Dict[str, Any]:
         entry = {
@@ -522,6 +540,8 @@ class ReviewerRun:
             entry["warnings"] = list(self.warnings)
         if self.suspended:
             entry["suspended_seconds"] = round(self.suspended, 2)
+        if self.attempts:
+            entry["attempts"] = [dict(attempt) for attempt in self.attempts]
         return entry
 
 
@@ -543,6 +563,13 @@ class FanoutOptions(NamedTuple):
     instructions_for: Optional[Callable[[Dict[str, Any]], str]] = None
     decisions: str = ""
     preamble_for: Optional[Callable[[Dict[str, Any]], str]] = None
+    on_failure: Optional[Callable[[Dict[str, Any]], "FailureStep"]] = None
+
+
+#: What ``FanoutOptions.on_failure`` gives for one reviewer: called with each
+#: run that has a ``failure_class``, it answers the reviewer dict to run next
+#: and the text the next prompt ends with ("" for none), or None to stop.
+FailureStep = Callable[[ReviewerRun], Optional[Tuple[Dict[str, Any], str]]]
 
 
 def run_reviews(
@@ -665,14 +692,43 @@ def run_reviews(
         preamble_for=options.preamble_for,
     )
     activity_for = options.activity_for
+    on_failure = options.on_failure
+
+    def attempts(reviewer: Dict[str, Any], sink: Optional[activity.Sink]) -> ReviewerRun:
+        """The reviewer's run, and the runs ``on_failure`` asks for after a failed one."""
+        step = on_failure(reviewer) if on_failure is not None else None
+        current, suffix = reviewer, ""
+        runs: List[ReviewerRun] = []
+        while True:
+            outcome = _attempt(fan, current, sink, suffix)
+            runs.append(outcome)
+            following = step(outcome) if step is not None and outcome.failure_class else None
+            if following is None:
+                break
+            current, suffix = following
+        if len(runs) > 1:
+            outcome.attempts = [
+                {
+                    "provider": run.reviewer.get("provider"),
+                    "model": run.model_display or run.reviewer.get("model"),
+                    "class": run.failure_class or "ok",
+                }
+                for run in runs
+            ]
+            outcome.duration = sum(run.duration for run in runs)
+            outcome.suspended = sum(run.suspended for run in runs)
+            outcome.invoked = any(run.invoked for run in runs)
+            # Their usage stays theirs, to be charged under their own provider.
+            outcome.earlier = runs[:-1]
+        return outcome
 
     def run_one(reviewer: Dict[str, Any]) -> ReviewerRun:
         sink = activity_for(str(reviewer.get("id") or "reviewer")) if activity_for is not None else None
         if sink is None:
-            return _attempt(fan, reviewer, None)
+            return attempts(reviewer, None)
         status = "failed"
         try:
-            outcome = _attempt(fan, reviewer, sink)
+            outcome = attempts(reviewer, sink)
             status = outcome.status
             return outcome
         finally:
@@ -711,13 +767,15 @@ class _Fanout(NamedTuple):
     preamble_for: Optional[Callable[[Dict[str, Any]], str]] = None
 
 
-def _attempt(fan: _Fanout, reviewer: Dict[str, Any], sink: Optional[activity.Sink]) -> ReviewerRun:
-    """One reviewer's run, whatever becomes of it."""
+def _attempt(
+    fan: _Fanout, reviewer: Dict[str, Any], sink: Optional[activity.Sink], suffix: str = ""
+) -> ReviewerRun:
+    """One reviewer's run, whatever becomes of it; ``suffix`` ends the prompt (a format reminder)."""
     reviewer_id = str(reviewer.get("id") or "reviewer")
     try:
         provider = get_provider(str(reviewer.get("provider")))
     except Exception as exc:
-        return ReviewerRun(reviewer, "failed", error=str(exc))
+        return ReviewerRun(reviewer, "failed", error=str(exc), failure_class=FAILURE_MISSING)
     if fan.prompt_for is not None:
         built = fan.prompt_for(reviewer)
     else:
@@ -736,6 +794,8 @@ def _attempt(fan: _Fanout, reviewer: Dict[str, Any], sink: Optional[activity.Sin
     preamble = fan.preamble_for(reviewer) if fan.preamble_for is not None else ""
     if preamble:
         built = built._replace(text="%s\n\n%s" % (preamble, built.text))
+    if suffix:
+        built = built._replace(text="%s\n\n%s" % (built.text.rstrip("\n"), suffix))
     # Every run from here on knows what it was handed, and which snapshot it
     # was handed, failures included: a round is judged on what it sent, not
     # on what came back, and the entry has to say which round that was.
@@ -767,7 +827,7 @@ def _attempt(fan: _Fanout, reviewer: Dict[str, Any], sink: Optional[activity.Sin
                 **launched_as,
             )
     except ModelResolutionError as exc:
-        return ReviewerRun(reviewer, "failed", stamp=carried, error=str(exc))
+        return ReviewerRun(reviewer, "failed", stamp=carried, error=str(exc), failure_class=FAILURE_MISSING)
     except Exception as exc:
         # No duration, deliberately. Everything that reaches here was
         # raised before ``provider.run`` had a ``RunResult`` to hand back
@@ -782,7 +842,15 @@ def _attempt(fan: _Fanout, reviewer: Dict[str, Any], sink: Optional[activity.Sin
 
     if not result.ok:
         status, error = _failure(result)
-        return _finished(reviewer, status, error, result, carried)
+        failed = _finished(reviewer, status, error, result, carried)
+        # The rule of ``fallback.classify``, which every other seat's runs go through (this
+        # module is in the 1.x import base and does not import it): an adapter that cannot be
+        # loaded is ``missing`` (above), one that raises while classifying leaves a ``crash``.
+        try:
+            failed.failure_class = provider.classify_failure(result)
+        except Exception:
+            failed.failure_class = FAILURE_CRASH
+        return failed
     model_display = result.resolved.display if result.resolved else ""
     # An empty reply is left empty: it is a report nobody can read, and
     # ``_verdict`` records it ``unparsed``, never as a clean review.
@@ -800,6 +868,7 @@ def _attempt(fan: _Fanout, reviewer: Dict[str, Any], sink: Optional[activity.Sin
         carried,
         report_path=fan.workspace.relative(path),
         findings=len(findings),
+        failure_class=FAILURE_UNPARSED if status == "unparsed" else "",
     )
 
 

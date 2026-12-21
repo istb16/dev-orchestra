@@ -57,6 +57,7 @@ from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import config as config_mod
+from . import fallback as fallback_mod
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import optimization as opt_mod
@@ -65,6 +66,8 @@ from . import tasks as tasks_mod
 from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
+from .config_policy import project_ignored
+from .config_trust import GLOBAL_ONLY_BLOCKS, GLOBAL_ONLY_KEYS
 from .console import emit_json, err, out
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
@@ -150,6 +153,22 @@ unrelated code alone. Where the request is vague, or the code contradicts it, sa
 plan instead of papering over it.
 """
 
+#: The output rules an ``unparsed`` retry repeats after ``fallback.FORMAT_REMINDER`` (T4).
+QUESTIONER_RULE = QUESTIONER_TEMPLATE.split("## Your answer\n\n", 1)[1]
+ARCHITECT_RULE = ARCHITECT_TEMPLATE.split("## The plan\n\n", 1)[1]
+
+
+def plan_unreadable(result: Any) -> bool:
+    """An architect reply no one can take for a plan: empty, or with no Markdown heading."""
+    text = str(getattr(result, "stdout", "") or "")
+    return not text.strip() or not any(line.startswith("#") for line in text.splitlines())
+
+
+def questions_unreadable(result: Any) -> bool:
+    """A questioner reply ``questions.parse`` finds a problem in."""
+    return bool(questions_mod.parse(str(getattr(result, "stdout", "") or ""), "architect")[1])
+
+
 #: Added to the architect's prompt when a design round reviewed the plan on disk.
 REVISION_TEMPLATE = """
 ## The plan under revision
@@ -222,7 +241,12 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
     refusal = stage_gate.start_refusal(workspace, loaded, store, text)
     if refusal:
         return _refuse(refusal)
-    resolution = cast_mod.resolve(loaded, workspace.workflow)
+    # Preflight (T4 plan, 2.5): a provider whose credential is refused is
+    # unavailable before any seat is chosen, so diversity is the final seats'.
+    probe = cast_mod.preflight_probe(loaded) if cast_mod.preflight_enabled(loaded) else cast_mod.Probe()
+    for line in probe.warnings:
+        err("warning: %s" % line)
+    resolution = cast_mod.resolve(loaded, workspace.workflow, probe)
     refusal = stage_gate.start_refusal(workspace, loaded, store, text, resolution)
     if refusal:
         return _refuse(refusal)
@@ -248,9 +272,14 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
         "ok",
         {"digests": digests, "warnings": list(resolution.warnings), "task": task},
     )
+    cast = resolution.cast
+    replaced = _record_preflight(workspace, cast, resolution.replaced)
     for warning in resolution.warnings:
         err("warning: %s" % warning)
-    cast = resolution.cast
+    for entry in project_ignored(loaded):
+        if entry.key in GLOBAL_ONLY_KEYS + GLOBAL_ONLY_BLOCKS:
+            err("warning: %s" % entry.line)
+    allowlist = cast_mod.allowlist_line(loaded)
     if ctx.as_json:
         emit_json(
             {
@@ -260,6 +289,8 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
                 "warnings": list(resolution.warnings),
                 "seats": {stage: cast_mod.seats(cast, stage) for stage in cast_mod.STAGES},
                 "task": link,
+                "fallback_allow": cast_mod.fallback_allow(loaded),
+                "replaced": replaced,
             }
         )
         return EXIT_OK
@@ -269,9 +300,42 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
     for stage in cast_mod.STAGES:
         labels = ", ".join(cast_mod.seat_label(seat) for seat in cast_mod.seats(cast, stage))
         out("  %-13s %s" % (stage, labels))
+    for entry in replaced:
+        out(
+            "  preflight: %s %s on %s, not %s (%s)"
+            % (
+                entry["stage"],
+                entry["seat"],
+                entry["to"]["provider"],
+                entry["from"]["provider"],
+                entry["error"],
+            )
+        )
     out("  tests: %d frozen command(s)" % len(commands))
+    out("  %s" % allowlist)
     out("next: questions ask")
     return EXIT_OK
+
+
+def _record_preflight(
+    workspace: ws.Workspace, cast: Dict[str, Any], replaced: Sequence[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """One ``fallbacks.jsonl`` line (phase ``preflight``, 0 attempts) per seat ``start`` gave another
+    provider than the configured one, which was unavailable (``Resolution.replaced``); the entries."""
+    found = list(replaced)
+    for entry in found:
+        to = dict(entry["to"])
+        fallback_mod.record(
+            workspace,
+            cast,
+            entry["stage"],
+            fallback_mod.Switch(
+                dict(entry["from"], name=entry["seat"]), to, entry["failure_class"], 0, entry["error"]
+            ),
+            sent=fallback_mod.sent("", scope=False, history=False),
+            phase="preflight",
+        )
+    return found
 
 
 # --------------------------------------------------------------------------- questions
@@ -358,7 +422,21 @@ def questions_ask(ctx: Context, detach: bool = False) -> int:
     timeout, idle = _deadlines(ctx, MODE_PLAN)
     prompt = questioner_prompt(ctx)
     token = stage_runner.begin(workspace, loaded, "questions", {"provider": seat.get("provider")}, timeout)
-    result = stage_runner.run_seat(workspace, _store(ctx), "questions", seat, prompt, timeout, idle)
+    ran = stage_runner.run_seat_falling_back(
+        workspace,
+        _store(ctx),
+        "questions",
+        seat,
+        prompt,
+        timeout,
+        idle,
+        cast=cast,
+        allow=cast_mod.fallback_allow(loaded),
+        unreadable=questions_unreadable,
+        rule=QUESTIONER_RULE,
+        job=ctx.job_id,
+    )
+    result = ran.result
     reply = result.stdout or ""
     parsed: List[Dict[str, Any]] = []
     problems: List[str] = []
@@ -368,10 +446,11 @@ def questions_ask(ctx: Context, detach: bool = False) -> int:
         workspace,
         loaded,
         "questions",
-        seat,
+        ran.seat,
         result,
-        {"answered": bool(reply.strip()), "readable": result.ok and not problems},
+        {"answered": bool(reply.strip()), "readable": result.ok and not problems, **ran.chain.fields()},
         token=token,
+        earlier=ran.earlier,
     )
     if not result.ok:
         err("the questioner failed: %s" % ((result.stderr or "").strip() or "exit %s" % result.exit_code))
@@ -642,25 +721,47 @@ def design(ctx: Context, detach: bool = False) -> int:
     timeout, idle = _deadlines(ctx, MODE_PLAN)
     prompt = architect_prompt(ctx)
     token = stage_runner.begin(workspace, loaded, "design", {"provider": seat.get("provider")}, timeout)
-    result = stage_runner.run_seat(workspace, _store(ctx), "design", seat, prompt, timeout, idle)
+    ran = stage_runner.run_seat_falling_back(
+        workspace,
+        _store(ctx),
+        "design",
+        seat,
+        prompt,
+        timeout,
+        idle,
+        cast=cast,
+        allow=cast_mod.fallback_allow(loaded),
+        unreadable=plan_unreadable,
+        rule=ARCHITECT_RULE,
+        job=ctx.job_id,
+        history=True,
+    )
+    result = ran.result
     plan = result.stdout or ""
-    answered = bool(result.ok and plan.strip())
+    answered = bool(result.ok and not plan_unreadable(result))
     if answered:
         ws.write_text(workspace.plan_path, plan)
     stage_runner.finish(
         workspace,
         loaded,
         "design",
-        seat,
+        ran.seat,
         result,
-        {"answered": answered, "wrote_plan": answered, "output": workspace.relative(workspace.plan_path)},
+        {
+            "answered": answered,
+            "wrote_plan": answered,
+            "output": workspace.relative(workspace.plan_path),
+            **ran.chain.fields(),
+        },
         token=token,
+        earlier=ran.earlier,
     )
     if not result.ok:
         err("the architect failed: %s" % ((result.stderr or "").strip() or "exit %s" % result.exit_code))
         return EXIT_FAILED
     if not answered:
-        err("the architect printed nothing; %s was left as it was" % workspace.relative(workspace.plan_path))
+        what = "printed nothing" if not plan.strip() else "printed no plan (no Markdown heading)"
+        err("the architect %s; %s was left as it was" % (what, workspace.relative(workspace.plan_path)))
         return EXIT_FAILED
     plan_text, digest = approval_mod.read_plan(workspace)
     state = workspace.read_state()
@@ -802,6 +903,14 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         {"iteration": iteration, "reviewers": [str(r.get("id")) for r in reviewers]},
         timeout,
     )
+    fallbacks = fallback_mod.ReviewerFallbacks(
+        workspace,
+        cast,
+        "design_review",
+        cast_mod.fallback_allow(loaded),
+        review.render_limits(max_findings),
+        ctx.job_id,
+    )
     options = review.FanoutOptions(
         parallel=bool(settings.get("parallel", True)),
         timeout=timeout,
@@ -810,6 +919,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         prompt_for=prompt_for,
         budget_chars=budget_chars,
         inline_chars=inline_chars,
+        on_failure=fallbacks,
     )
     try:
         runs = stage_runner.run_reviewers(scope, _store(ctx), "design_review", reviewers, options)
@@ -832,6 +942,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
             "round_id": round_id or "",
             "findings": (counts or {}).get("findings_total"),
             "identical_rounds": repeats,
+            **fallbacks.fields(),
         },
         token=token,
     )
@@ -1059,6 +1170,59 @@ def stage_run_record(ctx: Context, stage: str, args: Dict[str, Any]) -> Dict[str
     }
 
 
+def _waves(ctx: Context, args: Dict[str, Any]) -> int:
+    """How many unit batches ``implement`` runs one after another: 1 in place or for one ``--unit``."""
+    if args.get("unit"):
+        return 1
+    plan_text, _ = approval_mod.read_plan(ctx.workspace)
+    settings = ctx.loaded.implementation_settings()
+    checked = units_mod.check(plan_text, settings, units_mod.known_files(ctx.workspace.root))
+    if not checked.units:
+        return 1
+    return max(len(units_mod.schedule(checked.units, settings.max_parallel)), 1)
+
+
+def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[float]:
+    """The deadline a detached ``stage`` job records as ``jobs.DEADLINE_KEY`` (``jobs.job_deadline``).
+
+    Every run the stage may make one after another: per seat, its fallback
+    chain (the seat and each allowed ``fallback[]`` entry) times
+    ``pipeline.RUNS_PER_SEAT`` times one run's deadline
+    (``pipeline.run_seconds``); times the reviewer
+    seats of a review that is not parallel (``review.parallel: false``), or
+    the unit batches of an ``implement``; plus ``jobs.DEADLINE_SLACK_SECONDS``.
+    ``test`` is every frozen command's deadline. None when it cannot be told:
+    the job then takes ``jobs.job_deadline``'s bound from its stage.
+    """
+    slack = jobs_mod.DEADLINE_SLACK_SECONDS
+    try:
+        if stage == "test":
+            from .stages_build import TEST_TIMEOUT  # lazy: stages_build imports this module
+
+            commands = cast_mod.load_test_commands(ctx.workspace, _store(ctx))
+            return float(TEST_TIMEOUT) * max(len(commands), 1) + slack
+        row = pipeline.by_command(stage)
+        if row.cast is None:
+            return None
+        cast = cast_mod.load(ctx.workspace, _store(ctx))
+        allow = cast_mod.fallback_allow(ctx.loaded)
+        chains = [
+            1 + len(fallback_mod.candidates(seat, allow)) for seat in cast_mod.seats(cast, row.cast)
+        ] or [1]
+        if row.cast in cast_mod.PERSPECTIVES and not ctx.loaded.review_settings().get("parallel", True):
+            runs = sum(chains)
+        else:
+            runs = max(chains)
+        if stage == "implement":
+            runs *= _waves(ctx, args)
+        one = pipeline.run_seconds(ctx.loaded, stage)
+        if one is None:
+            return None
+        return one * pipeline.RUNS_PER_SEAT * runs + slack
+    except Exception:  # the bound is advice: a job without one takes jobs.job_deadline's
+        return None
+
+
 def detach_stage(ctx: Context, stage: str, args: Dict[str, Any]) -> int:
     """Start ``stage`` in a stage worker, once the foreground has let it run; print the job.
 
@@ -1078,7 +1242,10 @@ def detach_stage(ctx: Context, stage: str, args: Dict[str, Any]) -> int:
     if stage not in registered:
         err("not detaching %s: it is not a stage a stage worker runs" % stage)
         return EXIT_REFUSED
-    record = {"stage_run": stage_run_record(ctx, stage, args)}
+    record: Dict[str, Any] = {"stage_run": stage_run_record(ctx, stage, args)}
+    bound = job_seconds(ctx, stage, args)
+    if bound is not None:
+        record[jobs_mod.DEADLINE_KEY] = bound
     argv = [
         WORKER_COMMAND,
         STAGE_FLAG,
@@ -1095,7 +1262,14 @@ def detach_stage(ctx: Context, stage: str, args: Dict[str, Any]) -> int:
     try:
         job_stage = pipeline.by_command(stage).job
         job_id = jobs_mod.new_job_id(job_stage)
-        job = jobs_mod.start(ctx.workspace, job_stage, argv, prompt=prompt, record=record, job_id=job_id)
+        job = jobs_mod.start(
+            ctx.workspace,
+            job_stage,
+            argv,
+            prompt=prompt,
+            record=record,
+            job_id=job_id,
+        )
     except ValueError as exc:
         err(str(exc))
         return EXIT_REFUSED

@@ -40,20 +40,24 @@ The exit codes, as `orchestra/commands.py` names them:
 | 1 | `EXIT_FAILED` | the stage ran and failed (the role's CLI, or every reviewer) |
 | 2 | `EXIT_REFUSED` | refused: the order, a gate, the cast or an argument; nothing ran |
 | 3 | `EXIT_BUDGET_EXHAUSTED` | a budget, a round cap or a size limit is spent |
-| 4 | `EXIT_STILL_RUNNING` | `jobs wait` returned with a job still running |
+| 4 | `EXIT_STILL_RUNNING` | `jobs wait` returned with a job still running past its deadline |
 | 5 | `EXIT_APPROVAL_REQUIRED` | the plan is not approved |
 | 6 | `EXIT_QUESTIONS_PENDING` | questions wait for the human's answers |
 | 7 | `EXIT_CONFLICTS` | merge conflicts, for the human |
 | 10 | `EXIT_SCOPE_STOP` | a scope stop is recorded: touch nothing |
+| 11 | `EXIT_TRIAGE` | `drive` only: findings to triage |
+| 12 | `EXIT_ACCEPT_GATE` | `drive` only: the accept gate, for the human |
+| 13 | `EXIT_HOST_STEP` | `drive` only: a host step; it prints which |
+| 14 | `EXIT_TEST_INFRA` | `drive` only: test infrastructure changed since the last test |
 
 On every exit: 2, read the reason it prints and fix the order or the argument,
 never retry blindly; 3, report what is still open to the human and do not
 retry; 10, rule (d). While a stop is recorded, every command except `status`,
-`jobs`, `hooks`, `intervene`, `doctor` and `stop clear` exits 10 before it does anything.
+`jobs`, `hooks`, `intervene`, `doctor`, `drive status` and `stop clear` exits 10 before it does anything.
 
 | Command | Exits | Your next step |
 | --- | --- | --- |
-| `start --request FILE [--task ID]` | 0, 2, 10 | Write the human's task to a file (or `-` for stdin); `--task` is the issue it is for (`#463` or `463`). 0: `questions ask`. It warns when only one vendor is available: tell the human. |
+| `start --request FILE [--task ID]` | 0, 2, 10 | Write the human's task to a file (or `-` for stdin); `--task` is the issue it is for (`#463` or `463`). 0: `questions ask`. It warns when only one vendor is available, and says where code may be sent on a failure: tell the human. |
 | `status` | 0, 2 | Read-only, any time. Its `next` is what to run next: rule (k). |
 | `questions ask [--detach]` | 0, 1, 2, 3, 6, 10 | 6: show the human every open question, with its options. 0: `design`. 1: the reply is kept; report. |
 | `questions record --file F` | 0, 2, 6, 10 | Questions of your own, in the same blocks; all or none is recorded. 6 as above. |
@@ -70,6 +74,8 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`, unless the round cap is reached (then as `review` on 3). A 0 that names files outside the allowed set applied the rest only: tell the human. 7: rule (e). |
 | `accept --note 'WORDS'` | 0, 2, 10 | Rule (b). 0: the workflow is done; report the result. 2 naming `review.whole_change_recheck`: the last round saw the fix only; run `review` once more (the whole change, a round of its own) and triage it. |
 | `stop clear --note 'WORDS'` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
+| `drive` | 0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14 | Rule (i). 0: accepted; report. 1, 3, 5, 6, 7, 10: as that stage's exit. 2: another driver, or its job, still runs; read the reason. 11: triage, then `drive`. 12: ask the human whether to accept. 13: run the step it names yourself, then `drive`. 14: rule (g). |
+| `drive status [--log N]` | 0, 2 | Read-only, a stop included: the step, its job, the last stop. |
 | `jobs wait ID… [--timeout S]` | the stage's own; 0, 1, 2, 4 | Rule (i). 4: wait again. Any other exit means what it means for the stage. |
 | `jobs list` | 0, 2 | Read-only. |
 | `jobs show ID [--output]` | 0, 2 | Read-only. |
@@ -129,7 +135,12 @@ started under one is refused under the other.
 scrubbed environment, or the full environment under `tests.guard: false`. When the change touches
 test infrastructure (`conftest.py`, a `Makefile`, `package.json` scripts, CI
 files, fixtures that run), read the diff and show it to the human before
-`test`.
+`test`. `drive` stops with 14 before `test` for the listed files only
+(`conftest.py`, `Makefile`, `*.mk`, `package.json`, `pyproject.toml`,
+`setup.cfg`, `setup.py`, `tox.ini`, `noxfile.py`, `pytest.ini`, anything under
+a `fixtures/` directory, files `tests.commands` names): code reached any other
+way (`tests/*.py`, `sitecustomize.py`, helper scripts) runs with no look first.
+On 14, show the human that diff, run `test` yourself, then `drive`.
 
 **(h)** Triage is your judgement, finding by finding, from the code: never
 accept or reject in bulk to move on. `accepted` needs `--note` saying what
@@ -138,10 +149,13 @@ may change only the file the finding cites unless `--scope` names others, and
 `--not` says what it must leave alone. Use `needs-investigation` when you
 cannot tell, and settle it before going on.
 
-**(i)** Run the long stages (`questions ask`, `design`, `design review`,
-`implement`, `test`, `review`, `fix`) in background Bash, or with `--detach`
-and then `jobs wait ID --timeout S` in background Bash. `jobs wait` returns
-the stage's own exit code, so read it as the stage's.
+**(i)** Run `drive` in background Bash: it runs each step `next` proposes as a
+job, waits for it itself, and exits only when a step needs you. Never loop on
+`jobs wait`. To stop a running step, `jobs cancel` the job `drive status`
+names, on the human's say-so. Without `drive`, run a long stage in background
+Bash, or with `--detach` and then `jobs wait ID` in background Bash: it waits
+until the job ends or its deadline, and returns the stage's own exit code, so
+read it as the stage's.
 
 **(j)** Record every hand action outside `dev-orchestra2` (a git command, a
 worktree, code edited by hand), yours or the human's, with `intervene` before
@@ -153,6 +167,12 @@ rest itself.
 off the path, the same command again after exit 1 as a manual re-run, and
 `jobs cancel` and a `jobs wait` that returns 4 are counted too; the human
 gates never are. When `next` proposes nothing, report to the human.
+
+**(l)** A plan line `Overrides-instruction: <role> — "<instruction>"` under
+`## Decisions` is printed by `design`, `design approve` and `status`; it
+changes nothing in any prompt yet. Show each one to the human before
+`design approve`, and say so when one is outside `## Decisions` or its quote
+matches no instruction (the CLI marks both).
 
 ## Reply language
 

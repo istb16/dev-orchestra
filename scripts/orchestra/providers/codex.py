@@ -154,6 +154,18 @@ _AUTH_REJECTIONS = (
     r"refresh[_ ]token",
     r"invalid api key",
 )
+#: How the CLI says a usage or rate limit stopped the run (T4: the failure
+#: class ``quota``; best known wording, a miss is a ``crash``). Read on stderr
+#: only (``Provider.failure_lines``); a 429 only as a status, and "quota" only
+#: as exceeded or insufficient, so a word in an error about something else is no limit.
+_QUOTA_PATTERNS = (
+    r"usage limit",
+    r"rate[_ ]limit",
+    r"\b(error|status(\s+code)?|http(/\d(\.\d)?)?)\W{0,3}429\b",
+    r"too many requests",
+    r"insufficient_quota",
+    r"(exceeded (your )?(current )?quota|quota (has been |was )?exceeded)",
+)
 
 #: Versions whose forked sessions were measured to stay read-only, by the
 #: checks smoke_live.py runs. Keyed by the first line of `codex --version`.
@@ -366,6 +378,7 @@ class CodexProvider(Provider):
     push_guard_sandbox = True
     auth_env = _AUTH_ENV
     auth_rejection_patterns = _AUTH_REJECTIONS
+    quota_patterns = _QUOTA_PATTERNS
 
     def writing_role_problems(
         self, role: str, options: Optional[Dict[str, Any]] = None, extra_args: Sequence[str] = ()
@@ -804,6 +817,11 @@ class CodexProvider(Provider):
             result = super().around_launch(
                 launch._replace(own_args=(*launch.own_args, "-o", last_message_path)), proceed
             )
+            # The CLI's own errors (a limit, a refused login) arrive as events on the
+            # --json stream, which may be cleared below: put them on stderr, where
+            # ``classify_failure`` reads them. Only a failed run's stream is decoded
+            # again, so a run that succeeds still decodes its stream once.
+            stream = result.stdout if result.invoked else ""
             final = _read_text(last_message_path)
             if final.strip():
                 result.stdout = _redacted(final)
@@ -812,6 +830,9 @@ class CodexProvider(Provider):
                 result.stdout = ""
                 result.ok = False
                 result.stderr = _above("codex printed no final message (-o was empty)", result.stderr)
+            errors = stream_errors(stream) if stream and not result.ok else []
+            if errors:
+                result.stderr = _above("\n".join(errors), result.stderr)
             if resume_session is not None and result.ok:
                 self._confirm_fork(result, resume_session)
             return result
@@ -1022,6 +1043,23 @@ def _read_text(path: str) -> str:
 
 def _redacted(text: str) -> str:
     return redact(text)
+
+
+def stream_errors(stdout: str) -> List[str]:
+    """The message of every ``error`` and ``turn.failed`` event on a ``--json`` stream, redacted."""
+    found: List[str] = []
+    for event in json_lines(stdout):
+        kind = event.get("type")
+        if kind == "error":
+            message = event.get("message")
+        elif kind == "turn.failed":
+            error = event.get("error")
+            message = error.get("message") if isinstance(error, dict) else None
+        else:
+            continue
+        if isinstance(message, str) and message.strip():
+            found.append("codex: %s" % _redacted(message.strip().splitlines()[0][:300]))
+    return found
 
 
 def build_provider(executable: Optional[str] = None) -> CodexProvider:

@@ -3,7 +3,8 @@
 The design half: ``start``, ``status``, ``questions ask|record|answer|show``,
 ``design``, ``design review``, ``design approve`` and ``triage --design``.
 The code half: ``implement``, ``test``, ``review``, ``triage``, ``fix``,
-``accept`` and ``stop clear``. Beside them ``jobs wait|list|show|cancel``,
+``accept`` and ``stop clear``. Beside them ``drive`` and ``drive status``
+(``drive.py``), ``jobs wait|list|show|cancel``,
 ``intervene``, ``hooks install|uninstall|status``, ``report metrics``
 (``metrics``), ``doctor`` (``health``; not 1.x's), ``--version`` and the
 ``__worker`` a detached job -- or one unit of ``implement`` -- is started
@@ -11,7 +12,7 @@ with. A 1.x command (``run``, ``config``, ``units``...) is no command here
 and exits 2 as argparse refuses any unknown choice.
 
 While a scope stop is recorded, every command but ``status``, ``jobs``,
-``hooks``, ``intervene``, ``doctor`` and ``stop clear`` exits 10 before it
+``hooks``, ``intervene``, ``doctor``, ``drive status`` and ``stop clear`` exits 10 before it
 asks git anything (``stage_context.stop_before_git``); those open their
 context with no git call (``stage_context.open_context_without_git``).
 ``doctor`` exits 0 or 1, a configuration that does not load included.
@@ -31,11 +32,14 @@ The exit codes:
 - 1: a run failed (the role's CLI, or every reviewer);
 - 2: refused -- the order, a gate, the cast, an argument; nothing was run;
 - 3: a budget or a round cap is spent: report to the human instead of retrying;
-- 4: ``jobs wait`` returned with a job still running (``jobs.EXIT_STILL_RUNNING``);
+- 4: ``jobs wait`` returned with a job still running past its deadline (``jobs.EXIT_STILL_RUNNING``);
 - 5: the plan is not approved (``approval.EXIT_APPROVAL_REQUIRED``);
 - 6: questions are waiting for the human's answers;
 - 7: merge conflicts, for the human to resolve (``units.EXIT_CONFLICTS``);
-- 10: a scope stop is recorded (``stage_gate.EXIT_SCOPE_STOP``): touch nothing.
+- 10: a scope stop is recorded (``stage_gate.EXIT_SCOPE_STOP``): touch nothing;
+- 11-14, ``drive`` only: triage the findings (11), the accept gate (12), a
+  step for the host (13), a test-infrastructure file changed since the last
+  test (14). 8 and 9 are reserved.
 
 ``jobs wait`` exits with a detached stage's own exit when it recorded one
 (``stage_exit``): 3, 5, 6, 7 and 10 as the foreground command would.
@@ -53,7 +57,7 @@ import os
 import sys
 from typing import Any, List, Optional, Sequence, Tuple
 
-from . import PROGRAM, WORKER_COMMAND, __version__, activity, approval, host, ledger, stage_gate
+from . import PROGRAM, WORKER_COMMAND, __version__, activity, approval, host, ledger, pipeline, stage_gate
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import units as units_mod
@@ -68,10 +72,17 @@ EXIT_APPROVAL_REQUIRED = approval.EXIT_APPROVAL_REQUIRED
 EXIT_QUESTIONS_PENDING = questions_mod.EXIT_QUESTIONS_PENDING
 EXIT_CONFLICTS = units_mod.EXIT_CONFLICTS
 EXIT_SCOPE_STOP = stage_gate.EXIT_SCOPE_STOP
+#: ``drive``'s own stops (``pipeline.EXIT_*``); 8 and 9 stay reserved.
+EXIT_TRIAGE = pipeline.EXIT_TRIAGE
+EXIT_ACCEPT_GATE = pipeline.EXIT_ACCEPT_GATE
+EXIT_HOST_STEP = pipeline.EXIT_HOST_STEP
+EXIT_TEST_INFRA = pipeline.EXIT_TEST_INFRA
 
 #: The commands a recorded scope stop does not refuse: they read, record a
 #: hand action, or lift it. ``doctor`` skips its merged check under one.
 STOP_EXEMPT = ("status", "jobs", "hooks", "stop", "intervene", "doctor")
+#: The actions a stop does not refuse either, of a command it does: they only read.
+STOP_EXEMPT_ACTIONS = ("drive status",)
 
 
 class UsageError(Exception):
@@ -275,6 +286,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     _sub(commands, "doctor", "check the configuration, the home, the hooks and the records")
+
+    drive = _sub(commands, "drive", "run the proposed steps as jobs until one needs the host or the human")
+    dr_sub = drive.add_subparsers(dest="drive_command", metavar="ACTION")
+    dr_status = _sub(dr_sub, "status", "the driver's state, its step and job, and its last stop")
+    dr_status.add_argument(
+        "--log", type=_bounded(0, 1000), default=0, metavar="N", help="also the log's last N lines"
+    )
     return parser
 
 
@@ -338,6 +356,7 @@ def command_name(args: argparse.Namespace) -> str:
         "jobs": "jobs_command",
         "hooks": "hooks_command",
         "report": "report_command",
+        "drive": "drive_command",
     }.get(command)
     if action is not None and getattr(args, action, None):
         return "%s %s" % (command, getattr(args, action))
@@ -414,14 +433,17 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
     # repository's top: after a scope stop no git call is made (T2 plan, 4a).
     # A command the stop does not refuse opens its context without git.
     stopped = stage_context.stop_before_git(cwd, _workflow(args))
-    if stopped and command not in STOP_EXEMPT:
+    drive_status = command == "drive" and args.drive_command == "status"
+    if stopped and command not in STOP_EXEMPT and command_name(args) not in STOP_EXEMPT_ACTIONS:
         return stage_context.refuse(stopped)
 
     # These run where the home cannot be opened. Not all of them are read-only:
     # ``report`` and ``doctor`` write the home's merged cache when they have one
     # (and say so when they could not).
-    store_optional = command in ("status", "jobs", "report", "doctor") or (
-        command == "questions" and args.questions_command == "show"
+    store_optional = (
+        command in ("status", "jobs", "report", "doctor")
+        or drive_status
+        or (command == "questions" and args.questions_command == "show")
     )
     try:
         if stopped:
@@ -505,6 +527,13 @@ def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False) -> int:
         return _report_or_doctor(ctx, args, stopped)
     if command in ("status", "jobs"):
         return _status_or_jobs(ctx, args)
+    if command == "drive":
+        # lazy: only ``drive`` loads the driver
+        from . import drive as drive_mod
+
+        if args.drive_command == "status":
+            return drive_mod.drive_status(ctx, args.log)
+        return drive_mod.drive(ctx)
     if command in ("implement", "test", "fix", "stop"):
         return _build(ctx, args)
     if command in ("review", "accept") or (command == "triage" and not args.design):

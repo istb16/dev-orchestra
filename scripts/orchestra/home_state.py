@@ -15,6 +15,7 @@ is the one owner of that state (T2 plan, section 4a):
 ``live/<pid>.json``         live-run markers
 ``batches/<batch>/``        a unit batch's lock, stop flag and outcomes
 ``tasks/<hash>.json``       a task's ``merged`` finding (``metrics``, T3)
+``drive/<wf>/``             ``drive``'s lock, heartbeat, status and log (T4)
 ==========================  ============================================
 
 all under ``repos/<repo_id>/``, where ``repo_id`` is derived from git's
@@ -153,6 +154,10 @@ class Store(NamedTuple):
 
     def batch_dir(self, batch: str) -> str:
         return os.path.join(self.base, "batches", _safe(batch))
+
+    def drive_dir(self, workflow: str) -> str:
+        """Where ``drive`` keeps its lock, heartbeat, status and log for ``workflow`` (T4 plan, 2.6)."""
+        return os.path.join(self.base, "drive", _safe(workflow))
 
     def task_path(self, task: str) -> str:
         """The sticky ``merged`` cache of ``task``, named by a hash so no task id is a path step."""

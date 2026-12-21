@@ -133,6 +133,9 @@ ADDED: Tuple[str, ...] = (
     "handoffs",
     "diffcheck",
     "stop_kinds",
+    # T4 PR 2: the fallback policy and the driver.
+    "fallback",
+    "drive",
 )
 
 

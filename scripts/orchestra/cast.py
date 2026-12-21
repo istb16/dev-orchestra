@@ -31,11 +31,18 @@ Resolution (T2 plan, "cast.json: shape and resolution"):
 
 A seat is available when its CLI is installed with no detection error, and a
 reviewer only when its read-only enforcement is held. ``authenticated ==
-"missing"`` is a warning, not a refusal: preflight is T4. When no seat of
+"missing"`` is a warning, not a refusal; ``start``'s :class:`PreflightProbe`
+(T4) makes a provider whose credential is refused unavailable; a seat that
+then moves to a vendor :func:`fallback_allow` does not name refuses the
+cast, as a failed run may not be handed there either. When no seat of
 another vendor is available the correctness seat records ``diversity:
 lost`` with ``only <vendor> is available``, and ``start`` warns. Panel
 trimming (``optimization``), ``callers``, the fix check and seats chosen by
 rule or judge are left out on purpose.
+
+Each seat's ``fallback[]`` (T4) lists where a failed run of it may be handed
+(``fallback.py``): per vendor of :func:`fallback_allow` other than its own,
+the first available seat of the same role, else of the same mode.
 """
 
 from __future__ import annotations
@@ -43,15 +50,25 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from types import MappingProxyType
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import config_v2, home_state, pipeline
 from . import roles as roles_mod
 from . import workspace as ws
 from .config import LoadedConfig
 from .providers import HELD_ENFORCEMENT, get_provider
-from .providers.base import Detection
+from .providers.base import (
+    AUTH_ERROR,
+    AUTH_MISSING,
+    AUTH_REJECTED,
+    FAILURE_AUTH,
+    FAILURE_CRASH,
+    FAILURE_MISSING,
+    AuthProbe,
+    Detection,
+)
 
 SCHEMA = 1
 FILE = "cast.json"
@@ -99,11 +116,13 @@ class Probe:
 
     Built on ``get_provider``; a test replaces :meth:`detect` and
     :meth:`enforcement`. A provider that cannot be loaded is not installed.
+    ``warnings`` is what ``start`` prints before resolving: none here.
     """
 
     def __init__(self) -> None:
         self._detected: Dict[str, Detection] = {}
         self._enforced: Dict[str, str] = {}
+        self.warnings: List[str] = []
 
     def detect(self, provider: str) -> Detection:
         if provider not in self._detected:
@@ -121,6 +140,82 @@ class Probe:
             except Exception as exc:
                 self._enforced[provider] = "error: %s" % exc
         return self._enforced[provider]
+
+    def failure_class(self, provider: str) -> str:
+        """The failure class a seat of ``provider`` was skipped for (``fallbacks.jsonl``)."""
+        if not self.detect(provider).installed:
+            return FAILURE_MISSING
+        return FAILURE_CRASH
+
+
+#: How a provider preflight found refused reads in its detection error; display only.
+PREFLIGHT_PREFIX = "preflight: "
+#: How long each preflight probe may take.
+PREFLIGHT_TIMEOUT = 60
+
+
+class PreflightProbe(Probe):
+    """A :class:`Probe` that also asks each installed provider whether its credential is accepted.
+
+    ``auth_probe()`` runs once per provider in ``providers`` that is
+    installed with no detection error, all in parallel, each within
+    :data:`PREFLIGHT_TIMEOUT` (T4 plan, 2.5). A provider whose credential is
+    ``missing`` or ``rejected`` is then detected unavailable with the reason
+    ``preflight: <status>``, so ``resolve`` skips its seats as it skips an
+    uninstalled one; ``error`` keeps the provider, with a warning.
+    """
+
+    def __init__(self, providers: Sequence[str], timeout: int = PREFLIGHT_TIMEOUT) -> None:
+        super().__init__()
+        names: List[str] = []
+        for name in providers:
+            found = super().detect(name)
+            if name not in names and found.installed and not found.error:
+                names.append(name)
+        self.probed: Dict[str, AuthProbe] = {}
+        if names:
+            with ThreadPoolExecutor(max_workers=min(len(names), 8)) as pool:
+                self.probed = dict(
+                    zip(names, pool.map(lambda name: _auth_probe(name, timeout), names), strict=True)
+                )
+        for name in names:
+            found = self.probed[name]
+            if found.status == AUTH_ERROR:
+                self.warnings.append(
+                    "preflight: %s could not be checked (%s); it is kept"
+                    % (name, found.detail or "no detail")
+                )
+
+    def refused(self, provider: str) -> bool:
+        """Whether the preflight found ``provider``'s credential missing or rejected."""
+        probed = self.probed.get(provider)
+        return probed is not None and probed.status in (AUTH_MISSING, AUTH_REJECTED)
+
+    def failure_class(self, provider: str) -> str:
+        if self.refused(provider):
+            return FAILURE_AUTH
+        return super().failure_class(provider)
+
+    def detect(self, provider: str) -> Detection:
+        found = super().detect(provider)
+        probed = self.probed.get(provider)
+        if probed is None or not self.refused(provider):
+            return found
+        return Detection(
+            True,
+            path=found.path,
+            version=found.version,
+            error="%s%s" % (PREFLIGHT_PREFIX, probed.status),
+            authenticated=found.authenticated,
+            auth_detail=found.auth_detail,
+        )
+
+
+def _auth_probe(name: str, timeout: int) -> AuthProbe:
+    try:
+        return get_provider(name).auth_probe(timeout)
+    except Exception as exc:  # one provider that cannot be probed leaves the others to be
+        return AuthProbe(AUTH_ERROR, "%s: %s" % (type(exc).__name__, exc))
 
 
 def unavailable_reason(seat: config_v2.Seat, probe: Probe) -> str:
@@ -150,6 +245,10 @@ class Resolution(NamedTuple):
     warnings: List[str]
     #: Any entry makes ``start`` exit 2.
     problems: List[str]
+    #: Each seat whose configured provider was unavailable and that sits on another vendor:
+    #: ``stage``, ``seat``, ``from``, ``to``, ``failure_class`` and ``error``, as a
+    #: ``fallbacks.jsonl`` line of phase ``preflight`` records them.
+    replaced: Tuple[Dict[str, Any], ...] = ()
 
 
 def _seat_entry(seat: config_v2.Seat, name: Optional[str]) -> Dict[str, Any]:
@@ -171,15 +270,32 @@ def _stage(role: str, perspectives: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"role": role, "redundancy": {"n": 1, "reason": None, "pick": None}, "perspectives": perspectives}
 
 
-class _Picker:
-    """The available seats of one role, and which of them are taken."""
+#: A seat's identity in the configuration: its role and where it was written.
+SeatKey = Tuple[str, str]
 
-    def __init__(self, seats: Sequence[config_v2.Seat], probe: Probe, skipped: List[str]) -> None:
+
+class _Picker:
+    """The available seats of one role, and which of them are taken.
+
+    With no ``probe`` every seat is available: the seats as the configuration
+    asks for them. Each seat skipped is added to ``skipped`` as text and to
+    ``why`` (when given) under its :data:`SeatKey`.
+    """
+
+    def __init__(
+        self,
+        seats: Sequence[config_v2.Seat],
+        probe: Optional[Probe],
+        skipped: List[str],
+        why: Optional[Dict[SeatKey, str]] = None,
+    ) -> None:
         self.seats: List[config_v2.Seat] = []
         for seat in seats:
-            why = unavailable_reason(seat, probe)
-            if why:
-                skipped.append("%s (%s) skipped: %s" % (seat.role, seat.source, why))
+            reason = unavailable_reason(seat, probe) if probe is not None else ""
+            if reason:
+                skipped.append("%s (%s) skipped: %s" % (seat.role, seat.source, reason))
+                if why is not None:
+                    why[(seat.role, seat.source)] = reason
             else:
                 self.seats.append(seat)
         self.taken: List[int] = []
@@ -201,19 +317,21 @@ class _Picker:
 BORROWS_FROM: Mapping[str, str] = MappingProxyType({"design_review": "code_reviewer"})
 
 
-def _reviewing_stage(
-    stage: str,
-    picker: _Picker,
-    against: Optional[config_v2.Seat],
-    warnings: List[str],
-    problems: List[str],
-    lender: Optional[_Picker] = None,
-) -> Optional[Dict[str, Any]]:
-    role = STAGES[stage]
+class _Reviewers(NamedTuple):
+    """The seats one reviewing stage takes."""
+
+    #: ``(perspective, seat)``, one per ``PERSPECTIVES[stage]``, in run order.
+    seats: List[Tuple[str, config_v2.Seat]]
+    #: True when the correctness seat shares the vendor it should differ from.
+    lost: bool
+
+
+def _choose_reviewers(
+    stage: str, picker: _Picker, other: Optional[str], lender: Optional[_Picker] = None
+) -> Optional[_Reviewers]:
+    """The seats of reviewing ``stage`` whose correctness seat should not be on ``other``; None with none."""
     if not picker.seats:
-        problems.append("%s: no available %s seat" % (stage, role))
         return None
-    other = against.provider if against is not None else None
 
     def general(seat: config_v2.Seat) -> bool:
         return seat.perspective == config_v2.GENERAL_PERSPECTIVE
@@ -231,38 +349,66 @@ def _reviewing_stage(
             lent = lender.first(differs)
         if lent is not None:
             borrowed = lender.take(lent)
-    diversity = "kept"
+    lost = False
     if borrowed is not None:
         correctness_seat = borrowed
     elif found is None:
-        diversity = "lost"
+        lost = True
         found = picker.first(general)
         if found is None:
             found = 0
         correctness_seat = picker.take(found)
     else:
         correctness_seat = picker.take(found)
-    correctness = _seat_entry(correctness_seat, "correctness")
-    vendor: Dict[str, Any] = {"differs_from": DIFFERS_FROM[stage], "diversity": diversity}
-    if diversity == "lost":
-        vendor["note"] = "only %s is available" % correctness_seat.provider
-        warnings.append(
-            "%s: review diversity lost -- %s (the correctness seat shares the %s seat's vendor)"
-            % (stage, vendor["note"], DIFFERS_FROM[stage])
-        )
-    correctness["vendor"] = vendor
-    entries = [correctness]
+    chosen: List[Tuple[str, config_v2.Seat]] = [("correctness", correctness_seat)]
     for name in PERSPECTIVES[stage][1:]:
         preferred = _PREFERRED[name]
         index = picker.first(lambda s, p=preferred: s.perspective == p, untaken=True)
         if index is None:
             index = picker.first(general, untaken=True)
-        seat = picker.take(index) if index is not None else correctness_seat
+        chosen.append((name, picker.take(index) if index is not None else correctness_seat))
+    return _Reviewers(chosen, lost)
+
+
+def _reviewing_stage(stage: str, chosen: _Reviewers, warnings: List[str]) -> Dict[str, Any]:
+    """The cast entry of reviewing ``stage`` for the seats :func:`_choose_reviewers` chose."""
+    entries: List[Dict[str, Any]] = []
+    for name, seat in chosen.seats:
         entry = _seat_entry(seat, name)
+        if name == "correctness":
+            vendor: Dict[str, Any] = {
+                "differs_from": DIFFERS_FROM[stage],
+                "diversity": "lost" if chosen.lost else "kept",
+            }
+            if chosen.lost:
+                vendor["note"] = "only %s is available" % seat.provider
+                warnings.append(
+                    "%s: review diversity lost -- %s (the correctness seat shares the %s seat's vendor)"
+                    % (stage, vendor["note"], DIFFERS_FROM[stage])
+                )
+            entry["vendor"] = vendor
         if name == "tests":
             entry["when"] = "code-changes"
         entries.append(entry)
-    return _stage(role, entries)
+    return _stage(STAGES[stage], entries)
+
+
+def _replacement(
+    stage: str, name: str, asked: config_v2.Seat, sat: config_v2.Seat, why: Dict[SeatKey, str], probe: Probe
+) -> Optional[Dict[str, Any]]:
+    """The ``replaced`` entry for a seat the configuration asked ``asked`` for and ``sat`` took;
+    None when ``asked`` was available or ``sat`` is on its vendor."""
+    reason = why.get((asked.role, asked.source))
+    if not reason or asked.provider == sat.provider:
+        return None
+    return {
+        "stage": stage,
+        "seat": name,
+        "from": {"provider": asked.provider, "model": dict(asked.model) if asked.model else None},
+        "to": {"provider": sat.provider, "model": dict(sat.model) if sat.model else None},
+        "failure_class": probe.failure_class(asked.provider),
+        "error": reason,
+    }
 
 
 def resolve(loaded: LoadedConfig, workflow: str, probe: Optional[Probe] = None) -> Resolution:
@@ -271,6 +417,14 @@ def resolve(loaded: LoadedConfig, workflow: str, probe: Optional[Probe] = None) 
     Every seat problem ``config_v2.seats`` reports for a role the cast uses
     is a problem; so is a stage with no available seat. Starts no CLI beyond
     what ``Provider.detect`` and ``read_only_enforcement`` read.
+
+    ``replaced`` pairs each seat with the one the configuration asks for --
+    the same choice with every seat available -- by stage and perspective. A
+    seat moved to another vendor, whatever made its own unavailable
+    (``auth``, ``missing``, ``crash``), is a problem when ``fallback_allow``
+    does not name that vendor and no seat of the configured cast is already
+    on it: the allowlist is what decides where code goes when a provider
+    fails, and a vendor the configured cast seats already receives the code.
     """
     probe = probe or Probe()
     view = config_v2.seats(loaded)
@@ -278,26 +432,65 @@ def resolve(loaded: LoadedConfig, workflow: str, probe: Optional[Probe] = None) 
     problems = [p for p in view.problems if p.split(" (", 1)[0] in used]
     warnings: List[str] = []
     skipped: List[str] = []
+    why: Dict[SeatKey, str] = {}
     stages: Dict[str, Any] = {}
     chosen: Dict[str, config_v2.Seat] = {}
+    asked: Dict[str, config_v2.Seat] = {}
+    #: (stage, seat name, the seat asked for, the seat that sits).
+    pairs: List[Tuple[str, str, config_v2.Seat, config_v2.Seat]] = []
     for stage, role in STAGES.items():
         if stage in PERSPECTIVES:
             continue
-        picker = _Picker(view.of(role), probe, skipped)
+        configured = view.of(role)
+        picker = _Picker(configured, probe, skipped, why)
         if not picker.seats:
             problems.append("%s: no available %s seat" % (stage, role))
             continue
         seat = picker.take(0)
         chosen[stage] = seat
+        asked[stage] = configured[0]
+        pairs.append((stage, role, configured[0], seat))
         stages[stage] = _stage(role, [_seat_entry(seat, None)])
     for stage in PERSPECTIVES:
-        picker = _Picker(view.of(STAGES[stage]), probe, skipped)
+        role = STAGES[stage]
         lends = BORROWS_FROM.get(stage)
-        # Its own skips are the lending stage's to report.
-        lender = _Picker(view.of(lends), probe, []) if lends else None
-        built = _reviewing_stage(stage, picker, chosen.get(DIFFERS_FROM[stage]), warnings, problems, lender)
-        if built is not None:
-            stages[stage] = built
+        against = chosen.get(DIFFERS_FROM[stage])
+        found = _choose_reviewers(
+            stage,
+            _Picker(view.of(role), probe, skipped, why),
+            against.provider if against is not None else None,
+            # Its own skips are the lending stage's to report.
+            _Picker(view.of(lends), probe, [], why) if lends else None,
+        )
+        if found is None:
+            problems.append("%s: no available %s seat" % (stage, role))
+            continue
+        stages[stage] = _reviewing_stage(stage, found, warnings)
+        wanted_against = asked.get(DIFFERS_FROM[stage])
+        wanted = _choose_reviewers(
+            stage,
+            _Picker(view.of(role), None, []),
+            wanted_against.provider if wanted_against is not None else None,
+            _Picker(view.of(lends), None, []) if lends else None,
+        )
+        if wanted is not None:
+            for (name, seat), (_, want) in zip(found.seats, wanted.seats, strict=True):
+                pairs.append((stage, name, want, seat))
+    allow = fallback_allow(loaded)
+    #: Every vendor the configured cast itself sends code to.
+    configured_vendors = {want.provider for _, _, want, _ in pairs}
+    replaced: List[Dict[str, Any]] = []
+    for stage, name, want, seat in pairs:
+        entry = _replacement(stage, name, want, seat, why, probe)
+        if entry is None:
+            continue
+        replaced.append(entry)
+        if seat.provider not in allow and seat.provider not in configured_vendors:
+            problems.append(
+                "%s %s: %s is unavailable (%s); the seat would move to %s, "
+                "which providers.fallback_allow does not allow"
+                % (stage, name, want.provider, entry["error"], seat.provider)
+            )
     for stage in STAGES:
         for entry in (stages.get(stage) or {}).get("perspectives") or []:
             detection = probe.detect(str(entry["provider"]))
@@ -308,6 +501,9 @@ def resolve(loaded: LoadedConfig, workflow: str, probe: Optional[Probe] = None) 
                 )
     if problems:
         problems.extend(skipped)
+    for stage in stages:
+        for entry in stages[stage]["perspectives"]:
+            entry["fallback"] = _fallbacks(view, probe, STAGES[stage], str(entry["provider"]), allow)
     cast = {
         "schema": SCHEMA,
         "workflow": workflow,
@@ -321,17 +517,124 @@ def resolve(loaded: LoadedConfig, workflow: str, probe: Optional[Probe] = None) 
         "cuts": [],
         "stages": {stage: stages[stage] for stage in STAGES if stage in stages},
     }
-    return Resolution(cast, warnings, problems)
+    return Resolution(cast, warnings, problems, tuple(replaced))
 
 
-def diversity_notes(cast: Dict[str, Any]) -> List[str]:
-    """One line per correctness seat that lost review diversity, for ``status`` and ``accept``."""
+def fallback_allow(loaded: LoadedConfig) -> List[str]:
+    """The vendors a failed run may be handed to: ``providers.fallback_allow``, global config only.
+
+    Unset, it is every vendor the configuration seats in a role the cast
+    seats (design 8.1), in the order they are first named: a role no stage
+    runs (a judge, the orchestrator's) hands no code anywhere, so the vendor
+    its built-in default names is not one. A project file's value never
+    reaches ``loaded.data`` (``config_trust.GLOBAL_ONLY_KEYS``).
+    """
+    block = loaded.data.get("providers")
+    given = block.get("fallback_allow") if isinstance(block, dict) else None
+    if isinstance(given, list):
+        names = [str(name) for name in given if isinstance(name, str) and name]
+    else:
+        roles = _cast_roles()
+        seated = config_v2.seats(loaded).seats
+        names = [seat.provider for seat in seated if seat.provider and seat.role in roles]
+    return list(dict.fromkeys(names))
+
+
+def _cast_roles() -> Set[str]:
+    """Every role a stage of the cast may seat, a borrowed panel's included."""
+    return set(STAGES.values()) | set(BORROWS_FROM.values())
+
+
+def preflight_enabled(loaded: LoadedConfig) -> bool:
+    """``providers.preflight`` (global config only): whether ``start`` probes credentials first."""
+    block = loaded.data.get("providers")
+    return not (isinstance(block, dict) and block.get("preflight") is False)
+
+
+def preflight_probe(loaded: LoadedConfig, timeout: int = PREFLIGHT_TIMEOUT) -> PreflightProbe:
+    """A :class:`PreflightProbe` of every provider a stage of the cast could seat."""
+    view = config_v2.seats(loaded)
+    roles = _cast_roles()
+    return PreflightProbe([seat.provider for seat in view.seats if seat.role in roles], timeout)
+
+
+def allowlist_line(loaded: LoadedConfig) -> str:
+    """What ``start`` prints about where code may go on a failure (:func:`allowlist_text`)."""
+    return allowlist_text(fallback_allow(loaded))
+
+
+def allowlist_text(allow: Sequence[str]) -> str:
+    """What ``start`` and ``status`` print about where code may go on a failure."""
+    if not allow:
+        return "code may be sent to: no provider on failure (providers.fallback_allow is empty)"
+    return "code may be sent to: %s on failure" % ", ".join(allow)
+
+
+def _fallbacks(
+    view: config_v2.SeatView, probe: Probe, role: str, provider: str, allow: Sequence[str]
+) -> List[Dict[str, Any]]:
+    """A seat's ``fallback[]`` (T4 plan, 2.2): per allowed vendor other than its own, in allow order,
+    the first available seat of the same role on it, else the first of the same mode.
+
+    A writing role's candidate also passes ``writing_seat_problems`` with no
+    options (a fallback run carries none); a reading role's is held to reading
+    (``unavailable_reason``). A seat the configuration refuses is never one.
+    """
+    row = roles_mod.role(role)
+    found: List[Dict[str, Any]] = []
+    for vendor in allow:
+        if vendor == provider:
+            continue
+        pick: Optional[config_v2.Seat] = None
+        for same_role in (True, False):
+            for seat in view.seats:
+                if seat.provider != vendor or (seat.role == role) != same_role:
+                    continue
+                if not same_role and roles_mod.role(seat.role).mode != row.mode:
+                    continue
+                if view.is_refused(seat):
+                    continue
+                if unavailable_reason(seat._replace(role=role), probe):
+                    continue
+                if row.writes and config_v2.writing_seat_problems(role, vendor, {}):
+                    continue
+                pick = seat
+                break
+            if pick is not None:
+                break
+        if pick is not None:
+            found.append(
+                {"provider": vendor, "model": dict(pick.model) if pick.model else None, "from": pick.source}
+            )
+    return found
+
+
+def diversity_notes(cast: Dict[str, Any], workspace: Optional[ws.Workspace] = None) -> List[str]:
+    """One line per correctness seat that lost review diversity, for ``status`` and ``accept``.
+
+    With ``workspace``, also one per ``fallbacks.jsonl`` line whose switch
+    left every review seat on the writing seat's vendor (``diversity: lost``).
+    """
     notes = []
     for stage in PERSPECTIVES:
         for entry in _perspectives(cast, stage):
             vendor = entry.get("vendor")
             if isinstance(vendor, dict) and vendor.get("diversity") == "lost":
                 notes.append("%s %s: diversity lost (%s)" % (stage, entry.get("name"), vendor.get("note")))
+    if workspace is not None:
+        for line in ws.read_jsonl(workspace.fallbacks_path):
+            if line.get("diversity") != "lost":
+                continue
+            to = line.get("to") if isinstance(line.get("to"), dict) else {}
+            notes.append(
+                "%s %s: diversity lost after a fallback to %s (%s)"
+                % (
+                    line.get("stage"),
+                    line.get("seat"),
+                    (to or {}).get("provider"),
+                    line.get("phase") or "run",
+                )
+            )
     return notes
 
 
@@ -505,7 +808,7 @@ def reviewer_of(stage: str, seat: Dict[str, Any]) -> Dict[str, Any]:
 
     ``id`` is ``<provider>-<perspective>``; ``role`` is the perspective's
     prompt guidance; ``seat_role`` the stage's ``ROLES`` row, which the run is
-    launched as.
+    launched as; ``fallback`` the seat's ``fallback[]`` (``fallback.py``).
     """
     name = str(seat.get("name") or "")
     return {
@@ -516,4 +819,5 @@ def reviewer_of(stage: str, seat: Dict[str, Any]) -> Dict[str, Any]:
         "role": PERSPECTIVE_GUIDANCE.get(name, "general"),
         "seat_role": STAGES[stage],
         "perspective": name,
+        "fallback": [dict(entry) for entry in seat.get("fallback") or [] if isinstance(entry, dict)],
     }

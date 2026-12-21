@@ -835,7 +835,12 @@ class TestStart(CliCase):
             code, out, err = run_cli("start", "--request", "-", "--json")
         self.assertEqual(code, 0, out + err)
         data = json.loads(out)
-        self.assertEqual(set(data), {"workflow", "cast", "digests", "warnings", "seats", "task"})
+        self.assertEqual(
+            set(data),
+            {"workflow", "cast", "digests", "warnings", "seats", "task", "fallback_allow", "replaced"},
+        )
+        # T4: every seat is on mock, so mock is the only vendor and no seat was replaced.
+        self.assertEqual((data["fallback_allow"], data["replaced"]), (["mock"], []))
         self.assertEqual(data["task"]["task"], "workflow:" + self.workspace().workflow)
         self.assertEqual(data["workflow"], self.workspace().workflow)
         self.assertEqual(set(data["digests"]), {"cast.json", "test-commands.json"})

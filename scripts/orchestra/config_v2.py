@@ -38,7 +38,7 @@ Importing this module loads the provider registry, as ``config_policy`` does.
 from __future__ import annotations
 
 from types import MappingProxyType
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from . import roles as roles_mod
 from .config import ROLES_KEY, STRICT_READ_ONLY_BLOCKS, STRICT_V2_ROLES, LoadedConfig
@@ -105,6 +105,12 @@ class SeatView(NamedTuple):
     seats: Tuple[Seat, ...]
     #: ``<role> (<source>): <why>``, one per refusal.
     problems: Tuple[str, ...]
+    #: ``(role, source)`` of every seat refused: what code tests membership on, not ``problems``' text.
+    refused: FrozenSet[Tuple[str, str]] = frozenset()
+
+    def is_refused(self, seat: Seat) -> bool:
+        """Whether the configuration refuses ``seat`` (one ``problems`` entry or more names it)."""
+        return (seat.role, seat.source) in self.refused
 
     def of(self, role: str) -> List[Seat]:
         """The seats of ``role``, in order; several for a reviewer role."""
@@ -211,6 +217,7 @@ def seats(loaded: LoadedConfig) -> SeatView:
     1.x block is not set)."""
     found: List[Seat] = []
     problems: List[str] = []
+    refused_seats: Set[Tuple[str, str]] = set()
     refused = project_raw_arg_refusals(loaded)
     write_refused = project_write_refusals(loaded)
     by_panel = {panel: reviewer_raw_arg_refusals(loaded, panel) for panel in ("code", "design")}
@@ -228,4 +235,6 @@ def seats(loaded: LoadedConfig) -> SeatView:
                 by_id = by_panel.get(REVIEWER_PANELS.get(role, ""), {})
                 why = _reading_problems(seat, refused, by_id)
             problems.extend("%s (%s): %s" % (role, seat.source, message) for message in why)
-    return SeatView(tuple(found), tuple(problems))
+            if why:
+                refused_seats.add((role, seat.source))
+    return SeatView(tuple(found), tuple(problems), frozenset(refused_seats))
