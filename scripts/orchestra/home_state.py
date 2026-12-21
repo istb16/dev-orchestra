@@ -46,34 +46,18 @@ import os
 import time
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import config_paths, execution_tree, verified
+from . import config_paths, execution_tree, stop_kinds, verified
 from . import workspace as ws
 from .providers.base import writable_roots
 
 SCHEMA = 1
 
-#: The kinds ``changeset.classify`` finds in a change set, in the order it looks
-#: for them (T4 plan, 1.2). Owned here, with the rest of the stop vocabulary;
-#: ``changeset`` imports it.
-CHANGESET_KINDS: Tuple[str, ...] = (
-    "unreadable",
-    "git-dir",
-    "outside-repo",
-    "protected",
-    "symlink",
-    "rename",
-    "delete",
-    "mode",
-    "outside-plan",
-)
-
 #: The stop ``stages_build.fix`` records when a rollback could not restore every
-#: file (T4 plan, 1.5); never a change-set kind.
-PARTIAL_APPLY = "partial-apply"
+#: file (``stop_kinds``, the leaf that owns the stop vocabulary).
+PARTIAL_APPLY = stop_kinds.PARTIAL_APPLY
 
-#: The kinds a scope stop records: T2's three found before the change set
-#: (section 4a), then the change set's own, then the fix's apply-back stop.
-STOP_KINDS: Tuple[str, ...] = ("ref", "workflow", "survivor", *CHANGESET_KINDS, PARTIAL_APPLY)
+#: The kinds a scope stop records (``stop_kinds.STOP_KINDS``).
+STOP_KINDS: Tuple[str, ...] = stop_kinds.STOP_KINDS
 
 #: Kinds an earlier version recorded, which ``read_stop`` and ``status`` still
 #: read and :func:`record_stop` no longer writes: T2's ``denied``.

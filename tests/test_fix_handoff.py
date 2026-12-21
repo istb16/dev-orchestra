@@ -22,7 +22,7 @@ from orchestra import (
     handoffs,
     home_state,
     interventions,
-    prompts,
+    plan_text,
     review_consolidation,
     stages_build,
 )
@@ -138,6 +138,28 @@ class ApplyBackFilter(HandoffCase):
         self.assertFalse(os.path.exists(os.path.join(self.project, "extra.py")))
         (entry,) = self.exceeded()["rejected"]
         self.assertEqual((entry["path"], entry["kind"], entry["base_blob"]), ("extra.py", "add", None))
+
+    def test_a_rejected_name_with_glob_characters_leaves_out_only_itself(self):
+        """F4: ``[x].py`` rejected, ``x.py`` and ``lib.py`` allowed: read as a pattern, the rejected name
+        would leave ``x.py`` unapplied. Recorded, its diffstat read and its content kept, by its own name."""
+        commands = [list(c) for c in self.COMMANDS]
+        self.configure(tests={"commands": commands}, fix={"keep_rejected_content": True})
+        self.accepted(triage_scope=["lib.py", "x.py"])
+        self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "x.py": "x = 1\n", "[x].py": "rejected = 1\n"})
+        code, out, err = self.fix()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual((self.text("lib.py"), self.text("x.py")), ("RETRIES = 5\n", "x = 1\n"))
+        self.assertFalse(os.path.exists(os.path.join(self.project, "[x].py")))
+        event = self.events("review_fixer")[-1]
+        self.assertEqual(sorted(event["changed"]), ["lib.py", "x.py"])
+        self.assertEqual(event["scope_exceeded"]["paths"], ["[x].py"])
+        (entry,) = self.exceeded()["rejected"]
+        self.assertEqual((entry["path"], entry["kind"], entry["diffstat"]), ("[x].py", "add", "+1 -0"))
+        saved = ws.read_text(os.path.join(self.project, *entry["saved"].split("/")))
+        self.assertEqual(saved, "rejected = 1\n")
+        diff = ws.read_text(os.path.join(self.project, *entry["saved"].split("/")) + ".diff")
+        self.assertIn("+rejected = 1", diff)
+        self.assertNotIn("x = 1", diff)
 
     def test_scope_glob_and_dir(self):
         """T-A5: ``--scope src/*.py docs/`` allows by glob and by directory, and nothing else."""
@@ -324,7 +346,7 @@ class FixBrief(HandoffCase):
         self.accepted(triage="needs-triage", triage_note="")
         code, out, err = run_cli("triage", "F1", "--status", "accepted", "--note", JAPANESE_NOTE)
         self.assertEqual(code, 0, out + err)
-        self.assertEqual(prompts.fence_for(JAPANESE_NOTE), "````")
+        self.assertEqual(plan_text.fence_for(JAPANESE_NOTE), "````")
         self.assertEqual(self.fix()[0], 0)
         expected = ("````text\n" + JAPANESE_NOTE + "\n````").encode("utf-8")
         self.assertIn(expected, self.brief_bytes())
@@ -426,7 +448,7 @@ class FixBrief(HandoffCase):
         self.write("src/deep/app.py", "x\n")
         self.commit_all("deep")
         known = units_mod.known_files(self.project)
-        for cited in ("*", "src/", "src/*.py", "src", "lib`.py"):
+        for cited in ("*", "src/", "src/*.py", "src", "lib`.py", "a\nb.py", "a\x1bb.py", "lib.py\x07"):
             with self.subTest(cited=cited):
                 self.assertEqual(handoffs.cited_path(cited, known), "")
                 self.assertEqual(handoffs.finding_allowed({"file": cited}, known), ([], ""))
@@ -444,6 +466,29 @@ class FixBrief(HandoffCase):
         )
         self.assertEqual(found.allowed.entries(), ["lib.py"])
 
+    def test_a_known_file_found_by_its_suffix_is_checked_too(self):
+        """F1: ``app.py`` resolving to the one known ``src/[ab]/app.py`` would allow a pattern: refused."""
+        for known in (
+            ["src/[ab]/app.py", "lib.py"],
+            ["src/a*/app.py"],
+            ["src/a`b/app.py"],
+            ["src/a\x1b/app.py"],
+        ):
+            with self.subTest(known=known):
+                self.assertEqual(handoffs.cited_path("app.py", known), "")
+                self.assertEqual(handoffs.finding_allowed({"file": "app.py"}, known), ([], ""))
+        data = {"iteration": 1, "findings": [self.accepted(file="app.py")]}
+        brief = handoffs.fix_brief(self.workspace(), data, ["src/[ab]/app.py"])
+        self.assertTrue(brief.allowed.empty())
+        self.assertTrue(any("--scope" in problem for problem in brief.problems), brief.problems)
+        # A plain known file is still found by its suffix.
+        self.assertEqual(handoffs.cited_path("app.py", ["src/ab/app.py"]), "src/ab/app.py")
+        # With --scope the human may name the file itself.
+        allowed = handoffs.finding_allowed(
+            {"file": "app.py", "triage_scope": ["src/[ab]/app.py"]}, ["src/[ab]/app.py"]
+        )
+        self.assertEqual(allowed, (["src/[ab]/app.py"], "--scope"))
+
     def test_reviewer_text_is_kept_out_of_the_human_decisions(self):
         """F9: the reviewer's fields go fenced into ``reviewed``; ``decisions`` holds the human's words
         only."""
@@ -458,6 +503,42 @@ class FixBrief(HandoffCase):
         self.assertIn(handoffs.fenced(finding["problem"]), brief.reviewed)
         # In the written brief too, the reviewer's text is fenced: it opens no section.
         self.assertNotIn("\n## Human decisions\n", brief.text.replace(handoffs.fenced(evidence), ""))
+
+    def test_event_notes_print_model_and_repository_text_plainly(self):
+        """F10: an escape sequence or a line break in a ``## Conflicts`` body, a unit, a time or a rejected
+        path cannot reach the terminal as itself."""
+        bad = "\x1b[2J"
+        state = {
+            "events": [
+                {
+                    "stage": "implementer",
+                    "unit": "u%s\n1" % bad,
+                    "at": "now%s" % bad,
+                    handoffs.REPORT_CONFLICTS: "first %s line\r\nsecond\x07 line\n" % bad,
+                },
+                {
+                    "stage": "review_fixer",
+                    "scope_exceeded": {"file": "f%s\n.json" % bad, "paths": ["a%s.py" % bad, "b\nc.py"]},
+                },
+            ]
+        }
+        lines = handoffs.event_notes(state)
+        self.assertEqual(len(lines), 4, lines)
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertFalse(any(ord(char) < 0x20 or ord(char) == 0x7F for char in line), repr(line))
+        self.assertIn("\\x1b[2J", lines[1])
+        self.assertIn("b\\x0ac.py", lines[3])
+
+    @unittest.skipIf(sys.platform == "win32", "Windows file names cannot hold control characters")
+    def test_the_fix_names_a_rejected_path_plainly(self):
+        """F10: the fix's "outside the allowed set" line escapes a control character in a rejected name."""
+        self.accepted()
+        self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "bad\x1b[2J\nname.py": "x = 1\n"})
+        code, out, err = self.fix()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("outside the allowed set, not applied: bad\\x1b[2J\\x0aname.py", err)
+        self.assertNotIn("\x1b", out + err)
 
     def test_saved_names_do_not_collide(self):
         """F17: paths the readable part folds together keep apart by their hash."""

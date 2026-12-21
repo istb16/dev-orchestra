@@ -11,7 +11,7 @@ from unittest import mock
 from helpers import IsolatedCase, has_git, make_dir_link, mock_writing
 from test_stages_build import PLAN, ImplementCase
 
-from orchestra import changeset, home_state
+from orchestra import changeset, home_state, stop_kinds
 from orchestra import workspace as ws
 
 FILES = {"lib.py": "a = 1\n", "app.py": "b = 1\n", "run.sh": "echo hi\n"}
@@ -243,6 +243,55 @@ class TestStopKinds(unittest.TestCase):
         self.assertNotIn("denied", home_state.STOP_KINDS)
         # ``partial-apply`` is the fix's stop: ``classify`` never returns it.
         self.assertNotIn(home_state.PARTIAL_APPLY, changeset.KINDS)
+
+    def test_the_vocabulary_lives_in_a_leaf(self):
+        """F5: ``changeset`` and ``home_state`` both read ``stop_kinds``, which imports nothing of the
+        package."""
+        self.assertIs(changeset.KINDS, stop_kinds.CHANGESET_KINDS)
+        self.assertIs(home_state.STOP_KINDS, stop_kinds.STOP_KINDS)
+        self.assertEqual(home_state.PARTIAL_APPLY, stop_kinds.PARTIAL_APPLY)
+        with open(stop_kinds.__file__, encoding="utf-8") as handle:
+            self.assertNotIn("from .", handle.read())
+
+
+class TestLiteralExcludes(ClassifyCase):
+    def test_a_literal_exclude_leaves_out_only_its_own_name(self):
+        """F4: ``a[1].py`` left out as written; read as a glob it would leave out ``a1.py`` instead."""
+        self.write("a[1].py", "x = 1\n")
+        self.write("a1.py", "y = 1\n")
+        after = self.tree()
+        raw = changeset.units_merge.raw_changes(self.project, self.base, after, [], ["a[1].py"])
+        self.assertEqual([change[0] for change in raw], ["a1.py"])
+        both = changeset.units_merge.raw_changes(self.project, self.base, after, [])
+        self.assertEqual(sorted(change[0] for change in both), ["a1.py", "a[1].py"])
+
+
+class TestInsideRoot(unittest.TestCase):
+    """F8: ``ws.inside_root``, the boundary the protected set, its baseline walk and the guard share."""
+
+    def setUp(self) -> None:
+        self.root = os.path.abspath(os.path.join("some", "root"))
+
+    def test_the_root_itself_is_not_inside(self):
+        self.assertEqual(ws.inside_root(self.root, self.root), "")
+        self.assertEqual(ws.inside_root(self.root + os.sep, self.root), "")
+
+    def test_a_path_below_is_inside_with_slashes(self):
+        self.assertEqual(ws.inside_root(os.path.join(self.root, "a", "b.py"), self.root), "a/b.py")
+
+    def test_a_name_starting_with_two_dots_is_inside(self):
+        self.assertEqual(ws.inside_root(os.path.join(self.root, "..foo", "x"), self.root), "..foo/x")
+        self.assertEqual(ws.inside_root(os.path.join(self.root, "..", "x"), self.root), "")
+
+    def test_the_parent_and_a_sibling_are_outside(self):
+        self.assertEqual(ws.inside_root(os.path.dirname(self.root), self.root), "")
+        self.assertEqual(ws.inside_root(self.root + "x", self.root), "")
+
+    @unittest.skipUnless(sys.platform == "win32", "drives are Windows only")
+    def test_another_drive_is_outside(self):
+        drive = os.path.splitdrive(self.root)[0].upper()
+        other = "Q:" if drive != "Q:" else "R:"
+        self.assertEqual(ws.inside_root(other + "\\x\\y.py", self.root), "")
 
 
 if __name__ == "__main__":

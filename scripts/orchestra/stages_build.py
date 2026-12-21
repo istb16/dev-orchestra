@@ -526,7 +526,13 @@ def fixer_prompt(ctx: Context, brief: handoffs.Brief) -> str:
 
 
 def _launcher(
-    ctx: Context, seat: Dict[str, Any], provider: Provider, role: str, prompt: str, cwd: str
+    ctx: Context,
+    seat: Dict[str, Any],
+    provider: Provider,
+    role: str,
+    prompt: str,
+    cwd: str,
+    links: Sequence[str] = (),
 ) -> Callable[[], List[RunResult]]:
     """The run :func:`stage_runner.guarded` makes: the seat on the whole ``prompt``, with its deadlines.
 
@@ -536,6 +542,8 @@ def _launcher(
     which carries the first run's whole prompt beside its report. The
     reminder may only reprint the report: when the tree it leaves differs
     from the one before it, it is failed (:data:`REMINDER_CHANGED_TREE`).
+    Both trees are taken as the guard takes its own (``stage_runner.run_tree``
+    with the run's ``links``), so the two agree on what the tree is.
     Returns the runs, one or two.
     """
     timeout = config_mod.run_timeout(ctx.loaded, _TIMEOUT_ROLE[role]).seconds
@@ -557,9 +565,9 @@ def _launcher(
         first = run(prompt)
         if not first.ok or prompts.conflicts_section(first.stdout) is not None:
             return [first]
-        before = ws.write_tree(cwd)
+        before = stage_runner.run_tree(ctx.workspace, cwd, links).tree
         second = run(prompts.reminder_prompt(role, prompt, first.stdout))
-        after = ws.write_tree(cwd)
+        after = stage_runner.run_tree(ctx.workspace, cwd, links).tree
         if second.ok and (not before or before != after):
             # The reminder only rewrites the report: a run that changed the tree, or
             # a tree that could not be read to tell, is failed.
@@ -1258,7 +1266,7 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
     except instructions.InstructionsError as exc:
         err("not running unit %s: %s" % (unit, exc))
         return ended({"status": "refused", "error": str(exc)}, EXIT_REFUSED)
-    launch = _launcher(ctx, seat, provider, "implementer", prompt, cwd)
+    launch = _launcher(ctx, seat, provider, "implementer", prompt, cwd, links)
     try:
         found = stage_runner.guarded(
             workspace,
@@ -1342,7 +1350,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
     if spent is not None:
         worktrees.remove(workspace.root, made, name)
         return spent
-    launch = _launcher(ctx, seat, provider, "fixer", prompt, tree)
+    launch = _launcher(ctx, seat, provider, "fixer", prompt, tree, links)
     try:
         found = stage_runner.guarded(
             workspace,

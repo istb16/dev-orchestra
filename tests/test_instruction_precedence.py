@@ -176,6 +176,23 @@ class TaskStartInstructions(FrozenCase):
         (source,) = role["sources"]
         self.assertEqual(source["sha256"], hashlib.sha256(role["text"].encode("utf-8")).hexdigest())
 
+    def test_each_source_is_read_once_when_frozen(self):
+        """F11: a file that reads differently each time is read once; its digest is of the text frozen."""
+        reads: List[str] = []
+
+        def changing(root: str, relative: str) -> "tuple[str, str]":
+            reads.append(relative)
+            return "read number %d" % len(reads), ""
+
+        loaded = config_mod.load(self.project)
+        with mock.patch.object(instructions, "_read", side_effect=changing):
+            instructions.write_frozen(self.workspace(), loaded, "")
+        self.assertEqual(reads, ["docs/rules.md"])
+        role = self.frozen_data()["roles"]["implementer"]
+        self.assertEqual(role["text"], "read number 1")
+        (source,) = role["sources"]
+        self.assertEqual(source["sha256"], hashlib.sha256(b"read number 1").hexdigest())
+
     def test_writing_prompt_order(self):
         """T-S4: preamble < human decisions < instructions < plan < request."""
         self.approve()

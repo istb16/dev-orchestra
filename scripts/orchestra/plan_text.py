@@ -57,6 +57,21 @@ def fenced_lines(lines: Iterable[str]) -> Iterator[FencedLine]:
             yield FencedLine(index, line, OUTSIDE, "")
 
 
+def fence_for(text: str) -> str:
+    """A backtick fence longer than any run of backticks in ``text``: the one owner of the rule.
+
+    Whatever is quoted into a prompt -- a diff, a plan, the request, a symbol,
+    a reviewer's or a human's text -- may hold a fence of its own, as a diff's
+    unchanged line in a Markdown file does after its one leading space. A
+    fixed three would close there, and what follows would read as the
+    prompt's own instructions. Any run is counted, not only one opening a
+    line, so no indentation can close it; a ``~~~`` line never closes a
+    backtick fence.
+    """
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
 def heading_title(text: str) -> str:
     """A heading's title from ``HEADING_TEXT_RE``'s second group, closing hashes dropped."""
     title = text.strip()

@@ -29,7 +29,6 @@ capabilities alone cannot tell a plan from a review.
 
 from __future__ import annotations
 
-import re
 from types import MappingProxyType
 from typing import List, Mapping, Optional
 
@@ -194,15 +193,10 @@ def writing_prompt(
     return "\n\n".join(parts) + "\n"
 
 
-def fence_for(text: str) -> str:
-    """The fence for ``text``: ``max(3, longest backtick run + 1)`` backticks."""
-    runs = [len(run) for run in re.findall(r"`+", text)]
-    return "`" * max(3, (max(runs) + 1) if runs else 3)
-
-
 def fenced(text: str) -> str:
-    """``text`` in a ``text`` fence: the fence, ``text``, ``\\n``, the closing fence; ``text`` kept as is."""
-    fence = fence_for(text)
+    """``text`` in a ``text`` fence (``plan_text.fence_for``): the fence, ``text``, ``\\n``, the closing
+    fence; ``text`` kept as is."""
+    fence = plan_text.fence_for(text)
     return "%stext\n%s\n%s" % (fence, text, fence)
 
 

@@ -132,6 +132,7 @@ ADDED: Tuple[str, ...] = (
     "changeset",
     "handoffs",
     "diffcheck",
+    "stop_kinds",
 )
 
 

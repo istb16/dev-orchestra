@@ -554,6 +554,20 @@ def _survivors(value: Any) -> List[str]:
     return found
 
 
+def run_excludes(workspace: ws.Workspace, links: Sequence[str]) -> Tuple[str, ...]:
+    """What a guarded run's tree leaves out: the workspace container and the run's ``links``."""
+    return tuple(worktrees.excludes(workspace, links))
+
+
+def run_tree(workspace: ws.Workspace, cwd: str, links: Sequence[str]) -> ws.WrittenTree:
+    """The tree of ``cwd`` as the guard takes it (:func:`run_excludes`); ``tree`` "" when unreadable.
+
+    Whatever else takes a tree inside a guarded window (the conflicts
+    reminder) uses this, so it and the guard agree on what the tree is.
+    """
+    return ws.write_tree_or_error(cwd, run_excludes(workspace, links))
+
+
 def _capture(
     workspace: ws.Workspace,
     cwd: str,
@@ -569,7 +583,7 @@ def _capture(
     refs = push_guard.RefState.capture(cwd)
     if refs.error:
         raise GuardError("the run's directory cannot be guarded: %s" % refs.error)
-    excludes = tuple(worktrees.excludes(workspace, links))
+    excludes = run_excludes(workspace, links)
     written = ws.write_tree_or_error(cwd, excludes)
     if not written.tree:
         raise GuardError("the working tree could not be recorded before the run: %s" % written.error)

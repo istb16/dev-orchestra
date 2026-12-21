@@ -95,7 +95,8 @@ def cited_path(value: Any, known: Optional[Sequence[str]]) -> str:
     control character refused (only ``--scope`` allows more than one file); a
     path that is not a known file but the suffix of exactly one is that one;
     on a case-folding filesystem only, the one known file equal to it
-    case-insensitively.
+    case-insensitively. A file so found is refused as the cited path would
+    be (:func:`_single_file`): a known ``src/[ab]/app.py`` is a pattern too.
     """
     path = _LOCATION_RE.sub("", normalise_path(str(value or "")))
     files = list(known or [])
@@ -112,6 +113,11 @@ def cited_path(value: Any, known: Optional[Sequence[str]]) -> str:
         return path
     if any(f.startswith(path + "/") for f in files):
         return ""
+    return _single_file(_resolved(path, files))
+
+
+def _resolved(path: str, files: Sequence[str]) -> str:
+    """``path`` resolved against the known ``files``: by a unique suffix, or case-insensitively."""
     suffixed = [f for f in files if f.endswith("/" + path)]
     if len(suffixed) == 1:
         return suffixed[0]
@@ -120,6 +126,17 @@ def cited_path(value: Any, known: Optional[Sequence[str]]) -> str:
         if len(folded) == 1:
             return folded[0]
     return path if not suffixed else ""
+
+
+def _single_file(path: str) -> str:
+    """``path`` when it names one file only; "" for a glob or anything the brief's line cannot carry.
+
+    A known file found by its suffix or its case can itself hold glob
+    characters (``src/[ab]/app.py``): allowed, it would be a pattern.
+    """
+    if not path or units_mod.is_glob(path) or plain(path) != path or "`" in path:
+        return ""
+    return path
 
 
 #: The reviewer's fields the brief carries, each fenced, in this order.

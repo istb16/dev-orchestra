@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import os
+import tempfile
 import unittest
 from typing import Any, Callable, Dict, List, Optional
 from unittest import mock
@@ -11,10 +12,11 @@ from unittest import mock
 from helpers import mock_writing, run_cli
 from test_stages_build import ImplementCase, units_plan
 
-from orchestra import handoffs, prompts, stages_build
+from orchestra import handoffs, prompts, stage_runner, stages_build
 from orchestra import workspace as ws
 from orchestra.providers import base as provider_base
 from orchestra.providers import get_provider
+from orchestra.providers import mock as mock_provider
 
 NO_SECTION = "Changed the file.\n"
 WITH_SECTION = "Changed the file.\n\n## Conflicts\n\nNone.\n"
@@ -174,6 +176,41 @@ class TestConflicts(ConflictsCase):
         event = self.events("implementer")[-1]
         self.assertEqual((event["status"], event.get("conflicts_reminded")), ("failed", True))
 
+    def test_a_reminder_whose_tree_cannot_be_read_fails(self):
+        """F9: a tree that cannot be read around the reminder fails it: nothing tells it only printed."""
+        self.approve()
+        self.reply("implementer", NO_SECTION)
+        self.reply("implementer.reminder", WITH_SECTION)
+        self.edits("implementer", files={"src/app.py": "x\n"})
+        unreadable = ws.WrittenTree("", "git could not write the tree")
+        with self.recording(), mock.patch.object(stage_runner, "run_tree", return_value=unreadable) as taken:
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(taken.call_count, 2)
+        self.assertIn(stages_build.REMINDER_CHANGED_TREE, err)
+        event = self.events("implementer")[-1]
+        self.assertEqual((event["status"], event.get("conflicts_reminded")), ("failed", True))
+
+    def test_the_reminder_takes_its_trees_through_the_guards_helper(self):
+        """F3: both reminder trees come from ``stage_runner.run_tree`` on the run's directory, so they leave
+        out what the guard's leave out."""
+        self.approve()
+        self.reply("implementer", NO_SECTION)
+        self.reply("implementer.reminder", WITH_SECTION)
+        real = stage_runner.run_tree
+        seen: List[Any] = []
+
+        def run_tree(workspace: Any, cwd: str, links: Any) -> ws.WrittenTree:
+            seen.append((cwd, tuple(links)))
+            return real(workspace, cwd, links)
+
+        with self.recording(), mock.patch.object(stage_runner, "run_tree", side_effect=run_tree):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual({cwd for cwd, _ in seen}, {str(self.calls[1]["cwd"])})
+
     def test_a_failing_reminder_fails_the_run(self):
         """F13: the reminder run itself fails: exit 1, two runs, the event failed (not
         ``conflicts_missing``)."""
@@ -228,6 +265,21 @@ class TestConflicts(ConflictsCase):
         notes = handoffs.event_notes(self.state())
         self.assertTrue(notes[0].startswith("the implementer named conflicts at "), notes)
         self.assertIn("  The plan said tabs", notes[1])
+
+
+class TestMockHold(unittest.TestCase):
+    def test_a_hold_whose_file_never_appears_times_out(self):
+        """F9: ``_hold(limit)`` raises ``HoldTimeout`` once ``limit`` passes with no file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = os.path.join(tmp, "never-made")
+            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_HOLD": missing}):
+                with self.assertRaises(mock_provider.HoldTimeout):
+                    mock_provider._hold(0.1)
+
+    def test_a_hold_whose_file_is_there_returns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_HOLD": tmp}):
+                mock_provider._hold(0.1)
 
 
 class TestSection(unittest.TestCase):

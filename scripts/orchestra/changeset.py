@@ -35,7 +35,7 @@ What each run kind stops on:
   ``failed`` (T2).
 
 This module records no stop: the caller does (``stage_runner``). The kinds
-are ``home_state``'s, which owns the whole stop vocabulary.
+are ``stop_kinds``', the leaf that owns the whole stop vocabulary.
 """
 
 from __future__ import annotations
@@ -47,9 +47,9 @@ from typing import Any, Iterable, List, NamedTuple, Optional, Protocol, Sequence
 
 from . import units_merge
 from . import workspace as ws
-from .home_state import CHANGESET_KINDS
+from .stop_kinds import CHANGESET_KINDS
 
-#: The kinds of a change-set stop, in the order they are looked for (``home_state.CHANGESET_KINDS``).
+#: The kinds of a change-set stop, in the order they are looked for (``stop_kinds.CHANGESET_KINDS``).
 KINDS: Tuple[str, ...] = CHANGESET_KINDS
 
 #: The run kinds :func:`classify` takes.
