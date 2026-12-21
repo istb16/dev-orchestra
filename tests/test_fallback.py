@@ -275,6 +275,12 @@ class TestProviderClassification(unittest.TestCase):
             ("claude", "API Error: 529 overloaded_error", "quota"),
             ("claude", "Invalid API key · Please run /login", "auth"),
             ("claude", "API Error: 401 authentication_error", "auth"),
+            (
+                "claude",
+                "Failed to authenticate: OAuth session expired and could not be refreshed. Run "
+                "`claude auth login` in a terminal on the machine where this ran to sign in again.",
+                "auth",
+            ),
             ("codex", "ERROR: You've hit your usage limit. Try again later.", "quota"),
             ("codex", "stream error: unexpected status 429 Too Many Requests", "quota"),
             ("codex", "ERROR: exceeded retry limit, last status: 429 Too Many Requests", "quota"),
@@ -875,6 +881,18 @@ class DesignSequence(CliCase):
         events = [e for e in state.get("events") or [] if e.get("stage") == "architect"]
         self.assertEqual(events[-1]["status"], "ok")
         self.assertNotIn("fallbacks_exhausted", events[-1])
+
+    def test_a_missing_architect_is_not_charged(self):
+        """An earlier run that started no CLI is no run in the ledger; the fallback's is."""
+        self.start()
+        self.reply("architect", "# Plan\n\nWritten after the fallback.\n")
+        before = charged_runs(self)
+        script(self, {"mock": ["missing"]})
+        code, out, err = run_cli("design")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(script_left(self), {})
+        self.assertEqual([shape(line) for line in lines(self)], [("mock", OTHER, "missing", 1, "run")])
+        self.assertEqual(more_runs(before, charged_runs(self)), {OTHER: 1})
 
     def prompts(self, role: str) -> List[str]:
         return [str(line.get("prompt_tail")) for line in self.traced() if line.get("role") == role]

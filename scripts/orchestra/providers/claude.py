@@ -181,6 +181,10 @@ _AUTH_REJECTIONS = (
     r"please run /login",
     r"authentication_error",
     r"oauth token (has )?expired",
+    # The CLI's own words when its sign-in has lapsed: "Failed to authenticate: OAuth
+    # session expired and could not be refreshed".
+    r"failed to authenticate",
+    r"oauth session (has )?expired",
     r"not logged in",
     # A 401 only as a status, never a count ("read 401 files"): after an
     # error or status word ("status code 401", "HTTP/1.1 401", "error 401").

@@ -447,6 +447,61 @@ def orphan_label(orphan: str) -> str:
     return orphan or UNREADABLE
 
 
+#: How old a takeover claim that names no live process must be before another driver may clear it.
+CLAIM_GRACE_SECONDS = 60.0
+
+
+def _claim_stale(claim: str, seen: Optional[Mapping[str, Any]]) -> bool:
+    """Whether the takeover claim ``claim`` (read as ``seen``) was left by a driver that is gone.
+
+    A claim naming a pid is stale once that pid is dead, or is another
+    process than the one that wrote it; one naming none (empty, garbage)
+    once it is :data:`CLAIM_GRACE_SECONDS` old.
+    """
+    pid = (seen or {}).get("pid")
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        if not execution_tree.pid_alive(pid):
+            return True
+        recorded = (seen or {}).get("pid_started")
+        current = execution_tree.process_started(pid)
+        return bool(recorded and current and recorded != current)
+    try:
+        age = time.time() - os.path.getmtime(claim)
+    except OSError:
+        return False
+    return age > CLAIM_GRACE_SECONDS
+
+
+def _clear_stale_claim(claim: str) -> bool:
+    """Move a stale takeover claim out of the way; whether it is gone.
+
+    The claim is renamed aside and read again there: when it is not the one
+    found stale (another driver's fresh claim, made in between), it is put
+    back and nothing is cleared.
+    """
+    seen = _read(claim)
+    if not os.path.lexists(claim) or not _claim_stale(claim, seen):
+        return False
+    moved = "%s.%s.stale" % (claim, uuid.uuid4().hex)
+    try:
+        os.replace(claim, moved)
+    except OSError:
+        return False
+    if _read(moved) != seen:
+        try:
+            os.link(moved, claim)  # back, unless a newer claim is there already
+        except OSError:
+            pass
+        cleared = False
+    else:
+        cleared = True
+    try:
+        os.remove(moved)
+    except OSError:
+        pass
+    return cleared
+
+
 def takeover(paths: Paths, orphan: str, lock: Mapping[str, Any]) -> None:
     """Take an orphaned lock that named driver ``orphan``; ``DriveRefused`` when another driver wins.
 
@@ -454,7 +509,8 @@ def takeover(paths: Paths, orphan: str, lock: Mapping[str, Any]) -> None:
     with none (empty, half-written, garbage), compared as it is and named
     :data:`UNREADABLE` only in the file names (:func:`orphan_label`).
 
-    1. ``takeover.<orphan>`` is created exclusively (a loser is refused);
+    1. ``takeover.<orphan>`` is created exclusively (a loser is refused; a
+       claim left by a driver that is gone is cleared first, :func:`_claim_stale`);
     2. the lock is read again, and the takeover abandoned unless it still
        names ``orphan``;
     3. it is renamed to ``lock.<orphan>.stale`` (when it is still there);
@@ -463,7 +519,13 @@ def takeover(paths: Paths, orphan: str, lock: Mapping[str, Any]) -> None:
     """
     label = orphan_label(orphan)
     claim = paths.takeover(label)
-    if not _create(claim, {"driver": lock.get("driver"), "ts": ws.utcnow()}):
+    mine = {
+        "driver": lock.get("driver"),
+        "pid": lock.get("pid"),
+        "pid_started": lock.get("pid_started"),
+        "ts": ws.utcnow(),
+    }
+    if not _create(claim, mine) and not (_clear_stale_claim(claim) and _create(claim, mine)):
         raise DriveRefused("another driver is taking over the orphaned driver %s" % label)
     try:
         again = _read(paths.lock)

@@ -368,6 +368,37 @@ class DriverFiles(DriveCase):
         self.assertEqual(drive.driver_of(ws.read_json(self.paths.lock, None)), "drive-a")
         self.assertFalse(os.path.exists(claim))
 
+    def test_a_claim_left_by_a_gone_driver_is_cleared(self):
+        """A takeover claim whose driver died (or that is old and names none) does not block drive."""
+        self.orphan()
+        claim = self.paths.takeover("drive-orphan")
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait(timeout=60)
+        ws.write_json(claim, {"driver": "drive-dead", "pid": gone.pid, "pid_started": None})
+        drive.takeover(self.paths, "drive-orphan", {"driver": "drive-a", "pid": os.getpid()})
+        self.assertEqual(drive.driver_of(ws.read_json(self.paths.lock, None)), "drive-a")
+        self.assertFalse(os.path.exists(claim))
+
+    def test_an_old_claim_naming_nobody_is_cleared_and_a_fresh_one_is_not(self):
+        self.orphan()
+        claim = self.paths.takeover("drive-orphan")
+        with open(claim, "w", encoding="utf-8") as handle:
+            handle.write("{}")
+        with self.assertRaises(drive.DriveRefused):
+            drive.takeover(self.paths, "drive-orphan", {"driver": "drive-b", "pid": os.getpid()})
+        old = time.time() - drive.CLAIM_GRACE_SECONDS - 5
+        os.utime(claim, (old, old))
+        drive.takeover(self.paths, "drive-orphan", {"driver": "drive-a", "pid": os.getpid()})
+        self.assertEqual(drive.driver_of(ws.read_json(self.paths.lock, None)), "drive-a")
+
+    def test_a_live_drivers_claim_is_kept(self):
+        self.orphan()
+        claim = self.paths.takeover("drive-orphan")
+        ws.write_json(claim, {"driver": "drive-live", "pid": os.getpid(), "pid_started": None})
+        with self.assertRaises(drive.DriveRefused):
+            drive.takeover(self.paths, "drive-orphan", {"driver": "drive-b", "pid": os.getpid()})
+        self.assertEqual(ws.read_json(claim, None)["driver"], "drive-live")
+
     def test_acquire_takes_an_orphan_over(self):
         self.orphan()
         lock = drive.acquire(self.workspace(), self.paths, TEST_WORKFLOW)

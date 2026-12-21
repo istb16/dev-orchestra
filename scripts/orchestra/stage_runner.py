@@ -306,6 +306,8 @@ def finish(
     _reading_role(stage)
     event_stage = EVENT_STAGES[stage]
     for before_seat, before in earlier:
+        if not before.invoked:  # a run whose CLI never started cost nothing, and is no run
+            continue
         spent = before.usage.to_dict() if before.usage is not None else {}
         _charge(workspace, loaded, event_stage, spent, str(before_seat.get("provider") or ""))
     usage = result.usage.to_dict() if result.usage is not None else {}
