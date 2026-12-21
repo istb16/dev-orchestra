@@ -123,6 +123,13 @@ _ALLOWED = {
     ("worker.py", "_main", ".stage_worker"),
     # Cycle: stage_worker imports stages_design.
     ("stages_design.py", "detach_stage", ".stage_worker"),
+    # Only ``drive`` loads the driver; it reads the frozen test commands only for a pick of ``test``.
+    ("commands.py", "_handle", ".drive"),
+    ("drive.py", "infra", ".cast"),
+    # The stage table stays free of the package but for one read of the configuration.
+    ("pipeline.py", "run_seconds", ".config"),
+    # Cycle: stages_build imports stages_design.
+    ("stages_design.py", "job_seconds", ".stages_build"),
 }
 
 

@@ -610,9 +610,11 @@ class StartAndWait(DriveCase):
         self.assertEqual(result.detail, "still running at its deadline")
         waited_on, job = wait.call_args.args[:2]
         expected = self.workspace()
-        self.assertEqual(
-            (waited_on.root, waited_on.workflow, job), (expected.root, expected.workflow, "implement-1")
+        same = os.path.normcase(os.path.realpath(waited_on.root)) == os.path.normcase(
+            os.path.realpath(expected.root)
         )
+        self.assertTrue(same, (waited_on.root, expected.root))
+        self.assertEqual((waited_on.workflow, job), (expected.workflow, "implement-1"))
         awaited.assert_not_called()
         found = drive.after_step("implement", result.exit)
         self.assertEqual(found.exit if found is not None else None, drive.EXIT_HOST_STEP)
@@ -764,10 +766,16 @@ class ProcessCase(CliCase):
         self.reply("architect", PLAN)
         self.reply("code_reviewer", "NO_FINDINGS\n")
         self.sentinel = os.path.join(self.tmp, "go-on")
-        self.addCleanup(self.release_runs)
+
+    def tearDown(self) -> None:
+        # Before ``CliCase.tearDown`` removes the temporary directory (cleanups run after it).
+        self.release_runs()
+        super().tearDown()
 
     def release_runs(self) -> None:
         """Let any held run finish, so no worker outlives the test holding its files."""
+        if not os.path.isdir(self.tmp):
+            return
         with open(self.sentinel, "w", encoding="utf-8") as handle:
             handle.write("go\n")
 
