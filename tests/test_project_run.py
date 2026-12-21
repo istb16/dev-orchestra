@@ -29,8 +29,18 @@ T2 = "2026-12-03T00:00:00Z"
 T3 = "2026-12-04T00:00:00Z"
 
 
+# A pid no process is given: Linux stops at 2**22, macOS at 99999, and
+# Windows hands out small multiples of 4. Unlike ``dead_pid``, it cannot be
+# reused while a test runs, which on Windows happens within moments.
+GONE_PID = 2**31 - 4
+
+
 def dead_pid() -> int:
-    """The pid of a child that has exited and been reaped."""
+    """The pid of a child that has exited and been reaped.
+
+    Windows soon gives it to another process; a record that must stay dead
+    for a whole test takes ``GONE_PID``.
+    """
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     child.wait()
     return child.pid

@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
 from helpers import IsolatedCase, has_git, make_dir_link, remove_link, remove_tree, run_cli
-from test_project_run import dead_pid, in_flight_entry, live_record
+from test_project_run import GONE_PID, in_flight_entry, live_record
 
 from orchestrator import acceptance
 from orchestrator import cli_project_common as common
@@ -129,7 +129,7 @@ class _Case(IsolatedCase):
 
     def fixture(self) -> None:
         """The records a reconciling read would rewrite: every command must leave them as they are."""
-        dead = dead_pid()
+        dead = GONE_PID
         self.put(
             FIXTURE, "jobs/dead.json", {"id": "dead", "status": "running", "pid": dead, "started_at": PAST}
         )
@@ -406,9 +406,7 @@ class TestLiveRuns(_Case):
 
     def test_what_has_stopped_is_allowed(self):
         self.put("stopped", "jobs/done.json", live_record(status="succeeded"))
-        self.put(
-            "stopped", "execution/units.json", {"units": {"u": {"status": "running", "pid": dead_pid()}}}
-        )
+        self.put("stopped", "execution/units.json", {"units": {"u": {"status": "running", "pid": GONE_PID}}})
         self.ok(*self.start())
 
 
@@ -679,9 +677,6 @@ class TestSendBackReason(_Case):
             "a number": 5,
             "a list": ["fix it"],
         }
-        # Eight starts in a row: on Windows the fixture's "dead" pid can be
-        # reused by another process meanwhile, which reads as a live run.
-        shutil.rmtree(self.wf_dir(FIXTURE))
         for name, note in cases.items():
             with self.subTest(case=name):
                 self.set_decision(sent_back(note=note))
