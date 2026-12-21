@@ -5,11 +5,10 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from typing import Any, Dict, Optional, Tuple
 from unittest import mock
 
-from helpers import IsolatedCase, make_dir_link, remove_link, run_cli
+from helpers import GONE_PID, IsolatedCase, make_dir_link, remove_link, run_cli
 
 from orchestrator import config as config_mod
 from orchestrator import execution_tree
@@ -26,13 +25,6 @@ QUESTION = """## Question
 - Topic: Scope
 - Question: Should the public API return the channel too?
 """
-
-
-def dead_pid() -> int:
-    """The pid of a child that has exited and been reaped."""
-    child = subprocess.Popen([sys.executable, "-c", "pass"])
-    child.wait()
-    return child.pid
 
 
 def in_flight_entry(stage: str, pid: int, started: float = NOW - 10, deadline: Optional[float] = 100.0):
@@ -136,7 +128,7 @@ class TestStalls(_Case):
         self.assertEqual(self.read().in_flight, ())
 
     def test_stalls_of_is_what_the_ledger_says(self):
-        dead = dead_pid()
+        dead = GONE_PID
         entries = {
             "a": in_flight_entry("implementer", dead),
             "b": in_flight_entry("test", os.getpid()),
@@ -315,7 +307,7 @@ class TestReadOnly(_Case):
             "--workflow", WF, "design", "questions", "record", "--by", "orchestrator", "--file", "q.md"
         )
         self.assertEqual(code, 0, err)
-        self.make({"a": in_flight_entry("implementer", dead_pid())})
+        self.make({"a": in_flight_entry("implementer", GONE_PID)})
         ws.write_text(self.workspace.plan_path, "# Plan\n\n## Files to Modify\n\n- app.py\n")
         design = self.workspace.design_review()
         os.makedirs(design.reviews_dir, exist_ok=True)

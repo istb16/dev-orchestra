@@ -11,9 +11,9 @@ import unittest
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, make_dir_link, remove_link, run_cli
+from helpers import GONE_PID, IsolatedCase, has_git, make_dir_link, remove_link, run_cli
 from test_project_metrics import account, copy_tokens
-from test_project_workflows import dead_pid, in_flight_entry, snapshot
+from test_project_workflows import in_flight_entry, snapshot
 
 from orchestrator import activity, atomic_file, cli_project, project_guide
 from orchestrator import config as config_mod
@@ -1107,7 +1107,7 @@ class TestPaths(_Case):
     def test_no_pid_is_shown(self):
         self.init("demo")
         self.new("t")
-        self.make_workflow("demo.t-1", {"a": in_flight_entry("implementer", dead_pid())})
+        self.make_workflow("demo.t-1", {"a": in_flight_entry("implementer", GONE_PID)})
         self.write_state("demo", {"t": task_state({"kind": "confirmed", "at": T1}, entry("demo", "t"))})
         payload = self.payload("project", "show")
         self.assertEqual(payload["tasks"][0]["shown"], "no-activity")
@@ -1121,7 +1121,7 @@ class TestReadOnly(_Case):
         self.init("demo")
         self.new("e")
         self.new("m")
-        self.make_workflow("demo.e-1", {"a": in_flight_entry("implementer", dead_pid())})
+        self.make_workflow("demo.e-1", {"a": in_flight_entry("implementer", GONE_PID)})
         self.make_workflow("other")
         with open(os.path.join(self.paths().workspace, "current.json"), "w", encoding="utf-8") as handle:
             json.dump({"workflow": "other"}, handle)

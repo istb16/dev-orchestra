@@ -6,12 +6,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import unittest
 from typing import Any, Dict, List, Optional
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, make_dir_link, remove_link
+from helpers import GONE_PID, IsolatedCase, has_git, make_dir_link, remove_link
 
 from orchestrator import acceptance, execution_tree, project_metrics, units_run
 from orchestrator import config as config_mod
@@ -27,23 +26,6 @@ NOW = 1_800_000_000.0
 T1 = "2026-12-02T00:00:00Z"
 T2 = "2026-12-03T00:00:00Z"
 T3 = "2026-12-04T00:00:00Z"
-
-
-# A pid no process is given: Linux stops at 2**22, macOS at 99999, and
-# Windows hands out small multiples of 4. Unlike ``dead_pid``, it cannot be
-# reused while a test runs, which on Windows happens within moments.
-GONE_PID = 2**31 - 4
-
-
-def dead_pid() -> int:
-    """The pid of a child that has exited and been reaped.
-
-    Windows soon gives it to another process; a record that must stay dead
-    for a whole test takes ``GONE_PID``.
-    """
-    child = subprocess.Popen([sys.executable, "-c", "pass"])
-    child.wait()
-    return child.pid
 
 
 def live_record(**extra: Any) -> Dict[str, Any]:
@@ -118,7 +100,7 @@ class TestJobs(_Case):
 
     def test_a_finished_job_and_a_dead_pid_are_not_live(self):
         self.put("jobs/done.json", live_record(status="succeeded"))
-        self.put("jobs/dead.json", {"status": "running", "pid": dead_pid(), "started_at": T2})
+        self.put("jobs/dead.json", {"status": "running", "pid": GONE_PID, "started_at": T2})
         self.put("jobs/j.out", "not a record")
         self.assertEqual(self.runs(), run.LiveRuns((), ()))
 
@@ -155,7 +137,7 @@ class TestInFlight(_Case):
         self.assertIn("stage implementer is in flight", line)
 
     def test_a_stalled_stage_with_a_dead_pid(self):
-        self.state({"a": in_flight_entry("implementer", dead_pid())})
+        self.state({"a": in_flight_entry("implementer", GONE_PID)})
         self.assertEqual(self.runs(), run.LiveRuns((), ()))
 
     def test_a_live_pid_past_its_deadline(self):
@@ -239,16 +221,16 @@ class TestUnits(_Case):
         self.check(live_record(), None, True)
 
     def test_a_dead_pid(self):
-        self.check({"status": "running", "pid": dead_pid(), "started_at": T2}, None, False)
+        self.check({"status": "running", "pid": GONE_PID, "started_at": T2}, None, False)
 
     def test_a_named_job_that_is_live(self):
-        self.check({"status": "running", "pid": dead_pid(), "job": "j1"}, live_record(id="j1"), True)
+        self.check({"status": "running", "pid": GONE_PID, "job": "j1"}, live_record(id="j1"), True)
 
     def test_a_named_job_that_is_missing_falls_back(self):
         self.check(live_record(job="gone"), None, True)
 
     def test_a_named_job_that_is_missing_with_a_dead_pid(self):
-        self.check({"status": "running", "pid": dead_pid(), "started_at": T2, "job": "gone"}, None, False)
+        self.check({"status": "running", "pid": GONE_PID, "started_at": T2, "job": "gone"}, None, False)
 
     def test_a_finished_job_wins_over_a_live_pid(self):
         self.check(live_record(job="j1"), {"id": "j1", "status": "succeeded"}, False)
