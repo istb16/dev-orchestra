@@ -105,6 +105,12 @@ class TestEachModuleImportsAlone(unittest.TestCase):
             "records",
             "interventions",
             "next_steps",
+            # T3 PR 2: the measures, ``doctor``'s checks and the scorecard
+            "tasks",
+            "metrics",
+            "health",
+            "scorecard",
+            "scorecard_render",
         ):
             self.assertIn("orchestra." + name, kept_modules())
 

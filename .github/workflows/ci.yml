@@ -130,6 +130,8 @@ jobs:
         run: git fetch --tags --force origin
       - name: Removed tests are accounted for
         run: python tests/port_accounting.py --against v1.6.0 --report
+      - name: The 1.6.0 baseline holds against the release tags
+        run: python scripts/check_baseline.py
 
   entry:
     # The 2.0 entry runs from a clean checkout, directly and through the wrapper,

@@ -79,6 +79,82 @@ class TestStatus(CliCase):
         self.assertIn("live run: architect (pid %d)" % os.getpid(), out)
 
 
+#: ``status --json``'s keys, in order: ``coverage`` sits after the code half (T3 PR 2).
+STATUS_KEYS = [
+    "workflow",
+    "cast",
+    "cast_problem",
+    "diversity_notes",
+    "done",
+    "questions",
+    "design_review",
+    "approval",
+    "code_review",
+    "coverage",
+    "acceptance",
+    "live_runs",
+    "scope_stop",
+    "running_jobs",
+    "kept_fix_worktrees",
+    "next",
+    "records",
+]
+
+NO_COVERAGE = {
+    "round": "none",
+    "change": "none",
+    "unverified_since": None,
+    "change_chars": None,
+    "inline_chars": None,
+}
+
+
+class TestCoverage(CliCase):
+    """What ``status`` says of the coverage each review's last report recorded (1.x ``review status``)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.start()
+
+    def report(self, data, design=False):
+        workspace = self.workspace().design_review().ensure() if design else self.workspace()
+        os.makedirs(os.path.dirname(workspace.consolidated_json_path), exist_ok=True)
+        ws.write_json(workspace.consolidated_json_path, data)
+
+    def status(self, *argv):
+        code, out, err = run_cli("status", *argv)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def payload(self):
+        return json.loads(self.status("--json"))
+
+    def test_the_keys_of_each_payload(self):
+        data = {"iteration": 1, "coverage": {"round": "complete", "change": "complete"}, "counts": {}}
+        self.report(data)
+        self.report(data, design=True)
+        payload = self.payload()
+        self.assertEqual(list(payload), STATUS_KEYS)
+        self.assertEqual(list(payload["coverage"]), ["code", "design"])
+        for stage in ("code", "design"):
+            self.assertEqual(payload["coverage"][stage], data["coverage"])
+        out = self.status()
+        self.assertIn("code review coverage: round complete, change complete\n", out)
+        self.assertIn("design review coverage: round complete, change complete\n", out)
+
+    def test_no_report_is_the_one_real_none(self):
+        coverage = self.payload()["coverage"]
+        for stage in ("code", "design"):
+            self.assertEqual(coverage[stage], NO_COVERAGE)
+            self.assertEqual(list(coverage[stage]), list(NO_COVERAGE))
+        self.assertIn("coverage: round none, change none\n", self.status())
+
+    def test_a_report_from_before_coverage(self):
+        self.report({"iteration": 1, "counts": {}, "coverage": "complete"})
+        self.assertIsNone(self.payload()["coverage"]["code"])
+        self.assertIn("coverage: not recorded -- this report predates it\n", self.status())
+
+
 class TestJobs(CliCase):
     def job(self, **fields) -> str:
         workspace = self.workspace().ensure()
@@ -124,6 +200,23 @@ class TestJobs(CliCase):
         for job, expected in rows:
             with self.subTest(job=job):
                 self.assertEqual(status_mod.job_exit(job), expected)
+
+
+class TestCoverageValues(unittest.TestCase):
+    """``_coverage_line``: a coverage value the report may hold is shown, any other one is shown escaped."""
+
+    def test_the_allowed_values_are_shown_as_they_are(self):
+        line = status_mod._coverage_line("code review", {"round": "complete", "change": "none"})
+        self.assertEqual(line, "code review coverage: round complete, change none")
+
+    def test_an_escape_sequence_is_not_sent_to_the_terminal(self):
+        line = status_mod._coverage_line("code review", {"round": "\x1b[2J", "change": "complete"})
+        self.assertNotIn("\x1b", line)
+        self.assertEqual(line, "code review coverage: round invalid (\\x1b[2J), change complete")
+
+    def test_a_value_that_is_not_text_is_invalid(self):
+        line = status_mod._coverage_line("code review", {"round": 5, "change": None})
+        self.assertEqual(line, "code review coverage: round invalid (5), change invalid (None)")
 
 
 if __name__ == "__main__":

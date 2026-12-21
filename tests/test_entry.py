@@ -16,8 +16,8 @@ ENTRY = os.path.join(SCRIPTS_DIR, "dev_orchestra2.py")
 
 #: What a 1.x user may still type, and argv no command takes; each exits 2 from the parser.
 ONE_X_COMMANDS = (
-    ("doctor",),
-    ("doctor", "--fast", "--json"),
+    ("summary",),
+    ("agent", "list", "--json"),
     ("run", "architect", "--prompt-file", "p.md"),
     ("review", "run"),
     ("review", "snapshot"),
@@ -109,9 +109,9 @@ class TestAsAProcess(IsolatedCase):
         self.assertEqual(result.stdout.strip(), "dev-orchestra2 2.0.0.dev0")
 
     def test_a_1x_command_exits_2(self):
-        result = self.run_script("doctor")
+        result = self.run_script("summary")
         self.assertEqual(result.returncode, 2)
-        self.assertIn("invalid choice: 'doctor'", result.stderr)
+        self.assertIn("invalid choice: 'summary'", result.stderr)
 
     def test_python_below_3_11_is_refused_before_the_package_is_read(self):
         result = self.run_script(

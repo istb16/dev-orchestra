@@ -88,6 +88,8 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "jobs show": {0, 2},
     "jobs cancel": {0, 1, 2},
     "intervene": {0, 2},
+    "report metrics": {0, 2, 10},
+    "doctor": {0, 1},
 }
 
 #: Options a command's row may leave out on purpose: the ones that only tune

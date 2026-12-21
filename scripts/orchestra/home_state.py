@@ -14,6 +14,7 @@ is the one owner of that state (T2 plan, section 4a):
 ``stop.json``               the recorded scope stop
 ``live/<pid>.json``         live-run markers
 ``batches/<batch>/``        a unit batch's lock, stop flag and outcomes
+``tasks/<hash>.json``       a task's ``merged`` finding (``metrics``, T3)
 ==========================  ============================================
 
 all under ``repos/<repo_id>/``, where ``repo_id`` is derived from git's
@@ -141,6 +142,11 @@ class Store(NamedTuple):
 
     def batch_dir(self, batch: str) -> str:
         return os.path.join(self.base, "batches", _safe(batch))
+
+    def task_path(self, task: str) -> str:
+        """The sticky ``merged`` cache of ``task``, named by a hash so no task id is a path step."""
+        name = hashlib.sha256(str(task).encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
+        return os.path.join(self.base, "tasks", "%s.json" % name)
 
 
 def _safe(name: str) -> str:

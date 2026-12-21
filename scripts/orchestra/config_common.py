@@ -217,9 +217,17 @@ SPECIALIST_KINDS = tuple(role for role in BUILTIN_ROLES if role != "general")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 
+def is_valid_id(value: Any) -> TypeGuard[str]:
+    """An id that is safe in a path and a command line: lower case, digits, ``.``, ``_`` and ``-``.
+
+    The rule for any id this tool names things by (a reviewer's, a task's).
+    """
+    return isinstance(value, str) and bool(_ID_RE.match(value))
+
+
 def is_valid_reviewer_id(value: Any) -> TypeGuard[str]:
     """The same rule ``validate`` applies, exposed for input-time checking."""
-    return isinstance(value, str) and bool(_ID_RE.match(value))
+    return is_valid_id(value)
 
 
 def whole_seconds(value: Any) -> bool:

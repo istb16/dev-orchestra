@@ -6,7 +6,6 @@ import fnmatch
 import hashlib
 import os
 import posixpath
-import re
 import uuid
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
@@ -16,6 +15,7 @@ from . import questions as questions_mod
 from . import units as units_mod
 from . import workspace as ws
 from .config import PROJECT_CONFIG_NAMES
+from .console import plain
 from .review_common import DEFAULT_EXCLUDE, accepted_findings
 
 # --------------------------------------------------------------------------- snapshot
@@ -413,24 +413,9 @@ def _decode_name(raw: bytes) -> str:
         return raw.decode("utf-8", errors="replace")
 
 
-#: C0 and C1 controls and DEL: a name holding one is not printed as it is.
-_CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f]")
-
-
 def _shown_name(name: str) -> str:
-    """``name`` as it can be recorded, printed and put into a prompt.
-
-    The same as ``name`` unless it held a byte that is not UTF-8, which
-    becomes U+FFFD, or a control character, which becomes ``\\xNN``: a name
-    is the repository's to choose, and an escape sequence or a line break in
-    it must not rewrite the operator's terminal or add a line to a reviewer's
-    prompt. Files are still read by the name as it is on disk.
-    """
-    try:
-        text = name.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
-    except UnicodeEncodeError:
-        text = name.encode("utf-8", errors="replace").decode("utf-8")
-    return _CONTROL_RE.sub(lambda match: "\\x%02x" % ord(match.group()), text)
+    """``name`` as it can be recorded, printed and put into a prompt (``console.plain``)."""
+    return plain(name)
 
 
 #: The public name, for the acceptance record and its output.

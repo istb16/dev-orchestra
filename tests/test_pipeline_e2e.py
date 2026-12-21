@@ -174,7 +174,9 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(real(store.home), real(self.config_home))
 
         # 1. start
-        _out, err = self.step("01-start", "start", "--request", self.request_file)
+        _out, err = self.step("01-start", "start", "--request", self.request_file, "--task", "1")
+        link = ws.read_json(os.path.join(workspace.dir, "task.json"), {}) or {}
+        self.assertEqual((link["task"], link["kind"]), ("1", "initial"))
         cast = cast_mod.load(workspace, store)
         self.assertEqual(sorted(cast["stages"]), sorted(cast_mod.STAGES))
         self.assertEqual(len(cast["stages"]), 6)
@@ -359,6 +361,17 @@ class TestPipelineEndToEnd(CliCase):
             (home_state.gate_digests(store, workspace.workflow) or {})[acceptance_mod.STAGE],
         )
         self.assertTrue(all(line["confirmed_by"] == "human" for line in approvals))
+        # 17. doctor finds nothing wrong, and report metrics shows task 1 accepted
+        # (its change is not committed, so not merged) with no intervention.
+        code, out, err = run_cli("doctor")
+        self.assertEqual(code, 0, out + err)
+        code, out, err = run_cli("report", "metrics", "--json")
+        self.assertEqual(code, 0, err)
+        tasks = json.loads(out)["tasks"]
+        self.assertEqual([(t["task"], t["state"]) for t in tasks], [("1", "accepted")])
+        self.assertEqual(tasks[0]["interventions"]["total"], 0)
+        self.assertIs(tasks[0]["interventions_verified"], True)
+        self.assertEqual(self.records_of("interventions.jsonl"), [])
         # No real provider CLI was started (the guard refuses and records any attempt).
         self.assertEqual(refused_cli_launches()[refused_before:], [])
 

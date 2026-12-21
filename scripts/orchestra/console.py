@@ -10,6 +10,7 @@ from __future__ import annotations
 import codecs
 import json
 import os
+import re
 import sys
 from typing import Any
 
@@ -112,6 +113,26 @@ def _write(stream: Any, text: str) -> None:
     except UnicodeEncodeError:
         encoding = getattr(stream, "encoding", None) or "ascii"
         stream.write(text.encode(encoding, "backslashreplace").decode(encoding))
+
+
+#: C0 and C1 controls and DEL: a text holding one is not printed as it is.
+_CONTROL_RE = re.compile("[\x00-\x1f\x7f-\x9f]")
+
+
+def plain(name: str) -> str:
+    """``name`` as it can be recorded, printed and put into a prompt.
+
+    The same as ``name`` unless it held a byte that is not UTF-8, which
+    becomes U+FFFD, or a control character, which becomes ``\\xNN``: a name
+    is the repository's to choose, and an escape sequence or a line break in
+    it must not rewrite the operator's terminal or add a line to a reviewer's
+    prompt. Files are still read by the name as it is on disk.
+    """
+    try:
+        text = name.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="replace")
+    except UnicodeEncodeError:
+        text = name.encode("utf-8", errors="replace").decode("utf-8")
+    return _CONTROL_RE.sub(lambda match: "\\x%02x" % ord(match.group()), text)
 
 
 def out(text: str = "") -> None:
