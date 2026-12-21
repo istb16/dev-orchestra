@@ -8,6 +8,7 @@ them (T3 PR 1, part B) are tested with the commands.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -786,6 +787,21 @@ class TestOneReadPerSection(RecordsCase):
             ws.read_json(self.workspace.artifacts_path), records.derived_artifacts(WORKFLOW, self.nodes())
         )
         self.assertTrue(records.verify(self.workspace).clean)
+
+    def test_instructions_sha_incremental_and_replay(self):
+        """T-R1: ``instructions_sha`` is the latest ``instructions.json`` digest, through both paths."""
+        path = os.path.join(self.workspace.dir, *records.INSTRUCTIONS_FILE.split("/"))
+        ws.write_text(path, '{"schema": 1}\n')
+        ws.write_text(self.workspace.plan_path, "# plan v1\n")
+        with open(path, "rb") as handle:
+            expected = hashlib.sha256(handle.read()).hexdigest()
+        incremental = ws.read_json(self.workspace.artifacts_path)
+        replayed = records.derived_artifacts(WORKFLOW, self.nodes())
+        self.assertEqual(incremental["instructions_sha"], expected)
+        self.assertEqual(replayed["instructions_sha"], expected)
+        self.assertEqual(incremental, replayed)
+        self.assertTrue(records.verify(self.workspace).clean)
+        self.assertEqual([i for i in self.interventions() if i.get("kind") == "artifact-edit"], [])
 
     def write_plan(self, text: str) -> int:
         """``plan.md`` written through the hook; how often the segment was replayed for artifacts.json."""

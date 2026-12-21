@@ -248,7 +248,11 @@ class TestPipelineEndToEnd(CliCase):
         self.assertIsNone(home_state.read_stop(store))
         self.assertNotIn("scope_stop", self.state())
         self.assertEqual(home_state.live_markers(store), [])
-        self.assertEqual(self.events("implementer")[-1]["status"], "ok")
+        implemented = self.events("implementer")[-1]
+        self.assertEqual(implemented["status"], "ok")
+        # T4: the report's ## Conflicts is kept with the event, and shown at accept.
+        self.assertIn("Followed the plan.", implemented["report_conflicts"])
+        self.assertNotIn("conflicts_reminded", implemented)
         self.assert_next("implement", 0, ["test"])
 
         # 9. test: guarded, on the tree as it is
@@ -270,15 +274,34 @@ class TestPipelineEndToEnd(CliCase):
         self.assert_next("review", 0, [("triage", {"ids": ["F1"]})])
 
         # 11. triage
-        self.step("11-triage", "triage", "F1", "--status", "accepted", "--note", "Add the comma.")
+        # T4: the finding cites lib.py; its test is allowed by --scope.
+        self.step(
+            "11-triage",
+            "triage",
+            "F1",
+            "--status",
+            "accepted",
+            "--note",
+            "Add the comma.",
+            "--scope",
+            "lib.py",
+            "--scope",
+            "test_lib.py",
+        )
         self.assert_next("triage", 0, ["fix"])
 
-        # 12. fix, in its own worktree, brought back
+        # 12. fix, in its own worktree, brought back: the generated brief, the allowed files only
         self.step("12-fix", "fix", writing=True)
         self.assert_next("fix", 0, ["test"])
         self.assertEqual(self.file_text("lib.py"), self.edits_text("12-fix", "fixer", "lib.py"))
+        self.assertEqual(self.file_text("test_lib.py"), self.edits_text("12-fix", "fixer", "test_lib.py"))
         fixed = self.events("review_fixer")[-1]
         self.assertEqual((fixed["status"], fixed["findings"]), ("ok", ["F1"]))
+        self.assertNotIn("scope_exceeded", fixed)
+        brief = ws.read_text(os.path.join(workspace.dir, "handoffs", "fix.md"))
+        self.assertIn("```text\nAdd the comma.\n```", brief)
+        self.assertIn("- `test_lib.py` (--scope)", brief)
+        self.assertTrue(home_state.instructions_digest(store, workspace.workflow))
         container = worktrees.units_dir(self.project)
         self.assertEqual(os.listdir(container) if os.path.isdir(container) else [], [])
 
@@ -321,6 +344,8 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(accepted["tree"], self.events("review")[-1]["tested_tree"])
         self.assertEqual(accepted["tree"], self.current_tree())
         self.assertIn("diversity lost", err)
+        self.assertIn("note: the implementer named conflicts at", err)
+        self.assertIn("note:   The request asked for a period", err)
 
         # 16. status --json: every stage done, both correctness seats' lost diversity shown
         out, _err = self.step("16-status", "status", "--json")

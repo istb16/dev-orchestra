@@ -8,8 +8,9 @@ time with any arguments. 2.0 makes each stage one command whose seat comes
 from ``cast.json`` (``cast.load``), whose order is ``stage_gate.check``'s,
 and whose prompt the CLI builds from what the workflow recorded:
 
-- ``start`` resolves the cast once, freezes the global ``tests.commands``,
-  records both digests in the 2.0 home, keeps the request, and links the
+- ``start`` resolves the cast once, freezes the global ``tests.commands``
+  and the writing roles' instructions (``instructions.write_frozen``, T4),
+  records their digests in the 2.0 home, keeps the request, and links the
   workflow to its task (``task.json``, T3);
 - ``questions ask`` runs the questioner seat on the request and records the
   blocks it prints (``questions record`` and ``questions answer`` are the
@@ -41,6 +42,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import (
     WORKER_COMMAND,
+    diffcheck,
     home_state,
     host,
     instructions,
@@ -49,6 +51,7 @@ from . import (
     review,
     stage_gate,
     stage_runner,
+    worktrees,
 )
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
@@ -59,6 +62,7 @@ from . import ledger as ledger_mod
 from . import optimization as opt_mod
 from . import questions as questions_mod
 from . import tasks as tasks_mod
+from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out
@@ -225,9 +229,16 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
     commands = loaded.tests_settings().commands
     try:
         digests = cast_mod.write(workspace, resolution.cast, commands, store)
+        # The writing roles' instructions, read once now (T4 plan, 1.7); the
+        # tree is kept for audit only.
+        start_tree = ws.write_tree_or_error(workspace.root, worktrees.excludes(workspace, [])).tree
+        frozen_sha, notes = instructions.write_frozen(workspace, loaded, start_tree)
+        home_state.record_instructions(store, workspace.workflow, frozen_sha)
     except (cast_mod.CastError, home_state.HomeStateError) as exc:
         err(str(exc))
         return EXIT_REFUSED
+    for line in notes:
+        err(line)
     ws.write_text(stage_gate.request_path(workspace), text)
     link = workflow_mod.write_task(
         workspace.dir, task, task_kind(workspace, task), acceptance_mod.head_commit(workspace.root)
@@ -593,6 +604,24 @@ def architect_prompt(ctx: Context) -> str:
     return _instruction_block(ctx) + body
 
 
+def instruction_texts(ctx: Context) -> Dict[str, str]:
+    """Each writing role's instruction text, as ``start`` froze it (as it is now for an older workflow)."""
+    recorded = home_state.instructions_digest(_store(ctx), ctx.workspace.workflow)
+    return instructions.writing_texts(ctx.workspace, ctx.loaded, recorded)
+
+
+def plan_checks(ctx: Context, plan_text: str) -> "tuple[diffcheck.ApprovedSet, List[instructions.Marker]]":
+    """The plan's approved set (``diffcheck``, against the files as they are now) and its override markers."""
+    found = diffcheck.approved_set(plan_text, units_mod.known_files(ctx.workspace.root))
+    return found, instructions.markers(plan_text, instruction_texts(ctx))
+
+
+def check_lines(found: diffcheck.ApprovedSet, marks: Sequence[instructions.Marker]) -> List[str]:
+    """What ``design`` and ``design approve`` print about the set and the markers."""
+    lines = ["warning: the plan's files: %s" % problem for problem in found.problems]
+    return lines + instructions.marker_lines(marks)
+
+
 def design(ctx: Context, detach: bool = False) -> int:
     """``design``: run the architect seat and save what it prints as ``plan.md``.
 
@@ -633,9 +662,10 @@ def design(ctx: Context, detach: bool = False) -> int:
     if not answered:
         err("the architect printed nothing; %s was left as it was" % workspace.relative(workspace.plan_path))
         return EXIT_FAILED
-    _, digest = approval_mod.read_plan(workspace)
+    plan_text, digest = approval_mod.read_plan(workspace)
     state = workspace.read_state()
     final = stage_gate.design_final_pass(workspace, loaded, state, stage_gate.design_view(workspace, state))
+    approved, marks = plan_checks(ctx, plan_text)
     if ctx.as_json:
         emit_json(
             {
@@ -643,10 +673,14 @@ def design(ctx: Context, detach: bool = False) -> int:
                 "sha256": digest,
                 "final_pass": final.get("state"),
                 "workflow": workspace.workflow,
+                "approved_set": approved.to_dict(),
+                "overrides_instruction": [mark.to_dict() for mark in marks],
             }
         )
     else:
         out("plan written: %s (sha256 %s)" % (workspace.relative(workspace.plan_path), digest[:12]))
+    for line in check_lines(approved, marks):
+        err(line)
     if final.get("state") == "done":
         err(
             "note: this is the one revision after the last permitted design round; it is not "
@@ -909,6 +943,8 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     of_plan = approval_mod.findings_of_current_plan(workspace, plan_text)
     reviewed_this = of_plan is True
     of_current_plan = of_plan if open_findings else None
+    # Resolved once, now, against the files as they are: the run it checks never widens it (T4, 1.6).
+    approved, marks = plan_checks(ctx, plan_text)
     try:
         entry = approval_mod.record(
             workspace,
@@ -923,6 +959,10 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
             last_revision_reviewed=reviewed_this and not unreviewed,
             unreviewed_round=round_id if unreviewed else None,
             pin=pin,
+            extra={
+                "approved_set": approved.to_dict(),
+                "overrides_instruction": [mark.to_dict() for mark in marks],
+            },
         )
     except questions_mod.QuestionsOpen as exc:
         for line in questions_mod.approval_refusal_lines(exc.ids):
@@ -948,6 +988,8 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     else:
         out("approved %s (sha256 %s) for workflow %s" % (plan_relative, digest[:12], workspace.workflow))
     for line in approval_notes(reviewed_this, unreviewed, open_findings, of_current_plan):
+        err(line)
+    for line in check_lines(approved, marks):
         err(line)
     return EXIT_OK
 

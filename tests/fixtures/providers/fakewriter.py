@@ -125,7 +125,8 @@ def cli(argv: list) -> int:
     if data.get("commit"):
         _git(["add", "-A"], cwd)
         _git([*IDENTITY, "commit", "-q", "--no-verify", "-m", "fakewriter %s" % role], cwd)
-    print("fakewriter %s: done" % role)
+    # A writing report ends with this section (T4); without it the run is refused.
+    print("fakewriter %s: done\n\n## Conflicts\n\nNone." % role)
     return 0
 
 

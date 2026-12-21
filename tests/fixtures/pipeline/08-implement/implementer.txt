@@ -1,0 +1,5 @@
+Changed `greet` to end with "!" and updated its test.
+
+## Conflicts
+
+The request asked for a period; the approved plan asks for "!". Followed the plan.

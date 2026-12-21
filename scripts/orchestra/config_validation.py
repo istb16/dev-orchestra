@@ -319,6 +319,8 @@ def _key_schema() -> Dict[str, Any]:
     schema["instructions"] = dict.fromkeys(INSTRUCTION_ROLES)
     # Experimental, and kept out of the defaults so `config show` is unchanged.
     schema["projects"] = {"dir": None}
+    # T4: read from the global file only (``stages_build``); a project file's is ignored.
+    schema["fix"] = {"keep_rejected_content": None}
     # 2.0's seats; ``validate`` refuses an unknown or never-launched role.
     schema[ROLES_KEY] = {name: {"provider": None, "model": model} for name in roles_mod.LAUNCHED}
     return schema

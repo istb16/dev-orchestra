@@ -185,6 +185,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--status", default=None, help="accepted (with --note), rejected, duplicate or needs-investigation"
     )
     triage.add_argument("--note", default=None)
+    triage.add_argument(
+        "--note-file",
+        default=None,
+        metavar="FILE",
+        help="the note from a file (- is stdin), as UTF-8, kept as is",
+    )
+    triage.add_argument(
+        "--scope",
+        action="append",
+        default=None,
+        metavar="PATTERN",
+        help="accepted only: a file, dir/ or glob the fix may change (repeat); default: the cited file",
+    )
+    triage.add_argument(
+        "--not",
+        dest="not_",
+        action="append",
+        default=None,
+        metavar="TEXT",
+        help="accepted only: what not to change",
+    )
 
     implement = _sub(commands, "implement", "run the implementer seat on the approved plan, guarded")
     implement.add_argument("--unit", default=None, metavar="NAME", help="run this one unit of ## Units again")
@@ -513,7 +534,49 @@ def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False) -> int:
         if action == "review":
             return stages.design_review(ctx, args.detach)
         return stages.design_approve(ctx, args.note)
-    return stages.triage_design(ctx, args.ids, args.status, args.note)
+    if args.scope or args.not_:
+        err("--scope and --not are for code findings: not with triage --design")
+        return EXIT_REFUSED
+    note = _triage_note(args)
+    if note is _NO_NOTE:
+        return EXIT_REFUSED
+    return stages.triage_design(ctx, args.ids, args.status, note)
+
+
+#: What :func:`_triage_note` returns after saying why the note is refused.
+_NO_NOTE = object()
+
+
+def _triage_note(args: argparse.Namespace) -> Any:
+    """``triage``'s note: ``--note``, or ``--note-file`` read as strict UTF-8 (a BOM kept); :data:`_NO_NOTE`
+    after saying why it is refused.
+
+    A POSIX argument that was not UTF-8 reaches Python as lone surrogates
+    (``\\udc80``-``\\udcff``), which no file can hold: it is refused, with a
+    pointer to ``--note-file``.
+    """
+    if args.note is not None and args.note_file is not None:
+        err("give the note once: --note or --note-file, not both")
+        return _NO_NOTE
+    if args.note_file is None:
+        if isinstance(args.note, str) and any("\udc80" <= char <= "\udcff" for char in args.note):
+            err("--note is not valid UTF-8 on the command line: write it to a file and use --note-file")
+            return _NO_NOTE
+        return args.note
+    try:
+        if args.note_file == "-":
+            raw = sys.stdin.buffer.read()
+        else:
+            with open(args.note_file, "rb") as handle:
+                raw = handle.read()
+    except OSError as exc:
+        err("--note-file cannot be read: %s" % exc)
+        return _NO_NOTE
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        err("--note-file is not UTF-8: %s" % exc)
+        return _NO_NOTE
 
 
 def _build(ctx: Any, args: argparse.Namespace) -> int:
@@ -539,7 +602,10 @@ def _review(ctx: Any, args: argparse.Namespace) -> int:
         return stages_review.review_round(ctx, args.detach)
     if args.command == "accept":
         return stages_review.accept(ctx, args.note)
-    return stages_review.triage(ctx, args.ids, args.status, args.note)
+    note = _triage_note(args)
+    if note is _NO_NOTE:
+        return EXIT_REFUSED
+    return stages_review.triage(ctx, args.ids, args.status, note, args.scope or [], args.not_ or [])
 
 
 def _intervene(ctx: Any, args: argparse.Namespace) -> int:

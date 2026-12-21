@@ -93,7 +93,9 @@ CARRIED: Tuple[str, ...] = (
 #: adds the records of design 7 (``records``), the intervention detection
 #: (``interventions``) and the proposals of ``next.json`` (``next_steps``);
 #: T3 PR 2 the measures (``metrics``, ``scorecard``, ``scorecard_render``)
-#: and ``doctor`` (``health``).
+#: and ``doctor`` (``health``). T4 PR 1 adds the protected paths
+#: (``protected``), the change-set classification (``changeset``), the fix
+#: brief (``handoffs``) and the implementer's approved set (``diffcheck``).
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -126,6 +128,10 @@ ADDED: Tuple[str, ...] = (
     "health",
     "scorecard",
     "scorecard_render",
+    "protected",
+    "changeset",
+    "handoffs",
+    "diffcheck",
 )
 
 

@@ -30,8 +30,9 @@ capabilities alone cannot tell a plan from a review.
 from __future__ import annotations
 
 from types import MappingProxyType
-from typing import List, Mapping
+from typing import List, Mapping, Optional
 
+from . import plan_text
 from . import roles as roles_mod
 
 #: The sentence for a role that writes nothing.
@@ -121,3 +122,85 @@ def preamble(role: str) -> str:
 def with_preamble(role: str, body: str) -> str:
     """``body`` with ``role``'s preamble before it, a blank line between."""
     return "%s\n\n%s" % (preamble(role), body)
+
+
+# --------------------------------------------------------------------------- the writing roles (T4)
+
+#: The heading a writing role's report must end with (design 8.4).
+CONFLICTS_HEADING = "## Conflicts"
+
+#: Said in every writing prompt's ``## When you finish``.
+CONFLICTS_RULE = (
+    "End the report with a `## Conflicts` section, as its last `## ` heading: each place where the "
+    "human decisions, the project instructions, the approved plan or the request disagreed, and "
+    "which one you followed. Write `None.` under it when there was none."
+)
+
+#: What the one reminder run's prompt body starts with, before the report that lacked the section.
+CONFLICTS_REMINDER = (
+    "Your report below has no `## Conflicts` section as its last `## ` heading. Leave the files as "
+    "they are and print the whole report again, ending with that section: each place where the "
+    "human decisions, the project instructions, the approved plan or the request disagreed, and "
+    "which one you followed, or `None.`"
+)
+
+
+def writing_prompt(
+    role: str,
+    intro: str,
+    decisions: str,
+    instructions: str,
+    plan: str,
+    request: str,
+    finish: str,
+    header: str = "",
+) -> str:
+    """A writing role's whole prompt, in design 8.4's order (T4 plan, 1.7).
+
+    1. the role's preamble (and ``intro``, what the run is for);
+    2. ``## Human decisions``;
+    3. the instructions as of task start (``instructions.writing_block``; none when "");
+    4. ``header`` (a unit's), then ``## The approved plan``;
+    5. ``## The task request``;
+    6. ``## When you finish``: ``finish``, then :data:`CONFLICTS_RULE`.
+    """
+    parts = [preamble(role), intro.strip()]
+    parts.append("## Human decisions\n\n%s" % (decisions.strip() or "None recorded."))
+    if instructions.strip():
+        parts.append(instructions.strip())
+    if header.strip():
+        parts.append(header.strip())
+    parts.append("## The approved plan\n\n%s" % (plan.strip() or "Not recorded."))
+    parts.append("## The task request\n\n%s" % (request.strip() or "Not recorded."))
+    parts.append("## When you finish\n\n%s\n\n%s" % (finish.strip(), CONFLICTS_RULE))
+    return "\n\n".join(parts) + "\n"
+
+
+def reminder_prompt(role: str, report: str) -> str:
+    """The one reminder run's prompt: the preamble, :data:`CONFLICTS_REMINDER`, then the report as it came."""
+    return with_preamble(role, "%s\n\n%s" % (CONFLICTS_REMINDER, report.rstrip() or "(the report was empty)"))
+
+
+def conflicts_section(report: str) -> Optional[str]:
+    """The body of the report's ``## Conflicts`` when it is the last ``## `` heading and not empty; else None.
+
+    Headings inside code fences do not count.
+    """
+    lines = (report or "").splitlines()
+    last: Optional[int] = None
+    fence = ""
+    for index, line in enumerate(lines):
+        marker = plan_text.FENCE_RE.match(line)
+        if fence:
+            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
+                fence = ""
+            continue
+        if marker:
+            fence = marker.group(1)
+            continue
+        if line.startswith("## "):
+            last = index
+    if last is None or lines[last].rstrip().rstrip("#").rstrip() != CONFLICTS_HEADING:
+        return None
+    body = "\n".join(lines[last + 1 :]).strip()
+    return body or None

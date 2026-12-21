@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, interventions, records, stage_gate
+from . import handoffs, home_state, instructions, interventions, records, stage_gate
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import workspace as ws
@@ -151,6 +151,7 @@ def report(ctx: Context) -> Dict[str, Any]:
                 loaded.design_settings().get("require_approval")
             ),
             "plan_sha256": design.digest or None,
+            "overrides_instruction": [marker.to_dict() for marker in _markers(ctx)],
         },
         # The code half, as ``review``, ``fix`` and ``accept`` read it: the same
         # final pass ``accept`` is refused or allowed by.
@@ -167,6 +168,8 @@ def report(ctx: Context) -> Dict[str, Any]:
             ],
             "accepted": [str(f.get("id")) for f in stage_gate.accepted_findings(code)],
         },
+        # What the last fix changed outside its allowed set and was not applied (T4, 1.5).
+        "fix": {"scope_exceeded": handoffs.scope_exceeded(state)},
         "coverage": {"code": coverage_of(code), "design": coverage_of(design.data)},
         "acceptance": {"tree": accepted.get("tree")} if isinstance(accepted, dict) else None,
         "live_runs": [{"stage": m.get("stage"), "pid": m.get("pid")} for m in live],
@@ -176,6 +179,17 @@ def report(ctx: Context) -> Dict[str, Any]:
         "next": next_section(workspace),
         "records": records_section(workspace),
     }
+
+
+def _markers(ctx: Context) -> List[instructions.Marker]:
+    """The plan's ``Overrides-instruction:`` markers, matched against the instructions ``start`` froze."""
+    workspace = ctx.workspace
+    plan_text = ws.read_text(workspace.plan_path) if os.path.isfile(workspace.plan_path) else ""
+    if "Overrides-instruction:" not in plan_text:
+        return []
+    store = ctx.store
+    recorded = home_state.instructions_digest(store, workspace.workflow) if store is not None else None
+    return instructions.markers(plan_text, instructions.writing_texts(workspace, ctx.loaded, recorded))
 
 
 def coverage_of(data: Any) -> Optional[Dict[str, Any]]:
@@ -377,6 +391,18 @@ def render(data: Dict[str, Any]) -> List[str]:
     lines.append(_coverage_line("design review", data["coverage"]["design"]))
     a = data["approval"]
     lines.append("plan approval: %s (design.require_approval: %s)" % (a["state"], a["require_approval"]))
+    for marker in a.get("overrides_instruction") or []:
+        counts = marker.get("in_decisions") and marker.get("matched")
+        lines.append(
+            '  override marker %s (line %s): %s -- "%s"%s'
+            % (
+                marker.get("id"),
+                marker.get("line"),
+                marker.get("role"),
+                plain(str(marker.get("quoted"))),
+                "" if counts else " (warning: it overrides nothing)",
+            )
+        )
     c = data["code_review"]
     if c["iteration"]:
         line = "code review: round %d of %d" % (c["iteration"], c["max_iterations"])
@@ -388,6 +414,13 @@ def render(data: Dict[str, Any]) -> List[str]:
             line += "; accepted: %s" % ", ".join(c["accepted"])
         lines.append(line)
     lines.append(_coverage_line("code review", data["coverage"]["code"]))
+    exceeded = (data.get("fix") or {}).get("scope_exceeded")
+    if isinstance(exceeded, dict):
+        paths = [plain(str(path)) for path in exceeded.get("paths") or []]
+        lines.append(
+            "last fix: %d file(s) outside its allowed set, not applied: %s (see %s)"
+            % (len(paths), ", ".join(paths), plain(str(exceeded.get("file"))))
+        )
     if data["acceptance"] is not None:
         lines.append("accepted tree: %s" % str(data["acceptance"]["tree"] or "")[:12])
     for run in data["live_runs"]:

@@ -24,6 +24,10 @@ from .review_snapshot import ReviewError, snapshot_stamp
 
 # --------------------------------------------------------------------------- consolidation
 
+#: A code finding's triage fields beside ``triage`` and ``triage_note`` (T4,
+#: ``triage --scope/--not``): carried and dropped with them.
+TRIAGE_EXTRA = ("triage_note_sha256", "triage_scope", "triage_not")
+
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
 
@@ -422,6 +426,9 @@ def consolidation_from(
         if old:
             entry["triage"] = old.get("triage", entry["triage"])
             entry["triage_note"] = old.get("triage_note", "")
+            for key in TRIAGE_EXTRA:
+                if key in old:
+                    entry[key] = old[key]
             # Carried with the decision it marks, and only where there is one:
             # its absence is what tells a rebuilt default from a decision.
             if old.get("triage_set_at"):
@@ -638,6 +645,8 @@ def _number_pre_existing(merged: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
         entry["key"] = finding_key(entry)
         entry.pop("triage", None)
         entry.pop("triage_note", None)
+        for key in TRIAGE_EXTRA:
+            entry.pop(key, None)
     return merged
 
 
@@ -1316,7 +1325,20 @@ def findings_signature(data: Dict[str, Any]) -> str:
     return hashlib.sha256("\n".join(keys).encode("utf-8")).hexdigest()[:16]
 
 
-def set_triage(data: Dict[str, Any], finding_id: str, status: str, note: str = "") -> Dict[str, Any]:
+def set_triage(
+    data: Dict[str, Any],
+    finding_id: str,
+    status: str,
+    note: str = "",
+    scope: Optional[Sequence[str]] = None,
+    not_: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Record a triage decision on ``finding_id``.
+
+    With ``scope`` or ``not_`` (code findings, T4) the finding also keeps
+    ``triage_note_sha256`` (of the note's UTF-8 bytes), ``triage_scope`` and
+    ``triage_not``; a decision without them drops any it had.
+    """
     if status not in TRIAGE_STATUSES:
         raise ReviewError(
             "unknown triage status %r (expected one of %s)" % (status, ", ".join(TRIAGE_STATUSES))
@@ -1325,6 +1347,12 @@ def set_triage(data: Dict[str, Any], finding_id: str, status: str, note: str = "
         if finding.get("id") == finding_id:
             finding["triage"] = status
             finding["triage_note"] = note
+            for key in TRIAGE_EXTRA:
+                finding.pop(key, None)
+            if scope is not None or not_ is not None:
+                finding["triage_note_sha256"] = hashlib.sha256(note.encode("utf-8")).hexdigest()
+                finding["triage_scope"] = list(scope or [])
+                finding["triage_not"] = list(not_ or [])
             # Written with every decision, ``needs-triage`` included: a rebuilt
             # report defaults a finding to ``needs-triage`` too, and only this
             # says the owner put it back there rather than never deciding.

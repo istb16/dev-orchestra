@@ -877,6 +877,8 @@ def _triage_code(workspace: ws.Workspace, args: Mapping[str, Any]) -> Optional[R
         return Refusal(EXIT_REFUSED, "--status must be accepted, rejected, duplicate or needs-investigation")
     if status == "accepted" and not str(args.get("note") or "").strip():
         return Refusal(EXIT_REFUSED, "an accepted finding needs --note: what the fix is to do about it")
+    if status != "accepted" and (args.get("scope") or args.get("not")):
+        return Refusal(EXIT_REFUSED, "--scope and --not go with --status accepted only")
     ids = [str(i) for i in args.get("ids") or []]
     if not ids:
         return Refusal(EXIT_REFUSED, "name the finding(s) to triage")
@@ -906,6 +908,17 @@ def _fix_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any
         )
     if not accepted_findings(data) or round_state.fixed_since_last_round(_events(state)):
         return Refusal(EXIT_REFUSED, "no open accepted finding: nothing to fix since the last round")
+    noteless = [
+        str(f.get("id"))
+        for f in accepted_findings(data)
+        if not isinstance(f.get("triage_note"), str) or not str(f.get("triage_note")).strip()
+    ]
+    if noteless:
+        return Refusal(
+            EXIT_REFUSED,
+            "accepted with no triage note (%s): re-triage with --note, what the fix is to do"
+            % ", ".join(noteless),
+        )
     reasons = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data)).check("review_fixer")
     if reasons:
         return Refusal(ledger_mod.EXIT_BUDGET_EXHAUSTED, "budget spent: %s" % "; ".join(reasons))

@@ -124,6 +124,16 @@ def _body(plan_text: str, level: int, title_matches: Callable[[str], bool]) -> O
     return None
 
 
+def heading_body(plan_text: str, level: int, title: str) -> Optional[List[str]]:
+    """The lines under the first heading of ``level`` titled ``title`` (outside code fences); None with none.
+
+    The section runs to the next heading of the same level or higher. Read
+    by ``diffcheck`` (``## Files to Modify``) and ``instructions.markers``
+    (``## Decisions``).
+    """
+    return _body(plan_text, level, lambda found: found.strip() == title)
+
+
 def _yaml_block(lines: List[str]) -> Optional[str]:
     """The first fenced ``yaml`` block in ``lines``, without its fences."""
     inside: Optional[List[str]] = None

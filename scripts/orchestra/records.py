@@ -471,20 +471,30 @@ def _jsonl_matches(data: bytes, pin: Mapping[str, Any], rest: bytes) -> bool:
     return sha256_bytes(data[:size]) == pin.get("sha256") and data[size:] == rest
 
 
+#: The instructions ``start`` froze (``instructions.FROZEN_FILE``): ``artifacts.json``'s
+#: ``instructions_sha`` is the digest of its latest ``replace`` node.
+INSTRUCTIONS_FILE = "execution/instructions.json"
+
+
 def derived_artifacts(
     workflow: str, nodes: Sequence[Dict[str, Any]], upto: Optional[int] = None
 ) -> Dict[str, Any]:
-    """``artifacts.json`` as the segment says it is at ``seq`` ``upto`` (the last node by default)."""
+    """``artifacts.json`` as the segment says it is at ``seq`` ``upto`` (the last node by default).
+
+    ``instructions_sha`` is the digest of the latest ``replace`` node of
+    :data:`INSTRUCTIONS_FILE`, None before there is one.
+    """
     replay = _replay(nodes, upto)
     artifacts = {
         name: {"sha256": node.get("sha256"), "written_by": node.get("by"), "at": node.get("ts")}
         for name, node in sorted(replay.replaces.items())
     }
+    frozen = replay.replaces.get(INSTRUCTIONS_FILE)
     return {
         "schema": SCHEMA,
         "workflow": workflow,
         "seq": replay.last_seq,
-        "instructions_sha": None,
+        "instructions_sha": frozen.get("sha256") if frozen is not None else None,
         "artifacts": artifacts,
         "reanchored": list(replay.reanchored),
     }
@@ -508,6 +518,7 @@ def _advance_artifacts(previous: Mapping[str, Any], added: Sequence[Dict[str, An
     }
     reanchored = [seq for seq in previous.get("reanchored") or [] if ws.is_int(seq)]
     seq = previous.get("seq")
+    instructions_sha = previous.get("instructions_sha")
     for node in added:
         seq = node["seq"]
         name = node.get("file")
@@ -517,11 +528,14 @@ def _advance_artifacts(previous: Mapping[str, Any], added: Sequence[Dict[str, An
                 "written_by": node.get("by"),
                 "at": node.get("ts"),
             }
+            if name == INSTRUCTIONS_FILE:
+                instructions_sha = node.get("sha256")
         elif node.get("op") == "reanchor":
             reanchored.append(seq)
     return {
         **dict(previous),
         "seq": seq,
+        "instructions_sha": instructions_sha,
         "artifacts": {name: artifacts[name] for name in sorted(artifacts)},
         "reanchored": reanchored,
     }

@@ -299,7 +299,7 @@ class TestGuardedWritingRuns(BuildCase):
             return RunResult(True, 0, "", "", ["mock"], 0.0)
 
         found, spy = self.writing_run(role="fixer", kind="fix", cwd=tree, run=link)
-        stop = self.assert_stopped("denied", spy, found)
+        stop = self.assert_stopped("symlink", spy, found)
         self.assertEqual(stop["detail"], ["src/link.py is a link"])
 
     def test_h_in_place_writes_to_ignored_and_container_paths(self):
@@ -360,18 +360,21 @@ class TestGuardedWritingRuns(BuildCase):
         self.assertIsNone(found.stop, found.stop)
         self.assertIsNone(found.elsewhere)
         # A unit's change set is its coordinator's to read: the same check, after the batch.
-        place = stage_runner.UnitPlace("unit-a", tree, found.base_tree, tuple(made["links"]), {})
-        hit, paths, result = stage_runner.result_check(
+        paths = stage_runner.protected_set(self.workspace(), None, ())
+        place = stage_runner.UnitPlace("unit-a", tree, found.base_tree, tuple(made["links"]), {}, paths)
+        checked = stage_runner.result_check(
             self.workspace(),
             tree,
             place.base_tree,
             worktrees.excludes(self.workspace(), made["links"]),
             (),
             place.links,
+            kind="unit",
+            paths=place.paths,
         )
-        self.assertIsNone(hit)
-        self.assertEqual(paths, ("src/app.py",))
-        self.assertTrue(result)
+        self.assertIsNone(checked.hit)
+        self.assertEqual(checked.changed, ("src/app.py",))
+        self.assertTrue(checked.tree)
         self.assertTrue(os.path.isdir(tree), "the worktree was removed")
 
     def test_a_refused_launch_runs_nothing(self):
@@ -399,37 +402,11 @@ class TestGuardedWritingRuns(BuildCase):
             with self.subTest(kind=kind), self.assertRaises(ValueError):
                 stage_runner.guarded(workspace, self.store, kind, self.project, lambda: None, stage="x")
 
-    def test_the_deny_list(self):
-        workspace = self.workspace()
-        paths = [
-            ".dev-orchestra.yaml",
-            ".gitattributes",
-            ".claude/commands/x.md",
-            ".codex/config.toml",
-            ".mcp.json",
-            "CLAUDE.md",
-            "AGENTS.md",
-            ".husky/pre-commit",
-            ".githooks/pre-push",
-            self.relative(workspace.container) + "/workflows/x/state.json",
-            "hooks-dir/post-commit",
-            # A-F4: the same names in another case.
-            ".CLAUDE/commands/x.md",
-            ".Husky/pre-commit",
-            ".GITHOOKS/pre-push",
-            ".Dev-Orchestra.yaml",
-            "claude.md",
-            ".Codex/Config.toml",
-            "Hooks-Dir/post-commit",
-            "src/app.py",
-            "docs/CLAUDE.md",
-            "conftest.py",
-            "Makefile",
-        ]
-        denied = stage_runner.denied_paths(
-            workspace, self.project, paths, [os.path.join(self.project, "hooks-dir")]
-        )
-        self.assertEqual(denied, paths[:18])
+    def test_the_deny_list_is_gone(self):
+        """T-P1: the protected paths have one source, ``protected.ProtectedSet`` (``test_protected``)."""
+        self.assertFalse(hasattr(stage_runner, "denied_paths"))
+        self.assertFalse(hasattr(stage_runner, "PROTECTED_DIRS"))
+        self.assertFalse(hasattr(stage_runner, "PROTECTED_FILES"))
 
 
 class TestTheTestStage(BuildCase):
@@ -1057,7 +1034,18 @@ class TestImplementInPlace(ImplementCase):
     def test_n9_a_seat_on_claude_or_codex_on_windows_is_refused_before_anything(self):
         """T2-N9: exit 2 from the platform check; no worktree, no capture, no call."""
         self.approve()
-        self.code_report([{"id": "F1", "severity": "high", "triage": "accepted", "title": "t"}])
+        self.code_report(
+            [
+                {
+                    "id": "F1",
+                    "severity": "high",
+                    "triage": "accepted",
+                    "title": "t",
+                    "file": "src/app.py",
+                    "triage_note": "Fix it.",
+                }
+            ]
+        )
         asked_top = ["rev-parse", "--show-toplevel"]
         for name in ("claude", "codex"):
             provider = get_provider(name)
@@ -1253,7 +1241,7 @@ class TestImplementUnits(ImplementCase):
 
         with mock.patch.object(mock_provider, "_apply_edits", apply), self.git_spy() as spy:
             code, out, err, _inline = self.implement()
-        self.assert_batch_stopped_unmerged(code, out, err, "denied", spy)
+        self.assert_batch_stopped_unmerged(code, out, err, "symlink", spy)
         stop = home_state.read_stop(self.store) or {}
         self.assertEqual(stop["detail"], ["alpha: src/link.py is a link"])
 
@@ -1607,7 +1595,9 @@ class TestFix(ImplementCase):
         self.assertEqual(code, 0, out + err)
         self.assertTrue(sent[0].startswith(prompts.render(roles.role("fixer").capabilities)))
         self.assertIn("## F1 [HIGH] src/app.py", sent[0])
-        self.assertIn("- F1: Print the right thing.", sent[0])
+        # T4: the triage note verbatim, fenced, in the fix brief under ## Human decisions.
+        self.assertIn("```text\nPrint the right thing.\n```", sent[0])
+        self.assertLess(sent[0].index("## Human decisions"), sent[0].index("# Fix brief"))
 
 
 class TestTemplates(unittest.TestCase):

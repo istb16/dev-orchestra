@@ -25,7 +25,16 @@ follows. ``--unit NAME`` runs one unit again.
 anything is made, the worktree, ``launch_problems`` against it (refused: the
 worktree goes) -- then the guarded run, and brings the change back into the
 main tree with ``units_merge``. A conflict exits 7 and keeps the worktree,
-which is removed only after a clean apply.
+which is removed only after a clean apply. The fixer is given the fix brief
+(``handoffs.fix_brief``, written to ``handoffs/fix.md``), and only what its
+allowed set covers is applied: a modify or add outside it is recorded in
+``execution/fix/r<N>/scope-exceeded.json`` and left out (T4 plan, 1.5).
+
+Every writing run's prompt is ``prompts.writing_prompt``'s, with the
+instructions ``start`` froze; a report without ``## Conflicts`` as its last
+heading is given one reminder run, then failed. ``implement``'s change set
+is checked against the approval's set (``diffcheck``): a change outside it
+is the scope stop ``outside-plan``.
 
 The writing stages' events and ledger charges are written only after their
 guarded checks passed: before then the CLI writes nothing to the workflow
@@ -62,19 +71,21 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence
 
 from . import (
     WORKER_COMMAND,
     atomic_file,
+    changeset,
+    diffcheck,
     execution,
+    handoffs,
     home_state,
     host,
     instructions,
     pipeline,
     prompts,
     push_guard,
-    review,
     review_tests,
     stage_gate,
     stage_runner,
@@ -111,37 +122,41 @@ EXIT_REFUSED = stage_gate.EXIT_REFUSED
 EXIT_CONFLICTS = units_mod.EXIT_CONFLICTS
 EXIT_SCOPE_STOP = stage_gate.EXIT_SCOPE_STOP
 
-#: The body of the implementer's prompt, after its preamble and, for a unit, the unit's header.
-IMPLEMENTER_TEMPLATE = """\
-You are the implementer for a software change. Carry out the approved plan below in this \
-working tree: change the code, add the tests the plan names, and keep to the existing \
-conventions. Leave unrelated code alone.
+#: What the implementer's prompt says after its preamble (``prompts.writing_prompt``).
+IMPLEMENTER_INTRO = (
+    "You are the implementer for a software change. Carry out the approved plan below in this "
+    "working tree: change the code, add the tests the plan names, and keep to the existing "
+    "conventions. Leave unrelated code alone."
+)
 
-## The approved plan
+#: The implementer's ``## When you finish``, before the ``## Conflicts`` rule.
+IMPLEMENTER_FINISH = (
+    "Print a short report: what you changed, file by file; the checks you ran and their results; "
+    "and anything in the plan you could not do, with the reason."
+)
 
-{plan}
+#: What the fixer's prompt says after its preamble.
+FIXER_INTRO = (
+    "You are the fixer for a software change. A code review found problems, and the conductor "
+    "accepted each one. The fix brief under ## Human decisions lists them, with the conductor's "
+    "triage decision for each, the files you may change and what you must not change. Fix exactly "
+    "these in this working tree, and nothing else."
+)
 
-## When you finish
+#: The fixer's ``## When you finish``, before the ``## Conflicts`` rule.
+FIXER_FINISH = "Print a short report: each finding's id, what you changed for it, and the checks you ran."
 
-Print a short report: what you changed, file by file; the checks you ran and their results; \
-and anything in the plan you could not do, with the reason.
-"""
+#: The text of each writing prompt that is the CLI's own, outside the preamble (T2-N16 reads them).
+IMPLEMENTER_TEMPLATE = "%s\n\n%s\n\n%s\n" % (IMPLEMENTER_INTRO, IMPLEMENTER_FINISH, prompts.CONFLICTS_RULE)
+FIXER_TEMPLATE = "%s\n\n%s\n\n%s\n" % (FIXER_INTRO, FIXER_FINISH, prompts.CONFLICTS_RULE)
 
-#: The body of the fixer's prompt, after its preamble.
-FIXER_TEMPLATE = """\
-You are the fixer for a software change. A code review found the problems below, and the \
-conductor accepted each one. Fix exactly these in this working tree, and nothing else.
+#: The event field holding a writing run's ``## Conflicts`` when it names any (``accept`` shows it).
+REPORT_CONFLICTS = handoffs.REPORT_CONFLICTS
 
-{brief}
-
-## The conductor's notes
-
-{notes}
-
-## When you finish
-
-Print a short report: each finding's id, what you changed for it, and the checks you ran.
-"""
+#: Why a writing run that answered is still failed: no ``## Conflicts`` even after the reminder.
+CONFLICTS_MISSING = (
+    "the report has no `## Conflicts` section as its last `## ` heading, even after one reminder"
+)
 
 #: The ``run.timeout_seconds`` key of each writing role.
 _TIMEOUT_ROLE = {"implementer": "implementer", "fixer": "review_fixer"}
@@ -425,42 +440,85 @@ def _refuse_lines(lines: Sequence[str], code: int = EXIT_REFUSED) -> int:
     return code
 
 
-def _instruction_block(ctx: Context, role: str) -> str:
-    """The project instructions a writing run's prompt opens with, with a note per unreadable source."""
-    resolved = instructions.resolve(ctx.loaded, role)
+def _frozen_block(ctx: Context, role: str) -> str:
+    """The instructions as of task start (``instructions.frozen``), with a note per unreadable source.
+
+    ``instructions.InstructionsError`` when the frozen file is not the one
+    ``start`` recorded; the caller refuses (exit 2) before anything runs.
+    """
+    recorded = home_state.instructions_digest(_store(ctx), ctx.workspace.workflow)
+    resolved, warning = instructions.frozen(ctx.workspace, ctx.loaded, role, recorded)
+    if warning:
+        err(warning)
     for line in instructions.problem_notes([resolved], "running"):
         err(line)
-    return instructions.run_block(resolved)
+    return instructions.writing_block(resolved)
+
+
+def _decisions_text(ctx: Context, extra: str = "") -> str:
+    """``## Human decisions``: the design answers, the approval note, then ``extra`` (the fix brief)."""
+    workspace = ctx.workspace
+    parts: List[str] = []
+    if os.path.isfile(workspace.decisions_path):
+        answers = ws.read_text(workspace.decisions_path).strip()
+        if answers:
+            parts.append(answers)
+    approved = workspace.read_state().get(approval_mod.STAGE)
+    note = approved.get("note") if isinstance(approved, dict) else None
+    if isinstance(note, str) and note.strip():
+        parts.append("The human's note when approving the plan:\n\n%s" % note.strip())
+    if extra.strip():
+        parts.append(extra.strip("\n"))
+    return "\n\n".join(parts)
+
+
+def _request_text(ctx: Context) -> str:
+    path = stage_gate.request_path(ctx.workspace)
+    return ws.read_text(path) if os.path.isfile(path) else ""
 
 
 def implementer_prompt(ctx: Context, plan_text: str, header: str = "") -> str:
-    """The implementer's prompt body: the instructions, a unit's header, then the whole plan."""
-    body = IMPLEMENTER_TEMPLATE.format(plan=plan_text.rstrip())
-    return _instruction_block(ctx, _TIMEOUT_ROLE["implementer"]) + header + body
-
-
-def fixer_prompt(ctx: Context, data: Dict[str, Any]) -> str:
-    """The fixer's prompt body: the accepted findings only (``render_fix_brief``), and the triage notes."""
-    notes = [
-        "- %s: %s" % (finding.get("id"), " ".join(str(finding["triage_note"]).split()))
-        for finding in review.accepted_findings(data)
-        if finding.get("triage_note")
-    ]
-    body = FIXER_TEMPLATE.format(
-        brief=review.render_fix_brief(data).rstrip(), notes="\n".join(notes) or "None."
+    """The implementer's whole prompt, in design 8.4's order (``prompts.writing_prompt``)."""
+    return prompts.writing_prompt(
+        "implementer",
+        IMPLEMENTER_INTRO,
+        _decisions_text(ctx),
+        _frozen_block(ctx, _TIMEOUT_ROLE["implementer"]),
+        plan_text,
+        _request_text(ctx),
+        IMPLEMENTER_FINISH,
+        header,
     )
-    return _instruction_block(ctx, _TIMEOUT_ROLE["fixer"]) + body
+
+
+def fixer_prompt(ctx: Context, brief: handoffs.Brief) -> str:
+    """The fixer's whole prompt: the fix brief under ``## Human decisions``, then the rest in 8.4's order."""
+    plan_text, _ = approval_mod.read_plan(ctx.workspace)
+    return prompts.writing_prompt(
+        "fixer",
+        FIXER_INTRO,
+        _decisions_text(ctx, brief.text),
+        _frozen_block(ctx, _TIMEOUT_ROLE["fixer"]),
+        plan_text,
+        _request_text(ctx),
+        FIXER_FINISH,
+    )
 
 
 def _launcher(
     ctx: Context, seat: Dict[str, Any], provider: Provider, role: str, prompt: str, cwd: str
-) -> Callable[[], RunResult]:
-    """The run :func:`stage_runner.guarded` makes: the seat, its role's preamble, its deadlines."""
+) -> Callable[[], List[RunResult]]:
+    """The run :func:`stage_runner.guarded` makes: the seat on the whole ``prompt``, with its deadlines.
+
+    A run that answered with no ``## Conflicts`` as its report's last
+    heading is given one reminder, inside the same guarded window: a fresh
+    run (a writing mode is never resumed) on ``prompts.reminder_prompt``.
+    Returns the runs, one or two.
+    """
     timeout = config_mod.run_timeout(ctx.loaded, _TIMEOUT_ROLE[role]).seconds
     idle = config_mod.idle_timeout(ctx.loaded, MODE_IMPLEMENT).seconds
-    text = prompts.with_preamble(role, prompt)
 
-    def launch() -> RunResult:
+    def run(text: str) -> RunResult:
         return provider.run(
             text,
             MODE_IMPLEMENT,
@@ -472,7 +530,76 @@ def _launcher(
             role=role,
         )
 
+    def launch() -> List[RunResult]:
+        first = run(prompt)
+        if not first.ok or prompts.conflicts_section(first.stdout) is not None:
+            return [first]
+        return [first, run(prompts.reminder_prompt(role, first.stdout))]
+
     return launch
+
+
+class _Ran(NamedTuple):
+    """A writing launch's runs, read: the last run, the summary to charge, its ``## Conflicts``."""
+
+    result: RunResult
+    summary: Dict[str, Any]
+    #: The section's body, or None.
+    conflicts: Optional[str]
+    #: The run answered, but its report has no section even after the reminder: it is failed.
+    missing: bool
+    reminded: bool
+
+    @property
+    def ok(self) -> bool:
+        return self.result.ok and not self.missing
+
+    def fields(self) -> Dict[str, Any]:
+        """The event's fields: ``report_conflicts`` when the section names any, ``conflicts_reminded``.
+
+        Not ``conflicts``: a fix event already names its merge conflicts so.
+        """
+        found: Dict[str, Any] = {}
+        if self.conflicts is not None and self.conflicts.strip().rstrip(".").casefold() != "none":
+            found[REPORT_CONFLICTS] = self.conflicts
+        if self.reminded:
+            found["conflicts_reminded"] = True
+        if self.missing:
+            found["conflicts_missing"] = True
+        return found
+
+
+def _ran(seat: Dict[str, Any], value: Any) -> _Ran:
+    runs = [r for r in (value if isinstance(value, (list, tuple)) else [value]) if isinstance(r, RunResult)]
+    each = [stage_runner.run_summary(seat, r) for r in runs] or [stage_runner.run_summary(seat, None)]
+    summary = dict(each[-1])
+    if len(each) > 1:
+        summary["duration_seconds"] = round(sum(float(s["duration_seconds"]) for s in each), 2)
+        summary["suspended_seconds"] = sum(float(s["suspended_seconds"]) for s in each)
+        summary["invoked"] = any(bool(s["invoked"]) for s in each)
+        summary["usage"] = _usage_sum([s["usage"] for s in each])
+    last = runs[-1] if runs else RunResult(False, 1, "", "no run", [], 0.0, invoked=False)
+    section = prompts.conflicts_section(last.stdout) if last.ok else None
+    missing = last.ok and section is None
+    if missing:
+        summary["error"] = CONFLICTS_MISSING
+    return _Ran(last, summary, section, missing, len(runs) > 1)
+
+
+def _usage_sum(usages: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """The usage of several runs: each number summed over the runs that reported it; the rest the last's."""
+    total = dict(usages[-1])
+    for key, value in total.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float, type(None))):
+            continue
+        numbers = [
+            u[key]
+            for u in usages
+            if isinstance(u.get(key), (int, float)) and not isinstance(u.get(key), bool)
+        ]
+        if numbers:
+            total[key] = sum(numbers)
+    return total
 
 
 def _say_stop(stop: Dict[str, Any]) -> int:
@@ -507,32 +634,63 @@ def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, re
     workspace = ctx.workspace
     plan_text, plan_sha = approval_mod.read_plan(workspace)
     settings = ctx.loaded.implementation_settings()
+    known = units_mod.known_files(workspace.root)
     try:
-        checked = units_mod.check(plan_text, settings, units_mod.known_files(workspace.root))
+        checked = units_mod.check(plan_text, settings, known)
     except units_mod.UnitsError as exc:
         return _refuse_lines(["%s: %s" % (workspace.relative(workspace.plan_path), exc)])
+    approved = _approved_paths(ctx, plan_text, known)
+    if approved is None:
+        return EXIT_REFUSED
     if not checked.units:
-        return _implement_in_place(ctx, seat, provider, plan_text)
+        return _implement_in_place(ctx, seat, provider, plan_text, approved)
     if checked.problems:
         return _refuse_lines(["the plan's units cannot be run:", *["  - %s" % p for p in checked.problems]])
     for warning in checked.warnings:
         err("warning: %s" % warning)
-    run = _UnitsRun(ctx, seat, provider, plan_text, plan_sha, checked.units)
+    run = _UnitsRun(ctx, seat, provider, plan_text, plan_sha, checked.units, approved)
     with home_state.holding_live(_store(ctx), _IMPLEMENT.job, workspace.workflow):
         return run.run(unit or None, bool(resume))
 
 
-def _implement_in_place(ctx: Context, seat: Dict[str, Any], provider: Provider, plan_text: str) -> int:
+def _approved_paths(
+    ctx: Context, plan_text: str, known: Optional[Sequence[str]]
+) -> Optional[changeset.PathSet]:
+    """The approval's set (``diffcheck``), or None after saying why ``implement`` refuses (exit 2).
+
+    Read from the approval entry, which ``design approve`` pinned; an approval
+    recorded without one (before T4, or with approval not required) is
+    resolved from the plan now, with a warning.
+    """
+    entry = ctx.workspace.read_state().get(approval_mod.STAGE)
+    found = diffcheck.from_dict(entry.get("approved_set") if isinstance(entry, dict) else None)
+    if found is None:
+        found = diffcheck.approved_set(plan_text, known)
+        err("warning: no approved set is recorded with the approval; it is resolved from the plan now")
+    if found.no_tokens():
+        err("refusing to implement: %s" % diffcheck.NO_TOKENS)
+        err("list the files under ## Files to Modify, then revise and approve the plan again")
+        return None
+    return found.paths
+
+
+def _implement_in_place(
+    ctx: Context, seat: Dict[str, Any], provider: Provider, plan_text: str, approved: changeset.PathSet
+) -> int:
     """One implementer run in the user's tree, guarded; its event once the checks passed."""
     workspace, store = ctx.workspace, _store(ctx)
     problems = launch_problems(provider, "implementer", MODE_IMPLEMENT, workspace.root, _options(seat))
     if problems:
         return _refuse_lines(["refusing to implement: %s" % p for p in problems])
+    try:
+        prompt = implementer_prompt(ctx, plan_text)
+    except instructions.InstructionsError as exc:
+        return _refuse_lines(["refusing to implement: %s" % exc])
     spending = _Spending(ctx, "implementer")
     spent = spending.spend()
     if spent is not None:
         return spent
-    launch = _launcher(ctx, seat, provider, "implementer", implementer_prompt(ctx, plan_text), workspace.root)
+    launch = _launcher(ctx, seat, provider, "implementer", prompt, workspace.root)
     try:
         found = stage_runner.guarded(
             workspace,
@@ -545,27 +703,31 @@ def _implement_in_place(ctx: Context, seat: Dict[str, Any], provider: Provider, 
             role="implementer",
             options=_options(seat),
             job=ctx.job_id,
+            loaded=ctx.loaded,
+            approved=approved,
         )
     except stage_runner.GuardError as exc:
         spending.give_back()
         return _refuse_lines(["not running the implementer: %s" % exc])
     if found.stop is not None:
         return _say_stop(found.stop)
-    result: RunResult = found.value
-    summary = stage_runner.run_summary(seat, result)
+    diffcheck.after_pass(ctx, found.changed)
+    ran = _ran(seat, found.value)
+    summary = ran.summary
     event = stage_runner.charge_writing(
         workspace,
         ctx.loaded,
         "implementer",
         summary,
-        "ok" if result.ok else "failed",
+        "ok" if ran.ok else "failed",
         {
             "role": "implementer",
-            "answered": bool(result.ok),
+            "answered": bool(ran.ok),
             "in_place": True,
             "base_tree": found.base_tree,
             "result_tree": found.result_tree or None,
             "changed": list(found.changed),
+            **ran.fields(),
         },
     )
     if ctx.as_json:
@@ -574,8 +736,10 @@ def _implement_in_place(ctx: Context, seat: Dict[str, Any], provider: Provider, 
         out("implementer %s: %d file(s) changed" % (event["status"], len(found.changed)))
         for path in found.changed:
             out("  %s" % path)
-    if not result.ok:
+    if not ran.ok:
         err("the implementer failed: %s" % _run_text(summary))
+        if ran.missing:
+            err("the working tree is left as the implementer left it")
         return EXIT_FAILED
     if not ctx.as_json:
         out("next: test")
@@ -593,8 +757,13 @@ class _UnitsRun:
         plan_text: str,
         plan_sha: str,
         found: Sequence[units_mod.Unit],
+        approved: Optional[changeset.PathSet] = None,
     ) -> None:
         self.ctx = ctx
+        #: The approval's set, every unit's change set is checked against.
+        self.approved = approved
+        #: Set by :meth:`batch` when a unit's report had no ``## Conflicts``: no unit of it is merged.
+        self.held = False
         self.workspace = ctx.workspace
         self.store = _store(ctx)
         self.seat = seat
@@ -642,6 +811,10 @@ class _UnitsRun:
             code = self.batch(names) if names else EXIT_OK
             if code not in (EXIT_OK, EXIT_FAILED):
                 return code
+            if self.held:
+                err("no unit of this batch is merged: a unit's report had no ## Conflicts section")
+                err("their worktrees are kept; run it again with: implement --unit <name>")
+                return self.report(EXIT_FAILED)
             merged = self.merge([only] if only is not None else wave)
             if merged != EXIT_OK:
                 return merged
@@ -751,6 +924,7 @@ class _UnitsRun:
             return code
         records = self.entries()
         hooks = stage_runner.repository_hooks(workspace.root)
+        paths = stage_runner.protected_set(workspace, self.ctx.loaded, hooks)
         places: List[stage_runner.UnitPlace] = []
         for claimed in claims:
             record = records.get(claimed.name) or {}
@@ -762,7 +936,7 @@ class _UnitsRun:
             links = [str(link) for link in (record.get("links") or [])]
             places.append(
                 stage_runner.unit_place(
-                    workspace, claimed.name, claimed.cwd, str(record["base_tree"]), links, hooks
+                    workspace, claimed.name, claimed.cwd, str(record["base_tree"]), links, hooks, paths
                 )
             )
         batch = jobs_mod.new_job_id("batch")
@@ -804,16 +978,28 @@ class _UnitsRun:
                 % ", ".join(late)
             )
             return EXIT_FAILED
-        stop, results = stage_runner.check_units(workspace, store, batch, places, hooks)
+        stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
         if stop is not None:
             return _say_stop(stop)
         failed = False
+        outcomes = {c.name: home_state.read_unit_outcome(store, batch, c.name) or {} for c in claims}
+        self.held = any(outcome.get("conflicts_missing") for outcome in outcomes.values())
         for claimed in claims:
-            outcome = home_state.read_unit_outcome(store, batch, claimed.name) or {}
+            outcome = outcomes[claimed.name]
             ok = outcome.get("status") == "ok"
             failed = failed or not ok
-            finished = units_run.finish(workspace, claimed.name, ok)
             changed, result_tree = results.get(claimed.name, ((), ""))
+            if outcome.get("conflicts_missing"):
+                # Failed, and its worktree kept with the edits it made (as a unit
+                # whose result tree could not be written is): nothing of it is merged.
+                units_mod.update(
+                    workspace,
+                    claimed.name,
+                    {"status": units_mod.FAILED, "error": CONFLICTS_MISSING, "finished_at": ws.utcnow()},
+                )
+                self.charge(claimed, batch, outcome, units_mod.FAILED, changed, result_tree)
+                continue
+            finished = units_run.finish(workspace, claimed.name, ok)
             self.charge(claimed, batch, outcome, finished.status, changed, result_tree)
         return EXIT_FAILED if failed else EXIT_OK
 
@@ -884,6 +1070,8 @@ class _UnitsRun:
         ok = outcome.get("status") == "ok"
         if not ok and outcome.get("error") and not summary.get("error"):
             summary["error"] = outcome.get("error")
+        report = outcome.get("report")
+        report_fields: Dict[str, Any] = report if isinstance(report, dict) else {}
         event = stage_runner.charge_writing(
             self.workspace,
             self.ctx.loaded,
@@ -900,6 +1088,7 @@ class _UnitsRun:
                 "checks_skipped": bool(claimed.checks_skipped or self.settings.unit_tests == "after_merge"),
                 "result_tree": result_tree or None,
                 "changed": list(changed),
+                **report_fields,
             },
         )
         self.events.append(event)
@@ -1018,7 +1207,12 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
     seat, provider = _seat(cast, "implement")
     settings = ctx.loaded.implementation_settings()
     header = units_mod.header(spec, plan_text, bool(record.get("checks_skipped")), settings.unit_tests)
-    launch = _launcher(ctx, seat, provider, "implementer", implementer_prompt(ctx, plan_text, header), cwd)
+    try:
+        prompt = implementer_prompt(ctx, plan_text, header)
+    except instructions.InstructionsError as exc:
+        err("not running unit %s: %s" % (unit, exc))
+        return ended({"status": "refused", "error": str(exc)}, EXIT_REFUSED)
+    launch = _launcher(ctx, seat, provider, "implementer", prompt, cwd)
     try:
         found = stage_runner.guarded(
             workspace,
@@ -1033,6 +1227,7 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
             role="implementer",
             options=_options(seat),
             job=ctx.job_id,
+            loaded=ctx.loaded,
         )
     except stage_runner.GuardError as exc:
         err("not running unit %s: %s" % (unit, exc))
@@ -1041,14 +1236,18 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
     if stop is not None:
         _say_stop(stop)
         return ended({"status": "stopped", "stop": {"kind": stop.get("kind")}}, EXIT_SCOPE_STOP)
-    result: RunResult = found.value
-    summary = stage_runner.run_summary(seat, result)
-    status = "ok" if result.ok else "failed"
+    ran = _ran(seat, found.value)
+    status = "ok" if ran.ok else "failed"
     out("unit %s: %s" % (unit, status))
-    return ended(
-        {"status": status, "base_tree": found.base_tree, "run": summary},
-        EXIT_OK if result.ok else EXIT_FAILED,
-    )
+    if ran.missing:
+        err("unit %s failed: %s" % (unit, CONFLICTS_MISSING))
+    outcome: Dict[str, Any] = {"status": status, "base_tree": found.base_tree, "run": ran.summary}
+    report = ran.fields()
+    if report:
+        outcome["report"] = report
+    if ran.missing:
+        outcome["conflicts_missing"] = True
+    return ended(outcome, EXIT_OK if ran.ok else EXIT_FAILED)
 
 
 # --------------------------------------------------------------------------- fix
@@ -1074,6 +1273,14 @@ def fix(ctx: Context, detach: bool = False) -> int:
     data = stage_gate.code_report(workspace)
     iteration = int(data.get("iteration") or 0) or 1
     name = "fix-r%d" % iteration
+    brief = handoffs.fix_brief(workspace, data, units_mod.known_files(workspace.root))
+    if brief.problems:
+        return _refuse_lines(["refusing to fix: %s" % p for p in brief.problems])
+    try:
+        prompt = fixer_prompt(ctx, brief)
+    except instructions.InstructionsError as exc:
+        return _refuse_lines(["refusing to fix: %s" % exc])
+    handoffs.write_brief(workspace, brief)
     try:
         made = worktrees.create(workspace, name)
     except (worktrees.WorktreeError, OSError) as exc:
@@ -1089,7 +1296,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
     if spent is not None:
         worktrees.remove(workspace.root, made, name)
         return spent
-    launch = _launcher(ctx, seat, provider, "fixer", fixer_prompt(ctx, data), tree)
+    launch = _launcher(ctx, seat, provider, "fixer", prompt, tree)
     try:
         found = stage_runner.guarded(
             workspace,
@@ -1103,6 +1310,8 @@ def fix(ctx: Context, detach: bool = False) -> int:
             role="fixer",
             options=_options(seat),
             job=ctx.job_id,
+            loaded=ctx.loaded,
+            allowed=brief.allowed,
         )
     except stage_runner.GuardError as exc:
         spending.give_back()
@@ -1111,24 +1320,54 @@ def fix(ctx: Context, detach: bool = False) -> int:
     if found.stop is not None:
         err("the fixer's worktree is kept as it is: %s" % tree)
         return _say_stop(found.stop)
-    result: RunResult = found.value
-    summary = stage_runner.run_summary(seat, result)
+    ran = _ran(seat, found.value)
+    summary = ran.summary
+    rejected = [change.path for change in found.rejected]
+    applied = [path for path in found.changed if path not in rejected]
     fields: Dict[str, Any] = {
         "role": "fixer",
         "iteration": iteration,
-        "findings": [str(f.get("id")) for f in review.accepted_findings(data)],
+        "findings": list(brief.findings),
         "worktree": name,
         "base_tree": found.base_tree,
         "result_tree": found.result_tree or None,
-        "changed": list(found.changed),
-        "answered": bool(result.ok and found.changed),
+        "changed": applied,
+        "answered": bool(ran.ok and applied),
+        "fix_brief": workspace.relative(handoffs.fix_brief_path(workspace)),
+        **ran.fields(),
     }
-    if not result.ok:
-        worktrees.remove(workspace.root, made, name)
+    if not ran.ok:
+        if ran.missing:
+            fields["worktree_kept"] = tree
+        else:
+            worktrees.remove(workspace.root, made, name)
         stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "failed", fields)
         err("the fixer failed: %s" % _run_text(summary))
+        if ran.missing:
+            err("nothing was applied; the fixer's worktree is kept: %s" % tree)
         return EXIT_FAILED
-    code, conflicts = _apply_fix(ctx, name, found, links)
+    if found.rejected:
+        record = handoffs.record_rejected(
+            workspace,
+            tree,
+            iteration,
+            brief,
+            found.rejected,
+            found.base_tree,
+            found.result_tree,
+            keep=_keep_rejected_content(ctx),
+        )
+        fields["scope_exceeded"] = {"file": workspace.relative(record), "paths": rejected}
+        err(
+            "the fixer changed %d file(s) outside the allowed set, not applied: %s (see %s)"
+            % (len(rejected), ", ".join(rejected), workspace.relative(record))
+        )
+    try:
+        code, conflicts = _apply_fix(ctx, name, found, links, rejected)
+    except units_merge.NotPutBack as exc:
+        err("the fixer's worktree is kept as it is: %s" % tree)
+        stop = stage_runner.record_scope_stop(workspace, store, "partial-apply", [str(exc)], stage=_FIX.job)
+        return _say_stop(stop)
     if code == EXIT_FAILED:
         fields.update(answered=False, worktree_kept=tree)
         stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "failed", fields)
@@ -1142,11 +1381,9 @@ def fix(ctx: Context, detach: bool = False) -> int:
     if ctx.as_json:
         emit_json(dict(event, workflow=workspace.workflow))
     else:
-        out(
-            "fixer ok: %d file(s) changed (%s)"
-            % (len(found.changed), ", ".join(fields["findings"]) or "no finding")
-        )
-        for path in found.changed:
+        named = ", ".join(fields["findings"]) or "no finding"
+        out("fixer ok: %d file(s) changed (%s)" % (len(applied), named))
+        for path in applied:
             out("  %s" % path)
     if conflicts:
         err(
@@ -1165,15 +1402,28 @@ def _fix_brief(workspace: ws.Workspace, name: str) -> str:
     return workspace.relative(os.path.join(workspace.units_dir, "%s-conflicts.md" % name))
 
 
+def _keep_rejected_content(ctx: Context) -> bool:
+    """The global ``fix.keep_rejected_content``: a project config cannot turn it on."""
+    section = ctx.loaded.global_layer.get("fix")
+    return isinstance(section, dict) and section.get("keep_rejected_content") is True
+
+
 def _apply_fix(
-    ctx: Context, name: str, found: stage_runner.Guarded, links: Sequence[str]
+    ctx: Context, name: str, found: stage_runner.Guarded, links: Sequence[str], rejected: Sequence[str] = ()
 ) -> "tuple[int, List[str]]":
-    """Bring the fixer's change from its worktree into the main tree; the exit, and the conflicting paths."""
+    """Bring the fixer's change from its worktree into the main tree; the exit, and the conflicting paths.
+
+    Only the allowed part: the ``rejected`` paths are left out with the
+    excludes. ``units_merge.NotPutBack`` is raised for the caller to stop on
+    (``partial-apply``): a rollback that could not restore every file.
+    """
     workspace = ctx.workspace
-    excludes = worktrees.excludes(workspace, list(links))
+    excludes = [*worktrees.excludes(workspace, list(links)), *rejected]
     try:
         results = units_merge.plan_merge(workspace.root, name, found.base_tree, found.result_tree, excludes)
         units_merge.apply(workspace, name, results)
+    except units_merge.NotPutBack:
+        raise
     except (units_merge.MergeError, atomic_file.Raced, OSError) as exc:
         err("could not apply the fix to the working tree: %s" % exc)
         return EXIT_FAILED, []

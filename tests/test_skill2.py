@@ -19,7 +19,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from helpers import REPO_ROOT
 
-from orchestra import PROGRAM, commands, config, miniyaml, push_guard, stages_build
+from orchestra import PROGRAM, commands, config, home_state, miniyaml, push_guard, stages_build
 from orchestra.review_common import TRIAGE_STATUSES
 
 SKILL = os.path.join(REPO_ROOT, "skills", "dev-orchestra2", "SKILL.md")
@@ -403,6 +403,22 @@ class TestRules(unittest.TestCase):
         self.assertEqual(config.language_settings_of(merged)["reply"], "en")
         undone = config.deep_merge({"language": {"reply": "ja"}}, {"language": {"reply": None}})
         self.assertIsNone(config.language_settings_of(undone)["reply"])
+
+    def test_no_retired_stop_kind(self):
+        """T-P4: T2's ``denied`` is gone from the skill and the docs; rule (d) lists every kind recorded."""
+        rule = next(block for block in paragraphs(self.text) if block.startswith("**(d)**"))
+        listed = re.findall(r"`([a-z-]+)`", rule)
+        for kind in home_state.STOP_KINDS:
+            with self.subTest(kind=kind):
+                self.assertIn(kind, listed)
+        folder = os.path.join(REPO_ROOT, "docs", "v2")
+        names = sorted(name for name in os.listdir(folder) if name.endswith(".md"))
+        docs = [SKILL, *(os.path.join(folder, name) for name in names)]
+        for path in docs:
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            with self.subTest(path=os.path.relpath(path, REPO_ROOT)):
+                self.assertIsNone(re.search(r"`denied`|stop kind denied|\bdenied\b stop", text))
 
     def test_the_guarded_environment_is_scrubbed_and_the_unguarded_one_is_full(self):
         flat = " ".join(self.text.split())

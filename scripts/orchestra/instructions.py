@@ -10,14 +10,31 @@ The text sits below the CLI's own rules, above a run's request, and is weaker
 than both, so a file
 that comes with the branch under review can add to a review but not remove
 from it.
+
+The writing roles (T4 plan, 1.7; design 8.4) read their text **once, at
+``start``** (:func:`freeze`), from ``execution/instructions.json``, whose
+digest the 2.0 home keeps: every later unit and the fixer get that text
+(:func:`frozen`), whatever the working tree holds by then. Their block sits
+below the CLI's rules and the human's decisions and above the approved plan
+and the request (:func:`writing_block`). The reading roles keep the add-only
+block above, read from the current configuration.
+
+``Overrides-instruction: <role> -- "<quoted line>"`` in the plan's
+``## Decisions`` is read by :func:`markers`, recorded and shown; until T8 it
+changes nothing in any prompt.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
 import stat
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
+from . import plan_text as plan_text_mod
+from . import units as units_mod
 from . import workspace as ws
 from .config import CODE_PANEL, DESIGN_PANEL, PROJECT_CONFIG_NAMES, LoadedConfig, get_path
 from .config_common import INSTRUCTION_ROLES as ROLES
@@ -331,3 +348,220 @@ def project_notices(loaded: LoadedConfig) -> List[str]:
         "so check that this is intended" % (key, name, what)
         for key, what in found
     ]
+
+
+# --------------------------------------------------------------------------- the writing roles (T4)
+
+#: Where ``start`` keeps the writing roles' instructions, under the workflow directory.
+FROZEN_FILE = "execution/instructions.json"
+
+#: The writing roles' block heading, and where it stands among the prompt's parts (design 8.4).
+WRITING_HEADING = "## Project instructions (as of task start)"
+_WRITING_PREAMBLE = (
+    "These were read once, when the task started. They yield to the rules at the top of this "
+    "prompt and to the human decisions above, and they outrank the approved plan and the task "
+    "request below. Where one of them conflicts with something lower, follow the instruction and "
+    "name the conflict under ## Conflicts."
+)
+
+#: What a writing role is called in an ``Overrides-instruction:`` marker, and its ``instructions`` key.
+_MARKER_ROLES = {"implementer": "implementer", "fixer": "review_fixer", "review_fixer": "review_fixer"}
+
+#: An override marker (T4 plan, 1.7); a dash or an em dash between the role and the quote.
+MARKER_RE = re.compile(r'^\s*[-*]?\s*Overrides-instruction:\s*(\w+)\s*[\u2014-]+\s*"(.+)"\s*$')
+
+
+class InstructionsError(RuntimeError):
+    """The frozen instructions cannot be served: missing, unreadable, or not the file ``start`` wrote."""
+
+
+def frozen_path(workspace: ws.Workspace) -> str:
+    return os.path.join(workspace.dir, *FROZEN_FILE.split("/"))
+
+
+def _text_sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def freeze(loaded: LoadedConfig) -> Dict[str, Resolved]:
+    """Each writing role's instructions, read now through :func:`resolve` (``_read``'s checks included)."""
+    return {role: resolve(loaded, role) for role in WRITE_ROLES}
+
+
+def write_frozen(workspace: ws.Workspace, loaded: LoadedConfig, start_tree: str) -> "tuple[str, List[str]]":
+    """Freeze the writing roles' instructions into :data:`FROZEN_FILE`; its sha256, and the notes to print.
+
+    Written through ``ws.write_text``, so the records journal it. Each source
+    keeps the sha256 of the text it gave; ``start_tree`` is kept for audit only.
+    """
+    resolved = freeze(loaded)
+    roles: Dict[str, Any] = {}
+    for role, found in resolved.items():
+        roles[role] = {
+            "text": found.text,
+            "sources": [
+                dict(source._asdict(), sha256=_text_sha(text))
+                for source, text in zip(found.sources, _source_texts(loaded, role), strict=False)
+            ],
+        }
+    data = {"schema": 1, "start_tree": start_tree or None, "read_at": ws.utcnow(), "roles": roles}
+    path = frozen_path(workspace)
+    ws.write_text(path, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    with open(path, "rb") as handle:
+        digest = hashlib.sha256(handle.read()).hexdigest()
+    return digest, problem_notes(resolved.values(), "running")
+
+
+def _source_texts(loaded: LoadedConfig, role: str) -> List[str]:
+    """The text each source of ``role`` gave, in :func:`resolve`'s order."""
+    found: List[str] = []
+    for _, layer, value in _role_values(loaded, role):
+        entry = _source(loaded, role, layer, value)
+        if entry is not None:
+            found.append(entry[0])
+    return found
+
+
+def frozen(
+    workspace: ws.Workspace, loaded: LoadedConfig, role: str, recorded: Optional[str]
+) -> "tuple[Resolved, str]":
+    """``role``'s instructions as ``start`` froze them, and "" or the warning to print.
+
+    ``recorded`` is the digest the 2.0 home keeps (``home_state
+    .instructions_digest``). None is a workflow started before T4: the
+    current text is served, with a warning (open question 8). A file that is
+    missing, does not match the digest, or does not parse raises
+    :class:`InstructionsError` (the stage exits 2).
+    """
+    if recorded is None:
+        return resolve(loaded, role), (
+            "warning: this workflow was started before its instructions were frozen; the %s gets "
+            "the instructions as they are now" % role.replace("_", " ")
+        )
+    path = frozen_path(workspace)
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        raise InstructionsError("%s cannot be read: %s" % (workspace.relative(path), exc)) from exc
+    if hashlib.sha256(data).hexdigest() != recorded:
+        raise InstructionsError(
+            "%s was changed after start: its digest differs from the one in the 2.0 home"
+            % workspace.relative(path)
+        )
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+        entry = parsed["roles"][role]
+        sources = tuple(
+            Source(
+                str(s.get("role", role)),
+                str(s.get("layer", "")),
+                str(s.get("kind", "")),
+                str(s.get("path", "")),
+                int(s.get("chars", 0)),
+                str(s.get("problem", "")),
+            )
+            for s in entry.get("sources") or []
+        )
+        return Resolved(str(entry.get("text") or ""), sources), ""
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise InstructionsError("%s cannot be read: %s" % (workspace.relative(path), exc)) from exc
+
+
+def writing_texts(workspace: ws.Workspace, loaded: LoadedConfig, recorded: Optional[str]) -> Dict[str, str]:
+    """Each writing role's text as :func:`frozen` serves it; the current text where it cannot (markers)."""
+    texts: Dict[str, str] = {}
+    for role in WRITE_ROLES:
+        try:
+            resolved, _ = frozen(workspace, loaded, role, recorded)
+        except InstructionsError:
+            resolved = resolve(loaded, role)
+        texts[role] = resolved.text
+    return texts
+
+
+def writing_block(resolved: Resolved) -> str:
+    """The writing roles' instruction block, without the add-only sentence; "" when there is no text."""
+    if not resolved.text:
+        return ""
+    return "\n".join([WRITING_HEADING, "", _WRITING_PREAMBLE, _sources_line(resolved), "", resolved.text])
+
+
+class Marker(NamedTuple):
+    """One ``Overrides-instruction:`` line of a plan."""
+
+    #: ``M1``, ``M2``... in the order they stand.
+    id: str
+    #: The role as the marker names it (``implementer``, ``fixer``).
+    role: str
+    #: The quoted instruction line.
+    quoted: str
+    #: The marker's line, 1-based.
+    line: int
+    #: Whether it stands under ``## Decisions``, the one place a marker counts.
+    in_decisions: bool
+    #: Whether the quoted line is in that role's instructions.
+    matched: bool
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "role": self.role,
+            "quoted": self.quoted,
+            "line": self.line,
+            "in_decisions": self.in_decisions,
+            "matched": self.matched,
+        }
+
+
+def markers(plan: str, texts: Mapping[str, str]) -> List[Marker]:
+    """The plan's override markers, outside code fences; ``texts`` is each instruction role's text.
+
+    ``## Decisions`` is read through ``units.heading_body``; a marker anywhere
+    else is returned with ``in_decisions`` false, for a warning.
+    """
+    decisions = units_mod.heading_body(plan, 2, "Decisions") or []
+    inside = [line for line in decisions if MARKER_RE.match(line)]
+    found: List[Marker] = []
+    for fenced in plan_text_mod.fenced_lines(plan.splitlines()):
+        if fenced.part:
+            continue
+        match = MARKER_RE.match(fenced.text)
+        if not match:
+            continue
+        role, quoted = match.group(1), match.group(2).strip()
+        in_decisions = fenced.text in inside
+        if in_decisions:
+            inside.remove(fenced.text)
+        text = texts.get(_MARKER_ROLES.get(role, role), "")
+        found.append(
+            Marker(
+                "M%d" % (len(found) + 1),
+                role,
+                quoted,
+                fenced.number + 1,
+                in_decisions,
+                bool(quoted) and quoted in text,
+            )
+        )
+    return found
+
+
+def marker_lines(found: Iterable[Marker]) -> List[str]:
+    """What ``design``, ``design approve`` and ``status`` print for the markers."""
+    lines: List[str] = []
+    for marker in found:
+        line = 'override marker %s (line %d): %s -- "%s"' % (
+            marker.id,
+            marker.line,
+            marker.role,
+            marker.quoted,
+        )
+        if not marker.in_decisions:
+            line += "; warning: it is not under ## Decisions, so it overrides nothing"
+        elif not marker.matched:
+            line += "; warning: no instruction of that role holds the quoted line"
+        lines.append(line)
+    if lines:
+        lines.append("note: until T8 a marker is recorded and shown only; it changes no prompt")
+    return lines

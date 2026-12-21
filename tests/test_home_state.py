@@ -16,7 +16,7 @@ from unittest import mock
 
 from helpers import IsolatedCase, has_git
 
-from orchestra import execution_tree, home_state, verified
+from orchestra import changeset, execution_tree, home_state, verified
 from orchestra import workspace as ws
 
 
@@ -185,15 +185,31 @@ class TestTheRecords(HomeCase):
     def test_a_stop_is_recorded_kept_and_cleared(self):
         self.assertIsNone(home_state.read_stop(self.store))
         home_state.record_stop(self.store, "ref", "w1", {"ref": "refs/heads/main"})
-        home_state.record_stop(self.store, "denied", "w1", {"path": ".claude/settings.json"})
+        home_state.record_stop(self.store, "protected", "w1", {"path": ".claude/settings.json"})
         stop = home_state.read_stop(self.store) or {}
         self.assertEqual(stop["kind"], "ref")
-        self.assertEqual([later["kind"] for later in stop["later"]], ["denied"])
+        self.assertEqual([later["kind"] for later in stop["later"]], ["protected"])
         self.assertTrue(home_state.clear_stop(self.store))
         self.assertIsNone(home_state.read_stop(self.store))
         self.assertFalse(home_state.clear_stop(self.store))
         with self.assertRaises(ValueError):
             home_state.record_stop(self.store, "other", "w1", {})
+
+    def test_t_p6_the_stop_kinds(self):
+        """T-P6: every change-set kind is recorded; ``denied`` (T2's) is refused, and still read back."""
+        self.assertEqual(home_state.STOP_KINDS, ("ref", "workflow", "survivor", *changeset.KINDS))
+        for kind in changeset.KINDS:
+            with self.subTest(kind=kind):
+                home_state.clear_stop(self.store)
+                home_state.record_stop(self.store, kind, "w1", ["x"])
+                self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), kind)
+        home_state.clear_stop(self.store)
+        with self.assertRaises(ValueError):
+            home_state.record_stop(self.store, "denied", "w1", ["x"])
+        # A stop recorded before T4 is read as it was written.
+        os.makedirs(self.store.base, exist_ok=True)
+        ws.write_json(self.store.stop_path, {"kind": "denied", "workflow": "w1", "detail": ["x"]})
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "denied")
 
     def test_an_unreadable_stop_is_a_stop(self):
         os.makedirs(self.store.base, exist_ok=True)

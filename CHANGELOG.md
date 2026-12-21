@@ -44,6 +44,23 @@ authors can find it.
   perspective. `doctor` checks the configuration, the home, the hooks and each
   workflow's records, and runs under a scope stop too. `status` shows each
   review's coverage again.
+- **2.0 hands the fixer a generated brief, applies only what it allows, and
+  checks `implement` against the approved plan's files** (#464). `fix` writes
+  `handoffs/fix.md` from the report: each accepted finding with its triage note
+  verbatim, the files the fix may change (the cited file, or `triage --scope`)
+  and what it must not (`triage --not`). `triage --note-file F|-` takes a note
+  that is not one plain line, byte for byte. A fixer edit outside the allowed
+  files is not applied and is recorded in `execution/fix/r<N>/scope-exceeded.json`
+  by blob only (`fix.keep_rejected_content`, global file only, keeps a redacted
+  copy). `design approve` records the plan's files as the approved set, and a
+  change outside it is the new scope stop `outside-plan`. The single deny list
+  is replaced by protected paths that also cover CI and the instruction files;
+  `denied` becomes `protected`, `symlink`, `rename`, `delete`, `mode` and
+  `partial-apply`, among others. `start` freezes the writing roles' instructions
+  in `execution/instructions.json`, so a later edit changes no prompt; their
+  prompts put the human decisions first, and their report must end with a
+  `## Conflicts` section (one reminder run, then the run fails). `design
+  approve` shows `Overrides-instruction:` markers; they change no prompt yet.
 
 ## [1.6.0] - 2026-12-08
 

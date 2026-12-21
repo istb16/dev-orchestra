@@ -39,9 +39,10 @@ from . import acceptance as acceptance_mod
 from . import cast as cast_mod
 from . import config as config_mod
 from . import context as context_mod
-from . import home_state, host, instructions, pipeline, review, stage_gate, stage_runner
+from . import diffcheck, handoffs, home_state, host, instructions, pipeline, review, stage_gate, stage_runner
 from . import ledger as ledger_mod
 from . import optimization as opt_mod
+from . import units as units_mod
 from . import workspace as ws
 from .console import emit_json, err, out
 from .providers import MODE_REVIEW
@@ -317,16 +318,44 @@ def _print_round(
     return EXIT_OK
 
 
-def triage(ctx: Context, ids: Sequence[str], status: str, note: Optional[str]) -> int:
-    """``triage ID… --status S [--note T]``: the conductor's decision on code findings."""
-    args = {"ids": list(ids), "status": status, "note": note}
+def triage(
+    ctx: Context,
+    ids: Sequence[str],
+    status: str,
+    note: Optional[str],
+    scope: Sequence[str] = (),
+    not_: Sequence[str] = (),
+) -> int:
+    """``triage ID… --status S [--note T | --note-file F] [--scope P]… [--not T]…``: code findings.
+
+    The note is kept as given, a lossless string with its sha256; ``scope``
+    (normalised) is what the fix may change for these findings, ``not_``
+    what it must not -- both for ``accepted`` only (``stage_gate``). A note
+    ``ws.redact`` would change, or a pattern that is not repository-relative,
+    is refused (2); a broad pattern is a warning.
+    """
+    args = {"ids": list(ids), "status": status, "note": note, "scope": list(scope), "not": list(not_)}
     cast = cast_and_gate(ctx, "triage", args)
     if isinstance(cast, int):
         return cast
+    refused = redaction_refused(note)
+    if refused is not None:
+        return refused
+    bad = [pattern for pattern in scope if not units_mod.safe_path(pattern)]
+    if bad:
+        err("--scope must be a repository-relative path, dir/ or glob: %s" % ", ".join(bad))
+        return EXIT_REFUSED
+    patterns = [units_mod.normalise(pattern) for pattern in scope]
+    if patterns:
+        known = units_mod.known_files(ctx.workspace.root)
+        for pattern in patterns:
+            problem = diffcheck.broad_problem(pattern, known)
+            if problem:
+                err("warning: --scope %s" % problem)
 
     def change(data: Dict[str, Any]) -> Dict[str, Any]:
         for finding_id in ids:
-            review.set_triage(data, finding_id, status, note or "")
+            review.set_triage(data, finding_id, status, note or "", patterns, list(not_))
         return data
 
     try:
@@ -413,6 +442,8 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
         err("note: the last fix was re-tested, not re-reviewed -- say so in the report")
     for line in cast_mod.diversity_notes(cast):
         err("warning: %s" % line)
+    for line in handoffs.event_notes(workspace.read_state()):
+        err("note: %s" % line)
     return EXIT_OK
 
 

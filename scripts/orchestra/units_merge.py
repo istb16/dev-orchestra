@@ -79,7 +79,20 @@ def _raw_changes(
     """(path, base mode, unit mode, base blob, unit blob) for each path the unit changed."""
     pathspecs = [":(exclude)%s" % path for path in excludes]
     code, out, err = ws.git_bytes(
-        ["diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, result, "--", ".", *pathspecs], root
+        [
+            "diff",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--no-abbrev",
+            "--end-of-options",
+            base,
+            result,
+            "--",
+            ".",
+            *pathspecs,
+        ],
+        root,
     )
     if code != 0:
         raise MergeError("git diff %s %s failed: %s" % (base[:12], result[:12], err.strip()))
