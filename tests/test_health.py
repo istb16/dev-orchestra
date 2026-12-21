@@ -265,10 +265,12 @@ class TestTheHome(DoctorCase):
         locked = os.path.join(self.tmp, "locked")
         os.makedirs(locked)
         os.chmod(locked, 0o500)
-        self.addCleanup(os.chmod, locked, 0o700)
-        if os.access(locked, os.W_OK):
-            self.skipTest("this user can write anywhere (root)")
-        self.assertIn("is not writable", health._home_problem(os.path.join(locked, "home")))
+        try:  # restored here: tearDown removes the temporary directory before any cleanup runs
+            if os.access(locked, os.W_OK):
+                self.skipTest("this user can write anywhere (root)")
+            self.assertIn("is not writable", health._home_problem(os.path.join(locked, "home")))
+        finally:
+            os.chmod(locked, 0o700)
 
 
 class TestWhenNoContextOpens(DoctorCase):
