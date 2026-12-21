@@ -531,6 +531,23 @@ class TestTheEdges(MetricsCase):
         task = self.task()
         self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
 
+    def test_a_later_acceptance_is_searched_past_the_cached_finding_of_an_earlier_one(self):
+        first = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.write("app.py", "two\n")
+        self.accept(first, at=stamp(2))
+        carrier = self.commit_at(stamp(4), "the task")
+        self.assertEqual(self.task()["merged_sha"], carrier)  # cached for the first tree
+        later = self.workflow("wf-b", kind=workflow_mod.TASK_POST_ACCEPTANCE)
+        self.write("lib.py", "two\n")
+        tree = self.accept(later, at=stamp(5))
+        # Not on main yet: the earlier change still counts.
+        self.assertEqual(self.task()["merged_sha"], carrier)
+        follow_up = self.commit_at(stamp(6), "the follow-up")
+        task = self.task()
+        self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, follow_up))
+        cached = ws.read_json(home_state.open_store(self.project).task_path("1"), None)
+        self.assertEqual((cached["tree"], cached["merged_sha"]), (tree, follow_up))
+
     def test_workflow_narrows_the_report_and_an_unknown_one_is_refused(self):
         self.workflow("wf-a", task="1")
         self.workflow("wf-b", task="2")
@@ -627,6 +644,34 @@ class TestTheEdges(MetricsCase):
         task = self.task()
         self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
         self.assertEqual((task["merged_at"], task["merged_at_source"]), (stamp(5), metrics.SOURCE_MERGE))
+
+    def test_a_squash_after_main_moved_on_elsewhere_is_merged(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.accept(a)
+        self.commit_at(stamp(3), "the task")
+        self.git("checkout", "-q", "main")
+        self.write("other.py", "another change\n")
+        self.commit_at(stamp(4), "another task")
+        self.git("merge", "--squash", "-q", "feature")
+        squashed = self.commit_at(stamp(5), "the task, squashed")
+        task = self.task()
+        self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, squashed))
+
+    def test_a_squash_that_carries_half_of_the_change_is_not_merged(self):
+        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("app.py", "two\n")
+        self.write("lib.py", "feature\n")
+        self.accept(a)
+        self.commit_at(stamp(3), "the task")
+        self.git("checkout", "-q", "main")
+        self.write("other.py", "another change\n")
+        self.commit_at(stamp(4), "another task")
+        self.write("app.py", "two\n")
+        self.commit_at(stamp(5), "half of the task")
+        self.assertEqual(self.task()["state"], metrics.ACCEPTED)
 
     def merge_with_main_ahead(self, *, other: str = "lib.py") -> Any:
         """A workflow that accepts ``app.py`` and ``lib.py`` on a branch, merged after main changed ``other``.

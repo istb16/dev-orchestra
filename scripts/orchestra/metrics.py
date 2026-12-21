@@ -10,14 +10,16 @@ reviewers found. ``report metrics`` prints them; ``health`` (``doctor``)
 checks the ``merged`` finding it caches.
 
 ``merged`` is found from the accepted *content*, never a branch name: a
-task is merged when a commit on main carries the tree a workflow of it
-accepted (``acceptance.check``), whether it got there as a direct commit, a
-fast-forward or a merge commit. ``merged_at`` is the merge commit's date
-when the carrier is off main's first-parent line, else the first reflog
-entry of main that holds it, else -- labelled a lower bound -- the carrier's
-own date. The finding is kept in the home (``home_state.Store.task_path``),
-sticky: once a tree is found merged it is not searched again. Only ``report
-metrics`` and ``doctor`` write it, and never under a scope stop.
+task is merged when a commit on main holds what a workflow of it accepted
+at every path that change touched, whether it got there as a direct
+commit, a fast-forward, a merge commit, a squash or a rebase.
+``merged_at`` is the merge commit's date when the carrier is off main's
+first-parent line, else the first reflog entry of main that holds it, else
+-- labelled a lower bound -- the carrier's own date. The finding is kept in
+the home (``home_state.Store.task_path``), sticky: once a tree is found
+merged it is not searched again, until a later workflow of the task is
+accepted. Only ``report metrics`` and ``doctor`` write it, and never under
+a scope stop.
 
 The cost of a task is summed per run from the run-end events, over the
 window from its first design run to ``merged_at``: questioner runs before
@@ -249,7 +251,7 @@ def _tree_of(root: str, commit: str) -> Optional[str]:
 def carrier(
     member: Member, entry: Dict[str, Any], base: Optional[str], main: str
 ) -> Tuple[Optional[str], int]:
-    """``(commit, cut)``: the oldest commit of ``base..main`` whose tree is the accepted one.
+    """``(commit, cut)``: the oldest commit of ``base..main`` that carries the accepted change.
 
     The range is searched, ``base`` bounding it. Past the cap -- at most
     :data:`CARRIER_LIMIT` commits touching the accepted paths, or
@@ -257,6 +259,10 @@ def carrier(
     -- the search is cut, to the newest commits, and ``cut`` is that cap
     (0 when it was not cut): with no carrier found then, the task is not
     known to be unmerged. The cap bounds the git calls, one per candidate.
+
+    A candidate carries the change when it holds the accepted content at
+    every path the change touched (:func:`_keeps_change`), so a squash or a
+    rebase onto a main that moved on elsewhere is found too.
 
     Oldest first: with a ``--no-ff`` merge both the task's commit and the
     merge carry the tree, and the commit is the carrier. A carrier found on a
@@ -274,13 +280,12 @@ def carrier(
         args.extend(":(literal)" + path for path in paths)
     found = _lines(root, args) or []
     cut = limit if len(found) > limit else 0
-    tree = str(entry["tree"])
     line = _first_parent_line(root, base, main)
     for item in reversed(found[:limit]):
         commit, _sep, commit_tree = item.partition(" ")
         if not ws.is_tree_id(commit) or not ws.is_tree_id(commit_tree):
             continue
-        if commit_tree != tree and not acceptance_mod.check(member.workspace, entry, commit_tree)["matches"]:
+        if not _keeps_change(member, entry, commit_tree, paths):
             continue
         joined = _integrating(root, commit, line, main)
         if joined is None:
@@ -294,7 +299,7 @@ def carrier(
 def _keeps_change(
     member: Member, entry: Dict[str, Any], joined_tree: Optional[str], paths: List[str]
 ) -> bool:
-    """Whether the merge's tree holds the accepted content at every path the accepted change touched.
+    """Whether a commit's tree holds the accepted content at every path the accepted change touched.
 
     Only those paths: main may have moved on elsewhere between the
     acceptance and the merge, and that does not undo the task. Without the
@@ -387,6 +392,15 @@ def _accepted_newest_first(group: Sequence[Member]) -> List[Member]:
     found = [member for member in group if is_accepted(member)]
     found.sort(key=_accepted_at, reverse=True)
     return found
+
+
+def _newest_tree(group: Sequence[Member]) -> Optional[str]:
+    """The tree of the task's latest accepted workflow that recorded one; None when none did."""
+    for member in _accepted_newest_first(group):
+        entry = acceptance_mod.entry_of(member.state)
+        if entry is not None:
+            return str(entry["tree"])
+    return None
 
 
 def _no_merge(reason: str, capped: bool = False) -> Dict[str, Any]:
@@ -522,9 +536,15 @@ def merged_of(
     main: Optional[str],
     write: bool,
 ) -> Dict[str, Any]:
-    """The task's ``merged`` finding: the sticky cache, else searched (and kept when ``write``)."""
+    """The task's ``merged`` finding: the sticky cache, else searched (and kept when ``write``).
+
+    The cache is used only while it is for the newest accepted tree: once a
+    later workflow of the task is accepted, the search runs again, newest
+    first, so that change is found when it reaches main (an earlier one
+    still counts until then).
+    """
     cached = _from_cache(read_cache(store, task), group, ref)
-    if cached is not None:
+    if cached is not None and cached["tree"] == _newest_tree(group):
         return cached
     found = find_merged(root, group, ref, main)
     if write and found["merged"] and (store is None or not write_cache(store, task, found, ref)):
