@@ -291,13 +291,17 @@ class TestPipelineEndToEnd(CliCase):
         self.assert_next("triage", 0, ["fix"])
 
         # 12. fix, in its own worktree, brought back: the generated brief, the allowed files only
-        self.step("12-fix", "fix", writing=True)
+        # The fixer also leaves ``fix-notes.txt``, outside the allowed set: recorded, not applied.
+        _out, err = self.step("12-fix", "fix", writing=True)
         self.assert_next("fix", 0, ["test"])
         self.assertEqual(self.file_text("lib.py"), self.edits_text("12-fix", "fixer", "lib.py"))
         self.assertEqual(self.file_text("test_lib.py"), self.edits_text("12-fix", "fixer", "test_lib.py"))
+        self.assertFalse(os.path.exists(os.path.join(self.project, "fix-notes.txt")))
+        self.assertIn("outside the allowed set, not applied: fix-notes.txt", err)
         fixed = self.events("review_fixer")[-1]
         self.assertEqual((fixed["status"], fixed["findings"]), ("ok", ["F1"]))
-        self.assertNotIn("scope_exceeded", fixed)
+        self.assertEqual(fixed["scope_exceeded"]["paths"], ["fix-notes.txt"])
+        exceeded_file = fixed["scope_exceeded"]["file"]
         brief = ws.read_text(os.path.join(workspace.dir, "handoffs", "fix.md"))
         self.assertIn("```text\nAdd the comma.\n```", brief)
         self.assertIn("- `test_lib.py` (--scope)", brief)
@@ -346,6 +350,11 @@ class TestPipelineEndToEnd(CliCase):
         self.assertIn("diversity lost", err)
         self.assertIn("note: the implementer named conflicts at", err)
         self.assertIn("note:   The request asked for a period", err)
+        left_out = "1 file(s) outside its allowed set, not applied: fix-notes.txt (see %s)" % exceeded_file
+        self.assertIn("note: the last fix changed %s" % left_out, err)
+        # Plain ``status`` says it too (``status --json`` below carries it as ``fix.scope_exceeded``).
+        shown_text, _err = self.step("15-accept", "status")
+        self.assertIn("last fix: %s" % left_out, shown_text)
 
         # 16. status --json: every stage done, both correctness seats' lost diversity shown
         out, _err = self.step("16-status", "status", "--json")

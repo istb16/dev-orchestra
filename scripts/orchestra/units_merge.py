@@ -73,11 +73,18 @@ class FileMerge(NamedTuple):
     base_mode: str = _ABSENT_MODE
 
 
-def _raw_changes(
-    root: str, base: str, result: str, excludes: Sequence[str]
+def raw_changes(
+    root: str, base: str, result: str, excludes: Sequence[str], literal_excludes: Sequence[str] = ()
 ) -> List["tuple[str, str, str, str, str]"]:
-    """(path, base mode, unit mode, base blob, unit blob) for each path the unit changed."""
+    """(path, base mode, unit mode, base blob, unit blob) for each path the unit changed.
+
+    ``excludes`` are pathspec patterns left out (the linked directories);
+    ``literal_excludes`` are file paths left out as written, never read as a
+    glob (``:(exclude,literal)``): a rejected file named ``a[1].py`` excludes
+    only itself.
+    """
     pathspecs = [":(exclude)%s" % path for path in excludes]
+    pathspecs += [":(exclude,literal)%s" % path for path in literal_excludes]
     code, out, err = ws.git_bytes(
         [
             "diff",
@@ -125,7 +132,7 @@ def _plain_path(path: str) -> bool:
 
 def changed_paths(root: str, base: str, result: str, excludes: Sequence[str] = ()) -> List[str]:
     """The paths a unit changed between its two trees."""
-    return [change[0] for change in _raw_changes(root, base, result, excludes)]
+    return [change[0] for change in raw_changes(root, base, result, excludes)]
 
 
 def outside_files(files: Sequence[str], paths: Sequence[str]) -> List[str]:
@@ -268,16 +275,24 @@ def _merge_file(root: str, name: str, change: "tuple[str, str, str, str, str]") 
     return FileMerge(path, WRITE, merged, current, unit_mode, None, "", base_mode)
 
 
-def plan_merge(root: str, name: str, base: str, result: str, excludes: Sequence[str] = ()) -> List[FileMerge]:
+def plan_merge(
+    root: str,
+    name: str,
+    base: str,
+    result: str,
+    excludes: Sequence[str] = (),
+    literal_excludes: Sequence[str] = (),
+) -> List[FileMerge]:
     """Each changed file's merge into the working tree at ``root``, nothing written.
 
     Against the file as it is now: the same as the base, it takes the unit's
     version; the same as the unit's, nothing; both changed text, a three-way
     merge; anything else -- a binary, a delete against a change, a symlink or
     a submodule -- a conflict that keeps the user's version. Raises
-    ``MergeError`` when git cannot say.
+    ``MergeError`` when git cannot say. ``literal_excludes`` as :func:`raw_changes`.
     """
-    return [_merge_file(root, name, change) for change in _raw_changes(root, base, result, excludes)]
+    changes = raw_changes(root, base, result, excludes, literal_excludes)
+    return [_merge_file(root, name, change) for change in changes]
 
 
 def _set_mode(path: str, result: FileMerge) -> None:

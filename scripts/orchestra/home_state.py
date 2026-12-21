@@ -46,15 +46,34 @@ import os
 import time
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import changeset, config_paths, execution_tree, verified
+from . import config_paths, execution_tree, verified
 from . import workspace as ws
 from .providers.base import writable_roots
 
 SCHEMA = 1
 
+#: The kinds ``changeset.classify`` finds in a change set, in the order it looks
+#: for them (T4 plan, 1.2). Owned here, with the rest of the stop vocabulary;
+#: ``changeset`` imports it.
+CHANGESET_KINDS: Tuple[str, ...] = (
+    "unreadable",
+    "git-dir",
+    "outside-repo",
+    "protected",
+    "symlink",
+    "rename",
+    "delete",
+    "mode",
+    "outside-plan",
+)
+
+#: The stop ``stages_build.fix`` records when a rollback could not restore every
+#: file (T4 plan, 1.5); never a change-set kind.
+PARTIAL_APPLY = "partial-apply"
+
 #: The kinds a scope stop records: T2's three found before the change set
-#: (section 4a), then the change set's own (``changeset.KINDS``, T4 plan 1.2).
-STOP_KINDS: Tuple[str, ...] = ("ref", "workflow", "survivor", *changeset.KINDS)
+#: (section 4a), then the change set's own, then the fix's apply-back stop.
+STOP_KINDS: Tuple[str, ...] = ("ref", "workflow", "survivor", *CHANGESET_KINDS, PARTIAL_APPLY)
 
 #: Kinds an earlier version recorded, which ``read_stop`` and ``status`` still
 #: read and :func:`record_stop` no longer writes: T2's ``denied``.
@@ -322,6 +341,8 @@ def record_stop(store: Store, kind: str, workflow: str, detail: Any) -> Dict[str
     ``ValueError`` for a kind not in :data:`STOP_KINDS`, a legacy kind
     (:data:`LEGACY_STOP_KINDS`) included: one recorded earlier is still read.
     """
+    if kind in LEGACY_STOP_KINDS:
+        raise ValueError("stop kind %r is read from older records, no longer recorded" % kind)
     if kind not in STOP_KINDS:
         raise ValueError("unknown stop kind %r" % kind)
     os.makedirs(store.base, exist_ok=True)

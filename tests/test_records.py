@@ -888,7 +888,7 @@ class TestOneReadPerSection(RecordsCase):
 class TestTheGuardedWalk(RecordsCase):
     def test_only_this_workflow_s_head_is_left_out(self):
         """F6: another workflow's head beside this one's is walked; this one's, its lock and temp are not."""
-        from orchestra import stage_runner
+        from orchestra import protected, stage_runner
 
         self.write_next("x")
         head = records.head_path(self.workspace)
@@ -901,7 +901,8 @@ class TestTheGuardedWalk(RecordsCase):
         ):
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write("{}")
-        found = stage_runner.protected_baseline(self.workspace, self.project, hooks=[directory])
+        paths = protected.ProtectedSet.build(self.workspace, None, [directory])
+        found = stage_runner.protected_baseline(self.workspace, self.project, [directory], paths)
         names = {label.rsplit("/", 1)[-1] for label in found if label.startswith("hooks0")}
         self.assertEqual(names, {os.path.basename(other)})
 

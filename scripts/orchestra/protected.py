@@ -81,17 +81,6 @@ def _fold(path: str) -> str:
     return path.replace("\\", "/").casefold()
 
 
-def _inside(path: str, top: str) -> Optional[str]:
-    """``path`` relative to ``top`` with ``/``, when it lies inside it; None otherwise."""
-    try:
-        relative = os.path.relpath(os.path.abspath(path), os.path.abspath(top))
-    except ValueError:  # another drive
-        return None
-    if relative == "." or relative.startswith(".."):
-        return None
-    return relative.replace(os.sep, "/")
-
-
 def frozen_sources(workspace: ws.Workspace) -> List[str]:
     """The repository paths of the ``file`` sources ``start`` froze into ``instructions.json``.
 
@@ -160,14 +149,14 @@ class ProtectedSet:
         if loaded is not None:
             for path in instructions.watched_paths(loaded):
                 add(path, "instruction file or project config")
-            project = _inside(loaded.project_path, loaded.root) if loaded.project_path else None
+            project = ws.inside_root(loaded.project_path, loaded.root) if loaded.project_path else ""
             if project:
                 add(project, "project config")
-        container = _inside(workspace.container, workspace.root)
+        container = ws.inside_root(workspace.container, workspace.root)
         if container:
             prefixes[_fold(container) + "/"] = "the workspace"
         for directory in hooks:
-            relative = _inside(directory, workspace.root)
+            relative = ws.inside_root(directory, workspace.root)
             if relative:
                 prefixes[_fold(relative) + "/"] = "hooks"
         return cls(files, prefixes, walk)

@@ -6,6 +6,7 @@ Done criteria 8 and 9 of PR 1, T-S3, T-S4 and T-M1 to T-M4.
 from __future__ import annotations
 
 import hashlib
+import os
 import unittest
 from typing import Any, ClassVar, Dict, List
 from unittest import mock
@@ -117,6 +118,63 @@ class TaskStartInstructions(FrozenCase):
         with mock_writing():
             err = self.refused_untouched(2, "implement")
         self.assertIn("changed after start", err)
+
+    def repin(self, data: bytes) -> str:
+        """Write ``data`` as the frozen file and record its digest in the home, as ``start`` would have."""
+        path = instructions.frozen_path(self.workspace())
+        with open(path, "wb") as handle:
+            handle.write(data)
+        digest = hashlib.sha256(data).hexdigest()
+        record = self.store.workflow_path(self.workspace().workflow)
+        found = ws.read_json(record, {}) or {}
+        found[home_state.INSTRUCTIONS_KEY] = digest
+        ws.write_json(record, found)
+        return digest
+
+    def test_a_workflow_with_no_digest_gets_the_current_text_with_a_warning(self):
+        """F15: started before T4 -- no digest recorded: the text as it is now, and a warning."""
+        self.write("docs/rules.md", EDITED + "\n")
+        loaded = config_mod.load(self.project)
+        resolved, warning = instructions.frozen(self.workspace(), loaded, "implementer", None)
+        self.assertEqual(resolved.text, EDITED)
+        self.assertIn("started before its instructions were frozen", warning)
+        self.assertIn("implementer", warning)
+
+    def test_a_missing_frozen_file_is_refused(self):
+        """F15: a digest recorded and no file: exit 2 before any run."""
+        self.approve()
+        os.remove(instructions.frozen_path(self.workspace()))
+        with mock_writing():
+            err = self.refused_untouched(2, "implement")
+        self.assertIn("cannot be read", err)
+
+    def test_a_malformed_frozen_file_with_its_digest_is_refused(self):
+        """F15: the digest matches, the JSON does not parse: exit 2, no traceback."""
+        self.approve()
+        self.repin(b"{not json")
+        with mock_writing():
+            err = self.refused_untouched(2, "implement")
+        self.assertIn("cannot be read", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_a_frozen_file_without_the_role_is_refused(self):
+        """F15: valid JSON whose ``roles`` lacks the role asked for: ``InstructionsError`` (the stage's
+        exit 2)."""
+        digest = self.repin(b'{"schema": 1, "roles": {}}')
+        loaded = config_mod.load(self.project)
+        with self.assertRaises(instructions.InstructionsError):
+            instructions.frozen(self.workspace(), loaded, "implementer", digest)
+
+    def test_recording_the_instructions_twice_is_refused(self):
+        """F15: ``start`` records the digest once; a second record is a ``HomeStateError``."""
+        with self.assertRaises(home_state.HomeStateError):
+            home_state.record_instructions(self.store, self.workspace().workflow, "0" * 64)
+
+    def test_each_source_digest_is_of_the_frozen_text(self):
+        """F19: a source's ``sha256`` is the digest of the very text frozen, from one read."""
+        role = self.frozen_data()["roles"]["implementer"]
+        (source,) = role["sources"]
+        self.assertEqual(source["sha256"], hashlib.sha256(role["text"].encode("utf-8")).hexdigest())
 
     def test_writing_prompt_order(self):
         """T-S4: preamble < human decisions < instructions < plan < request."""
@@ -231,6 +289,43 @@ class Markers(DesignCase):
     def test_a_fenced_marker_is_not_one(self):
         plan = '## Decisions\n```\n- Overrides-instruction: implementer -- "%s"\n```\n' % ORIGINAL
         self.assertEqual(instructions.markers(plan, {"implementer": ORIGINAL}), [])
+
+    def test_the_same_line_before_and_inside_decisions(self):
+        """F20/F32: a copy under another heading first; only the one under ``## Decisions`` is in it."""
+        line = '- Overrides-instruction: implementer -- "%s"' % ORIGINAL
+        plan = "# Plan\n\n## Notes\n%s\n\n## Decisions\n%s\n" % (line, line)
+        first, second = instructions.markers(plan, {"implementer": ORIGINAL})
+        self.assertEqual((first.line, first.in_decisions), (4, False))
+        self.assertEqual((second.line, second.in_decisions), (7, True))
+
+    def test_the_fixer_alias_reads_the_review_fixer_text(self):
+        """F32: ``fixer`` in a marker is the ``review_fixer`` role's instructions."""
+        plan = '## Decisions\n- Overrides-instruction: fixer -- "%s"\n' % ORIGINAL
+        (found,) = instructions.markers(plan, {"review_fixer": ORIGINAL, "implementer": ""})
+        self.assertEqual((found.role, found.in_decisions, found.matched), ("fixer", True, True))
+
+    def test_an_em_dash_separator(self):
+        """F32: the separator may be an em dash."""
+        plan = '## Decisions\n- Overrides-instruction: implementer \u2014 "%s"\n' % ORIGINAL
+        (found,) = instructions.markers(plan, {"implementer": ORIGINAL})
+        self.assertEqual((found.quoted, found.matched), (ORIGINAL, True))
+
+    def test_an_empty_or_blank_quote_matches_nothing(self):
+        """F32: ``""`` is no marker (the regex wants a character); ``" "`` is one that matches nothing."""
+        empty = '## Decisions\n- Overrides-instruction: implementer -- ""\n'
+        self.assertEqual(instructions.markers(empty, {"implementer": ORIGINAL}), [])
+        (blank,) = instructions.markers(
+            '## Decisions\n- Overrides-instruction: implementer -- " "\n', {"implementer": ORIGINAL}
+        )
+        self.assertEqual((blank.quoted, blank.matched), ("", False))
+
+    def test_marker_lines_print_the_plan_words_plainly(self):
+        """F18: an escape sequence in a quoted line is shown escaped."""
+        plan = '## Decisions\n- Overrides-instruction: implementer -- "a\x1b[2Jb"\n'
+        (found,) = instructions.markers(plan, {"implementer": ""})
+        (line, _note) = instructions.marker_lines([found])
+        self.assertNotIn("\x1b", line)
+        self.assertIn("\\x1b", line)
 
 
 if __name__ == "__main__":

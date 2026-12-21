@@ -424,6 +424,10 @@ APPROVALS_FILE = "approvals.jsonl"
 FALLBACKS_FILE = "fallbacks.jsonl"
 RECORD_FILES = (NEXT_FILE, ARTIFACTS_FILE, CHAIN_FILE, INTERVENTIONS_FILE, APPROVALS_FILE, FALLBACKS_FILE)
 
+#: The writing roles' instructions as ``start`` froze them, relative to the workflow
+#: directory (T4 plan, 1.7): ``instructions`` writes it, ``records`` digests it.
+FROZEN_INSTRUCTIONS_FILE = "execution/instructions.json"
+
 
 def write_workflow_marker(directory: str) -> None:
     """Leave ``WORKFLOW_MARKER`` in a workflow directory, once; an existing one is kept."""
@@ -1258,6 +1262,21 @@ def list_files(directory: str, suffix: str = "") -> List[str]:
         for name in os.listdir(directory)
         if name.endswith(suffix) and os.path.isfile(os.path.join(directory, name))
     )
+
+
+def inside_root(path: str, root: str) -> str:
+    """``path`` relative to ``root`` with ``/`` when it lies strictly inside it; "" otherwise.
+
+    Lexical (``abspath``, no link resolved); another drive is outside. The
+    one helper the protected set, its baseline walk and the guard share.
+    """
+    try:
+        relative = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
+    except ValueError:  # another drive
+        return ""
+    if relative == "." or relative == ".." or relative.startswith(".." + os.sep):
+        return ""
+    return relative.replace(os.sep, "/")
 
 
 def is_link(path: str) -> bool:

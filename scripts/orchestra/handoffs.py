@@ -10,22 +10,32 @@ The brief carries each accepted finding with its triage note **verbatim** --
 its encoding, CRLF and non-ASCII text kept -- in a fence longer than any
 backtick run inside it (:func:`fenced`), the files the fixer may change, and
 what it must not change. The allowed set (:class:`changeset.PathSet`) is per
-finding its ``--scope`` patterns, or else the file the finding cites,
-normalised by :func:`cited_path`; the brief's is their union, and the
+finding its ``--scope`` patterns, or else the one file the finding cites,
+normalised by :func:`cited_path` (a cited glob or directory is never
+allowed without ``--scope``); the brief's is their union, and the
 apply-back filter (``stages_build``) applies only what it covers.
+
+Two parts of it go to the fixer apart: what a human wrote (each triage note,
+``--scope`` and ``--not``: :attr:`Brief.decisions`) under ``## Human
+decisions``, and what a reviewer wrote (each finding's fields, each fenced:
+:attr:`Brief.reviewed`) in a lower-precedence section, since a reviewer's
+text is drawn from the code under review.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import changeset, prompts
+from . import changeset
 from . import units as units_mod
 from . import workspace as ws
+from .console import plain
+from .prompts import fenced
 from .review_common import accepted_findings
-from .review_parsing import _normalise_path
+from .review_parsing import normalise_path
 
 #: Where the fix brief is written, under the workflow directory.
 FIX_BRIEF = "handoffs/fix.md"
@@ -41,9 +51,6 @@ PRECEDENCE = (
 
 #: The fixed line of every brief's do-not-change list.
 PROTECTED_LINE = "Protected paths (never applied): config files, `.ai/`, hooks, CI, instruction files."
-
-#: Re-exported: the reminder run's prompt starts with it (``prompts``).
-CONFLICTS_REMINDER = prompts.CONFLICTS_REMINDER
 
 #: The writing event's field holding its report's ``## Conflicts`` when it names
 #: any. Not ``conflicts``: a fix event names its merge conflicts so.
@@ -67,43 +74,44 @@ class Brief(NamedTuple):
     findings: List[str]
     #: Why ``fix`` must refuse (exit 2); [] when the brief can be used.
     problems: List[str]
+    #: What a human wrote, per finding: the triage note, the allowed files and the do-not list.
+    #: The fixer's prompt puts only this under ``## Human decisions``.
+    decisions: str = ""
+    #: What the reviewers wrote, per finding, each field fenced: the prompt's lower-precedence section.
+    reviewed: str = ""
 
 
 def fix_brief_path(workspace: ws.Workspace) -> str:
     return os.path.join(workspace.dir, *FIX_BRIEF.split("/"))
 
 
-def fence_for(text: str) -> str:
-    """The fence for ``text``: ``max(3, longest backtick run + 1)`` backticks."""
-    runs = [len(run) for run in re.findall(r"`+", text)]
-    return "`" * max(3, (max(runs) + 1) if runs else 3)
-
-
-def fenced(text: str) -> str:
-    """``text`` in a ``text`` fence: the fence, ``text``, ``\\n``, the closing fence; ``text`` kept as is."""
-    fence = fence_for(text)
-    return "%stext\n%s\n%s" % (fence, text, fence)
-
-
 def cited_path(value: Any, known: Optional[Sequence[str]]) -> str:
     """The repository file a finding's ``file`` names, normalised; "" when nothing usable is left.
 
-    In order: ``_normalise_path``; a ``:N``, ``:N:M`` or ``#L...`` location
+    In order: ``normalise_path``; a ``:N``, ``:N:M`` or ``#L...`` location
     dropped; an ``a/`` or ``b/`` prefix dropped only when the rest is a known
     file; an empty path, ``?``, an absolute path or one with ``..`` refused; a
+    glob, a ``dir/``, a known directory, or a path with a backtick or a
+    control character refused (only ``--scope`` allows more than one file); a
     path that is not a known file but the suffix of exactly one is that one;
     on a case-folding filesystem only, the one known file equal to it
     case-insensitively.
     """
-    path = _LOCATION_RE.sub("", _normalise_path(str(value or "")))
+    path = _LOCATION_RE.sub("", normalise_path(str(value or "")))
     files = list(known or [])
     if path[:2] in ("a/", "b/") and path[2:] in files:
         path = path[2:]
     if not path or path == "?" or not units_mod.safe_path(path):
         return ""
     path = units_mod.normalise(path)
+    # A cited glob or directory would allow more than one file: only ``--scope`` may.
+    # A backtick or a control character would break the brief's line it is put on.
+    if units_mod.is_glob(path) or path.endswith("/") or plain(path) != path or "`" in path:
+        return ""
     if known is None or path in files:
         return path
+    if any(f.startswith(path + "/") for f in files):
+        return ""
     suffixed = [f for f in files if f.endswith("/" + path)]
     if len(suffixed) == 1:
         return suffixed[0]
@@ -114,17 +122,55 @@ def cited_path(value: Any, known: Optional[Sequence[str]]) -> str:
     return path if not suffixed else ""
 
 
-def _labelled(label: str, value: str) -> List[str]:
-    lines = value.splitlines() or [""]
-    return ["- %s: %s" % (label, lines[0]), *["  %s" % line for line in lines[1:]]]
+#: The reviewer's fields the brief carries, each fenced, in this order.
+_REVIEW_FIELDS = (
+    ("Category", "category"),
+    ("Problem", "problem"),
+    ("Impact", "impact"),
+    ("Evidence", "evidence"),
+    ("Fix", "recommended_fix"),
+)
 
 
-def _heading(finding: Dict[str, Any]) -> str:
+def _finding_id(finding: Dict[str, Any]) -> str:
+    return plain(str(finding.get("id") or "?"))
+
+
+def _severity(finding: Dict[str, Any]) -> str:
+    return re.sub(r"[^A-Za-z]", "", str(finding.get("severity") or "")).upper() or "?"
+
+
+def _cited(finding: Dict[str, Any]) -> str:
+    """The finding's ``file`` and ``line`` as the reviewer wrote them, on one line (``console.plain``)."""
     where = str(finding.get("file") or "?")
     line = str(finding.get("line") or "").strip()
     if line and line not in ("n/a", "?"):
         where = "%s:%s" % (where, line)
-    return "## %s [%s] %s" % (finding.get("id"), str(finding.get("severity") or "?").upper(), where)
+    return plain(where)
+
+
+def _review_lines(finding: Dict[str, Any]) -> List[str]:
+    """The reviewer's words on ``finding``: the cited place and each field, every value fenced."""
+    lines = ["- Cited:", "", fenced(_cited(finding)), ""]
+    for label, key in _REVIEW_FIELDS:
+        value = str(finding.get(key) or "").strip()
+        if value:
+            lines += ["- %s:" % label, "", fenced(value), ""]
+    return lines
+
+
+def _decision_lines(finding: Dict[str, Any], allowed: Sequence[str], why: str) -> List[str]:
+    """A human's words on ``finding``: the triage note verbatim, the allowed files and the do-not list."""
+    note = finding.get("triage_note")
+    lines = ["### Triage decision (verbatim):", "", fenced(note if isinstance(note, str) else ""), ""]
+    lines += ["### Allowed files"]
+    lines += ["- `%s` (%s)" % (plain(entry), why) for entry in allowed] or ["- none"]
+    lines += ["", "### Do not change", ""]
+    for text in finding.get("triage_not") or []:
+        if isinstance(text, str):
+            lines += [fenced(text), ""]
+    lines += ["- %s" % PROTECTED_LINE, ""]
+    return lines
 
 
 def finding_allowed(finding: Dict[str, Any], known: Optional[Sequence[str]]) -> Tuple[List[str], str]:
@@ -146,44 +192,41 @@ def fix_brief(workspace: ws.Workspace, data: Dict[str, Any], known: Optional[Seq
         TITLE,
         "",
         "Workflow: %s · Round: %s · Findings: %s"
-        % (workspace.workflow, int(data.get("iteration") or 0) or 1, ", ".join(ids) or "none"),
+        % (workspace.workflow, int(data.get("iteration") or 0) or 1, plain(", ".join(ids)) or "none"),
         "",
         PRECEDENCE,
         "",
     ]
+    decisions: List[str] = [PRECEDENCE, ""]
+    reviewed: List[str] = []
     for finding in findings:
         note = finding.get("triage_note")
         if not isinstance(note, str) or not note.strip():
-            problems.append("%s is accepted with no triage note: re-triage with --note" % finding.get("id"))
+            problems.append(
+                "%s is accepted with no triage note: re-triage with --note" % _finding_id(finding)
+            )
         allowed, why = finding_allowed(finding, known)
         if not allowed:
             problems.append(
-                "%s cites no file the brief can allow (%r): re-triage it with --scope"
-                % (finding.get("id"), finding.get("file"))
+                "%s cites no single file the brief can allow (%s): re-triage it with --scope"
+                % (_finding_id(finding), plain(repr(finding.get("file"))))
             )
         entries += allowed
-        lines += [_heading(finding), ""]
-        for label, key in (
-            ("Category", "category"),
-            ("Problem", "problem"),
-            ("Impact", "impact"),
-            ("Evidence", "evidence"),
-            ("Fix", "recommended_fix"),
-        ):
-            value = str(finding.get(key) or "").strip()
-            if value:
-                lines += _labelled(label, value)
-        verbatim = fenced(note if isinstance(note, str) else "")
-        lines += ["", "### Triage decision (verbatim):", "", verbatim, ""]
-        lines += ["### Allowed files"]
-        lines += ["- `%s` (%s)" % (entry, why) for entry in allowed] or ["- none"]
-        lines += ["", "### Do not change", ""]
-        for text in finding.get("triage_not") or []:
-            if isinstance(text, str):
-                lines += [fenced(text), ""]
-        lines += ["- %s" % PROTECTED_LINE, ""]
+        review = _review_lines(finding)
+        decided = _decision_lines(finding, allowed, why)
+        lines += ["## %s [%s] %s" % (_finding_id(finding), _severity(finding), _cited(finding)), ""]
+        lines += [*review, *decided]
+        decisions += ["## Finding %s" % _finding_id(finding), "", *decided]
+        reviewed += ["### Finding %s [%s]" % (_finding_id(finding), _severity(finding)), "", *review]
     text = "\n".join(lines).rstrip("\n") + "\n"
-    return Brief(text, changeset.PathSet.of(entries), ids, problems)
+    return Brief(
+        text,
+        changeset.PathSet.of(entries),
+        ids,
+        problems,
+        "\n".join(decisions).rstrip("\n") + "\n",
+        "\n".join(reviewed).rstrip("\n") + "\n" if reviewed else "",
+    )
 
 
 def write_brief(workspace: ws.Workspace, brief: Brief) -> str:
@@ -229,7 +272,18 @@ def _diffstats(root: str, base: str, result: str, paths: Sequence[str]) -> Dict[
     if not paths:
         return {}
     code, out, _ = ws.git_bytes(
-        ["diff", "--numstat", "-z", "--no-renames", "--end-of-options", base, result, "--", *paths], root
+        [
+            "diff",
+            "--numstat",
+            "-z",
+            "--no-renames",
+            "--end-of-options",
+            base,
+            result,
+            "--",
+            *[":(literal)%s" % path for path in paths],
+        ],
+        root,
     )
     if code != 0:
         return {}
@@ -243,7 +297,13 @@ def _diffstats(root: str, base: str, result: str, paths: Sequence[str]) -> Dict[
 
 
 def _saved_name(path: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]", "_", path.replace("/", "__"))
+    """A file name for ``path``'s saved copy: readable, and unique by a short hash of the path itself.
+
+    The readable part alone folds paths together (``a/b.py`` and ``a__b.py``,
+    ``a b.py`` and ``a_b.py``); the hash keeps them apart.
+    """
+    digest = hashlib.sha256(path.encode("utf-8", "surrogateescape")).hexdigest()[:12]
+    return "%s-%s" % (re.sub(r"[^A-Za-z0-9._-]", "_", path.replace("/", "__")), digest)
 
 
 def _keep_content(
@@ -253,7 +313,9 @@ def _keep_content(
     code, content, _ = ws.git_bytes(["cat-file", "-p", change.new_blob], root)
     if code != 0:
         return None
-    _, diff, _ = ws.git(["diff", "--no-color", "--end-of-options", base, result, "--", change.path], root)
+    _, diff, _ = ws.git(
+        ["diff", "--no-color", "--end-of-options", base, result, "--", ":(literal)%s" % change.path], root
+    )
     name = _saved_name(change.path)
     target = os.path.join(directory, "rejected", name)
     ws.write_text(target, ws.redact(content.decode("utf-8", "replace")))
@@ -336,22 +398,27 @@ def scope_exceeded(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def event_notes(state: Dict[str, Any]) -> List[str]:
     """What ``accept`` prints about the writing runs: each ``## Conflicts`` that named one, and what a fix
-    left out."""
+    left out.
+
+    Every value from a model or the repository -- each line of a report's
+    section, each rejected file's name -- goes through ``console.plain``, so
+    an escape sequence or a line break in it cannot rewrite the terminal.
+    """
     lines: List[str] = []
     for event in _writing_events(state):
         who = "the fixer" if event.get("stage") == "review_fixer" else "the implementer"
         unit = event.get("unit")
         if unit:
-            who = "%s (unit %s)" % (who, unit)
+            who = "%s (unit %s)" % (who, plain(str(unit)))
         conflicts = event.get(REPORT_CONFLICTS)
         if isinstance(conflicts, str) and conflicts.strip():
-            lines.append("%s named conflicts at %s:" % (who, event.get("at") or "?"))
-            lines += ["  %s" % line for line in conflicts.strip().splitlines()]
+            lines.append("%s named conflicts at %s:" % (who, plain(str(event.get("at") or "?"))))
+            lines += ["  %s" % plain(line) for line in conflicts.strip().splitlines()]
     exceeded = scope_exceeded(state)
     if exceeded:
-        paths = [str(path) for path in exceeded.get("paths") or []]
+        paths = [plain(str(path)) for path in exceeded.get("paths") or []]
         lines.append(
             "the last fix changed %d file(s) outside its allowed set, not applied: %s (see %s)"
-            % (len(paths), ", ".join(paths), exceeded.get("file"))
+            % (len(paths), ", ".join(paths), plain(str(exceeded.get("file"))))
         )
     return lines

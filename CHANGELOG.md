@@ -47,8 +47,10 @@ authors can find it.
 - **2.0 hands the fixer a generated brief, applies only what it allows, and
   checks `implement` against the approved plan's files** (#464). `fix` writes
   `handoffs/fix.md` from the report: each accepted finding with its triage note
-  verbatim, the files the fix may change (the cited file, or `triage --scope`)
-  and what it must not (`triage --not`). `triage --note-file F|-` takes a note
+  verbatim, the files the fix may change (the one file the finding cites, or
+  `triage --scope`) and what it must not (`triage --not`). Only those human
+  words go under the fixer's human decisions; the reviewer's description is
+  quoted in a lower-ranked section. `triage --note-file F|-` takes a note
   that is not one plain line, byte for byte. A fixer edit outside the allowed
   files is not applied and is recorded in `execution/fix/r<N>/scope-exceeded.json`
   by blob only (`fix.keep_rejected_content`, global file only, keeps a redacted

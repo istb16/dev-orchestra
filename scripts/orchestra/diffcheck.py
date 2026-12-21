@@ -8,8 +8,8 @@ reads it back with :func:`from_dict` and hands its paths to
 ``stage_runner.result_check``, which stops ``outside-plan`` on any change it
 does not cover.
 
-The tokens are the backticked words on the lines under ``## Files to Modify``
-(``units.listed_files``' rule), fenced lines skipped, plus each unit's
+The tokens are the backticked words on the lines under ``## Files to Modify``,
+fenced lines skipped (``units.file_tokens``, which ``units.listed_files`` reads too), plus each unit's
 ``files``. Each becomes one entry:
 
 - ``dir/``: covers the files under it, new ones included;
@@ -30,16 +30,15 @@ import fnmatch
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
-from . import changeset, plan_text
+from . import changeset
 from . import units as units_mod
+from . import workspace as ws
 
 #: A glob or directory matching more of the repository's files than this is a problem.
 BROAD_LIMIT = 50
 
 #: The problem of a plan that names no file at all; ``implement`` refuses on it.
 NO_TOKENS = "the plan lists no file under ## Files to Modify and no unit names files"
-
-_TOKEN_RE = re.compile(r"`([^`\s]+)`")
 
 
 class ApprovedSet(NamedTuple):
@@ -70,11 +69,7 @@ def from_dict(value: Any) -> Optional[ApprovedSet]:
 
 def tokens(plan: str) -> List[str]:
     """The backticked tokens under ``## Files to Modify`` outside fences, then each unit's files."""
-    body = units_mod.heading_body(plan, 2, "Files to Modify") or []
-    found: List[str] = []
-    for line in plan_text.fenced_lines(body):
-        if line.part == plan_text.OUTSIDE:
-            found += _TOKEN_RE.findall(line.text)
+    found: List[str] = list(units_mod.file_tokens(plan))
     try:
         found += [entry for unit in units_mod.parse(plan) for entry in unit.files]
     except units_mod.UnitsError:
@@ -147,6 +142,10 @@ def approved_set(plan: str, known: Optional[Sequence[str]]) -> ApprovedSet:
     return ApprovedSet(changeset.PathSet.of(entries), problems)
 
 
-def after_pass(ctx: Any, changed: Sequence[str]) -> None:
-    """The hook T8 fills in after a guarded run passes; nothing in T4."""
-    del ctx, changed
+def after_pass(workspace: ws.Workspace, changed: Sequence[str]) -> None:
+    """The hook T8 fills in after an implement's guarded change set passes; nothing in T4.
+
+    Called by both implement paths: in place once its run passed, and for
+    each batch of units once ``check_units`` passed, before the merge.
+    """
+    del workspace, changed

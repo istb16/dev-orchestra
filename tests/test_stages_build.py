@@ -26,6 +26,7 @@ from unittest import mock
 from helpers import CliCase, has_git, make_dir_link, mock_writing, run_cli
 
 from orchestra import approval as approval_mod
+from orchestra import config as config_mod
 from orchestra import (
     execution,
     home_state,
@@ -40,6 +41,7 @@ from orchestra import (
 )
 from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
+from orchestra import protected as protected_mod
 from orchestra import units as units_mod
 from orchestra import workspace as ws
 from orchestra.providers import MODE_IMPLEMENT, MODE_PLAN, RunResult, get_provider
@@ -185,6 +187,7 @@ class BuildCase(CliCase):
                 where,
                 run or launch,
                 stage=kind,
+                loaded=config_mod.load(self.project),
                 provider=provider,
                 role=role,
                 **guard,
@@ -360,14 +363,13 @@ class TestGuardedWritingRuns(BuildCase):
         self.assertIsNone(found.stop, found.stop)
         self.assertIsNone(found.elsewhere)
         # A unit's change set is its coordinator's to read: the same check, after the batch.
-        paths = stage_runner.protected_set(self.workspace(), None, ())
+        paths = protected_mod.ProtectedSet.build(self.workspace(), config_mod.load(self.project), ())
         place = stage_runner.UnitPlace("unit-a", tree, found.base_tree, tuple(made["links"]), {}, paths)
         checked = stage_runner.result_check(
             self.workspace(),
             tree,
             place.base_tree,
             worktrees.excludes(self.workspace(), made["links"]),
-            (),
             place.links,
             kind="unit",
             paths=place.paths,
@@ -389,6 +391,7 @@ class TestGuardedWritingRuns(BuildCase):
                 self.project,
                 lambda: ran.append(True),
                 stage="implement",
+                loaded=config_mod.load(self.project),
                 provider=provider,
                 role="implementer",
             )
@@ -398,9 +401,12 @@ class TestGuardedWritingRuns(BuildCase):
 
     def test_an_unknown_kind_or_a_writing_run_without_its_role(self):
         workspace = self.workspace()
+        loaded = config_mod.load(self.project)
         for kind in ("deploy", "fix"):
             with self.subTest(kind=kind), self.assertRaises(ValueError):
-                stage_runner.guarded(workspace, self.store, kind, self.project, lambda: None, stage="x")
+                stage_runner.guarded(
+                    workspace, self.store, kind, self.project, lambda: None, stage="x", loaded=loaded
+                )
 
     def test_the_deny_list_is_gone(self):
         """T-P1: the protected paths have one source, ``protected.ProtectedSet`` (``test_protected``)."""
@@ -1594,10 +1600,17 @@ class TestFix(ImplementCase):
             code, out, err = self.fix()
         self.assertEqual(code, 0, out + err)
         self.assertTrue(sent[0].startswith(prompts.render(roles.role("fixer").capabilities)))
-        self.assertIn("## F1 [HIGH] src/app.py", sent[0])
-        # T4: the triage note verbatim, fenced, in the fix brief under ## Human decisions.
-        self.assertIn("```text\nPrint the right thing.\n```", sent[0])
-        self.assertLess(sent[0].index("## Human decisions"), sent[0].index("# Fix brief"))
+        # T4: the triage note verbatim, fenced, under ## Human decisions; the
+        # reviewer's words, fenced, only in the findings section after the request.
+        prompt = sent[0]
+        decisions = prompt.index("## Human decisions")
+        findings = prompt.index(prompts.FINDINGS_HEADING)
+        self.assertLess(decisions, prompt.index("```text\nPrint the right thing.\n```"))
+        self.assertLess(prompt.index("```text\nPrint the right thing.\n```"), findings)
+        self.assertLess(prompt.index("## The task request"), findings)
+        self.assertIn("### Finding F1 [HIGH]", prompt[findings:])
+        self.assertIn("```text\nsrc/app.py", prompt[findings:])
+        self.assertNotIn("# Fix brief", prompt)
 
 
 class TestTemplates(unittest.TestCase):

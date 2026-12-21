@@ -1335,9 +1335,10 @@ def set_triage(
 ) -> Dict[str, Any]:
     """Record a triage decision on ``finding_id``.
 
-    With ``scope`` or ``not_`` (code findings, T4) the finding also keeps
-    ``triage_note_sha256`` (of the note's UTF-8 bytes), ``triage_scope`` and
-    ``triage_not``; a decision without them drops any it had.
+    With ``scope`` or ``not_`` given -- lists, possibly empty; the CLI gives
+    both for an ``accepted`` code finding and neither otherwise (T4) -- the
+    finding also keeps ``triage_note_sha256`` (of the note's UTF-8 bytes),
+    ``triage_scope`` and ``triage_not``. With both None it drops any it had.
     """
     if status not in TRIAGE_STATUSES:
         raise ReviewError(

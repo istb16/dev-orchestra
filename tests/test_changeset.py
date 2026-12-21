@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
-from helpers import IsolatedCase, has_git, mock_writing
+from helpers import IsolatedCase, has_git, make_dir_link, mock_writing
 from test_stages_build import PLAN, ImplementCase
 
 from orchestra import changeset, home_state
@@ -122,6 +124,84 @@ class TestKinds(ClassifyCase):
         with self.assertRaises(ValueError):
             self.classify("deploy")
 
+    def test_rename_into_the_set_from_outside_is_outside_plan(self):
+        """F31: the target is in the approved set, the source is not: ``outside-plan`` naming the source."""
+        os.replace(self.path("lib.py"), self.path("lib2.py"))
+        found = self.classify("implement", approved=changeset.PathSet.of(["lib2.py"]))
+        self.assertEqual(self.kind_of(found), "outside-plan")
+        assert found.hit is not None
+        self.assertTrue(any("lib.py outside the approved set" in line for line in found.hit[1]), found.hit)
+
+    def test_fix_without_an_allowed_set_rejects_nothing(self):
+        """F31: ``fix`` with ``allowed=None`` checks no set: a modify and an add pass, nothing rejected."""
+        self.write("lib.py", "a = 2\n")
+        self.write("new.py", "n = 1\n")
+        found = self.classify("fix")
+        self.assertIsNone(found.hit)
+        self.assertEqual(found.rejected, ())
+        self.assertEqual(sorted(found.changed), ["lib.py", "new.py"])
+
+    def test_a_file_that_becomes_a_link_stops_fix(self):
+        """F11: a file replaced by a link (a type change) is a ``symlink`` stop under ``fix``."""
+        os.remove(self.path("lib.py"))
+        try:
+            os.symlink("app.py", self.path("lib.py"))
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are not available here")
+        found = self.classify("fix", allowed=changeset.PathSet.of(["lib.py"]))
+        self.assertEqual(found.hit, ("symlink", ["lib.py is a link"]))
+
+    def test_a_gitlink_is_git_dir(self):
+        """F11: a nested repository with a commit is a gitlink (``160000``): ``git-dir``, before
+        ``protected``."""
+        nested = self.path("sub")
+        os.makedirs(nested)
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        self.assertEqual(ws.git(["init", "-q"], nested)[0], 0)
+        with open(os.path.join(nested, "x.txt"), "w", encoding="utf-8") as handle:
+            handle.write("x\n")
+        self.assertEqual(ws.git(["add", "x.txt"], nested)[0], 0)
+        code, _, err = ws.git([*identity, "commit", "-q", "--no-verify", "-m", "x"], nested)
+        self.assertEqual(code, 0, err)
+        self.write("Secret.cfg", "x\n")
+        found = self.classify("fix", allowed=changeset.PathSet.of(["sub", "Secret.cfg"]))
+        self.assertEqual(found.hit, ("git-dir", ["sub is a git directory or a gitlink"]))
+
+    def mocked(self, path: str, kind: str = "fix", **sets: changeset.PathSet) -> changeset.Classified:
+        """``classify`` over a change set of one added ``path``, as git would list it (both diffs mocked)."""
+        blob = "1" * 40
+        raw = [(path, changeset.ABSENT, "100644", "0" * 40, blob)]
+        moved = [changeset.Change(path, "A", changeset.ABSENT, "100644", "0" * 40, blob)]
+        with (
+            mock.patch.object(changeset.units_merge, "raw_changes", return_value=raw),
+            mock.patch.object(changeset, "renamed_changes", return_value=moved),
+        ):
+            return changeset.classify(
+                self.project, self.project, self.base, self.base, [], [], Named(), kind, **sets
+            )
+
+    def test_a_git_step_in_a_path_is_git_dir(self):
+        """F11: ``sub/.git/x`` and ``.GIT/config`` are ``git-dir``, whatever the set allows."""
+        for path in ("sub/.git/x", ".GIT/config"):
+            with self.subTest(path=path):
+                found = self.mocked(path, allowed=changeset.PathSet.of([path]))
+                self.assertEqual(self.kind_of(found), "git-dir")
+                assert found.hit is not None
+                self.assertIn(path, found.hit[1][0])
+
+    def test_a_path_through_a_linked_directory_is_outside_repo(self):
+        """F11: a change under a directory that is a link in the user's tree is ``outside-repo``."""
+        outside = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(outside)
+        try:
+            make_dir_link(self.path("linked"), outside)
+        except (OSError, NotImplementedError, subprocess.CalledProcessError):
+            self.skipTest("directory links are not available here")
+        found = self.mocked("linked/new.py", allowed=changeset.PathSet.of(["linked/new.py"]))
+        self.assertEqual(self.kind_of(found), "outside-repo")
+        assert found.hit is not None
+        self.assertIn("link", found.hit[1][0])
+
 
 class TestPathSet(unittest.TestCase):
     def test_globs_dirs_and_literals(self):
@@ -157,8 +237,12 @@ class TestRefWinsOverOutsidePlan(ImplementCase):
 
 class TestStopKinds(unittest.TestCase):
     def test_home_state_records_each_change_set_kind(self):
-        self.assertEqual(home_state.STOP_KINDS, ("ref", "workflow", "survivor", *changeset.KINDS))
+        self.assertEqual(
+            home_state.STOP_KINDS, ("ref", "workflow", "survivor", *changeset.KINDS, home_state.PARTIAL_APPLY)
+        )
         self.assertNotIn("denied", home_state.STOP_KINDS)
+        # ``partial-apply`` is the fix's stop: ``classify`` never returns it.
+        self.assertNotIn(home_state.PARTIAL_APPLY, changeset.KINDS)
 
 
 if __name__ == "__main__":

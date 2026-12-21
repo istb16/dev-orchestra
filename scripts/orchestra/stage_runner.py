@@ -343,12 +343,6 @@ class _Before(NamedTuple):
     paths: protected_mod.ProtectedSet
 
 
-def _is_link(path: str) -> bool:
-    """A symbolic link, or a Windows junction (which ``islink`` does not see before 3.12)."""
-    isjunction = getattr(os.path, "isjunction", None)
-    return os.path.islink(path) or bool(isjunction and isjunction(path))
-
-
 def _entry(path: str) -> Optional[str]:
     """One protected entry as a comparable string: its type, and a file's mode, size, mtime and sha256.
 
@@ -361,7 +355,7 @@ def _entry(path: str) -> Optional[str]:
         return "absent"
     except OSError as exc:
         return "unreadable: %s" % exc.strerror
-    if _is_link(path):
+    if ws.is_link(path):
         try:
             return "link %s" % os.readlink(path)
         except OSError as exc:
@@ -411,14 +405,15 @@ def _walk(
 def protected_baseline(
     workspace: ws.Workspace,
     cwd: str,
-    hooks: Sequence[str] = (),
-    paths: Optional[protected_mod.ProtectedSet] = None,
+    hooks: Sequence[str],
+    paths: protected_mod.ProtectedSet,
 ) -> Dict[str, str]:
     """The protected paths as they are now, by a walk of the filesystem (T2 plan, 4a).
 
-    ``paths`` is the protected set (``protected.ProtectedSet``; built from
-    ``workspace`` and ``hooks`` when not given): the baseline before a run and
-    the one after it must be taken of the same set. For the run's directory
+    ``paths`` is the protected set (``protected.ProtectedSet``, built once by
+    :func:`_capture` or the units coordinator with the configuration in
+    force): the baseline before a run and the one after it are taken of that
+    same object, which is why it is required. For the run's directory
     and the repository's top (once when they are one): every name at the top
     the set protects with all it holds (a ``.git`` directory is the ref
     check's) and each path of its ``walk_roots``; each ``core.hooksPath``
@@ -438,12 +433,11 @@ def protected_baseline(
     """
     found: Dict[str, str] = {}
     heads = _head_skip(workspace)
-    paths = paths if paths is not None else protected_mod.ProtectedSet.build(workspace, None, hooks)
     tops: List[str] = []
     for top in (os.path.abspath(cwd), os.path.abspath(workspace.root)):
         if os.path.normcase(top) not in [os.path.normcase(t) for t in tops]:
             tops.append(top)
-    own_dir = _inside_root(workspace.dir, workspace.root)
+    own_dir = ws.inside_root(workspace.dir, workspace.root)
     for index, top in enumerate(tops):
         label = "cwd" if index == 0 else "root"
         # This workflow's directory -- and its place in a worktree -- is the
@@ -476,17 +470,6 @@ def protected_baseline(
         found.update(_walk(directory, "hooks%d" % index, leave_out=heads))
     found.update(_walk(workspace.container, "container", skip=[workspace.dir], leave_out=heads))
     return found
-
-
-def _inside_root(path: str, root: str) -> str:
-    """``path`` relative to ``root`` with ``/`` when it lies inside it; "" otherwise."""
-    try:
-        relative = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
-    except ValueError:  # another drive
-        return ""
-    if relative == "." or relative.startswith(".."):
-        return ""
-    return relative.replace(os.sep, "/")
 
 
 def _head_skip(workspace: ws.Workspace) -> Optional[Callable[[str], bool]]:
@@ -576,9 +559,13 @@ def _capture(
     cwd: str,
     links: Sequence[str],
     skip: Sequence[str],
-    loaded: Optional[LoadedConfig] = None,
+    loaded: LoadedConfig,
 ) -> _Before:
-    """Step 3: the refs, the base tree, the protected baseline, the workflow digest."""
+    """Step 3: the refs, the base tree, the protected baseline, the workflow digest.
+
+    The protected set is built here, once, with ``loaded``'s instruction and
+    project-config files; the check after the run reads the same object.
+    """
     refs = push_guard.RefState.capture(cwd)
     if refs.error:
         raise GuardError("the run's directory cannot be guarded: %s" % refs.error)
@@ -631,7 +618,6 @@ def _check(
         cwd,
         before.tree,
         before.excludes,
-        before.hooks,
         links,
         kind=sets.kind,
         allowed=sets.allowed,
@@ -660,21 +646,20 @@ def result_check(
     cwd: str,
     base_tree: str,
     excludes: Sequence[str],
-    hooks: Sequence[str],
     links: Sequence[str],
     *,
+    paths: protected_mod.ProtectedSet,
     kind: str = "implement",
     allowed: Optional[changeset.PathSet] = None,
     approved: Optional[changeset.PathSet] = None,
-    paths: Optional[protected_mod.ProtectedSet] = None,
 ) -> ResultCheck:
     """The result tree of ``cwd`` against ``base_tree``, classified by ``changeset.classify``.
 
     Returns the hit, or None, the change set, the result tree and, for a
     fix, the entries outside ``allowed`` it leaves out. ``kind`` is the run
     kind; ``allowed`` the fix brief's set, ``approved`` the approval's
-    (``implement`` and ``unit``); ``paths`` the protected set (built from
-    ``workspace`` and ``hooks`` when not given). The guarded run's own last
+    (``implement`` and ``unit``); ``paths`` the protected set the baseline
+    was taken of (required: never a weaker one built here). The guarded run's own last
     step, and what ``implement``'s coordinator runs for each unit once every
     unit has ended (T2 plan, section 5): a unit worker writes no tree after
     its run.
@@ -684,7 +669,6 @@ def result_check(
         return ResultCheck(
             ("unreadable", "the working tree could not be recorded after the run: %s" % written.error), (), ""
         )
-    paths = paths if paths is not None else protected_mod.ProtectedSet.build(workspace, None, hooks)
     found = changeset.classify(
         workspace.root, cwd, base_tree, written.tree, excludes, links, paths, kind, allowed, approved
     )
@@ -767,6 +751,7 @@ def guarded(
     run: Callable[[], Any],
     *,
     stage: str,
+    loaded: LoadedConfig,
     ignore: Sequence[str] = (),
     batch: Optional[str] = None,
     links: Sequence[str] = (),
@@ -775,7 +760,6 @@ def guarded(
     options: Optional[Dict[str, Any]] = None,
     skip: Sequence[str] = (),
     job: str = "",
-    loaded: Optional[LoadedConfig] = None,
     allowed: Optional[changeset.PathSet] = None,
     approved: Optional[changeset.PathSet] = None,
 ) -> Guarded:
@@ -789,8 +773,9 @@ def guarded(
     into ``cwd``, ``skip`` files of the workflow directory the caller writes
     while the run runs (the test log), ``job`` the id of the detached job
     this process runs ("" in the foreground), whose files are written while
-    the run runs. ``loaded`` adds the instruction files and the project
-    config in force to the protected paths; ``allowed`` (a fix) and
+    the run runs. ``loaded`` (required, for every kind ``test`` included)
+    adds the instruction files and the project config in force to the
+    protected paths; ``allowed`` (a fix) and
     ``approved`` (``implement``) are the sets ``changeset.classify`` checks
     the change set against. ``GuardError`` when the run is
     refused before it starts; after a stop the caller makes no git call and
@@ -926,19 +911,15 @@ def unit_place(
     base_tree: str,
     links: Sequence[str],
     hooks: Sequence[str],
-    paths: Optional[protected_mod.ProtectedSet] = None,
+    paths: protected_mod.ProtectedSet,
 ) -> UnitPlace:
-    """A unit's place, with its protected baseline taken now (before its worker starts)."""
-    paths = paths if paths is not None else protected_mod.ProtectedSet.build(workspace, None, hooks)
+    """A unit's place, with its protected baseline taken now (before its worker starts).
+
+    ``paths`` is the batch's protected set, built once by the coordinator
+    (``protected.ProtectedSet.build`` with the configuration in force).
+    """
     baseline = protected_baseline(workspace, cwd, hooks, paths)
     return UnitPlace(name, cwd, base_tree, tuple(links), baseline, paths)
-
-
-def protected_set(
-    workspace: ws.Workspace, loaded: Optional[LoadedConfig], hooks: Sequence[str]
-) -> protected_mod.ProtectedSet:
-    """The protected paths of ``workspace``'s repository for a run (``protected.ProtectedSet.build``)."""
-    return protected_mod.ProtectedSet.build(workspace, loaded, hooks)
 
 
 def repository_hooks(cwd: str) -> Tuple[str, ...]:
@@ -990,7 +971,6 @@ def check_units(
                     place.cwd,
                     place.base_tree,
                     excludes,
-                    hooks,
                     place.links,
                     kind="unit",
                     approved=approved,

@@ -208,9 +208,10 @@ stays refused. The `mock` provider has affordances for the awkward paths: always
 "installed", with `DEV_ORCHESTRA2_MOCK_FAIL` for run failures and the
 `unresolvable` model family for resolution failures. A writing role's built-in
 reply ends with `## Conflicts` / `None.` unless `DEV_ORCHESTRA2_MOCK_NO_CONFLICTS`
-is set; its reminder run reads `<role>.reminder.txt` first; its
-`<role>.edits.json` can also `delete`, `rename`, `chmod` and `symlink`; and
-`DEV_ORCHESTRA2_MOCK_HOLD` holds a run until the file it names exists.
+is set; its reminder run reads `<role>.reminder.txt` first and applies no
+edits; its `<role>.edits.json` can also `delete`, `rename`, `chmod` and
+`symlink`; and `DEV_ORCHESTRA2_MOCK_HOLD` holds a run until the file it names
+exists (60 s at most, then the run raises).
 
 Which leaves a gap, and it is worth naming: **nothing in the suite has ever run
 a real CLI.** That is not a hypothetical cost. `CodexProvider.run` raised

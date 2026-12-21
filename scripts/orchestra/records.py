@@ -471,9 +471,9 @@ def _jsonl_matches(data: bytes, pin: Mapping[str, Any], rest: bytes) -> bool:
     return sha256_bytes(data[:size]) == pin.get("sha256") and data[size:] == rest
 
 
-#: The instructions ``start`` froze (``instructions.FROZEN_FILE``): ``artifacts.json``'s
-#: ``instructions_sha`` is the digest of its latest ``replace`` node.
-INSTRUCTIONS_FILE = "execution/instructions.json"
+#: The instructions ``start`` froze (``workspace.FROZEN_INSTRUCTIONS_FILE``, the one
+#: owner): ``artifacts.json``'s ``instructions_sha`` is the digest of its latest ``replace`` node.
+INSTRUCTIONS_FILE = ws.FROZEN_INSTRUCTIONS_FILE
 
 
 def derived_artifacts(

@@ -331,16 +331,20 @@ def triage(
     The note is kept as given, a lossless string with its sha256; ``scope``
     (normalised) is what the fix may change for these findings, ``not_``
     what it must not -- both for ``accepted`` only (``stage_gate``). A note
-    ``ws.redact`` would change, or a pattern that is not repository-relative,
-    is refused (2); a broad pattern is a warning.
+    or a ``--not`` text ``ws.redact`` would change, or a pattern that is not
+    repository-relative, is refused (2); a broad pattern is a warning. Only
+    an ``accepted`` decision records the fix's fields (``set_triage``).
     """
     args = {"ids": list(ids), "status": status, "note": note, "scope": list(scope), "not": list(not_)}
     cast = cast_and_gate(ctx, "triage", args)
     if isinstance(cast, int):
         return cast
-    refused = redaction_refused(note)
-    if refused is not None:
-        return refused
+    # The ``--not`` texts are human words kept verbatim, and sent to the fixer,
+    # as the note is: refused alike when ``ws.redact`` would mask any of them.
+    for text in (note, *not_):
+        refused = redaction_refused(text)
+        if refused is not None:
+            return refused
     bad = [pattern for pattern in scope if not units_mod.safe_path(pattern)]
     if bad:
         err("--scope must be a repository-relative path, dir/ or glob: %s" % ", ".join(bad))
@@ -353,9 +357,14 @@ def triage(
             if problem:
                 err("warning: --scope %s" % problem)
 
+    # Only an accepted finding carries the fix's fields (its note's sha256, scope
+    # and do-not list, possibly empty); any other decision drops them.
+    fix_scope: Optional[List[str]] = patterns if status == "accepted" else None
+    fix_not: Optional[List[str]] = list(not_) if status == "accepted" else None
+
     def change(data: Dict[str, Any]) -> Dict[str, Any]:
         for finding_id in ids:
-            review.set_triage(data, finding_id, status, note or "", patterns, list(not_))
+            review.set_triage(data, finding_id, status, note or "", fix_scope, fix_not)
         return data
 
     try:

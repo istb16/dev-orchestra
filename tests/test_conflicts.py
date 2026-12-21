@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import unittest
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 from unittest import mock
 
 from helpers import mock_writing, run_cli
@@ -12,6 +13,7 @@ from test_stages_build import ImplementCase, units_plan
 
 from orchestra import handoffs, prompts, stages_build
 from orchestra import workspace as ws
+from orchestra.providers import base as provider_base
 from orchestra.providers import get_provider
 
 NO_SECTION = "Changed the file.\n"
@@ -27,14 +29,25 @@ class ConflictsCase(ImplementCase):
         super().setUp()
         self.calls: List[Dict[str, Any]] = []
 
-    def recording(self) -> Any:
+    def recording(self, on_reminder: Optional[Callable[[str], None]] = None) -> Any:
+        """Record each run's arguments, bound to ``Provider.run``'s own signature (defaults applied),
+        and the result it gave; ``on_reminder(cwd)`` runs inside the reminder run."""
         provider_class = type(get_provider("mock"))
         real_run = provider_class.run
+        signature = inspect.signature(provider_base.Provider.run)
         calls = self.calls
 
         def run(provider: Any, prompt: str, *args: Any, **kwargs: Any) -> Any:
-            calls.append(dict(kwargs, prompt=prompt))
-            return real_run(provider, prompt, *args, **kwargs)
+            bound = signature.bind(provider, prompt, *args, **kwargs)
+            bound.apply_defaults()
+            call = dict(bound.arguments)
+            call.pop("self", None)
+            calls.append(call)
+            if on_reminder is not None and prompts.CONFLICTS_REMINDER in prompt:
+                on_reminder(str(call["cwd"]))
+            result = real_run(provider, prompt, *args, **kwargs)
+            call["result"] = result
+            return result
 
         return mock.patch.object(provider_class, "run", run)
 
@@ -111,16 +124,97 @@ class TestConflicts(ConflictsCase):
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "b.py")), "b = 1\n")
 
     def test_reminder_is_fresh_even_with_resume(self):
-        """T-C3: neither run resumes a session; nothing is raised."""
+        """T-C3: the first run leaves a session it could resume; the reminder does not resume it."""
+        self.approve()
+        self.reply("implementer", NO_SECTION)
+        self.reply("implementer.reminder", WITH_SECTION)
+        session = "11111111-2222-3333-4444-555555555555"
+        with self.recording(), mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_SESSION": session}):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[0]["result"].session_id, session)
+        for call in self.calls:
+            self.assertIn("resume_session", call)
+            self.assertIsNone(call["resume_session"])
+
+    def test_reminder_carries_the_whole_first_prompt(self):
+        """F7: the reminder holds the decisions, instructions, plan and request it must compare, fenced."""
         self.approve()
         self.reply("implementer", NO_SECTION)
         self.reply("implementer.reminder", WITH_SECTION)
         with self.recording():
             code, out, err, _ = self.implement()
         self.assertEqual(code, 0, out + err)
+        first, second = (str(call["prompt"]) for call in self.calls)
+        context = second[second.index(prompts.REMINDER_CONTEXT_HEADING) :]
+        self.assertIn(first.rstrip("\n"), context)
+        for heading in ("## Human decisions", "## The approved plan", "## The task request"):
+            with self.subTest(heading=heading):
+                self.assertIn(heading, context)
+        self.assertLess(
+            second.index(prompts.REMINDER_CONTEXT_HEADING), second.index(prompts.REMINDER_REPORT_HEADING)
+        )
+
+    def test_a_reminder_that_changes_the_tree_fails(self):
+        """F7: the reminder may only print; one that edits a file fails the run (exit 1)."""
+        self.approve()
+        self.reply("implementer", NO_SECTION)
+        self.reply("implementer.reminder", WITH_SECTION)
+        self.edits("implementer", files={"src/app.py": "x\n"})
+
+        def edit(cwd: str) -> None:
+            with open(os.path.join(cwd, "src", "app.py"), "w", encoding="utf-8") as handle:
+                handle.write("changed by the reminder\n")
+
+        with self.recording(on_reminder=edit):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(stages_build.REMINDER_CHANGED_TREE, err)
+        event = self.events("implementer")[-1]
+        self.assertEqual((event["status"], event.get("conflicts_reminded")), ("failed", True))
+
+    def test_a_failing_reminder_fails_the_run(self):
+        """F13: the reminder run itself fails: exit 1, two runs, the event failed (not
+        ``conflicts_missing``)."""
+        self.approve()
+        self.reply("implementer", NO_SECTION)
+        marker = prompts.REMINDER_REPORT_HEADING
+        with self.recording(), mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": marker}):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 1, out + err)
         self.assertEqual(len(self.calls), 2)
-        for call in self.calls:
-            self.assertIsNone(call.get("resume_session"))
+        event = self.events("implementer")[-1]
+        self.assertEqual(event["status"], "failed")
+        self.assertTrue(event.get("conflicts_reminded"))
+        self.assertNotIn("conflicts_missing", event)
+
+    def test_a_failed_first_run_gets_no_reminder(self):
+        """F13: a first run that failed is not reminded: one run, exit 1."""
+        self.approve()
+        self.reply("implementer", NO_SECTION)
+        with self.recording(), mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn("conflicts_reminded", self.events("implementer")[-1])
+
+    def test_two_runs_are_charged_as_their_sum(self):
+        """F8/F13: the event's usage and duration are the two runs' totals."""
+        self.approve()
+        self.reply("implementer", NO_SECTION)
+        self.reply("implementer.reminder", WITH_SECTION)
+        with self.recording():
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        results = [call["result"] for call in self.calls]
+        event = self.events("implementer")[-1]
+        for key in ("input_tokens", "output_tokens", "prompt_chars"):
+            with self.subTest(key=key):
+                self.assertEqual(event["usage"][key], sum(getattr(r.usage, key) for r in results))
+        self.assertAlmostEqual(
+            float(event["duration_seconds"]), sum(round(r.duration, 2) for r in results), places=1
+        )
 
     def test_conflicts_text_kept_with_the_event(self):
         """T-C4 (the event half; ``accept`` printing it is in ``test_pipeline_e2e``)."""
@@ -143,6 +237,33 @@ class TestSection(unittest.TestCase):
         self.assertIsNone(prompts.conflicts_section("## Conflicts\n\nNone.\n\n## Notes\n\nmore\n"))
         self.assertIsNone(prompts.conflicts_section("text\n```\n## Conflicts\nNone.\n```\n"))
         self.assertIsNone(prompts.conflicts_section("## Conflicts\n\n"))
+
+    def test_formats(self):
+        """F13: CRLF, a closed heading, a tilde fence, a lowercase heading, a later ``## `` heading."""
+        for report, expected in (
+            ("Done.\r\n\r\n## Conflicts\r\n\r\nNone.\r\n", "None."),
+            ("Done.\n\n## Conflicts ##\n\nNone.\n", "None."),
+            ("Done.\n~~~\n## Conflicts\nNone.\n~~~\n", None),
+            ("Done.\n\n## Conflicts\n\n~~~\n## Notes\n~~~\n", "~~~\n## Notes\n~~~"),
+            ("Done.\n\n## conflicts\n\nNone.\n", None),
+            ("Done.\n\n## Conflicts\n\nNone.\n\n## Checks\n\nAll green.\n", None),
+            ("## Conflicts\n\nTabs against spaces.\n", "Tabs against spaces."),
+        ):
+            with self.subTest(report=report):
+                self.assertEqual(prompts.conflicts_section(report), expected)
+
+    def test_usage_sum_keeps_the_first_run_when_the_last_reports_none(self):
+        """F8: the union of the runs' keys; a later run with no usage keeps the earlier measures."""
+        self.assertEqual(
+            stages_build._usage_sum([{"cost_usd": 1.25, "input_tokens": 100}, {}]),
+            {"cost_usd": 1.25, "input_tokens": 100},
+        )
+        first = {"input_tokens": 100, "source": "a"}
+        second = {"input_tokens": 5, "output_tokens": 7, "source": "b"}
+        self.assertEqual(
+            stages_build._usage_sum([first, second]), {"input_tokens": 105, "output_tokens": 7, "source": "b"}
+        )
+        self.assertEqual(stages_build._usage_sum([{"cost_usd": 1.0}, {"cost_usd": None}]), {"cost_usd": 1.0})
 
 
 if __name__ == "__main__":

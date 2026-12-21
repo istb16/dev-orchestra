@@ -18,8 +18,10 @@ back. The first kind found wins, in the order of :data:`KINDS`:
 ``delete``         a file deleted; as ``rename``
 ``mode``           ``100644`` <-> ``100755``; as ``rename``
 ``outside-plan``   a change outside the approved set (``implement`` and ``unit``)
-``partial-apply``  a fix whose rollback could not restore every file (``stages_build``)
 =================  ==============================================================
+
+(``partial-apply``, a fix whose rollback could not restore every file, is
+``stages_build``'s stop, never one :func:`classify` returns.)
 
 What each run kind stops on:
 
@@ -32,8 +34,8 @@ What each run kind stops on:
 - ``test``: the first five; the tree having changed at all is the test's
   ``failed`` (T2).
 
-This module imports nothing that records a stop: the caller does
-(``stage_runner``), and ``home_state.STOP_KINDS`` is built from :data:`KINDS`.
+This module records no stop: the caller does (``stage_runner``). The kinds
+are ``home_state``'s, which owns the whole stop vocabulary.
 """
 
 from __future__ import annotations
@@ -45,20 +47,10 @@ from typing import Any, Iterable, List, NamedTuple, Optional, Protocol, Sequence
 
 from . import units_merge
 from . import workspace as ws
+from .home_state import CHANGESET_KINDS
 
-#: The kinds of a change-set stop, in the order they are looked for.
-KINDS: Tuple[str, ...] = (
-    "unreadable",
-    "git-dir",
-    "outside-repo",
-    "protected",
-    "symlink",
-    "rename",
-    "delete",
-    "mode",
-    "outside-plan",
-    "partial-apply",
-)
+#: The kinds of a change-set stop, in the order they are looked for (``home_state.CHANGESET_KINDS``).
+KINDS: Tuple[str, ...] = CHANGESET_KINDS
 
 #: The run kinds :func:`classify` takes.
 RUN_KINDS = ("implement", "unit", "fix", "test")
@@ -215,12 +207,6 @@ def renamed_changes(cwd: str, base: str, result: str, excludes: Sequence[str] = 
     return found
 
 
-def _is_link(path: str) -> bool:
-    """A symbolic link, or a Windows junction (which ``islink`` does not see before 3.12)."""
-    isjunction = getattr(os.path, "isjunction", None)
-    return os.path.islink(path) or bool(isjunction and isjunction(path))
-
-
 def _git_dir(change: Change) -> bool:
     if GITLINK in (change.old_mode, change.new_mode):
         return True
@@ -245,7 +231,7 @@ def _symlink(cwd: str, change: Change, exempt: Sequence[str]) -> bool:
     """A new link: git's ``120000``, or a link or junction ``lstat`` finds in the run's directory."""
     if change.path in exempt or change.new_mode == ABSENT:
         return False
-    return change.new_mode == LINK or _is_link(os.path.join(cwd, *change.path.split("/")))
+    return change.new_mode == LINK or ws.is_link(os.path.join(cwd, *change.path.split("/")))
 
 
 def _mode_change(change: Change) -> bool:
@@ -280,7 +266,7 @@ def classify(
     if kind not in RUN_KINDS:
         raise ValueError("unknown run kind %r" % kind)
     try:
-        raw = units_merge._raw_changes(cwd, base, result, excludes)
+        raw = units_merge.raw_changes(cwd, base, result, excludes)
         moved = renamed_changes(cwd, base, result, excludes)
     except Exception as exc:  # a change set that cannot be read is a stop, never a pass
         return Classified(("unreadable", "the change set could not be read: %s" % exc), (), ())

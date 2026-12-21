@@ -169,7 +169,7 @@ def _parse_block(lines: List[str]) -> Optional[Dict[str, Any]]:
         return None
     finding: Dict[str, Any] = {
         "severity": _normalise_severity(_join(fields.get("severity"))),
-        "file": _normalise_path(_join(fields.get("file"))),
+        "file": normalise_path(_join(fields.get("file"))),
         "line": _join(fields.get("line")) or "n/a",
         "category": (_join(fields.get("category")) or "general").lower(),
         "problem": _join(fields.get("problem")),
@@ -282,7 +282,7 @@ def _normalise_severity(value: str) -> str:
     return "medium"
 
 
-def _normalise_path(value: str) -> str:
+def normalise_path(value: str) -> str:
     path = (value or "").strip().strip("`").replace("\\", "/")
     while path.startswith("./"):
         path = path[2:]

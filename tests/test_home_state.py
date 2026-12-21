@@ -197,8 +197,11 @@ class TestTheRecords(HomeCase):
 
     def test_t_p6_the_stop_kinds(self):
         """T-P6: every change-set kind is recorded; ``denied`` (T2's) is refused, and still read back."""
-        self.assertEqual(home_state.STOP_KINDS, ("ref", "workflow", "survivor", *changeset.KINDS))
-        for kind in changeset.KINDS:
+        self.assertEqual(
+            home_state.STOP_KINDS, ("ref", "workflow", "survivor", *changeset.KINDS, home_state.PARTIAL_APPLY)
+        )
+        self.assertNotIn(home_state.PARTIAL_APPLY, changeset.KINDS)
+        for kind in (*changeset.KINDS, home_state.PARTIAL_APPLY):
             with self.subTest(kind=kind):
                 home_state.clear_stop(self.store)
                 home_state.record_stop(self.store, kind, "w1", ["x"])

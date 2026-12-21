@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
-from typing import Any, Dict
+from typing import Any, Dict, cast
 from unittest import mock
 
 from helpers import mock_writing, run_cli
@@ -14,6 +14,7 @@ from test_stages_build import PLAN, ImplementCase, units_plan
 
 from orchestra import approval as approval_mod
 from orchestra import diffcheck, home_state, push_guard, stages_build
+from orchestra import units as units_mod
 from orchestra import workspace as ws
 
 KNOWN = ["providers/base.py", "src/a.py", "docs/guide.md", "a/util.py", "b/util.py", "README.md"]
@@ -74,7 +75,20 @@ class TestApprovedSet(unittest.TestCase):
         self.assertIsNone(diffcheck.from_dict(None))
 
     def test_after_pass_is_noop(self):
-        self.assertIsNone(diffcheck.after_pass(None, ["src/a.py"]))
+        self.assertIsNone(diffcheck.after_pass(cast(Any, None), ["src/a.py"]))
+
+    def test_one_token_reader_for_both(self):
+        """F2: ``units.listed_files`` and the approved set read the same tokens; fenced ones are neither's."""
+        plan = plan_with("src/a.py") + "```\n- `secret/thing.py`\n```\n"
+        self.assertEqual(units_mod.file_tokens(plan), ["src/a.py"])
+        self.assertEqual(units_mod.listed_files(plan), ["src/a.py"])
+        self.assertEqual(diffcheck.tokens(plan), ["src/a.py"])
+
+    def test_every_token_refused_leaves_an_empty_set(self):
+        found = diffcheck.approved_set(plan_with("../x.py", "util.py"), KNOWN)
+        self.assertTrue(found.paths.empty())
+        self.assertFalse(found.no_tokens())
+        self.assertEqual(len(found.problems), 2, found.problems)
 
 
 class ImplementChecks(ImplementCase):
@@ -156,6 +170,18 @@ class ImplementChecks(ImplementCase):
             err = self.refused_untouched(2, "implement")
         self.assertIn(diffcheck.NO_TOKENS, err)
 
+    def test_plan_whose_every_file_is_refused_is_refused(self):
+        """F27: tokens, but none usable: exit 2 before any run, each problem printed."""
+        self.write("a/util.py", "a = 1\n")
+        self.write("b/util.py", "b = 1\n")
+        self.commit_all("two util.py")
+        self.approve_with_set(plan_with("../x.py", "util.py"))
+        with mock_writing():
+            err = self.refused_untouched(2, "implement")
+        self.assertIn("approved set is empty", err)
+        self.assertIn("not a repository-relative path", err)
+        self.assertEqual(self.traced(), [])
+
     def test_rename_one_side_outside_stops(self):
         """T-I3: a rename whose target is outside the set; in place, and in a two-unit batch (tagged)."""
         with self.subTest(place="in place"):
@@ -211,6 +237,20 @@ class ImplementChecks(ImplementCase):
         self.assertEqual(code, 0, out + err)
         self.assertEqual(hook.call_count, 1)
         self.assertEqual(list(hook.call_args[0][1]), ["src/app.py"])
+
+    def test_after_pass_runs_for_a_batch_too(self):
+        """F29: the units path calls the hook once its batch's check passed, with the batch's changes."""
+        self.approve_with_set(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        edits = {"alpha": {"files": {"src/app.py": "a\n"}}, "beta": {"files": {"src/b.py": "b = 2\n"}}}
+        with (
+            self.by_place("implementer", edits),
+            mock.patch.object(stages_build.diffcheck, "after_pass", wraps=diffcheck.after_pass) as hook,
+        ):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        self.assertGreaterEqual(hook.call_count, 1)
+        called = sorted({path for call in hook.call_args_list for path in call[0][1]})
+        self.assertEqual(called, ["src/app.py", "src/b.py"])
 
     def test_new_file_by_suffix_not_approved(self):
         """T-I9: ``config.py`` names no file at approval; ``x/config.py`` is ``outside-plan``."""

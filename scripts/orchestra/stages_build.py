@@ -98,9 +98,10 @@ from . import cast as cast_mod
 from . import config as config_mod
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
+from . import protected as protected_mod
 from . import units as units_mod
 from . import workspace as ws
-from .console import emit_json, err, out
+from .console import emit_json, err, out, plain
 from .providers import MODE_IMPLEMENT, Provider, RunResult, get_provider, launch_problems
 from .providers.base import platform_refusal, static_writing_problems
 from .stage_context import (
@@ -138,9 +139,10 @@ IMPLEMENTER_FINISH = (
 #: What the fixer's prompt says after its preamble.
 FIXER_INTRO = (
     "You are the fixer for a software change. A code review found problems, and the conductor "
-    "accepted each one. The fix brief under ## Human decisions lists them, with the conductor's "
-    "triage decision for each, the files you may change and what you must not change. Fix exactly "
-    "these in this working tree, and nothing else."
+    "accepted each one. The fix brief under ## Human decisions gives the conductor's triage "
+    "decision for each, the files you may change and what you must not change; the reviewers' "
+    "descriptions are in the review findings section below. Fix exactly these in this working "
+    "tree, and nothing else."
 )
 
 #: The fixer's ``## When you finish``, before the ``## Conflicts`` rule.
@@ -149,6 +151,9 @@ FIXER_FINISH = "Print a short report: each finding's id, what you changed for it
 #: The text of each writing prompt that is the CLI's own, outside the preamble (T2-N16 reads them).
 IMPLEMENTER_TEMPLATE = "%s\n\n%s\n\n%s\n" % (IMPLEMENTER_INTRO, IMPLEMENTER_FINISH, prompts.CONFLICTS_RULE)
 FIXER_TEMPLATE = "%s\n\n%s\n\n%s\n" % (FIXER_INTRO, FIXER_FINISH, prompts.CONFLICTS_RULE)
+
+#: Why a reminder run is failed when it changed the tree (``_launcher``).
+REMINDER_CHANGED_TREE = "the reminder run changed the working tree; it may only print the report again"
 
 #: The event field holding a writing run's ``## Conflicts`` when it names any (``accept`` shows it).
 REPORT_CONFLICTS = handoffs.REPORT_CONFLICTS
@@ -266,7 +271,15 @@ def test(ctx: Context, detach: bool = False) -> int:
     tested = review_tests.tree_detail(workspace.root)
     try:
         found = stage_runner.guarded(
-            workspace, store, "test", workspace.root, run_all, stage=_TEST.job, skip=[log], job=ctx.job_id
+            workspace,
+            store,
+            "test",
+            workspace.root,
+            run_all,
+            stage=_TEST.job,
+            skip=[log],
+            job=ctx.job_id,
+            loaded=ctx.loaded,
         )
     except stage_runner.GuardError as exc:
         err("not running the tests: %s" % exc)
@@ -492,16 +505,23 @@ def implementer_prompt(ctx: Context, plan_text: str, header: str = "") -> str:
 
 
 def fixer_prompt(ctx: Context, brief: handoffs.Brief) -> str:
-    """The fixer's whole prompt: the fix brief under ``## Human decisions``, then the rest in 8.4's order."""
+    """The fixer's whole prompt, in 8.4's order.
+
+    Only the brief's human part (``brief.decisions``: each triage note,
+    ``--scope`` and ``--not``) goes under ``## Human decisions``; the
+    reviewers' fields (``brief.reviewed``, each fenced) go in the
+    lower-precedence findings section after the request.
+    """
     plan_text, _ = approval_mod.read_plan(ctx.workspace)
     return prompts.writing_prompt(
         "fixer",
         FIXER_INTRO,
-        _decisions_text(ctx, brief.text),
+        _decisions_text(ctx, brief.decisions),
         _frozen_block(ctx, _TIMEOUT_ROLE["fixer"]),
         plan_text,
         _request_text(ctx),
         FIXER_FINISH,
+        findings=brief.reviewed,
     )
 
 
@@ -512,7 +532,10 @@ def _launcher(
 
     A run that answered with no ``## Conflicts`` as its report's last
     heading is given one reminder, inside the same guarded window: a fresh
-    run (a writing mode is never resumed) on ``prompts.reminder_prompt``.
+    run (a writing mode is never resumed) on ``prompts.reminder_prompt``,
+    which carries the first run's whole prompt beside its report. The
+    reminder may only reprint the report: when the tree it leaves differs
+    from the one before it, it is failed (:data:`REMINDER_CHANGED_TREE`).
     Returns the runs, one or two.
     """
     timeout = config_mod.run_timeout(ctx.loaded, _TIMEOUT_ROLE[role]).seconds
@@ -534,7 +557,15 @@ def _launcher(
         first = run(prompt)
         if not first.ok or prompts.conflicts_section(first.stdout) is not None:
             return [first]
-        return [first, run(prompts.reminder_prompt(role, first.stdout))]
+        before = ws.write_tree(cwd)
+        second = run(prompts.reminder_prompt(role, prompt, first.stdout))
+        after = ws.write_tree(cwd)
+        if second.ok and (not before or before != after):
+            # The reminder only rewrites the report: a run that changed the tree, or
+            # a tree that could not be read to tell, is failed.
+            second.ok = False
+            second.stderr = "%s%s" % (second.stderr + "\n" if second.stderr else "", REMINDER_CHANGED_TREE)
+        return [first, second]
 
     return launch
 
@@ -587,19 +618,24 @@ def _ran(seat: Dict[str, Any], value: Any) -> _Ran:
 
 
 def _usage_sum(usages: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """The usage of several runs: each number summed over the runs that reported it; the rest the last's."""
-    total = dict(usages[-1])
-    for key, value in total.items():
-        if isinstance(value, bool) or not isinstance(value, (int, float, type(None))):
+    """The usage of several runs: each number summed over every run that reported it, over the union of
+    their keys (a later run that reported none keeps the earlier runs' measures); a field that is not a
+    number is the last run's that has it."""
+    total: Dict[str, Any] = {}
+    for usage in usages:
+        if not isinstance(usage, dict):
             continue
-        numbers = [
-            u[key]
-            for u in usages
-            if isinstance(u.get(key), (int, float)) and not isinstance(u.get(key), bool)
-        ]
-        if numbers:
-            total[key] = sum(numbers)
+        for key, value in usage.items():
+            before = total.get(key)
+            if _number(value) and _number(before):
+                total[key] = before + value
+            elif value is not None or key not in total:
+                total[key] = value
     return total
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _say_stop(stop: Dict[str, Any]) -> int:
@@ -671,6 +707,13 @@ def _approved_paths(
         err("refusing to implement: %s" % diffcheck.NO_TOKENS)
         err("list the files under ## Files to Modify, then revise and approve the plan again")
         return None
+    if found.paths.empty():
+        # Every token was refused: the run could only end in an ``outside-plan`` stop.
+        err("refusing to implement: the plan's approved set is empty; every listed file was refused:")
+        for problem in found.problems:
+            err("  - %s" % problem)
+        err("fix the paths under ## Files to Modify, then revise and approve the plan again")
+        return None
     return found.paths
 
 
@@ -711,7 +754,7 @@ def _implement_in_place(
         return _refuse_lines(["not running the implementer: %s" % exc])
     if found.stop is not None:
         return _say_stop(found.stop)
-    diffcheck.after_pass(ctx, found.changed)
+    diffcheck.after_pass(workspace, found.changed)
     ran = _ran(seat, found.value)
     summary = ran.summary
     event = stage_runner.charge_writing(
@@ -924,7 +967,9 @@ class _UnitsRun:
             return code
         records = self.entries()
         hooks = stage_runner.repository_hooks(workspace.root)
-        paths = stage_runner.protected_set(workspace, self.ctx.loaded, hooks)
+        # Built once for the batch, with the configuration in force: each unit's
+        # baseline and the coordinator's check after the batch read this object.
+        paths = protected_mod.ProtectedSet.build(workspace, self.ctx.loaded, hooks)
         places: List[stage_runner.UnitPlace] = []
         for claimed in claims:
             record = records.get(claimed.name) or {}
@@ -981,6 +1026,7 @@ class _UnitsRun:
         stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
         if stop is not None:
             return _say_stop(stop)
+        diffcheck.after_pass(workspace, sorted({path for changed, _ in results.values() for path in changed}))
         failed = False
         outcomes = {c.name: home_state.read_unit_outcome(store, batch, c.name) or {} for c in claims}
         self.held = any(outcome.get("conflicts_missing") for outcome in outcomes.values())
@@ -1360,13 +1406,15 @@ def fix(ctx: Context, detach: bool = False) -> int:
         fields["scope_exceeded"] = {"file": workspace.relative(record), "paths": rejected}
         err(
             "the fixer changed %d file(s) outside the allowed set, not applied: %s (see %s)"
-            % (len(rejected), ", ".join(rejected), workspace.relative(record))
+            % (len(rejected), ", ".join(plain(path) for path in rejected), workspace.relative(record))
         )
     try:
         code, conflicts = _apply_fix(ctx, name, found, links, rejected)
     except units_merge.NotPutBack as exc:
         err("the fixer's worktree is kept as it is: %s" % tree)
-        stop = stage_runner.record_scope_stop(workspace, store, "partial-apply", [str(exc)], stage=_FIX.job)
+        stop = stage_runner.record_scope_stop(
+            workspace, store, home_state.PARTIAL_APPLY, [str(exc)], stage=_FIX.job
+        )
         return _say_stop(stop)
     if code == EXIT_FAILED:
         fields.update(answered=False, worktree_kept=tree)
@@ -1413,14 +1461,22 @@ def _apply_fix(
 ) -> "tuple[int, List[str]]":
     """Bring the fixer's change from its worktree into the main tree; the exit, and the conflicting paths.
 
-    Only the allowed part: the ``rejected`` paths are left out with the
-    excludes. ``units_merge.NotPutBack`` is raised for the caller to stop on
+    Only the allowed part: the ``rejected`` paths are left out as literal
+    paths (a name holding ``*``, ``?`` or ``[`` excludes only itself).
+    ``units_merge.NotPutBack`` is raised for the caller to stop on
     (``partial-apply``): a rollback that could not restore every file.
     """
     workspace = ctx.workspace
-    excludes = [*worktrees.excludes(workspace, list(links)), *rejected]
+    excludes = worktrees.excludes(workspace, list(links))
     try:
-        results = units_merge.plan_merge(workspace.root, name, found.base_tree, found.result_tree, excludes)
+        results = units_merge.plan_merge(
+            workspace.root,
+            name,
+            found.base_tree,
+            found.result_tree,
+            excludes,
+            literal_excludes=list(rejected),
+        )
         units_merge.apply(workspace, name, results)
     except units_merge.NotPutBack:
         raise

@@ -39,6 +39,7 @@ from . import workspace as ws
 from .config import CODE_PANEL, DESIGN_PANEL, PROJECT_CONFIG_NAMES, LoadedConfig, get_path
 from .config_common import INSTRUCTION_ROLES as ROLES
 from .config_common import KNOWN_ROLES, WRITE_ROLES
+from .console import plain
 
 #: The largest instructions file read: its text goes into every prompt of its role.
 MAX_BYTES = 32 * 1024
@@ -141,14 +142,19 @@ def _role_values(loaded: LoadedConfig, role: str) -> List[Tuple[str, str, Any]]:
     return [entry for entry in found if entry[2] is not None]
 
 
-def resolve(loaded: LoadedConfig, role: str) -> Resolved:
-    """``role``'s instructions: the global file's text, then the project file's."""
+def resolve_pairs(loaded: LoadedConfig, role: str) -> List[Tuple[str, Source]]:
+    """``role``'s ``(text, source)`` pairs from one read of each source, global first."""
     found: List[Tuple[str, Source]] = []
     for _, layer, value in _role_values(loaded, role):
         entry = _source(loaded, role, layer, value)
         if entry is not None:
             found.append(entry)
-    return _joined(found)
+    return found
+
+
+def resolve(loaded: LoadedConfig, role: str) -> Resolved:
+    """``role``'s instructions: the global file's text, then the project file's."""
+    return _joined(resolve_pairs(loaded, role))
 
 
 def _seat_layer(loaded: LoadedConfig, reviewer: Dict[str, Any], design: bool) -> str:
@@ -353,7 +359,7 @@ def project_notices(loaded: LoadedConfig) -> List[str]:
 # --------------------------------------------------------------------------- the writing roles (T4)
 
 #: Where ``start`` keeps the writing roles' instructions, under the workflow directory.
-FROZEN_FILE = "execution/instructions.json"
+FROZEN_FILE = ws.FROZEN_INSTRUCTIONS_FILE
 
 #: The writing roles' block heading, and where it stands among the prompt's parts (design 8.4).
 WRITING_HEADING = "## Project instructions (as of task start)"
@@ -383,26 +389,30 @@ def _text_sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def freeze_pairs(loaded: LoadedConfig) -> Dict[str, List[Tuple[str, Source]]]:
+    """Each writing role's ``(text, source)`` pairs, read once now (``_read``'s checks included)."""
+    return {role: resolve_pairs(loaded, role) for role in WRITE_ROLES}
+
+
 def freeze(loaded: LoadedConfig) -> Dict[str, Resolved]:
     """Each writing role's instructions, read now through :func:`resolve` (``_read``'s checks included)."""
-    return {role: resolve(loaded, role) for role in WRITE_ROLES}
+    return {role: _joined(pairs) for role, pairs in freeze_pairs(loaded).items()}
 
 
 def write_frozen(workspace: ws.Workspace, loaded: LoadedConfig, start_tree: str) -> "tuple[str, List[str]]":
     """Freeze the writing roles' instructions into :data:`FROZEN_FILE`; its sha256, and the notes to print.
 
     Written through ``ws.write_text``, so the records journal it. Each source
-    keeps the sha256 of the text it gave; ``start_tree`` is kept for audit only.
+    keeps the sha256 of the very text it gave to the frozen ``text`` (one
+    read per source); ``start_tree`` is kept for audit only.
     """
-    resolved = freeze(loaded)
+    pairs = freeze_pairs(loaded)
+    resolved = {role: _joined(found) for role, found in pairs.items()}
     roles: Dict[str, Any] = {}
-    for role, found in resolved.items():
+    for role, found in pairs.items():
         roles[role] = {
-            "text": found.text,
-            "sources": [
-                dict(source._asdict(), sha256=_text_sha(text))
-                for source, text in zip(found.sources, _source_texts(loaded, role), strict=False)
-            ],
+            "text": resolved[role].text,
+            "sources": [dict(source._asdict(), sha256=_text_sha(text)) for text, source in found],
         }
     data = {"schema": 1, "start_tree": start_tree or None, "read_at": ws.utcnow(), "roles": roles}
     path = frozen_path(workspace)
@@ -410,16 +420,6 @@ def write_frozen(workspace: ws.Workspace, loaded: LoadedConfig, start_tree: str)
     with open(path, "rb") as handle:
         digest = hashlib.sha256(handle.read()).hexdigest()
     return digest, problem_notes(resolved.values(), "running")
-
-
-def _source_texts(loaded: LoadedConfig, role: str) -> List[str]:
-    """The text each source of ``role`` gave, in :func:`resolve`'s order."""
-    found: List[str] = []
-    for _, layer, value in _role_values(loaded, role):
-        entry = _source(loaded, role, layer, value)
-        if entry is not None:
-            found.append(entry[0])
-    return found
 
 
 def frozen(
@@ -517,11 +517,11 @@ class Marker(NamedTuple):
 def markers(plan: str, texts: Mapping[str, str]) -> List[Marker]:
     """The plan's override markers, outside code fences; ``texts`` is each instruction role's text.
 
-    ``## Decisions`` is read through ``units.heading_body``; a marker anywhere
-    else is returned with ``in_decisions`` false, for a warning.
+    ``## Decisions`` is the section ``units.heading_span`` gives; a marker is
+    in it by its line number, so the same line elsewhere is not. A marker
+    anywhere else is returned with ``in_decisions`` false, for a warning.
     """
-    decisions = units_mod.heading_body(plan, 2, "Decisions") or []
-    inside = [line for line in decisions if MARKER_RE.match(line)]
+    span = units_mod.heading_span(plan, 2, "Decisions")
     found: List[Marker] = []
     for fenced in plan_text_mod.fenced_lines(plan.splitlines()):
         if fenced.part:
@@ -530,9 +530,7 @@ def markers(plan: str, texts: Mapping[str, str]) -> List[Marker]:
         if not match:
             continue
         role, quoted = match.group(1), match.group(2).strip()
-        in_decisions = fenced.text in inside
-        if in_decisions:
-            inside.remove(fenced.text)
+        in_decisions = span is not None and span[0] < fenced.number < span[1]
         text = texts.get(_MARKER_ROLES.get(role, role), "")
         found.append(
             Marker(
@@ -548,14 +546,15 @@ def markers(plan: str, texts: Mapping[str, str]) -> List[Marker]:
 
 
 def marker_lines(found: Iterable[Marker]) -> List[str]:
-    """What ``design``, ``design approve`` and ``status`` print for the markers."""
+    """What ``design``, ``design approve`` and ``status`` print for the markers (the plan's words through
+    ``console.plain``)."""
     lines: List[str] = []
     for marker in found:
         line = 'override marker %s (line %d): %s -- "%s"' % (
             marker.id,
             marker.line,
-            marker.role,
-            marker.quoted,
+            plain(marker.role),
+            plain(marker.quoted),
         )
         if not marker.in_decisions:
             line += "; warning: it is not under ## Decisions, so it overrides nothing"

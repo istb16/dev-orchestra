@@ -47,7 +47,8 @@ only from a run whose prompt contains the marker.
 
 A writing role's built-in reply ends with ``## Conflicts`` / ``None.``, as a
 writing report must (T4); ``$DEV_ORCHESTRA2_MOCK_NO_CONFLICTS`` leaves it out,
-and ``<role>.reminder.txt`` is the reply to the one reminder run.
+and ``<role>.reminder.txt`` is the reply to the one reminder run, which applies
+no ``<role>.edits.json`` (a reminder only prints the report again).
 ``$DEV_ORCHESTRA2_MOCK_HOLD`` names a file a run waits for before it answers.
 """
 
@@ -217,7 +218,8 @@ class MockProvider(Provider):
             )
         _hold()
         response = _canned_response(mode, role, prompt)
-        if role and verified.is_probing():
+        # A reminder run only prints the report again: the edits are the first run's.
+        if role and verified.is_probing() and prompts.CONFLICTS_REMINDER not in prompt:
             _apply_edits(role, cwd)
         return RunResult(
             True,
@@ -499,14 +501,29 @@ def _apply_edits(role: str, cwd: str) -> None:
         ws.git([*_COMMIT_IDENTITY, "commit", "-q", "--no-verify", "-m", "mock %s" % role], cwd)
 
 
-def _hold() -> None:
+#: How long :func:`_hold` waits for its file before it gives up.
+HOLD_LIMIT_SECONDS = 60.0
+
+
+class HoldTimeout(RuntimeError):
+    """``DEV_ORCHESTRA2_MOCK_HOLD``'s file never appeared: the test that set it failed first."""
+
+
+def _hold(limit: float = HOLD_LIMIT_SECONDS) -> None:
     """Wait, polling every 50 ms, until the file ``DEV_ORCHESTRA2_MOCK_HOLD`` names exists.
 
     For a test that must act while a run is in flight (a killed driver,
-    say): the run goes on only once the test creates the file.
+    say): the run goes on only once the test creates the file. Bounded by
+    ``limit`` seconds, then :class:`HoldTimeout`: a test that failed before
+    it made the file must fail, not hang the suite.
     """
     path = os.environ.get("DEV_ORCHESTRA2_MOCK_HOLD")
-    while path and not os.path.exists(path):
+    if not path:
+        return
+    deadline = time.monotonic() + limit
+    while not os.path.exists(path):
+        if time.monotonic() >= deadline:
+            raise HoldTimeout("DEV_ORCHESTRA2_MOCK_HOLD: %s did not appear within %.0f s" % (path, limit))
         time.sleep(0.05)
 
 
