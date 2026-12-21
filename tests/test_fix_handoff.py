@@ -257,7 +257,7 @@ class ApplyBackFilter(HandoffCase):
 
     @unittest.skipUnless(sys.platform != "win32", "POSIX modes")
     def test_link_rename_delete_mode_stop_mode(self):
-        self.assert_fix_stops("mode", chmod={"app.py": 0o755})
+        self.assert_fix_stops("mode", chmod={"app.py": "755"})
 
     @unittest.skipUnless(sys.platform != "win32", "POSIX links")
     def test_link_rename_delete_mode_stop_link(self):

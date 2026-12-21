@@ -215,7 +215,7 @@ class ImplementChecks(ImplementCase):
     @unittest.skipUnless(sys.platform != "win32", "POSIX modes")
     def test_mode_outside_set_stops(self):
         self.approve_with_set(PLAN)
-        self.edits("implementer", chmod={"run.sh": 0o755})
+        self.edits("implementer", chmod={"run.sh": "755"})
         self.stopped("outside-plan")
 
     def test_single_capture_per_run(self):

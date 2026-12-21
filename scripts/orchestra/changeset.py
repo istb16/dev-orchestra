@@ -218,11 +218,14 @@ def _outside_repo(root: str, path: str) -> str:
     parts = ws.repository_parts(path)
     if parts is None:
         return "%s is not a plain repository path" % path
-    if ws.linked_on_path(root, parts):
+    # The last part is the changed path itself: a link there is ``symlink``,
+    # not a path through one, so only its directories are looked at.
+    directories = list(parts[:-1])
+    if ws.linked_on_path(root, directories):
         return "%s goes through a link in the working tree" % path
     real_root = os.path.normcase(os.path.realpath(root))
-    target = os.path.normcase(os.path.realpath(os.path.join(root, *parts)))
-    if not target.startswith(os.path.join(real_root, "")):
+    parent = os.path.normcase(os.path.realpath(os.path.join(root, *directories)))
+    if parent != real_root and not parent.startswith(os.path.join(real_root, "")):
         return "%s resolves outside the working tree" % path
     return ""
 
