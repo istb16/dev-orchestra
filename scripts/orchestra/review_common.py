@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+import fnmatch
+import posixpath
+from typing import Any, Dict, List, Sequence
 
 from .optimization import DEFAULT_LEVEL, MAX_FINDINGS_BY_LEVEL
 
@@ -53,6 +55,29 @@ DEFAULT_EXCLUDE = (
     "*.snap",
 )
 
+
+def withholds(path: str, patterns: Sequence[str]) -> str:
+    """The first pattern that withholds ``path``, or ``""``.
+
+    Matching is fnmatch, case-sensitively on every platform so a snapshot taken
+    on Windows contains the same thing as one taken on Linux, against two
+    targets: the full repository-relative path, and -- for a pattern with no
+    ``/`` in it -- the base name alone, so ``*.lock`` catches a lockfile at any
+    depth. ``*`` crosses ``/``, which is why the defaults spell out both
+    ``dist/*`` and ``*/dist/*`` instead of relying on a ``**`` this does not
+    implement.
+    """
+    name = posixpath.basename(path)
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern:
+            continue
+        if fnmatch.fnmatchcase(path, pattern):
+            return pattern
+        if "/" not in pattern and fnmatch.fnmatchcase(name, pattern):
+            return pattern
+    return ""
+
+
 ROLE_GUIDANCE: Dict[str, str] = {
     "general": (
         "Priority order: correctness bugs, regressions, missed edge cases, security, "
@@ -91,6 +116,20 @@ ROLE_GUIDANCE: Dict[str, str] = {
         "Focus: API contracts and compatibility, validation, error responses and status codes, "
         "idempotency, transactional integrity, background job semantics, observability of the "
         "changed paths."
+    ),
+    "callers": (
+        "For each changed contract, check that every listed site still holds: arguments, return "
+        "shapes and errors; config, record and CLI keys; call order. Open a cut site when needed. "
+        "Cite the site's File and Line."
+    ),
+    "docs": (
+        "Check that listed doc mentions and the docs the change edits still match the code. Cite "
+        "the doc line and the code line. `Category: docs` for a false statement; `docs-style` for "
+        "wording alone (low at most)."
+    ),
+    "cross-change": (
+        "From the PR list and the contract inventory, find a later PR that broke a premise an "
+        "earlier PR relied on. Name both PRs."
     ),
 }
 
@@ -194,6 +233,9 @@ One block per issue, exactly this shape:
 - Line: <number, range, or n/a>
 - Category: <one word, e.g. correctness, security, tests; pre-existing if \
 this change did not cause, worsen or expose it>
+  With Category: tests, both of these too, or it counts as low:
+  - Failing input: <the concrete input, call or command>
+  - Wrong result: <what today's code returns or does for it>
 - Problem: <what is wrong, 1-2 sentences>
 - Impact: <what breaks, under what conditions>
 - Evidence: <the code or hunk that shows it>

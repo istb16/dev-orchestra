@@ -165,6 +165,10 @@ _REVIEW_CONTEXT_RULES = (
     _Rule("review.context.inline_chars", _POSITIVE),
     _Rule("review.context.surrounding_chars", _POSITIVE),
 )
+_REVIEW_SCOPE_RULES = (
+    _Rule("review.scope.max_chars", _POSITIVE),
+    _Rule("review.scope.exclude", _GLOB_LIST),
+)
 _DESIGN_RULES = (
     _Rule("design.require_approval", _TRUE_FALSE_OR_AUTO),
     _Rule("design.ask_questions", _TRUE_FALSE_AUTO_OR_GRILL),
@@ -199,6 +203,7 @@ _RULE_TABLES = (
     _REVIEW_LIMIT_RULES,
     _REVIEW_DESIGN_RULES,
     _REVIEW_CONTEXT_RULES,
+    _REVIEW_SCOPE_RULES,
     _DESIGN_RULES,
     _RESUME_RULES,
     _LANGUAGE_RULES,
@@ -662,6 +667,12 @@ def _validate_review(review: Any) -> List[str]:
     context = review.get("context")
     if context is not None:
         problems.extend(_validate_review_context(context))
+    scope = review.get("scope")
+    if scope is not None:
+        if isinstance(scope, dict):
+            problems.extend(_check(scope, _REVIEW_SCOPE_RULES))
+        else:
+            problems.append("review.scope: must be a mapping")
     problems.extend(_check(review, _REVIEW_EXCLUDE_RULES))
     return problems
 

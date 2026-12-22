@@ -28,3 +28,14 @@ PARTIAL_APPLY = "partial-apply"
 #: The kinds a scope stop records: T2's three found before the change set
 #: (section 4a), then the change set's own, then the fix's apply-back stop.
 STOP_KINDS: Tuple[str, ...] = ("ref", "workflow", "survivor", *CHANGESET_KINDS, PARTIAL_APPLY)
+
+#: The stop of a fix nobody could check: every run failed, or its budget is spent.
+UNREVIEWED_FIX = "unreviewed-fix"
+
+#: The stop of a fix whose check found something for the human.
+FIX_CHECK = "fix-check"
+
+#: The kinds of a fix stop (T5, ``fix_check``). They hold one workflow, not the
+#: repository: written to its ``state["fix_stop"]``, never to ``scope_stop`` or
+#: the home, and refused only by that workflow's own stages.
+WORKFLOW_STOP_KINDS: Tuple[str, ...] = (UNREVIEWED_FIX, FIX_CHECK)

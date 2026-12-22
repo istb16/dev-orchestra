@@ -206,6 +206,23 @@ class TestSharedRows(GateCase):
         # The one row a stop does not refuse: the way out of it.
         self.assertIsNone(self.check("stop_clear", note=NOTE))
 
+    def test_a_fix_stop_holds_the_stages_that_build_on_the_fix(self):
+        """T5: exit 10 with the check's report for those stages of this workflow, and for no other."""
+        state = self.workspace.read_state()
+        state["fix_stop"] = {"kind": "fix-check", "report": "x/fix-check.md"}
+        self.workspace.write_state(state)
+        self.assertEqual(stage_gate.FIX_STOPPED, ("implement", "test", "review", "fix", "accept"))
+        for stage in stage_gate.FIX_STOPPED:
+            with self.subTest(stage=stage):
+                self.assertRefused(
+                    self.check(stage), stage_gate.EXIT_SCOPE_STOP, "fix-check", "x/fix-check.md"
+                )
+        for stage in ("start", "questions_ask", "questions_record", "questions_answer"):
+            with self.subTest(stage=stage):
+                self.assertIsNone(self.check(stage))
+        self.assertRefused(self.check("stop_clear"), stage_gate.EXIT_REFUSED, "a note")
+        self.assertIsNone(self.check("stop_clear", note=NOTE))
+
     def test_no_cast_refuses_every_stage_but_start(self):
         self.assertIsNone(self.check("start", cast=None))
         self.assertRefused(self.check("design", cast=None), stage_gate.EXIT_REFUSED, "run start first")

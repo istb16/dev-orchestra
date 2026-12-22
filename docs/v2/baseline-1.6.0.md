@@ -59,6 +59,39 @@ the Note says so: 451-1 (the gap came with #433's coverage check; #430 had
 none), 451-3 (written in #432, moved by #433), 451-19 (the note text came
 with #442).
 
+## Scope relation
+
+The callers scope of a 2.0 code round (`review-scope.json`) lists the sites
+that name a contract the change edited. A bug of this list is
+**caller-caused** when the faulty site is such a consumer and the fault is a
+mismatch with the contract. `tests/test_baseline_scope.py` rebuilds each one
+as a reduced copy (`tests/fixtures/baseline_scope/<id>/`) and checks that the
+scope keeps the site among more than fifty others of the same name.
+
+| ID | Contract | Site in the scope | Why |
+| --- | --- | --- | --- |
+| 451-2 | `project_store.Paths.projects_dir` | `scripts/orchestrator/project_drift.py:78`, `_definition_place` | caller |
+| 451-8 | `project_store.read_active` | `scripts/orchestrator/cli_project.py:328`, `cmd_project_show` | caller |
+| 451-10 | `project_store.release_active` | `scripts/orchestrator/cli_project_task.py:404`, `cmd_project_task_report` | caller |
+| 451-14 | `workflow.listing` | `scripts/orchestrator/project_run.py:426`, `live_runs` | caller |
+| 454-2 | `review_snapshot._untracked_gitlinks` | `scripts/orchestrator/review_snapshot.py:288`, `_tracked_diff` | caller |
+| 451-18 | the config key `projects.dir` | `references/configuration.md:726` | doc-mention |
+
+The site is the first line that names the contract, which is not always the
+line in Location:
+
+- 451-2, 451-14 and 454-2: the site is in the same function as the location,
+  and the entry shows the whole function, the location's line included.
+- 451-8: line 460 is in `_show_lines`, which reads a dictionary and names no
+  function. The scope holds its caller, `cmd_project_show`, where the problem
+  is read and handed on; a reviewer has to follow it from there.
+
+Not caller-caused, so not expected in a scope: 451-7 and 451-9 (an omission),
+451-17 (a mention of a command, which the scope does not search for), 451-3,
+451-16, 454-1 and 454-3 (the fault is inside the called function), and 451-1,
+451-4, 451-5, 451-6, 451-11, 451-12, 451-13, 451-15 and 451-19 (contained in
+one function).
+
 ## The list
 
 | ID | Title | Location (at the fix's parent) | Fix PR | Introduced by (PR, merge sha) | Introducing range | Severity | Category (7.4) | Counts under 7.4 | Note (source issue) |

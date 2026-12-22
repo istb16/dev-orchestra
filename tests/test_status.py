@@ -78,6 +78,31 @@ class TestStatus(CliCase):
         self.assertIn("SCOPE STOP: %s" % home_state.STOP_KINDS[0], out)
         self.assertIn("live run: architect (pid %d)" % os.getpid(), out)
 
+    def test_a_fix_stop_and_a_missing_callers_scope_are_said(self):
+        """T5: the workflow's own stop with its report, and the scope the last round went without."""
+        self.start()
+        workspace = self.workspace()
+        state = workspace.read_state()
+        state["fix_stop"] = {"kind": "unreviewed-fix", "report": "x/fix-check.md", "round": 1}
+        workspace.write_state(state)
+        ws.write_json(workspace.scope_path, {"schema": 1, "status": "failed", "reason": "boom"})
+        out = self.status()
+        self.assertIn("FIX STOP: unreviewed-fix -- show the human x/fix-check.md", out)
+        self.assertIn("callers scope: missing -- boom", out)
+        data = json.loads(run_cli("status", "--json")[1])
+        self.assertEqual(data["fix_stop"], state["fix_stop"])
+        self.assertIsNone(data["fix_check"])
+        self.assertEqual(
+            data["scope"],
+            {
+                "status": "failed",
+                "reason": "boom",
+                "entries": 0,
+                "cut": 0,
+                "file": workspace.relative(workspace.scope_path),
+            },
+        )
+
 
 #: ``status --json``'s keys, in order: ``coverage`` sits after the code half (T3 PR 2).
 STATUS_KEYS = [
@@ -92,6 +117,9 @@ STATUS_KEYS = [
     "approval",
     "code_review",
     "fix",
+    "fix_check",
+    "fix_stop",
+    "scope",
     "coverage",
     "acceptance",
     "live_runs",

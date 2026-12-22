@@ -35,9 +35,11 @@ from .review_common import (
     SEVERITY_RANK,
     TRIAGE_STATUSES,
     accepted_findings,
+    withholds,
 )
 from .review_consolidation import (
     NO_FINDINGS_SIGNATURE,
+    apply_tests_rule,
     are_duplicates,
     brief_findings,
     build_consolidation,
@@ -112,6 +114,7 @@ from .review_round_context import (
 )
 from .review_snapshot import (
     ReviewError,
+    ScopeRequest,
     create_design_snapshot,
     create_snapshot,
     current_snapshot_stamp,
@@ -121,6 +124,5 @@ from .review_snapshot import (
     same_base,
     snapshot_stamp,
     withheld_lines,
-    withholds,
     write_design_snapshot,
 )

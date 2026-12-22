@@ -43,6 +43,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from . import (
     WORKER_COMMAND,
     diffcheck,
+    fix_check,
     home_state,
     host,
     instructions,
@@ -1191,8 +1192,10 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
     (``pipeline.run_seconds``); times the reviewer
     seats of a review that is not parallel (``review.parallel: false``), or
     the unit batches of an ``implement``; plus ``jobs.DEADLINE_SLACK_SECONDS``.
-    ``test`` is every frozen command's deadline. None when it cannot be told:
-    the job then takes ``jobs.job_deadline``'s bound from its stage.
+    ``test`` is every frozen command's deadline. ``fix`` adds the fix check it
+    ends with (``fix_check.chain_seconds``), and so does a ``test`` that has a
+    pending one to run first. None when it cannot be told: the job then takes
+    ``jobs.job_deadline``'s bound from its stage.
     """
     slack = jobs_mod.DEADLINE_SLACK_SECONDS
     try:
@@ -1200,7 +1203,10 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
             from .stages_build import TEST_TIMEOUT  # lazy: stages_build imports this module
 
             commands = cast_mod.load_test_commands(ctx.workspace, _store(ctx))
-            return float(TEST_TIMEOUT) * max(len(commands), 1) + slack
+            checking = 0.0
+            if fix_check.pending(ctx.workspace) is not None:
+                checking = fix_check.chain_seconds(ctx.loaded, cast_mod.load(ctx.workspace, _store(ctx)))
+            return float(TEST_TIMEOUT) * max(len(commands), 1) + checking + slack
         row = pipeline.by_command(stage)
         if row.cast is None:
             return None
@@ -1218,7 +1224,8 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
         one = pipeline.run_seconds(ctx.loaded, stage)
         if one is None:
             return None
-        return one * pipeline.RUNS_PER_SEAT * runs + slack
+        checking = fix_check.chain_seconds(ctx.loaded, cast) if stage == "fix" else 0.0
+        return one * pipeline.RUNS_PER_SEAT * runs + checking + slack
     except Exception:  # the bound is advice: a job without one takes jobs.job_deadline's
         return None
 

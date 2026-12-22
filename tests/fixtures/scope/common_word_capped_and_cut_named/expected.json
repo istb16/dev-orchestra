@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "before": "<before>",
+  "after": "<after>",
+  "sha256": "<diff>",
+  "status": "ok",
+  "changed": [
+    {
+      "symbol": "run",
+      "kind": "function",
+      "change": "body",
+      "start": 1,
+      "end": 2,
+      "before_text": "def run():\n    return 1",
+      "after_text": "def run():\n    return 2",
+      "path": "src/job.py",
+      "terms": ["run"]
+    }
+  ],
+  "added": [],
+  "terms_skipped": [],
+  "entries": [
+    {
+      "symbol": "run",
+      "term": "run",
+      "why": "caller",
+      "via": "attribute",
+      "site": "src/c1.py:2",
+      "enclosing": "c1",
+      "test": false,
+      "rank": 1,
+      "lines": [2],
+      "chars": 33,
+      "text": "def c1(job):\n    return job.run()"
+    },
+    {
+      "symbol": "run",
+      "term": "run",
+      "why": "caller",
+      "via": "attribute",
+      "site": "src/c2.py:2",
+      "enclosing": "c2",
+      "test": false,
+      "rank": 1,
+      "lines": [2],
+      "chars": 33,
+      "text": "def c2(job):\n    return job.run()"
+    },
+    {
+      "symbol": "run",
+      "term": "run",
+      "why": "caller",
+      "via": "attribute",
+      "site": "src/c3.py:2",
+      "enclosing": "c3",
+      "test": false,
+      "rank": 1,
+      "lines": [2],
+      "chars": 33,
+      "text": "def c3(job):\n    return job.run()"
+    }
+  ],
+  "cut": [
+    {"symbol": "run", "term": "run", "more_sites": 2, "reason": "per-term cap 3"}
+  ],
+  "skipped": [],
+  "max_chars": 30000,
+  "budget_chars": 30000,
+  "used_chars": "<rendered>"
+}

@@ -1,0 +1,24 @@
+from __future__ import annotations
+
+import argparse
+
+from . import cli_project_common as common
+from . import project_store as store
+from .cli_common import _err
+# @line 396
+def cmd_project_task_report(args: argparse.Namespace) -> int:
+    found = common.load_task(args)
+    if found is None:
+        return 2
+    loaded, paths, project, task, record = found
+    project_id, task_id = project.id, task.id
+    released = False
+    try:
+        released = store.release_active(paths, project_id, task_id) == "released"
+        if not released:
+            notes.append(
+                "the active record is not held by %s/%s; it is left as it is" % (project_id, task_id)
+            )
+    except Exception as exc:  # the result is recorded either way
+        _err("warning: the result is recorded; delete the active record (%s)" % exc)
+    return 0

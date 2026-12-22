@@ -715,7 +715,15 @@ def git_shim(case: "IsolatedCase"):
 #: Every role of the 2.0 cast on the mock provider, as ``roles:`` entries.
 MOCK_ROLES: Dict[str, Any] = {
     name: {"provider": "mock"}
-    for name in ("architect", "questioner", "design_reviewer", "implementer", "code_reviewer", "fixer")
+    for name in (
+        "architect",
+        "questioner",
+        "design_reviewer",
+        "implementer",
+        "code_reviewer",
+        "fixer",
+        "fix_checker",
+    )
 }
 
 #: The global test command ``start`` freezes in the CLI tests.

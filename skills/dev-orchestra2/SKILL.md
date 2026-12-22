@@ -68,10 +68,10 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `triage --design ID… --status S [--note T]` | 0, 2, 10 | Rule (h). |
 | `design approve --note 'WORDS'` | 0, 2, 6, 10 | Rule (b). 0: `implement`. |
 | `implement [--unit NAME] [--continue] [--detach]` | 0, 1, 2, 3, 5, 7, 10 | Rule (f). 0: rule (g), then `test`. 5: ask the human to approve the plan as it is now. 7: rule (e); `implement --continue` once they resolved it. `--unit NAME` runs one unit of `## Units` again. |
-| `test [--detach]` | 0, 1, 2, 10 | Runs the frozen test commands, guarded. 0: after a `fix`, as in `fix`; otherwise `review`. 1: show the human the log it names and stop there. |
+| `test [--detach]` | 0, 1, 2, 10 | Runs the frozen test commands, guarded; after a fix that left conflicts, the check of that fix first (10 as in `fix`). 0: after a `fix`, as in `fix`; otherwise `review`. 1: show the human the log it names and stop there. |
 | `review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. 3 at the round cap: read `status`; `retest` -> `test`; `pending` -> `fix`; `done` -> ask the human whether to accept; anything else -> report to the human. Never run `review` again there. |
 | `triage ID… --status S [--note T \| --note-file F] [--scope P]… [--not T]…` | 0, 2, 10 | Rule (h). Then `fix` when anything was accepted, else ask the human whether to accept. |
-| `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`, unless the round cap is reached (then as `review` on 3). A 0 that names files outside the allowed set applied the rest only: tell the human. 7: rule (e). |
+| `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`, unless the round cap is reached (then as `review` on 3). It ends with a check of the fix by another seat. 10 with `fix-check` or `unreviewed-fix`: rule (d); files outside the allowed set, which are not applied, always end so. 7: rule (e). |
 | `accept --note 'WORDS'` | 0, 2, 10 | Rule (b). 0: the workflow is done; report the result. 2 naming `review.whole_change_recheck`: the last round saw the fix only; run `review` once more (the whole change, a round of its own) and triage it. |
 | `stop clear --note 'WORDS'` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
 | `drive` | 0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14 | Rule (i). 0: accepted; report. 1, 3, 5, 6, 7, 10: as that stage's exit. 2: another driver, or its job, still runs; read the reason. 11: triage, then `drive`. 12: ask the human whether to accept. 13: run the step it names yourself, then `drive`. 14: rule (g). |
@@ -121,7 +121,11 @@ command, no file edit, no other stage, no clean-up. Report the stop's kind and
 detail, as printed, to the human. Only they decide on `stop clear`. The kinds:
 `ref`, `workflow`, `survivor`, `unreadable`, `git-dir`, `outside-repo`,
 `protected`, `symlink`, `rename`, `delete`, `mode`, `outside-plan` (a change
-outside the files the approved plan lists) and `partial-apply`.
+outside the files the approved plan lists) and `partial-apply`. Two more hold
+this workflow only, and the fix stays applied: `fix-check` (the check of the
+last fix found something for the human) and `unreviewed-fix` (nobody could
+check it). Show the human the report it names; once they decide, `stop clear`,
+then `test`.
 
 **(e)** Exit 7 is for the human: show the conflicted paths and the brief the
 CLI wrote. Do not resolve the conflicts yourself.

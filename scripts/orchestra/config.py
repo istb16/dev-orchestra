@@ -756,6 +756,14 @@ class LoadedConfig:
             settings.update({key: value for key, value in configured.items() if value is not None})
         return settings
 
+    def scope_settings(self) -> Dict[str, Any]:
+        """The ``review.scope`` block, with anything absent or null filled in, as ``context_settings``."""
+        settings = default_config()["review"]["scope"]
+        configured = (self.data.get("review") or {}).get("scope")
+        if isinstance(configured, dict):
+            settings.update({key: value for key, value in configured.items() if value is not None})
+        return settings
+
     def language_settings(self) -> Dict[str, Any]:
         """The ``language`` block, with anything absent filled in; see ``language_settings_of``."""
         return language_settings_of(self.data)

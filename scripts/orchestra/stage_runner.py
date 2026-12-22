@@ -209,7 +209,8 @@ def reviewers_for(cast: Dict[str, Any], stage: str) -> List[Dict[str, Any]]:
     _reading_role(stage)
     if stage not in cast_mod.PERSPECTIVES:
         raise StageRunError("%s is not a reviewing stage" % stage)
-    found = [cast_mod.reviewer_of(stage, seat) for seat in cast_mod.seats(cast, stage)]
+    kind = cast_mod.kind_of(cast)
+    found = [cast_mod.reviewer_of(stage, seat, kind) for seat in cast_mod.seats(cast, stage)]
     if not found:
         raise StageRunError("the cast has no seat for %s" % stage)
     return found

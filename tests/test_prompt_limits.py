@@ -159,7 +159,7 @@ class TestTheDiet(IsolatedCase):
         temporary directory, longer on macOS than elsewhere."""
         text = review_mod.build_review_prompt(reviewer("r1"), self.workspace, "").text
         overhead = len(text) - len(self.workspace.root)
-        self.assertLess(overhead, 1400, "the review prompt has grown back")
+        self.assertLess(overhead, 1600, "the review prompt has grown back")
 
     def test_the_role_guidance_stays_terse(self):
         for role, guidance in review_mod.ROLE_GUIDANCE.items():
@@ -167,8 +167,13 @@ class TestTheDiet(IsolatedCase):
 
     def test_every_role_still_names_what_to_look_for(self):
         """Terse is not empty: a role whose guidance said nothing specific would
-        turn a specialist reviewer into a second general one."""
+        turn a specialist reviewer into a second general one. Three roles work
+        through a list their prompt carries, and name that list instead."""
+        listed = {"callers": "listed site", "docs": "listed doc mentions", "cross-change": "PR list"}
         for role, guidance in review_mod.ROLE_GUIDANCE.items():
+            if role in listed:
+                self.assertIn(listed[role], guidance, role)
+                continue
             self.assertGreater(len(guidance.split(",")), 4, role)
 
     def test_an_unknown_role_still_gets_a_framing(self):

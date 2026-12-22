@@ -157,6 +157,45 @@ def duplicate_candidates(findings: Sequence[Dict[str, Any]]) -> List[Dict[str, A
     return pairs
 
 
+#: What a tests finding forced to low says about it.
+TESTS_FORCED = "tests: no failing input and wrong result"
+
+#: The categories :func:`apply_tests_rule` reads.
+_TESTS_CATEGORIES = ("tests", "test")
+
+#: What stands in for an answer without being one.
+_PLACEHOLDERS = ("n/a", "na", "none", "-", "tbd", "unknown")
+
+
+def _concrete(value: Any) -> bool:
+    """Whether a field of a tests finding says something: three characters, and no placeholder."""
+    text = str(value or "").strip().strip("`").strip()
+    if len(text) < 3 or text.lower() in _PLACEHOLDERS:
+        return False
+    return not (text.startswith("<") and text.endswith(">"))
+
+
+def apply_tests_rule(findings: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """``findings``, each tests finding with no concrete failing input and wrong result made low.
+
+    A tests finding that names neither describes a test somebody could write,
+    not a fault somebody has. What the reviewer reported is kept in
+    ``severity_reported``. For code findings only: a plan has no code yet to
+    give a wrong result.
+    """
+    ruled: List[Dict[str, Any]] = []
+    for finding in findings:
+        category = str(finding.get("category") or "").strip().lower()
+        if category in _TESTS_CATEGORIES and not (
+            _concrete(finding.get("failing_input")) and _concrete(finding.get("wrong_result"))
+        ):
+            finding = dict(
+                finding, severity="low", severity_reported=finding.get("severity"), forced=TESTS_FORCED
+            )
+        ruled.append(finding)
+    return ruled
+
+
 def consolidate_findings(findings: Sequence[Dict[str, Any]], threshold: float = 0.72) -> List[Dict[str, Any]]:
     """Merge duplicate findings across reviewers, keeping the strongest wording."""
     merged: List[Dict[str, Any]] = []
@@ -413,10 +452,10 @@ def consolidation_from(
     # drops a decision -- or applies it to a different finding -- as soon as the
     # finding set changes, which is exactly what fixing things does.
     previous = _previous_by_key(last)
-    merged = consolidate_findings(findings)
     if meta.get("strategy") == "plan":
-        consolidated, pre_existing = merged, []
+        consolidated, pre_existing = consolidate_findings(findings), []
     else:
+        merged = consolidate_findings(apply_tests_rule(findings))
         consolidated, pre_existing = _split_pre_existing(merged, previous, blocking)
     for index, entry in enumerate(consolidated, 1):
         entry["id"] = "F%d" % index
@@ -1167,6 +1206,14 @@ def _duplicates_section(candidates: Sequence[Dict[str, Any]]) -> List[str]:
 
 def _finding_block(finding: Dict[str, Any]) -> List[str]:
     """One finding, as its own subsection."""
+    forced = []
+    if finding.get("forced"):
+        forced = ["- Severity forced from %s (%s)" % (finding.get("severity_reported"), finding["forced"])]
+    concrete = [
+        "- %s: %s" % (label, finding[key])
+        for label, key in (("Failing input", "failing_input"), ("Wrong result", "wrong_result"))
+        if finding.get(key)
+    ]
     return [
         "### %s [%s] %s" % (finding["id"], finding["severity"].upper(), finding.get("category", "general")),
         "",
@@ -1176,6 +1223,8 @@ def _finding_block(finding: Dict[str, Any]) -> List[str]:
         % (", ".join(dict.fromkeys(finding.get("possible_duplicates", []))) or "none"),
         "- Triage: %s%s"
         % (finding.get("triage", "needs-triage"), _note_suffix(finding.get("triage_note", ""))),
+        *forced,
+        *concrete,
         "- Problem: %s" % finding.get("problem", ""),
         "- Impact: %s" % finding.get("impact", ""),
         *_labelled("- ", "Evidence", finding.get("evidence", "")),
@@ -1519,6 +1568,8 @@ def render_fix_brief(data: Dict[str, Any], title: str = "Fix these accepted find
         ]
         for label, key in (
             ("Category", "category"),
+            ("Failing input", "failing_input"),
+            ("Wrong result", "wrong_result"),
             ("Problem", "problem"),
             ("Impact", "impact"),
             ("Evidence", "evidence"),

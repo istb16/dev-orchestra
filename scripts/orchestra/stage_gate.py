@@ -128,6 +128,23 @@ def scope_stop_refusal(workspace: ws.Workspace, store: home_state.Store) -> Opti
     return stop_refusal(workspace.read_state().get("scope_stop"), home_state.read_stop(store))
 
 
+#: The stages a fix stop holds: those that would build on the fix nobody has vouched for.
+FIX_STOPPED = ("implement", "test", "review", "fix", "accept")
+
+
+def fix_stop_refusal(state: Mapping[str, Any]) -> Optional[Refusal]:
+    """Exit 10 while this workflow's fix check needs the human (``state["fix_stop"]``)."""
+    found = state.get("fix_stop")
+    if found is None:
+        return None
+    kind, report = (found.get("kind"), found.get("report")) if isinstance(found, dict) else ("unknown", None)
+    return Refusal(
+        EXIT_SCOPE_STOP,
+        "the fix check needs the human (%s): show them %s; only `stop clear --note` lifts it"
+        % (kind, report or "its report"),
+    )
+
+
 #: The gate record each gate command rewrites, which its own check leaves out.
 REWRITES: Mapping[str, str] = {
     "design_approve": approval_mod.STAGE,
@@ -663,8 +680,11 @@ def _stop_clear(
     args: Mapping[str, Any],
     env: Optional[Mapping[str, str]],
 ) -> Optional[Refusal]:
-    """``stop clear``'s rows: a stop to clear, then the human-gate checks. No scope stop refuses it."""
-    if scope_stop_refusal(workspace, store) is None:
+    """``stop clear``'s rows: a stop of either sort to clear, then the human-gate checks.
+
+    No stop refuses it.
+    """
+    if scope_stop_refusal(workspace, store) is None and fix_stop_refusal(workspace.read_state()) is None:
         return Refusal(EXIT_REFUSED, "no scope stop is recorded: there is nothing to clear")
     return human_gate_refusal(store, args.get("note"), env)
 
@@ -1098,8 +1118,8 @@ def evaluate(
     """
     if stage not in STAGES:
         raise ValueError("stage_gate does not know the stage %r" % stage)
-    # The scope stop comes first, then the gate records, then the stage's own row;
-    # ``stop clear`` alone is what a stop does not refuse.
+    # The scope stop comes first, then the workflow's fix stop, then the gate records, then
+    # the stage's own row; ``stop clear`` alone is what a stop does not refuse.
     args = args or {}
     if stage == "stop_clear":
         return _stop_clear(workspace, store, args, env)
@@ -1111,6 +1131,9 @@ def evaluate(
     if cast is None:
         return Refusal(EXIT_REFUSED, "no cast for workflow %s: run start first" % workspace.workflow)
     state = workspace.read_state()
+    refusal = fix_stop_refusal(state) if stage in FIX_STOPPED else None
+    if refusal:
+        return refusal
     refusal = gate_record_refusal(workspace, store, state, REWRITES.get(stage))
     if refusal:
         return refusal

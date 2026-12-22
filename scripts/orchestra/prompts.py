@@ -145,6 +145,10 @@ CONFLICTS_REMINDER = (
 )
 
 
+#: Opens the line of a fix check's prompt that names every id to answer for (``fix_check``).
+FIX_CHECK_IDS = "Answer once for each of these ids: "
+
+
 #: The fixer's section of the reviewers' findings, below the request.
 FINDINGS_HEADING = "## Review findings (reviewer output)"
 

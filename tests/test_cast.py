@@ -1,7 +1,7 @@
 """``cast.json``: resolved once at ``start``, then the only place a stage reads its seats.
 
 P1 (resolution and availability), P2 (two vendors keep review diversity),
-P6 (no ``callers`` seat), T2-N6 (only ``default`` seats run), T2-N7 (every
+the kinds' stages (T5 PR 1), T2-N6 (only ``default`` seats run), T2-N7 (every
 refusal of ``cast.load``) and T2-N8 (no other module reads the seat
 configuration).
 """
@@ -18,10 +18,11 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple
 from unittest import mock
 
 from helpers import CliCase, IsolatedCase, mock_writing, run_cli, user_adapter_source
+from test_fix_handoff import HandoffCase
 
 from orchestra import cast as cast_mod
 from orchestra import config as config_mod
-from orchestra import config_trust, config_v2, home_state, stages_build
+from orchestra import config_trust, config_v2, fix_check, handoffs, home_state, pipeline, stages_build
 from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
 from orchestra.config_policy import global_only_write, project_ignored, project_ignored_warnings
@@ -37,6 +38,7 @@ WRITERS_AND_PLANNERS = {
     "questioner": {"provider": "mock"},
     "implementer": {"provider": "mock"},
     "fixer": {"provider": "mock"},
+    "fix_checker": {"provider": "mock"},
 }
 
 
@@ -118,9 +120,10 @@ class TestResolution(CastCase):
         review = self.seats(found, "review")
         self.assertEqual(
             [(s["name"], s["from"]) for s in review],
-            [("correctness", "reviewers[0]"), ("tests", "reviewers[1]")],
+            [("correctness", "reviewers[0]"), ("callers", "reviewers[0]"), ("tests", "reviewers[1]")],
         )
-        self.assertEqual(review[1]["when"], "code-changes")
+        self.assertNotIn("when", review[1])
+        self.assertEqual(review[2]["when"], "code-changes")
         design = self.seats(found, "design_review")
         self.assertEqual([s["name"] for s in design], ["correctness", "architecture"])
         self.assertEqual(design[1]["from"], "review.design.reviewers[1]")
@@ -132,7 +135,7 @@ class TestResolution(CastCase):
         found = self.resolve(loaded)
         self.assertEqual(found.problems, [])
         for stage, names in (
-            ("review", ["correctness", "tests"]),
+            ("review", ["correctness", "callers", "tests"]),
             ("design_review", ["correctness", "architecture"]),
         ):
             seats = self.seats(found, stage)
@@ -321,6 +324,7 @@ class TestResolution(CastCase):
         cast = self.resolve(loaded).cast
         for key in (
             "schema",
+            "kind",
             "workflow",
             "written_at",
             "written_by",
@@ -353,17 +357,83 @@ class TestResolution(CastCase):
         self.assertEqual(cast["stages"]["design"]["redundancy"], {"n": 1, "reason": None, "pick": None})
 
 
-class TestNoCallers(CastCase):
-    """P6."""
+class TestKinds(CastCase):
+    """T5 1.0: what each kind of workflow seats, and how a cast of it is read."""
 
-    def test_no_callers_seat(self):
-        loaded = self.configure(
-            roles={"code_reviewer": {"provider": "mock"}, "design_reviewer": {"provider": "mock"}}
+    #: Each kind's stages with their roles, then the perspectives of its reviewing stages.
+    EXPECTED: ClassVar[Dict[str, Tuple[Dict[str, str], Dict[str, Tuple[str, ...]]]]] = {
+        "task": (
+            {
+                "questions": "questioner",
+                "design": "architect",
+                "design_review": "design_reviewer",
+                "implement": "implementer",
+                "review": "code_reviewer",
+                "fix": "fixer",
+                "fix_check": "fix_checker",
+            },
+            {
+                "design_review": ("correctness", "architecture"),
+                "review": ("correctness", "callers", "tests"),
+            },
+        ),
+        "range": ({"review": "code_reviewer"}, {"review": ("correctness", "callers", "tests")}),
+        "sweep": (
+            {"review": "sweep_reviewer", "fix_check": "fix_checker"},
+            {"review": ("correctness", "callers", "security", "docs")},
+        ),
+        "sweep-cross": ({"review": "sweep_reviewer"}, {"review": ("cross-change",)}),
+    }
+
+    def reviewing(self) -> config_mod.LoadedConfig:
+        return self.configure(
+            roles={
+                "code_reviewer": {"provider": "mock"},
+                "design_reviewer": {"provider": "mock"},
+                "sweep_reviewer": {"provider": "mock"},
+            }
         )
-        cast = self.resolve(loaded).cast
-        names = [s.get("name") for stage in cast["stages"].values() for s in stage["perspectives"]]
-        self.assertNotIn("callers", names)
-        self.assertNotIn("callers", json.dumps(cast))
+
+    def test_kind_stage_tables(self):
+        self.assertEqual(sorted(pipeline.KIND_STAGES), sorted(self.EXPECTED))
+        loaded = self.reviewing()
+        for kind, (stages, perspectives) in self.EXPECTED.items():
+            with self.subTest(kind=kind):
+                table = pipeline.KIND_STAGES[kind]
+                self.assertEqual(list(table.stages.items()), list(stages.items()))
+                self.assertEqual(dict(table.perspectives), perspectives)
+                found = cast_mod.resolve(loaded, "w", FakeProbe(), kind)
+                self.assertEqual(found.problems, [])
+                self.assertEqual(found.cast["kind"], kind)
+                self.assertEqual(
+                    {stage: entry["role"] for stage, entry in found.cast["stages"].items()}, stages
+                )
+                for stage, names in perspectives.items():
+                    self.assertEqual([seat["name"] for seat in self.seats(found, stage)], list(names))
+                self.assertEqual(cast_mod.shape_problems(found.cast), [])
+        self.assertIsNone(pipeline.by_command("fix check").gate)
+
+    def test_a_kind_that_only_reviews_refuses_a_writing_stage(self):
+        loaded = self.reviewing()
+        task = cast_mod.resolve(loaded, "w", FakeProbe()).cast
+        cast = cast_mod.resolve(loaded, "w", FakeProbe(), "range").cast
+        cast["stages"]["fix"] = task["stages"]["fix"]
+        (problem,) = cast_mod.shape_problems(cast)
+        self.assertIn("a range cast only reviews; stage fix names 'fixer'", problem)
+        self.assertEqual(
+            cast_mod.shape_problems(dict(task, kind="other")), ["cast.json has the unknown kind 'other'"]
+        )
+
+    def test_a_missing_fix_checker_falls_to_the_review_correctness_seat(self):
+        loaded = self.configure(
+            roles={"fix_checker": {"provider": "codex"}},
+            **panels([reviewer("m", "mock")], [reviewer("m", "mock")]),
+        )
+        found = self.resolve(loaded, FakeProbe(installed=("mock",)))
+        self.assertEqual(found.problems, [])
+        (seat,) = self.seats(found, "fix_check")
+        self.assertEqual((seat["provider"], seat["from"]), ("mock", "reviewers[0]"))
+        self.assertEqual([entry["stage"] for entry in found.replaced], ["fix_check"])
 
 
 class TestTwoVendors(CastCase):
@@ -703,7 +773,7 @@ class TestWriting(LoadCase):
         self.assertFalse(os.path.exists(cast_mod.test_commands_path(other)))
 
     def test_the_reviewer_a_seat_runs_as(self):
-        seat = cast_mod.seats(self.cast, "review")[1]
+        seat = cast_mod.seats(self.cast, "review")[2]
         self.assertEqual(
             cast_mod.reviewer_of("review", seat),
             {
@@ -866,6 +936,8 @@ class TestAForgedSourceRunsNothing(CliCase):
         "implement": (("implement",), ("implement", "--detach")),
         "review": (("review",), ("review", "--detach")),
         "fix": (("fix",), ("fix", "--detach")),
+        # No command of its own: ``fix`` runs it, and ``test`` after a fix that left conflicts.
+        "fix_check": (("fix",), ("fix", "--detach")),
     }
 
     #: The commands that run no seat but read the cast, refused all the same.
@@ -907,6 +979,29 @@ class TestAForgedSourceRunsNothing(CliCase):
         self.assertEqual(jobs_mod.list_jobs(self.workspace()), [], "a job was started")
 
 
+class TestAnOldCast(HandoffCase):
+    """A cast ``start`` wrote before ``fix_check`` was a stage still runs its workflow (T5 PR 1)."""
+
+    def test_old_cast_without_fix_check_loads(self):
+        """``fix`` is checked by the review correctness seat, and the record says so."""
+        workspace = self.workspace()
+        path = cast_mod.cast_path(workspace)
+        data = ws.read_json(path, {})
+        del data["stages"]["fix_check"]
+        ws.write_json(path, data)
+        record = ws.read_json(self.store.workflow_path(workspace.workflow), {})
+        record["files"][cast_mod.FILE] = home_state.file_sha256(path)
+        ws.write_json(self.store.workflow_path(workspace.workflow), record)
+        self.assertEqual(cast_mod.seats(cast_mod.load(workspace, self.store), "fix_check"), [])
+
+        self.accepted()
+        self.edits("fixer", files={"lib.py": "RETRIES = 5\n"})
+        code, out, err = self.fix()
+        self.assertEqual(code, 0, out + err)
+        checked = ws.read_json(os.path.join(handoffs.fix_dir(workspace, 1), fix_check.RECORD), {})
+        self.assertEqual((checked["status"], checked["seat"]["source"]), ("ok", fix_check.FROM_REVIEW))
+
+
 #: The calls that read the seat configuration.
 _SEAT_CALLS = {"seats", "reviewers", "design_reviewers", "reviewer_origin", "design_reviewer_origin"}
 #: The configuration blocks seats come from.
@@ -929,6 +1024,8 @@ STAGE_MODULES = (
     "stages_build.py",
     "stages_review.py",
     "status.py",
+    "review_scope.py",
+    "fix_check.py",
 )
 
 

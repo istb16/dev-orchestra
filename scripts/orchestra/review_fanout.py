@@ -278,6 +278,8 @@ def build_review_prompt(
     surrounding: Optional[context_mod.Adoption] = None,
     instructions: str = "",
     decisions: str = "",
+    scope: str = "",
+    root: Optional[str] = None,
 ) -> BuiltPrompt:
     """The code reviewer's prompt, built from the frozen snapshot.
 
@@ -292,6 +294,10 @@ def build_review_prompt(
     (``review_decisions.render_code_decisions``). It goes after the
     surrounding context, last, because its own heading would otherwise take
     in the notes that follow it; "" adds nothing.
+
+    ``scope`` is the round's callers scope (``review_scope.render``), after
+    the surrounding context; "" adds nothing. ``root`` is the directory the
+    reviewer runs in when it is not the workspace's.
     """
     role = str(reviewer.get("role") or "general")
     guidance = ROLE_GUIDANCE.get(
@@ -314,6 +320,7 @@ def build_review_prompt(
         render_withheld(meta.get("withheld") or []),
         render_round_context(workspace, meta),
         context_mod.render_surrounding(surrounding),
+        scope,
         decisions,
     ):
         if note:
@@ -322,7 +329,7 @@ def build_review_prompt(
         reviewer_id=reviewer.get("id", "reviewer"),
         role=role,
         role_guidance=guidance,
-        root=workspace.root,
+        root=root or workspace.root,
         diff_section=diff_section,
         limits=render_limits(max_findings),
     )
@@ -564,6 +571,8 @@ class FanoutOptions(NamedTuple):
     decisions: str = ""
     preamble_for: Optional[Callable[[Dict[str, Any]], str]] = None
     on_failure: Optional[Callable[[Dict[str, Any]], "FailureStep"]] = None
+    scope: str = ""
+    root: Optional[str] = None
 
 
 #: What ``FanoutOptions.on_failure`` gives for one reviewer: called with each
@@ -621,6 +630,11 @@ def run_reviews(
 
     ``decisions`` is the round's "Decisions already made" section for the
     code-review prompt, the same for every seat; a ``prompt_for`` ignores it.
+    So is ``scope``, the round's callers scope as ``review_scope.render``
+    writes it.
+
+    ``root`` is the directory every reviewer runs in and is told is the
+    repository's root; None is the workspace's.
 
     ``preamble_for`` maps a reviewer to the block its prompt opens with
     (``prompts.preamble`` of its role), on both paths: it goes before the
@@ -690,6 +704,8 @@ def run_reviews(
         instructions_for=options.instructions_for,
         decisions=options.decisions,
         preamble_for=options.preamble_for,
+        scope=options.scope,
+        root=options.root or workspace.root,
     )
     activity_for = options.activity_for
     on_failure = options.on_failure
@@ -765,6 +781,10 @@ class _Fanout(NamedTuple):
     decisions: str
     #: The block each reviewer's prompt opens with, or None for none.
     preamble_for: Optional[Callable[[Dict[str, Any]], str]] = None
+    #: The callers scope block, code review only; "" for none.
+    scope: str = ""
+    #: The directory every reviewer runs in.
+    root: str = ""
 
 
 def _attempt(
@@ -790,6 +810,8 @@ def _attempt(
             fan.context,
             fan.instructions_for(reviewer) if fan.instructions_for is not None else "",
             fan.decisions,
+            fan.scope,
+            fan.root,
         )
     preamble = fan.preamble_for(reviewer) if fan.preamble_for is not None else ""
     if preamble:
@@ -819,7 +841,7 @@ def _attempt(
             result = provider.run(
                 built.text,
                 MODE_REVIEW,
-                fan.workspace.root,
+                fan.root,
                 reviewer.get("model"),
                 timeout=fan.timeout,
                 options=reviewer.get("options"),

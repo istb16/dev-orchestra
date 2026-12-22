@@ -190,6 +190,17 @@ def _decision_lines(finding: Dict[str, Any], allowed: Sequence[str], why: str) -
     return lines
 
 
+def check_lines(finding: Dict[str, Any]) -> List[str]:
+    """``finding`` as the fix check is given it: the reviewer's words, then the triage note verbatim."""
+    lines = ["### %s [%s]" % (_finding_id(finding), _severity(finding)), "", *_review_lines(finding)]
+    note = finding.get("triage_note")
+    lines += ["- Triage decision (verbatim):", "", fenced(note if isinstance(note, str) else ""), ""]
+    for text in finding.get("triage_not") or []:
+        if isinstance(text, str):
+            lines += ["- Told not to change:", "", fenced(text), ""]
+    return lines
+
+
 def finding_allowed(finding: Dict[str, Any], known: Optional[Sequence[str]]) -> Tuple[List[str], str]:
     """The finding's allowed entries, and why (``--scope``, or the cited file); [] when it has neither."""
     scope = [str(p) for p in finding.get("triage_scope") or [] if isinstance(p, str) and p]

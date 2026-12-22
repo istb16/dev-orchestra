@@ -606,21 +606,20 @@ def _tests_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) -> Ign
 
 
 def _global_only_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) -> Ignored:
-    """The entry for a project value of a T4 key (``config_trust.GLOBAL_ONLY_KEYS``): never used.
+    """The entry for a project value of a ``config_trust.GLOBAL_ONLY_KEYS`` key: never used.
 
-    Each decides where code may be sent, or what is kept on disk, so a value
-    that came with the branch is shown and not offered as a command to run.
+    Each decides where code may be sent, what is kept on disk or what a
+    reviewer is shown, so a value that came with the branch is shown and not
+    offered as a command to run.
     A whole block that is not a mapping (``config_trust.GLOBAL_ONLY_BLOCKS``)
     would have replaced the global block, so it always loosens.
     """
-    block, _, leaf = key.partition(".")
-    section = loaded.global_layer.get(block)
+    in_force = config_trust.setting_at(loaded.global_layer, key)
     shown = json.dumps(value) if isinstance(value, (list, dict, str)) else _shown(value)
-    if not leaf:
-        kept = "the global %s block is used" % block if section is not None else "the defaults are used"
+    if key in config_trust.GLOBAL_ONLY_BLOCKS:
+        kept = "the global %s block is used" % key if in_force is not None else "the defaults are used"
         loosens = True
     else:
-        in_force = section.get(leaf) if isinstance(section, dict) else None
         kept = "the global value is used" if in_force is not None else "the default is used"
         loosens = value != in_force
     return Ignored(

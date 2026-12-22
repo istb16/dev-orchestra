@@ -1,0 +1,133 @@
+{
+  "schema": 1,
+  "before": "<before>",
+  "after": "<after>",
+  "sha256": "<diff>",
+  "status": "ok",
+  "changed": [
+    {
+      "symbol": "pick",
+      "kind": "function",
+      "change": "signature",
+      "start": 1,
+      "end": 2,
+      "before_text": "def pick(a):\n    return a",
+      "after_text": "def pick(a, b):\n    return a",
+      "path": "src/choose.py",
+      "terms": ["pick"]
+    }
+  ],
+  "added": [],
+  "terms_skipped": [],
+  "entries": [
+    {
+      "symbol": "pick",
+      "term": "pick",
+      "why": "caller",
+      "via": "import",
+      "site": "src/zeta.py:1",
+      "enclosing": null,
+      "test": false,
+      "rank": 0,
+      "lines": [1],
+      "chars": 29,
+      "text": "from src.choose import pick\n\n"
+    },
+    {
+      "symbol": "pick",
+      "term": "pick",
+      "why": "caller",
+      "via": "call",
+      "site": "src/zeta.py:5",
+      "enclosing": "zeta",
+      "test": false,
+      "rank": 0,
+      "lines": [5],
+      "chars": 30,
+      "text": "def zeta():\n    return pick(1)"
+    },
+    {
+      "symbol": "pick",
+      "term": "pick",
+      "why": "caller",
+      "via": "attribute",
+      "site": "src/app.py:2",
+      "enclosing": "app",
+      "test": false,
+      "rank": 1,
+      "lines": [2],
+      "chars": 36,
+      "text": "def app(mod):\n    return mod.pick(1)"
+    },
+    {
+      "symbol": "choose",
+      "term": "choose",
+      "why": "importer",
+      "via": "import",
+      "site": "src/zeta.py:1",
+      "enclosing": null,
+      "test": false,
+      "rank": 2,
+      "lines": [1],
+      "chars": 27,
+      "text": "from src.choose import pick"
+    },
+    {
+      "symbol": "pick",
+      "term": "pick",
+      "why": "doc-mention",
+      "via": "text",
+      "site": "docs/use.md:1",
+      "enclosing": null,
+      "test": false,
+      "rank": 3,
+      "lines": [1],
+      "chars": 22,
+      "text": "Call `pick` with two.\n"
+    },
+    {
+      "symbol": "pick",
+      "term": "pick",
+      "why": "caller",
+      "via": "import",
+      "site": "tests/test_choose.py:1",
+      "enclosing": null,
+      "test": true,
+      "rank": 4,
+      "lines": [1],
+      "chars": 29,
+      "text": "from src.choose import pick\n\n"
+    },
+    {
+      "symbol": "pick",
+      "term": "pick",
+      "why": "caller",
+      "via": "call",
+      "site": "tests/test_choose.py:5",
+      "enclosing": "test_pick",
+      "test": true,
+      "rank": 4,
+      "lines": [5],
+      "chars": 35,
+      "text": "def test_pick():\n    assert pick(1)"
+    },
+    {
+      "symbol": "choose",
+      "term": "choose",
+      "why": "importer",
+      "via": "import",
+      "site": "tests/test_choose.py:1",
+      "enclosing": null,
+      "test": true,
+      "rank": 4,
+      "lines": [1],
+      "chars": 27,
+      "text": "from src.choose import pick"
+    }
+  ],
+  "cut": [],
+  "skipped": [],
+  "max_chars": 30000,
+  "budget_chars": 30000,
+  "used_chars": "<rendered>"
+}

@@ -79,6 +79,7 @@ _REVIEWED_BY: Mapping[str, str] = {
     "implement": "review",
     "fix": "review",
     "review": "review",
+    "fix_check": "",
 }
 
 

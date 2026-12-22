@@ -845,7 +845,8 @@ class TestStart(CliCase):
         self.assertEqual(data["workflow"], self.workspace().workflow)
         self.assertEqual(set(data["digests"]), {"cast.json", "test-commands.json"})
         self.assertEqual(
-            list(data["seats"]), ["questions", "design", "design_review", "implement", "review", "fix"]
+            list(data["seats"]),
+            ["questions", "design", "design_review", "implement", "review", "fix", "fix_check"],
         )
         with open(os.path.join(self.workspace().execution_dir, "request.md"), encoding="utf-8") as handle:
             self.assertEqual(handle.read(), self.REQUEST)

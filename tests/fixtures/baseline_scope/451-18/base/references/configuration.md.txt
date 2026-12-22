@@ -1,0 +1,3 @@
+# Configuration
+<!-- @line 726 -->
+| `projects.dir` | string \| null | *Experimental; no command uses it yet.* Where a Project's definition (`project.md` and `tasks/`) is kept, one folder per Project. |

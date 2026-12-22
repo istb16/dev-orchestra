@@ -32,7 +32,16 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import handoffs, home_state, instructions, interventions, records, stage_gate
+from . import (
+    fix_check,
+    handoffs,
+    home_state,
+    instructions,
+    interventions,
+    records,
+    stage_gate,
+    stop_kinds,
+)
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import workspace as ws
@@ -54,6 +63,7 @@ SHOWN_STAGES = (
     "test",
     "review",
     "review_fixer",
+    "fix_check",
     "re-test",
     acceptance_mod.STAGE,
 )
@@ -172,6 +182,10 @@ def report(ctx: Context) -> Dict[str, Any]:
         },
         # What the last fix changed outside its allowed set and was not applied (T4, 1.5).
         "fix": {"scope_exceeded": handoffs.scope_exceeded(state)},
+        # The last fix check, the stop it set for this workflow, and the last round's callers scope (T5).
+        "fix_check": fix_check.view(workspace),
+        "fix_stop": state.get("fix_stop"),
+        "scope": scope_section(workspace),
         "coverage": {"code": coverage_of(code), "design": coverage_of(design.data)},
         "acceptance": {"tree": accepted.get("tree")} if isinstance(accepted, dict) else None,
         "live_runs": [{"stage": m.get("stage"), "pid": m.get("pid")} for m in live],
@@ -180,6 +194,20 @@ def report(ctx: Context) -> Dict[str, Any]:
         "kept_fix_worktrees": kept_fix_worktrees(state),
         "next": next_section(workspace),
         "records": records_section(workspace),
+    }
+
+
+def scope_section(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
+    """What the last code round's ``review-scope.json`` holds, counted; None when there is none."""
+    found = ws.read_json(workspace.scope_path, None)
+    if not isinstance(found, dict):
+        return None
+    counts = {key: len(found.get(key) or []) for key in ("entries", "cut")}
+    return {
+        "status": found.get("status"),
+        "reason": found.get("reason"),
+        **counts,
+        "file": workspace.relative(workspace.scope_path),
     }
 
 
@@ -300,6 +328,15 @@ def interrupted(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
     return {"command": issued.get("command"), "args": dict(args) if isinstance(args, dict) else {}}
 
 
+def _fix_stop_cleared(state: Dict[str, Any]) -> bool:
+    """Whether the last ``stop clear`` lifted one of ``stop_kinds.WORKFLOW_STOP_KINDS``."""
+    for event in reversed(state.get("events") or []):
+        if isinstance(event, dict) and event.get("stage") == "stop_clear":
+            found = event.get("fix_stop")
+            return isinstance(found, dict) and found.get("kind") in stop_kinds.WORKFLOW_STOP_KINDS
+    return False
+
+
 #: The exits whose proposal reads the workflow's state (``next_steps.propose``).
 _VIEW_EXITS = (0, 3, 6)
 
@@ -311,11 +348,15 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     keeps its keys): ``design_review.accepted`` (the accepted findings of a
     round over the current plan, which a revision still owes),
     ``whole_change_owed`` (``stage_gate.whole_change_owed``) and
-    ``interrupted``. ``stop clear`` reads only ``interrupted``, so it asks
-    git nothing; an exit whose row reads no state gets an empty view.
+    ``interrupted``. ``stop clear`` reads only ``interrupted`` and what it
+    just cleared, so it asks git nothing; an exit whose row reads no state
+    gets an empty view.
     """
     if command == "stop clear":
-        return {"interrupted": interrupted(ctx.workspace)}
+        return {
+            "interrupted": interrupted(ctx.workspace),
+            "fix_stop_cleared": _fix_stop_cleared(ctx.workspace.read_state()),
+        }
     if code not in _VIEW_EXITS:
         return {}
     view = report(ctx)
@@ -424,6 +465,7 @@ def render(data: Dict[str, Any]) -> List[str]:
             "last fix: %d file(s) outside its allowed set, not applied: %s (see %s)"
             % (len(paths), ", ".join(paths), plain(str(exceeded.get("file"))))
         )
+    lines.extend(_fix_check_lines(data))
     if data["acceptance"] is not None:
         lines.append("accepted tree: %s" % str(data["acceptance"]["tree"] or "")[:12])
     for run in data["live_runs"]:
@@ -441,6 +483,23 @@ def render(data: Dict[str, Any]) -> List[str]:
         )
     lines.extend(_next_lines(data.get("next")))
     lines.extend(_records_lines(data.get("records")))
+    return lines
+
+
+def _fix_check_lines(data: Dict[str, Any]) -> List[str]:
+    lines: List[str] = []
+    scope = data.get("scope")
+    if isinstance(scope, dict) and scope.get("status") == "failed":
+        lines.append("callers scope: missing -- %s" % plain(str(scope.get("reason"))))
+    check = data.get("fix_check")
+    if isinstance(check, dict):
+        lines.append("fix check: round %s, %s" % (check.get("round"), plain(str(check.get("status")))))
+        if check.get("tree_matches") is False:
+            lines.append(fix_check.ANOTHER_TREE)
+    stop = data.get("fix_stop")
+    if isinstance(stop, dict):
+        kind, shown = plain(str(stop.get("kind"))), plain(str(stop.get("report")))
+        lines.append("FIX STOP: %s -- show the human %s" % (kind, shown))
     return lines
 
 

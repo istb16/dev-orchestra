@@ -1,0 +1,31 @@
+from __future__ import annotations
+
+import argparse
+from typing import Any, Dict, List
+
+from . import project_store as store
+from .cli_common import _emit_json, _out
+# @line 325
+def cmd_project_show(args: argparse.Namespace) -> int:
+    loaded, paths = _paths_lenient(args)
+    unreadable = _unreadable(project, state_read)
+    active = store.read_active(paths)
+    payload = {
+        "unreadable": [{"subject": e.subject, "reason": e.reason} for e in unreadable],
+        "active": {"record": active.record, "problem": active.problem},
+    }
+    if args.json:
+        _emit_json(payload)
+        return 0
+    for line in _show_lines(payload):
+        _out(line)
+    return 0
+# @line 458
+def _show_lines(payload: Dict[str, Any]) -> List[str]:
+    lines = ["Project %s" % payload["project"]]
+    if payload["unreadable"]:
+        lines.append("Unreadable:")
+        lines.extend(
+            "  %s: %s" % (plain(entry["subject"]), plain(entry["reason"])) for entry in payload["unreadable"]
+        )
+    return lines

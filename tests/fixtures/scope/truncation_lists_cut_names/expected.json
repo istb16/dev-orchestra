@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "before": "<before>",
+  "after": "<after>",
+  "sha256": "<diff>",
+  "status": "ok",
+  "changed": [
+    {
+      "symbol": "total",
+      "kind": "function",
+      "change": "signature",
+      "start": 1,
+      "end": 2,
+      "before_text": "def total(a):\n    return a",
+      "after_text": "def total(a, b):\n    return a",
+      "path": "src/sum.py",
+      "terms": ["total"]
+    }
+  ],
+  "added": [],
+  "terms_skipped": [],
+  "entries": [
+    {
+      "symbol": "total",
+      "term": "total",
+      "why": "caller",
+      "via": "call",
+      "site": "src/small.py:2",
+      "enclosing": "small",
+      "test": false,
+      "rank": 1,
+      "lines": [2],
+      "chars": 32,
+      "text": "def small():\n    return total(1)"
+    }
+  ],
+  "cut": [
+    {"symbol": "total", "site": "src/big.py:2", "why": "caller", "chars": 530, "reason": "budget"}
+  ],
+  "skipped": [],
+  "max_chars": 500,
+  "budget_chars": 500,
+  "used_chars": "<rendered>"
+}

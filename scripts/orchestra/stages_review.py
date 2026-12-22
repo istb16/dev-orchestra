@@ -33,13 +33,26 @@ one command whose order is ``stage_gate``'s:
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+import os
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
 from . import cast as cast_mod
 from . import config as config_mod
 from . import context as context_mod
-from . import diffcheck, handoffs, home_state, host, instructions, pipeline, review, stage_gate, stage_runner
+from . import (
+    diffcheck,
+    fix_check,
+    handoffs,
+    home_state,
+    host,
+    instructions,
+    pipeline,
+    review,
+    review_scope,
+    stage_gate,
+    stage_runner,
+)
 from . import fallback as fallback_mod
 from . import ledger as ledger_mod
 from . import optimization as opt_mod
@@ -138,6 +151,32 @@ def _reviewer_line(run: review.ReviewerRun) -> str:
     )
 
 
+class RoundInfo(NamedTuple):
+    """Which round :func:`run_round` runs."""
+
+    iteration: int
+    lineage: str
+
+
+class RoundResult(NamedTuple):
+    """What came of a round: ``refused`` is the exit code of one that did not run, else None."""
+
+    refused: Optional[int]
+    runs: Sequence[review.ReviewerRun]
+    data: Dict[str, Any]
+    skipped: Sequence[Dict[str, Any]]
+
+
+def _callers_scope(ctx: Context, meta: Dict[str, Any], left: Optional[int], delivery: str) -> str:
+    """The callers scope block of the round, cut to ``left`` chars (None: no limit) and frozen as shown."""
+    workspace = ctx.workspace
+    max_chars = int(ctx.loaded.scope_settings()["max_chars"])
+    budget = max_chars if left is None else min(max_chars, left)
+    adopted = review_scope.adopt(ws.read_json(workspace.scope_path, {}), meta, budget, max_chars)
+    ws.write_json(workspace.scope_path, adopted)
+    return review_scope.render(adopted, os.path.abspath(workspace.scope_path) if delivery == "file" else "")
+
+
 def review_round(ctx: Context, detach: bool = False) -> int:
     """``review [--detach]``: one code round over the tested tree, by the cast's review seats.
 
@@ -158,8 +197,8 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     workspace, loaded = ctx.workspace, ctx.loaded
     settings = loaded.review_settings()
     context_settings = dict(loaded.context_settings())
-    book = _book(ctx)
-    book.clear_stalls()
+    scope_settings = loaded.scope_settings()
+    _book(ctx).clear_stalls()
     try:
         meta = review.create_snapshot(
             workspace,
@@ -170,15 +209,40 @@ def review_round(ctx: Context, detach: bool = False) -> int:
             watched=instructions.watched_paths(loaded),
             recheck=planned.recheck,
             tested=True,
+            scope=review.ScopeRequest(int(scope_settings["max_chars"]), scope_settings["exclude"] or ()),
         )
     except review.ReviewError as exc:
         err(str(exc))
         return EXIT_REFUSED
     if planned.recheck:
         err(RECHECK_NOTE)
+    result = run_round(ctx, cast, meta, RoundInfo(planned.iteration, planned.lineage))
+    if result.refused is not None:
+        return result.refused
+    return _print_round(ctx, result.runs, result.data, planned.iteration, planned.cap, result.skipped)
+
+
+def run_round(
+    ctx: Context,
+    cast: Dict[str, Any],
+    meta: Dict[str, Any],
+    round_info: RoundInfo,
+    root: Optional[str] = None,
+) -> RoundResult:
+    """Run every review seat of ``cast`` over the snapshot ``meta`` describes, and consolidate.
+
+    Everything between the snapshot and the round's output: the size limit,
+    the panel, the prompts' shared blocks, the fan-out, the report and the
+    round's event. ``root`` is where the reviewers run; None is the workspace's.
+    """
+    workspace, loaded = ctx.workspace, ctx.loaded
+    settings = loaded.review_settings()
+    context_settings = dict(loaded.context_settings())
+    book = _book(ctx)
     max_chars = int(context_settings.get("max_chars") or 0)
     inline_chars = int(context_settings.get("inline_chars") or 0)
     change_chars = review.snapshot_chars(workspace)
+    delivery = review.delivery_of(change_chars, inline_chars)
     adoption = context_mod.adopt(
         workspace,
         meta,
@@ -187,7 +251,7 @@ def review_round(ctx: Context, detach: bool = False) -> int:
         change_chars,
         max_chars,
         inline_chars,
-        review.delivery_of(change_chars, inline_chars),
+        delivery,
     )
     budget_chars = change_chars + adoption.context_chars
     if review.over_context(budget_chars, max_chars):
@@ -195,9 +259,10 @@ def review_round(ctx: Context, detach: bool = False) -> int:
             budget_chars, max_chars, change_chars, inline_chars, design=False
         ):
             err(line)
-        return ledger_mod.EXIT_BUDGET_EXHAUSTED
+        return RoundResult(ledger_mod.EXIT_BUDGET_EXHAUSTED, (), {}, ())
+    scope = _callers_scope(ctx, meta, max_chars - budget_chars if max_chars > 0 else None, delivery)
     reviewers, skipped = panel(cast, meta)
-    iteration, lineage = planned.iteration, planned.lineage
+    iteration, lineage = round_info
     max_findings = opt_mod.findings_cap(loaded.optimization_settings(), settings)
     timeout = config_mod.review_timeout(loaded).seconds
     blocks, notes = instructions.for_panel(loaded, reviewers, design=False)
@@ -234,13 +299,15 @@ def review_round(ctx: Context, detach: bool = False) -> int:
         # Once per round: every seat is handed the same premises.
         decisions=render_code_decisions(workspace, lineage, meta),
         on_failure=fallbacks,
+        scope=scope,
+        root=root,
     )
     try:
         runs = stage_runner.run_reviewers(workspace, _store(ctx), "review", reviewers, options)
     except review.ReviewError as exc:
         book.end(token, "failed", {"error": str(exc), "iteration": iteration, "reviewers": []})
         err(str(exc))
-        return EXIT_REFUSED
+        return RoundResult(EXIT_REFUSED, (), {}, ())
     round_id = meta.get("round_id")
     data, stale = _consolidate(
         workspace, runs, reviewers, iteration, lineage, round_id, loaded.blocking_severities()
@@ -280,7 +347,7 @@ def review_round(ctx: Context, detach: bool = False) -> int:
             "note: round %d produced the same findings as the previous round -- the last fix changed "
             "nothing that the reviewers can see." % iteration
         )
-    return _print_round(ctx, runs, data, iteration, planned.cap, skipped)
+    return RoundResult(None, runs, data, skipped)
 
 
 def _print_round(
@@ -464,6 +531,8 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
         err("warning: %s" % line)
     for line in handoffs.event_notes(workspace.read_state()):
         err("note: %s" % line)
+    if fix_check.tree_matches(workspace) is False:
+        err("note: %s" % fix_check.ANOTHER_TREE)
     return EXIT_OK
 
 

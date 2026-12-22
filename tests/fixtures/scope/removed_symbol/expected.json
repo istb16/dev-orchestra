@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "before": "<before>",
+  "after": "<after>",
+  "sha256": "<diff>",
+  "status": "ok",
+  "changed": [
+    {
+      "symbol": "load",
+      "kind": "function",
+      "change": "removed",
+      "start": 1,
+      "end": 2,
+      "before_text": "def load():\n    return 1",
+      "path": "src/store.py",
+      "terms": ["load"]
+    }
+  ],
+  "added": [],
+  "terms_skipped": [],
+  "entries": [
+    {
+      "symbol": "load",
+      "term": "load",
+      "why": "caller",
+      "via": "attribute",
+      "site": "src/cli.py:5",
+      "enclosing": "main",
+      "test": false,
+      "rank": 0,
+      "lines": [5],
+      "chars": 35,
+      "text": "def main():\n    return store.load()"
+    },
+    {
+      "symbol": "store",
+      "term": "store",
+      "why": "importer",
+      "via": "import",
+      "site": "src/cli.py:1",
+      "enclosing": null,
+      "test": false,
+      "rank": 2,
+      "lines": [1],
+      "chars": 21,
+      "text": "from src import store"
+    }
+  ],
+  "cut": [],
+  "skipped": [],
+  "max_chars": 30000,
+  "budget_chars": 30000,
+  "used_chars": "<rendered>"
+}

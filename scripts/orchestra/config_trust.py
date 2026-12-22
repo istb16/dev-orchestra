@@ -44,12 +44,33 @@ TESTS = "tests"
 PROVIDERS_FALLBACK_ALLOW = "providers.fallback_allow"
 PROVIDERS_PREFLIGHT = "providers.preflight"
 FIX_KEEP_REJECTED = "fix.keep_rejected_content"
-#: The T4 keys, each taken from the global config alone.
-GLOBAL_ONLY_KEYS = (PROVIDERS_FALLBACK_ALLOW, PROVIDERS_PREFLIGHT, FIX_KEEP_REJECTED)
+#: How much of the callers scope a review prompt carries, and what the scope
+#: leaves out (T5): a branch that set either could hide a caller it broke.
+SCOPE_MAX_CHARS = "review.scope.max_chars"
+SCOPE_EXCLUDE = "review.scope.exclude"
+#: The T4 and T5 keys, each taken from the global config alone.
+GLOBAL_ONLY_KEYS = (
+    PROVIDERS_FALLBACK_ALLOW,
+    PROVIDERS_PREFLIGHT,
+    FIX_KEEP_REJECTED,
+    SCOPE_MAX_CHARS,
+    SCOPE_EXCLUDE,
+)
 #: The blocks holding them: a project one that is not a mapping is left out whole, as :data:`TESTS` is.
 PROVIDERS = "providers"
 FIX = "fix"
-GLOBAL_ONLY_BLOCKS = (PROVIDERS, FIX)
+SCOPE = "review.scope"
+GLOBAL_ONLY_BLOCKS = (PROVIDERS, FIX, SCOPE)
+
+
+def setting_at(layer: Dict[str, Any], dotted: str) -> Any:
+    """The value at ``a.b.c`` of ``layer``; None when it is not there."""
+    node: Any = layer
+    for part in dotted.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
 
 
 def outside_repository(directory: Any) -> bool:
@@ -129,14 +150,14 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
     elif tests is not None:
         found.append((TESTS, tests))
     for block_name in GLOBAL_ONLY_BLOCKS:
-        block = project_layer.get(block_name)
+        block = setting_at(project_layer, block_name)
         if block is None:
             continue
         if not isinstance(block, dict):
             found.append((block_name, block))
             continue
         for key in GLOBAL_ONLY_KEYS:
-            owner, _, name = key.partition(".")
+            owner, _, name = key.rpartition(".")
             if owner == block_name and block.get(name) is not None:
                 found.append((key, block[name]))
     for key in (WORKSPACE_DIR, PROJECTS_DIR):
@@ -155,11 +176,12 @@ def without_ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -
         return project_layer
     kept = dict(project_layer)
     for key in keys:
-        block, _, name = key.partition(".")
-        if not name:
-            kept.pop(block, None)  # a whole block (TESTS, GLOBAL_ONLY_BLOCKS)
-            continue
-        kept[block] = {k: v for k, v in kept[block].items() if k != name}
+        *blocks, last = key.split(".")
+        node = kept
+        for block in blocks:
+            node[block] = dict(node[block])
+            node = node[block]
+        node.pop(last, None)  # one setting, or a whole block (TESTS, GLOBAL_ONLY_BLOCKS)
     return kept
 
 

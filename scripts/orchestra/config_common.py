@@ -682,6 +682,13 @@ def default_config() -> Dict[str, Any]:
                 "surrounding": "none",
                 "surrounding_chars": 15_000,
             },
+            # The callers scope of 2.0's code rounds (review_scope): the sites
+            # that use what the change edited, found with git grep and frozen
+            # with the snapshot. ``max_chars`` caps what it adds to a prompt;
+            # what does not fit is named there as cut. ``exclude`` leaves more
+            # paths out of the search than ``review.exclude`` does. Both are
+            # taken from the global config only (config_trust).
+            "scope": {"max_chars": 30_000, "exclude": []},
             # Review the plan with the same panel before any code is written.
             # "auto" by default: a round runs for a plan that names a
             # high-risk path anywhere or 6 or more code files in Files to
@@ -762,6 +769,7 @@ def default_config() -> Dict[str, Any]:
             "architect_questions": 3,
             "implementer": 5,
             "review_fixer": 4,
+            "fix_check": 3,
             "test": 8,
             "total_delegated_runs": 40,
             "max_runtime_seconds": 14400,

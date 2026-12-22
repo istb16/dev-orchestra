@@ -268,6 +268,25 @@ class DriverTable(DriveCase):
         code, out, err = run_cli("drive", "status")
         self.assertEqual(code, 0, out + err)
 
+    def test_fix_stop_before_first_step(self):
+        """T5: a fix stop of this workflow is 10 as well, said with its kind and its report."""
+        workspace = self.workspace()
+        for kind in ("fix-check", "unreviewed-fix"):
+            with self.subTest(kind=kind):
+                state = workspace.read_state()
+                state["fix_stop"] = {"kind": kind, "report": "x/fix-check.md"}
+                workspace.write_state(state)
+                self.offer({"command": "test"})
+                fake = FakeSteps(self, [(0, None)])
+                code, said = self.driven(fake)
+                self.assertEqual((code, fake.calls), (10, []), said)
+                note = drive.FIX_STOP_NOTE % (kind, "x/fix-check.md")
+                self.assertIn(note, said)
+                code, out, err = run_cli("drive", "status", "--json")
+                self.assertEqual(code, 0, out + err)
+                self.assertEqual(json.loads(out)["fix_stop"], note)
+                self.assertIn(note, run_cli("drive", "status")[1])
+
     def test_test_infra_table(self):
         """T-D9: the paths changed since the last test, against ``TEST_INFRA`` (the listed files only)."""
 
@@ -656,9 +675,9 @@ class JobBound(DriveCase):
         runs = pipeline.RUNS_PER_SEAT
         review = config_mod.review_timeout(ctx.loaded).seconds
         # The tests' configuration runs the reviewers one after another (helpers.CliCase.configure):
-        # both seats of the round, each with no fallback on one vendor, are in series.
+        # the three seats of the round, each with no fallback on one vendor, are in series.
         self.assertIs(ctx.loaded.review_settings().get("parallel"), False)
-        self.assertEqual(stages_design.job_seconds(ctx, "review", {}), review * runs * 2 + slack)
+        self.assertEqual(stages_design.job_seconds(ctx, "review", {}), review * runs * 3 + slack)
         with mock.patch.object(ctx.loaded, "review_settings", return_value={"parallel": True}):
             self.assertEqual(stages_design.job_seconds(ctx, "review", {}), review * runs + slack)
         architect = config_mod.run_timeout(ctx.loaded, "architect").seconds

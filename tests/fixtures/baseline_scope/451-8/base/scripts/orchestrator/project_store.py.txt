@@ -1,0 +1,12 @@
+from __future__ import annotations
+
+ACTIVE_FILE = "project-active.json"
+STATE_CAP = 1024
+
+
+def read_active(paths: Paths) -> ActiveRead:
+    """The task being worked on, or None when none is. Read-only."""
+    raw = _read_capped(paths.active_path(), STATE_CAP)
+    if raw is None:
+        return ActiveRead(None, "")
+    return ActiveRead(*_parse_active(raw))

@@ -528,6 +528,11 @@ class Workspace:
         return os.path.join(self.reviews_dir, "review-surrounding.json")
 
     @property
+    def scope_path(self) -> str:
+        """The callers scope frozen with a code snapshot (``review_scope``)."""
+        return os.path.join(self.reviews_dir, "review-scope.json")
+
+    @property
     def consolidated_md_path(self) -> str:
         return os.path.join(self.reviews_dir, "consolidated.md")
 
