@@ -30,6 +30,9 @@ class ScopeRequest(NamedTuple):
     max_chars: int
     #: ``review.scope.exclude``, beside the patterns the diff leaves out.
     exclude: Sequence[str] = ()
+    #: The ``review.exclude`` in force without the project's: what else is never searched. None
+    #: takes every pattern the diff leaves out.
+    trusted: Optional[Sequence[str]] = None
 
 
 def create_snapshot(
@@ -623,8 +626,11 @@ def _freeze_scope(
     """Freeze what uses the changed contracts, or why it could not be told, in ``review-scope.json``.
 
     The before side is the one the diff was taken from: the previous round's
-    tree, else the base commit.
+    tree, else the base commit. What only the project's ``review.exclude``
+    withholds from the diff is searched all the same, and named.
     """
+    withheld = list(meta["exclude_patterns"])
+    trusted = withheld if scope.trusted is None else list(scope.trusted)
     try:
         found = review_scope.compute(
             root,
@@ -632,8 +638,9 @@ def _freeze_scope(
             frozen_tree,
             diff,
             reviewed,
-            [*meta["exclude_patterns"], *scope.exclude],
+            [*trusted, *scope.exclude],
             workspace.relative(workspace.dir).split("/", 1)[0],
+            [pattern for pattern in withheld if pattern not in trusted],
         )
         frozen = review_scope.adopt(found, meta, scope.max_chars, scope.max_chars)
     except Exception as exc:  # a round without its callers scope says so; it is still a round

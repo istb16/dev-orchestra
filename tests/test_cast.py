@@ -9,6 +9,7 @@ configuration).
 from __future__ import annotations
 
 import ast
+import copy
 import hashlib
 import json
 import os
@@ -434,6 +435,17 @@ class TestKinds(CastCase):
         (seat,) = self.seats(found, "fix_check")
         self.assertEqual((seat["provider"], seat["from"]), ("mock", "reviewers[0]"))
         self.assertEqual([entry["stage"] for entry in found.replaced], ["fix_check"])
+        # The entry says it is borrowed, and the check's record takes its source from that.
+        self.assertEqual(seat["borrowed_from"], "review")
+        self.assertEqual(cast_mod.shape_problems(found.cast), [])
+        self.assertEqual(fix_check.seat_of(found.cast)[1], fix_check.FROM_REVIEW)
+
+    def test_a_fix_checker_of_its_own_is_not_borrowed(self):
+        """Even one on the vendor and model the correctness seat has."""
+        found = self.resolve(self.reviewing())
+        (seat,) = self.seats(found, "fix_check")
+        self.assertNotIn("borrowed_from", seat)
+        self.assertEqual(fix_check.seat_of(found.cast)[1], fix_check.FROM_CAST)
 
 
 class TestTwoVendors(CastCase):
@@ -621,6 +633,57 @@ class TestGlobalOnlyKeys(CliCase):
         self.assertIn("warning: providers: [] is set in the project config", err)
         self.assertIn(cast_mod.allowlist_text(["mock"]), out)
 
+    #: The global ``review`` the project files below meet.
+    REVIEW: ClassVar[Dict[str, Any]] = {
+        "design": {"max_iterations": 2},
+        "scope": {"max_chars": 1234, "exclude": ["global/*"]},
+    }
+
+    def test_a_project_review_scope_is_ignored(self):
+        """F7: neither key, nor a block that would replace them; the keys beside them survive."""
+        self.configure(review=copy.deepcopy(self.REVIEW))
+        project_file = os.path.join(self.project, ".dev-orchestra.yaml")
+        cases: List[Tuple[Any, List[str]]] = [
+            ({"max_chars": 1}, ["review.scope.max_chars"]),
+            ({"exclude": ["src/*"]}, ["review.scope.exclude"]),
+            ({"max_chars": 1, "exclude": []}, ["review.scope.max_chars", "review.scope.exclude"]),
+            ([], ["review.scope"]),
+            ("none", ["review.scope"]),
+            (False, ["review.scope"]),
+        ]
+        for scope, ignored in cases:
+            with self.subTest(scope=scope):
+                written: Dict[str, Any] = {"review": {"scope": scope, "exclude": ["mine/*"]}}
+                config_mod.write_config_file(project_file, written, "project")
+                loaded = config_mod.load(self.project, validate_result=False)
+                self.assertEqual(loaded.scope_settings(), self.REVIEW["scope"])
+                self.assertEqual(loaded.review_settings()["exclude"], ["mine/*"])
+                self.assertEqual([entry.key for entry in project_ignored(loaded)], ignored)
+                warnings = project_ignored_warnings(loaded)
+                for key in ignored:
+                    self.assertTrue(any(line.startswith(key + ":") for line in warnings), warnings)
+                # What is merged is a copy: the layer as it was read is left alone.
+                before = copy.deepcopy(written)
+                kept = config_trust.without_ignored(written)
+                self.assertEqual(written, before)
+                self.assertEqual(kept["review"]["exclude"], ["mine/*"])
+
+    def test_a_project_review_that_is_no_mapping_is_left_out_whole(self):
+        """F6: ``review: []`` would replace the global ``review``, its ``scope`` with it."""
+        self.configure(review=copy.deepcopy(self.REVIEW))
+        project_file = os.path.join(self.project, ".dev-orchestra.yaml")
+        for value in ([], False, "none"):
+            with self.subTest(value=value):
+                config_mod.write_config_file(project_file, {"review": value}, "project")
+                loaded = config_mod.load(self.project, validate_result=False)
+                self.assertEqual(loaded.scope_settings(), self.REVIEW["scope"])
+                self.assertEqual([entry.key for entry in project_ignored(loaded)], ["review"])
+                (line,) = [w for w in project_ignored_warnings(loaded) if w.startswith("review:")]
+                self.assertIn("review.scope", line)
+                self.assertIn("review.scope", global_only_write("review", value))
+        self.assertEqual(config_trust.ignored({"review": None}), [])
+        self.assertEqual(config_trust.ignored({"review": {"scope": None}}), [])
+
 
 class TestProvidersValidation(unittest.TestCase):
     """F27: ``providers`` in a configuration, as ``validate`` reads it."""
@@ -651,6 +714,40 @@ class TestProvidersValidation(unittest.TestCase):
             with self.subTest(block=block):
                 self.assertEqual(self.problems(block), expected)
         self.assertEqual(self.problems(None), [])
+
+
+class TestReviewScopeValidation(unittest.TestCase):
+    """F7: ``review.scope`` in a configuration, as ``validate`` reads it."""
+
+    def problems(self, scope: Any) -> List[str]:
+        data = config_mod.default_config()
+        data["review"]["scope"] = scope
+        return [p for p in config_mod.validate(data) if "review.scope" in p]
+
+    def test_each_shape(self):
+        size, globs = "review.scope.max_chars", "review.scope.exclude"
+        for scope, named in (
+            (None, None),
+            ({}, None),
+            ({"max_chars": 1, "exclude": []}, None),
+            ({"max_chars": None, "exclude": None}, None),
+            ([], "review.scope: must be a mapping"),
+            ("none", "review.scope: must be a mapping"),
+            ({"max_chars": 0}, size),
+            ({"max_chars": -1}, size),
+            ({"max_chars": "many"}, size),
+            ({"max_chars": True}, size),
+            ({"exclude": "src/*"}, globs),
+            ({"exclude": {"src": True}}, globs),
+            ({"exclude": ["src/*", 3]}, globs),
+        ):
+            with self.subTest(scope=scope):
+                found = self.problems(scope)
+                if named is None:
+                    self.assertEqual(found, [])
+                else:
+                    self.assertEqual(len(found), 1, found)
+                    self.assertIn(named, found[0])
 
 
 class TestStructuredRefusals(CastCase):

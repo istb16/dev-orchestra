@@ -24,7 +24,7 @@ from test_stages_build import BuildCase, _Spawned
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import cast as cast_mod
-from orchestra import execution_tree, home_state, review_scope, stages_review, worker
+from orchestra import execution_tree, home_state, review, review_scope, stages_review, worker
 from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
@@ -245,6 +245,41 @@ class TestScopeBlock(ReviewCase):
         for prompt in prompts:
             self.assertIn(path, prompt)
             self.assertNotIn("src/use.py:5", prompt)
+
+    def test_a_round_near_the_context_limit_cuts_the_scope_and_not_the_file(self):
+        """What is left of ``review.context.max_chars`` is the block's budget; the event records the cut."""
+        self.change("src/lib.py", "def save(data, kind):\n    return data\n")
+        review.create_snapshot(self.workspace())
+        change = review.snapshot_chars(self.workspace())
+        left = 60
+        self.configure(
+            tests={"commands": list(self.COMMANDS)},
+            review={"design": {"max_iterations": 2}, "context": {"max_chars": change + left}},
+        )
+        frozen: List[str] = []
+        real_round = stages_review.run_round
+
+        def run_round(*args: Any, **kwargs: Any) -> Any:
+            frozen.append(ws.read_text(self.workspace().scope_path))
+            return real_round(*args, **kwargs)
+
+        with mock.patch.object(stages_review, "run_round", run_round):
+            prompts = self.prompts_of_a_round(0)
+        self.assertEqual(frozen, [ws.read_text(self.workspace().scope_path)], "the round rewrote the file")
+        held = ws.read_json(self.workspace().scope_path, {}) or {}
+        self.assertTrue(held["entries"])
+        line = review_scope.POINTER_LINE % (len(held["changed"]), len(held["entries"]))
+        for prompt in prompts:
+            self.assertIn(line, prompt)
+            self.assertNotIn("### src/use.py", prompt)
+        recorded = self.events("review")[-1]["callers_scope"]
+        self.assertEqual(
+            (recorded["status"], recorded["budget_chars"], recorded["used_chars"]), ("ok", left, len(line))
+        )
+        self.assertEqual(
+            sorted(entry["site"] for entry in recorded["cut"]),
+            sorted(entry["site"] for entry in held["entries"]),
+        )
 
     def test_run_round_shared(self):
         """``review`` runs its round through ``run_round``, in the workspace's own tree."""

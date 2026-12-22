@@ -170,8 +170,8 @@ LOG = "drive.log"
 #: What a recorded scope stop is said with.
 SCOPE_STOP_NOTE = "a scope stop is recorded (%s): show the human, then stop clear"
 
-#: What a recorded fix stop is said with: its report, as ``drive status`` shows it too.
-FIX_STOP_NOTE = "the fix check needs the human (%s): show them %s, then stop clear"
+#: What a recorded fix stop is said with, here as in every other command.
+FIX_STOP_NOTE = stop_kinds.FIX_STOP_NOTE
 
 #: ``drive status``'s states.
 RUNNING = "running"
@@ -197,13 +197,12 @@ def stop(code: int, detail: str = "") -> Stop:
 
 
 def fix_stop(state: Mapping[str, Any]) -> Optional[Stop]:
-    """The stop a workflow's ``fix_stop`` is, named by its kind (``stop_kinds.WORKFLOW_STOP_KINDS``)."""
-    found = state.get("fix_stop")
-    if not isinstance(found, Mapping):
+    """The stop a workflow's ``fix_stop`` is, named by its kind (``stop_kinds.read_fix_stop``)."""
+    found = stop_kinds.read_fix_stop(state)
+    if found is None:
         return None
-    kind = found.get("kind")
-    name = str(kind) if kind in stop_kinds.WORKFLOW_STOP_KINDS else EXITS[EXIT_SCOPE_STOP]
-    return Stop(name, EXIT_SCOPE_STOP, FIX_STOP_NOTE % (name, found.get("report")))
+    name = found.kind if found.kind != stop_kinds.UNKNOWN else EXITS[EXIT_SCOPE_STOP]
+    return Stop(name, EXIT_SCOPE_STOP, found.note)
 
 
 class Pick(NamedTuple):

@@ -73,6 +73,17 @@ class Concreteness(unittest.TestCase):
         """A plan has no code yet to give a wrong result."""
         self.assert_kept(ruled(block(), DESIGN))
 
+    def test_both_fields_survive_a_merge(self):
+        """Two reviewers on one problem: the merged finding and each kept report hold what was written."""
+        text = block("f([])", "it returns None")
+        findings = [*parse_findings(block(), "a-tests"), *parse_findings(text, "b-tests")]
+        merged = review_consolidation.consolidate_findings(findings)
+        self.assertEqual(len(merged), 1)
+        reports = {report["reviewer"]: report for report in merged[0]["merged_reports"]}
+        for kept in (merged[0], reports["b-tests"]):
+            self.assertEqual((kept["failing_input"], kept["wrong_result"]), ("f([])", "it returns None"))
+        self.assertNotIn("failing_input", reports["a-tests"])
+
     def test_the_code_template_asks_for_both(self):
         for line in ("- Failing input: <", "- Wrong result: <", "With Category: tests, both of these too"):
             with self.subTest(line=line):

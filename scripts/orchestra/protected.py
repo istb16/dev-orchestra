@@ -24,6 +24,10 @@ runner configs, ``**/fixtures/**`` and the repository files ``tests.commands``
 names. They are **not** protected -- they are ordinary code a role is asked to
 change (T2's decision) -- and the list is read only for ``drive``'s
 ``test-infra`` stop.
+
+:data:`SECRET_GLOBS` is apart from both: a path that looks like it holds a
+secret may be changed, but its content is never put in a prompt
+(:func:`is_secret`).
 """
 
 from __future__ import annotations
@@ -35,6 +39,30 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from . import instructions, push_guard
 from . import workspace as ws
 from .config import LoadedConfig
+from .review_common import withholds
+
+#: Paths whose content is never sent to a role: the callers scope and the fix check read this list.
+SECRET_GLOBS: Tuple[str, ...] = (
+    ".env",
+    ".env.*",
+    "**/.env",
+    "**/.env.*",
+    "*.pem",
+    "*.key",
+    "**/id_*",
+    "*credentials*",
+    "*.p12",
+    "*.pfx",
+    "**/.npmrc",
+    "**/.netrc",
+    "*.tfvars",
+    "*.keystore",
+    "*secret*",
+    "*token*",
+)
+
+#: :data:`SECRET_GLOBS` as ``withholds`` reads them: the base name alone, at any depth.
+_SECRET_NAMES = tuple(dict.fromkeys(p[3:] if p.startswith("**/") else p for p in SECRET_GLOBS))
 
 #: Directories at the top of a work tree whose whole content is protected.
 PROTECTED_DIRS: Tuple[str, ...] = (".claude", ".codex", ".husky", ".githooks")
@@ -79,6 +107,11 @@ TEST_INFRA: Tuple[str, ...] = (*TEST_INFRA_NAMES, *TEST_INFRA_GLOBS, "**/%s/**" 
 
 def _fold(path: str) -> str:
     return path.replace("\\", "/").casefold()
+
+
+def is_secret(path: str) -> bool:
+    """Whether ``path`` looks like it holds a secret; case is ignored, as a file system may."""
+    return bool(withholds(path.lower(), _SECRET_NAMES))
 
 
 def frozen_sources(workspace: ws.Workspace) -> List[str]:

@@ -38,6 +38,7 @@ from . import (
     home_state,
     instructions,
     interventions,
+    pipeline,
     records,
     stage_gate,
     stop_kinds,
@@ -138,11 +139,13 @@ def report(ctx: Context) -> Dict[str, Any]:
         if cast is None
         else {
             stage: [cast_mod.seat_label(seat) for seat in cast_mod.seats(cast, stage)]
-            for stage in cast_mod.STAGES
+            for stage in cast_mod.stages_of(cast)
         },
         "cast_problem": cast_problem or None,
         "diversity_notes": cast_mod.diversity_notes(cast, workspace) if cast is not None else [],
-        "fallback_allow": cast_mod.fallback_allow(loaded),
+        "fallback_allow": cast_mod.fallback_allow(
+            loaded, cast_mod.kind_of(cast) if cast is not None else pipeline.TASK
+        ),
         "done": _done(state),
         "questions": {
             "state": info["state"],
@@ -329,11 +332,10 @@ def interrupted(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
 
 
 def _fix_stop_cleared(state: Dict[str, Any]) -> bool:
-    """Whether the last ``stop clear`` lifted one of ``stop_kinds.WORKFLOW_STOP_KINDS``."""
+    """Whether the last ``stop clear`` lifted a fix stop, whatever its record held."""
     for event in reversed(state.get("events") or []):
         if isinstance(event, dict) and event.get("stage") == "stop_clear":
-            found = event.get("fix_stop")
-            return isinstance(found, dict) and found.get("kind") in stop_kinds.WORKFLOW_STOP_KINDS
+            return stop_kinds.read_fix_stop(event) is not None
     return False
 
 
@@ -496,10 +498,9 @@ def _fix_check_lines(data: Dict[str, Any]) -> List[str]:
         lines.append("fix check: round %s, %s" % (check.get("round"), plain(str(check.get("status")))))
         if check.get("tree_matches") is False:
             lines.append(fix_check.ANOTHER_TREE)
-    stop = data.get("fix_stop")
-    if isinstance(stop, dict):
-        kind, shown = plain(str(stop.get("kind"))), plain(str(stop.get("report")))
-        lines.append("FIX STOP: %s -- show the human %s" % (kind, shown))
+    stop = stop_kinds.read_fix_stop(data)
+    if stop is not None:
+        lines.append("FIX STOP: %s" % plain(stop.note))
     return lines
 
 

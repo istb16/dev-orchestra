@@ -288,7 +288,7 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
                 "cast": workspace.relative(cast_mod.cast_path(workspace)),
                 "digests": digests,
                 "warnings": list(resolution.warnings),
-                "seats": {stage: cast_mod.seats(cast, stage) for stage in cast_mod.STAGES},
+                "seats": {stage: cast_mod.seats(cast, stage) for stage in cast_mod.stages_of(cast)},
                 "task": link,
                 "fallback_allow": cast_mod.fallback_allow(loaded),
                 "replaced": replaced,
@@ -298,7 +298,7 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
     out("started workflow %s" % workspace.workflow)
     out("  task: %s (%s)" % (task, link["kind"]))
     out("  cast: %s" % workspace.relative(cast_mod.cast_path(workspace)))
-    for stage in cast_mod.STAGES:
+    for stage in cast_mod.stages_of(cast):
         labels = ", ".join(cast_mod.seat_label(seat) for seat in cast_mod.seats(cast, stage))
         out("  %-13s %s" % (stage, labels))
     for entry in replaced:
@@ -1211,11 +1211,12 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
         if row.cast is None:
             return None
         cast = cast_mod.load(ctx.workspace, _store(ctx))
-        allow = cast_mod.fallback_allow(ctx.loaded)
+        allow = cast_mod.fallback_allow(ctx.loaded, cast_mod.kind_of(cast))
         chains = [
             1 + len(fallback_mod.candidates(seat, allow)) for seat in cast_mod.seats(cast, row.cast)
         ] or [1]
-        if row.cast in cast_mod.PERSPECTIVES and not ctx.loaded.review_settings().get("parallel", True):
+        reviewing = row.cast in cast_mod.perspectives_of(cast)
+        if reviewing and not ctx.loaded.review_settings().get("parallel", True):
             runs = sum(chains)
         else:
             runs = max(chains)

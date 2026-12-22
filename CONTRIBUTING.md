@@ -81,7 +81,8 @@ than in this one:
   gives each the callers scope: the sites that name what the change edited,
   found with `git grep` and frozen in `reviews/review-scope.json`.
   `review.scope.max_chars` caps it (what is left out is named as cut) and
-  `review.scope.exclude` leaves paths out; both are global only.
+  `review.scope.exclude` leaves paths out; both are global only. A path only
+  the project's `review.exclude` names is searched, and named to the reviewers.
 - `fix` ends with the fix check: the `fix_check` seat of `cast.json` reads the
   applied change in your tree and answers for each finding. Its record is
   `execution/fix/r<N>/fix-check.json`, its budget `budgets.fix_check` (3). When

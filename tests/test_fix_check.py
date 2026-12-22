@@ -10,11 +10,12 @@ import contextlib
 import io
 import json
 import os
+import types
 import unittest
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 from unittest import mock
 
-from helpers import TEST_WORKFLOW, run_cli
+from helpers import TEST_WORKFLOW, mock_writing, run_cli
 from test_fallback import OTHER, THIRD, install_thirdmock, runs_of, script, script_left
 from test_fix_handoff import SECRET, HandoffCase
 from test_review_pipeline2 import FIXED, PipelineCase, recorded_prompts
@@ -28,6 +29,7 @@ from orchestra import (
     handoffs,
     home_state,
     interventions,
+    metrics,
     stage_context,
     stages_build,
 )
@@ -171,6 +173,43 @@ class View(CheckCase):
         self.assertNotIn("typed by the user meanwhile", prompt)
         self.assertEqual((self.record() or {})["inputs"]["applied"], ["lib.py"])
 
+    def test_applied_secrets_not_sent(self):
+        """The applied diff is redacted, and a secret-named file is a diffstat only."""
+        self.accepted(triage_scope=["lib.py", "config.yml", "credentials.txt"])
+        hidden = "no-pattern-knows-this-line"
+        self.edits(
+            "fixer",
+            files={"lib.py": "RETRIES = 5\n", "config.yml": SECRET, "credentials.txt": hidden + "\n"},
+        )
+        with recorded_prompts() as found:
+            code, out, err = self.fix()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.text("config.yml"), SECRET)
+        (prompt,) = found.of("fix_checker")
+        self.assertIn("+RETRIES = 5", prompt)
+        self.assertIn("+api_key: [redacted]", prompt)
+        self.assertIn("- `credentials.txt` (+1 -0)", prompt)
+        for secret in ("abcdefghijklmnop1234", hidden):
+            with self.subTest(secret=secret):
+                self.assertNotIn(secret, prompt)
+        self.assertEqual((self.record() or {})["inputs"]["protected_diffstat_only"], ["credentials.txt"])
+
+    def test_failing_input_and_wrong_result_reach_fixer_and_checker(self):
+        asked: Dict[str, Any] = {
+            "failing_input": "retry([]) with no items",
+            "wrong_result": "it raises IndexError",
+        }
+        self.accepted(category="tests", **asked)
+        self.retries(5)
+        with recorded_prompts() as found:
+            code, out, err = self.fix()
+        self.assertEqual(code, 0, out + err)
+        for role in ("fixer", "fix_checker"):
+            (prompt,) = found.of(role)
+            for text in ("Failing input", "Wrong result", *asked.values()):
+                with self.subTest(role=role, text=text):
+                    self.assertIn(text, prompt)
+
 
 class Statuses(CheckCase):
     """Two vendors for the check: ``othermock`` sits it, ``thirdmock`` is its one fallback."""
@@ -264,9 +303,19 @@ class Status(Statuses):
         self.assertNotIn("fix_stop", self.state())
         self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "partial-apply")
         self.assertEqual(self.checks(), [])
+        self.assertEqual([event["status"] for event in self.events("fix_check")], ["skipped"])
+
+    def test_no_diff_stops_unreviewed_fix(self):
+        """git cannot compare the trees: no run is made, and the human is asked."""
+        self.accepted()
+        with mock.patch.object(fix_check, "applied_diff", return_value=None):
+            found = self.assert_unreviewed(1, "failed", fix_check.NO_DIFF)
+        self.assertEqual((found["attempts"], self.checks()), ([], []))
 
 
-class Conflicts(CheckCase):
+class DeferredCase(CheckCase):
+    """A check that is not made at once: what it leaves, and the ``test`` that makes it."""
+
     @contextlib.contextmanager
     def checks_at_each_command(self) -> Iterator[List[int]]:
         """How many checks had run when ``test`` ran each of its commands."""
@@ -280,14 +329,19 @@ class Conflicts(CheckCase):
         with mock.patch.object(execution, "execute", execute):
             yield found
 
-    def conflicted(self, number: int) -> None:
-        """A fix that conflicts with the user's edit (exit 7), then the user's resolution."""
+    @contextlib.contextmanager
+    def conflicting(self, number: int, **outside: str) -> Iterator[None]:
+        """The fixer of round ``number`` and the user both edit ``lib.py``; ``outside`` is left out."""
         self.another_round(number)
+        files = {"lib.py": "RETRIES = %d5\n" % number, **outside}
         with self.by_place(
-            "fixer",
-            {"fix-r%d" % number: {"files": {"lib.py": "RETRIES = %d5\n" % number}}},
-            main={"lib.py": "RETRIES = %d2\n" % number},
+            "fixer", {"fix-r%d" % number: {"files": files}}, main={"lib.py": "RETRIES = %d2\n" % number}
         ):
+            yield
+
+    def conflicted(self, number: int, **outside: str) -> None:
+        """A fix that conflicts with the user's edit (exit 7), then the user's resolution."""
+        with self.conflicting(number, **outside):
             code, out, err = self.fix()
         self.assertEqual(code, 7, out + err)
         found = self.record(number) or {}
@@ -295,18 +349,31 @@ class Conflicts(CheckCase):
         self.assertNotIn("fix_stop", self.state())
         self.write("lib.py", "RETRIES = %d9\n" % number)
 
-    def tests_run(self) -> int:
+    def count_test_runs(self) -> int:
         return len(self.events("test")) + len(self.events("re-test"))
 
+    def counted(self) -> Dict[str, int]:
+        """The task's fix checks, as ``report metrics`` counts them."""
+        group: Any = [types.SimpleNamespace(state=self.state())]
+        return metrics.fix_checks(group)
+
+
+class Conflicts(DeferredCase):
     def test_conflicts_checked_at_test(self):
         self.conflicted(1)
         self.assertEqual(self.checks(), [])
+        # Deferred, and shown so: never as a check that went well.
+        self.assertEqual(self.events("fix_check")[-1]["status"], "pending")
+        self.assertIn("fix_check (pending)", run_cli("status")[1])
+        self.assertEqual(self.counted(), {"pending": 1})
+        self.assertIn("has not been checked", self.refused_untouched(2, "accept", "--note", NOTE))
         with self.checks_at_each_command() as seen:
             code, out, err = run_cli("test")
         self.assertEqual(code, 0, out + err)
         self.assertEqual(seen, [1] * len(self.COMMANDS), "a command ran before the check")
         self.assertEqual(len(self.checks()), 1)
-        self.assertEqual(((self.record(1) or {})["status"], self.tests_run()), ("ok", 1))
+        self.assertEqual(((self.record(1) or {})["status"], self.count_test_runs()), ("ok", 1))
+        self.assertEqual(self.counted(), {"ok": 1, "pending": 1})
 
         self.conflicted(2)
         self.reply("fix_checker", answer("not-fixed"))
@@ -314,8 +381,114 @@ class Conflicts(CheckCase):
             code, out, err = run_cli("test")
         self.assertEqual(code, 10, out + err)
         self.assertEqual(seen, [], "a command ran on a fix the check stopped")
-        self.assertEqual((len(self.checks()), self.tests_run()), (2, 1))
+        self.assertEqual((len(self.checks()), self.count_test_runs()), (2, 1))
         self.assert_fix_stop("fix-check", 2)
+
+    def test_conflicts_with_rejected_files_stop_at_test(self):
+        """What the fixer left out is still the human's to see once the conflicts are resolved."""
+        self.conflicted(1, **{"app.py": "print('x')\n"})
+        with self.checks_at_each_command() as seen:
+            code, out, err = run_cli("test")
+        self.assertEqual(code, 10, out + err)
+        self.assertIn("SX1 changed files that were not applied: app.py", err)
+        self.assertEqual((seen, self.count_test_runs()), ([], 0))
+        self.assertEqual(self.text("app.py"), "print('app')\n")
+        self.assert_fix_stop("fix-check", 1)
+
+
+class Interrupted(DeferredCase):
+    """A check cut short is owed until it is made."""
+
+    def test_an_interrupted_check_runs_at_test(self):
+        self.accepted()
+        self.retries(5)
+        with (
+            mock.patch.object(fix_check, "_launch", side_effect=KeyboardInterrupt),
+            contextlib.suppress(KeyboardInterrupt),
+        ):
+            self.fix()
+        self.assertEqual(self.text("lib.py"), "RETRIES = 5\n")
+        self.assertEqual((self.events("fix_check"), self.checks()), ([], []))
+        owed = fix_check.pending(self.workspace()) or {}
+        self.assertEqual((owed.get("stage"), owed.get("check_owed")), ("review_fixer", True))
+        self.assertIn("has not been checked", self.refused_untouched(2, "accept", "--note", NOTE))
+        with self.checks_at_each_command() as seen:
+            code, out, err = run_cli("test")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(seen, [1] * len(self.COMMANDS))
+        self.assertEqual((self.record() or {})["status"], "ok")
+        self.assertIsNone(fix_check.pending(self.workspace()))
+
+    def test_a_fix_of_an_older_workflow_owes_none(self):
+        """Its event has no ``check_owed``: only conflicts noted after it make it owe a check."""
+        workspace = self.workspace()
+        workspace.record_event("review_fixer", "ok", {"iteration": 1, "changed": ["lib.py"]})
+        self.assertIsNone(fix_check.pending(workspace))
+        workspace.record_event("fix_check", "ok", {"iteration": 1, "check": "conflicts"})
+        self.assertIsNotNone(fix_check.pending(workspace))
+        workspace.record_event("fix_check", "ok", {"iteration": 1, "check": "ok"})
+        self.assertIsNone(fix_check.pending(workspace))
+
+
+class Json(DeferredCase):
+    """``--json``: one document on stdout, whatever the check found."""
+
+    def fix_json(self, expected: int) -> "tuple[Dict[str, Any], str]":
+        with mock_writing():
+            code, out, err = run_cli("--json", "fix")
+        self.assertEqual(code, expected, out + err)
+        return json.loads(out), err
+
+    def test_fix_json_ok_stop_and_conflicts(self):
+        with self.subTest(outcome="ok"):
+            self.another_round(1)
+            self.retries(11)
+            shown, _err = self.fix_json(0)
+            self.assertEqual((shown["stage"], shown["fix_check"]["status"]), ("review_fixer", "ok"))
+            self.assertIsNone(shown["fix_check"]["stop"])
+        with self.subTest(outcome="stop"):
+            self.another_round(2)
+            self.retries(12)
+            reply = self.reply("fix_checker", answer("not-fixed"))
+            shown, err = self.fix_json(10)
+            self.assertEqual((shown["fix_check"]["status"], shown["fix_check"]["stop"]), ("ok", "fix-check"))
+            self.assertIn("F1 not-fixed", err)
+            self.assert_fix_stop("fix-check", 2)
+            self.lift()
+            os.remove(reply)
+        with self.subTest(outcome="conflicts"):
+            with self.conflicting(3):
+                shown, err = self.fix_json(7)
+            self.assertEqual(shown["fix_check"]["status"], "conflicts")
+            self.assertEqual(shown["conflicts"], ["lib.py"])
+            self.assertIn("the fix check waits for them", err)
+        self.assertEqual(len(self.checks()), 2)
+
+    def test_test_json_with_a_pending_check(self):
+        self.conflicted(1)
+        code, out, err = run_cli("--json", "test")
+        self.assertEqual(code, 0, out + err)
+        shown = json.loads(out)
+        self.assertEqual((shown["stage"], shown["status"]), ("re-test", "ok"))
+        self.assertEqual(len(self.checks()), 1)
+
+
+class RemovedByHand(CheckCase):
+    def test_a_stop_removed_by_hand_still_holds(self):
+        """The home pins the stop: taking its key out of ``state.json`` does not lift it."""
+        self.accepted()
+        self.retries(5)
+        self.reply("fix_checker", answer("not-fixed"))
+        self.assertEqual(self.fix()[0], 10)
+        state = self.state()
+        del state["fix_stop"]
+        self.workspace().write_state(state)
+        self.assertIn("stop clear --note", self.refused_untouched(2, "test"))
+        self.lift()
+        self.assertNotIn("fix_stop", home_state.gate_digests(self.store, TEST_WORKFLOW))
+        self.assertIs(self.events("stop_clear")[-1]["fix_stop"]["removed_by_hand"], True)
+        code, out, err = run_cli("test")
+        self.assertEqual(code, 0, out + err)
 
 
 class ToTheHuman(CheckCase):
@@ -501,18 +674,45 @@ class Parse(unittest.TestCase):
                 self.assertEqual(found.verdicts, [{"finding": "F1", "answer": "fixed", "why": "done"}])
 
     def test_verdicts_come_in_the_order_asked(self):
-        found = fix_check.parse("- SX1: fixed -- b\n- F1: regressed -- a\n", ["F1", "SX1"])
+        text = "- SX1: fixed -- b\n- F1: regressed -- a\n\n## New problems\nNO_FINDINGS\n"
+        found = fix_check.parse(text, ["F1", "SX1"])
         self.assertEqual([v["finding"] for v in found.verdicts], ["F1", "SX1"])
+
+    def test_the_new_problems_heading_in_other_forms(self):
+        """Any level, or bold: the high finding under it is read, whichever it is."""
+        for heading in (
+            "# New problems",
+            "### New problems",
+            "## New Problems:",
+            "**New problems**",
+            "**New problems:**",
+            "## **New problems**",
+        ):
+            with self.subTest(heading=heading):
+                found = fix_check.parse("- F1: fixed -- a\n\n%s\n%s" % (heading, FINDING), ["F1"])
+                self.assertEqual(found.problem, "")
+                self.assertEqual([f["severity"] for f in found.new_findings], ["high"])
+        for none in ("none", "- None.", "NO_FINDINGS"):
+            with self.subTest(none=none):
+                found = fix_check.parse("- F1: fixed -- a\n\n## New problems\n%s\n" % none, ["F1"])
+                self.assertEqual((found.problem, found.new_findings), ("", []))
 
     def test_what_cannot_be_read(self):
         prose = "The change looks mostly right, although the retry loop reads oddly now.\n"
+        both = "- F1: fixed -- a\n- F2: fixed -- b\n"
+        clean = "\n## New problems\nNO_FINDINGS\n"
         for name, text in (
             ("empty", ""),
-            ("an id missing", "- F1: fixed -- a\n"),
-            ("an id twice", "- F1: fixed -- a\n- F1: regressed -- b\n- F2: fixed -- c\n"),
-            ("another id", "- F1: fixed -- a\n- F2: fixed -- b\n- F3: fixed -- c\n"),
-            ("another word", "- F1: fixed -- a\n- F2: probably -- b\n"),
-            ("prose for problems", "- F1: fixed -- a\n- F2: fixed -- b\n\n## New problems\n" + prose),
+            ("an id missing", "- F1: fixed -- a\n" + clean),
+            ("an id twice", "- F1: fixed -- a\n- F1: regressed -- b\n- F2: fixed -- c\n" + clean),
+            ("another id", both + "- F3: fixed -- c\n" + clean),
+            ("another word", "- F1: fixed -- a\n- F2: probably -- b\n" + clean),
+            ("prose for problems", both + "\n## New problems\n" + prose),
+            ("no heading", both),
+            ("no heading, and a high finding", both + "\n" + FINDING),
+            ("another heading, and a high finding", both + "\n## Issues introduced\n" + FINDING),
+            ("nothing under the heading", both + "\n## New problems\n"),
+            ("blank lines under the heading", both + "\n## New problems\n\n  \n"),
         ):
             with self.subTest(name=name):
                 found = fix_check.parse(text, ["F1", "F2"])

@@ -265,10 +265,10 @@ class Chain:
         return found
 
 
-def seat_name(stage: str, seat: Mapping[str, Any]) -> str:
+def seat_name(cast: Mapping[str, Any], stage: str, seat: Mapping[str, Any]) -> str:
     """The ``seat`` of a ``fallbacks.jsonl`` line: the perspective's name, else the stage's role."""
     name = seat.get("perspective") or seat.get("name")
-    return str(name) if name else str(cast_mod.STAGES.get(stage, stage))
+    return str(name) if name else str(cast_mod.stages_of(cast).get(stage, stage))
 
 
 def _last_writer(workspace: ws.Workspace, writer: str) -> Optional[str]:
@@ -329,7 +329,7 @@ def record(
 ) -> Dict[str, Any]:
     """Write ``switch`` as one ``fallbacks.jsonl`` line (``records.fallback``), its diversity worked out
     (``switched``: :func:`diversity`'s)."""
-    name = seat_name(stage, switch.from_seat)
+    name = seat_name(cast, stage, switch.from_seat)
     to_provider = str(switch.to_seat.get("provider") or "")
     return records.fallback(
         workspace,
@@ -385,7 +385,7 @@ class ReviewerFallbacks:
         def step(run: Any) -> Optional[Tuple[Dict[str, Any], str]]:
             action = chain.ran(str(run.failure_class or ""), str(run.error or ""))
             if action == SWITCH:
-                name = seat_name(self.stage, reviewer)
+                name = seat_name(self.cast, self.stage, reviewer)
                 with self._lock:
                     self.switched.pop(name, None)
                     record(

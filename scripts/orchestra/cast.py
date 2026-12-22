@@ -82,10 +82,11 @@ TEST_COMMANDS_FILE = "test-commands.json"
 #: The seat sources :func:`load` runs; T2 writes nothing else.
 ACCEPTED_SOURCES: Tuple[str, ...] = ("default",)
 
-#: Each stage and the role that sits in it, in pipeline order (``pipeline.TABLE``).
+#: Each stage of a **task** and the role that sits in it, in pipeline order (``pipeline.TABLE``).
+#: Whoever holds a cast asks :func:`stages_of` or :func:`role_of` instead: another kind has others.
 STAGES: Mapping[str, str] = pipeline.CAST_ROLES
 
-#: The perspectives of each reviewing stage of a task, in run order.
+#: The perspectives of each reviewing stage of a **task**, in run order (:func:`perspectives_of`).
 PERSPECTIVES: Mapping[str, Tuple[str, ...]] = pipeline.KIND_STAGES[pipeline.TASK].perspectives
 
 #: The stage whose seat a reviewing stage's correctness seat must differ from.
@@ -524,8 +525,11 @@ def resolve(
         picker = _Picker(allowed, probe, skipped, why)
         checker = picker.take(0) if picker.seats else correctness[0]
         pairs.append(("fix_check", role, allowed[0] if allowed else correctness[1], checker))
-        stages["fix_check"] = _stage(role, [_seat_entry(checker, None)])
-    allow = fallback_allow(loaded)
+        entry = _seat_entry(checker, None)
+        if not picker.seats:
+            entry["borrowed_from"] = "review"
+        stages["fix_check"] = _stage(role, [entry])
+    allow = fallback_allow(loaded, kind)
     #: Every vendor the configured cast itself sends code to.
     configured_vendors = {want.provider for _, _, want, _ in pairs}
     replaced: List[Dict[str, Any]] = []
@@ -570,10 +574,10 @@ def resolve(
     return Resolution(cast, warnings, problems, tuple(replaced))
 
 
-def fallback_allow(loaded: LoadedConfig) -> List[str]:
+def fallback_allow(loaded: LoadedConfig, kind: str = pipeline.TASK) -> List[str]:
     """The vendors a failed run may be handed to: ``providers.fallback_allow``, global config only.
 
-    Unset, it is every vendor the configuration seats in a role the cast
+    Unset, it is every vendor the configuration seats in a role a cast of ``kind``
     seats (design 8.1), in the order they are first named: a role no stage
     runs (a judge, the orchestrator's) hands no code anywhere, so the vendor
     its built-in default names is not one. A project file's value never
@@ -584,15 +588,16 @@ def fallback_allow(loaded: LoadedConfig) -> List[str]:
     if isinstance(given, list):
         names = [str(name) for name in given if isinstance(name, str) and name]
     else:
-        roles = _cast_roles()
+        roles = _cast_roles(kind)
         seated = config_v2.seats(loaded).seats
         names = [seat.provider for seat in seated if seat.provider and seat.role in roles]
     return list(dict.fromkeys(names))
 
 
-def _cast_roles() -> Set[str]:
-    """Every role a stage of the cast may seat, a borrowed panel's included."""
-    return set(STAGES.values()) | set(BORROWS_FROM.values())
+def _cast_roles(kind: str) -> Set[str]:
+    """Every role a stage of a ``kind`` cast may seat, a borrowed panel's included."""
+    stages = pipeline.KIND_STAGES[kind].stages
+    return set(stages.values()) | {role for stage, role in BORROWS_FROM.items() if stage in stages}
 
 
 def preflight_enabled(loaded: LoadedConfig) -> bool:
@@ -601,10 +606,12 @@ def preflight_enabled(loaded: LoadedConfig) -> bool:
     return not (isinstance(block, dict) and block.get("preflight") is False)
 
 
-def preflight_probe(loaded: LoadedConfig, timeout: int = PREFLIGHT_TIMEOUT) -> PreflightProbe:
-    """A :class:`PreflightProbe` of every provider a stage of the cast could seat."""
+def preflight_probe(
+    loaded: LoadedConfig, timeout: int = PREFLIGHT_TIMEOUT, kind: str = pipeline.TASK
+) -> PreflightProbe:
+    """A :class:`PreflightProbe` of every provider a stage of a ``kind`` cast could seat."""
     view = config_v2.seats(loaded)
-    roles = _cast_roles()
+    roles = _cast_roles(kind)
     return PreflightProbe([seat.provider for seat in view.seats if seat.role in roles], timeout)
 
 
@@ -666,7 +673,7 @@ def diversity_notes(cast: Dict[str, Any], workspace: Optional[ws.Workspace] = No
     left every review seat on the writing seat's vendor (``diversity: lost``).
     """
     notes = []
-    for stage in PERSPECTIVES:
+    for stage in perspectives_of(cast):
         for entry in _perspectives(cast, stage):
             vendor = entry.get("vendor")
             if isinstance(vendor, dict) and vendor.get("diversity") == "lost":
@@ -776,6 +783,31 @@ def kind_of(cast: Mapping[str, Any]) -> str:
     return pipeline.TASK if kind is None else str(kind)
 
 
+def _table_of(cast: Mapping[str, Any]) -> pipeline.KindStages:
+    table = pipeline.KIND_STAGES.get(kind_of(cast))
+    if table is None:
+        raise CastError("unknown kind %r" % kind_of(cast))
+    return table
+
+
+def stages_of(cast: Mapping[str, Any]) -> Mapping[str, str]:
+    """The stages of the cast's kind and the role that sits in each, in pipeline order."""
+    return _table_of(cast).stages
+
+
+def perspectives_of(cast: Mapping[str, Any]) -> Mapping[str, Tuple[str, ...]]:
+    """The reviewing stages of the cast's kind and the perspectives of each, in run order."""
+    return _table_of(cast).perspectives
+
+
+def role_of(cast: Mapping[str, Any], stage: str) -> str:
+    """The role that sits in ``stage`` of the cast; :class:`CastError` for a stage its kind has not."""
+    role = stages_of(cast).get(stage)
+    if role is None:
+        raise CastError("unknown stage %r" % stage)
+    return role
+
+
 def shape_problems(cast: Any) -> List[str]:
     """What is wrong with a cast read from disk, before anything runs from it.
 
@@ -865,9 +897,7 @@ def load_test_commands(workspace: ws.Workspace, store: home_state.Store) -> List
 
 def seats(cast: Dict[str, Any], stage: str) -> List[Dict[str, Any]]:
     """The seats of ``stage`` in run order, from a cast :func:`load` returned."""
-    table = pipeline.KIND_STAGES.get(kind_of(cast))
-    if table is None or stage not in table.stages:
-        raise CastError("unknown stage %r" % stage)
+    role_of(cast, stage)  # refuses a stage the cast's kind has not
     return _perspectives(cast, stage)
 
 

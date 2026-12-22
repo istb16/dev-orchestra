@@ -167,14 +167,31 @@ class RoundResult(NamedTuple):
     skipped: Sequence[Dict[str, Any]]
 
 
-def _callers_scope(ctx: Context, meta: Dict[str, Any], left: Optional[int], delivery: str) -> str:
-    """The callers scope block of the round, cut to ``left`` chars (None: no limit) and frozen as shown."""
+def _callers_scope(
+    ctx: Context, meta: Dict[str, Any], left: Optional[int], delivery: str
+) -> Tuple[str, Dict[str, Any]]:
+    """The callers scope block of the round, cut to ``left`` chars (None: no limit), and its record.
+
+    The snapshot's ``review-scope.json`` is only read: what this round cut
+    of it goes to the round's event (``review_scope.summary``).
+    """
     workspace = ctx.workspace
     max_chars = int(ctx.loaded.scope_settings()["max_chars"])
     budget = max_chars if left is None else min(max_chars, left)
     adopted = review_scope.adopt(ws.read_json(workspace.scope_path, {}), meta, budget, max_chars)
-    ws.write_json(workspace.scope_path, adopted)
-    return review_scope.render(adopted, os.path.abspath(workspace.scope_path) if delivery == "file" else "")
+    text = review_scope.render(adopted, os.path.abspath(workspace.scope_path) if delivery == "file" else "")
+    return text, review_scope.summary(adopted, len(text))
+
+
+def trusted_exclude(loaded: config_mod.LoadedConfig) -> List[str]:
+    """``review.exclude`` as the global config has it, or its default: never the project's.
+
+    The project file can come with the branch under review, and one that
+    excluded a caller it broke would hide it from the callers scope.
+    """
+    section = loaded.global_layer.get("review")
+    found = section.get("exclude") if isinstance(section, dict) else None
+    return [str(p) for p in found] if isinstance(found, list) else list(review.DEFAULT_EXCLUDE)
 
 
 def review_round(ctx: Context, detach: bool = False) -> int:
@@ -209,7 +226,9 @@ def review_round(ctx: Context, detach: bool = False) -> int:
             watched=instructions.watched_paths(loaded),
             recheck=planned.recheck,
             tested=True,
-            scope=review.ScopeRequest(int(scope_settings["max_chars"]), scope_settings["exclude"] or ()),
+            scope=review.ScopeRequest(
+                int(scope_settings["max_chars"]), scope_settings["exclude"] or (), trusted_exclude(loaded)
+            ),
         )
     except review.ReviewError as exc:
         err(str(exc))
@@ -260,7 +279,8 @@ def run_round(
         ):
             err(line)
         return RoundResult(ledger_mod.EXIT_BUDGET_EXHAUSTED, (), {}, ())
-    scope = _callers_scope(ctx, meta, max_chars - budget_chars if max_chars > 0 else None, delivery)
+    left = max_chars - budget_chars if max_chars > 0 else None
+    scope, callers_scope = _callers_scope(ctx, meta, left, delivery)
     reviewers, skipped = panel(cast, meta)
     iteration, lineage = round_info
     max_findings = opt_mod.findings_cap(loaded.optimization_settings(), settings)
@@ -283,7 +303,7 @@ def run_round(
         workspace,
         cast,
         "review",
-        cast_mod.fallback_allow(loaded),
+        cast_mod.fallback_allow(loaded, cast_mod.kind_of(cast)),
         review.render_limits(max_findings),
         ctx.job_id,
     )
@@ -331,6 +351,7 @@ def run_round(
             "skipped": skipped,
             "tested_tree": meta.get("tested_tree"),
             "scope": meta.get("scope"),
+            "callers_scope": callers_scope,
             **fallbacks.fields(),
         },
         token=token,

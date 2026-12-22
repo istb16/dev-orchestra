@@ -2,20 +2,22 @@
 
 ``fix`` runs it on every fix it applied, whatever is left of the review
 rounds: it starts no round and spends no fixer attempt, only
-``budgets.fix_check``. When the fix left conflicts the check waits, and the
-next ``test`` runs it first, over the tree the human resolved
-(:func:`pending`).
+``budgets.fix_check``. The fix's own event says the check is owed
+(``stage_gate.owed_check``) until one is made: when the fix left conflicts, or
+the check was cut short, the next ``test`` runs it first, over the tree as it
+stands then (:func:`pending`), and ``accept`` refuses before that.
 
 **What it is given.** The accepted findings with their triage notes, the diff
 of the applied paths from the tree the fixer started on to the working tree
 as it stands (:func:`applied_diff`: tree to tree, so a new file is in it and
-a user's edit elsewhere is not), and the files the fixer changed outside its
+a user's edit elsewhere is not), redacted, a protected or secret path as a
+diffstat only, and the files the fixer changed outside its
 allowed set, as one high ``SX<N>``. It runs in the user's tree and may read
 any of it.
 
-**What it answers** (:func:`parse`): one verdict per id, then any new problem.
-A reply that lacks a verdict is ``unparsed``: reminded once, then handed to
-the seat's fallbacks (``fallback.py``).
+**What it answers** (:func:`parse`): one verdict per id, then its new problems,
+or a word that there is none. A reply that lacks either is ``unparsed``:
+reminded once, then handed to the seat's fallbacks (``fallback.py``).
 
 **What comes of it.** One record, ``execution/fix/r<N>/fix-check.json``, with
 its report beside it, and one ``fix_check`` event holding the record's
@@ -32,8 +34,12 @@ its report beside it, and one ``fix_check`` event holding the record's
 ``partial-apply`` a rollback failed: the ``partial-apply`` stop      none of its own
 ================  =================================================  ==================
 
-The stop is ``state["fix_stop"]``. It holds this workflow only
-(``stage_gate.fix_stop_refusal``); a scope stop holds the repository.
+The event's own status is ``ok`` or ``failed`` for a check that was made or
+stopped, ``pending`` for ``conflicts`` and ``skipped`` for ``partial-apply``.
+
+The stop is ``state["fix_stop"]``, pinned in the home as a gate record is. It
+holds this workflow only (``stage_gate.fix_stop_refusal``); a scope stop holds
+the repository.
 """
 
 from __future__ import annotations
@@ -46,17 +52,28 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tup
 from . import cast as cast_mod
 from . import config as config_mod
 from . import fallback as fallback_mod
-from . import handoffs, home_state, pipeline, prompts, records, review_tests, stage_runner, worktrees
+from . import (
+    handoffs,
+    home_state,
+    pipeline,
+    prompts,
+    records,
+    review_tests,
+    stage_gate,
+    stage_runner,
+    stop_kinds,
+    worktrees,
+)
 from . import ledger as ledger_mod
 from . import protected as protected_mod
 from . import workspace as ws
 from .config import LoadedConfig
-from .console import plain
+from .console import err, plain
+from .protected import is_secret
 from .providers import MODE_REVIEW, RunResult
 from .review_common import ROLE_GUIDANCE
 from .review_consolidation import apply_tests_rule
 from .review_parsing import parse_findings, unparsed_report_warning
-from .review_scope import is_secret
 from .stage_context import Context, store_of
 from .stop_kinds import FIX_CHECK, UNREVIEWED_FIX
 
@@ -72,15 +89,19 @@ REPORT = "fix-check.md"
 OK = "ok"
 FAILED = "failed"
 BUDGET_SPENT = "budget-spent"
-CONFLICTS = "conflicts"
+CONFLICTS = stage_gate.CHECK_CONFLICTS
 PARTIAL_APPLY = "partial-apply"
+
+#: The event status of a check that was not made, by its record's ``status``: never ``ok``.
+NOT_MADE: Mapping[str, str] = {CONFLICTS: "pending", PARTIAL_APPLY: "skipped"}
 
 #: ``reason`` of a ``failed`` check that had no seat to run on.
 NO_SEAT = "no seat"
 #: ``reason`` of a ``failed`` check whose trees git could not record or compare.
 NO_DIFF = "no diff"
 
-#: ``seat.source``: the cast's own checker, or the review seat an older cast is checked on.
+#: ``seat.source``: the cast's own checker, or the review correctness seat -- borrowed by the cast,
+#: or used for an older cast without the stage.
 FROM_CAST = "fix_check"
 FROM_REVIEW = "review-correctness"
 
@@ -100,7 +121,10 @@ NEW_PROBLEMS = "## New problems"
 _VERDICT_RE = re.compile(
     r"^\s*[-*]?\s*(F\d+|SX\d+)\s*:\s*(fixed|not-fixed|regressed)\b\s*(?:--|[:\u2013\u2014-])?\s*(.*)$"
 )
-_NEW_PROBLEMS_RE = re.compile(r"^##\s+New problems\s*:?\s*$", re.IGNORECASE)
+#: The section's heading at any level, or in bold.
+_NEW_PROBLEMS_RE = re.compile(
+    r"^\s{0,3}(?:#{1,6}\s*\*{0,2}|\*\*)\s*New problems\s*:?\s*\*{0,2}\s*:?\s*#*\s*$", re.IGNORECASE
+)
 _NONE_RE = re.compile(r"^\s*(?:[-*]\s*)?none\.?\s*$", re.IGNORECASE)
 
 #: The output rule, which an ``unparsed`` reply is reminded of.
@@ -197,12 +221,13 @@ class Record(NamedTuple):
 def seat_of(cast: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
     """The checker's seat and its ``source``.
 
-    A cast written before the stage existed has none: its review correctness
-    seat checks the fixes.
+    The cast marks a seat it borrowed (``borrowed_from``). A cast written
+    before the stage existed has none: its review correctness seat checks the
+    fixes.
     """
     found = cast_mod.seats(cast, STAGE)
     if found:
-        return found[0], FROM_CAST
+        return found[0], FROM_REVIEW if found[0].get("borrowed_from") else FROM_CAST
     for seat in cast_mod.seats(cast, "review"):
         if seat.get("name") == "correctness":
             return seat, FROM_REVIEW
@@ -215,7 +240,8 @@ def chain_seconds(loaded: LoadedConfig, cast: Dict[str, Any]) -> float:
     one = pipeline.run_seconds(loaded, COMMAND)
     if seat is None or one is None:
         return 0.0
-    seats = 1 + len(fallback_mod.candidates(seat, cast_mod.fallback_allow(loaded)))
+    allow = cast_mod.fallback_allow(loaded, cast_mod.kind_of(cast))
+    seats = 1 + len(fallback_mod.candidates(seat, allow))
     return one * pipeline.RUNS_PER_SEAT * seats
 
 
@@ -233,15 +259,8 @@ def _last(events: Sequence[Dict[str, Any]], stage: str) -> int:
 
 
 def pending(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
-    """The fix whose check waits for its conflicts to be resolved (its ``review_fixer`` event), or None."""
-    events = _events(workspace)
-    index = _last(events, STAGE)
-    if index < 0 or events[index].get("check") != CONFLICTS:
-        return None
-    for event in reversed(events[:index]):
-        if event.get("stage") == "review_fixer" and event.get("status") == "ok":
-            return event
-    return None
+    """The fix whose check is still owed (its ``review_fixer`` event), or None: ``stage_gate.owed_check``."""
+    return stage_gate.owed_check(workspace.read_state())
 
 
 def pending_inputs(workspace: ws.Workspace, report: Mapping[str, Any]) -> Optional[Inputs]:
@@ -325,6 +344,31 @@ def applied_diff(root: str, base: str, checked: str, paths: Sequence[str]) -> Op
     return text if code == 0 else None
 
 
+class _Applied(NamedTuple):
+    """The applied change as it is sent: the diff, redacted, and the paths sent as a diffstat only."""
+
+    diff: str
+    #: Each withheld path and its diffstat.
+    withheld: Tuple[Tuple[str, str], ...] = ()
+
+
+def _withheld(guarded: protected_mod.ProtectedSet, path: str) -> bool:
+    """Whether ``path``'s content is never sent: it is protected, or looks like it holds a secret."""
+    return bool(guarded.reason(path)) or is_secret(path)
+
+
+def _applied(ctx: Context, base: str, checked: str, paths: Sequence[str]) -> Optional[_Applied]:
+    """What the fix applied, as the checker is given it; None when git cannot compare the trees."""
+    root = ctx.workspace.root
+    guarded = protected_mod.ProtectedSet.build(ctx.workspace, ctx.loaded)
+    held = [path for path in paths if _withheld(guarded, path)]
+    diff = applied_diff(root, base, checked, [path for path in paths if path not in held])
+    if diff is None:
+        return None
+    stats = handoffs.diffstats(root, base, checked, held)
+    return _Applied(ws.redact(diff), tuple((path, stats.get(path) or "?") for path in held))
+
+
 class _LeftOut(NamedTuple):
     """The ``SX`` finding: its id, its section of the prompt, the files sent as a diffstat only."""
 
@@ -373,7 +417,7 @@ def _left_out(ctx: Context, path: str) -> _LeftOut:
         file = str(entry.get("path") or "")
         paths.append(file)
         lines += ["- `%s` (%s, %s)" % (plain(file), entry.get("kind"), entry.get("diffstat") or "?"), ""]
-        if guarded.reason(file) or is_secret(file):
+        if _withheld(guarded, file):
             withheld.append(file)
             continue
         content = _content(ctx.workspace.root, entry.get("result_blob"))
@@ -392,7 +436,17 @@ def _guidance(findings: Sequence[Dict[str, Any]]) -> str:
     return "\n\n".join(ROLE_GUIDANCE[cast_mod.PERSPECTIVE_GUIDANCE[name]] for name in names)
 
 
-def build_prompt(inputs: Inputs, diff: str, left_out: _LeftOut) -> str:
+def _applied_text(applied: _Applied) -> str:
+    lines: List[str] = []
+    if applied.diff.strip():
+        lines += [prompts.fenced(applied.diff.rstrip("\n")), ""]
+    if applied.withheld:
+        lines += ["Changed too, their content not shown here (protected or secret paths):", ""]
+        lines += ["- `%s` (%s)" % (plain(path), stat) for path, stat in applied.withheld]
+    return "\n".join(lines).rstrip("\n") or "No applied path differs."
+
+
+def build_prompt(inputs: Inputs, applied: _Applied, left_out: _LeftOut) -> str:
     """The check's prompt, without its preamble (``stage_runner.run_seat`` adds it)."""
     ids = _ids(inputs, left_out)
     findings = [line for finding in inputs.findings for line in handoffs.check_lines(finding)]
@@ -401,7 +455,7 @@ def build_prompt(inputs: Inputs, diff: str, left_out: _LeftOut) -> str:
         ids=prompts.FIX_CHECK_IDS + ", ".join(ids),
         findings="\n".join(findings).strip() or "None recorded.",
         left_out=left_out.text,
-        diff=prompts.fenced(diff.rstrip("\n")) if diff.strip() else "No applied path differs.",
+        diff=_applied_text(applied),
         rule=RULE,
     )
 
@@ -417,11 +471,14 @@ def parse(text: str, ids: Sequence[str]) -> Answer:
     """A checker's reply: exactly one verdict per id of ``ids``, then the new problems.
 
     A verdict missing, given twice, or given for another id leaves the reply
-    unread, and so does a ``## New problems`` section that holds neither a
+    unread. So does a reply with no ``## New problems`` heading (a problem
+    under another name would be lost), or whose section holds neither a
     finding nor a word that there is none.
     """
     lines = (text or "").splitlines()
-    cut = next((i for i, line in enumerate(lines) if _NEW_PROBLEMS_RE.match(line)), len(lines))
+    cut = next((i for i, line in enumerate(lines) if _NEW_PROBLEMS_RE.match(line)), -1)
+    if cut < 0:
+        return Answer([], [], "no %s section" % NEW_PROBLEMS)
     verdicts: List[Dict[str, str]] = []
     for line in lines[:cut]:
         match = _VERDICT_RE.match(line)
@@ -432,12 +489,13 @@ def parse(text: str, ids: Sequence[str]) -> Answer:
     if sorted(given) != sorted(ids):
         return Answer([], [], "not exactly one verdict for each of %s" % ", ".join(ids))
     verdicts.sort(key=lambda verdict: list(ids).index(verdict["finding"]))
-    rest = "\n".join(line for line in lines[cut + 1 :] if not _NONE_RE.match(line))
+    section = lines[cut + 1 :]
+    rest = "\n".join(line for line in section if not _NONE_RE.match(line))
     found = parse_findings(rest, STAGE)
-    if rest.strip():
-        problem = unparsed_report_warning(rest, found)
-        if problem:
-            return Answer([], [], "%s: %s" % (NEW_PROBLEMS, problem))
+    said_none = not rest.strip() and any(_NONE_RE.match(line) for line in section)
+    problem = "" if said_none else unparsed_report_warning(rest, found)
+    if problem:
+        return Answer([], [], "%s: %s" % (NEW_PROBLEMS, problem))
     return Answer(verdicts, apply_tests_rule(found))
 
 
@@ -534,7 +592,14 @@ def _report_text(data: Dict[str, Any], reply: str) -> str:
         for finding in data["new_findings"]:
             where = plain("%s:%s" % (finding.get("file") or "?", finding.get("line") or "n/a"))
             lines.append("- [%s] %s" % (str(finding.get("severity")).upper(), where))
-            for key in ("problem", "impact", "evidence", "recommended_fix"):
+            for key in (
+                "failing_input",
+                "wrong_result",
+                "problem",
+                "impact",
+                "evidence",
+                "recommended_fix",
+            ):
                 if finding.get(key):
                     lines += ["", prompts.fenced(str(finding[key]))]
             lines.append("")
@@ -568,7 +633,12 @@ def _write(ctx: Context, data: Dict[str, Any], reply: str = "") -> Tuple[Dict[st
 
 
 def _set_stop(ctx: Context, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Record the workflow's ``fix_stop`` for a check that needs the human."""
+    """Record the workflow's ``fix_stop`` for a check that needs the human.
+
+    Pinned in the home first, under the state lock, as a gate record is. A
+    stop that cannot be pinned is still written: it holds the stages all the
+    same, and only its removal by hand would go unseen.
+    """
     if not data["stop"]:
         return None
     workspace = ctx.workspace
@@ -580,7 +650,11 @@ def _set_stop(ctx: Context, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
     with ws.file_lock(workspace.state_path):
         state = workspace.read_state()
-        state["fix_stop"] = stop
+        try:
+            home_state.record_gate(store_of(ctx), workspace.workflow, stop_kinds.FIX_STOP, stop)
+        except (home_state.HomeStateError, OSError) as exc:
+            err("warning: the fix stop could not be pinned in the 2.0 home: %s" % exc)
+        state[stop_kinds.FIX_STOP] = stop
         workspace.write_state(state)
     return stop
 
@@ -589,7 +663,7 @@ def _unrun(ctx: Context, data: Dict[str, Any]) -> Record:
     """A record of a check that ran no CLI: written, its stop set, its event appended."""
     written, fields = _write(ctx, data)
     stop = _set_stop(ctx, data)
-    status = "failed" if stop else "ok"
+    status = NOT_MADE.get(str(data["status"]), "failed")
     ctx.workspace.record_event(STAGE, status, dict(fields, invoked=False))
     return Record(written, stop)
 
@@ -620,11 +694,14 @@ def run(ctx: Context, cast: Dict[str, Any], inputs: Inputs) -> Record:
     if seat is None:
         return _failed(ctx, data, NO_SEAT)
     data["seat"] = {"provider": seat.get("provider"), "model": seat.get("model"), "source": source}
-    diff = applied_diff(root, inputs.base_tree, checked, inputs.applied)
-    if diff is None:
+    applied = _applied(ctx, inputs.base_tree, checked, inputs.applied)
+    if applied is None:
         return _failed(ctx, data, NO_DIFF)
     left_out = _left_out(ctx, inputs.scope_exceeded)
-    data["inputs"].update(diff_sha256=_sha256(diff), protected_diffstat_only=list(left_out.diffstat_only))
+    data["inputs"].update(
+        diff_sha256=_sha256(applied.diff),
+        protected_diffstat_only=[*(path for path, _ in applied.withheld), *left_out.diffstat_only],
+    )
     book = _book(ctx)
     try:
         book.consume(STAGE)
@@ -633,8 +710,8 @@ def run(ctx: Context, cast: Dict[str, Any], inputs: Inputs) -> Record:
         return _unrun(ctx, data)
     data["budget"] = _budget(book)
     ids = _ids(inputs, left_out)
-    prompt = build_prompt(inputs, diff, left_out)
-    data["prompt_sha256"] = _sha256(prompts.with_preamble(cast_mod.STAGES[STAGE], prompt))
+    prompt = build_prompt(inputs, applied, left_out)
+    data["prompt_sha256"] = _sha256(prompts.with_preamble(cast_mod.role_of(cast, STAGE), prompt))
     ran = _launch(ctx, cast, seat, prompt, ids)
     data["seat"].update(provider=ran.seat.get("provider"), model=ran.seat.get("model"))
     data["attempts"] = [
@@ -660,6 +737,7 @@ def run(ctx: Context, cast: Dict[str, Any], inputs: Inputs) -> Record:
         {**fields, **ran.chain.fields()},
         token=ran.token,
         earlier=ran.earlier,
+        cast=cast,
     )
     return Record(written, stop)
 
@@ -696,7 +774,7 @@ def _launch(
         timeout,
         config_mod.idle_timeout(loaded, MODE_REVIEW).seconds,
         cast=cast,
-        allow=cast_mod.fallback_allow(loaded),
+        allow=cast_mod.fallback_allow(loaded, cast_mod.kind_of(cast)),
         unreadable=unreadable,
         rule=RULE,
         job=ctx.job_id,
@@ -707,16 +785,15 @@ def _launch(
 def lines_of(record: Record) -> List[str]:
     """What ``fix`` and ``test`` say of a check, one line each."""
     data = record.data
-    if record.stop is None:
+    stop = stop_kinds.read_fix_stop({stop_kinds.FIX_STOP: record.stop})
+    if stop is None:
         answers = ", ".join("%s %s" % (v["finding"], v["answer"]) for v in data["verdicts"])
         line = "fix check ok: %s" % (answers or "no finding")
         if data["new_findings"]:
             line += "; %d minor new problem(s), see %s" % (len(data["new_findings"]), data["report"])
         return [line]
-    stop = record.stop
-    lines = ["the fix check needs the human (%s): show them %s" % (stop["kind"], stop["report"])]
+    lines = [stop.note]
     if data.get("reason"):
         lines.append("  the fix was applied, and not checked: %s" % plain(str(data["reason"])))
     lines += ["  %s" % line for line in data["to_human"]]
-    lines.append('only `stop clear --note "<the human\'s words>"` lifts it')
     return lines

@@ -32,12 +32,25 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Se
 
 from . import context as context_mod
 from . import workspace as ws
+from .console import plain
 from .plan_text import fence_for
+from .protected import SECRET_GLOBS, is_secret
 from .review_common import withholds
 
 SCHEMA = 1
 OK = "ok"
 FAILED = "failed"
+
+#: The key of an adoption whose block, without any site, is over the budget already.
+POINTER = "pointer"
+
+#: What is shown of it: one line, whatever the budget.
+POINTER_LINE = (
+    "## Callers and connected code: no room here; read reviews/review-scope.json (%d changed, %d sites cut)"
+)
+
+#: How many project-excluded paths the prompt names.
+EXCLUDED_SHOWN = 20
 
 #: How many sites one term keeps; the rest are counted in ``more_sites``.
 SITES_PER_TERM = 50
@@ -49,27 +62,12 @@ CHANGED_SHOWN = 40
 #: Lines shown either side of a site no Python symbol encloses.
 WINDOW = 2
 
-#: Paths never read into the scope: their content must not reach a reviewer.
-SECRET_GLOBS = (
-    ".env",
-    ".env.*",
-    "**/.env",
-    "**/.env.*",
-    "*.pem",
-    "*.key",
-    "**/id_*",
-    "*credentials*",
-    "*.p12",
-    "*.pfx",
-    "**/.npmrc",
-    "**/.netrc",
-    "*.tfvars",
-    "*.keystore",
-    "*secret*",
-    "*token*",
-)
-
+#: Why a path in ``skipped`` was never read (``protected.SECRET_GLOBS``).
 SECRET_PATH = "secret path"
+
+#: Why a path in ``skipped`` is named: only the project's ``review.exclude`` leaves it out of the
+#: diff, so it is searched like any other, and the reviewers are told what the project withheld.
+PROJECT_EXCLUDED = "withheld from the diff by the project's review.exclude; searched here"
 
 #: The ranks a site is taken in, best first.
 RANK_NEAR, RANK_CODE, RANK_IMPORTER, RANK_DOC, RANK_TEST = range(5)
@@ -151,15 +149,6 @@ def scope_pathspec(container: str, exclude: Sequence[str]) -> List[str]:
     return [":(exclude,glob)%s" % pattern for pattern in dict.fromkeys(patterns)]
 
 
-#: ``SECRET_GLOBS`` as ``withholds`` reads them: the base name alone, at any depth.
-_SECRET_NAMES = tuple(dict.fromkeys(p[3:] if p.startswith("**/") else p for p in SECRET_GLOBS))
-
-
-def is_secret(path: str) -> bool:
-    """Whether ``path`` looks like it holds a secret; case is ignored, as a file system may."""
-    return bool(withholds(path.lower(), _SECRET_NAMES))
-
-
 def is_test(path: str) -> bool:
     """Whether ``path`` is a test's, by its folders or its name."""
     parts = path.split("/")
@@ -191,7 +180,9 @@ class _Hit(NamedTuple):
 class _Repo:
     """The tree being searched, and what is left out of the search."""
 
-    def __init__(self, root: str, after: str, exclude: Sequence[str], container: str) -> None:
+    def __init__(
+        self, root: str, after: str, exclude: Sequence[str], container: str, project_only: Sequence[str] = ()
+    ) -> None:
         self.root = root
         self.after = after
         self.exclude = [p for p in exclude if isinstance(p, str) and p]
@@ -207,6 +198,8 @@ class _Repo:
             if is_secret(path):
                 self.skipped[path] = SECRET_PATH
                 continue
+            if withholds(path, project_only):
+                self.skipped[path] = PROJECT_EXCLUDED
             self.sizes[path] = size
 
     def _excluded(self, path: str) -> bool:
@@ -598,17 +591,21 @@ def compute(
     files: Sequence[str],
     exclude: Sequence[str],
     container: str = ".ai",
+    project_only: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """The scope of the change between the trees ``before`` and ``after``, not yet cut to a budget.
 
     ``before`` is what the diff was taken from ("" before the first commit)
-    and ``after`` a tree. ``exclude`` is ``review.exclude`` with
-    ``review.scope.exclude``; ``container`` the workspace's folder. Raises
+    and ``after`` a tree. ``exclude`` is what is never searched: the global
+    ``review.exclude`` with ``review.scope.exclude``. ``project_only`` is what
+    only the project's own ``review.exclude`` names: searched all the same,
+    since a branch could otherwise hide a caller it broke, and listed in
+    ``skipped``. ``container`` is the workspace's folder. Raises
     :class:`ScopeError` when git cannot answer.
     """
     if not ws.is_tree_id(after) or (before and not ws.is_tree_id(before)):
         raise ScopeError("no tree to search")
-    repo = _Repo(root, after, exclude, container)
+    repo = _Repo(root, after, exclude, container, project_only)
     sides = context_mod.changed_sides(diff, files)
     changed, added = _changes(repo, before, sides)
     terms_skipped: List[Dict[str, Any]] = []
@@ -657,8 +654,10 @@ def failure(sha256: Any, reason: str) -> Dict[str, Any]:
 def adopt(frozen: Any, meta: Dict[str, Any], budget: int, max_chars: Optional[int] = None) -> Dict[str, Any]:
     """``frozen`` with the entries that fit ``budget``, in rank order, and the rest named in ``cut``.
 
-    Sized as :func:`render` writes them. The changed contracts and the cut
-    list are always shown, and come off the budget first. A record that
+    Sized as :func:`render` writes them; ``used_chars`` is always the length
+    of the whole block. The changed contracts and the cut list come off the
+    budget first; when they alone do not fit it, nothing is kept and the
+    block is one line that points at the file (``pointer``). A record that
     failed, or that was frozen for another snapshot than ``meta``'s, is a
     failure. Adopting again with a smaller budget only cuts more.
     """
@@ -681,6 +680,8 @@ def adopt(frozen: Any, meta: Dict[str, Any], budget: int, max_chars: Optional[in
         entries=[],
         cut=[*cuts, *earlier],
     )
+    adopted.pop(POINTER, None)
+    # The most the block without entries can take: every entry named as cut.
     used = len(render(adopted))
     kept: List[Dict[str, Any]] = []
     over: List[Dict[str, Any]] = []
@@ -695,8 +696,24 @@ def adopt(frozen: Any, meta: Dict[str, Any], budget: int, max_chars: Optional[in
         used += cost
         kept.append(entry)
     adopted.update(entries=kept, cut=[*over, *earlier])
-    adopted["used_chars"] = len(render(adopted)) if kept else 0
+    # Fewer cuts may name longer sites in the part of the list that is shown: give back until it fits.
+    while kept and len(render(adopted)) > budget:
+        over.insert(0, _cut_entry(kept.pop()))
+        adopted["cut"] = [*over, *earlier]
+    if not kept and len(render(adopted)) > budget:
+        adopted[POINTER] = True  # only then, so a record that fits holds no extra key
+    adopted["used_chars"] = len(render(adopted))
     return adopted
+
+
+def summary(adopted: Dict[str, Any], used_chars: int) -> Dict[str, Any]:
+    """What the round's event keeps of its adoption: the budget, what was shown of it, and what was cut."""
+    found: Dict[str, Any] = {"status": adopted.get("status")}
+    if adopted.get("status") != OK:
+        found["reason"] = adopted.get("reason")
+        return found
+    cut = adopted.get("cut") or []
+    return dict(found, budget_chars=adopted.get("budget_chars"), used_chars=used_chars, cut=cut)
 
 
 def _cut_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
@@ -727,6 +744,23 @@ def _cut_name(entry: Dict[str, Any]) -> str:
     return "%d more sites of %s" % (entry["more_sites"], entry["symbol"])
 
 
+def _excluded_lines(adopted: Dict[str, Any]) -> List[str]:
+    """The line naming what only the project's ``review.exclude`` withheld, or nothing."""
+    hidden = [
+        plain(str(entry.get("path")))
+        for entry in adopted.get("skipped") or []
+        if entry.get("reason") == PROJECT_EXCLUDED
+    ]
+    if not hidden:
+        return []
+    line = "Withheld from the diff by the project's own review.exclude, searched here: %s" % ", ".join(
+        hidden[:EXCLUDED_SHOWN]
+    )
+    if len(hidden) > EXCLUDED_SHOWN:
+        line += "; and %d more in review-scope.json" % (len(hidden) - EXCLUDED_SHOWN)
+    return [line]
+
+
 def render(adopted: Optional[Dict[str, Any]], path: str = "") -> str:
     """The block every reviewer of the round is given, or "" for a round that takes none.
 
@@ -740,12 +774,15 @@ def render(adopted: Optional[Dict[str, Any]], path: str = "") -> str:
     lines = ["## Callers and connected code (reviews/review-scope.json)"]
     if path:
         lines += ["Read it from this file, frozen for this review:", "", "    %s" % path]
-        return "\n".join(lines)
+        return "\n".join([*lines, *_excluded_lines(adopted)])
     changed = adopted.get("changed") or []
+    if adopted.get(POINTER):
+        return POINTER_LINE % (len(changed), len(adopted.get("cut") or []))
     names = ["%s (%s)" % (entry["symbol"], entry["change"]) for entry in changed[:CHANGED_SHOWN]]
     if len(changed) > CHANGED_SHOWN:
         names.append("and %d more in review-scope.json" % (len(changed) - CHANGED_SHOWN))
     lines.append("Changed contracts: %s" % (", ".join(names) or "none found"))
+    lines += _excluded_lines(adopted)
     groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for entry in adopted.get("entries") or []:
         groups.setdefault(_shown_as(entry), []).append(entry)

@@ -902,7 +902,19 @@ def task_entry(
     entry["_uncached"] = bool(merged.get("uncached"))
     # A key of tasks[], not prose: the search stopped at its cap, so "unmerged" is not known.
     entry["search_capped"] = bool(merged.get("capped"))
+    entry["fix_checks"] = fix_checks(group)
     return entry
+
+
+def fix_checks(group: Sequence[Member]) -> Dict[str, int]:
+    """How many fix checks ended in each event status: a deferred one is ``pending``, never ``ok``."""
+    counts: Dict[str, int] = {}
+    for member in group:
+        for event in member.state.get("events") or []:
+            if isinstance(event, dict) and event.get("stage") == pipeline.CAST_EVENTS["fix_check"]:
+                status = str(event.get("status") or "")
+                counts[status] = counts.get(status, 0) + 1
+    return dict(sorted(counts.items()))
 
 
 def _per_accepted(tasks: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
@@ -1043,6 +1055,9 @@ def render(report: Dict[str, Any]) -> List[str]:
                 "" if task["interventions_verified"] else " (records not verified)",
             )
         )
+        if task["fix_checks"]:
+            shown = ", ".join("%s %d" % (status, n) for status, n in task["fix_checks"].items())
+            lines.append("    fix checks: %s" % shown)
     uncached = [str(task["task"]) for task in report["tasks"] if task.get("_uncached")]
     if uncached:
         lines.append(

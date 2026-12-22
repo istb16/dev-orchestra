@@ -55,7 +55,7 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Union
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, host, pipeline, review_tests, round_state, units_merge
+from . import home_state, host, pipeline, review_tests, round_state, stop_kinds, units_merge
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import questions as questions_mod
@@ -86,8 +86,9 @@ REQUEST_FILE = "request.md"
 TEST_EVENTS = "test_events"
 
 #: The gate records of ``state.json`` the home pins (``home_state.record_gate``):
-#: the approval, the acceptance, and the test events (:func:`gate_value`).
-GATE_RECORDS = (approval_mod.STAGE, "workflow_acceptance", TEST_EVENTS)
+#: the approval, the acceptance, the test events (:func:`gate_value`), and the
+#: fix stop, whose removal by hand is refused as an edit is.
+GATE_RECORDS = (approval_mod.STAGE, "workflow_acceptance", TEST_EVENTS, stop_kinds.FIX_STOP)
 
 #: The writing stages whose ``ok`` event gives ``test`` something to test.
 TESTED_WRITERS = ("implementer", "review_fixer")
@@ -134,15 +135,40 @@ FIX_STOPPED = ("implement", "test", "review", "fix", "accept")
 
 def fix_stop_refusal(state: Mapping[str, Any]) -> Optional[Refusal]:
     """Exit 10 while this workflow's fix check needs the human (``state["fix_stop"]``)."""
-    found = state.get("fix_stop")
-    if found is None:
-        return None
-    kind, report = (found.get("kind"), found.get("report")) if isinstance(found, dict) else ("unknown", None)
-    return Refusal(
-        EXIT_SCOPE_STOP,
-        "the fix check needs the human (%s): show them %s; only `stop clear --note` lifts it"
-        % (kind, report or "its report"),
-    )
+    found = stop_kinds.read_fix_stop(state)
+    return None if found is None else Refusal(EXIT_SCOPE_STOP, found.note)
+
+
+#: The field of an ``ok`` ``review_fixer`` event that owes a fix check. An event of an older
+#: workflow has none, and owes one only while its conflicts were noted (:func:`owed_check`).
+CHECK_OWED = "check_owed"
+
+#: The ``check`` values of a ``fix_check`` event that settle what a fix owes: it ran, or could not.
+CHECK_SETTLED = ("ok", "failed", "budget-spent")
+
+#: The ``check`` value of a ``fix_check`` event that waits for the fix's conflicts to be resolved.
+CHECK_CONFLICTS = "conflicts"
+
+
+def owed_check(state: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The last applied fix whose check has not been made (its ``review_fixer`` event), or None.
+
+    Owed from the moment the fix's event is written until a ``fix_check``
+    event settles it, so a check that an exception or a kill cut short is
+    still owed.
+    """
+    waiting = False
+    events = state.get("events")
+    for event in reversed(events if isinstance(events, list) else []):
+        if not isinstance(event, dict):
+            continue
+        if event.get("stage") == "fix_check":
+            if event.get("check") in CHECK_SETTLED:
+                return None
+            waiting = waiting or event.get("check") == CHECK_CONFLICTS
+        elif event.get("stage") == "review_fixer" and event.get("status") == "ok":
+            return event if waiting or event.get(CHECK_OWED) is True else None
+    return None
 
 
 #: The gate record each gate command rewrites, which its own check leaves out.
@@ -193,8 +219,17 @@ def gate_record_refusal(
             continue
         problem = home_state.gate_problem(store, workspace.workflow, name, gate_value(state, name))
         if problem:
+            if name == stop_kinds.FIX_STOP:  # no stage rewrites it: the human's word is the way out
+                problem += "; only `stop clear --note` lifts it"
             return Refusal(EXIT_REFUSED, problem)
     return None
+
+
+def fix_stop_recorded(workspace: ws.Workspace, store: home_state.Store) -> bool:
+    """Whether a fix stop is in ``state.json``, or pinned in the home though its key was removed by hand."""
+    if stop_kinds.read_fix_stop(workspace.read_state()) is not None:
+        return True
+    return stop_kinds.FIX_STOP in home_state.gate_digests(store, workspace.workflow)
 
 
 def human_gate_refusal(
@@ -684,7 +719,7 @@ def _stop_clear(
 
     No stop refuses it.
     """
-    if scope_stop_refusal(workspace, store) is None and fix_stop_refusal(workspace.read_state()) is None:
+    if scope_stop_refusal(workspace, store) is None and not fix_stop_recorded(workspace, store):
         return Refusal(EXIT_REFUSED, "no scope stop is recorded: there is nothing to clear")
     return human_gate_refusal(store, args.get("note"), env)
 
@@ -1007,6 +1042,8 @@ def _accept(
     data = code_report(workspace)
     if not data.get("snapshot"):
         return Refusal(EXIT_REFUSED, "nothing reviewed to accept: run `review` first")
+    if owed_check(state) is not None:
+        return Refusal(EXIT_REFUSED, "the last fix has not been checked: run `test`, which checks it first")
     unsettled = _unsettled(data)
     if unsettled:
         return Refusal(

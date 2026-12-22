@@ -287,6 +287,23 @@ class DriverTable(DriveCase):
                 self.assertEqual(json.loads(out)["fix_stop"], note)
                 self.assertIn(note, run_cli("drive", "status")[1])
 
+    def test_a_step_that_records_a_fix_stop(self):
+        """T5: ``fix`` exits 10 with its check's stop recorded: the drive ends on that, not a scope stop."""
+        stop = {"kind": "fix-check", "report": "x/fix-check.md"}
+
+        def during(_command: str) -> None:
+            workspace = self.workspace()
+            workspace.write_state(dict(workspace.read_state(), fix_stop=stop))
+
+        self.offer({"command": "fix"})
+        fake = FakeSteps(self, [(10, [{"command": "stop clear", "gate": True}])], during)
+        code, said = self.driven(fake)
+        self.assertEqual((code, fake.calls), (10, [("fix", {})]), said)
+        note = drive.FIX_STOP_NOTE % ("fix-check", "x/fix-check.md")
+        self.assertIn(note, said)
+        ended = (ws.read_json(self.paths.status, {}) or {})["stop"]
+        self.assertEqual((ended["name"], ended["exit"], ended["detail"]), ("fix-check", 10, note))
+
     def test_test_infra_table(self):
         """T-D9: the paths changed since the last test, against ``TEST_INFRA`` (the listed files only)."""
 

@@ -75,7 +75,7 @@ helper scripts -- runs with no human look first.
 What a fix applied is then looked at by the ``fix_check`` seat
 (``fix_check.py``), whatever is left of the review rounds: a check that needs
 the human, or could not be made, is the workflow's ``fix_stop`` and exit 10.
-After conflicts it waits for the next ``test``.
+After conflicts, or when it was cut short, it is owed until the next ``test``.
 
 ``stop clear --note "<human's words>"`` lifts a recorded stop: the home's
 record, ``state["scope_stop"]`` and ``state["fix_stop"]``. It is a human gate --
@@ -106,6 +106,7 @@ from . import (
     review_tests,
     stage_gate,
     stage_runner,
+    stop_kinds,
     units_merge,
     units_run,
     worktrees,
@@ -253,11 +254,10 @@ def test(ctx: Context, detach: bool = False) -> int:
     Refused (2) when no implement or fix is recorded. Each command runs in
     the repository's top with the guard environment (see the module
     docstring); the first one that fails ends the run, as a failed suite
-    needs nothing after it to be reported. A fix whose check waited for its
-    conflicts is checked first; one that needs the human is 10, with no
-    command run. The event is recorded only after
-    the guarded run's checks pass: before then the CLI writes nothing to the
-    workflow directory, the test log included.
+    needs nothing after it to be reported. A fix whose check is still owed is
+    checked first; one that needs the human is 10, with no command run. The
+    event is recorded only after the guarded run's checks pass: before then
+    the CLI writes nothing to the workflow directory, the test log included.
     """
     cast = cast_and_gate(ctx, "test", {})
     if isinstance(cast, int):
@@ -270,7 +270,7 @@ def test(ctx: Context, detach: bool = False) -> int:
     except cast_mod.CastError as exc:
         err(str(exc))
         return EXIT_REFUSED
-    # A fix that left conflicts is checked here, once they are resolved, before any command runs.
+    # A fix that left conflicts, or whose check was cut short, is checked here, before any command runs.
     waiting = fix_check.pending_inputs(workspace, stage_gate.code_report(workspace))
     if waiting is not None:
         checked = _say_check(fix_check.run(ctx, cast, waiting), quiet=ctx.as_json)
@@ -402,7 +402,10 @@ def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
     with ws.file_lock(workspace.state_path):
         state = workspace.read_state()
         recorded = state.pop("scope_stop", None)
-        fix_stop = state.pop("fix_stop", None)
+        pinned = stop_kinds.FIX_STOP in home_state.gate_digests(store, workspace.workflow)
+        fix_stop = state.pop(stop_kinds.FIX_STOP, None)
+        if fix_stop is None and pinned:  # its key was removed by hand: the pin still held the workflow
+            fix_stop = {"kind": stop_kinds.UNKNOWN, "removed_by_hand": True}
         scope = cleared if cleared is not None else recorded
         detail: Dict[str, Any] = {
             "cleared": scope if scope is not None else fix_stop,
@@ -411,10 +414,12 @@ def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
             "session_id": host.session_id(),
         }
         if fix_stop is not None:
-            detail["fix_stop"] = fix_stop
+            detail[stop_kinds.FIX_STOP] = fix_stop
         event = ws.new_event(STOP_CLEAR_EVENT, "ok", detail)
         ws.append_event(state, event)
         workspace.write_state(state)
+        # After the record is gone: cut short here, the pin alone still holds, and is cleared again.
+        home_state.clear_gate(store, workspace.workflow, stop_kinds.FIX_STOP)
     home_state.clear_stop(store)
     mirror_approval(ctx, "stop_clear", note, stop=event["cleared"])
     if ctx.as_json:
@@ -422,8 +427,9 @@ def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
     else:
         if scope is not None:
             out("scope stop cleared for workflow %s" % workspace.workflow)
-        if fix_stop is not None:
-            out("fix check stop cleared for workflow %s" % workspace.workflow)
+        held = stop_kinds.read_fix_stop(event)
+        if held is not None:
+            out("fix check stop (%s) cleared for workflow %s" % (held.kind, workspace.workflow))
     return EXIT_OK
 
 
@@ -1621,15 +1627,16 @@ def fix(ctx: Context, detach: bool = False) -> int:
         fields.update(conflicts=conflicts, worktree_kept=tree, brief=_fix_brief(workspace, name))
     else:
         worktrees.remove(workspace.root, made, name)
+    # Owed from here until a check settles it, whatever ends this process first.
+    fields[stage_gate.CHECK_OWED] = True
     event = stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "ok", fields)
+    # The check before any output: what is printed below only depends on how it is asked for.
     if conflicts:
-        fix_check.note(ctx, checking, fix_check.CONFLICTS)
+        checked = fix_check.note(ctx, checking, fix_check.CONFLICTS)
+    else:
+        checked = fix_check.run(ctx, cast, checking)
     if ctx.as_json:
-        # One document, so the check's outcome is in it; its lines go to stderr.
-        record = None if conflicts else fix_check.run(ctx, cast, checking)
         emit_json(dict(event, workflow=workspace.workflow, fix_check=fix_check.view(workspace)))
-        if record is not None:
-            return _say_check(record, quiet=True)
     else:
         named = ", ".join(fields["findings"]) or "no finding"
         out("fixer ok: %d file(s) changed (%s)" % (len(applied), named))
@@ -1644,10 +1651,10 @@ def fix(ctx: Context, detach: bool = False) -> int:
         err("the fixer's worktree is kept until then: %s" % tree)
         err("the fix check waits for them: that test runs it first")
         return EXIT_CONFLICTS
-    checked = _say_check(fix_check.run(ctx, cast, checking))
-    if checked == EXIT_OK:
+    code = _say_check(checked, quiet=ctx.as_json)
+    if code == EXIT_OK and not ctx.as_json:
         out("next: test")
-    return checked
+    return code
 
 
 def _say_check(record: fix_check.Record, quiet: bool = False) -> int:

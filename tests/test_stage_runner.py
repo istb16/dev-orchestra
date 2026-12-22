@@ -158,6 +158,35 @@ class TestReviewers(RunnerCase):
         with self.assertRaises(stage_runner.StageRunError):
             stage_runner.reviewers_for(empty, "design_review")
 
+    def test_the_stages_and_roles_are_those_of_the_casts_kind(self):
+        """T5 1.0: a range cast reviews and has nothing else; a sweep's review sits its own role."""
+        roles = dict(
+            WRITERS_AND_PLANNERS, code_reviewer={"provider": "mock"}, sweep_reviewer={"provider": "mock"}
+        )
+        config_mod.write_config_file(
+            config_mod.global_config_path(), {"version": 2, "roles": roles}, "global"
+        )
+        loaded = config_mod.load(self.project, validate_result=False)
+        for kind, role in (("range", "code_reviewer"), ("sweep", "sweep_reviewer")):
+            with self.subTest(kind=kind):
+                found = cast_mod.resolve(loaded, self.workspace.workflow, FakeProbe(), kind)
+                self.assertEqual(found.problems, [])
+                reviewers = stage_runner.reviewers_for(found.cast, "review")
+                names = cast_mod.perspectives_of(found.cast)["review"]
+                self.assertEqual([r["perspective"] for r in reviewers], list(names))
+                self.assertEqual({r["seat_role"] for r in reviewers}, {role})
+                self.assertEqual(cast_mod.role_of(found.cast, "review"), role)
+                # A stage of a task that this kind has not is refused, not looked up in the task's table.
+                with self.assertRaises(stage_runner.StageRunError):
+                    stage_runner.reviewers_for(found.cast, "design_review")
+                with self.assertRaises(stage_runner.StageRunError):
+                    stage_runner.run_seat(
+                        self.workspace, self.store, "design", {"provider": "mock"}, "x", cast=found.cast
+                    )
+                with self.assertRaises(cast_mod.CastError):
+                    cast_mod.role_of(found.cast, "design")
+        self.assertEqual(self.prompts, [])
+
     def test_the_design_round_opens_each_prompt_with_the_preamble_and_holds_the_marker(self):
         design = self.workspace.design_review()
         ws.write_text(design.snapshot_path, "# Plan\n")

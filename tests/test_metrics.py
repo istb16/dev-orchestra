@@ -1016,6 +1016,23 @@ class TestTheEdges(MetricsCase):
                         workflow_mod.parse_task(value)
 
 
+class TestFixChecks(MetricsCase):
+    def test_a_deferred_or_skipped_check_is_not_counted_as_ok(self):
+        events = [
+            {"stage": "fix_check", "status": status, "at": stamp(1)}
+            for status in ("pending", "ok", "skipped", "pending", "failed")
+        ]
+        self.workflow("w", events=events)
+        self.assertEqual(self.task()["fix_checks"], {"failed": 1, "ok": 1, "pending": 2, "skipped": 1})
+        lines = metrics.render(self.report())
+        self.assertIn("    fix checks: failed 1, ok 1, pending 2, skipped 1", lines)
+
+    def test_a_task_without_one_says_nothing(self):
+        self.workflow("w", events=[])
+        self.assertEqual(self.task()["fix_checks"], {})
+        self.assertFalse([line for line in metrics.render(self.report()) if "fix checks" in line])
+
+
 #: ``report metrics --json``'s keys (T3 plan, section 7).
 TOP_KEYS = [
     "schema",
@@ -1048,6 +1065,7 @@ TASK_KEYS = [
     "interventions",
     "interventions_verified",
     "search_capped",
+    "fix_checks",
 ]
 
 

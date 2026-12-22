@@ -94,13 +94,16 @@ authors can find it.
   `reviews/review-scope.json`: the callers, importers and documentation that
   name what the change edited, up to `review.scope.max_chars` (30,000) with
   what did not fit named as cut. `review.scope.exclude` leaves more paths out;
-  both keys are read from the global config only. The review panel gains a
+  both keys are read from the global config only, and a path only the project's
+  `review.exclude` names is searched all the same and named to the reviewers.
+  The review panel gains a
   `callers` seat, so a round runs one more reviewer. A `tests` finding that does
   not name a failing input and the wrong result counts as low. `fix` now ends
   with a check by another seat (the new cast stage `fix_check`, 3 runs per
   workflow in `budgets.fix_check`), recorded in
-  `execution/fix/r<N>/fix-check.json`; after a fix that left conflicts, the next
-  `test` runs it first. A fix that is not right, that left files out of its
+  `execution/fix/r<N>/fix-check.json`; after a fix that left conflicts, or whose
+  check was cut short, the next `test` runs it first and `accept` refuses until
+  then. A fix that is not right, that left files out of its
   allowed set or that nobody could check stays applied, and `fix` exits 10 with
   the stop `fix-check` or `unreviewed-fix`: it holds this workflow only, until
   `stop clear`. A workflow started before this keeps its cast, and its

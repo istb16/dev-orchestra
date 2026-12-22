@@ -222,10 +222,14 @@ def consolidate_findings(findings: Sequence[Dict[str, Any]], threshold: float = 
 #: What ``merged_reports`` keeps of each report a merged finding came from.
 _REPORT_FIELDS = ("severity", "category", "line", "problem", "impact", "evidence", "recommended_fix")
 
+#: What a ``tests`` finding is asked for beside them: kept only where the reviewer wrote it.
+_TESTS_FIELDS = ("failing_input", "wrong_result")
+
 
 def _report_record(finding: Dict[str, Any], reviewer: str) -> Dict[str, Any]:
     record: Dict[str, Any] = {"reviewer": reviewer}
     record.update({field: finding.get(field, "") for field in _REPORT_FIELDS})
+    record.update({field: finding[field] for field in _TESTS_FIELDS if finding.get(field)})
     return record
 
 
@@ -248,7 +252,7 @@ def _absorb(target: Dict[str, Any], other: Dict[str, Any]) -> None:
         target.get("severity", "medium"), 2
     ):
         target["severity"] = other["severity"]
-    for field in ("problem", "impact", "evidence", "recommended_fix"):
+    for field in ("problem", "impact", "evidence", "recommended_fix", *_TESTS_FIELDS):
         if len(other.get(field, "")) > len(target.get(field, "")):
             target[field] = other[field]
 

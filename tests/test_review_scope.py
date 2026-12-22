@@ -257,6 +257,63 @@ class Scope(ScopeCase):
         self.assertNotIn(self.HIDDEN, frozen)
         self.assertNotIn("vendor/x.py", frozen)
 
+    def test_what_only_the_project_excludes_is_searched_and_named(self):
+        """A branch's own ``review.exclude`` cannot hide the caller it broke."""
+        caller = "def %s(lib):\n    return lib.save(1)\n"
+        self.base(
+            {
+                "lib.py": "def save(a):\n    return a\n",
+                "hidden/user.py": caller % "user",
+                "vendor/x.py": caller % "x",
+                "own/y.py": caller % "y",
+            }
+        )
+        self.lay({"lib.py": "def save(a, b):\n    return a\n"})
+        review.create_snapshot(
+            self.work,
+            exclude=["hidden/*", "vendor/*"],
+            scope=review.ScopeRequest(MAX_CHARS, ["own/*"], ["vendor/*"]),
+        )
+        found = ws.read_json(self.work.scope_path, {}) or {}
+        self.assertEqual(sites(found), ["hidden/user.py:2"])
+        self.assertEqual(
+            found["skipped"], [{"path": "hidden/user.py", "reason": review_scope.PROJECT_EXCLUDED}]
+        )
+        block = review_scope.render(found)
+        said = "Withheld from the diff by the project's own review.exclude, searched here: hidden/user.py"
+        self.assertIn(said, block.splitlines())
+        self.assertIn(said, review_scope.render(found, "/x/review-scope.json").splitlines())
+        for path in ("vendor/x.py", "own/y.py"):
+            with self.subTest(path=path):
+                self.assertNotIn(path, block)
+
+    def test_used_chars_is_the_length_shown(self):
+        """At every budget; a block that does not fit without a site is one line that names the file."""
+        files = {"use%d.py" % n: "def use%d(lib):\n    return lib.save(%d)\n" % (n, n) for n in range(1, 6)}
+        found = self.scope(
+            {"lib.py": "def save(a):\n    return a\n", **files},
+            {"lib.py": "def save(a, b):\n    return a\n"},
+        )
+        total = len(found["entries"])
+        self.assertEqual(total, 5)
+        pointed = []
+        for budget in (0, 1, 60, 150, 250, 300, 400, 500, MAX_CHARS):
+            with self.subTest(budget=budget):
+                adopted = review_scope.adopt(found, {"sha256": found["sha256"]}, budget)
+                block = review_scope.render(adopted)
+                self.assertEqual(adopted["used_chars"], len(block))
+                self.assertEqual(len(adopted["entries"]) + len(adopted["cut"]), total)
+                self.assertTrue(adopted["changed"])
+                if adopted.get(review_scope.POINTER):
+                    pointed.append(budget)
+                    self.assertEqual(adopted["entries"], [])
+                    self.assertEqual(block, review_scope.POINTER_LINE % (1, total))
+                else:
+                    self.assertLessEqual(len(block), budget)
+        self.assertIn(0, pointed)
+        self.assertNotIn(MAX_CHARS, pointed)
+        self.assertNotIn(review_scope.POINTER, found)
+
     def test_text_redacted(self):
         secret = "abcdefghijklmnop1234"
         found = self.scope(
@@ -370,6 +427,27 @@ class ScopeInARound(ReviewCase):
         for prompt in prompts:
             self.assertIn("Callers scope missing: ScopeError: git grep failed: boom", prompt)
         self.assertEqual(len(self.report()["reviewers"]), 3)
+
+    def test_a_project_exclude_does_not_hide_a_caller(self):
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  exclude:\n    - user.py\n")
+        self.run_tests()
+        with recorded_prompts() as found:
+            code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("user.py:2", sites(self.frozen()))
+        for prompt in found.of("code_reviewer"):
+            self.assertIn("### user.py:2", prompt)
+            self.assertIn("project's own review.exclude, searched here: user.py", prompt)
+
+    def test_a_global_exclude_leaves_a_path_out(self):
+        self.configure(
+            tests={"commands": list(self.COMMANDS)},
+            review={"design": {"max_iterations": 2}, "exclude": ["user.py"]},
+        )
+        self.run_tests()
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual((self.frozen()["entries"], self.frozen()["skipped"]), ([], []))
 
     def test_scope_with_incremental_and_context_off(self):
         """The scope needs neither incremental rounds nor surrounding context: its tree is always written."""

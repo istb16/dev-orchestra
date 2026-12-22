@@ -57,10 +57,13 @@ GLOBAL_ONLY_KEYS = (
     SCOPE_EXCLUDE,
 )
 #: The blocks holding them: a project one that is not a mapping is left out whole, as :data:`TESTS` is.
+#: ``review`` is here for what it holds: a project ``review: []`` would drop the global ``review.scope``
+#: as ``review.scope: []`` would. A mapping keeps every key that is not global-only.
 PROVIDERS = "providers"
 FIX = "fix"
+REVIEW = "review"
 SCOPE = "review.scope"
-GLOBAL_ONLY_BLOCKS = (PROVIDERS, FIX, SCOPE)
+GLOBAL_ONLY_BLOCKS = (PROVIDERS, FIX, REVIEW, SCOPE)
 
 
 def setting_at(layer: Dict[str, Any], dotted: str) -> Any:
