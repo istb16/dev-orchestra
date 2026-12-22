@@ -55,7 +55,7 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Union
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, host, pipeline, review_tests, round_state, stop_kinds, units_merge
+from . import fix_states, home_state, host, pipeline, review_tests, round_state, stop_kinds, units_merge
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import questions as questions_mod
@@ -139,36 +139,11 @@ def fix_stop_refusal(state: Mapping[str, Any]) -> Optional[Refusal]:
     return None if found is None else Refusal(EXIT_SCOPE_STOP, found.note)
 
 
-#: The field of an ``ok`` ``review_fixer`` event that owes a fix check. An event of an older
-#: workflow has none, and owes one only while its conflicts were noted (:func:`owed_check`).
-CHECK_OWED = "check_owed"
-
-#: The ``check`` values of a ``fix_check`` event that settle what a fix owes: it ran, or could not.
-CHECK_SETTLED = ("ok", "failed", "budget-spent")
-
-#: The ``check`` value of a ``fix_check`` event that waits for the fix's conflicts to be resolved.
-CHECK_CONFLICTS = "conflicts"
-
-
-def owed_check(state: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """The last applied fix whose check has not been made (its ``review_fixer`` event), or None.
-
-    Owed from the moment the fix's event is written until a ``fix_check``
-    event settles it, so a check that an exception or a kill cut short is
-    still owed.
-    """
-    waiting = False
-    events = state.get("events")
-    for event in reversed(events if isinstance(events, list) else []):
-        if not isinstance(event, dict):
-            continue
-        if event.get("stage") == "fix_check":
-            if event.get("check") in CHECK_SETTLED:
-                return None
-            waiting = waiting or event.get("check") == CHECK_CONFLICTS
-        elif event.get("stage") == "review_fixer" and event.get("status") == "ok":
-            return event if waiting or event.get(CHECK_OWED) is True else None
-    return None
+def _owed_check_refusal(state: Mapping[str, Any]) -> Optional[Refusal]:
+    """Exit 2 while the last fix's check has not been made (``fix_states.owed_check``)."""
+    if fix_states.owed_check(state) is None:
+        return None
+    return Refusal(EXIT_REFUSED, "the last fix has not been checked: run `test`, which checks it first")
 
 
 #: The gate record each gate command rewrites, which its own check leaves out.
@@ -212,12 +187,19 @@ def gate_record_refusal(
     ``rewriting`` is the record the stage asking is about to write again
     (:data:`REWRITES`): a pin with no record, or a record with no pin, left by
     a write cut short is what that stage repairs, so it is not refused for it.
-    Every other stage still is.
+    Every other stage still is. Nor is a fix stop refused for a missing pin
+    its check could not write, and said so in the record (``pinned: false``).
     """
     for name in GATE_RECORDS:
         if name == rewriting:
             continue
-        problem = home_state.gate_problem(store, workspace.workflow, name, gate_value(state, name))
+        value = gate_value(state, name)
+        unpinned = isinstance(value, dict) and value.get(stop_kinds.PINNED) is False
+        if name == stop_kinds.FIX_STOP and unpinned:
+            digests = home_state.gate_digests(store, workspace.workflow)
+            if name not in digests:
+                continue
+        problem = home_state.gate_problem(store, workspace.workflow, name, value)
         if problem:
             if name == stop_kinds.FIX_STOP:  # no stage rewrites it: the human's word is the way out
                 problem += "; only `stop clear --note` lifts it"
@@ -955,6 +937,10 @@ def _fix_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any
     data = code_report(workspace)
     if not data.get("snapshot"):
         return Refusal(EXIT_REFUSED, "no code round to fix: run `review` first")
+    # A second fix would replace what the first one owes, and its base tree with it.
+    refusal = _owed_check_refusal(state)
+    if refusal:
+        return refusal
     unsettled = _unsettled(data)
     if unsettled:
         return Refusal(
@@ -1042,8 +1028,9 @@ def _accept(
     data = code_report(workspace)
     if not data.get("snapshot"):
         return Refusal(EXIT_REFUSED, "nothing reviewed to accept: run `review` first")
-    if owed_check(state) is not None:
-        return Refusal(EXIT_REFUSED, "the last fix has not been checked: run `test`, which checks it first")
+    refusal = _owed_check_refusal(state)
+    if refusal:
+        return refusal
     unsettled = _unsettled(data)
     if unsettled:
         return Refusal(

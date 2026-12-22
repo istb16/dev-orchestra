@@ -529,6 +529,9 @@ def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
         if key in config_trust.TESTS_KEYS or key == config_trust.TESTS:
             entries.append(_tests_ignored(loaded, key, value, name))
             continue
+        if key in config_trust.PARENT_BLOCKS:
+            entries.append(_parent_ignored(key, value, name))
+            continue
         if key in config_trust.GLOBAL_ONLY_KEYS or key in config_trust.GLOBAL_ONLY_BLOCKS:
             entries.append(_global_only_ignored(loaded, key, value, name))
             continue
@@ -605,6 +608,23 @@ def _tests_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) -> Ign
     )
 
 
+def _held_blocks(parent: str) -> str:
+    """The global-only blocks a ``config_trust.PARENT_BLOCKS`` block holds, as the messages name them."""
+    return ", ".join(b for b in config_trust.GLOBAL_ONLY_BLOCKS if b.startswith(parent + "."))
+
+
+def _parent_ignored(key: str, value: Any, name: str) -> Ignored:
+    """The entry for a project ``config_trust.PARENT_BLOCKS`` block that is not a mapping: left out whole."""
+    shown = json.dumps(value) if isinstance(value, (list, dict, str)) else _shown(value)
+    return Ignored(
+        "%s: %s is set in the project config (%s) and is ignored; it is not a mapping, and would "
+        "replace %s, which is taken only from the global config -- make it a mapping, or remove it "
+        "from %s" % (key, shown, name, _held_blocks(key), name),
+        True,
+        key,
+    )
+
+
 def _global_only_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) -> Ignored:
     """The entry for a project value of a ``config_trust.GLOBAL_ONLY_KEYS`` key: never used.
 
@@ -616,14 +636,6 @@ def _global_only_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) 
     """
     in_force = config_trust.setting_at(loaded.global_layer, key)
     shown = json.dumps(value) if isinstance(value, (list, dict, str)) else _shown(value)
-    if key == config_trust.REVIEW:  # not global-only itself: it holds a block that is
-        return Ignored(
-            "%s: %s is set in the project config (%s) and is ignored; it is not a mapping, and would "
-            "replace %s, which is taken only from the global config -- make it a mapping, or remove it "
-            "from %s" % (key, shown, name, config_trust.SCOPE, name),
-            True,
-            key,
-        )
     if key in config_trust.GLOBAL_ONLY_BLOCKS:
         kept = "the global %s block is used" % key if in_force is not None else "the defaults are used"
         loosens = True
@@ -654,10 +666,10 @@ def global_only_write(dotted: str, value: Any, file_name: str = "the project fil
     if not found:
         return ""
     key, ignored_value = found[0]
-    if key == config_trust.REVIEW:
+    if key in config_trust.PARENT_BLOCKS:
         return (
             "%s must be a mapping: in the project config (%s) this value would replace %s, which is "
-            "taken only from the global config" % (key, file_name, config_trust.SCOPE)
+            "taken only from the global config" % (key, file_name, _held_blocks(key))
         )
     plain = (
         key in (config_trust.APPROVAL, config_trust.TESTS)

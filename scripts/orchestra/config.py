@@ -764,6 +764,20 @@ class LoadedConfig:
             settings.update({key: value for key, value in configured.items() if value is not None})
         return settings
 
+    def trusted_review_exclude(self) -> List[str]:
+        """``review.exclude`` as the global config has it, or its default: never the project's.
+
+        What the callers scope may leave out of its search. The project file
+        can come with the branch under review, and one that excluded a caller
+        it broke would hide it; ``review_settings`` has the value the diff
+        is taken with.
+        """
+        section = self.global_layer.get("review")
+        found = section.get("exclude") if isinstance(section, dict) else None
+        if not isinstance(found, list):
+            found = default_config()["review"]["exclude"]
+        return [str(pattern) for pattern in found]
+
     def language_settings(self) -> Dict[str, Any]:
         """The ``language`` block, with anything absent filled in; see ``language_settings_of``."""
         return language_settings_of(self.data)

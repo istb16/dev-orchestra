@@ -26,12 +26,14 @@ from orchestra import (
     execution,
     fallback,
     fix_check,
+    fix_states,
     handoffs,
     home_state,
     interventions,
     metrics,
     stage_context,
     stages_build,
+    stop_kinds,
 )
 from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
@@ -283,6 +285,7 @@ class Status(Statuses):
             code, out, err = self.fix()
         self.assertEqual(code, 1, out + err)
         self.assertIsNone(self.record())
+        self.assertNotIn(fix_states.OWED, self.state())
         self.assertEqual((self.events("fix_check"), self.state().get("fix_stop")), ([], None))
         # The failed fix's worktree is kept for the human, who is done with it.
         kept = self.events("review_fixer")[-1]["worktree_kept"]
@@ -304,6 +307,11 @@ class Status(Statuses):
         self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "partial-apply")
         self.assertEqual(self.checks(), [])
         self.assertEqual([event["status"] for event in self.events("fix_check")], ["skipped"])
+        # Part of the fix may be in the tree: its check is owed once the human lifts the stop.
+        self.assertEqual(self.state()[fix_states.OWED]["findings"], ["F1"])
+        self.lift()
+        proposed = ws.read_json(self.workspace().next_path, {}) or {}
+        self.assertEqual([entry["command"] for entry in proposed["allowed"]], ["test"])
 
     def test_no_diff_stops_unreviewed_fix(self):
         """git cannot compare the trees: no run is made, and the human is asked."""
@@ -419,6 +427,38 @@ class Interrupted(DeferredCase):
         self.assertEqual((self.record() or {})["status"], "ok")
         self.assertIsNone(fix_check.pending(self.workspace()))
 
+    def test_a_fix_cut_short_before_its_event_is_checked_at_test(self):
+        """The files are written and the run log says nothing yet: the check is owed all the same."""
+        self.implemented()
+        self.accepted()
+        self.retries(5)
+        with (
+            mock.patch.object(stages_build.worktrees, "remove", side_effect=KeyboardInterrupt),
+            contextlib.suppress(KeyboardInterrupt),
+        ):
+            self.fix()
+        self.assertEqual(self.text("lib.py"), "RETRIES = 5\n")
+        self.assertEqual([e for e in self.events("review_fixer") if e.get("status") == "ok"], [])
+        self.assertEqual((self.events("fix_check"), self.checks()), ([], []))
+        owed = self.state()[fix_states.OWED]
+        self.assertEqual(
+            (owed["iteration"], owed["findings"], owed["changed"], owed["scope_exceeded"]),
+            (1, ["F1"], ["lib.py"], False),
+        )
+        self.assertTrue(ws.is_tree_id(owed["base_tree"]))
+        self.assertIn("has not been checked", self.refused_untouched(2, "accept", "--note", NOTE))
+        with mock_writing():
+            self.assertIn("has not been checked", self.refused_untouched(2, "fix"))
+        with self.checks_at_each_command() as seen, recorded_prompts() as found:
+            code, out, err = run_cli("test")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(seen, [1] * len(self.COMMANDS), "a command ran before the check")
+        (prompt,) = found.of("fix_checker")
+        self.assertIn("+RETRIES = 5", prompt)
+        self.assertEqual((self.record() or {})["status"], "ok")
+        self.assertNotIn(fix_states.OWED, self.state())
+        self.assertIsNone(fix_check.pending(self.workspace()))
+
     def test_a_fix_of_an_older_workflow_owes_none(self):
         """Its event has no ``check_owed``: only conflicts noted after it make it owe a check."""
         workspace = self.workspace()
@@ -489,6 +529,34 @@ class RemovedByHand(CheckCase):
         self.assertIs(self.events("stop_clear")[-1]["fix_stop"]["removed_by_hand"], True)
         code, out, err = run_cli("test")
         self.assertEqual(code, 0, out + err)
+
+
+class Unpinned(CheckCase):
+    def test_a_stop_the_home_could_not_pin_holds_and_is_no_edit(self):
+        """The home refuses the pin: said, and the stop is a fix stop still, not an edited record."""
+        self.implemented()
+        self.accepted()
+        self.retries(5)
+        self.reply("fix_checker", answer("not-fixed"))
+        real = home_state.record_gate
+
+        def record_gate(store: Any, workflow: str, gate: str, entry: Any) -> Any:
+            if gate == stop_kinds.FIX_STOP:
+                raise OSError("the home is read-only")
+            return real(store, workflow, gate, entry)
+
+        with mock.patch.object(home_state, "record_gate", record_gate):
+            code, out, err = self.fix()
+        self.assertEqual(code, 10, out + err)
+        self.assertIn("warning: the fix stop could not be pinned in the 2.0 home", err)
+        self.assertIs(self.state()["fix_stop"][stop_kinds.PINNED], False)
+        self.assertNotIn(stop_kinds.FIX_STOP, home_state.gate_digests(self.store, TEST_WORKFLOW))
+        self.assertIn("the fix check needs the human (fix-check)", self.refused_untouched(10, "test"))
+        # ``design`` is no stage the stop holds: it is refused for its own reason alone.
+        said = self.refused_untouched(2, "design")
+        self.assertIn("since the plan was approved", said)
+        self.assertNotIn("gate record edited", said)
+        self.lift()
 
 
 class ToTheHuman(CheckCase):
@@ -710,6 +778,8 @@ class Parse(unittest.TestCase):
             ("prose for problems", both + "\n## New problems\n" + prose),
             ("no heading", both),
             ("no heading, and a high finding", both + "\n" + FINDING),
+            ("a high finding above the heading", both + "\n" + FINDING + clean),
+            ("a heading that runs on", both + "\n## New problems" + " " * 5000 + "x\nNO_FINDINGS\n"),
             ("another heading, and a high finding", both + "\n## Issues introduced\n" + FINDING),
             ("nothing under the heading", both + "\n## New problems\n"),
             ("blank lines under the heading", both + "\n## New problems\n\n  \n"),

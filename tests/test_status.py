@@ -99,8 +99,10 @@ class TestStatus(CliCase):
             {
                 "status": "failed",
                 "reason": "boom",
+                "source": "frozen",
                 "entries": 0,
                 "cut": 0,
+                "used_chars": None,
                 "file": workspace.relative(workspace.scope_path),
             },
         )

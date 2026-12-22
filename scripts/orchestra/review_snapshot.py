@@ -28,11 +28,11 @@ class ScopeRequest(NamedTuple):
     """``review.scope`` as a snapshot takes it."""
 
     max_chars: int
-    #: ``review.scope.exclude``, beside the patterns the diff leaves out.
+    #: The ``review.exclude`` never searched: the global one (``LoadedConfig.trusted_review_exclude``).
+    #: Every other pattern the diff is taken with is the project's own, and searched all the same.
+    trusted: Sequence[str]
+    #: ``review.scope.exclude``, not searched either.
     exclude: Sequence[str] = ()
-    #: The ``review.exclude`` in force without the project's: what else is never searched. None
-    #: takes every pattern the diff leaves out.
-    trusted: Optional[Sequence[str]] = None
 
 
 def create_snapshot(
@@ -629,8 +629,7 @@ def _freeze_scope(
     tree, else the base commit. What only the project's ``review.exclude``
     withholds from the diff is searched all the same, and named.
     """
-    withheld = list(meta["exclude_patterns"])
-    trusted = withheld if scope.trusted is None else list(scope.trusted)
+    path = os.path.abspath(workspace.scope_path)
     try:
         found = review_scope.compute(
             root,
@@ -638,11 +637,12 @@ def _freeze_scope(
             frozen_tree,
             diff,
             reviewed,
-            [*trusted, *scope.exclude],
+            [*scope.trusted, *scope.exclude],
             workspace.relative(workspace.dir).split("/", 1)[0],
-            [pattern for pattern in withheld if pattern not in trusted],
+            [pattern for pattern in meta["exclude_patterns"] if pattern not in scope.trusted],
+            [str(entry["path"]) for entry in meta["withheld"]],
         )
-        frozen = review_scope.adopt(found, meta, scope.max_chars, scope.max_chars)
+        frozen = review_scope.adopt(found, meta, scope.max_chars, path, scope.max_chars)
     except Exception as exc:  # a round without its callers scope says so; it is still a round
         frozen = review_scope.failure(meta["sha256"], "%s: %s" % (type(exc).__name__, exc))
     ws.write_json(workspace.scope_path, frozen)

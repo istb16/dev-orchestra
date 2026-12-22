@@ -44,8 +44,9 @@ class ScopeCase(IsolatedCase):
         self.commit_all("base")
 
     def snapshot(self, max_chars: int = MAX_CHARS, **options: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-        """``(review-scope.json, the snapshot's metadata)`` of the working tree."""
-        meta = review.create_snapshot(self.work, scope=review.ScopeRequest(max_chars), **options)
+        """``(review-scope.json, the snapshot's metadata)`` of the working tree; ``exclude`` is trusted."""
+        trusted = options.get("exclude", review.DEFAULT_EXCLUDE)
+        meta = review.create_snapshot(self.work, scope=review.ScopeRequest(max_chars, trusted), **options)
         return ws.read_json(self.work.scope_path, {}) or {}, meta
 
     def scope(
@@ -272,20 +273,80 @@ class Scope(ScopeCase):
         review.create_snapshot(
             self.work,
             exclude=["hidden/*", "vendor/*"],
-            scope=review.ScopeRequest(MAX_CHARS, ["own/*"], ["vendor/*"]),
+            scope=review.ScopeRequest(MAX_CHARS, ["vendor/*"], ["own/*"]),
         )
         found = ws.read_json(self.work.scope_path, {}) or {}
         self.assertEqual(sites(found), ["hidden/user.py:2"])
-        self.assertEqual(
-            found["skipped"], [{"path": "hidden/user.py", "reason": review_scope.PROJECT_EXCLUDED}]
-        )
+        # It was read, so it is not ``skipped``; the change did not touch it.
+        self.assertEqual(found["skipped"], [])
+        self.assertEqual(found[review_scope.EXCLUDED], [{"path": "hidden/user.py", "changed": False}])
         block = review_scope.render(found)
-        said = "Withheld from the diff by the project's own review.exclude, searched here: hidden/user.py"
+        said = "Named by the project's own review.exclude, searched here all the same: hidden/user.py"
         self.assertIn(said, block.splitlines())
         self.assertIn(said, review_scope.render(found, "/x/review-scope.json").splitlines())
         for path in ("vendor/x.py", "own/y.py"):
             with self.subTest(path=path):
                 self.assertNotIn(path, block)
+
+    def test_the_changed_project_excluded_path_is_named_first(self):
+        """More unchanged ones than are shown do not push it out; one with no site is not named at all."""
+        caller = "def %s(lib):\n    return lib.save(1)\n"
+        unchanged = ["hidden/a%02d.py" % n for n in range(review_scope.EXCLUDED_SHOWN + 2)]
+        self.base(
+            {
+                "lib.py": "def save(a):\n    return a\n",
+                "hidden/quiet.py": "QUIET = 1\n",
+                "hidden/z.py": caller % "z",
+                **dict.fromkeys(unchanged, caller % "a"),
+            }
+        )
+        self.lay({"lib.py": "def save(a, b):\n    return a\n", "hidden/z.py": caller % "zz"})
+        review.create_snapshot(self.work, exclude=["hidden/*"], scope=review.ScopeRequest(MAX_CHARS, []))
+        found = ws.read_json(self.work.scope_path, {}) or {}
+        self.assertEqual(
+            found[review_scope.EXCLUDED],
+            [{"path": "hidden/z.py", "changed": True}, *({"path": p, "changed": False} for p in unchanged)],
+        )
+        self.assertEqual(found["skipped"], [])
+        (line,) = [text for text in review_scope.render(found).splitlines() if text.startswith("Named by")]
+        self.assertIn("all the same: hidden/z.py (changed, withheld from the diff), hidden/a00.py, ", line)
+        self.assertTrue(line.endswith("; and 3 more in review-scope.json"), line)
+        # With no room for the block, the one line left still says how many there are.
+        adopted = review_scope.adopt(found, {"sha256": found["sha256"]}, 0, self.work.scope_path)
+        block = review_scope.render(adopted)
+        self.assertIn(self.work.scope_path, block)
+        self.assertIn(review_scope.POINTER_EXCLUDED % (len(unchanged) + 1), block)
+
+    def test_an_overshoot_is_given_back(self):
+        """Fewer cuts bring longer names into the list shown: the last sites kept go until it fits."""
+        caller = "def user(lib):\n    return lib.save(1)\n"
+        files = ["a%02d.py" % n for n in range(12)] + ["z%s%02d.py" % ("long" * 15, n) for n in range(25)]
+        found = self.scope(
+            {"lib.py": "def save(a):\n    return a\n", **dict.fromkeys(files, caller)},
+            {"lib.py": "def save(a, b):\n    return a\n"},
+        )
+        order = ["%s:2" % path for path in files]
+        self.assertEqual(sites(found), order)
+        self.assertGreater(len(order), review_scope.CUT_SHOWN)
+        none_kept = dict(found, entries=[], cut=[review_scope._cut_entry(e) for e in found["entries"]])
+        bare = len(review_scope.render(none_kept))
+        gave_back = []
+        for budget in range(bare, bare + 1500, 50):
+            with (
+                self.subTest(budget=budget),
+                mock.patch.object(review_scope, "_cut_entry", wraps=review_scope._cut_entry) as cutting,
+            ):
+                adopted = review_scope.adopt(found, {"sha256": found["sha256"]}, budget, "x.json")
+                self.assertNotIn(review_scope.POINTER, adopted)
+                self.assertLessEqual(len(review_scope.render(adopted)), budget)
+                self.assertEqual(adopted["used_chars"], len(review_scope.render(adopted)))
+                self.assertEqual(len(adopted["entries"]) + len(adopted["cut"]), len(order))
+                # What was given back is cut ahead of what never fitted.
+                self.assertEqual([e["site"] for e in [*adopted["entries"], *adopted["cut"]]], order)
+                # One call per entry, and one more per entry given back.
+                if cutting.call_count > len(order):
+                    gave_back.append(budget)
+        self.assertTrue(gave_back, "no budget made the first pass overshoot")
 
     def test_used_chars_is_the_length_shown(self):
         """At every budget; a block that does not fit without a site is one line that names the file."""
@@ -299,7 +360,8 @@ class Scope(ScopeCase):
         pointed = []
         for budget in (0, 1, 60, 150, 250, 300, 400, 500, MAX_CHARS):
             with self.subTest(budget=budget):
-                adopted = review_scope.adopt(found, {"sha256": found["sha256"]}, budget)
+                path = self.work.scope_path
+                adopted = review_scope.adopt(found, {"sha256": found["sha256"]}, budget, path)
                 block = review_scope.render(adopted)
                 self.assertEqual(adopted["used_chars"], len(block))
                 self.assertEqual(len(adopted["entries"]) + len(adopted["cut"]), total)
@@ -307,7 +369,7 @@ class Scope(ScopeCase):
                 if adopted.get(review_scope.POINTER):
                     pointed.append(budget)
                     self.assertEqual(adopted["entries"], [])
-                    self.assertEqual(block, review_scope.POINTER_LINE % (1, total))
+                    self.assertEqual(block, review_scope.POINTER_LINE % (path, 1, total, ""))
                 else:
                     self.assertLessEqual(len(block), budget)
         self.assertIn(0, pointed)
@@ -437,7 +499,7 @@ class ScopeInARound(ReviewCase):
         self.assertIn("user.py:2", sites(self.frozen()))
         for prompt in found.of("code_reviewer"):
             self.assertIn("### user.py:2", prompt)
-            self.assertIn("project's own review.exclude, searched here: user.py", prompt)
+            self.assertIn("project's own review.exclude, searched here all the same: user.py", prompt)
 
     def test_a_global_exclude_leaves_a_path_out(self):
         self.configure(

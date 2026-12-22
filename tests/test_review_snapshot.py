@@ -40,7 +40,8 @@ class Snapshot(IsolatedCase):
         os.remove(external_ran)
 
         workspace = self.cli_workspace()
-        review.create_snapshot(workspace, surrounding="enclosing", scope=review.ScopeRequest(30_000))
+        scope = review.ScopeRequest(30_000, review.DEFAULT_EXCLUDE)
+        review.create_snapshot(workspace, surrounding="enclosing", scope=scope)
         self.assertFalse(os.path.exists(external_ran), "diff.external ran")
         self.assertFalse(os.path.exists(textconv_ran), "the textconv driver ran")
         diff = ws.read_text(workspace.snapshot_path)

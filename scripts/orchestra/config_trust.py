@@ -57,13 +57,15 @@ GLOBAL_ONLY_KEYS = (
     SCOPE_EXCLUDE,
 )
 #: The blocks holding them: a project one that is not a mapping is left out whole, as :data:`TESTS` is.
-#: ``review`` is here for what it holds: a project ``review: []`` would drop the global ``review.scope``
-#: as ``review.scope: []`` would. A mapping keeps every key that is not global-only.
 PROVIDERS = "providers"
 FIX = "fix"
-REVIEW = "review"
 SCOPE = "review.scope"
-GLOBAL_ONLY_BLOCKS = (PROVIDERS, FIX, REVIEW, SCOPE)
+GLOBAL_ONLY_BLOCKS = (PROVIDERS, FIX, SCOPE)
+#: The blocks that hold one of those beside keys of the project's own. A project one that is not a
+#: mapping is left out whole too: ``review: []`` would drop the global ``review.scope`` as
+#: ``review.scope: []`` would.
+REVIEW = "review"
+PARENT_BLOCKS = (REVIEW,)
 
 
 def setting_at(layer: Dict[str, Any], dotted: str) -> Any:
@@ -137,8 +139,9 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
     and is not. A non-null ``tests`` that is not a mapping is one as a whole
     (:data:`TESTS`): merged, it would replace the global block. So is every
     non-null :data:`GLOBAL_ONLY_KEYS` value, and a non-null block of
-    :data:`GLOBAL_ONLY_BLOCKS` that is not a mapping, as a whole: merged, a
-    ``providers: []`` would drop the global ``providers.fallback_allow``.
+    :data:`GLOBAL_ONLY_BLOCKS` or :data:`PARENT_BLOCKS` that is not a mapping,
+    as a whole: merged, a ``providers: []`` would drop the global
+    ``providers.fallback_allow``.
     """
     found: List[Tuple[str, Any]] = []
     design = project_layer.get("design")
@@ -152,7 +155,7 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
                 found.append((key, tests[name]))
     elif tests is not None:
         found.append((TESTS, tests))
-    for block_name in GLOBAL_ONLY_BLOCKS:
+    for block_name in GLOBAL_ONLY_BLOCKS + PARENT_BLOCKS:
         block = setting_at(project_layer, block_name)
         if block is None:
             continue
@@ -184,7 +187,7 @@ def without_ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -
         for block in blocks:
             node[block] = dict(node[block])
             node = node[block]
-        node.pop(last, None)  # one setting, or a whole block (TESTS, GLOBAL_ONLY_BLOCKS)
+        node.pop(last, None)  # one setting, or a whole block (TESTS, the *_BLOCKS)
     return kept
 
 

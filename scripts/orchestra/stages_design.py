@@ -68,7 +68,7 @@ from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .config_policy import project_ignored
-from .config_trust import GLOBAL_ONLY_BLOCKS, GLOBAL_ONLY_KEYS
+from .config_trust import GLOBAL_ONLY_BLOCKS, GLOBAL_ONLY_KEYS, PARENT_BLOCKS
 from .console import emit_json, err, out
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
@@ -278,7 +278,7 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
     for warning in resolution.warnings:
         err("warning: %s" % warning)
     for entry in project_ignored(loaded):
-        if entry.key in GLOBAL_ONLY_KEYS + GLOBAL_ONLY_BLOCKS:
+        if entry.key in GLOBAL_ONLY_KEYS + GLOBAL_ONLY_BLOCKS + PARENT_BLOCKS:
             err("warning: %s" % entry.line)
     allowlist = cast_mod.allowlist_line(loaded)
     if ctx.as_json:
@@ -422,7 +422,8 @@ def questions_ask(ctx: Context, detach: bool = False) -> int:
     seat = cast_mod.seats(cast, "questions")[0]
     timeout, idle = _deadlines(ctx, MODE_PLAN)
     prompt = questioner_prompt(ctx)
-    token = stage_runner.begin(workspace, loaded, "questions", {"provider": seat.get("provider")}, timeout)
+    detail = {"provider": seat.get("provider")}
+    token = stage_runner.begin(workspace, loaded, "questions", detail, timeout, cast=cast)
     ran = stage_runner.run_seat_falling_back(
         workspace,
         _store(ctx),
@@ -452,6 +453,7 @@ def questions_ask(ctx: Context, detach: bool = False) -> int:
         {"answered": bool(reply.strip()), "readable": result.ok and not problems, **ran.chain.fields()},
         token=token,
         earlier=ran.earlier,
+        cast=cast,
     )
     if not result.ok:
         err("the questioner failed: %s" % ((result.stderr or "").strip() or "exit %s" % result.exit_code))
@@ -721,7 +723,8 @@ def design(ctx: Context, detach: bool = False) -> int:
     seat = cast_mod.seats(cast, "design")[0]
     timeout, idle = _deadlines(ctx, MODE_PLAN)
     prompt = architect_prompt(ctx)
-    token = stage_runner.begin(workspace, loaded, "design", {"provider": seat.get("provider")}, timeout)
+    detail = {"provider": seat.get("provider")}
+    token = stage_runner.begin(workspace, loaded, "design", detail, timeout, cast=cast)
     ran = stage_runner.run_seat_falling_back(
         workspace,
         _store(ctx),
@@ -756,6 +759,7 @@ def design(ctx: Context, detach: bool = False) -> int:
         },
         token=token,
         earlier=ran.earlier,
+        cast=cast,
     )
     if not result.ok:
         err("the architect failed: %s" % ((result.stderr or "").strip() or "exit %s" % result.exit_code))
@@ -903,6 +907,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         "design_review",
         {"iteration": iteration, "reviewers": [str(r.get("id")) for r in reviewers]},
         timeout,
+        cast=cast,
     )
     fallbacks = fallback_mod.ReviewerFallbacks(
         workspace,
@@ -923,7 +928,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         on_failure=fallbacks,
     )
     try:
-        runs = stage_runner.run_reviewers(scope, _store(ctx), "design_review", reviewers, options)
+        runs = stage_runner.run_reviewers(scope, _store(ctx), "design_review", reviewers, options, cast=cast)
     except review.ReviewError as exc:
         book.end(token, "failed", {"error": str(exc), "iteration": iteration, "reviewers": []})
         err(str(exc))
@@ -946,6 +951,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
             **fallbacks.fields(),
         },
         token=token,
+        cast=cast,
     )
     for run in runs:
         for warning in run.warnings:

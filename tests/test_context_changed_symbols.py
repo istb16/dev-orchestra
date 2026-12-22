@@ -76,7 +76,7 @@ class InTheScope(IsolatedCase):
 
     def frozen(self) -> Dict[str, Any]:
         workspace = self.cli_workspace()
-        review.create_snapshot(workspace, scope=review.ScopeRequest(30_000))
+        review.create_snapshot(workspace, scope=review.ScopeRequest(30_000, review.DEFAULT_EXCLUDE))
         found = ws.read_json(workspace.scope_path, {}) or {}
         self.assertEqual(found.get("status"), "ok", found)
         return found

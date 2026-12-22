@@ -101,9 +101,9 @@ authors can find it.
   not name a failing input and the wrong result counts as low. `fix` now ends
   with a check by another seat (the new cast stage `fix_check`, 3 runs per
   workflow in `budgets.fix_check`), recorded in
-  `execution/fix/r<N>/fix-check.json`; after a fix that left conflicts, or whose
-  check was cut short, the next `test` runs it first and `accept` refuses until
-  then. A fix that is not right, that left files out of its
+  `execution/fix/r<N>/fix-check.json`; after a fix that left conflicts, or that
+  was cut short once its files were being written, the next `test` runs it first,
+  and `accept` and another `fix` refuse until then. A fix that is not right, that left files out of its
   allowed set or that nobody could check stays applied, and `fix` exits 10 with
   the stop `fix-check` or `unreviewed-fix`: it holds this workflow only, until
   `stop clear`. A workflow started before this keeps its cast, and its

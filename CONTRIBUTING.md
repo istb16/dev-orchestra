@@ -322,7 +322,7 @@ keeps where is under "1.x only" below.
 | The reply-language hooks: the settings entries and relay, and what the hook decides | `claude_hooks.py`, `reply_language.py`; the script the relay runs is `scripts/hooks/orchestra_reply_language.py` |
 | Review snapshot, fan-out, parsing, consolidation, coverage wording | `review_snapshot.py`, `review_fanout.py`, `review_parsing.py`, `review_consolidation.py`, `review_coverage.py`, plan tokens in `review_plan.py`, re-review context in `review_round_context.py`; constants and prompt templates in `review_common.py` |
 | The callers scope: what is searched for, ranked, cut and shown | `review_scope.py`; which symbols a diff changed, in `context.py` (`changed_symbols`) |
-| The fix check: its prompt, how its answer is read, its record and stop | `fix_check.py`; the stop's kinds in `stop_kinds.py` |
+| The fix check: its prompt, how its answer is read, its record and stop | `fix_check.py`; its statuses and whether one is owed, in `fix_states.py`; the stop's kinds in `stop_kinds.py` |
 | The stages and review perspectives of each kind of workflow | `pipeline.py` (`KIND_STAGES`), read by `cast.py` |
 
 `review.py` re-exports the public names of the `review_*` modules, so

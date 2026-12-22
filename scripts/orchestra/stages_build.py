@@ -96,6 +96,7 @@ from . import (
     diffcheck,
     execution,
     fix_check,
+    fix_states,
     handoffs,
     home_state,
     host,
@@ -1609,6 +1610,8 @@ def fix(ctx: Context, detach: bool = False) -> int:
         found.base_tree,
         exceeded if found.rejected else "",
     )
+    # Owed from here until a check settles it, whatever ends this process first.
+    fix_check.owe(workspace, checking)
     try:
         code, conflicts = _apply_fix(ctx, name, found, links, rejected)
     except units_merge.NotPutBack as exc:
@@ -1619,6 +1622,8 @@ def fix(ctx: Context, detach: bool = False) -> int:
         )
         return _say_stop(stop)
     if code == EXIT_FAILED:
+        # Every file written was put back (``units_merge.apply``): there is nothing to check.
+        fix_check.clear_owed(workspace)
         fields.update(answered=False, worktree_kept=tree)
         stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "failed", fields)
         err("the fixer's worktree is kept: %s" % tree)
@@ -1627,8 +1632,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
         fields.update(conflicts=conflicts, worktree_kept=tree, brief=_fix_brief(workspace, name))
     else:
         worktrees.remove(workspace.root, made, name)
-    # Owed from here until a check settles it, whatever ends this process first.
-    fields[stage_gate.CHECK_OWED] = True
+    fields[fix_states.CHECK_OWED] = True
     event = stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "ok", fields)
     # The check before any output: what is printed below only depends on how it is asked for.
     if conflicts:

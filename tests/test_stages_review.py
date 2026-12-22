@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -268,9 +269,12 @@ class TestScopeBlock(ReviewCase):
         self.assertEqual(frozen, [ws.read_text(self.workspace().scope_path)], "the round rewrote the file")
         held = ws.read_json(self.workspace().scope_path, {}) or {}
         self.assertTrue(held["entries"])
-        line = review_scope.POINTER_LINE % (len(held["changed"]), len(held["entries"]))
+        path = os.path.abspath(self.workspace().scope_path)
+        line = review_scope.POINTER_LINE % (path, len(held["changed"]), len(held["entries"]), "")
         for prompt in prompts:
             self.assertIn(line, prompt)
+            named = prompt.split("no room here; read ", 1)[1].split(" (", 1)[0]
+            self.assertTrue(os.path.isabs(named) and os.path.isfile(named), named)
             self.assertNotIn("### src/use.py", prompt)
         recorded = self.events("review")[-1]["callers_scope"]
         self.assertEqual(
@@ -280,6 +284,33 @@ class TestScopeBlock(ReviewCase):
             sorted(entry["site"] for entry in recorded["cut"]),
             sorted(entry["site"] for entry in held["entries"]),
         )
+        # ``status`` says what the reviewers were given, not what the file holds.
+        shown = json.loads(run_cli("status", "--json")[1])["scope"]
+        self.assertEqual(
+            (shown["source"], shown["entries"], shown["cut"], shown["used_chars"]),
+            ("round", 0, len(held["entries"]), len(line)),
+        )
+
+    def test_a_scope_handed_over_as_a_file_is_recorded_whole(self):
+        """The reviewers read the file itself: what is left of the context limit cuts nothing of it."""
+        self.change("src/lib.py", "def save(data, kind):\n    return data\n")
+        review.create_snapshot(self.workspace())
+        change = review.snapshot_chars(self.workspace())
+        self.configure(
+            tests={"commands": list(self.COMMANDS)},
+            review={
+                "design": {"max_iterations": 2},
+                "context": {"inline_chars": 1, "max_chars": change + 60},
+            },
+        )
+        self.prompts_of_a_round(1)
+        held = ws.read_json(self.workspace().scope_path, {}) or {}
+        self.assertTrue(held["entries"])
+        recorded = self.events("review")[-1]["callers_scope"]
+        self.assertEqual((recorded["entries"], recorded["cut"]), (len(held["entries"]), held["cut"]))
+        self.assertEqual(recorded["used_chars"], held["used_chars"])
+        shown = json.loads(run_cli("status", "--json")[1])["scope"]
+        self.assertEqual((shown["source"], shown["entries"]), ("round", len(held["entries"])))
 
     def test_run_round_shared(self):
         """``review`` runs its round through ``run_round``, in the workspace's own tree."""

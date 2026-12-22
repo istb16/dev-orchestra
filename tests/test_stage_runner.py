@@ -89,7 +89,7 @@ class RunnerCase(IsolatedCase):
 class TestRunSeat(RunnerCase):
     def test_the_prompt_opens_with_the_preamble_and_the_run_is_launched_as_the_role(self):
         result = stage_runner.run_seat(
-            self.workspace, self.store, "design", self.seat("design"), "Write a plan."
+            self.workspace, self.store, "design", self.seat("design"), "Write a plan.", cast=self.cast
         )
         self.assertTrue(result.ok)
         self.assertEqual(self.prompts, [prompts.preamble("architect") + "\n\nWrite a plan."])
@@ -97,7 +97,9 @@ class TestRunSeat(RunnerCase):
         self.assertEqual((line["mode"], line["role"]), ("plan", "architect"))
 
     def test_the_live_marker_is_held_during_the_run_only(self):
-        stage_runner.run_seat(self.workspace, self.store, "questions", self.seat("questions"), "Ask.")
+        stage_runner.run_seat(
+            self.workspace, self.store, "questions", self.seat("questions"), "Ask.", cast=self.cast
+        )
         (during,) = self.live_during
         self.assertEqual([(m["pid"], m["stage"]) for m in during], [(os.getpid(), "questions")])
         self.assertEqual(home_state.live_markers(self.store), [])
@@ -107,13 +109,17 @@ class TestRunSeat(RunnerCase):
             mock.patch.object(MockProvider, "run", side_effect=RuntimeError("boom")),
             self.assertRaises(RuntimeError),
         ):
-            stage_runner.run_seat(self.workspace, self.store, "design", self.seat("design"), "x")
+            stage_runner.run_seat(
+                self.workspace, self.store, "design", self.seat("design"), "x", cast=self.cast
+            )
         self.assertEqual(home_state.live_markers(self.store), [])
 
     def test_a_writing_role_or_an_unknown_stage_is_refused_before_anything_runs(self):
         for stage in ("implement", "fix", "deploy"):
             with self.subTest(stage=stage), self.assertRaises(stage_runner.StageRunError):
-                stage_runner.run_seat(self.workspace, self.store, stage, {"provider": "mock"}, "x")
+                stage_runner.run_seat(
+                    self.workspace, self.store, stage, {"provider": "mock"}, "x", cast=self.cast
+                )
         self.assertEqual(self.prompts, [])
         self.assertFalse(os.path.exists(self.store.live_dir) and os.listdir(self.store.live_dir))
 
@@ -122,9 +128,11 @@ class TestTheMockReadsTheRoleFirst(RunnerCase):
     def test_role_file_then_mode_file(self):
         self.respond("plan", "PLAN-MODE\n")
         self.respond("architect", "ARCHITECT\n")
-        design = stage_runner.run_seat(self.workspace, self.store, "design", self.seat("design"), "x")
+        design = stage_runner.run_seat(
+            self.workspace, self.store, "design", self.seat("design"), "x", cast=self.cast
+        )
         questions = stage_runner.run_seat(
-            self.workspace, self.store, "questions", self.seat("questions"), "x"
+            self.workspace, self.store, "questions", self.seat("questions"), "x", cast=self.cast
         )
         self.assertEqual(design.stdout, "ARCHITECT\n")
         self.assertEqual(questions.stdout, "PLAN-MODE\n")
@@ -196,7 +204,9 @@ class TestReviewers(RunnerCase):
             parallel=False,
             prompt_for=lambda r: review_fanout.BuiltPrompt("DESIGN for %s" % r["id"], "inline", 9),
         )
-        runs = stage_runner.run_reviewers(design, self.store, "design_review", reviewers, options)
+        runs = stage_runner.run_reviewers(
+            design, self.store, "design_review", reviewers, options, cast=self.cast
+        )
         self.assertEqual([run.status for run in runs], ["ok", "ok"])
         head = prompts.preamble("design_reviewer") + "\n\n"
         self.assertEqual(self.prompts, [head + "DESIGN for %s" % r["id"] for r in reviewers])
@@ -267,8 +277,10 @@ class TestFanoutPreamble(RunnerCase):
 class TestFinish(RunnerCase):
     def test_a_seat_run_is_charged_then_recorded_as_the_one_x_stage(self):
         seat = self.seat("design")
-        result = stage_runner.run_seat(self.workspace, self.store, "design", seat, "x")
-        event = stage_runner.finish(self.workspace, self.loaded, "design", seat, result, {"wrote_plan": True})
+        result = stage_runner.run_seat(self.workspace, self.store, "design", seat, "x", cast=self.cast)
+        event = stage_runner.finish(
+            self.workspace, self.loaded, "design", seat, result, {"wrote_plan": True}, cast=self.cast
+        )
         self.assertEqual((event["stage"], event["status"]), ("architect", "ok"))
         self.assertEqual((event["provider"], event["role"], event["wrote_plan"]), ("mock", "architect", True))
         self.assertTrue(event["invoked"])
@@ -279,8 +291,8 @@ class TestFinish(RunnerCase):
     def test_a_failed_run_is_recorded_with_its_error(self):
         seat = self.seat("questions")
         with mock.patch.object(MockProvider, "fail", True):
-            result = stage_runner.run_seat(self.workspace, self.store, "questions", seat, "x")
-        event = stage_runner.finish(self.workspace, self.loaded, "questions", seat, result)
+            result = stage_runner.run_seat(self.workspace, self.store, "questions", seat, "x", cast=self.cast)
+        event = stage_runner.finish(self.workspace, self.loaded, "questions", seat, result, cast=self.cast)
         self.assertEqual(
             (event["stage"], event["status"], event["error"]),
             ("architect_questions", "failed", "mock failure"),
@@ -294,23 +306,31 @@ class TestFinish(RunnerCase):
         options = review_fanout.FanoutOptions(
             parallel=False, prompt_for=lambda r: review_fanout.BuiltPrompt("DESIGN", "inline", 6)
         )
-        runs = stage_runner.run_reviewers(design, self.store, "design_review", reviewers, options)
-        event = stage_runner.finish_reviews(self.workspace, self.loaded, "design_review", runs)
+        runs = stage_runner.run_reviewers(
+            design, self.store, "design_review", reviewers, options, cast=self.cast
+        )
+        event = stage_runner.finish_reviews(
+            self.workspace, self.loaded, "design_review", runs, cast=self.cast
+        )
         self.assertEqual((event["stage"], event["status"]), ("design_review", "ok"))
         self.assertEqual([e["id"] for e in event["reviewers"]], [r["id"] for r in reviewers])
         self.assertTrue(round_state.reviewed_something(event))
         with mock.patch.object(MockProvider, "fail", True):
-            runs = stage_runner.run_reviewers(design, self.store, "design_review", reviewers, options)
-        self.assertEqual(
-            stage_runner.finish_reviews(self.workspace, self.loaded, "design_review", runs)["status"],
-            "failed",
+            runs = stage_runner.run_reviewers(
+                design, self.store, "design_review", reviewers, options, cast=self.cast
+            )
+        event = stage_runner.finish_reviews(
+            self.workspace, self.loaded, "design_review", runs, cast=self.cast
         )
+        self.assertEqual(event["status"], "failed")
 
     def test_with_a_token_the_event_returned_is_the_one_this_run_appended(self):
         """F25: not whatever another writer appended after it."""
         seat = self.seat("design")
-        token = stage_runner.begin(self.workspace, self.loaded, "design", {"provider": "mock"})
-        result = stage_runner.run_seat(self.workspace, self.store, "design", seat, "x")
+        token = stage_runner.begin(
+            self.workspace, self.loaded, "design", {"provider": "mock"}, cast=self.cast
+        )
+        result = stage_runner.run_seat(self.workspace, self.store, "design", seat, "x", cast=self.cast)
         real_end = ledger_mod.Ledger.end
 
         def end_then_another_writer(book, *args, **kwargs):
@@ -320,7 +340,14 @@ class TestFinish(RunnerCase):
 
         with mock.patch.object(ledger_mod.Ledger, "end", end_then_another_writer):
             event = stage_runner.finish(
-                self.workspace, self.loaded, "design", seat, result, {"wrote_plan": True}, token=token
+                self.workspace,
+                self.loaded,
+                "design",
+                seat,
+                result,
+                {"wrote_plan": True},
+                token=token,
+                cast=self.cast,
             )
         self.assertEqual((event["stage"], event["status"], event["wrote_plan"]), ("architect", "ok", True))
         events = self.workspace.read_state()["events"]
@@ -329,7 +356,7 @@ class TestFinish(RunnerCase):
 
     def test_a_writing_stage_cannot_be_finished_here(self):
         with self.assertRaises(stage_runner.StageRunError):
-            stage_runner.finish_reviews(self.workspace, self.loaded, "implement", [])
+            stage_runner.finish_reviews(self.workspace, self.loaded, "implement", [], cast=self.cast)
 
 
 class TestCancelBatch(RunnerCase):

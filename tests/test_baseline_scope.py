@@ -166,7 +166,7 @@ class BaselineCallers(IsolatedCase):
         diff = self.git("diff", "HEAD").stdout
         files = self.git("diff", "--name-only", "HEAD").stdout.split()
         found = review_scope.compute(self.project, base, ws.write_tree(self.project), diff, files, [])
-        return review_scope.adopt(found, {"sha256": "x"}, 30_000), diff
+        return review_scope.adopt(found, {"sha256": "x"}, 30_000, "review-scope.json"), diff
 
     def test_site_in_scope(self):
         for bug in BUGS:

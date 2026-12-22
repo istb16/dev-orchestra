@@ -173,25 +173,18 @@ def _callers_scope(
     """The callers scope block of the round, cut to ``left`` chars (None: no limit), and its record.
 
     The snapshot's ``review-scope.json`` is only read: what this round cut
-    of it goes to the round's event (``review_scope.summary``).
+    of it goes to the round's event (``review_scope.summary``). Handed over
+    as a file, the scope is what the file holds, whatever is ``left``.
     """
-    workspace = ctx.workspace
+    frozen = ws.read_json(ctx.workspace.scope_path, {})
+    path = os.path.abspath(ctx.workspace.scope_path)
+    if delivery == "file":
+        given = review_scope.usable(frozen, meta)
+        return review_scope.render(given, path), review_scope.summary(given)
     max_chars = int(ctx.loaded.scope_settings()["max_chars"])
     budget = max_chars if left is None else min(max_chars, left)
-    adopted = review_scope.adopt(ws.read_json(workspace.scope_path, {}), meta, budget, max_chars)
-    text = review_scope.render(adopted, os.path.abspath(workspace.scope_path) if delivery == "file" else "")
-    return text, review_scope.summary(adopted, len(text))
-
-
-def trusted_exclude(loaded: config_mod.LoadedConfig) -> List[str]:
-    """``review.exclude`` as the global config has it, or its default: never the project's.
-
-    The project file can come with the branch under review, and one that
-    excluded a caller it broke would hide it from the callers scope.
-    """
-    section = loaded.global_layer.get("review")
-    found = section.get("exclude") if isinstance(section, dict) else None
-    return [str(p) for p in found] if isinstance(found, list) else list(review.DEFAULT_EXCLUDE)
+    adopted = review_scope.adopt(frozen, meta, budget, path, max_chars)
+    return review_scope.render(adopted), review_scope.summary(adopted)
 
 
 def review_round(ctx: Context, detach: bool = False) -> int:
@@ -227,7 +220,9 @@ def review_round(ctx: Context, detach: bool = False) -> int:
             recheck=planned.recheck,
             tested=True,
             scope=review.ScopeRequest(
-                int(scope_settings["max_chars"]), scope_settings["exclude"] or (), trusted_exclude(loaded)
+                int(scope_settings["max_chars"]),
+                loaded.trusted_review_exclude(),
+                scope_settings["exclude"] or (),
             ),
         )
     except review.ReviewError as exc:
@@ -298,6 +293,7 @@ def run_round(
         "review",
         {"iteration": iteration, "reviewers": [str(r.get("id")) for r in reviewers]},
         timeout,
+        cast=cast,
     )
     fallbacks = fallback_mod.ReviewerFallbacks(
         workspace,
@@ -323,7 +319,7 @@ def run_round(
         root=root,
     )
     try:
-        runs = stage_runner.run_reviewers(workspace, _store(ctx), "review", reviewers, options)
+        runs = stage_runner.run_reviewers(workspace, _store(ctx), "review", reviewers, options, cast=cast)
     except review.ReviewError as exc:
         book.end(token, "failed", {"error": str(exc), "iteration": iteration, "reviewers": []})
         err(str(exc))
@@ -355,6 +351,7 @@ def run_round(
             **fallbacks.fields(),
         },
         token=token,
+        cast=cast,
     )
     for run in runs:
         for warning in run.warnings:

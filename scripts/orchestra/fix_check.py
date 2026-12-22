@@ -2,10 +2,11 @@
 
 ``fix`` runs it on every fix it applied, whatever is left of the review
 rounds: it starts no round and spends no fixer attempt, only
-``budgets.fix_check``. The fix's own event says the check is owed
-(``stage_gate.owed_check``) until one is made: when the fix left conflicts, or
-the check was cut short, the next ``test`` runs it first, over the tree as it
-stands then (:func:`pending`), and ``accept`` refuses before that.
+``budgets.fix_check``. The check is owed from before the fix's first file is
+written (:func:`owe`) until one is made (``fix_states.owed_check``): when the
+fix left conflicts, or the fix or its check was cut short, the next ``test``
+runs it first, over the tree as it stands then (:func:`pending`), and
+``accept`` and another ``fix`` are refused before that.
 
 **What it is given.** The accepted findings with their triage notes, the diff
 of the applied paths from the tree the fixer started on to the working tree
@@ -53,13 +54,13 @@ from . import cast as cast_mod
 from . import config as config_mod
 from . import fallback as fallback_mod
 from . import (
+    fix_states,
     handoffs,
     home_state,
     pipeline,
     prompts,
     records,
     review_tests,
-    stage_gate,
     stage_runner,
     stop_kinds,
     worktrees,
@@ -80,17 +81,17 @@ from .stop_kinds import FIX_CHECK, UNREVIEWED_FIX
 SCHEMA = 1
 
 #: The cast stage, the ledger stage and the event of the check.
-STAGE = "fix_check"
+STAGE = fix_states.STAGE
 COMMAND = "fix check"
 
 RECORD = "fix-check.json"
 REPORT = "fix-check.md"
 
-OK = "ok"
-FAILED = "failed"
-BUDGET_SPENT = "budget-spent"
-CONFLICTS = stage_gate.CHECK_CONFLICTS
-PARTIAL_APPLY = "partial-apply"
+OK = fix_states.OK
+FAILED = fix_states.FAILED
+BUDGET_SPENT = fix_states.BUDGET_SPENT
+CONFLICTS = fix_states.CONFLICTS
+PARTIAL_APPLY = fix_states.PARTIAL_APPLY
 
 #: The event status of a check that was not made, by its record's ``status``: never ``ok``.
 NOT_MADE: Mapping[str, str] = {CONFLICTS: "pending", PARTIAL_APPLY: "skipped"}
@@ -119,12 +120,11 @@ NEW_PROBLEMS = "## New problems"
 
 #: ``- F1: fixed -- why``; the separator may also be ``:``, one hyphen, or an en or em dash.
 _VERDICT_RE = re.compile(
-    r"^\s*[-*]?\s*(F\d+|SX\d+)\s*:\s*(fixed|not-fixed|regressed)\b\s*(?:--|[:\u2013\u2014-])?\s*(.*)$"
+    r"^\s*(?:[-*]\s*)?(F\d+|SX\d+)\s*:\s*(fixed|not-fixed|regressed)\b\s*(?:--|[:\u2013\u2014-])?\s*(.*)$"
 )
-#: The section's heading at any level, or in bold.
-_NEW_PROBLEMS_RE = re.compile(
-    r"^\s{0,3}(?:#{1,6}\s*\*{0,2}|\*\*)\s*New problems\s*:?\s*\*{0,2}\s*:?\s*#*\s*$", re.IGNORECASE
-)
+#: The section's heading at any level, or in bold. One class on either side of the words, so a line
+#: with a long run of spaces is read in linear time: a reply may hold any text of the repository.
+_NEW_PROBLEMS_RE = re.compile(r"^\s{0,3}(?:#{1,6}[\s*]*|\*\*\s*)New problems[\s:*#]*$", re.IGNORECASE)
 _NONE_RE = re.compile(r"^\s*(?:[-*]\s*)?none\.?\s*$", re.IGNORECASE)
 
 #: The output rule, which an ``unparsed`` reply is reminded of.
@@ -259,8 +259,34 @@ def _last(events: Sequence[Dict[str, Any]], stage: str) -> int:
 
 
 def pending(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
-    """The fix whose check is still owed (its ``review_fixer`` event), or None: ``stage_gate.owed_check``."""
-    return stage_gate.owed_check(workspace.read_state())
+    """The fix whose check is still owed, as its event names it, or None: ``fix_states.owed_check``."""
+    return fix_states.owed_check(workspace.read_state())
+
+
+def owe(workspace: ws.Workspace, inputs: Inputs) -> None:
+    """Record that a check of ``inputs`` is owed, before ``fix`` writes any file of it.
+
+    Whatever ends the process after this, the next ``test`` finds it.
+    """
+    owed = {
+        "iteration": inputs.round,
+        "findings": [str(finding.get("id")) for finding in inputs.findings],
+        "changed": list(inputs.applied),
+        "base_tree": inputs.base_tree,
+        "scope_exceeded": bool(inputs.scope_exceeded),
+    }
+    with ws.file_lock(workspace.state_path):
+        state = workspace.read_state()
+        state[fix_states.OWED] = owed
+        workspace.write_state(state)
+
+
+def clear_owed(workspace: ws.Workspace) -> None:
+    """Drop what :func:`owe` recorded: the fix was rolled back whole, or its check is settled."""
+    with ws.file_lock(workspace.state_path):
+        state = workspace.read_state()
+        if state.pop(fix_states.OWED, None) is not None:
+            workspace.write_state(state)
 
 
 def pending_inputs(workspace: ws.Workspace, report: Mapping[str, Any]) -> Optional[Inputs]:
@@ -472,13 +498,15 @@ def parse(text: str, ids: Sequence[str]) -> Answer:
 
     A verdict missing, given twice, or given for another id leaves the reply
     unread. So does a reply with no ``## New problems`` heading (a problem
-    under another name would be lost), or whose section holds neither a
-    finding nor a word that there is none.
+    under another name would be lost), with a finding above it, or whose
+    section holds neither a finding nor a word that there is none.
     """
     lines = (text or "").splitlines()
     cut = next((i for i, line in enumerate(lines) if _NEW_PROBLEMS_RE.match(line)), -1)
     if cut < 0:
         return Answer([], [], "no %s section" % NEW_PROBLEMS)
+    if parse_findings("\n".join(lines[:cut]), STAGE):
+        return Answer([], [], "a finding above %s" % NEW_PROBLEMS)
     verdicts: List[Dict[str, str]] = []
     for line in lines[:cut]:
         match = _VERDICT_RE.match(line)
@@ -636,13 +664,14 @@ def _set_stop(ctx: Context, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Record the workflow's ``fix_stop`` for a check that needs the human.
 
     Pinned in the home first, under the state lock, as a gate record is. A
-    stop that cannot be pinned is still written: it holds the stages all the
-    same, and only its removal by hand would go unseen.
+    stop that cannot be pinned is still written, marked ``pinned: false``: it
+    holds the same stages, ``stage_gate.gate_record_refusal`` does not take
+    its missing pin for an edit, and only its removal by hand goes unseen.
     """
     if not data["stop"]:
         return None
     workspace = ctx.workspace
-    stop = {
+    stop: Dict[str, Any] = {
         "kind": data["stop"],
         "report": workspace.relative(_paths(workspace, int(data["round"]))[1]),
         "round": data["round"],
@@ -654,6 +683,7 @@ def _set_stop(ctx: Context, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             home_state.record_gate(store_of(ctx), workspace.workflow, stop_kinds.FIX_STOP, stop)
         except (home_state.HomeStateError, OSError) as exc:
             err("warning: the fix stop could not be pinned in the 2.0 home: %s" % exc)
+            stop[stop_kinds.PINNED] = False
         state[stop_kinds.FIX_STOP] = stop
         workspace.write_state(state)
     return stop
@@ -665,6 +695,8 @@ def _unrun(ctx: Context, data: Dict[str, Any]) -> Record:
     stop = _set_stop(ctx, data)
     status = NOT_MADE.get(str(data["status"]), "failed")
     ctx.workspace.record_event(STAGE, status, dict(fields, invoked=False))
+    if data["status"] in fix_states.CHECK_SETTLED:
+        clear_owed(ctx.workspace)
     return Record(written, stop)
 
 
@@ -739,6 +771,7 @@ def run(ctx: Context, cast: Dict[str, Any], inputs: Inputs) -> Record:
         earlier=ran.earlier,
         cast=cast,
     )
+    clear_owed(workspace)
     return Record(written, stop)
 
 
@@ -764,7 +797,8 @@ def _launch(
     def unreadable(result: RunResult) -> bool:
         return bool(parse(result.stdout or "", ids).problem)
 
-    token = stage_runner.begin(workspace, loaded, STAGE, {"provider": seat.get("provider")}, timeout)
+    detail = {"provider": seat.get("provider")}
+    token = stage_runner.begin(workspace, loaded, STAGE, detail, timeout, cast=cast)
     found = stage_runner.run_seat_falling_back(
         workspace,
         store,

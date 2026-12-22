@@ -43,6 +43,9 @@ WORKFLOW_STOP_KINDS: Tuple[str, ...] = (UNREVIEWED_FIX, FIX_CHECK)
 #: The ``state.json`` key of a fix stop, and the name the home pins it under.
 FIX_STOP = "fix_stop"
 
+#: The field of a fix stop the home could not pin: false, and there only then.
+PINNED = "pinned"
+
 #: The kind of a fix stop whose record cannot be read: it still holds.
 UNKNOWN = "unknown"
 
