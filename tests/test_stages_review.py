@@ -242,7 +242,7 @@ class TestScopeBlock(ReviewCase):
         )
         # Coverage cannot be verified for a change that is not inlined: every seat is partial.
         prompts = self.prompts_of_a_round(1)
-        path = os.path.abspath(self.workspace().scope_path)
+        path = os.path.realpath(self.workspace().scope_path)
         for prompt in prompts:
             self.assertIn(path, prompt)
             self.assertNotIn("src/use.py:5", prompt)
@@ -269,7 +269,7 @@ class TestScopeBlock(ReviewCase):
         self.assertEqual(frozen, [ws.read_text(self.workspace().scope_path)], "the round rewrote the file")
         held = ws.read_json(self.workspace().scope_path, {}) or {}
         self.assertTrue(held["entries"])
-        path = os.path.abspath(self.workspace().scope_path)
+        path = os.path.realpath(self.workspace().scope_path)
         line = review_scope.POINTER_LINE % (path, len(held["changed"]), len(held["entries"]), "")
         for prompt in prompts:
             self.assertIn(line, prompt)
