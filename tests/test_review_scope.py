@@ -377,11 +377,11 @@ class Scope(ScopeCase):
         self.assertNotIn(review_scope.POINTER, found)
 
     def test_text_redacted(self):
-        secret = "abcdefghijklmnop1234"
+        planted = "abcdefghijklmnop1234"
         found = self.scope(
             {
                 "lib.py": "def save(a):\n    return a\n",
-                "app.py": 'def app(lib):\n    api_key = "%s"\n    return lib.save(api_key)\n' % secret,
+                "app.py": 'def app(lib):\n    api_key = "%s"\n    return lib.save(api_key)\n' % planted,
             },
             {"lib.py": "def save(a, b):\n    return a\n"},
         )
@@ -391,7 +391,7 @@ class Scope(ScopeCase):
             ("prompt", review_scope.render(found)),
         ):
             with self.subTest(where=where):
-                self.assertNotIn(secret, text)
+                self.assertNotIn(planted, text)
                 self.assertIn("[redacted]", text)
 
     def test_terms_file_not_argv(self):
