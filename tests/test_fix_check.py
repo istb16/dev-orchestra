@@ -239,6 +239,25 @@ class AppliedDiff(CheckCase):
         for name in names:
             self.assertEqual(parted.count("diff --git a/%s b/%s" % (name, name)), 1, name)
 
+    def test_a_diff_git_cannot_give_whole_is_none(self):
+        base = ws.write_tree(self.project)
+        for name in ("one.py", "two.py"):
+            self.write(name, "X = 1\n")
+        checked = ws.write_tree(self.project)
+        real = ws.git
+
+        def git(args: Sequence[str], *rest: Any, **kwargs: Any) -> Any:
+            if ":(literal)two.py" in args:
+                return 128, "", "fatal"
+            return real(args, *rest, **kwargs)
+
+        failing = mock.patch.object(
+            review_snapshot, "range_entries", side_effect=review_snapshot.ReviewError("no list")
+        )
+        for name, patched in (("the list", failing), ("the second batch", mock.patch.object(ws, "git", git))):
+            with self.subTest(fails=name), patched, mock.patch.object(review_snapshot, "_PATHS_BUDGET", 1):
+                self.assertIsNone(fix_check.applied_diff(self.project, base, checked, ["one.py", "two.py"]))
+
     def test_a_rename_is_not_split_between_calls(self):
         names = ["old.py", "new.py", "was.py", "now.py"]
         body = "".join("LINE_%d = %d\n" % (n, n) for n in range(20))

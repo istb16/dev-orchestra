@@ -1330,12 +1330,18 @@ class TestStopOnSigterm(IsolatedCase):
         def terminate(proc, grace):
             ended.append((proc, execution_tree.interrupted()))
 
+        before = signal.getsignal(signal.SIGTERM)
         with (
             mock.patch.object(execution_tree, "terminate_tree", terminate),
             self.assertRaises(KeyboardInterrupt),
             execution_tree.interrupt_on_stop(),
         ):
-            signal.raise_signal(signal.SIGINT)
+            try:
+                signal.raise_signal(signal.SIGINT)
+            finally:
+                # The clean-up a second signal, of another kind, must not break.
+                self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
         self.assertEqual(ended, [(fake, True)])
         self.assertIs(signal.getsignal(signal.SIGINT), own)
         self.assertIs(execution_tree.interrupted(), False)

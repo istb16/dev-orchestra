@@ -584,8 +584,29 @@ class Cleanup(RangeCase):
 
         with mock.patch.object(ws, "file_lock", Busy):
             range_review.clean_dead(self.project, self.store())
+            with self.subTest(claim="of a commit"), self.assertRaises(range_review.RangeError):
+                range_review.inert_worktree(self.project, self.store(), self.base).__enter__()
         self.assertTrue(os.path.isfile(os.path.join(left.path, "lib.py")))
         self.assertEqual(ws.read_text(marker), before)
+        self.assertFalse(os.path.lexists(home_state.range_marker_path(self.store(), self.base)))
+
+    def test_a_worktree_whose_marker_was_lost(self):
+        with self.subTest(worktree="the commit's own"):
+            left = worktrees.create_inert(self.project, self.head)
+            with range_review.inert_worktree(self.project, self.store(), self.head) as inert:
+                self.assertEqual(inert.path, left.path)
+                self.assertTrue(os.path.isfile(os.path.join(inert.path, "lib.py")))
+            self.assert_removed(self.head)
+        with self.subTest(worktree="something else in its place"):
+            path = worktrees.inert_location(self.project, self.head)
+            os.makedirs(path)
+            kept = os.path.join(path, "kept.txt")
+            with open(kept, "w", encoding="utf-8") as handle:
+                handle.write("mine\n")
+            with self.assertRaisesRegex(range_review.RangeError, "left behind"):
+                range_review.inert_worktree(self.project, self.store(), self.head).__enter__()
+            self.assertTrue(os.path.isfile(kept))
+            self.assertFalse(os.path.lexists(home_state.range_marker_path(self.store(), self.head)))
 
     def test_marker_with_foreign_path_not_removed(self):
         outside = os.path.join(self.tmp, "outside")

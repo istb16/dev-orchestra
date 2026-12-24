@@ -68,6 +68,10 @@ def end_children_on_sigterm(note_path: Optional[str] = None) -> None:
     signal.signal(signal.SIGTERM, _on_sigterm)
 
 
+#: What :func:`interrupt_on_stop` handles; SIGBREAK is Windows' alone.
+_INTERRUPTING = ("SIGINT", "SIGTERM", "SIGBREAK")
+
+
 @contextlib.contextmanager
 def interrupt_on_stop() -> Iterator[None]:
     """SIGINT (Ctrl-C), SIGTERM, and SIGBREAK on Windows, as ``KeyboardInterrupt`` while the block runs.
@@ -84,7 +88,7 @@ def interrupt_on_stop() -> Iterator[None]:
         yield
         return
     previous = {}
-    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+    for name in _INTERRUPTING:
         number = getattr(signal, name, None)
         if number is None or (name == "SIGINT" and signal.getsignal(number) == signal.SIG_IGN):
             continue
@@ -103,8 +107,11 @@ def interrupted() -> bool:
 
 
 def _interrupt(signum: int, frame: Any) -> None:
-    # Once: a second signal must not break the clean-up the first one started.
-    signal.signal(signum, signal.SIG_IGN)
+    # Once: a second signal, of either kind, must not break the clean-up the first one started.
+    for name in _INTERRUPTING:
+        number = getattr(signal, name, None)
+        if number is not None:
+            signal.signal(number, signal.SIG_IGN)
     # First: a run ended below is followed by no other.
     _stop.interrupted = True
     for proc in _stop.active[:]:

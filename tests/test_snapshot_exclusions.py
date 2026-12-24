@@ -560,6 +560,20 @@ class TestUntrackedFileNames(IsolatedCase):
                 (entry,) = [e for e in entries if e["path"] == "hidden.py"]
                 self.assertEqual(entry.get("text"), marked)
 
+    def test_a_file_in_the_place_of_a_directory_is_shown_as_text(self):
+        self.write("place/a.py", "X = 1\n")
+        before = ws.write_tree(self.project)
+        remove_tree(os.path.join(self.project, "place"))
+        self.write(".gitattributes", "place -diff\n")
+        self.write("place", "HIDDEN = 1\n")
+        after = ws.write_tree(self.project)
+        self.assertFalse(ws.holds_nul(self.project, before, "place"))
+        with mock.patch.object(ws, "no_attributes", return_value={}):
+            for old, new, line in ((before, after, "+HIDDEN = 1"), (after, before, "-HIDDEN = 1")):
+                with self.subTest(line=line):
+                    entries = review_snapshot.range_entries(self.project, old, new, ())
+                    self.assertIn(line, review_snapshot.range_diff(self.project, old, new, entries))
+
     def test_a_previous_head_that_is_not_recorded_leaves_nothing_out(self):
         """No head, or one that is no string, reaches ``_tracked_diff`` as None (#454)."""
         self.assertIsNone(review_snapshot._recorded_head({}))

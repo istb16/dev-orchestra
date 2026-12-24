@@ -414,6 +414,8 @@ class Scope(ScopeCase):
         )
         (argv,) = [args for args in calls if "grep" in args]
         self.assertFalse([args for args in calls if terms[1] in args])
+        if ws.no_attributes(self.project):
+            self.assertEqual(len(calls), 1, "no git call for each file hit")
         # The one ``-n`` is grep's own line numbers; the terms are behind ``-f``, in a file since removed.
         self.assertEqual((argv.count("-n"), argv.count("-f")), (1, 1))
         self.assertFalse(os.path.exists(argv[argv.index("-f") + 1]))

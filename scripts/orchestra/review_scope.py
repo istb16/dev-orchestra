@@ -273,11 +273,13 @@ class _Repo:
 
     def grep(self, options: Sequence[str], positives: Sequence[str]) -> List[_Hit]:
         """``git grep`` over the frozen tree; exit 1 is no match, any other failure raises."""
-        args = ["-c", "core.quotePath=false", "grep", "--no-color", "-n", "--text", "--null", *options]
-        # ``-I`` would skip a file the tree's attributes call binary, and git before 2.41 reads
-        # them whatever the environment says: the content decides what is binary, below.
+        env = ws.no_attributes(self.root)
+        # ``-I`` skips a file the tree's attributes call binary. Where git cannot leave them
+        # aside (before 2.41) the content decides below instead, at a git call for each file hit.
+        binaries = "-I" if env else "--text"
+        args = ["-c", "core.quotePath=false", "grep", "--no-color", "-n", binaries, "--null", *options]
         code, out, err = ws.git_bytes(
-            [*args, self.after, "--", *positives, *self.pathspec], self.root, env=ws.no_attributes(self.root)
+            [*args, self.after, "--", *positives, *self.pathspec], self.root, env=env
         )
         if code == 1 and not out:
             return []
@@ -290,7 +292,7 @@ class _Repo:
             if match is None or not match.group(1).startswith(prefix):
                 continue
             path = match.group(1)[len(prefix) :].decode("utf-8", errors="replace")
-            if self.allows(path) and not self.binary(path) and self.readable(path):
+            if self.readable(path) and (env or not self.binary(path)):
                 text = match.group(3).decode("utf-8", errors="replace").rstrip("\r")
                 hits.append(_Hit(path, int(match.group(2)), text))
         return hits
