@@ -3,7 +3,9 @@
 The design half: ``start``, ``status``, ``questions ask|record|answer|show``,
 ``design``, ``design review``, ``design approve`` and ``triage --design``.
 The code half: ``implement``, ``test``, ``review``, ``triage``, ``fix``,
-``accept`` and ``stop clear``. Beside them ``drive`` and ``drive status``
+``accept`` and ``stop clear``. What is merged already: ``review range``
+(``range_review``) and ``release sweep|check|defer|fix-check`` (``release``),
+which make and conclude workflows of their own. Beside them ``drive`` and ``drive status``
 (``drive.py``), ``jobs wait|list|show|cancel``,
 ``intervene``, ``hooks install|uninstall|status``, ``report metrics``
 (``metrics``), ``doctor`` (``health``; not 1.x's), ``--version`` and the
@@ -12,7 +14,8 @@ with. A 1.x command (``run``, ``config``, ``units``...) is no command here
 and exits 2 as argparse refuses any unknown choice.
 
 While a scope stop is recorded, every command but ``status``, ``jobs``,
-``hooks``, ``intervene``, ``doctor``, ``drive status`` and ``stop clear`` exits 10 before it
+``hooks``, ``intervene``, ``doctor``, ``drive status``, ``release check``
+and ``stop clear`` exits 10 before it
 asks git anything (``stage_context.stop_before_git``); those open their
 context with no git call (``stage_context.open_context_without_git``).
 ``doctor`` exits 0 or 1, a configuration that does not load included.
@@ -36,10 +39,11 @@ The exit codes:
 - 5: the plan is not approved (``approval.EXIT_APPROVAL_REQUIRED``);
 - 6: questions are waiting for the human's answers;
 - 7: merge conflicts, for the human to resolve (``units.EXIT_CONFLICTS``);
+- 9, ``release check`` only: a step of it fails, named on stderr and in ``--json``;
 - 10: a scope stop is recorded (``stage_gate.EXIT_SCOPE_STOP``): touch nothing;
 - 11-14, ``drive`` only: triage the findings (11), the accept gate (12), a
   step for the host (13), a test-infrastructure file changed since the last
-  test (14). 8 and 9 are reserved.
+  test (14). 8 is reserved.
 
 ``jobs wait`` exits with a detached stage's own exit when it recorded one
 (``stage_exit``): 3, 5, 6, 7 and 10 as the foreground command would.
@@ -72,7 +76,8 @@ EXIT_APPROVAL_REQUIRED = approval.EXIT_APPROVAL_REQUIRED
 EXIT_QUESTIONS_PENDING = questions_mod.EXIT_QUESTIONS_PENDING
 EXIT_CONFLICTS = units_mod.EXIT_CONFLICTS
 EXIT_SCOPE_STOP = stage_gate.EXIT_SCOPE_STOP
-#: ``drive``'s own stops (``pipeline.EXIT_*``); 8 and 9 stay reserved.
+EXIT_NOT_READY = pipeline.EXIT_NOT_READY
+#: ``drive``'s own stops (``pipeline.EXIT_*``); 8 stays reserved.
 EXIT_TRIAGE = pipeline.EXIT_TRIAGE
 EXIT_ACCEPT_GATE = pipeline.EXIT_ACCEPT_GATE
 EXIT_HOST_STEP = pipeline.EXIT_HOST_STEP
@@ -82,7 +87,7 @@ EXIT_TEST_INFRA = pipeline.EXIT_TEST_INFRA
 #: hand action, or lift it. ``doctor`` skips its merged check under one.
 STOP_EXEMPT = ("status", "jobs", "hooks", "stop", "intervene", "doctor")
 #: The actions a stop does not refuse either, of a command it does: they only read.
-STOP_EXEMPT_ACTIONS = ("drive status",)
+STOP_EXEMPT_ACTIONS = ("drive status", "release check")
 
 
 class UsageError(Exception):
@@ -193,7 +198,10 @@ def build_parser() -> argparse.ArgumentParser:
     triage.add_argument("ids", nargs="*", metavar="ID")
     triage.add_argument("--design", action="store_true", help="findings of the design review")
     triage.add_argument(
-        "--status", default=None, help="accepted (with --note), rejected, duplicate or needs-investigation"
+        "--status",
+        default=None,
+        help="accepted (with --note), rejected, duplicate or needs-investigation; "
+        "on a range or a sweep also pre-existing (with --note)",
     )
     triage.add_argument("--note", default=None)
     triage.add_argument(
@@ -231,8 +239,30 @@ def build_parser() -> argparse.ArgumentParser:
     test = _sub(commands, "test", "run the frozen test commands, guarded")
     test.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
 
-    code_review = _sub(commands, "review", "one code review round over the tested tree")
-    code_review.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
+    code_review = _sub(commands, "review", "one code review round over the tested tree; or over a range")
+    code_review.add_argument(
+        "--detach", dest="review_detach", action="store_true", help="run as a job; follow it with `jobs wait`"
+    )
+    rv_sub = code_review.add_subparsers(dest="review_command", metavar="ACTION")
+    rv_range = _sub(rv_sub, "range", "one round over the commits A..B; nothing of theirs is run")
+    rv_range.add_argument("range", metavar="A..B")
+
+    release = _sub(commands, "release", "is everything since the last tag fit to release?")
+    rl_sub = release.add_subparsers(dest="release_command", metavar="ACTION", required=True)
+    rl_sweep = _sub(rl_sub, "sweep", "review everything since a tag once more, on two vendors")
+    rl_sweep.add_argument("--since", required=True, metavar="TAG")
+    rl_sweep.add_argument("--name", default=None, metavar="NAME", help="default: after-<tag>")
+    rl_check = _sub(rl_sub, "check", "whether the sweep holds for a commit: 9 and the first step that fails")
+    rl_check.add_argument("candidate", nargs="?", default=None, metavar="COMMIT", help="default: HEAD")
+    rl_check.add_argument("--since", default=None, metavar="TAG", help="default: the last tag before it")
+    rl_defer = _sub(rl_sub, "defer", "release with a finding open, on the human's say-so")
+    rl_defer.add_argument("ids", nargs="+", metavar="CHUNK/ID")
+    rl_defer.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
+    rl_fix = _sub(rl_sub, "fix-check", "whether a merged commit fixes what the sweep found")
+    rl_fix.add_argument("commit", metavar="COMMIT")
+    rl_fix.add_argument(
+        "--finding", dest="ids", nargs="+", action="extend", required=True, metavar="CHUNK/ID"
+    )
 
     fix = _sub(commands, "fix", "run the fixer seat on the accepted findings, in a worktree of its own")
     fix.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
@@ -357,6 +387,8 @@ def command_name(args: argparse.Namespace) -> str:
         "hooks": "hooks_command",
         "report": "report_command",
         "drive": "drive_command",
+        "review": "review_command",
+        "release": "release_command",
     }.get(command)
     if action is not None and getattr(args, action, None):
         return "%s %s" % (command, getattr(args, action))
@@ -403,7 +435,7 @@ def _key_args(args: argparse.Namespace) -> dict:
 def _option_strings(argv: Optional[Sequence[str]], args: argparse.Namespace) -> List[str]:
     """The option strings given on the command line (``--detach`` whatever its dest)."""
     if argv is None:
-        found = [name for name in ("detach", "design_detach") if getattr(args, name, False)]
+        found = [name for name in ("detach", "design_detach", "review_detach") if getattr(args, name, False)]
         return ["--detach"] if found else []
     return [word.split("=", 1)[0] for word in argv if word.startswith("--")]
 
@@ -536,6 +568,8 @@ def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False) -> int:
         return drive_mod.drive(ctx)
     if command in ("implement", "test", "fix", "stop"):
         return _build(ctx, args)
+    if command == "release" or command_name(args) == "review range":
+        return _range_or_release(ctx, args)
     if command in ("review", "accept") or (command == "triage" and not args.design):
         return _review(ctx, args)
 
@@ -628,13 +662,43 @@ def _review(ctx: Any, args: argparse.Namespace) -> int:
     from . import stages_review
 
     if args.command == "review":
-        return stages_review.review_round(ctx, args.detach)
+        return stages_review.review_round(ctx, args.review_detach)
     if args.command == "accept":
         return stages_review.accept(ctx, args.note)
     note = _triage_note(args)
     if note is _NO_NOTE:
         return EXIT_REFUSED
-    return stages_review.triage(ctx, args.ids, args.status, note, args.scope or [], args.not_ or [])
+    code = stages_review.triage(ctx, args.ids, args.status, note, args.scope or [], args.not_ or [])
+    if code == EXIT_OK:
+        # lazy: a triaged finding of a sweep changes its sweep.json
+        from . import release
+
+        release.after_triage(ctx)
+    return code
+
+
+def _range_or_release(ctx: Any, args: argparse.Namespace) -> int:
+    """``review range`` and ``release``: the records are those of the workflows they make or act on."""
+    # lazy: only these commands load the range engine
+    from . import interventions, range_review, release
+
+    invocation = interventions.current()
+
+    def conclude(chunk: Any, code: int) -> None:
+        _conclude(chunk, invocation, code)
+
+    if args.command == "review":
+        if args.review_detach:
+            err("review range does not run detached")
+            return EXIT_REFUSED
+        return range_review.review_range(ctx, args.range, conclude)
+    if args.release_command == "sweep":
+        return release.sweep(ctx, args.since, args.name, conclude)
+    if args.release_command == "check":
+        return release.check(ctx, args.candidate, args.since)
+    if args.release_command == "defer":
+        return release.defer(ctx, args.ids, args.note, conclude)
+    return release.fix_check_commit(ctx, args.commit, args.ids, conclude)
 
 
 def _intervene(ctx: Any, args: argparse.Namespace) -> int:

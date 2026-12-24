@@ -113,6 +113,17 @@ class TestTheClassTable(IsolatedCase):
         self.assertEqual(interventions.command_class("drive status"), interventions.READ_ONLY)
         self.assertNotIn(interventions.DRIVER, interventions.WRITES_NEXT)
         self.assertEqual(interventions.command_class("task accept"), interventions.GATE)
+        # T5: a range and a sweep make workflows of their own; a deferral is the human's.
+        for command, klass in (
+            ("review range", interventions.GENESIS),
+            ("release sweep", interventions.GENESIS),
+            ("release check", interventions.READ_ONLY),
+            ("release defer", interventions.GATE),
+            ("release fix-check", interventions.MUTATING),
+        ):
+            self.assertEqual(interventions.command_class(command), klass, command)
+        for command in ("release defer", "release fix-check"):
+            self.assertEqual(interventions.KEY_ARGS[command], ("ids",))
         self.assertIsNone(interventions.command_class("no such command"))
         for command in interventions.KEY_ARGS:
             self.assertIn(command, interventions.CLASSES)

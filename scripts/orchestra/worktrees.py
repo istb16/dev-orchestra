@@ -19,14 +19,17 @@ first, without following it, and any directory left after
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
 import stat
 import sys
+import tempfile
 import time
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
+from . import protected, push_guard
 from . import workspace as ws
 
 #: The ignored environment directories a worktree borrows from the user's tree.
@@ -358,6 +361,11 @@ def remove(root: str, record: Dict[str, Any], name: str) -> bool:
                 ws.unlink_link(link)
             except OSError:
                 pass
+    return _remove_directory(root, path)
+
+
+def _remove_directory(root: str, path: str) -> bool:
+    """Remove a worktree its caller has checked is one of ours; whether it is gone."""
     if os.path.lexists(path):
         delay, cap = _REMOVE_BACKOFF
         for attempt in range(_REMOVE_TRIES):
@@ -375,3 +383,174 @@ def remove(root: str, record: Dict[str, Any], name: str) -> bool:
             pass
     ws.git(["worktree", "prune"], root)
     return not os.path.lexists(path)
+
+
+# --------------------------------------------------------------------------- inert worktrees
+
+#: Agent directories scrubbed beside the protected and the CI ones.
+_INERT_DIRS = (".cursor", ".gemini")
+
+#: Agent instruction files scrubbed beside the protected ones.
+_INERT_FILES = ("GEMINI.md", "CLAUDE.local.md")
+
+
+#: The directory name :func:`inert_location` gives.
+INERT_NAME = re.compile(r"^[0-9a-f]{8}-range-[0-9a-f]{12}$")
+
+
+class Inert(NamedTuple):
+    """An inert worktree: where it is, the commit it holds, and what was scrubbed from it."""
+
+    path: str
+    head: str
+    scrubbed: List[str]
+
+
+def inert_location(root: str, head: str) -> str:
+    """Where the inert worktree of commit ``head`` is made."""
+    return location(root, head, "range-%s" % head[:12])
+
+
+def _inert_env(root: str, hooks: str) -> Dict[str, str]:
+    """The environment ``git worktree add`` checks a commit out with, so nothing it names is run.
+
+    No hook, no fsmonitor, no submodule, no external diff, and every filter
+    driver of any config layer, the user's global one included, emptied: a
+    commit's ``.gitattributes`` chooses which driver runs. Added after the
+    ``GIT_CONFIG_*`` the process has: git takes the last value of a key.
+    """
+    pairs = [
+        ("core.hooksPath", hooks),
+        ("core.fsmonitor", "false"),
+        ("submodule.recurse", "false"),
+        ("diff.external", ""),
+    ]
+    code, out, err = ws.git_bytes(["config", "-z", "--name-only", "--get-regexp", r"^filter\."], root)
+    # 1 is git's "none found"; anything else leaves the drivers unknown.
+    if code not in (0, 1):
+        raise WorktreeError("could not list git's filter drivers: %s" % err.strip())
+    drivers: List[str] = []
+    for key in out.decode("utf-8", "surrogateescape").split("\0"):
+        driver = key[len("filter.") :].rpartition(".")[0]
+        if driver and driver not in drivers:
+            drivers.append(driver)
+    for driver in drivers:
+        for name, value in (("smudge", ""), ("clean", ""), ("process", ""), ("required", "false")):
+            pairs.append(("filter.%s.%s" % (driver, name), value))
+    try:
+        count = max(int(os.environ.get("GIT_CONFIG_COUNT", "0") or "0"), 0)
+    except ValueError:
+        count = 0
+    env = {"GIT_LFS_SKIP_SMUDGE": "1", "GIT_TERMINAL_PROMPT": "0"}
+    for index, (key, value) in enumerate(pairs, count):
+        env["GIT_CONFIG_KEY_%d" % index] = key
+        env["GIT_CONFIG_VALUE_%d" % index] = value
+    env["GIT_CONFIG_COUNT"] = str(count + len(pairs))
+    return env
+
+
+def _scrub(root: str, path: str, head: str) -> List[str]:
+    """Remove from worktree ``path`` what could steer an agent run in it; the paths removed.
+
+    Agent and CI directories and files at any depth, by the commit's own
+    listing, and any symlink that leads out of the worktree. Raises
+    ``WorktreeError`` when one cannot be removed.
+    """
+    code, listing, err = ws.git_bytes(["ls-tree", "-r", "-z", head], root, timeout=600)
+    if code != 0:
+        raise WorktreeError("git ls-tree failed: %s" % err.strip())
+    directories = {name.casefold() for name in (*protected.PROTECTED_DIRS, *protected.CI_DIRS, *_INERT_DIRS)}
+    named = (*protected.PROTECTED_FILES, *push_guard.WORKTREE_AGENT_CONFIG, *_INERT_FILES)
+    files = {name.rpartition("/")[2].casefold() for name in named}
+    scrubbed: List[str] = []
+    for entry in listing.split(b"\0"):
+        header, tab, raw = entry.partition(b"\t")
+        if not tab:
+            continue
+        name = os.fsdecode(raw)
+        parts = name.split("/")
+        target = os.path.join(path, *parts)
+        steers = parts[-1].casefold() in files or any(part.casefold() in directories for part in parts)
+        leaves = header.startswith(b"120000") and not _within(path, target)
+        if not steers and not leaves:
+            continue
+        if ws.linked_on_path(path, parts[:-1]):
+            raise WorktreeError("%s is reached through a link in the worktree" % name)
+        try:
+            if ws.is_link(target):
+                ws.unlink_link(target)
+            elif os.path.isdir(target):
+                os.rmdir(target)  # a submodule's directory, never filled
+            elif os.path.lexists(target):
+                os.unlink(target)
+        except OSError as exc:
+            raise WorktreeError("could not remove %s from the worktree: %s" % (name, exc)) from None
+        scrubbed.append(name)
+        for depth in range(len(parts) - 1, 0, -1):
+            try:
+                os.rmdir(os.path.join(path, *parts[:depth]))
+            except OSError:
+                break  # not empty yet
+    return scrubbed
+
+
+def create_inert(root: str, head: str) -> Inert:
+    """Check commit ``head`` (a full id) out, detached, with nothing of it run and nothing of it trusted.
+
+    Raises ``WorktreeError`` when it cannot be made or scrubbed; what was
+    made is removed then.
+    """
+    if not ws.is_tree_id(head):
+        raise WorktreeError("%r is not a commit id" % head)
+    path = inert_location(root, head)
+    if os.path.lexists(path):
+        raise WorktreeError("%s already exists" % path)
+    _units_dir(path)
+    hooks = tempfile.mkdtemp(prefix="dev-orchestra2-no-hooks-")
+    try:
+        code, _, err = ws.git(
+            ["worktree", "add", "--detach", path, head], root, timeout=600, env=_inert_env(root, hooks)
+        )
+        if code != 0:
+            raise WorktreeError("git worktree add failed: %s" % err.strip())
+        return Inert(path, head, _scrub(root, path, head))
+    except BaseException:
+        remove_inert(root, path, head)
+        raise
+    finally:
+        with contextlib.suppress(OSError):
+            os.rmdir(hooks)
+
+
+def _listed_at(root: str, path: str, head: str) -> bool:
+    """Whether ``git worktree list`` has a worktree at ``path`` whose HEAD is ``head``."""
+    code, out, _ = ws.git(["worktree", "list", "--porcelain"], root)
+    if code != 0:
+        return False
+    for block in out.split("\n\n"):
+        lines = block.strip().split("\n")
+        where = lines[0]
+        if where.startswith("worktree ") and _same_path(where[len("worktree ") :], path):
+            return "HEAD %s" % head in lines
+    return False
+
+
+def remove_inert(root: str, path: str, head: str) -> bool:
+    """Remove the inert worktree of ``head`` at ``path``; whether it is gone.
+
+    ``path`` may come from a marker file, and what it names is deleted. So
+    nothing is touched unless it is exactly where ``inert_location`` puts it,
+    neither it nor its parent is a link, and git lists it as a worktree of
+    this repository at ``head``.
+    """
+    if not isinstance(path, str) or not path or not ws.is_tree_id(head):
+        return False
+    expected = inert_location(root, head)
+    if not _same_path(path, expected) or ws.is_link(os.path.dirname(expected)):
+        return False
+    if not os.path.lexists(expected):
+        ws.git(["worktree", "prune"], root)
+        return True
+    if ws.is_link(expected) or not _listed_at(root, expected, head):
+        return False
+    return _remove_directory(root, expected)

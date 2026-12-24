@@ -63,7 +63,7 @@ from . import status as status_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out, plain
-from .tasks import Member, by_task, is_accepted, members
+from .tasks import Member, by_task, is_accepted, is_task, members
 
 SCHEMA = 1
 
@@ -815,13 +815,14 @@ def real_bugs(container: str, root: str) -> Dict[str, Any]:
     for path in paths:
         data = ws.read_json(path, None)
         if isinstance(data, dict) and ws.is_int(data.get("real_bugs")):
-            name = data.get("release")
+            name, cost = data.get("release"), data.get("cost_usd")
             releases.append(
                 {
                     "release": name
                     if isinstance(name, str) and _RELEASE_NAME.match(name)
                     else os.path.basename(os.path.dirname(path)),
                     "real_bugs": data["real_bugs"],
+                    "cost_usd": cost if ws.is_number(cost) else None,
                 }
             )
     if not releases:
@@ -957,7 +958,8 @@ def build(
     found_members = members(root, container)
     if not found_members:
         raise MetricsError("no workflow here to report on: run `start --request FILE` first")
-    grouped = _selected(by_task(found_members), task, workflow)
+    # A range review and a sweep's chunks are no task; what a sweep cost is in ``real_bugs``.
+    grouped = _selected(by_task([member for member in found_members if is_task(member)]), task, workflow)
     ref, main = resolve_main(root, main_given)
     every = [member for group in grouped.values() for member in group]
     found = records_of(every)
@@ -1092,7 +1094,15 @@ def render(report: Dict[str, Any]) -> List[str]:
         lines.append("Cost per issue through merge: no merged task yet (%s)" % target)
     bugs = report["real_bugs"]
     if bugs["status"] == "measured":
-        shown = ", ".join("%d in %s" % (entry["real_bugs"], entry["release"]) for entry in bugs["releases"])
+        shown = ", ".join(
+            "%d in %s%s"
+            % (
+                entry["real_bugs"],
+                entry["release"],
+                "" if entry["cost_usd"] is None else " (sweep %s)" % _usd(entry["cost_usd"]),
+            )
+            for entry in bugs["releases"]
+        )
         lines.append(
             "Real bugs in the release sweep: %s; target <= %d (%s)" % (shown, REAL_BUGS_TARGET, BASELINE_DOC)
         )

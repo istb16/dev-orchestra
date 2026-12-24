@@ -89,6 +89,20 @@ than in this one:
   it needs you, or could not run, `fix` exits 10 with `fix-check` or
   `unreviewed-fix` and names a report; the fix stays applied, only this workflow
   is held, and `stop clear` leads on to `test`.
+- `review range A..B` reviews commits already made, with no `start`. The
+  reviewers run in a worktree at `B`, made with no filter, hook or external
+  diff and with agent configuration, CI files and links that lead out removed;
+  the configuration, instructions and cast come from your tree. A range too
+  large for one round becomes one workflow per part (`-c01`, `-c02`, ...). The
+  worktree goes when the command ends; one left by a killed run is listed by
+  `doctor` and removed by the next range review.
+- `release sweep --since TAG` needs two available vendors and has no cost cap:
+  read the run count it prints first. Triage its findings in the workflows it
+  names, then `release check [COMMIT]`: 0, or 9 and the step that fails. A
+  finding is `c01/F3` to `release fix-check COMMIT --finding` (a merged fix,
+  checked by another seat) and to `release defer --note` (your decision to
+  release with it open). `.ai/releases/<name>/sweep.json` is written for
+  `report metrics`; `release check` reads the workflows' own records instead.
 - A run that fails for want of a login, a CLI or quota is handed to the seat's
   next `fallback[]` in `cast.json` (a reading run also after a second timeout,
   stall, crash or unreadable reply); each hand-over is a line of
@@ -323,6 +337,8 @@ keeps where is under "1.x only" below.
 | Review snapshot, fan-out, parsing, consolidation, coverage wording | `review_snapshot.py`, `review_fanout.py`, `review_parsing.py`, `review_consolidation.py`, `review_coverage.py`, plan tokens in `review_plan.py`, re-review context in `review_round_context.py`; constants and prompt templates in `review_common.py` |
 | The callers scope: what is searched for, ranked, cut and shown | `review_scope.py`; which symbols a diff changed, in `context.py` (`changed_symbols`) |
 | The fix check: its prompt, how its answer is read, its record and stop | `fix_check.py`; its statuses and whether one is owed, in `fix_states.py`; the stop's kinds in `stop_kinds.py` |
+| A review of a commit range: resolving it, its parts, its rounds | `range_review.py`; the inert worktree itself in `worktrees.py`, its marker in `home_state.py` |
+| The release sweep, its real-bug count, `release check`, deferrals and the check of a merged fix | `release.py` |
 | The stages and review perspectives of each kind of workflow | `pipeline.py` (`KIND_STAGES`), read by `cast.py` |
 
 `review.py` re-exports the public names of the `review_*` modules, so

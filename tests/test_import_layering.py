@@ -113,6 +113,12 @@ _ALLOWED = {
     # and only ``review``, code ``triage`` and ``accept`` the review stages.
     ("commands.py", "_build", ".stages_build"),
     ("commands.py", "_review", ".stages_review"),
+    # Only ``review range`` and ``release`` load the range engine, and only a
+    # triaged finding of a sweep changes its ``sweep.json`` (T5).
+    ("commands.py", "_review", ".release"),
+    ("commands.py", "_range_or_release", ".interventions"),
+    ("commands.py", "_range_or_release", ".range_review"),
+    ("commands.py", "_range_or_release", ".release"),
     # Only ``doctor`` loads its checks, and only ``report metrics`` the
     # metrics and the scorecard; a ``doctor`` whose context does not open
     # still reports through them.

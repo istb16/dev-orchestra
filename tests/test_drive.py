@@ -285,6 +285,8 @@ class DriverTable(DriveCase):
                 code, out, err = run_cli("drive", "status", "--json")
                 self.assertEqual(code, 0, out + err)
                 self.assertEqual(json.loads(out)["fix_stop"], note)
+                (listed,) = json.loads(out)["fix_stops"]
+                self.assertEqual((listed["workflow"], kind in listed["detail"]), (workspace.workflow, True))
                 self.assertIn(note, run_cli("drive", "status")[1])
 
     def test_a_step_that_records_a_fix_stop(self):

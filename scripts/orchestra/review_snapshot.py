@@ -154,6 +154,134 @@ def create_snapshot(
     return meta
 
 
+#: The most characters of paths one ``git diff`` of a range is given: a command line has a limit.
+_PATHS_BUDGET = 16_000
+
+
+def range_entries(root: str, base: str, head: str, patterns: Sequence[str]) -> List[Dict[str, Any]]:
+    """Every file commit ``head`` changed since commit ``base``, as git lists it.
+
+    One ``patterns`` withholds carries ``pattern``, and a renamed one
+    ``previous``. Read from objects alone; the working tree is not looked at.
+    """
+    entries, code, err = _numstat(root, [base, head], patterns)
+    if code != 0:
+        raise ReviewError("git diff failed: %s" % (err.strip() or code))
+    return entries
+
+
+def range_diff(root: str, base: str, head: str, entries: Sequence[Dict[str, Any]]) -> str:
+    """The diff between two commits of the files ``entries`` name, less the withheld ones."""
+    batches: List[List[str]] = [[]]
+    used = 0
+    for entry in entries:
+        if entry.get("pattern") or entry.get("reason"):
+            continue
+        # Both names of a rename, in one call: git pairs them only when it sees both.
+        names = [str(name) for name in (entry.get("path"), entry.get("previous")) if name]
+        size = sum(len(name) + len(":(literal) ") for name in names)
+        if batches[-1] and used + size > _PATHS_BUDGET:
+            batches.append([])
+            used = 0
+        batches[-1].extend(":(literal)%s" % name for name in names)
+        used += size
+    parts: List[str] = []
+    for batch in batches:
+        if not batch:
+            continue
+        code, diff, err = _diff(root, [base, head], batch)
+        if code != 0:
+            raise ReviewError("git diff failed: %s" % (err.strip() or code))
+        parts.append(diff)
+    return "".join(parts)
+
+
+def tree_of(root: str, commit: str) -> str:
+    """The id of the tree of ``commit``, a full commit id; "" when git cannot read it."""
+    code, out, _ = ws.git(["rev-parse", "--verify", "--end-of-options", "%s^{tree}" % commit], root)
+    tree = out.strip()
+    return tree if code == 0 and ws.is_tree_id(tree) else ""
+
+
+def create_range_snapshot(
+    workspace: ws.Workspace,
+    root: str,
+    base: str,
+    head: str,
+    paths: Optional[Sequence[str]] = None,
+    exclude: Optional[Sequence[str]] = None,
+    surrounding: str = "none",
+    scope: Optional[ScopeRequest] = None,
+) -> Dict[str, Any]:
+    """Freeze what commit ``head`` changed since commit ``base``, in ``paths`` (None: every file).
+
+    ``base`` and ``head`` are full commit ids. The diff, the surrounding
+    symbols and the callers scope are all read from objects, so neither the
+    user's working tree nor a checkout of ``head`` has a say in them.
+    """
+    workspace.ensure()
+    patterns = list(DEFAULT_EXCLUDE if exclude is None else exclude)
+    head_tree = tree_of(root, head)
+    if not head_tree:
+        raise ReviewError("git could not read the tree of %s" % head)
+    wanted = None if paths is None else set(paths)
+    tracked = [
+        entry
+        for entry in range_entries(root, base, head, patterns)
+        if wanted is None or str(entry.get("path")) in wanted
+    ]
+    withheld = [entry for entry in tracked if entry.get("pattern") or entry.get("reason")]
+    diff = range_diff(root, base, head, tracked)
+    ws.write_text(workspace.snapshot_path, diff)
+    strategy = "range %s..%s" % (base[:12], head[:12])
+    # No ``tree``: a range has one round, and nothing narrows from it.
+    meta = _snapshot_meta(diff, strategy, base, head, base, "", "", "", tracked, withheld, (), [], patterns)
+    reviewed = _reviewed_files(tracked, withheld, (), ())
+    # ``base`` is passed as the tree diffed from: both sides are objects.
+    if context_mod.surrounding_mode(surrounding) == "enclosing":
+        _freeze_surrounding(workspace, root, head_tree, diff, reviewed, base, meta)
+    if scope is not None:
+        _freeze_scope(workspace, root, head_tree, diff, reviewed, base, meta, scope)
+    ws.write_json(workspace.snapshot_meta_path, meta)
+    return meta
+
+
+#: What ``kind`` a cross-change snapshot's meta carries; ``build_review_prompt`` reads it.
+CROSS_CHANGE = "cross-change"
+
+
+def create_cross_snapshot(
+    workspace: ws.Workspace,
+    base: str,
+    head: str,
+    text: str,
+    chunks: Sequence[str],
+    cut: Sequence[str],
+) -> Dict[str, Any]:
+    """Freeze a sweep's pull request list and contract inventory, ``text``, for its cross-change round.
+
+    It stands where a diff would, as ``reviews/snapshot.md``; the meta file
+    is the usual one, with ``kind`` saying what it is.
+    """
+    workspace.ensure()
+    body = ws.redact(text)
+    ws.write_text(workspace.snapshot_path, body)
+    ws.write_text(os.path.join(workspace.reviews_dir, "snapshot.md"), body)
+    meta = _snapshot_meta("", "cross-change", base, head, base, "", "", "", (), (), (), [], [])
+    meta.update(
+        {
+            "kind": CROSS_CHANGE,
+            "chunks": list(chunks),
+            "cut": list(cut),
+            "bytes": len(body.encode("utf-8")),
+            "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            "empty": not body.strip(),
+        }
+    )
+    ws.write_json(workspace.snapshot_meta_path, meta)
+    return meta
+
+
 def _instruction_changes(root: str, base_commit: str, watched: Sequence[str]) -> List[str]:
     """The ``watched`` paths that differ from ``base_commit``, untracked ones included.
 

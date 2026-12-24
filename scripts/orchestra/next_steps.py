@@ -119,7 +119,22 @@ def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[
     return _after_success(view, command)
 
 
+def _after_range(found: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The steps left on a range or sweep workflow: triage, then a sweep's fix checks and deferrals."""
+    unsettled = _ids(found, "unsettled")
+    if unsettled:
+        return [entry("triage", ids=unsettled)]
+    steps: List[Dict[str, Any]] = []
+    if _ids(found, "fixable"):
+        steps.append(entry("release fix-check", ids=_ids(found, "fixable")))
+    if _ids(found, "deferrable"):
+        steps.append(entry("release defer", gate=True, ids=_ids(found, "deferrable")))
+    return steps
+
+
 def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]]:
+    if isinstance(view.get("range"), Mapping):
+        return _after_range(_section(view, "range"))
     design = _section(view, "design_review")
     code = _section(view, "code_review")
     if command == "start":

@@ -1,0 +1,1118 @@
+"""``release sweep|check|defer|fix-check``: is everything since the last tag fit to release?
+
+A sweep reviews everything merged since the last tag once more, on two
+vendors, in chunks (``range_review``), then once across the chunks: the pull
+requests and the contracts they changed, side by side. Each chunk is a
+workflow, ``sweep-<sha12>-cNN``, and the cross-change round is
+``sweep-<sha12>-x``; a finding is named ``c01/F3``.
+
+``.ai/releases/<NAME>/sweep.json`` says which workflows make up the sweep.
+Its findings, deferrals and fix checks are a mirror for a reader, written
+again after every command that changes one (:func:`refresh`). ``release
+check`` takes from it only the name, the commits and the list of workflows,
+and derives the rest from the workflows' own records and from git
+(:class:`Judge`): the mirror is a file anyone can edit.
+
+Exits: ``release check`` gives 0, 2, or 9 with the first step that fails
+(``failed_as``). The others give what ``range_review`` documents.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+
+from . import cast as cast_mod
+from . import (
+    changeset,
+    fix_check,
+    fix_states,
+    home_state,
+    interventions,
+    ledger,
+    pipeline,
+    range_review,
+    records,
+    review,
+    stage_gate,
+    stop_kinds,
+)
+from . import review_snapshot as snapshot_mod
+from . import workflow as workflow_mod
+from . import workspace as ws
+from .console import emit_json, err, out
+from .range_review import Conclude, RangeError, is_ancestor, resolve_commit
+from .review_common import OUTSIDE_RANGE
+from .review_fanout import fenced
+from .stage_context import Context, redaction_refused, refuse, store_of
+
+SCHEMA = 1
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_REFUSED = stage_gate.EXIT_REFUSED
+EXIT_NOT_READY = pipeline.EXIT_NOT_READY
+
+SWEEP = "sweep"
+SWEEP_CROSS = "sweep-cross"
+#: The cross-change round's chunk id and the module it is shown under.
+CROSS = "x"
+CROSS_MODULE = "(cross-change)"
+
+#: The kinds of workflow a sweep makes.
+KINDS = (SWEEP, SWEEP_CROSS)
+
+FILE = "sweep.json"
+BLOCKING = ("critical", "high")
+#: The triages a blocking finding may be deferred under.
+DEFERRABLE = ("accepted", OUTSIDE_RANGE, "rejected")
+
+#: The files of one pull request the inventory names.
+MAX_PR_FILES = 20
+
+_PR_RE = re.compile(r"#(\d+)")
+_LINE_RE = re.compile(r"\d+")
+_KEY_RE = re.compile(r"^(c\d+|x)/(F\d+)$")
+#: A finding named in a triage note: by its id in the same report, or by its sweep key.
+_NAMED_RE = re.compile(r"\b(?:(c\d+|x)/)?(F\d+)\b")
+
+
+# --------------------------------------------------------------------------- sweep.json
+
+
+def releases_dir(container: str) -> str:
+    return os.path.join(container, "releases")
+
+
+def sweep_path(container: str, name: str) -> str:
+    return os.path.join(releases_dir(container), name, FILE)
+
+
+def _dicts(value: Any) -> List[Dict[str, Any]]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def sweeps(container: str) -> List[Dict[str, Any]]:
+    """Every readable ``sweep.json``, the oldest first."""
+    try:
+        names = sorted(os.listdir(releases_dir(container)))
+    except OSError:
+        return []
+    found: List[Dict[str, Any]] = []
+    for name in names:
+        data = ws.read_json(sweep_path(container, name), None)
+        if isinstance(data, dict) and data.get("schema") == SCHEMA and data.get("release") == name:
+            found.append(data)
+    return sorted(found, key=lambda data: str(data.get("generated_at") or ""))
+
+
+def sweep_of(container: str, workflow: str) -> Optional[Dict[str, Any]]:
+    """The latest sweep ``workflow`` is a chunk of."""
+    for data in reversed(sweeps(container)):
+        if any(chunk.get("workflow") == workflow for chunk in _dicts(data.get("chunks"))):
+            return data
+    return None
+
+
+def _workspace(ctx: Context, chunk: Mapping[str, Any]) -> ws.Workspace:
+    """The workspace of a chunk ``sweep.json`` lists; ``WorkflowError`` for a name that is no workflow id."""
+    name = workflow_mod.normalise(str(chunk.get("workflow") or ""))
+    return ws.Workspace(ctx.workspace.root, ctx.workspace.container, name)
+
+
+def _report(workspace: ws.Workspace) -> Dict[str, Any]:
+    data = ws.read_json(workspace.consolidated_json_path, {})
+    return data if isinstance(data, dict) else {}
+
+
+def finding_class(finding: Mapping[str, Any], reported_apart: bool = False) -> str:
+    """The class of a finding for ``real_bugs`` (design 7.4): the first that matches.
+
+    ``reported_apart``: one of the report's ``pre_existing`` notes (``P1``).
+    """
+    if reported_apart:
+        return "pre_existing"
+    triage = str(finding.get("triage") or "needs-triage")
+    if triage == "needs-triage":
+        return "untriaged"
+    if triage == OUTSIDE_RANGE:
+        return "outside_range"
+    if triage in ("rejected", "duplicate", "needs-investigation"):
+        return "rejected"
+    if finding.get("severity") == "low":
+        return "low"
+    if str(finding.get("category") or "").strip().lower() == "docs-style":
+        return "docs_style"
+    return "counted"
+
+
+FILTERED = ("pre_existing", "untriaged", "outside_range", "rejected", "low", "docs_style")
+
+
+def blame_hint(root: str, base: str, head: str, finding: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The commit that last wrote the finding's line, and whether ``base`` already had it.
+
+    Shown to whoever triages, and applied by nothing: a line older than the
+    range can still be made wrong by it. None when git cannot say.
+    """
+    parts = ws.repository_parts(str(finding.get("file") or ""))
+    line = _LINE_RE.search(str(finding.get("line") or ""))
+    if parts is None or line is None or int(line.group()) < 1:
+        return None
+    where = "%d,%d" % (int(line.group()), int(line.group()))
+    code, text, _ = ws.git(["blame", "--porcelain", "-L", where, head, "--", "/".join(parts)], root)
+    commit = text.split(" ", 1)[0] if code == 0 else ""
+    if not ws.is_tree_id(commit):
+        return None
+    return {"commit": commit, "before_base": is_ancestor(root, commit, base)}
+
+
+def _deferrals(workspace: ws.Workspace, data: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The workflow's ``release_defer`` lines for this sweep."""
+    return [
+        line
+        for line in ws.read_jsonl(workspace.approvals_path)
+        if isinstance(line, dict)
+        and line.get("gate") == "release_defer"
+        and line.get("release") == data.get("release")
+        and line.get("sweep_head") == data.get("head_sha")
+    ]
+
+
+def _cost(ctx: Context, workspace: ws.Workspace) -> float:
+    book = ledger.Ledger(workspace, ledger.budget_settings(ctx.loaded.data))
+    try:
+        return float((book.token_report().get("totals") or {}).get("cost_usd") or 0)
+    except (ValueError, TypeError, AttributeError):
+        return 0.0  # a hand-edited account
+
+
+def refresh(ctx: Context, data: Dict[str, Any]) -> Dict[str, Any]:
+    """Write ``sweep.json`` again, its mirrors read from the sweep's workflows; what was written."""
+    root = ctx.root
+    base, head = str(data["base_sha"]), str(data["head_sha"])
+    hints = {str(f.get("key")): f.get("blame_hint") for f in _dicts(data.get("findings"))}
+    findings: List[Dict[str, Any]] = []
+    deferred: List[Dict[str, Any]] = []
+    checks: List[Dict[str, Any]] = []
+    filtered = dict.fromkeys(FILTERED, 0)
+    counted, cost = 0, 0.0
+    for chunk in _dicts(data.get("chunks")):
+        workspace = _workspace(ctx, chunk)
+        report = _report(workspace)
+        chunk["coverage"] = _coverage_word(report)
+        cost += _cost(ctx, workspace)
+        apart = [(f, True) for f in _dicts(report.get("pre_existing"))]
+        for finding, noted in [*((f, False) for f in _dicts(report.get("findings"))), *apart]:
+            key = "%s/%s" % (chunk.get("id"), finding.get("id"))
+            klass = finding_class(finding, noted)
+            if klass in filtered:
+                filtered[klass] += 1
+            else:
+                counted += 1
+            hint = hints[key] if key in hints else blame_hint(root, base, head, finding)
+            findings.append(
+                {
+                    "key": key,
+                    "severity": finding.get("severity"),
+                    "category": finding.get("category"),
+                    "triage": None if noted else finding.get("triage") or "needs-triage",
+                    "file": finding.get("file"),
+                    "line": finding.get("line"),
+                    "class": klass,
+                    "blame_hint": hint,
+                }
+            )
+        for line in _deferrals(workspace, data):
+            deferred.append(
+                {"key": line.get("finding"), "seq": line.get("seq"), "workflow": workspace.workflow}
+            )
+        for name, record in _fix_records(workspace):
+            if record.get("release") != data["release"] or record.get("sweep_head") != head:
+                continue
+            answers = {
+                "%s/%s" % (chunk.get("id"), v.get("finding")): v.get("answer")
+                for v in _dicts(record.get("verdicts"))
+            }
+            checks.append(
+                {
+                    "commit": record.get("commit"),
+                    "workflow": workspace.workflow,
+                    "record": "execution/fix-checks/%s" % name,
+                    "findings": record.get("findings"),
+                    "answers": answers,
+                }
+            )
+    data.update(
+        generated_at=data.get("generated_at") or ws.utcnow(),
+        findings=findings,
+        real_bugs=counted,
+        filtered=filtered,
+        deferred=deferred,
+        fix_checks=checks,
+        cost_usd=round(cost, 4),
+    )
+    path = sweep_path(ctx.workspace.container, str(data["release"]))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with ws.file_lock(path):
+        ws.write_json(path, data)
+    return data
+
+
+def _coverage_word(report: Mapping[str, Any]) -> str:
+    """``complete``, or the state the report's coverage is in; ``none`` with no report."""
+    if not report.get("snapshot"):
+        return "none"
+    coverage, counts = report.get("coverage"), report.get("counts")
+    state = review.coverage_state(
+        coverage if isinstance(coverage, dict) else {}, counts if isinstance(counts, dict) else {}
+    )
+    return state or "complete"
+
+
+def after_triage(ctx: Context) -> None:
+    """Bring the sweep the triaged workflow belongs to up to date, and show each finding's blame hint."""
+    data = sweep_of(ctx.workspace.container, ctx.workspace.workflow)
+    if data is None:
+        return
+    chunk = next(c for c in _dicts(data["chunks"]) if c.get("workflow") == ctx.workspace.workflow)
+    data = refresh(ctx, data)
+    out("%s: %d real bug(s) so far" % (data["release"], data["real_bugs"]))
+    _print_hints([f for f in data["findings"] if str(f["key"]).startswith("%s/" % chunk.get("id"))])
+
+
+def _print_hints(findings: Sequence[Mapping[str, Any]]) -> None:
+    for finding in findings:
+        hint = finding.get("blame_hint")
+        if finding.get("class") == "untriaged" and isinstance(hint, dict):
+            when = "before the range" if hint.get("before_base") else "in the range"
+            out("  %s: the line was last written %s (%s)" % (finding["key"], when, str(hint["commit"])[:12]))
+
+
+# --------------------------------------------------------------------------- the pull requests of a range
+
+
+def pull_requests(root: str, base: str, head: str) -> List[Dict[str, Any]]:
+    """What was merged between the two commits, the newest first: one entry per first-parent merge.
+
+    A range with no merge gives its first-parent commits, ``pr`` None.
+    """
+    for merges in (True, False):
+        only = ["--merges"] if merges else []
+        code, text, err_text = ws.git(
+            ["log", *only, "--first-parent", "--format=%H%x00%s%x00%b%x1e", "%s..%s" % (base, head)], root
+        )
+        if code != 0:
+            raise RangeError("git log failed: %s" % err_text.strip())
+        entries = [entry.strip("\n") for entry in text.split("\x1e") if entry.strip("\n")]
+        if entries:
+            break
+    found: List[Dict[str, Any]] = []
+    for entry in entries:
+        sha, _, rest = entry.partition("\0")
+        subject, _, body = rest.partition("\0")
+        number = _PR_RE.search(subject) or _PR_RE.search(body) if merges else None
+        # GitHub's merge commit has the branch as its subject, and the title in its body.
+        title = next((line for line in body.splitlines() if line.strip()), subject) if merges else subject
+        found.append(
+            {
+                "pr": int(number.group(1)) if number else None,
+                "merge_sha": sha,
+                "title": ws.redact(title.strip()),
+                "files": changed_paths(root, sha) or [],
+            }
+        )
+    return found
+
+
+def first_parent(root: str, commit: str) -> str:
+    """The id of ``commit``'s first parent; "" for a root commit."""
+    code, text, _ = ws.git(["rev-parse", "--verify", "--quiet", "--end-of-options", "%s^1" % commit], root)
+    parent = text.strip()
+    return parent if code == 0 and ws.is_tree_id(parent) else ""
+
+
+def changed_paths(root: str, commit: str) -> Optional[List[str]]:
+    """The paths ``commit`` changed against its first parent (both of a rename); None when git cannot say."""
+    parent = first_parent(root, commit)
+    if not parent:
+        return None
+    code, raw, _ = ws.git_bytes(["diff", "--name-only", "--no-renames", "-z", parent, commit, "--"], root)
+    if code != 0:
+        return None
+    return [os.fsdecode(name) for name in raw.split(b"\0") if name]
+
+
+# --------------------------------------------------------------------------- the contract inventory
+
+
+class _Contract(NamedTuple):
+    """One changed or added symbol of a chunk, as the inventory shows it."""
+
+    rank: Tuple[int, int]
+    name: str
+    text: str
+
+
+#: The order contracts are shown in: a changed signature (or a removal), a changed body, an added one.
+_CHANGE_RANK = {"body": 1, "added": 2}
+
+
+def _contracts(chunks: Sequence[Tuple[str, Sequence[str], Mapping[str, Any]]]) -> List[_Contract]:
+    """Every contract the chunks' scopes hold: ``(chunk id, its files, its review-scope.json)`` each."""
+    owner = {path: chunk for chunk, paths, _ in chunks for path in paths}
+    found: List[_Contract] = []
+    for chunk, _, scope in chunks:
+        uses: Dict[str, List[str]] = {}
+        for entry in _dicts(scope.get("entries")):
+            site = str(entry.get("site") or "")
+            if owner.get(site.rpartition(":")[0], chunk) != chunk:
+                uses.setdefault(str(entry.get("symbol")), []).append(site)
+        for item in [*_dicts(scope.get("changed")), *_dicts(scope.get("added"))]:
+            symbol, change = str(item.get("symbol")), str(item.get("change"))
+            sites = uses.get(symbol, [])
+            where = "%s:%s-%s" % (item.get("path"), item.get("start"), item.get("end"))
+            lines = ["### %s `%s` (%s) -- %s, chunk %s" % (item.get("kind"), symbol, change, where, chunk)]
+            if sites:
+                lines.append("Used from another chunk: %s" % ", ".join(sites[:10]))
+            for label, key in (("Before", "before_text"), ("After", "after_text")):
+                if item.get(key):
+                    lines += ["%s:" % label, fenced(str(item[key]), "text")]
+            rank = (_CHANGE_RANK.get(change, 0), 0 if sites else 1)
+            found.append(_Contract(rank, symbol, "\n".join(lines) + "\n\n"))
+    return sorted(found, key=lambda contract: contract.rank)
+
+
+def inventory(
+    prs: Sequence[Mapping[str, Any]],
+    chunks: Sequence[Tuple[str, Sequence[str], Mapping[str, Any]]],
+    limit: int,
+) -> Tuple[str, List[str]]:
+    """The cross-change round's text within ``limit`` characters (0: none), and what was left out of it.
+
+    The pull requests may take half of it; the contracts, in their order,
+    the rest. A chunk whose scope could not be computed is named, as its
+    contracts are missing.
+    """
+    parts = ["# Merged in this range\n\n"]
+    cut: List[str] = []
+    used = len(parts[0])
+    for entry in prs:
+        files = [str(path) for path in entry.get("files") or []]
+        more = " and %d more" % (len(files) - MAX_PR_FILES) if len(files) > MAX_PR_FILES else ""
+        number = "#%s" % entry["pr"] if entry.get("pr") else str(entry.get("merge_sha"))[:12]
+        line = "- %s %s: %s%s\n" % (number, entry.get("title"), ", ".join(files[:MAX_PR_FILES]), more)
+        line = ws.redact(line)
+        if limit > 0 and used + len(line) > limit // 2:
+            cut.append(number)
+            continue
+        parts.append(line)
+        used += len(line)
+    heading = "\n# Contracts changed or added\n\n"
+    for chunk, _, scope in chunks:
+        if scope.get("status") != "ok":
+            heading += "The contracts of chunk %s could not be read.\n\n" % chunk
+    parts.append(heading)
+    used += len(heading)
+    for contract in _contracts(chunks):
+        text = ws.redact(contract.text)
+        if limit > 0 and used + len(text) > limit:
+            cut.append(contract.name)
+            continue
+        parts.append(text)
+        used += len(text)
+    return "".join(parts), cut
+
+
+# --------------------------------------------------------------------------- release sweep
+
+
+def _release_name(since: str, given: Optional[str]) -> str:
+    """The sweep's directory name: ``--name``, or ``after-<tag>`` made fit for a file name."""
+    name = given if given is not None else "after-%s" % re.sub(r"[^A-Za-z0-9._-]", "-", since)
+    try:
+        return workflow_mod.normalise(name)
+    except workflow_mod.WorkflowError as exc:
+        raise RangeError("--name: %s" % exc) from None
+
+
+def _seat_vendors(cast: Mapping[str, Any]) -> Dict[str, List[str]]:
+    found: Dict[str, List[str]] = {}
+    for seat in cast_mod.seats(dict(cast), "review"):
+        found.setdefault(str(seat.get("name")), []).append(str(seat.get("provider")))
+    return found
+
+
+def sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) -> int:
+    """``release sweep --since TAG [--name NAME]``: review everything since the tag, on two vendors."""
+    try:
+        return _sweep(ctx, since, name, conclude)
+    except RangeError as exc:
+        for line in str(exc).splitlines():
+            err(line)
+        return exc.exit
+
+
+def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) -> int:
+    store, root = store_of(ctx), ctx.root
+    refusal = stage_gate.check("review_range", ctx.workspace, None, ctx.loaded, store)
+    if refusal:
+        return refuse(refusal)
+    base, head = resolve_commit(root, since), resolve_commit(root, "HEAD")
+    if not is_ancestor(root, base, head):
+        raise RangeError("%s is not an ancestor of HEAD" % since)
+    release = _release_name(since, name)
+    # Both before any workflow is made: a sweep on one vendor leaves nothing behind.
+    seated, crossed = range_review.seat(ctx, SWEEP), range_review.seat(ctx, SWEEP_CROSS)
+    chunks = range_review.chunks_of(ctx, base, head)
+    prs = pull_requests(root, base, head)
+    ids = ["c%02d" % number for number in range(1, len(chunks) + 1)]
+    names = range_review.free_names(
+        ctx.workspace.container, ["sweep-%s-%s" % (head[:12], chunk) for chunk in [*ids, CROSS]]
+    )
+    vendors = _seat_vendors(seated.cast)
+    per_chunk = sum(len(providers) for providers in vendors.values())
+    crossing = _seat_vendors(crossed.cast)
+    total = per_chunk * len(chunks) + sum(len(providers) for providers in crossing.values())
+    # On stderr, first: the sweep has no cost cap, so its size is said before anything runs.
+    err("release sweep %s: %d chunk(s), %d reviewer run(s)" % (release, len(chunks), total))
+    data: Dict[str, Any] = {
+        "schema": SCHEMA,
+        "release": release,
+        "since": since,
+        "base_sha": base,
+        "head_sha": head,
+        "generated_at": ws.utcnow(),
+        "prs": prs,
+        "vendors": list(dict.fromkeys(vendor for group in vendors.values() for vendor in group)),
+        "chunks": [],
+    }
+    with range_review.inert_worktree(root, store, head) as inert:
+        runs = range_review.run(
+            ctx, base, head, chunks, names[:-1], seated, inert.path, "release sweep", conclude
+        )
+        for chunk_id, done in zip(ids, runs, strict=False):
+            data["chunks"].append(
+                {
+                    "id": chunk_id,
+                    "module": done.chunk.module,
+                    "workflow": done.ctx.workspace.workflow,
+                    "kind": SWEEP,
+                    "files": len(done.chunk.paths),
+                    "chars": done.chunk.chars,
+                    "coverage": None,
+                    "perspectives": vendors,
+                }
+            )
+        code = range_review.exit_of(runs)
+        if code in (EXIT_OK, EXIT_FAILED):
+            crossed_run, cut = _cross(ctx, data, runs, ids, names[-1], crossed, inert.path)
+            conclude(crossed_run.ctx, crossed_run.exit)
+            meta = crossed_run.ctx.workspace.read_snapshot_meta()
+            data["chunks"].append(
+                {
+                    "id": CROSS,
+                    "module": CROSS_MODULE,
+                    "workflow": names[-1],
+                    "kind": SWEEP_CROSS,
+                    "coverage": None,
+                    "snapshot_sha256": meta.get("sha256"),
+                    "perspectives": crossing,
+                    "cut": cut,
+                }
+            )
+            code = range_review.exit_of([*runs, crossed_run])
+    if code == stage_gate.EXIT_SCOPE_STOP:
+        return code  # no git after a scope stop, and the mirrors ask it for the blame hints
+    data = refresh(ctx, data)
+    if ctx.as_json:
+        emit_json(data)
+        return code
+    out("release sweep %s: %d finding(s), $%.2f" % (release, len(data["findings"]), data["cost_usd"]))
+    for chunk in data["chunks"]:
+        out("  %-4s %-14s %s (%s)" % (chunk["id"], chunk["coverage"], chunk["workflow"], chunk["module"]))
+    _print_hints(data["findings"])
+    out("%s" % ctx.workspace.relative(sweep_path(ctx.workspace.container, release)))
+    out("next: triage <ID> --workflow <workflow> for each finding, then release check")
+    return code
+
+
+def _cross(
+    ctx: Context,
+    data: Mapping[str, Any],
+    runs: Sequence[range_review.ChunkRun],
+    ids: Sequence[str],
+    name: str,
+    resolution: cast_mod.Resolution,
+    root: str,
+) -> Tuple[range_review.ChunkRun, List[str]]:
+    """The cross-change round, over what the chunks' snapshots froze; and what its inventory left out."""
+    base, head = str(data["base_sha"]), str(data["head_sha"])
+    scopes: List[Tuple[str, Sequence[str], Mapping[str, Any]]] = []
+    for chunk_id, done in zip(ids, runs, strict=True):
+        scope = ws.read_json(done.ctx.workspace.scope_path, {})
+        scopes.append((chunk_id, done.chunk.paths, scope if isinstance(scope, dict) else {}))
+    text, cut = inventory(data["prs"], scopes, range_review.chunk_limit(ctx))
+    fields = {"base": base, "head": head, "module": CROSS_MODULE}
+    crossed, cast = range_review.open_workflow(ctx, name, resolution, "release sweep", fields)
+    meta = snapshot_mod.create_cross_snapshot(crossed.workspace, base, head, text, ids, cut)
+    return range_review.first_round(crossed, cast, meta, root, False), cut
+
+
+# --------------------------------------------------------------------------- fix-check records
+
+
+def _fix_checks_dir(workspace: ws.Workspace) -> str:
+    return os.path.join(workspace.execution_dir, "fix-checks")
+
+
+def _fix_records(workspace: ws.Workspace) -> List[Tuple[str, Dict[str, Any]]]:
+    """Every fix-check record of the workflow, by file name, whether or not it is valid."""
+    directory = _fix_checks_dir(workspace)
+    found: List[Tuple[str, Dict[str, Any]]] = []
+    for path in ws.list_files(directory, ".json"):
+        name = os.path.basename(path)
+        data = ws.read_json(os.path.join(directory, name), None)
+        if isinstance(data, dict):
+            found.append((name, data))
+    return found
+
+
+class FixRecord(NamedTuple):
+    """A fix-check record that ``release check`` relies on."""
+
+    #: The finding keys it lists.
+    findings: List[str]
+    commit: str
+    answers: Dict[str, str]
+    new_problems: int
+    changed: List[str]
+
+
+def _trusted(workspace: ws.Workspace) -> bool:
+    """Whether the workflow's records verify; a workflow whose records cannot be read is not trusted."""
+    try:
+        return records.verify(workspace, dry_run=True).clean
+    except (records.RecordsError, OSError):
+        return False
+
+
+# --------------------------------------------------------------------------- release check
+
+
+class Member(NamedTuple):
+    """One workflow of the sweep, as ``release check`` reads it."""
+
+    id: str
+    workspace: ws.Workspace
+    report: Dict[str, Any]
+    meta: Dict[str, Any]
+    trusted: bool
+
+    def findings(self) -> Dict[str, Dict[str, Any]]:
+        return {"%s/%s" % (self.id, f.get("id")): f for f in _dicts(self.report.get("findings"))}
+
+
+class Failure(NamedTuple):
+    step: int
+    failed_as: str
+    detail: List[str]
+
+
+def cited(finding: Mapping[str, Any]) -> str:
+    """The repository path a finding cites."""
+    return "/".join(ws.repository_parts(str(finding.get("file") or "").strip()) or [])
+
+
+class Judge:
+    """The five steps of ``release check`` for one sweep, one tag and one candidate.
+
+    Nothing is read from ``sweep.json`` but the commits and the workflows it
+    lists; every answer is derived again from those workflows and from git.
+    """
+
+    def __init__(self, ctx: Context, data: Mapping[str, Any], tag_sha: str, candidate: str) -> None:
+        self.ctx = ctx
+        self.root = ctx.root
+        self.data = data
+        self.tag_sha = tag_sha
+        self.candidate = candidate
+        self.head = str(data.get("head_sha") or "")
+        self.members: List[Member] = []
+        for chunk in _dicts(data.get("chunks")):
+            workspace = _workspace(ctx, chunk)
+            found = workspace.read_snapshot_meta()
+            meta: Dict[str, Any] = found if isinstance(found, dict) else {}
+            self.members.append(
+                Member(str(chunk.get("id")), workspace, _report(workspace), meta, _trusted(workspace))
+            )
+        self.findings: Dict[str, Dict[str, Any]] = {}
+        for member in self.members:
+            self.findings.update(member.findings())
+        self.fixes = [fix for member in self.members for fix in self._valid_fixes(member)]
+
+    def first_failure(self) -> Optional[Failure]:
+        for step in (self.current, self.covered, self.triaged, self.settled, self.checked):
+            failure = step()
+            if failure is not None:
+                return failure
+        return None
+
+    # -- the fix records
+
+    def _valid_fixes(self, member: Member) -> List[FixRecord]:
+        """The member's fix-check records that hold, in the order they were made."""
+        if not member.trusted:
+            return []
+        by_name = dict(_fix_records(member.workspace))
+        found: List[FixRecord] = []
+        for event in _dicts(member.workspace.read_state().get("events")):
+            if event.get("stage") != fix_states.STAGE:
+                continue
+            detail = event.get("detail") if isinstance(event.get("detail"), dict) else event
+            assert isinstance(detail, dict)
+            name = str(detail.get("record") or "").replace("\\", "/").rpartition("/")[2]
+            data = by_name.get(name)
+            if data is None or data.get("status") != fix_check.OK:
+                continue
+            path = os.path.join(_fix_checks_dir(member.workspace), name)
+            if _file_sha256(path) != detail.get("record_sha256"):
+                continue
+            fix = self._fix(member, data)
+            if fix is not None:
+                found.append(fix)
+        return found
+
+    def _fix(self, member: Member, data: Mapping[str, Any]) -> Optional[FixRecord]:
+        commit = data.get("commit")
+        if data.get("release") != self.data.get("release") or data.get("sweep_head") != self.head:
+            return None
+        if not ws.is_tree_id(commit) or not is_ancestor(self.root, str(commit), self.candidate):
+            return None
+        keys = [str(key) for key in data.get("findings") or []]
+        if not keys or any(key not in member.findings() for key in keys):
+            return None
+        verdicts = _dicts(data.get("verdicts"))
+        answers = {"%s/%s" % (member.id, v.get("finding")): str(v.get("answer")) for v in verdicts}
+        new_problems = len(data.get("new_findings") or [])
+        changed = changed_paths(self.root, str(commit))
+        if changed is None:
+            return None
+        return FixRecord(keys, str(commit), answers, new_problems, changed)
+
+    def _within_scope(self, fix: FixRecord) -> bool:
+        """Whether the commit changed nothing outside the files its findings cite or their triage scope."""
+        allowed: List[str] = []
+        for key in fix.findings:
+            finding = self.findings[key]
+            allowed += [cited(finding), *(str(p) for p in finding.get("triage_scope") or [])]
+        paths = changeset.PathSet.of(allowed)
+        return all(paths.covers(path) for path in fix.changed)
+
+    def fixed(self, key: str) -> bool:
+        """Whether the last valid record of ``key`` says it is fixed, by a commit that touched its file."""
+        listing = [fix for fix in self.fixes if key in fix.findings]
+        if not listing or listing[-1].answers.get(key) != fix_check.FIXED:
+            return False
+        return changeset.PathSet.of(listing[-1].changed).covers(cited(self.findings[key]))
+
+    # -- the steps
+
+    def current(self) -> Optional[Failure]:
+        """Step 1: the sweep is of this tag, whole, and of the candidate or of all but its checked fixes."""
+        problems: List[str] = []
+        if self.data.get("base_sha") != self.tag_sha:
+            problems.append("the sweep starts at %s, not at the tag" % str(self.data.get("base_sha"))[:12])
+        if not ws.is_tree_id(self.head):
+            return Failure(1, "stale", ["the sweep names no head commit"])
+        for member in self.members:
+            meta = member.meta
+            if meta.get("base_commit") != self.tag_sha or meta.get("head") != self.head:
+                problems.append("%s reviewed another range" % member.workspace.workflow)
+        if not problems and self.head != self.candidate:
+            problems = self._unchecked_commits()
+        return Failure(1, "stale", problems) if problems else None
+
+    def _unchecked_commits(self) -> List[str]:
+        """The commits after the sweep that no fix check cleared, each with why."""
+        if not is_ancestor(self.root, self.head, self.candidate):
+            return ["the sweep's head %s is not in the candidate" % self.head[:12]]
+        code, text, _ = ws.git(
+            ["rev-list", "--first-parent", "%s..%s" % (self.head, self.candidate)], self.root
+        )
+        if code != 0:
+            return ["git could not list the commits after the sweep"]
+        problems: List[str] = []
+        for commit in text.split():
+            records_of = [fix for fix in self.fixes if fix.commit == commit]
+            if not records_of:
+                problems.append("%s came after the sweep and no fix check names it" % commit[:12])
+                continue
+            fix = records_of[-1]
+            if any(fix.answers.get(key) != fix_check.FIXED for key in fix.findings):
+                problems.append("%s: a finding it was to fix is not fixed" % commit[:12])
+            elif fix.new_problems:
+                problems.append("%s: its fix check found new problems" % commit[:12])
+            elif not self._within_scope(fix):
+                problems.append("%s changed files outside its findings' scope" % commit[:12])
+        return problems
+
+    def covered(self) -> Optional[Failure]:
+        """Step 2: every file of the range was reviewed, whole, from every perspective, on two vendors."""
+        failed: List[str] = []
+        partial = self._unreviewed_files()
+        kinds: List[str] = []
+        for member in self.members:
+            name = member.workspace.workflow
+            try:
+                cast = cast_mod.load(member.workspace, store_of(self.ctx))
+                kinds.append(cast_mod.kind_of(cast))
+                seats = cast_mod.seats(cast, "review")
+            except (cast_mod.CastError, home_state.HomeStateError) as exc:
+                failed.append("%s: %s" % (name, exc))
+                continue
+            snapshot = member.report.get("snapshot")
+            if not isinstance(snapshot, dict) or snapshot.get("sha256") != member.meta.get("sha256"):
+                failed.append("%s: no report of its snapshot" % name)
+                continue
+            stamp = review.snapshot_stamp(snapshot)
+            runs = [r for r in _dicts(member.report.get("reviewers")) if r.get("snapshot") == stamp]
+            kind = cast_mod.kind_of(cast)
+            perspective = {
+                str(cast_mod.reviewer_of("review", seat, kind)["id"]): str(seat.get("name")) for seat in seats
+            }
+            ok = [r for r in runs if r.get("status") == "ok"]
+            shown_partly = [str(r.get("id")) for r in runs if r.get("status") == "partial"]
+            if shown_partly:
+                partial.append("%s: reviewed in part by %s" % (name, ", ".join(shown_partly)))
+                continue
+            answered = {perspective.get(str(r.get("id"))) for r in ok}
+            missing = [p for p in dict.fromkeys(perspective.values()) if p not in answered]
+            if missing:
+                failed.append("%s: no review from %s" % (name, ", ".join(missing)))
+            elif len({str(r.get("provider")) for r in ok}) < 2:
+                failed.append("%s: reviewed on one vendor only" % name)
+            elif _coverage_word(member.report) != "complete":
+                partial.append("%s: coverage is %s" % (name, _coverage_word(member.report)))
+        if kinds.count(SWEEP_CROSS) != 1 and not failed:
+            failed.append("the sweep has no cross-change round")
+        if failed:
+            return Failure(2, "failed", [*failed, *partial])
+        return Failure(2, "partial", partial) if partial else None
+
+    def _unreviewed_files(self) -> List[str]:
+        """The files of the range no workflow's snapshot names: a chunk taken out of the list hides them."""
+        try:
+            entries = snapshot_mod.range_entries(self.root, self.tag_sha, self.head, ())
+        except review.ReviewError as exc:
+            return [str(exc)]
+        seen: Set[str] = set()
+        for member in self.members:
+            seen.update(str(path) for path in member.meta.get("changed_paths") or [])
+        left = [snapshot_mod.shown_name(str(entry["path"])) for entry in entries]
+        return ["%s is in no chunk of the sweep" % path for path in left if path not in seen]
+
+    def triaged(self) -> Optional[Failure]:
+        """Step 3: no finding waits for a decision."""
+        waiting = [
+            key for key, f in self.findings.items() if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
+        ]
+        return Failure(3, "untriaged", waiting) if waiting else None
+
+    def settled(self) -> Optional[Failure]:
+        """Step 4: every critical or high finding is fixed, or deferred by the human."""
+        deferred: Set[str] = set()
+        for member in self.members:
+            if member.trusted:
+                deferred.update(str(d.get("finding")) for d in _deferrals(member.workspace, self.data))
+        still_open: List[str] = []
+        for key, finding in self.findings.items():
+            triage = finding.get("triage")
+            if finding.get("severity") not in BLOCKING or key in deferred:
+                continue
+            if triage == "duplicate":
+                if not self._primary(key, finding):
+                    still_open.append("%s (duplicate, and its note names no blocking finding)" % key)
+            elif triage in DEFERRABLE and not (triage == "accepted" and self.fixed(key)):
+                still_open.append("%s (%s)" % (key, triage))
+        return Failure(4, "open-blocking", still_open) if still_open else None
+
+    def _primary(self, key: str, finding: Mapping[str, Any]) -> str:
+        """The blocking finding ``key`` was triaged a duplicate of; "" when there is none.
+
+        The one its note names, or with none named, one the consolidation
+        paired it with. That finding is held to step 4 itself, so the
+        duplicate need not be.
+        """
+        chunk = key.partition("/")[0]
+        note = str(finding.get("triage_note") or "")
+        named = ["%s/%s" % (found.group(1) or chunk, found.group(2)) for found in _NAMED_RE.finditer(note)]
+        if not named:
+            named = ["%s/%s" % (chunk, other) for other in _ids_in(finding.get("possible_duplicates"))]
+        for other in named:
+            primary = self.findings.get(other)
+            if other == key or primary is None or primary.get("severity") not in BLOCKING:
+                continue
+            if primary.get("triage") in DEFERRABLE:
+                return other
+        return ""
+
+    def checked(self) -> Optional[Failure]:
+        """Step 5: no task merged in the range stopped at its fix check. One with no base recorded counts."""
+        container = self.ctx.workspace.container
+        found: List[str] = []
+        for name in workflow_mod.names(container):
+            workspace = ws.Workspace(self.ctx.workspace.root, self.ctx.workspace.container, name)
+            stop = stop_kinds.read_fix_stop(workspace.read_state())
+            if stop is None:
+                continue
+            base = workflow_mod.read_task(workspace.dir, name)[1].get("base_sha")
+            if ws.is_tree_id(base):
+                inside = is_ancestor(self.root, self.tag_sha, str(base))
+                if not inside or not is_ancestor(self.root, str(base), self.candidate):
+                    continue
+            found.append("%s: %s" % (name, stop.note))
+        return Failure(5, "open-fix-check", found) if found else None
+
+
+def _ids_in(value: Any) -> List[str]:
+    """The finding ids of a report's ``possible_duplicates``: ids, or entries that name one."""
+    found: List[str] = []
+    for item in value if isinstance(value, list) else []:
+        name = item.get("id") if isinstance(item, dict) else item
+        if isinstance(name, str):
+            found.append(name)
+    return found
+
+
+def _file_sha256(path: str) -> Optional[str]:
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def last_tag(root: str, candidate: str) -> str:
+    """The last tag before ``candidate``: not one that names the candidate itself."""
+    refs = [candidate, first_parent(root, candidate)]
+    for ref in refs:
+        if not ref:
+            break
+        code, text, _ = ws.git(["describe", "--tags", "--abbrev=0", ref], root)
+        tag = text.strip()
+        if code != 0 or not tag:
+            break
+        if resolve_commit(root, "refs/tags/%s" % tag) != candidate:
+            return tag
+    raise RangeError("no tag before %s: give one with --since" % candidate[:12])
+
+
+def check(ctx: Context, candidate: Optional[str], since: Optional[str]) -> int:
+    """``release check [CANDIDATE] [--since TAG]``: the five steps; 9 with the first that fails."""
+    root = ctx.root
+    try:
+        head = resolve_commit(root, "HEAD" if candidate is None else candidate)
+        tag = last_tag(root, head) if since is None else since
+        tag_sha = resolve_commit(root, tag)
+        if not is_ancestor(root, tag_sha, head):
+            raise RangeError("%s is not an ancestor of the candidate" % tag)
+        found = [data for data in sweeps(ctx.workspace.container) if data.get("base_sha") == tag_sha]
+        if found:
+            data: Dict[str, Any] = found[-1]
+            failure = Judge(ctx, data, tag_sha, head).first_failure()
+        else:
+            data = {}
+            failure = Failure(1, "missing", ["no sweep since %s: run release sweep --since %s" % (tag, tag)])
+    except RangeError as exc:
+        err(str(exc))
+        return exc.exit
+    except workflow_mod.WorkflowError as exc:
+        data, tag, head = {}, str(since or ""), str(candidate or "")
+        failure = Failure(1, "stale", ["the sweep lists a workflow that is none: %s" % exc])
+    if ctx.as_json:
+        emit_json(
+            {
+                "ok": failure is None,
+                "candidate": head,
+                "since": tag,
+                "release": data.get("release"),
+                "step": None if failure is None else failure.step,
+                "failed_as": None if failure is None else failure.failed_as,
+                "detail": [] if failure is None else failure.detail,
+            }
+        )
+    if failure is None:
+        if not ctx.as_json:
+            out("release check: %s is ready (%s, since %s)" % (head[:12], data.get("release"), tag))
+        return EXIT_OK
+    err("release check: step %d fails: %s" % (failure.step, failure.failed_as))
+    for line in failure.detail:
+        err("  %s" % line)
+    return EXIT_NOT_READY
+
+
+# --------------------------------------------------------------------------- one finding of the latest sweep
+
+
+class _Found(NamedTuple):
+    data: Dict[str, Any]
+    ctx: Context
+    cast: Dict[str, Any]
+    #: Each finding asked for, by its key.
+    findings: Dict[str, Dict[str, Any]]
+
+
+def _find(ctx: Context, keys: Sequence[str]) -> _Found:
+    """The findings ``keys`` name in the latest sweep, all of one chunk; :class:`RangeError` otherwise."""
+    held = sweeps(ctx.workspace.container)
+    if not held:
+        raise RangeError("no sweep: run release sweep first")
+    data = held[-1]
+    parsed = [_KEY_RE.match(key) for key in keys]
+    bad = [key for key, match in zip(keys, parsed, strict=True) if match is None]
+    if bad or not keys:
+        raise RangeError("not a finding of a sweep (c01/F3): %s" % (", ".join(bad) or "none given"))
+    ids = {match.group(1) for match in parsed if match is not None}
+    if len(ids) != 1:
+        raise RangeError("the findings are of several chunks (%s): one at a time" % ", ".join(sorted(ids)))
+    (chunk_id,) = ids
+    chunk = next((c for c in _dicts(data.get("chunks")) if c.get("id") == chunk_id), None)
+    if chunk is None:
+        raise RangeError("%s has no chunk %s" % (data["release"], chunk_id))
+    try:
+        chunk_ctx = ctx._replace(workspace=_workspace(ctx, chunk))
+        cast = cast_mod.load(chunk_ctx.workspace, store_of(ctx))
+        interventions.observe_pending(chunk_ctx)
+    except (workflow_mod.WorkflowError, cast_mod.CastError, records.RecordsError) as exc:
+        raise RangeError(str(exc)) from None
+    reported = _dicts(_report(chunk_ctx.workspace).get("findings"))
+    known = {"%s/%s" % (chunk_id, f.get("id")): f for f in reported}
+    unknown = [key for key in keys if key not in known]
+    if unknown:
+        raise RangeError("not a finding of %s: %s" % (data["release"], ", ".join(unknown)))
+    return _Found(data, chunk_ctx, cast, {key: known[key] for key in keys})
+
+
+def _run_on(ctx: Context, keys: Sequence[str], conclude: Conclude, act: Callable[[_Found], int]) -> int:
+    """``act`` on the findings ``keys`` name, its chunk's records concluded and the mirror written after."""
+    found: Optional[_Found] = None
+    try:
+        found = _find(ctx, keys)
+        code = act(found)
+    except RangeError as exc:
+        for line in str(exc).splitlines():
+            err(line)
+        if found is not None:
+            conclude(found.ctx, exc.exit)
+        return exc.exit
+    conclude(found.ctx, code)
+    if code not in (EXIT_REFUSED, stage_gate.EXIT_SCOPE_STOP):
+        refresh(ctx, found.data)
+    return code
+
+
+# --------------------------------------------------------------------------- release defer
+
+
+def defer(
+    ctx: Context, keys: Sequence[str], note: Any, conclude: Conclude, env: Optional[Mapping[str, str]] = None
+) -> int:
+    """``release defer <chunk>/<ID> --note T``: the human releases with this finding open, in their words."""
+    refusal = stage_gate.human_gate_refusal(store_of(ctx), note, env)
+    if refusal:
+        return refuse(refusal)
+    refused = redaction_refused(note)
+    if refused is not None:
+        return refused
+
+    def act(found: _Found) -> int:
+        for key, finding in found.findings.items():
+            severity, triage = finding.get("severity"), finding.get("triage")
+            if severity not in BLOCKING:
+                raise RangeError("%s is %s: only a critical or high finding is deferred" % (key, severity))
+            if triage not in DEFERRABLE:
+                raise RangeError(
+                    "%s is triaged %s: only accepted, pre-existing or rejected is deferred" % (key, triage)
+                )
+        for key, finding in found.findings.items():
+            deferral = {
+                "finding": key,
+                "severity": finding.get("severity"),
+                "triage": finding.get("triage"),
+                "release": found.data["release"],
+                "sweep_head": found.data["head_sha"],
+            }
+            try:
+                interventions.record_approval(found.ctx, "release_defer", str(note), deferral=deferral)
+            except records.RecordsError as exc:
+                raise RangeError("the deferral was not recorded: %s" % exc) from None
+            out("%s: deferred from %s" % (key, found.data["release"]))
+        return EXIT_OK
+
+    return _run_on(ctx, keys, conclude, act)
+
+
+# --------------------------------------------------------------------------- release fix-check
+
+
+def _free_record(workspace: ws.Workspace, commit: str) -> str:
+    """Where the record of ``commit`` goes: ``<sha12>.json``, or the first free ``<sha12>-N.json``.
+
+    One commit may fix findings that are checked in two calls; the second
+    must not replace the first's record.
+    """
+    directory = _fix_checks_dir(workspace)
+    path, tried = os.path.join(directory, "%s.json" % commit[:12]), 1
+    while os.path.lexists(path):
+        tried += 1
+        path = os.path.join(directory, "%s-%d.json" % (commit[:12], tried))
+    return path
+
+
+def fix_check_commit(ctx: Context, ref: str, keys: Sequence[str], conclude: Conclude) -> int:
+    """``release fix-check COMMIT --finding <chunk>/<ID>…``: does the merged commit fix what the sweep found?
+
+    Exits: 0 when the check was made, whatever it answered; 1 when every run
+    failed; 2 refused; 3 with the chunk's fix-check budget spent.
+    """
+
+    def act(found: _Found) -> int:
+        store, root = store_of(ctx), ctx.root
+        stop = stage_gate.scope_stop_refusal(found.ctx.workspace, store)
+        if stop:
+            return refuse(stop)
+        if fix_check.STAGE not in cast_mod.stages_of(found.cast):
+            raise RangeError("the findings of the cross-change round have no fix checker: sweep again")
+        undecided = [key for key, f in found.findings.items() if f.get("triage") != "accepted"]
+        if undecided:
+            raise RangeError("not accepted: %s" % ", ".join(undecided))
+        commit = resolve_commit(root, ref)
+        head = str(found.data["head_sha"])
+        parent = first_parent(root, commit)
+        if not parent or commit == head or not is_ancestor(root, head, commit):
+            raise RangeError("%s does not come after the sweep's head %s" % (ref, head[:12]))
+        tree = snapshot_mod.tree_of(root, commit)
+        changed = changed_paths(root, commit)
+        if not tree or changed is None:
+            raise RangeError("git could not read what %s changed" % ref)
+        fields = {"release": found.data["release"], "sweep_head": head, "findings": list(found.findings)}
+        with range_review.inert_worktree(root, store, commit) as inert:
+            view = fix_check.Commit(
+                commit, inert.path, tree, _free_record(found.ctx.workspace, commit), fields
+            )
+            inputs = fix_check.Inputs(1, list(found.findings.values()), changed, parent, commit=view)
+            data = fix_check.run(found.ctx, found.cast, inputs).data
+        if ctx.as_json:
+            emit_json(data)
+        else:
+            answers = ", ".join("%s %s" % (v["finding"], v["answer"]) for v in data["verdicts"])
+            out("fix check of %s: %s" % (commit[:12], answers or data.get("reason") or data["status"]))
+            for line in data["to_human"]:
+                out("  %s" % line)
+        if data["status"] == fix_check.BUDGET_SPENT:
+            return ledger.EXIT_BUDGET_EXHAUSTED
+        return EXIT_OK if data["status"] == fix_check.OK else EXIT_FAILED
+
+    return _run_on(ctx, keys, conclude, act)

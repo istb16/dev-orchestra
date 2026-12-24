@@ -108,6 +108,22 @@ authors can find it.
   the stop `fix-check` or `unreviewed-fix`: it holds this workflow only, until
   `stop clear`. A workflow started before this keeps its cast, and its
   `correctness` reviewer checks the fixes.
+- **2.0 reviews a range of commits, and says whether a release is ready**
+  (#465). `review range A..B` runs one review round over commits already made,
+  in a worktree at `B` where no filter, hook or test command of theirs runs and
+  whose agent configuration and CI files are removed; the configuration, the
+  instructions and the cast come from the current tree. A range too large for
+  one round is split by top-level directory, one workflow each. `release sweep
+  --since TAG` reviews everything since a tag once more, each perspective on
+  two vendors, with one more round for what two changes broke between them; it
+  prints the number of runs first, has no cost cap, and records its findings,
+  the count of real bugs and its cost in `.ai/releases/<name>/sweep.json`,
+  which `report metrics` reads. `release check` exits 9 with the first step that
+  fails: no sweep, a stale, partial or failed one, a finding with no triage, a
+  critical or high finding still open, or a fix check that waits for the human.
+  `release fix-check` has another seat check a merged fix, and `release defer
+  --note` releases with a finding open, on the human's words. `triage` takes
+  `pre-existing` on a range or a sweep, with a note.
 
 ## [1.6.0] - 2026-12-08
 

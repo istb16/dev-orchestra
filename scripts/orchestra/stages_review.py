@@ -61,6 +61,7 @@ from . import workspace as ws
 from .console import emit_json, err, out
 from .providers import MODE_REVIEW
 from .review_decisions import render_code_decisions
+from .review_snapshot import CROSS_CHANGE
 from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, redaction_refused
 from .stage_context import store_of as _store
 from .stages_design import detach_stage
@@ -175,7 +176,10 @@ def _callers_scope(
     The snapshot's ``review-scope.json`` is only read: what this round cut
     of it goes to the round's event (``review_scope.summary``). Handed over
     as a file, the scope is what the file holds, whatever is ``left``.
+    A cross-change round has none: its inventory already names the contracts.
     """
+    if meta.get("kind") == CROSS_CHANGE:
+        return "", {}
     frozen = ws.read_json(ctx.workspace.scope_path, {})
     path = os.path.abspath(ctx.workspace.scope_path)
     if delivery == "file":
@@ -242,12 +246,15 @@ def run_round(
     meta: Dict[str, Any],
     round_info: RoundInfo,
     root: Optional[str] = None,
+    oversized: bool = False,
 ) -> RoundResult:
     """Run every review seat of ``cast`` over the snapshot ``meta`` describes, and consolidate.
 
     Everything between the snapshot and the round's output: the size limit,
     the panel, the prompts' shared blocks, the fan-out, the report and the
     round's event. ``root`` is where the reviewers run; None is the workspace's.
+    ``oversized``: the change cannot be made smaller (one file of a range), so
+    over ``max_chars`` it is handed over as a file, a partial review, and not refused.
     """
     workspace, loaded = ctx.workspace, ctx.loaded
     settings = loaded.review_settings()
@@ -256,6 +263,9 @@ def run_round(
     max_chars = int(context_settings.get("max_chars") or 0)
     inline_chars = int(context_settings.get("inline_chars") or 0)
     change_chars = review.snapshot_chars(workspace)
+    large = oversized and review.over_context(change_chars, max_chars)
+    if large:
+        inline_chars = min(inline_chars, max_chars) if inline_chars > 0 else max_chars
     delivery = review.delivery_of(change_chars, inline_chars)
     adoption = context_mod.adopt(
         workspace,
@@ -268,13 +278,13 @@ def run_round(
         delivery,
     )
     budget_chars = change_chars + adoption.context_chars
-    if review.over_context(budget_chars, max_chars):
+    if review.over_context(budget_chars, max_chars) and not large:
         for line in review.over_budget_note(
             budget_chars, max_chars, change_chars, inline_chars, design=False
         ):
             err(line)
         return RoundResult(ledger_mod.EXIT_BUDGET_EXHAUSTED, (), {}, ())
-    left = max_chars - budget_chars if max_chars > 0 else None
+    left = max(max_chars - budget_chars, 0) if max_chars > 0 else None
     scope, callers_scope = _callers_scope(ctx, meta, left, delivery)
     reviewers, skipped = panel(cast, meta)
     iteration, lineage = round_info

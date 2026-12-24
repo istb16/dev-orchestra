@@ -390,6 +390,31 @@ def _choose_reviewers(
     return _Reviewers(chosen, lost)
 
 
+#: The kinds every perspective of which sits on two vendors: a release sweep (design 4.3).
+TWO_VENDOR_KINDS = ("sweep", "sweep-cross")
+
+NEEDS_TWO_VENDORS = "release sweep needs two vendors (design 4.3); coverage is not deferrable"
+
+
+def _on_two_vendors(names: Sequence[str], seats: Sequence[config_v2.Seat]) -> Optional[_Reviewers]:
+    """Each perspective of ``names`` on each of the first two vendors of ``seats``; None with fewer than two.
+
+    On one vendor, the seat of that perspective is taken before the general
+    one, and either before any other.
+    """
+    vendors = list(dict.fromkeys(seat.provider for seat in seats))[:2]
+    if len(vendors) < 2:
+        return None
+    chosen: List[Tuple[str, config_v2.Seat]] = []
+    for name in names:
+        wanted = (_PREFERRED.get(name, config_v2.GENERAL_PERSPECTIVE), config_v2.GENERAL_PERSPECTIVE)
+        for vendor in vendors:
+            own = [seat for seat in seats if seat.provider == vendor]
+            ranked = [seat for perspective in wanted for seat in own if seat.perspective == perspective]
+            chosen.append((name, (ranked or own)[0]))
+    return _Reviewers(chosen, False)
+
+
 def _reviewing_stage(
     stage: str, role: str, chosen: _Reviewers, against: Optional[str], warnings: List[str]
 ) -> Dict[str, Any]:
@@ -457,6 +482,9 @@ def resolve(
     The fix check is no reason to refuse: with no ``fix_checker`` seat that is
     available and allowed by the configuration, the review correctness seat
     takes it.
+
+    A kind of :data:`TWO_VENDOR_KINDS` seats each perspective twice, on the
+    first two vendors with an available seat, and one vendor is a problem.
     """
     probe = probe or Probe()
     view = config_v2.seats(loaded)
@@ -491,6 +519,17 @@ def resolve(
         lends = BORROWS_FROM.get(stage)
         writer = DIFFERS_FROM[stage] if DIFFERS_FROM[stage] in table.stages else None
         against = chosen.get(writer) if writer else None
+        if kind in TWO_VENDOR_KINDS:
+            seated = _on_two_vendors(names, _Picker(view.of(role), probe, skipped, why).seats)
+            asked_for = _on_two_vendors(names, view.of(role))
+            if seated is None or asked_for is None:
+                problems.append(NEEDS_TWO_VENDORS)
+                continue
+            stages[stage] = _reviewing_stage(stage, role, seated, None, warnings)
+            for (name, seat), (_, want) in zip(seated.seats, asked_for.seats, strict=True):
+                pairs.append((stage, name, want, seat))
+            correctness = (seated.seats[0][1], asked_for.seats[0][1])
+            continue
         found = _choose_reviewers(
             names,
             _Picker(view.of(role), probe, skipped, why),

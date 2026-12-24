@@ -68,6 +68,7 @@ from . import jobs as jobs_mod
 from . import protected as protected_mod
 from . import questions as questions_mod
 from . import units as units_mod
+from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out
 
@@ -967,6 +968,17 @@ def read_status(store: home_state.Store, workflow: str, log_lines: int = 0) -> D
     return found
 
 
+def fix_stops(workspace: ws.Workspace) -> List[Dict[str, str]]:
+    """The workflows of this container stopped at their fix check, as ``{workflow, detail}``."""
+    found: List[Dict[str, str]] = []
+    for name in workflow_mod.names(workspace.container):
+        other = ws.Workspace(workspace.root, workspace.container, name)
+        held = fix_stop(other.read_state())
+        if held is not None:
+            found.append({"workflow": name, "detail": held.detail})
+    return found
+
+
 def drive_status(ctx: Any, log_lines: int = 0) -> int:
     """``drive status [--json] [--log N]``: read-only; exit 0, or 2 with no home."""
     store = ctx.store
@@ -976,6 +988,8 @@ def drive_status(ctx: Any, log_lines: int = 0) -> int:
     found = read_status(store, ctx.workspace.workflow, log_lines)
     held = fix_stop(ctx.workspace.read_state())
     found["fix_stop"] = held.detail if held is not None else None
+    # Every workflow's, this one's included: ``release check`` fails on one left open in the range.
+    found["fix_stops"] = fix_stops(ctx.workspace)
     if ctx.as_json:
         emit_json(found)
         return 0
@@ -996,6 +1010,9 @@ def drive_status(ctx: Any, log_lines: int = 0) -> int:
         out("  stopped: %s (exit %s) -- %s" % (ended.get("name"), ended.get("exit"), ended.get("detail")))
     if found["fix_stop"]:
         out("  %s" % found["fix_stop"])
+    for entry in found["fix_stops"]:
+        if entry["workflow"] != found["workflow"]:
+            out("  workflow %s: %s" % (entry["workflow"], entry["detail"]))
     for line in found.get("log") or []:
         out("  | %s" % line)
     return 0

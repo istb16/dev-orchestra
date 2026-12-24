@@ -274,7 +274,7 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
         {"digests": digests, "warnings": list(resolution.warnings), "task": task},
     )
     cast = resolution.cast
-    replaced = _record_preflight(workspace, cast, resolution.replaced)
+    replaced = record_preflight(workspace, cast, resolution.replaced)
     for warning in resolution.warnings:
         err("warning: %s" % warning)
     for entry in project_ignored(loaded):
@@ -318,7 +318,7 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
     return EXIT_OK
 
 
-def _record_preflight(
+def record_preflight(
     workspace: ws.Workspace, cast: Dict[str, Any], replaced: Sequence[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
     """One ``fallbacks.jsonl`` line (phase ``preflight``, 0 attempts) per seat ``start`` gave another

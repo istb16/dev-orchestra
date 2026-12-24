@@ -6,8 +6,8 @@ it stays deleted. What 2.0 needs checked between workflows is what no stage
 looks at by itself: that the configuration loads clean, that the 2.0 home
 can be used, that the reply-language hooks are not stale, that each
 workflow's records verify (the chain, an edit not yet recorded, a gate in
-``state.json`` with no line in ``approvals.jsonl``), and that a task cached
-as merged is still on main.
+``state.json`` with no line in ``approvals.jsonl``), that no range review
+left its worktree behind, and that a task cached as merged is still on main.
 
 It reads, and writes nothing but the home's ``merged`` cache (as ``report
 metrics`` does). Under a scope stop it makes no git call: the merged check
@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List
 
-from . import claude_hooks, config_policy, home_state, host, metrics, stage_gate
+from . import claude_hooks, config_policy, home_state, host, metrics, stage_gate, worktrees
 from . import config as config_mod
 from . import tasks as tasks_mod
 from . import workspace as ws
@@ -169,6 +169,28 @@ def _merged(ctx: Any, group: Dict[str, List[tasks_mod.Member]], found: Findings)
             found.note("merged", "task %s: the merged finding could not be cached (no usable home)" % task)
 
 
+def _ranges(ctx: Any, found: Findings) -> None:
+    """The inert worktrees range reviews left behind: found by marker and by place, with no git call."""
+    markers = home_state.range_markers(ctx.store) if ctx.store is not None else []
+    for marker, _ in markers:
+        if not marker["path"]:
+            found.note("ranges", "the range marker %s cannot be read: it is ignored" % marker["file"])
+    held = {os.path.normcase(os.path.realpath(str(m["path"]))) for m, live in markers if live}
+    left = [str(m["path"]) for m, live in markers if not live and os.path.lexists(str(m["path"]))]
+    directory = worktrees.units_dir(ctx.root)
+    if os.path.isdir(directory) and not ws.is_link(directory):
+        for name in sorted(os.listdir(directory)):
+            if worktrees.INERT_NAME.match(name):
+                left.append(os.path.join(directory, name))
+    seen: Dict[str, str] = {}
+    for path in left:
+        seen.setdefault(os.path.normcase(os.path.realpath(path)), path)
+    for key, path in seen.items():
+        if key not in held:
+            text = "%s was left by a range review; the next one removes it, if git lists it" % path
+            found.note("ranges", text)
+
+
 def check(ctx: Any, stopped: bool) -> Findings:
     """Every check, in order; under a stop (``stopped``) the merged check is skipped."""
     found = Findings()
@@ -181,6 +203,7 @@ def check(ctx: Any, stopped: bool) -> Findings:
         _workflow(member, seen[member.workflow], found)
     if not every:
         found.note("workflows", "no 2.0 workflow here yet")
+    _ranges(ctx, found)
     if stopped:
         found.note("merged", MERGED_SKIPPED)
     else:

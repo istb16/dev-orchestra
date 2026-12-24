@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, cast
 from . import context as context_mod
 from . import workspace as ws
 from .review_common import (
+    OUTSIDE_RANGE,
     PRE_EXISTING_CATEGORIES,
     PRE_EXISTING_TRIAGED_SEVERITIES,
     SEVERITIES,
@@ -1393,7 +1394,8 @@ def set_triage(
     finding also keeps ``triage_note_sha256`` (of the note's UTF-8 bytes),
     ``triage_scope`` and ``triage_not``. With both None it drops any it had.
     """
-    if status not in TRIAGE_STATUSES:
+    # ``pre-existing`` is a range's alone, which the gate decides (``stage_gate``).
+    if status not in (*TRIAGE_STATUSES, OUTSIDE_RANGE):
         raise ReviewError(
             "unknown triage status %r (expected one of %s)" % (status, ", ".join(TRIAGE_STATUSES))
         )

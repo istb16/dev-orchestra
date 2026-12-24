@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -12,6 +13,7 @@ from . import workspace as ws
 from .providers import MODE_REVIEW, ModelResolutionError, RunResult, Usage, get_provider
 from .providers.base import FAILURE_CRASH, FAILURE_MISSING, FAILURE_UNPARSED
 from .review_common import (
+    CROSS_CHANGE_TEMPLATE,
     DEFAULT_MAX_FINDINGS,
     DESIGN_DECISIONS_SECTION,
     DESIGN_REVIEW_PROMPT_TEMPLATE,
@@ -24,6 +26,7 @@ from .review_common import (
 from .review_parsing import parse_findings, unparsed_report_warning
 from .review_round_context import render_design_round_context, render_round_context
 from .review_snapshot import (
+    CROSS_CHANGE,
     ReviewError,
     current_snapshot_stamp,
     partition_withheld,
@@ -307,15 +310,20 @@ def build_review_prompt(
     if instructions:
         guidance = guidance + "\n\n" + instructions
     delivery = prompt_delivery(diff_text, inline_chars)
+    meta = workspace.read_snapshot_meta()
+    cross = meta.get("kind") == CROSS_CHANGE
     if delivery == "inline":
-        diff_section = fenced(diff_text, "diff")
+        diff_section = fenced(diff_text, "markdown" if cross else "diff")
     else:
+        # A reviewer run elsewhere could not find a path relative to the workspace's root.
+        path = workspace.snapshot_path
+        named = os.path.abspath(path) if root else workspace.relative(path)
+        noun = "inventory" if cross else "diff"
         diff_section = (
-            "Diff too large to inline. Read it from this file, frozen for this review:\n\n"
-            "    %s\n\nReview only what that diff contains." % workspace.relative(workspace.snapshot_path)
+            "%s too large to inline. Read it from this file, frozen for this review:\n\n"
+            "    %s\n\nReview only what that %s contains." % (noun.capitalize(), named, noun)
         )
         diff_section += "\n\n" + _handover_note(len(diff_text), inline_chars)
-    meta = workspace.read_snapshot_meta()
     for note in (
         render_withheld(meta.get("withheld") or []),
         render_round_context(workspace, meta),
@@ -325,7 +333,7 @@ def build_review_prompt(
     ):
         if note:
             diff_section += "\n\n" + note
-    prompt = (template or REVIEW_PROMPT_TEMPLATE).format(
+    prompt = (template or (CROSS_CHANGE_TEMPLATE if cross else REVIEW_PROMPT_TEMPLATE)).format(
         reviewer_id=reviewer.get("id", "reviewer"),
         role=role,
         role_guidance=guidance,

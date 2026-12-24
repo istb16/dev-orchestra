@@ -108,7 +108,12 @@ CLASSES: Dict[str, str] = {
     "hooks status": OUTSIDE,
     # Added now for the tiers that bring them: never off-path.
     "cast set": OVERRIDE,
-    "release defer": OVERRIDE,
+    # T5: a range and a release sweep make workflows of their own.
+    "review range": GENESIS,
+    "release sweep": GENESIS,
+    "release check": READ_ONLY,
+    "release fix-check": MUTATING,
+    "release defer": GATE,
     "task confirm": GATE,
     "task accept": GATE,
 }
@@ -121,7 +126,8 @@ KEY_ARGS: Dict[str, Tuple[str, ...]] = {
     "jobs cancel": ("job_id",),
     "questions answer": ("ids",),
     "cast set": ("stage",),
-    "release defer": ("stage",),
+    "release fix-check": ("ids",),
+    "release defer": ("ids",),
     "task confirm": ("stage",),
     "task accept": ("stage",),
 }
@@ -149,6 +155,7 @@ GATE_RECORDS: Dict[str, Optional[str]] = {
     "accept": "workflow_acceptance",
     "stop_clear": None,
     "questions_answer": None,
+    "release_defer": None,
 }
 PINNED_BASIS = "attribution; live-run marker"
 UNPINNED_BASIS = "none (not a pinned gate)"
@@ -668,8 +675,12 @@ def approval_record(
     tree: Optional[str] = None,
     stop: Any = None,
     answer: Optional[Mapping[str, Any]] = None,
+    deferral: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """The ``approvals.jsonl`` line for ``gate`` (section 5), before its link.
+
+    ``deferral`` is what ``release_defer`` names beside the note: the
+    finding, its severity and triage, the release and the sweep's head.
 
     ``pin`` is the home digest of the gate's record in ``state.json`` for
     ``design_approve`` and ``accept``; null, with ``gate_basis`` saying so,
@@ -706,6 +717,7 @@ def approval_record(
         "conditions": None,
         "fallback_reason": None,
         "recheck": None,
+        **dict(deferral or {}),
     }
 
 

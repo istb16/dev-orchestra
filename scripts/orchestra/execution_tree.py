@@ -5,11 +5,13 @@ recorded pid is still the process it was.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
+import threading
 import time
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Iterator, List, Optional
 
 from .execution_common import _POLL_SECONDS, IS_WINDOWS
 
@@ -61,6 +63,39 @@ def end_children_on_sigterm(note_path: Optional[str] = None) -> None:
         return
     _stop.note_path = note_path
     signal.signal(signal.SIGTERM, _on_sigterm)
+
+
+@contextlib.contextmanager
+def interrupt_on_stop() -> Iterator[None]:
+    """SIGTERM, and SIGBREAK on Windows, as ``KeyboardInterrupt`` while the block runs.
+
+    For a block whose ``finally`` has something to remove: the default action,
+    and a worker's own handler, exit without unwinding. The CLIs running are
+    ended first, so no thread is left waiting for one. Signal handlers belong
+    to the main thread; anywhere else this changes nothing.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = {}
+    for name in ("SIGTERM", "SIGBREAK"):
+        number = getattr(signal, name, None)
+        if number is not None:
+            previous[number] = signal.signal(number, _interrupt)
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
+def _interrupt(signum: int, frame: Any) -> None:
+    # Once: a second signal must not break the clean-up the first one started.
+    signal.signal(signum, signal.SIG_IGN)
+    for proc in _stop.active[:]:
+        if proc.returncode is None:
+            terminate_tree(proc, _STOP_GRACE_SECONDS)
+    raise KeyboardInterrupt
 
 
 def _on_sigterm(signum: int, frame: Any) -> None:

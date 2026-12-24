@@ -64,7 +64,7 @@ from . import workspace as ws
 from .config import LoadedConfig
 from .config_policy import project_ignored_warnings
 from .config_trust import TESTS, TESTS_COMMANDS
-from .review_common import TRIAGE_STATUSES, accepted_findings
+from .review_common import OUTSIDE_RANGE, TRIAGE_STATUSES, accepted_findings
 from .review_consolidation import next_iteration, review_lineage, unresolved_blocking
 from .review_loop import LoopDecision
 from .review_snapshot import ReviewError, design_digest, snapshot_stamp
@@ -78,6 +78,9 @@ STAGES = pipeline.GATES
 
 #: The human gates: refused while a role run is live, or from a role's environment.
 HUMAN_GATES = ("design_approve", "accept", "stop_clear")
+
+#: The only stages a range or sweep workflow has after its round: it ends with triage.
+RANGE_STAGES = ("triage",)
 
 #: Where ``start`` keeps the request the workflow answers.
 REQUEST_FILE = "request.md"
@@ -904,13 +907,24 @@ def _review_run(
     return planned
 
 
-def _triage_code(workspace: ws.Workspace, args: Mapping[str, Any]) -> Optional[Refusal]:
-    """``triage`` without ``--design``: the code report's findings, as ``triage --design`` checks its own."""
+def _triage_code(
+    workspace: ws.Workspace, args: Mapping[str, Any], kind: str = pipeline.TASK
+) -> Optional[Refusal]:
+    """``triage`` without ``--design``: the code report's findings, as ``triage --design`` checks its own.
+
+    ``pre-existing`` says a finding is older than the range, so only a range
+    or sweep takes it, and with the reason.
+    """
     data = code_report(workspace)
     if not data.get("snapshot"):
         return Refusal(EXIT_REFUSED, "no code round to triage: run `review` first")
     status = args.get("status")
-    if status not in TRIAGE_STATUSES or status == "needs-triage":
+    if status == OUTSIDE_RANGE:
+        if kind == pipeline.TASK:
+            return Refusal(EXIT_REFUSED, "--status pre-existing is for a range or sweep workflow only")
+        if not str(args.get("note") or "").strip():
+            return Refusal(EXIT_REFUSED, "--status pre-existing needs --note: why the range did not cause it")
+    elif status not in TRIAGE_STATUSES or status == "needs-triage":
         return Refusal(EXIT_REFUSED, "--status must be accepted, rejected, duplicate or needs-investigation")
     if status == "accepted" and not str(args.get("note") or "").strip():
         return Refusal(EXIT_REFUSED, "an accepted finding needs --note: what the fix is to do about it")
@@ -1150,10 +1164,16 @@ def evaluate(
     refusal = scope_stop_refusal(workspace, store)
     if refusal:
         return refusal
-    if stage == "start":
-        return None  # start's own rows are start_refusal's
+    if stage in ("start", "review_range"):
+        return None  # start's own rows are start_refusal's; a range needs no tests and has no workflow yet
     if cast is None:
         return Refusal(EXIT_REFUSED, "no cast for workflow %s: run start first" % workspace.workflow)
+    kind = cast_mod.kind_of(cast)
+    if kind != pipeline.TASK and stage not in RANGE_STAGES:
+        return Refusal(
+            EXIT_REFUSED,
+            "workflow %s is a %s review, not a task: only `triage` runs on it" % (workspace.workflow, kind),
+        )
     state = workspace.read_state()
     refusal = fix_stop_refusal(state) if stage in FIX_STOPPED else None
     if refusal:
@@ -1180,7 +1200,7 @@ def evaluate(
     if stage == "review":
         return _review_run(workspace, loaded, state)
     if stage == "triage":
-        return _triage_code(workspace, args)
+        return _triage_code(workspace, args, kind)
     if stage == "fix":
         return _fix_run(workspace, loaded, state)
     if stage == "accept":

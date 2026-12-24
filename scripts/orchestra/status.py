@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -47,6 +48,7 @@ from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import workspace as ws
 from .console import emit_json, err, out, plain
+from .review_common import OUTSIDE_RANGE
 from .stage_context import Context, observe_records
 
 EXIT_OK = 0
@@ -359,6 +361,42 @@ def _fix_stop_cleared(state: Dict[str, Any]) -> bool:
 _VIEW_EXITS = (0, 3, 6)
 
 
+#: The chunk id in the name of a sweep's workflow (``release``): the first half of a finding's key.
+_CHUNK_RE = re.compile(r"^sweep-[0-9a-f]{12}-(c\d+|x)(?:-\d+)?$")
+
+
+def _range_view(workspace: ws.Workspace) -> Optional[Dict[str, List[str]]]:
+    """What is left to do on a range or sweep workflow; None on a task's.
+
+    ``unsettled`` are finding ids, ``fixable`` and ``deferrable`` the keys
+    ``release fix-check`` and ``release defer`` take, for a sweep's critical
+    and high findings. The cross-change round seats no fix checker.
+    """
+    cast = ws.read_json(cast_mod.cast_path(workspace), {})
+    kind = cast_mod.kind_of(cast) if isinstance(cast, dict) else pipeline.TASK
+    if kind == pipeline.TASK:
+        return None
+    findings = [f for f in stage_gate.code_report(workspace).get("findings") or [] if isinstance(f, dict)]
+    chunk = _CHUNK_RE.match(workspace.workflow)
+
+    def keys(*triages: str) -> List[str]:
+        if chunk is None:
+            return []
+        return [
+            "%s/%s" % (chunk.group(1), f.get("id"))
+            for f in findings
+            if f.get("triage") in triages and f.get("severity") in ("critical", "high")
+        ]
+
+    return {
+        "unsettled": [
+            str(f.get("id")) for f in findings if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
+        ],
+        "fixable": keys("accepted") if kind == "sweep" else [],
+        "deferrable": keys("accepted", OUTSIDE_RANGE, "rejected"),
+    }
+
+
 def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, Any]:
     """The view ``next_steps.propose`` reads after ``command`` exited ``code``, built before ``conclude``.
 
@@ -378,6 +416,9 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
         }
     if code not in _VIEW_EXITS:
         return {}
+    ranged = _range_view(ctx.workspace)
+    if ranged is not None:
+        return {"range": ranged}
     view = report(ctx)
     state = ctx.workspace.read_state()
     design = stage_gate.design_view(ctx.workspace, state)

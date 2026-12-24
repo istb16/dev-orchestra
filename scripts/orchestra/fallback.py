@@ -290,7 +290,8 @@ def diversity(
     switched: Optional[Mapping[str, str]] = None,
 ) -> str:
     """``lost`` when, with ``seat`` of ``stage`` now on ``provider``, every seat reviewing the writing
-    runs on the writing seat's vendor; ``kept`` otherwise (and for a stage nobody reviews).
+    runs on the writing seat's vendor; ``kept`` otherwise (and for a stage nobody reviews,
+    or a cast that only reviews and so has no writing seat).
 
     ``switched`` names the other seats of the round already handed over, and the vendor each runs on now.
     """
@@ -299,6 +300,8 @@ def diversity(
     if not reviewing:
         return DIVERSITY_KEPT
     writer = cast_mod.DIFFERS_FROM[reviewing]
+    if writer not in cast_mod.stages_of(cast):
+        return DIVERSITY_KEPT
     writers = cast_mod.seats(cast, writer)
     if stage == writer or (writer == "implement" and stage == "fix"):
         vendor = provider

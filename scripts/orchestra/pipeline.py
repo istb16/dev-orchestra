@@ -64,6 +64,8 @@ TABLE: Tuple[Stage, ...] = (
     Stage("unit", "unit", None, None, None, True),
     Stage("test", "test", None, None, "test", True),
     Stage("review", "review", "review", "code_reviewer", "review", True),
+    # Its seats are the range cast's own, under ``review``: a second row naming that key would replace it.
+    Stage("review range", "review_range", None, None, None),
     Stage("triage", "triage", None, None, None),
     Stage("fix", "fix", "fix", "fixer", "review_fixer", True),
     Stage("fix check", None, "fix_check", "fix_checker", "fix_check"),
@@ -128,7 +130,10 @@ KIND_STAGES: Mapping[str, KindStages] = MappingProxyType(
 #: The stages ``--detach`` runs in a stage worker, by command name.
 DETACHED: Mapping[str, Stage] = MappingProxyType({s.command: s for s in TABLE if s.detachable})
 
-#: ``drive``'s own stops, which no stage gives (``commands`` and ``drive`` alias them); 8 and 9 stay
+#: ``release check``'s: a step of it fails.
+EXIT_NOT_READY = 9
+
+#: ``drive``'s own stops, which no stage gives (``commands`` and ``drive`` alias them); 8 stays
 #: reserved. Triage the findings; the accept gate; a step for the host; a test-infrastructure file
 #: changed since the last test.
 EXIT_TRIAGE = 11
