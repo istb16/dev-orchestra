@@ -16,6 +16,7 @@ is the one owner of that state (T2 plan, section 4a):
 ``batches/<batch>/``        a unit batch's lock, stop flag and outcomes
 ``tasks/<hash>.json``       a task's ``merged`` finding (``metrics``, T3)
 ``drive/<wf>/``             ``drive``'s lock, heartbeat, status and log (T4)
+``ranges/<sha12>.json``     the inert worktree a range review is running in (T5)
 ==========================  ============================================
 
 all under ``repos/<repo_id>/``, where ``repo_id`` is derived from git's
@@ -614,3 +615,52 @@ def prune_dead_markers(store: Store) -> List[int]:
             os.remove(path)
             removed.append(int(marker.get("pid") or 0))
     return removed
+
+
+# -- the inert worktrees of range reviews ----------------------------------------
+
+
+def range_marker_path(store: Store, head: str) -> str:
+    """The marker of the inert worktree at commit ``head``."""
+    return os.path.join(store.base, "ranges", "%s.json" % _safe(head[:12]))
+
+
+def write_range_marker(store: Store, path: str, head: str) -> None:
+    """Record that this process holds the inert worktree ``path`` at ``head``; before it is made."""
+    pid = os.getpid()
+    target = range_marker_path(store, head)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    started = execution_tree.process_started(pid)
+    ws.write_json(target, {"pid": pid, "pid_started": started, "path": path, "head": head})
+
+
+def remove_range_marker(store: Store, head: str) -> None:
+    with contextlib.suppress(OSError):
+        os.remove(range_marker_path(store, head))
+
+
+def range_markers(store: Store) -> List["tuple[Dict[str, Any], bool]"]:
+    """Each range marker as (marker, live), by file name. Reads only.
+
+    One that cannot be read, or whose name is not its ``head``'s, is given
+    with an empty ``path``: nothing is removed on its word.
+    """
+    directory = os.path.join(store.base, "ranges")
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return []
+    found: List["tuple[Dict[str, Any], bool]"] = []
+    for name in names:
+        stem, ext = os.path.splitext(name)
+        if ext != ".json":
+            continue
+        marker = _read(os.path.join(directory, name)) or {}
+        head, path, pid = marker.get("head"), marker.get("path"), marker.get("pid")
+        known = ws.is_tree_id(head) and isinstance(path, str) and str(head)[:12] == stem
+        if not known or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            found.append(({"file": name, "path": "", "head": ""}, False))
+            continue
+        live = marker_live({"started": marker.get("pid_started")}, pid)
+        found.append((marker, live))
+    return found

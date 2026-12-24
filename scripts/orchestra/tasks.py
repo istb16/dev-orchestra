@@ -11,6 +11,8 @@ import os
 from typing import Any, Dict, List, NamedTuple, Sequence
 
 from . import acceptance as acceptance_mod
+from . import cast as cast_mod
+from . import pipeline
 from . import workflow as workflow_mod
 from . import workspace as ws
 
@@ -53,6 +55,12 @@ def by_task(found: Sequence[Member]) -> Dict[str, List[Member]]:
     for member in found:
         grouped.setdefault(member.task, []).append(member)
     return {task: grouped[task] for task in sorted(grouped)}
+
+
+def is_task(member: Member) -> bool:
+    """Whether the workflow is a task's; a range review's or a release sweep's is not."""
+    cast = ws.read_json(cast_mod.cast_path(member.workspace), {})
+    return not isinstance(cast, dict) or cast_mod.kind_of(cast) == pipeline.TASK
 
 
 def is_accepted(member: Member) -> bool:

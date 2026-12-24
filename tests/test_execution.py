@@ -1282,6 +1282,34 @@ class TestStopOnSigterm(IsolatedCase):
             execution.execute([sys.executable], cwd=self.project, timeout=5)
         self.assertEqual(seen, [("append", True), ("honour", False)])
 
+    def test_nothing_is_started_once_a_round_is_interrupted(self):
+        execution_tree._stop.interrupted = True
+        with mock.patch.object(execution.subprocess, "Popen", mock.Mock()) as popen:
+            outcome = execution.execute([sys.executable], cwd=self.project, timeout=5)
+        self.assertEqual((outcome.exit_code, outcome.started), (execution.EXIT_SPAWN_FAILED, False))
+        self.assertEqual(popen.call_count, 0)
+        self.assert_left_clean()
+
+    def test_a_cli_that_was_starting_when_the_round_was_interrupted_is_ended(self):
+        fake = self.running_cli()
+
+        def popen(*args, **kwargs):
+            execution_tree._stop.interrupted = True
+            return fake
+
+        with (
+            mock.patch.object(execution.subprocess, "Popen", popen),
+            mock.patch.object(execution_tree, "terminate_tree") as ended,
+        ):
+            self.assertIs(execution._spawn([sys.executable], self.project, None), fake)
+        ended.assert_called_once_with(fake, execution_tree._STOP_GRACE_SECONDS)
+
+    def test_the_interrupt_is_over_when_its_block_is(self):
+        with contextlib.suppress(KeyboardInterrupt), execution_tree.interrupt_on_stop():
+            execution_tree._stop.interrupted = True
+            raise KeyboardInterrupt
+        self.assertIs(execution_tree.interrupted(), False)
+
     def test_a_failed_spawn_with_no_sigterm_leaves_nothing_behind(self):
         with mock.patch.object(execution.subprocess, "Popen", mock.Mock(side_effect=OSError("nope"))):
             outcome = execution.execute([sys.executable], cwd=self.project, timeout=5)

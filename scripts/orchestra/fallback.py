@@ -290,7 +290,8 @@ def diversity(
     switched: Optional[Mapping[str, str]] = None,
 ) -> str:
     """``lost`` when, with ``seat`` of ``stage`` now on ``provider``, every seat reviewing the writing
-    runs on the writing seat's vendor; ``kept`` otherwise (and for a stage nobody reviews).
+    runs on the writing seat's vendor; ``kept`` otherwise (and for a stage nobody reviews,
+    or a cast that only reviews and so has no writing seat).
 
     ``switched`` names the other seats of the round already handed over, and the vendor each runs on now.
     """
@@ -299,6 +300,8 @@ def diversity(
     if not reviewing:
         return DIVERSITY_KEPT
     writer = cast_mod.DIFFERS_FROM[reviewing]
+    if writer not in cast_mod.stages_of(cast):
+        return DIVERSITY_KEPT
     writers = cast_mod.seats(cast, writer)
     if stage == writer or (writer == "implement" and stage == "fix"):
         vendor = provider
@@ -345,6 +348,25 @@ def record(
         phase=phase,
         attempts=switch.attempts,
     )
+
+
+def record_preflight(
+    workspace: ws.Workspace, cast: Dict[str, Any], replaced: Sequence[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """One ``fallbacks.jsonl`` line (phase ``preflight``, 0 attempts) per seat ``start`` gave another
+    provider than the configured one, which was unavailable (``Resolution.replaced``); the entries."""
+    found = list(replaced)
+    for entry in found:
+        left = dict(entry["from"], name=entry["seat"])
+        record(
+            workspace,
+            cast,
+            entry["stage"],
+            Switch(left, dict(entry["to"]), entry["failure_class"], 0, entry["error"]),
+            sent=sent("", scope=False, history=False),
+            phase="preflight",
+        )
+    return found
 
 
 class ReviewerFallbacks:

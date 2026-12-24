@@ -5,13 +5,14 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import activity
+from . import activity, execution_tree
 from . import config as config_mod
 from . import context as context_mod
 from . import workspace as ws
 from .providers import MODE_REVIEW, ModelResolutionError, RunResult, Usage, get_provider
 from .providers.base import FAILURE_CRASH, FAILURE_MISSING, FAILURE_UNPARSED
 from .review_common import (
+    CROSS_CHANGE_TEMPLATE,
     DEFAULT_MAX_FINDINGS,
     DESIGN_DECISIONS_SECTION,
     DESIGN_REVIEW_PROMPT_TEMPLATE,
@@ -24,6 +25,7 @@ from .review_common import (
 from .review_parsing import parse_findings, unparsed_report_warning
 from .review_round_context import render_design_round_context, render_round_context
 from .review_snapshot import (
+    CROSS_CHANGE,
     ReviewError,
     current_snapshot_stamp,
     partition_withheld,
@@ -280,6 +282,7 @@ def build_review_prompt(
     decisions: str = "",
     scope: str = "",
     root: Optional[str] = None,
+    snapshot_file: str = "",
 ) -> BuiltPrompt:
     """The code reviewer's prompt, built from the frozen snapshot.
 
@@ -297,7 +300,8 @@ def build_review_prompt(
 
     ``scope`` is the round's callers scope (``review_scope.render``), after
     the surrounding context; "" adds nothing. ``root`` is the directory the
-    reviewer runs in when it is not the workspace's.
+    reviewer runs in when it is not the workspace's, and ``snapshot_file``
+    the copy of the snapshot in it: a reviewer may read nothing outside.
     """
     role = str(reviewer.get("role") or "general")
     guidance = ROLE_GUIDANCE.get(
@@ -307,15 +311,18 @@ def build_review_prompt(
     if instructions:
         guidance = guidance + "\n\n" + instructions
     delivery = prompt_delivery(diff_text, inline_chars)
+    meta = workspace.read_snapshot_meta()
+    cross = meta.get("kind") == CROSS_CHANGE
     if delivery == "inline":
-        diff_section = fenced(diff_text, "diff")
+        diff_section = fenced(diff_text, "markdown" if cross else "diff")
     else:
+        named = snapshot_file or workspace.relative(workspace.snapshot_path)
+        noun = "inventory" if cross else "diff"
         diff_section = (
-            "Diff too large to inline. Read it from this file, frozen for this review:\n\n"
-            "    %s\n\nReview only what that diff contains." % workspace.relative(workspace.snapshot_path)
+            "%s too large to inline. Read it from this file, frozen for this review:\n\n"
+            "    %s\n\nReview only what that %s contains." % (noun.capitalize(), named, noun)
         )
         diff_section += "\n\n" + _handover_note(len(diff_text), inline_chars)
-    meta = workspace.read_snapshot_meta()
     for note in (
         render_withheld(meta.get("withheld") or []),
         render_round_context(workspace, meta),
@@ -325,7 +332,7 @@ def build_review_prompt(
     ):
         if note:
             diff_section += "\n\n" + note
-    prompt = (template or REVIEW_PROMPT_TEMPLATE).format(
+    prompt = (template or (CROSS_CHANGE_TEMPLATE if cross else REVIEW_PROMPT_TEMPLATE)).format(
         reviewer_id=reviewer.get("id", "reviewer"),
         role=role,
         role_guidance=guidance,
@@ -573,6 +580,7 @@ class FanoutOptions(NamedTuple):
     on_failure: Optional[Callable[[Dict[str, Any]], "FailureStep"]] = None
     scope: str = ""
     root: Optional[str] = None
+    snapshot_file: str = ""
 
 
 #: What ``FanoutOptions.on_failure`` gives for one reviewer: called with each
@@ -634,7 +642,8 @@ def run_reviews(
     writes it.
 
     ``root`` is the directory every reviewer runs in and is told is the
-    repository's root; None is the workspace's.
+    repository's root; None is the workspace's. ``snapshot_file`` is the
+    copy of the snapshot there, named when the change goes over as a file.
 
     ``preamble_for`` maps a reviewer to the block its prompt opens with
     (``prompts.preamble`` of its role), on both paths: it goes before the
@@ -706,6 +715,7 @@ def run_reviews(
         preamble_for=options.preamble_for,
         scope=options.scope,
         root=options.root or workspace.root,
+        snapshot_file=options.snapshot_file,
     )
     activity_for = options.activity_for
     on_failure = options.on_failure
@@ -718,6 +728,8 @@ def run_reviews(
         while True:
             outcome = _attempt(fan, current, sink, suffix)
             runs.append(outcome)
+            if execution_tree.interrupted():
+                break  # it was ended, it did not fail: no retry, and no hand-over to record
             following = step(outcome) if step is not None and outcome.failure_class else None
             if following is None:
                 break
@@ -785,6 +797,8 @@ class _Fanout(NamedTuple):
     scope: str = ""
     #: The directory every reviewer runs in.
     root: str = ""
+    #: The copy of the snapshot in it; "" when they run in the workspace's root.
+    snapshot_file: str = ""
 
 
 def _attempt(
@@ -792,6 +806,8 @@ def _attempt(
 ) -> ReviewerRun:
     """One reviewer's run, whatever becomes of it; ``suffix`` ends the prompt (a format reminder)."""
     reviewer_id = str(reviewer.get("id") or "reviewer")
+    if execution_tree.interrupted():
+        return ReviewerRun(reviewer, "failed", error="interrupted: it was not started")
     try:
         provider = get_provider(str(reviewer.get("provider")))
     except Exception as exc:
@@ -812,6 +828,7 @@ def _attempt(
             fan.decisions,
             fan.scope,
             fan.root,
+            fan.snapshot_file,
         )
     preamble = fan.preamble_for(reviewer) if fan.preamble_for is not None else ""
     if preamble:

@@ -237,7 +237,10 @@ def execute(
 def _spawn(command: Sequence[str], cwd: str, env: Optional[Dict[str, str]]) -> subprocess.Popen:
     """Start ``command`` in a group of its own and register it for the SIGTERM
     handler. An ``OSError`` from ``Popen`` is raised once a pending stop has
-    been honoured."""
+    been honoured, and one is raised with nothing started once the round was
+    interrupted (``execution_tree.interrupted``)."""
+    if execution_tree.interrupted():
+        raise OSError("interrupted: no further CLI is started")
     # A SIGTERM that arrives before the CLI is registered is deferred to
     # _honour_stop() below, so it cannot miss the CLI being started.
     execution_tree._stop.spawning = True
@@ -259,6 +262,9 @@ def _spawn(command: Sequence[str], cwd: str, env: Optional[Dict[str, str]]) -> s
     finally:
         execution_tree._stop.spawning = False
     execution_tree._honour_stop()
+    if execution_tree.interrupted():
+        # Interrupted while it was starting: the handler may have looked before it was registered.
+        execution_tree.terminate_tree(proc, execution_tree._STOP_GRACE_SECONDS)
     return proc
 
 

@@ -167,21 +167,26 @@ class TestReviewers(RunnerCase):
             stage_runner.reviewers_for(empty, "design_review")
 
     def test_the_stages_and_roles_are_those_of_the_casts_kind(self):
-        """T5 1.0: a range cast reviews and has nothing else; a sweep's review sits its own role."""
+        """T5 1.0: a range cast only reviews; a sweep's review sits its own role, on two vendors."""
         roles = dict(
-            WRITERS_AND_PLANNERS, code_reviewer={"provider": "mock"}, sweep_reviewer={"provider": "mock"}
+            WRITERS_AND_PLANNERS,
+            code_reviewer={"provider": "mock"},
         )
+        panel = [{"id": "m", "provider": "mock"}, {"id": "c", "provider": "codex"}]
         config_mod.write_config_file(
-            config_mod.global_config_path(), {"version": 2, "roles": roles}, "global"
+            config_mod.global_config_path(), {"version": 2, "roles": roles, "reviewers": panel}, "global"
         )
         loaded = config_mod.load(self.project, validate_result=False)
-        for kind, role in (("range", "code_reviewer"), ("sweep", "sweep_reviewer")):
+        probe = FakeProbe(installed=("mock", "codex"))
+        for kind, role, vendors in (("range", "code_reviewer", 1), ("sweep", "sweep_reviewer", 2)):
             with self.subTest(kind=kind):
-                found = cast_mod.resolve(loaded, self.workspace.workflow, FakeProbe(), kind)
+                found = cast_mod.resolve(loaded, self.workspace.workflow, probe, kind)
                 self.assertEqual(found.problems, [])
                 reviewers = stage_runner.reviewers_for(found.cast, "review")
                 names = cast_mod.perspectives_of(found.cast)["review"]
-                self.assertEqual([r["perspective"] for r in reviewers], list(names))
+                self.assertEqual(
+                    [r["perspective"] for r in reviewers], [n for n in names for _ in range(vendors)]
+                )
                 self.assertEqual({r["seat_role"] for r in reviewers}, {role})
                 self.assertEqual(cast_mod.role_of(found.cast, "review"), role)
                 # A stage of a task that this kind has not is refused, not looked up in the task's table.

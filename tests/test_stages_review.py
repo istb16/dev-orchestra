@@ -135,6 +135,13 @@ class TestReview(ReviewCase):
             self.assertEqual(run_cli("test")[0], 1)
         self.assertIn("failed", self.refused_untouched(2, "review"))
 
+    def test_a_task_takes_no_pre_existing(self):
+        before = self.reviewed()["findings"]
+        code, out, err = run_cli("triage", str(before[0]["id"]), "--status", "pre-existing", "--note", "x")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("--status pre-existing is for a range or sweep workflow only", err)
+        self.assertEqual(self.report()["findings"], before)
+
     def test_the_previous_round_untriaged_is_refused(self):
         self.reviewed()
         self.change(text="print('changed twice')\n")

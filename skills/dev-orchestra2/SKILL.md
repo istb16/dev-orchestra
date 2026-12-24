@@ -44,6 +44,7 @@ The exit codes, as `orchestra/commands.py` names them:
 | 5 | `EXIT_APPROVAL_REQUIRED` | the plan is not approved |
 | 6 | `EXIT_QUESTIONS_PENDING` | questions wait for the human's answers |
 | 7 | `EXIT_CONFLICTS` | merge conflicts, for the human |
+| 9 | `EXIT_NOT_READY` | `release check` only: a step of it fails; it prints which |
 | 10 | `EXIT_SCOPE_STOP` | a scope stop is recorded: touch nothing |
 | 11 | `EXIT_TRIAGE` | `drive` only: findings to triage |
 | 12 | `EXIT_ACCEPT_GATE` | `drive` only: the accept gate, for the human |
@@ -74,6 +75,11 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`, unless the round cap is reached (then as `review` on 3). It ends with a check of the fix by another seat. 10 with `fix-check` or `unreviewed-fix`: rule (d); files outside the allowed set, which are not applied, always end so. 7: rule (e). |
 | `accept --note 'WORDS'` | 0, 2, 10 | Rule (b). 0: the workflow is done; report the result. 2 naming `review.whole_change_recheck`: the last round saw the fix only; run `review` once more (the whole change, a round of its own) and triage it. |
 | `stop clear --note 'WORDS'` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
+| `review range A..B` | 0, 1, 2, 3, 10 | One review of commits already made; needs no `start`. 0: `triage` each finding in the workflow it prints; nothing follows triage there. 1: every reviewer of a part failed; report. |
+| `release sweep --since TAG [--name NAME]` | 0, 1, 2, 3, 10 | Rule (m). It prints how many runs it makes first, and has no cost cap: ask the human before you start it. 0: `triage` every finding, then `release check`. 2 with one vendor available: it needs two; report. |
+| `release check [COMMIT] [--since TAG]` | 0, 2, 9, 10 | Read-only. 9 as `missing` or `stale`: sweep (again); `partial` or `failed`: report; `untriaged`: triage; `open-blocking`: rule (m); `open-fix-check`: rule (d) for the workflow it names. Show the human its notes: what the cross-change round did not see, and what was withheld. |
+| `release fix-check COMMIT --finding CHUNK/ID… [--since TAG]` | 0, 1, 2, 3, 10 | Once the fix of an accepted finding is merged: another seat checks that commit. 0: read its answers, then `release check`. 1: every run failed; report. |
+| `release defer CHUNK/ID… --note 'WORDS' [--since TAG]` | 0, 2, 10 | Rule (m). |
 | `drive` | 0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14 | Rule (i). 0: accepted; report. 1, 3, 5, 6, 7, 10: as that stage's exit. 2: another driver, or its job, still runs; read the reason. 11: triage, then `drive`. 12: ask the human whether to accept. 13: run the step it names yourself, then `drive`. 14: rule (g). |
 | `drive status [--log N]` | 0, 2 | Read-only, a stop included: the step, its job, the last stop. |
 | `jobs wait ID… [--timeout S]` | the stage's own; 0, 1, 2, 4 | Rule (i). 4: wait again. Any other exit means what it means for the stage. |
@@ -177,6 +183,11 @@ gates never are. When `next` proposes nothing, report to the human.
 changes nothing in any prompt yet. Show each one to the human before
 `design approve`, and say so when one is outside `## Decisions` or its quote
 matches no instruction (the CLI marks both).
+
+**(m)** `release defer` is a human gate as rule (b) has it: it releases with a
+critical or high finding open, so run it only on the human's words. On a range
+or a sweep `triage` also takes `pre-existing`, for a real problem older than the
+range: it needs `--note` with the reason, and the blame hint shown is no reason.
 
 ## Reply language
 

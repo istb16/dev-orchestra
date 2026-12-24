@@ -364,5 +364,37 @@ class TestLiveMarkers(HomeCase):
         self.assertEqual([m["pid"] for m in home_state.live_markers(self.store)], [os.getpid()])
 
 
+class TestRangeMarkers(HomeCase):
+    """T5: the markers of the inert worktrees range reviews make."""
+
+    HEAD = "a" * 40
+
+    def setUp(self):
+        super().setUp()
+        self.store = home_state.open_store(self.project)
+
+    def test_a_marker_is_live_while_its_process_is(self):
+        self.assertEqual(home_state.range_markers(self.store), [])
+        home_state.write_range_marker(self.store, "/somewhere", self.HEAD)
+        ((marker, live),) = home_state.range_markers(self.store)
+        self.assertEqual((marker["path"], marker["head"]), ("/somewhere", self.HEAD))
+        self.assertEqual(marker["pid"], os.getpid())
+        self.assertTrue(live)
+        with mock.patch.object(execution_tree, "pid_alive", return_value=False):
+            self.assertFalse(home_state.range_markers(self.store)[0][1])
+        home_state.remove_range_marker(self.store, self.HEAD)
+        self.assertEqual(home_state.range_markers(self.store), [])
+
+    def test_one_that_cannot_be_trusted_names_no_path(self):
+        home_state.write_range_marker(self.store, "/somewhere", self.HEAD)
+        path = home_state.range_marker_path(self.store, self.HEAD)
+        for content in ("garbage", '{"pid": 1, "path": "/x", "head": "%s"}' % ("b" * 40), '{"path": "/x"}'):
+            with self.subTest(content=content):
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(content)
+                ((marker, live),) = home_state.range_markers(self.store)
+                self.assertEqual((marker["path"], live), ("", False))
+
+
 if __name__ == "__main__":
     unittest.main()

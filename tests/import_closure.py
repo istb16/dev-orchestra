@@ -97,7 +97,8 @@ CARRIED: Tuple[str, ...] = (
 #: (``protected``), the change-set classification (``changeset``), the fix
 #: brief (``handoffs``) and the implementer's approved set (``diffcheck``).
 #: T5 PR 1 adds the callers scope (``review_scope``) and the fix check
-#: (``fix_check``), whose statuses are a leaf of their own (``fix_states``).
+#: (``fix_check``), whose statuses are a leaf of their own (``fix_states``);
+#: T5 PR 2 the review of a commit range (``range_review``) and ``release``.
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -142,6 +143,10 @@ ADDED: Tuple[str, ...] = (
     "review_scope",
     "fix_check",
     "fix_states",
+    # T5 PR 2: the review of a commit range, and the release sweep and its check.
+    "range_review",
+    "release",
+    "sweep_file",
 )
 
 

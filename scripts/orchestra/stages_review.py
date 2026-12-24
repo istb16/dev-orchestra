@@ -61,6 +61,7 @@ from . import workspace as ws
 from .console import emit_json, err, out
 from .providers import MODE_REVIEW
 from .review_decisions import render_code_decisions
+from .review_snapshot import CROSS_CHANGE
 from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, redaction_refused
 from .stage_context import store_of as _store
 from .stages_design import detach_stage
@@ -167,24 +168,68 @@ class RoundResult(NamedTuple):
     skipped: Sequence[Dict[str, Any]]
 
 
+class _Handed(NamedTuple):
+    """The frozen files a prompt may name, where its reviewers can read them."""
+
+    snapshot: str
+    scope: str
+
+
+#: The directory of :func:`_hand_over`, or this with the first ``-N`` the commit has not taken.
+HANDED_DIR = "dev-orchestra-review"
+
+
+def _hand_over(workspace: ws.Workspace, root: str) -> _Handed:
+    """Copy the frozen snapshot and callers scope into ``root``, the worktree of a commit.
+
+    A reviewer run there may read nothing outside it. They go in a directory
+    made here: ``mkdir`` takes no name the commit has, a link's included, so
+    nothing is written through one.
+    """
+    number = 1
+    while True:
+        directory = os.path.join(root, HANDED_DIR if number == 1 else "%s-%d" % (HANDED_DIR, number))
+        try:
+            os.mkdir(directory)
+            break
+        except FileExistsError:
+            number += 1
+    copies: List[str] = []
+    for source in (workspace.snapshot_path, workspace.scope_path):
+        target = os.path.join(directory, os.path.basename(source))
+        copies.append(target)
+        if os.path.isfile(source):  # a cross-change round has no scope
+            with open(source, "rb") as handle, open(target, "xb") as copy:
+                copy.write(handle.read())
+    return _Handed(*copies)
+
+
 def _callers_scope(
-    ctx: Context, meta: Dict[str, Any], left: Optional[int], delivery: str
+    ctx: Context, meta: Dict[str, Any], left: Optional[int], delivery: str, handed: Optional[_Handed] = None
 ) -> Tuple[str, Dict[str, Any]]:
     """The callers scope block of the round, cut to ``left`` chars (None: no limit), and its record.
 
     The snapshot's ``review-scope.json`` is only read: what this round cut
     of it goes to the round's event (``review_scope.summary``). Handed over
     as a file, the scope is what the file holds, whatever is ``left``.
+    A cross-change round has none: its inventory already names the contracts.
+    ``handed`` is where the reviewers find it when they run in a worktree.
     """
+    if meta.get("kind") == CROSS_CHANGE:
+        return "", {}
     frozen = ws.read_json(ctx.workspace.scope_path, {})
-    path = os.path.abspath(ctx.workspace.scope_path)
+    path = handed.scope if handed is not None else os.path.abspath(ctx.workspace.scope_path)
     if delivery == "file":
         given = review_scope.usable(frozen, meta)
         return review_scope.render(given, path), review_scope.summary(given)
     max_chars = int(ctx.loaded.scope_settings()["max_chars"])
     budget = max_chars if left is None else min(max_chars, left)
     adopted = review_scope.adopt(frozen, meta, budget, path, max_chars)
-    return review_scope.render(adopted), review_scope.summary(adopted)
+    text = review_scope.render(adopted)
+    if handed is not None and "review-scope.json" in text and path not in text:
+        # The block refers to the file by its name in the workflow, which is not in the worktree.
+        text += "\nreview-scope.json is here, frozen for this review: %s" % path
+    return text, review_scope.summary(adopted)
 
 
 def review_round(ctx: Context, detach: bool = False) -> int:
@@ -242,12 +287,16 @@ def run_round(
     meta: Dict[str, Any],
     round_info: RoundInfo,
     root: Optional[str] = None,
+    oversized: bool = False,
 ) -> RoundResult:
     """Run every review seat of ``cast`` over the snapshot ``meta`` describes, and consolidate.
 
     Everything between the snapshot and the round's output: the size limit,
     the panel, the prompts' shared blocks, the fan-out, the report and the
-    round's event. ``root`` is where the reviewers run; None is the workspace's.
+    round's event. ``root`` is where the reviewers run, the inert worktree of a
+    range, which is given a copy of what the prompts name; None is the workspace's.
+    ``oversized``: the change cannot be made smaller (one file of a range), so
+    over ``max_chars`` it is handed over as a file, a partial review, and not refused.
     """
     workspace, loaded = ctx.workspace, ctx.loaded
     settings = loaded.review_settings()
@@ -256,6 +305,9 @@ def run_round(
     max_chars = int(context_settings.get("max_chars") or 0)
     inline_chars = int(context_settings.get("inline_chars") or 0)
     change_chars = review.snapshot_chars(workspace)
+    large = oversized and review.over_context(change_chars, max_chars)
+    if large:
+        inline_chars = min(inline_chars, max_chars) if inline_chars > 0 else max_chars
     delivery = review.delivery_of(change_chars, inline_chars)
     adoption = context_mod.adopt(
         workspace,
@@ -268,14 +320,21 @@ def run_round(
         delivery,
     )
     budget_chars = change_chars + adoption.context_chars
-    if review.over_context(budget_chars, max_chars):
+    if review.over_context(budget_chars, max_chars) and not large:
         for line in review.over_budget_note(
             budget_chars, max_chars, change_chars, inline_chars, design=False
         ):
             err(line)
         return RoundResult(ledger_mod.EXIT_BUDGET_EXHAUSTED, (), {}, ())
-    left = max_chars - budget_chars if max_chars > 0 else None
-    scope, callers_scope = _callers_scope(ctx, meta, left, delivery)
+    left = max(max_chars - budget_chars, 0) if max_chars > 0 else None
+    handed: Optional[_Handed] = None
+    if root is not None:
+        try:
+            handed = _hand_over(workspace, root)
+        except OSError as exc:
+            err("the frozen change could not be copied for the reviewers: %s" % exc)
+            return RoundResult(EXIT_REFUSED, (), {}, ())
+    scope, callers_scope = _callers_scope(ctx, meta, left, delivery, handed)
     reviewers, skipped = panel(cast, meta)
     iteration, lineage = round_info
     max_findings = opt_mod.findings_cap(loaded.optimization_settings(), settings)
@@ -317,6 +376,7 @@ def run_round(
         on_failure=fallbacks,
         scope=scope,
         root=root,
+        snapshot_file=handed.snapshot if handed is not None else "",
     )
     try:
         runs = stage_runner.run_reviewers(workspace, _store(ctx), "review", reviewers, options, cast=cast)
@@ -468,7 +528,10 @@ def triage(
     except review.ReviewError as exc:
         err(str(exc))
         return EXIT_REFUSED
-    out("%s: %s%s" % (", ".join(ids), status, " (%s)" % note if note else ""))
+    if ctx.as_json:
+        emit_json({"workflow": ctx.workspace.workflow, "ids": list(ids), "status": status, "note": note})
+    else:
+        out("%s: %s%s" % (", ".join(ids), status, " (%s)" % note if note else ""))
     return EXIT_OK
 
 

@@ -967,6 +967,14 @@ def read_status(store: home_state.Store, workflow: str, log_lines: int = 0) -> D
     return found
 
 
+def fix_stops(workspace: ws.Workspace, store: home_state.Store) -> List[Dict[str, str]]:
+    """The workflows of this container stopped at their fix check, as ``{workflow, detail}``."""
+    return [
+        {"workflow": other.workflow, "detail": stopped.note}
+        for other, stopped in stage_gate.fix_stopped(workspace, store)
+    ]
+
+
 def drive_status(ctx: Any, log_lines: int = 0) -> int:
     """``drive status [--json] [--log N]``: read-only; exit 0, or 2 with no home."""
     store = ctx.store
@@ -974,8 +982,10 @@ def drive_status(ctx: Any, log_lines: int = 0) -> int:
         err("the 2.0 home cannot be opened")
         return EXIT_REFUSED
     found = read_status(store, ctx.workspace.workflow, log_lines)
-    held = fix_stop(ctx.workspace.read_state())
-    found["fix_stop"] = held.detail if held is not None else None
+    held = stage_gate.recorded_fix_stop(ctx.workspace, store)
+    found["fix_stop"] = held.note if held is not None else None
+    # Every workflow's, this one's included: ``release check`` fails on one left open in the range.
+    found["fix_stops"] = fix_stops(ctx.workspace, store)
     if ctx.as_json:
         emit_json(found)
         return 0
@@ -996,6 +1006,9 @@ def drive_status(ctx: Any, log_lines: int = 0) -> int:
         out("  stopped: %s (exit %s) -- %s" % (ended.get("name"), ended.get("exit"), ended.get("detail")))
     if found["fix_stop"]:
         out("  %s" % found["fix_stop"])
+    for entry in found["fix_stops"]:
+        if entry["workflow"] != found["workflow"]:
+            out("  workflow %s: %s" % (entry["workflow"], entry["detail"]))
     for line in found.get("log") or []:
         out("  | %s" % line)
     return 0

@@ -23,6 +23,7 @@ from unittest import mock
 from helpers import TEST_WORKFLOW, CliCase, IsolatedCase, has_git, run_cli
 
 from orchestra import acceptance as acceptance_mod
+from orchestra import cast as cast_mod
 from orchestra import config_common, home_state, metrics, review_consolidation
 from orchestra import scorecard as scorecard_mod
 from orchestra import tasks as tasks_mod
@@ -955,10 +956,12 @@ class TestTheEdges(MetricsCase):
         shapes = {
             "not-json": "{",
             "a-list": "[1]",
-            "no-count": {"release": "v1"},
-            "text-count": {"release": "v1", "real_bugs": "3"},
-            "bool-count": {"release": "v1", "real_bugs": True},
-            "float-count": {"release": "v1", "real_bugs": 2.5},
+            "no-count": {"schema": 1, "release": "no-count"},
+            "text-count": {"schema": 1, "release": "text-count", "real_bugs": "3"},
+            "bool-count": {"schema": 1, "release": "bool-count", "real_bugs": True},
+            "float-count": {"schema": 1, "release": "float-count", "real_bugs": 2.5},
+            "no-schema": {"release": "no-schema", "real_bugs": 3},
+            "renamed": {"schema": 1, "release": "v1", "real_bugs": 3},
         }
         for name, content in shapes.items():
             directory = os.path.join(container, "releases", name)
@@ -974,12 +977,13 @@ class TestTheEdges(MetricsCase):
         self.assertEqual(found["releases"], [])
         self.assertIn("no sweep.json holds a real_bugs count", found["reason"])
 
-    def test_real_bugs_lists_every_release_and_names_one_without_a_release_key_by_its_folder(self):
+    def test_real_bugs_lists_every_release_the_other_commands_read(self):
         container = os.path.join(self.project, "work")
         sweeps = {
-            "v1": {"release": "v1.0.0", "real_bugs": 5},
-            "v2": {"real_bugs": 0},
-            "bad": {"real_bugs": "x"},
+            "v1": {"schema": 1, "release": "v1", "real_bugs": 5, "cost_usd": 18.42},
+            "v2": {"schema": 1, "release": "v2", "real_bugs": 0},
+            "bad": {"schema": 1, "release": "bad", "real_bugs": "x"},
+            "unnamed": {"schema": 1, "real_bugs": 7},
         }
         for folder, content in sweeps.items():
             os.makedirs(os.path.join(container, "releases", folder))
@@ -987,7 +991,11 @@ class TestTheEdges(MetricsCase):
         found = metrics.real_bugs(container, self.project)
         self.assertEqual(found["status"], "measured")
         self.assertEqual(
-            found["releases"], [{"release": "v1.0.0", "real_bugs": 5}, {"release": "v2", "real_bugs": 0}]
+            found["releases"],
+            [
+                {"release": "v1", "real_bugs": 5, "cost_usd": 18.42},
+                {"release": "v2", "real_bugs": 0, "cost_usd": None},
+            ],
         )
 
     def test_read_task_refuses_a_file_that_is_not_an_object_and_reads_a_valid_other_id(self):
@@ -1106,12 +1114,21 @@ class TestTheCommand(CliCase):
         self.start()
         path = os.path.join(self.project, ".ai", "releases", "v2.0.0", "sweep.json")
         os.makedirs(os.path.dirname(path))
-        ws.write_json(path, {"release": "v2.0.0", "real_bugs": 3})
+        ws.write_json(path, {"schema": 1, "release": "v2.0.0", "real_bugs": 3, "cost_usd": 18.42})
         bugs = self.metrics_json()["real_bugs"]
-        releases = [{"release": "v2.0.0", "real_bugs": 3}]
+        releases = [{"release": "v2.0.0", "real_bugs": 3, "cost_usd": 18.42}]
         self.assertEqual(bugs, {"status": "measured", "reason": None, "releases": releases})
         out = run_cli("report", "metrics")[1]
-        self.assertIn("Real bugs in the release sweep: 3 in v2.0.0; target <= 11", out)
+        self.assertIn("Real bugs in the release sweep: 3 in v2.0.0 (sweep $18.42); target <= 11", out)
+
+    def test_a_range_and_a_sweep_workflow_are_no_task(self):
+        self.start()
+        tasks = self.metrics_json()["tasks"]
+        for kind in ("range", "sweep", "sweep-cross"):
+            other = ws.Workspace(self.project, workflow="made-%s" % kind).ensure()
+            ws.write_json(cast_mod.cast_path(other), {"schema": 1, "kind": kind})
+            other.record_event("start", "ok", {})
+        self.assertEqual(self.metrics_json()["tasks"], tasks)
 
     def test_p13_the_perspective_rekey_matches_the_scorecard(self):
         workspace = self.workspace().ensure()
@@ -1186,11 +1203,11 @@ class TestTheCommand(CliCase):
         self.start()
         path = os.path.join(self.project, ".ai", "releases", "v2.0.0", "sweep.json")
         os.makedirs(os.path.dirname(path))
-        ws.write_json(path, {"release": "v9\x1b[2J", "real_bugs": 3})
+        ws.write_json(path, {"schema": 1, "release": "v9\x1b[2J", "real_bugs": 3})
         out = run_cli("report", "metrics")[1]
         self.assertNotIn("\x1b", out)
-        self.assertIn("3 in v2.0.0", out)
-        self.assertEqual(self.metrics_json()["real_bugs"]["releases"][0]["release"], "v2.0.0")
+        self.assertIn("no sweep.json holds a real_bugs count", out)
+        self.assertEqual(self.metrics_json()["real_bugs"]["releases"], [])
 
 
 FINDING = {"id": "F1", "key": "k", "severity": "medium", "title": "subtracts"}

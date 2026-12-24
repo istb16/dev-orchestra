@@ -48,6 +48,7 @@ MEANINGS: Dict[str, str] = {
     "EXIT_APPROVAL_REQUIRED": "not approved",
     "EXIT_QUESTIONS_PENDING": "questions",
     "EXIT_CONFLICTS": "conflicts",
+    "EXIT_NOT_READY": "a step of it fails",
     "EXIT_SCOPE_STOP": "scope stop",
     # T4: drive's own stops.
     "EXIT_TRIAGE": "triage",
@@ -98,6 +99,12 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     # T4: a stage's stop as the stage gives it, and drive's own 11-14.
     "drive": {0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14},
     "drive status": {0, 2},
+    # T5: a range and a sweep end as a review does; only ``release check`` gives 9.
+    "review range": {0, 1, 2, 3, 10},
+    "release sweep": {0, 1, 2, 3, 10},
+    "release check": {0, 2, 9, 10},
+    "release fix-check": {0, 1, 2, 3, 10},
+    "release defer": {0, 2, 10},
 }
 
 #: Options a command's row may leave out on purpose: the ones that only tune
@@ -337,8 +344,8 @@ class TestRules(unittest.TestCase):
     def setUp(self):
         self.text = read_skill()
 
-    def test_rules_a_to_l_are_there_in_order(self):
-        places = [self.text.find("**(%s)**" % letter) for letter in "abcdefghijkl"]
+    def test_rules_a_to_m_are_there_in_order(self):
+        places = [self.text.find("**(%s)**" % letter) for letter in "abcdefghijklm"]
         self.assertNotIn(-1, places)
         self.assertEqual(places, sorted(places))
 
@@ -406,6 +413,8 @@ class TestRules(unittest.TestCase):
             "k": ("Follow `status`'s `next`", "manual re-run", "`jobs cancel`", "human gates never are"),
             # T4: the Overrides-instruction marker is shown, and changes no prompt until T8.
             "l": ("Overrides-instruction:", "changes nothing in any prompt yet", "`design approve`"),
+            # T5: the deferral is the human's, and a pre-existing triage has a reason.
+            "m": ("`release defer` is a human gate", "only on the human's words", "it needs `--note`"),
         }
         for letter, needles in phrases.items():
             rule = next(block for block in paragraphs(self.text) if block.startswith("**(%s)**" % letter))

@@ -274,7 +274,7 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
         {"digests": digests, "warnings": list(resolution.warnings), "task": task},
     )
     cast = resolution.cast
-    replaced = _record_preflight(workspace, cast, resolution.replaced)
+    replaced = fallback_mod.record_preflight(workspace, cast, resolution.replaced)
     for warning in resolution.warnings:
         err("warning: %s" % warning)
     for entry in project_ignored(loaded):
@@ -316,27 +316,6 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
     out("  %s" % allowlist)
     out("next: questions ask")
     return EXIT_OK
-
-
-def _record_preflight(
-    workspace: ws.Workspace, cast: Dict[str, Any], replaced: Sequence[Dict[str, Any]]
-) -> List[Dict[str, Any]]:
-    """One ``fallbacks.jsonl`` line (phase ``preflight``, 0 attempts) per seat ``start`` gave another
-    provider than the configured one, which was unavailable (``Resolution.replaced``); the entries."""
-    found = list(replaced)
-    for entry in found:
-        to = dict(entry["to"])
-        fallback_mod.record(
-            workspace,
-            cast,
-            entry["stage"],
-            fallback_mod.Switch(
-                dict(entry["from"], name=entry["seat"]), to, entry["failure_class"], 0, entry["error"]
-            ),
-            sent=fallback_mod.sent("", scope=False, history=False),
-            phase="preflight",
-        )
-    return found
 
 
 # --------------------------------------------------------------------------- questions

@@ -89,7 +89,8 @@ def _blamed(root: str, fix: str, location: str) -> Optional[str]:
         return None
     line = found.group("line")
     lines = "%s,%s" % (line, line)
-    result = _git(root, "blame", "-L", lines, "--porcelain", fix + "^1", "--", found.group("path"))
+    path = found.group("path")
+    result = _git(root, "blame", "--no-textconv", "-L", lines, "--porcelain", fix + "^1", "--", path)
     words = result.stdout.split()
     return words[0] if result.returncode == 0 and words else None
 

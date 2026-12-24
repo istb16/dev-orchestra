@@ -397,22 +397,54 @@ class TestKinds(CastCase):
 
     def test_kind_stage_tables(self):
         self.assertEqual(sorted(pipeline.KIND_STAGES), sorted(self.EXPECTED))
-        loaded = self.reviewing()
+        one = self.reviewing()
+        two = self.two_vendors()
+        probe = FakeProbe(installed=("mock", "codex"))
         for kind, (stages, perspectives) in self.EXPECTED.items():
             with self.subTest(kind=kind):
+                swept = kind in pipeline.TWO_VENDOR_KINDS
+                loaded = two if swept else one
                 table = pipeline.KIND_STAGES[kind]
                 self.assertEqual(list(table.stages.items()), list(stages.items()))
                 self.assertEqual(dict(table.perspectives), perspectives)
-                found = cast_mod.resolve(loaded, "w", FakeProbe(), kind)
+                found = cast_mod.resolve(loaded, "w", probe, kind)
                 self.assertEqual(found.problems, [])
                 self.assertEqual(found.cast["kind"], kind)
                 self.assertEqual(
                     {stage: entry["role"] for stage, entry in found.cast["stages"].items()}, stages
                 )
                 for stage, names in perspectives.items():
-                    self.assertEqual([seat["name"] for seat in self.seats(found, stage)], list(names))
+                    wanted = [name for name in names for _ in range(2)] if swept else list(names)
+                    self.assertEqual([seat["name"] for seat in self.seats(found, stage)], wanted)
                 self.assertEqual(cast_mod.shape_problems(found.cast), [])
         self.assertIsNone(pipeline.by_command("fix check").gate)
+
+    def two_vendors(self) -> config_mod.LoadedConfig:
+        both = [reviewer("m", "mock"), reviewer("m2", "mock", "security"), reviewer("c", "codex")]
+        return self.configure(**panels(both, both))
+
+    def test_a_sweep_seats_each_perspective_on_the_first_two_vendors(self):
+        found = cast_mod.resolve(
+            self.two_vendors(), "w", FakeProbe(installed=("mock", "codex", "claude")), "sweep"
+        )
+        self.assertEqual(
+            [(seat["name"], seat["provider"]) for seat in self.seats(found, "review")],
+            [
+                (name, vendor)
+                for name in ("correctness", "callers", "security", "docs")
+                for vendor in ("mock", "codex")
+            ],
+        )
+        security = [seat for seat in self.seats(found, "review") if seat["name"] == "security"]
+        self.assertEqual(security[0]["from"], "reviewers[1]")
+        ids = [cast_mod.reviewer_of("review", seat, "sweep")["id"] for seat in self.seats(found, "review")]
+        self.assertEqual(len(set(ids)), 8)
+
+    def test_a_sweep_with_one_available_vendor_is_a_problem(self):
+        for kind in pipeline.TWO_VENDOR_KINDS:
+            with self.subTest(kind=kind):
+                found = cast_mod.resolve(self.two_vendors(), "w", FakeProbe(installed=("mock",)), kind)
+                self.assertIn(cast_mod.NEEDS_TWO_VENDORS, found.problems)
 
     def test_a_kind_that_only_reviews_refuses_a_writing_stage(self):
         loaded = self.reviewing()

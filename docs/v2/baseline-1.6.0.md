@@ -92,6 +92,10 @@ Not caller-caused, so not expected in a scope: 451-7 and 451-9 (an omission),
 451-4, 451-5, 451-6, 451-11, 451-12, 451-13, 451-15 and 451-19 (contained in
 one function).
 
+`review range` and `release sweep` give each part of a range the same scope,
+searched at the range's head. A sweep's `real_bugs` is the count to hold
+against the totals above.
+
 ## The list
 
 | ID | Title | Location (at the fix's parent) | Fix PR | Introduced by (PR, merge sha) | Introducing range | Severity | Category (7.4) | Counts under 7.4 | Note (source issue) |

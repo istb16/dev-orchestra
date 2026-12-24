@@ -58,6 +58,7 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Seq
 from . import cast as cast_mod
 from . import (
     changeset,
+    execution_tree,
     home_state,
     interventions,
     pipeline,
@@ -116,11 +117,13 @@ def run_seat(
     idle_timeout: Optional[float] = None,
     *,
     cast: Mapping[str, Any],
+    cwd: Optional[str] = None,
 ) -> RunResult:
     """Run one reading seat of ``stage`` (``questions`` or ``design``) on ``prompt``.
 
     The prompt sent is the role's preamble, a blank line, then ``prompt``.
     The role is the stage's in ``cast``. The live marker is held around the run.
+    ``cwd`` is where it runs; None is the workspace's root.
     """
     row = _reading_role(stage, cast)
     provider = get_provider(str(seat.get("provider")))
@@ -129,7 +132,7 @@ def run_seat(
         return provider.run(
             text,
             row.mode,
-            workspace.root,
+            cwd or workspace.root,
             seat.get("model"),
             timeout=timeout,
             options=seat.get("options") or None,
@@ -171,6 +174,7 @@ def run_seat_falling_back(
     rule: str,
     job: str = "",
     history: bool = False,
+    cwd: Optional[str] = None,
 ) -> SeatRun:
     """:func:`run_seat` under the fallback policy (``fallback.py``): retried, reminded or handed over.
 
@@ -185,10 +189,15 @@ def run_seat_falling_back(
     while True:
         current = chain.seat
         try:
-            result = run_seat(workspace, store, stage, current, text, timeout, idle_timeout, cast=cast)
+            result = run_seat(
+                workspace, store, stage, current, text, timeout, idle_timeout, cast=cast, cwd=cwd
+            )
         except (ModelResolutionError, UnknownProviderError) as exc:
             result = _missing(str(exc))
         found = fallback_mod.classify(str(current.get("provider")), result, unreadable)
+        if execution_tree.interrupted():
+            # It was ended, it did not fail: no run follows it.
+            return SeatRun(current, result, found, chain, tuple(earlier))
         action = chain.ran(found, fallback_mod.error_of(result.stderr, result.stdout, result.exit_code))
         if action in (fallback_mod.DONE, fallback_mod.FAIL, fallback_mod.BLOCKED_DIRTY):
             return SeatRun(current, result, found, chain, tuple(earlier))

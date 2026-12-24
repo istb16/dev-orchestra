@@ -38,10 +38,12 @@ from . import (
     home_state,
     instructions,
     interventions,
+    next_steps,
     pipeline,
     records,
     stage_gate,
     stop_kinds,
+    sweep_file,
 )
 from . import jobs as jobs_mod
 from . import questions as questions_mod
@@ -295,10 +297,27 @@ def next_section(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
     if not isinstance(found, dict):
         return None
     allowed = found.get("allowed")
-    return {
-        "issued_by": found.get("issued_by"),
-        "allowed": list(allowed) if isinstance(allowed, list) else [],
-    }
+    entries = list(allowed) if isinstance(allowed, list) else []
+    if any(_acts_on_a_sweep(entry) for entry in entries):
+        # Written when its sweep may have been the latest: a newer one changes how the workflow is reached.
+        reached = sweep_file.addressed(workspace.container, workspace.workflow)
+        entries = [
+            _reaching(entry, reached[1] if reached else "") if _acts_on_a_sweep(entry) else entry
+            for entry in entries
+            if reached or not _acts_on_a_sweep(entry)
+        ]
+    return {"issued_by": found.get("issued_by"), "allowed": entries}
+
+
+def _acts_on_a_sweep(entry: Any) -> bool:
+    return isinstance(entry, dict) and entry.get("command") in ("release defer", "release fix-check")
+
+
+def _reaching(entry: Dict[str, Any], since: str) -> Dict[str, Any]:
+    """``entry`` with the ``--since`` it needs now, or with none."""
+    found = entry.get("args")
+    args = {k: v for k, v in found.items() if k != next_steps.SINCE} if isinstance(found, dict) else {}
+    return dict(entry, args=dict(args, **({next_steps.SINCE: since} if since else {})))
 
 
 def records_section(workspace: ws.Workspace) -> Dict[str, Any]:
@@ -359,6 +378,40 @@ def _fix_stop_cleared(state: Dict[str, Any]) -> bool:
 _VIEW_EXITS = (0, 3, 6)
 
 
+def _range_view(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
+    """What is left to do on a range or sweep workflow; None on a task's.
+
+    ``unsettled`` are finding ids, ``fixable`` and ``deferrable`` the keys
+    ``release fix-check`` and ``release defer`` take, for the critical and
+    high findings of a sweep they can reach, and ``since`` the tag they need
+    for it (``sweep_file.addressed``). A cast that seats no fix checker, the
+    cross-change round's, has nothing fixable.
+    """
+    cast = ws.read_json(cast_mod.cast_path(workspace), {})
+    if not isinstance(cast, dict) or cast_mod.kind_of(cast) == pipeline.TASK:
+        return None
+    findings = [f for f in stage_gate.code_report(workspace).get("findings") or [] if isinstance(f, dict)]
+    reached = sweep_file.addressed(workspace.container, workspace.workflow)
+
+    def keys(*triages: str) -> List[str]:
+        if reached is None:
+            return []
+        return [
+            sweep_file.finding_key(reached[0], f.get("id"))
+            for f in findings
+            if f.get("triage") in triages and f.get("severity") in sweep_file.BLOCKING
+        ]
+
+    return {
+        "unsettled": [
+            str(f.get("id")) for f in findings if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
+        ],
+        "fixable": keys("accepted") if fix_check.STAGE in cast_mod.stages_of(cast) else [],
+        "deferrable": keys(*sweep_file.DEFERRABLE),
+        next_steps.SINCE: reached[1] if reached else "",
+    }
+
+
 def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, Any]:
     """The view ``next_steps.propose`` reads after ``command`` exited ``code``, built before ``conclude``.
 
@@ -378,6 +431,9 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
         }
     if code not in _VIEW_EXITS:
         return {}
+    ranged = _range_view(ctx.workspace)
+    if ranged is not None:
+        return {"range": ranged}
     view = report(ctx)
     state = ctx.workspace.read_state()
     design = stage_gate.design_view(ctx.workspace, state)

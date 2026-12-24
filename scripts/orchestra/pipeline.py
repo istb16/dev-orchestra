@@ -64,6 +64,8 @@ TABLE: Tuple[Stage, ...] = (
     Stage("unit", "unit", None, None, None, True),
     Stage("test", "test", None, None, "test", True),
     Stage("review", "review", "review", "code_reviewer", "review", True),
+    # Its seats are the range cast's own, under ``review``: a second row naming that key would replace it.
+    Stage("review range", "review_range", None, None, None),
     Stage("triage", "triage", None, None, None),
     Stage("fix", "fix", "fix", "fixer", "review_fixer", True),
     Stage("fix check", None, "fix_check", "fix_checker", "fix_check"),
@@ -91,6 +93,13 @@ CAST_EVENTS: Mapping[str, str] = MappingProxyType(
 #: The kind of a cast that names none: one task, from ``start`` to ``accept``.
 TASK = "task"
 
+#: The kinds of a release sweep's workflows: a chunk of the range, and the round across the chunks.
+SWEEP = "sweep"
+SWEEP_CROSS = "sweep-cross"
+
+#: The kinds every perspective of which sits on two vendors: a release sweep (design 4.3).
+TWO_VENDOR_KINDS: Tuple[str, ...] = (SWEEP, SWEEP_CROSS)
+
 #: The stages a cast may leave out: one written before the stage existed still runs.
 OPTIONAL_STAGES: Tuple[str, ...] = ("fix_check",)
 
@@ -117,18 +126,21 @@ KIND_STAGES: Mapping[str, KindStages] = MappingProxyType(
             review=("correctness", "callers", "tests"),
         ),
         "range": _kind({"review": "code_reviewer"}, review=("correctness", "callers", "tests")),
-        "sweep": _kind(
+        SWEEP: _kind(
             {"review": "sweep_reviewer", "fix_check": "fix_checker"},
             review=("correctness", "callers", "security", "docs"),
         ),
-        "sweep-cross": _kind({"review": "sweep_reviewer"}, review=("cross-change",)),
+        SWEEP_CROSS: _kind({"review": "sweep_reviewer"}, review=("cross-change",)),
     }
 )
 
 #: The stages ``--detach`` runs in a stage worker, by command name.
 DETACHED: Mapping[str, Stage] = MappingProxyType({s.command: s for s in TABLE if s.detachable})
 
-#: ``drive``'s own stops, which no stage gives (``commands`` and ``drive`` alias them); 8 and 9 stay
+#: ``release check``'s: a step of it fails.
+EXIT_NOT_READY = 9
+
+#: ``drive``'s own stops, which no stage gives (``commands`` and ``drive`` alias them); 8 stays
 #: reserved. Triage the findings; the accept gate; a step for the host; a test-infrastructure file
 #: changed since the last test.
 EXIT_TRIAGE = 11
