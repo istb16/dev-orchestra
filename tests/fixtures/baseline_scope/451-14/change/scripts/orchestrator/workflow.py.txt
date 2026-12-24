@@ -1,0 +1,16 @@
+from __future__ import annotations
+
+import os
+from typing import Any, Dict, List
+
+
+def listing(container: str) -> List[Dict[str, Any]]:
+    """Every workflow in this container, most recently active first."""
+    root = workflows_dir(container)
+    if not os.path.isdir(root):
+        return []
+    entries = []
+    for name in sorted(os.listdir(root)):
+        entries.append(_meta(container, name))
+    entries.sort(key=lambda entry: entry["last_activity_monotonic"], reverse=True)
+    return entries

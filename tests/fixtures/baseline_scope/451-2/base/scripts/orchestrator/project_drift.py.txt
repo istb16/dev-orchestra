@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+import os
+
+from . import project_store as store
+
+DEFINED_TWICE = "defined_twice"
+DEFINITIONS_NOT_FOUND = "definitions_not_found"
+# @line 75
+def _definition_place(paths: store.Paths, project: store.Project, state_read: store.StateRead) -> List[Drift]:
+    found: List[Drift] = []
+    if project.status == "missing" and state_read.exists:
+        where = "projects.dir (%s)" % paths.projects_dir if paths.projects_dir else "the workspace"
+        found.append(
+            Drift(
+                DEFINITIONS_NOT_FOUND,
+                project.id,
+                "Project %s has local state but no project.md in %s" % (project.id, where),
+                "restore the definition there, or delete %s if the Project is gone"
+                % os.path.join(paths.workspace, store.PROJECTS, project.id),
+            )
+        )
+    if paths.projects_dir is not None:
+        try:
+            copy = os.path.join(paths.state_dir(project.id), store.PROJECT_FILE)
+        except store.ProjectError:
+            return found
+        if os.path.lexists(copy):
+            found.append(
+                Drift(
+                    DEFINED_TWICE,
+                    project.id,
+                    "Project %s is defined in projects.dir and in the workspace too" % project.id,
+                    "the definition in projects.dir is used; delete %s and its tasks/ folder" % copy,
+                )
+            )
+    return found

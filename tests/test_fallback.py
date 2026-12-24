@@ -24,7 +24,15 @@ from test_stages_review import NOTE, ReviewCase
 from orchestra import cast as cast_mod
 from orchestra import config as config_mod
 from orchestra import fallback as fallback_mod
-from orchestra import home_state, review, stage_runner, stages_build, stages_design, worktrees
+from orchestra import (
+    home_state,
+    review,
+    stage_runner,
+    stages_build,
+    stages_design,
+    stages_review,
+    worktrees,
+)
 from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
 from orchestra import optimization as opt_mod
@@ -38,7 +46,7 @@ THIRD = "thirdmock"
 #: A review reply with nothing to report.
 CLEAN = "NO_FINDINGS\n"
 
-#: A docs-only change: the ``tests`` seat sits it out, so the round has one seat, ``correctness``.
+#: A docs-only change: the ``tests`` seat sits it out.
 DOCS = ("README.md", "# App\n\nMore words.\n")
 
 
@@ -454,7 +462,22 @@ class FallbackReviewCase(ReviewCase):
 
 
 class MockSequences(FallbackReviewCase):
-    """Rows 1-10, 21 and 22: one ``correctness`` seat, each failure class."""
+    """Rows 1-10, 21 and 22: one ``correctness`` seat, each failure class.
+
+    The ``callers`` seat, which a docs-only change keeps, is left out: each row is one seat's chain.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        real = stages_review.panel
+
+        def without_callers(cast: Dict[str, Any], meta: Dict[str, Any]) -> Any:
+            running, skipped = real(cast, meta)
+            return [r for r in running if r.get("perspective") != "callers"], skipped
+
+        patcher = mock.patch.object(stages_review, "panel", without_callers)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_sequence_per_failure_class(self):
         """Row 1: auth switches at once (rows 2 and 3, missing and quota, below)."""
@@ -551,33 +574,33 @@ class MockSequences(FallbackReviewCase):
         self.assertTrue(self.prompts()[1].rstrip("\n").endswith(self.reminder()))
 
 
-class TwoSeats(FallbackReviewCase):
-    """Row 19: one of two seats handed over; the report stays where the round reads it."""
+class SeveralSeats(FallbackReviewCase):
+    """Row 19: one of the seats handed over; the report stays where the round reads it."""
 
     def test_row_19_one_seat_replaced(self):
-        """Whichever seat takes the scripted ``quota`` (the script is one queue for both), it alone is
+        """Whichever seat takes the scripted ``quota`` (the script is one queue for all), it alone is
         handed over: the checks are keyed by the seat the line names, not by run order."""
         code, said = self.round({"mock": ["quota"]}, change=("src/app.py", "print('changed')\n"))
         self.assertEqual(code, 0, said)
-        self.assertEqual(sorted(runs_of(self, "code_reviewer")), sorted(["mock", "mock", OTHER]))
+        self.assertEqual(sorted(runs_of(self, "code_reviewer")), sorted(["mock", "mock", "mock", OTHER]))
         found = lines(self)
         self.assertEqual([shape(line) for line in found], [("mock", OTHER, "quota", 1, "run")])
         seat = str(found[0]["seat"])
-        kept = {"correctness": "tests", "tests": "correctness"}[seat]
         entries = {str(e.get("id")): e for e in self.events("review")[-1]["reviewers"]}
-        self.assertEqual(set(entries), {"mock-correctness", "mock-tests"})
+        self.assertEqual(set(entries), {"mock-correctness", "mock-callers", "mock-tests"})
         replaced = entries["mock-%s" % seat]
         self.assertEqual(replaced["provider"], OTHER)
         self.assertEqual(
             [(a["provider"], a["class"]) for a in replaced["attempts"]], [("mock", "quota"), (OTHER, "ok")]
         )
-        self.assertNotIn("attempts", entries["mock-%s" % kept])
-        self.assertEqual(entries["mock-%s" % kept]["provider"], "mock")
+        for kept in set(entries) - {"mock-%s" % seat}:
+            self.assertNotIn("attempts", entries[kept])
+            self.assertEqual(entries[kept]["provider"], "mock")
         self.assertTrue(os.path.isfile(self.workspace().reviewer_report_path("mock-%s" % seat)))
 
 
 class DiversityLost(FallbackReviewCase):
-    """Row 15: the implementer sits on ``othermock``; once both code seats are handed to it,
+    """Row 15: the implementer sits on ``othermock``; once every code seat is handed to it,
     diversity is lost."""
 
     ROLES: ClassVar[Dict[str, Any]] = {
@@ -586,14 +609,15 @@ class DiversityLost(FallbackReviewCase):
     }
 
     def test_row_15_lost_and_shown_at_accept(self):
-        code, said = self.round({"mock": ["quota", "quota"]}, change=("src/app.py", "print('changed')\n"))
+        code, said = self.round({"mock": ["quota"] * 3}, change=("src/app.py", "print('changed')\n"))
         self.assertEqual(code, 0, said)
         found = lines(self)
-        # Seat-keyed, not by order: the first seat handed over keeps diversity (the other is still on
-        # mock), the second loses it, whichever of the two runs first.
-        self.assertEqual(sorted(line["seat"] for line in found), ["correctness", "tests"])
+        # Seat-keyed, not by order: the first two handed over keep diversity (one is still on
+        # mock), the last loses it, whichever of them that is.
+        self.assertEqual(sorted(line["seat"] for line in found), ["callers", "correctness", "tests"])
         self.assertEqual(
-            [line["diversity"] for line in found], [fallback_mod.DIVERSITY_KEPT, fallback_mod.DIVERSITY_LOST]
+            [line["diversity"] for line in found],
+            [fallback_mod.DIVERSITY_KEPT, fallback_mod.DIVERSITY_KEPT, fallback_mod.DIVERSITY_LOST],
         )
         code, out, err = run_cli("accept", "--note", NOTE)
         self.assertEqual(code, 0, out + err)
@@ -985,6 +1009,12 @@ class DesignSequence(CliCase):
 class PreflightSequences(CliCase):
     """Rows 14 and 20: seats ``start`` gave another vendor, one ``preflight`` line each."""
 
+    #: The roles rows 14 and 14b seat on ``othermock``: every one but the code reviewer.
+    ON_OTHER: ClassVar[Dict[str, Any]] = {
+        role: {"provider": OTHER}
+        for role in ("architect", "questioner", "implementer", "fixer", "design_reviewer", "fix_checker")
+    }
+
     def setUp(self) -> None:
         super().setUp()
         install_othermock(self)
@@ -994,10 +1024,7 @@ class PreflightSequences(CliCase):
 
     def test_row_14_a_rejected_credential(self):
         self.configure(
-            roles={
-                role: {"provider": OTHER}
-                for role in ("architect", "questioner", "implementer", "fixer", "design_reviewer")
-            },
+            roles=self.ON_OTHER,
             drop=("code_reviewer",),
             reviewers=[{"id": "c1", "provider": "mock"}, {"id": "c2", "provider": OTHER}],
         )
@@ -1005,11 +1032,12 @@ class PreflightSequences(CliCase):
         self.start()
         found = lines(self)
         # One line per replaced seat: the design review borrows its correctness seat from the code
-        # panel (cast.BORROWS_FROM), so mock's refusal replaces that seat too.
-        self.assertEqual([shape(line) for line in found], [("mock", OTHER, "auth", 0, "preflight")] * 2)
+        # panel (cast.BORROWS_FROM), so mock's refusal replaces that seat too. The code panel's two
+        # seats fill three perspectives: tests sat on the correctness seat, callers on c2.
+        self.assertEqual([shape(line) for line in found], [("mock", OTHER, "auth", 0, "preflight")] * 3)
         self.assertEqual(
             [(line["stage"], line["seat"]) for line in found],
-            [("design_review", "correctness"), ("review", "correctness")],
+            [("design_review", "correctness"), ("review", "correctness"), ("review", "tests")],
         )
         correctness = cast_mod.seats(self.cast(), "review")[0]
         self.assertEqual(correctness["provider"], OTHER)
@@ -1021,10 +1049,7 @@ class PreflightSequences(CliCase):
         to it sends code nowhere the configured cast does not, so ``fallback_allow: [mock]`` does
         not refuse ``start``; the move is recorded."""
         self.configure(
-            roles={
-                role: {"provider": OTHER}
-                for role in ("architect", "questioner", "implementer", "fixer", "design_reviewer")
-            },
+            roles=self.ON_OTHER,
             drop=("code_reviewer",),
             reviewers=[{"id": "c1", "provider": "mock"}, {"id": "c2", "provider": OTHER}],
             providers={"fallback_allow": ["mock"]},
@@ -1032,24 +1057,22 @@ class PreflightSequences(CliCase):
         self.set_env("DEV_ORCHESTRA2_MOCK_AUTH", json.dumps({"mock": "rejected"}))
         code, out, err = run_cli("start", "--request", self.request_file)
         self.assertEqual(code, 0, out + err)
-        moved = [("mock", OTHER, "auth", 0, "preflight")] * 2
+        moved = [("mock", OTHER, "auth", 0, "preflight")] * 3
         self.assertEqual([shape(line) for line in lines(self)], moved)
         self.assertEqual(cast_mod.seats(self.cast(), "review")[0]["provider"], OTHER)
 
     def configure_third(self, allow: List[str]) -> None:
-        """The writing roles on ``othermock``; the code panel two ``mock`` seats and a ``thirdmock`` one
-        no seat of the configured cast takes (two perspectives, both on ``mock``)."""
+        """The writing roles on ``othermock``; the code panel three ``mock`` seats and a ``thirdmock`` one
+        no seat of the configured cast takes (three perspectives, all on ``mock``)."""
         install_thirdmock(self)
         self.configure(
-            roles={
-                role: {"provider": OTHER}
-                for role in ("architect", "questioner", "implementer", "fixer", "design_reviewer")
-            },
+            roles=self.ON_OTHER,
             drop=("code_reviewer",),
             reviewers=[
                 {"id": "c1", "provider": "mock"},
                 {"id": "c2", "provider": "mock"},
-                {"id": "c3", "provider": THIRD},
+                {"id": "c3", "provider": "mock"},
+                {"id": "c4", "provider": THIRD},
             ],
             providers={"fallback_allow": allow},
         )
@@ -1125,10 +1148,10 @@ class PreflightSequences(CliCase):
             self.start()
         found = lines(self)
         # As in row 14, the design review's correctness seat is borrowed from the code panel.
-        self.assertEqual([shape(line) for line in found], [(OTHER, "mock", "missing", 0, "preflight")] * 2)
+        self.assertEqual([shape(line) for line in found], [(OTHER, "mock", "missing", 0, "preflight")] * 3)
         self.assertEqual(
             [(line["stage"], line["seat"]) for line in found],
-            [("design_review", "correctness"), ("review", "correctness")],
+            [("design_review", "correctness"), ("review", "correctness"), ("review", "tests")],
         )
         self.assertEqual(cast_mod.seats(self.cast(), "review")[0]["provider"], "mock")
 

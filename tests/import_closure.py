@@ -96,6 +96,8 @@ CARRIED: Tuple[str, ...] = (
 #: and ``doctor`` (``health``). T4 PR 1 adds the protected paths
 #: (``protected``), the change-set classification (``changeset``), the fix
 #: brief (``handoffs``) and the implementer's approved set (``diffcheck``).
+#: T5 PR 1 adds the callers scope (``review_scope``) and the fix check
+#: (``fix_check``), whose statuses are a leaf of their own (``fix_states``).
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -136,6 +138,10 @@ ADDED: Tuple[str, ...] = (
     # T4 PR 2: the fallback policy and the driver.
     "fallback",
     "drive",
+    # T5 PR 1: the callers scope of a review round, and the check of a fix.
+    "review_scope",
+    "fix_check",
+    "fix_states",
 )
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -24,10 +25,11 @@ from test_stages_build import BuildCase, _Spawned
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import cast as cast_mod
-from orchestra import execution_tree, home_state, stages_review, worker
+from orchestra import execution_tree, home_state, review, review_scope, stages_review, worker
 from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
+from orchestra.providers.mock import MockProvider
 
 FINDING = """## Finding
 - Severity: high
@@ -195,6 +197,129 @@ class TestReview(ReviewCase):
             self.assertEqual(worker.main(list(job["command"]), root=self.project), 0)
         self.assertEqual(run_cli("jobs", "wait", str(job["id"]))[0], 0)
         self.assertTrue(self.events("review"))
+
+
+class TestScopeBlock(ReviewCase):
+    """T5 PR 1: the callers scope goes to every seat alike, and the round is ``run_round``."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write("src/lib.py", "def save(data):\n    return data\n")
+        self.write("src/use.py", "from src.lib import save\n\n\ndef main():\n    return save(1)\n")
+        self.commit_all("code")
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+
+    def prompts_of_a_round(self, expected: int) -> List[str]:
+        """The prompt each seat was given, for a signature change of ``save``."""
+        found: List[str] = []
+        real_run = MockProvider.run
+
+        def run(provider: Any, prompt: str, *args: Any, **kwargs: Any) -> Any:
+            found.append(prompt)
+            return real_run(provider, prompt, *args, **kwargs)
+
+        self.change("src/lib.py", "def save(data, kind):\n    return data\n")
+        self.run_tests()
+        with mock.patch.object(MockProvider, "run", run):
+            code, out, err = self.review()
+        self.assertEqual(code, expected, out + err)
+        self.assertEqual(len(found), len(self.review_seats()))
+        self.assertGreaterEqual(len(found), 3)
+        return found
+
+    def test_every_reviewer_gets_scope_block(self):
+        prompts = self.prompts_of_a_round(0)
+        frozen = ws.read_json(self.workspace().scope_path, {})
+        block = review_scope.render(frozen)
+        self.assertIn("src/use.py:5", block)
+        for prompt in prompts:
+            self.assertEqual(prompt.count(block), 1)
+
+    def test_a_change_handed_over_as_a_file_names_the_scope_file(self):
+        self.configure(
+            tests={"commands": list(self.COMMANDS)},
+            review={"design": {"max_iterations": 2}, "context": {"inline_chars": 1}},
+        )
+        # Coverage cannot be verified for a change that is not inlined: every seat is partial.
+        prompts = self.prompts_of_a_round(1)
+        path = os.path.realpath(self.workspace().scope_path)
+        for prompt in prompts:
+            self.assertIn(path, prompt)
+            self.assertNotIn("src/use.py:5", prompt)
+
+    def test_a_round_near_the_context_limit_cuts_the_scope_and_not_the_file(self):
+        """What is left of ``review.context.max_chars`` is the block's budget; the event records the cut."""
+        self.change("src/lib.py", "def save(data, kind):\n    return data\n")
+        review.create_snapshot(self.workspace())
+        change = review.snapshot_chars(self.workspace())
+        left = 60
+        self.configure(
+            tests={"commands": list(self.COMMANDS)},
+            review={"design": {"max_iterations": 2}, "context": {"max_chars": change + left}},
+        )
+        frozen: List[str] = []
+        real_round = stages_review.run_round
+
+        def run_round(*args: Any, **kwargs: Any) -> Any:
+            frozen.append(ws.read_text(self.workspace().scope_path))
+            return real_round(*args, **kwargs)
+
+        with mock.patch.object(stages_review, "run_round", run_round):
+            prompts = self.prompts_of_a_round(0)
+        self.assertEqual(frozen, [ws.read_text(self.workspace().scope_path)], "the round rewrote the file")
+        held = ws.read_json(self.workspace().scope_path, {}) or {}
+        self.assertTrue(held["entries"])
+        path = os.path.realpath(self.workspace().scope_path)
+        line = review_scope.POINTER_LINE % (path, len(held["changed"]), len(held["entries"]), "")
+        for prompt in prompts:
+            self.assertIn(line, prompt)
+            named = prompt.split("no room here; read ", 1)[1].split(" (", 1)[0]
+            self.assertTrue(os.path.isabs(named) and os.path.isfile(named), named)
+            self.assertNotIn("### src/use.py", prompt)
+        recorded = self.events("review")[-1]["callers_scope"]
+        self.assertEqual(
+            (recorded["status"], recorded["budget_chars"], recorded["used_chars"]), ("ok", left, len(line))
+        )
+        self.assertEqual(
+            sorted(entry["site"] for entry in recorded["cut"]),
+            sorted(entry["site"] for entry in held["entries"]),
+        )
+        # ``status`` says what the reviewers were given, not what the file holds.
+        shown = json.loads(run_cli("status", "--json")[1])["scope"]
+        self.assertEqual(
+            (shown["source"], shown["entries"], shown["cut"], shown["used_chars"]),
+            ("round", 0, len(held["entries"]), len(line)),
+        )
+
+    def test_a_scope_handed_over_as_a_file_is_recorded_whole(self):
+        """The reviewers read the file itself: what is left of the context limit cuts nothing of it."""
+        self.change("src/lib.py", "def save(data, kind):\n    return data\n")
+        review.create_snapshot(self.workspace())
+        change = review.snapshot_chars(self.workspace())
+        self.configure(
+            tests={"commands": list(self.COMMANDS)},
+            review={
+                "design": {"max_iterations": 2},
+                "context": {"inline_chars": 1, "max_chars": change + 60},
+            },
+        )
+        self.prompts_of_a_round(1)
+        held = ws.read_json(self.workspace().scope_path, {}) or {}
+        self.assertTrue(held["entries"])
+        recorded = self.events("review")[-1]["callers_scope"]
+        self.assertEqual((recorded["entries"], recorded["cut"]), (len(held["entries"]), held["cut"]))
+        self.assertEqual(recorded["used_chars"], held["used_chars"])
+        shown = json.loads(run_cli("status", "--json")[1])["scope"]
+        self.assertEqual((shown["source"], shown["entries"]), ("round", len(held["entries"])))
+
+    def test_run_round_shared(self):
+        """``review`` runs its round through ``run_round``, in the workspace's own tree."""
+        with mock.patch.object(stages_review, "run_round", wraps=stages_review.run_round) as shared:
+            prompts = self.prompts_of_a_round(0)
+        shared.assert_called_once()
+        self.assertIsNone(shared.call_args.kwargs.get("root"))
+        self.assertEqual(shared.call_args.args[3].iteration, 1)
+        self.assertEqual(len(self.report()["reviewers"]), len(prompts))
 
 
 class TestDocsOnly(ReviewCase):

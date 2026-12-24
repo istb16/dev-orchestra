@@ -179,11 +179,14 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual((link["task"], link["kind"]), ("1", "initial"))
         cast = cast_mod.load(workspace, store)
         self.assertEqual(sorted(cast["stages"]), sorted(cast_mod.STAGES))
-        self.assertEqual(len(cast["stages"]), 6)
+        self.assertEqual(len(cast["stages"]), 7)
         seats = [seat for stage in cast_mod.STAGES for seat in cast_mod.seats(cast, stage)]
         self.assertTrue(seats)
         self.assertEqual({seat["source"] for seat in seats}, {"default"})
-        self.assertNotIn("callers", [seat.get("name") for seat in seats])
+        # T5: every code round has a callers seat.
+        self.assertEqual(
+            [seat.get("name") for seat in cast_mod.seats(cast, "review")], ["correctness", "callers", "tests"]
+        )
         for stage in ("design_review", "review"):
             vendor = cast_mod.seats(cast, stage)[0]["vendor"]
             self.assertEqual(vendor["diversity"], "lost")
@@ -271,6 +274,9 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(set(self.roles_run(mark)), {"code_reviewer"})
         self.assertEqual(len(self.roles_run(mark)), len(cast_mod.seats(cast, "review")))
         self.assertEqual([f["id"] for f in self.code_report()["findings"]], ["F1"])
+        # T5: the callers scope of this round was frozen beside its snapshot.
+        scope = ws.read_json(workspace.scope_path, {}) or {}
+        self.assertEqual((scope["status"], scope["sha256"]), ("ok", meta["sha256"]))
         self.assert_next("review", 0, [("triage", {"ids": ["F1"]})])
 
         # 11. triage
@@ -290,18 +296,23 @@ class TestPipelineEndToEnd(CliCase):
         )
         self.assert_next("triage", 0, ["fix"])
 
-        # 12. fix, in its own worktree, brought back: the generated brief, the allowed files only
-        # The fixer also leaves ``fix-notes.txt``, outside the allowed set: recorded, not applied.
-        _out, err = self.step("12-fix", "fix", writing=True)
+        # 12. fix, in its own worktree, brought back: the generated brief, then the fix check
+        # (a fixer that leaves its allowed set is test_fix_handoff's: that needs the human).
+        mark = len(self.traced())
+        self.step("12-fix", "fix", writing=True)
+        self.assertEqual(self.roles_run(mark), ["fixer", "fix_checker"])
         self.assert_next("fix", 0, ["test"])
         self.assertEqual(self.file_text("lib.py"), self.edits_text("12-fix", "fixer", "lib.py"))
         self.assertEqual(self.file_text("test_lib.py"), self.edits_text("12-fix", "fixer", "test_lib.py"))
-        self.assertFalse(os.path.exists(os.path.join(self.project, "fix-notes.txt")))
-        self.assertIn("outside the allowed set, not applied: fix-notes.txt", err)
         fixed = self.events("review_fixer")[-1]
         self.assertEqual((fixed["status"], fixed["findings"]), ("ok", ["F1"]))
-        self.assertEqual(fixed["scope_exceeded"]["paths"], ["fix-notes.txt"])
-        exceeded_file = fixed["scope_exceeded"]["file"]
+        self.assertNotIn("scope_exceeded", fixed)
+        # T5: the checker ran in the user's tree and found F1 fixed; no stop.
+        check = ws.read_json(os.path.join(workspace.execution_dir, "fix", "r1", "fix-check.json"), {}) or {}
+        self.assertEqual((check["status"], check["stop"]), ("ok", None))
+        self.assertEqual([(v["finding"], v["answer"]) for v in check["verdicts"]], [("F1", "fixed")])
+        self.assertEqual(real(check["cwd"]), real(self.project))
+        self.assertNotIn("fix_stop", self.state())
         brief = ws.read_text(os.path.join(workspace.dir, "handoffs", "fix.md"))
         self.assertIn("```text\nAdd the comma.\n```", brief)
         self.assertIn("- `test_lib.py` (--scope)", brief)
@@ -350,11 +361,11 @@ class TestPipelineEndToEnd(CliCase):
         self.assertIn("diversity lost", err)
         self.assertIn("note: the implementer named conflicts at", err)
         self.assertIn("note:   The request asked for a period", err)
-        left_out = "1 file(s) outside its allowed set, not applied: fix-notes.txt (see %s)" % exceeded_file
-        self.assertIn("note: the last fix changed %s" % left_out, err)
-        # Plain ``status`` says it too (``status --json`` below carries it as ``fix.scope_exceeded``).
+        # The tests ran on the tree that was checked, so accept says nothing of it.
+        self.assertNotIn("of another tree", err)
         shown_text, _err = self.step("15-accept", "status")
-        self.assertIn("last fix: %s" % left_out, shown_text)
+        self.assertIn("fix check: round 1, ok", shown_text)
+        self.assertNotIn("of another tree", shown_text)
 
         # 16. status --json: every stage done, both correctness seats' lost diversity shown
         out, _err = self.step("16-status", "status", "--json")
@@ -369,6 +380,9 @@ class TestPipelineEndToEnd(CliCase):
                 "review correctness: diversity lost (only mock is available)",
             ],
         )
+        self.assertEqual((shown["fix_check"]["status"], shown["fix_check"]["tree_matches"]), ("ok", True))
+        self.assertIsNone(shown["fix_stop"])
+        self.assertEqual(shown["scope"]["status"], "ok")
         self.assertIsNone(shown["scope_stop"])
         self.assertEqual(shown["live_runs"], [])
         # The records (T3): every step followed the proposal, so nothing is counted; the

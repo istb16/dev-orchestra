@@ -89,6 +89,25 @@ authors can find it.
   deadline: every run it may make one after another, fallbacks, a review's
   reviewers when `review.parallel` is false and an `implement`'s unit batches
   included.
+- **2.0 shows every code reviewer the code around a change, and checks each fix
+  before anyone relies on it** (#465). A code round freezes
+  `reviews/review-scope.json`: the callers, importers and documentation that
+  name what the change edited, up to `review.scope.max_chars` (30,000) with
+  what did not fit named as cut. `review.scope.exclude` leaves more paths out;
+  both keys are read from the global config only, and a path only the project's
+  `review.exclude` names is searched all the same and named to the reviewers.
+  The review panel gains a
+  `callers` seat, so a round runs one more reviewer. A `tests` finding that does
+  not name a failing input and the wrong result counts as low. `fix` now ends
+  with a check by another seat (the new cast stage `fix_check`, 3 runs per
+  workflow in `budgets.fix_check`), recorded in
+  `execution/fix/r<N>/fix-check.json`; after a fix that left conflicts, or that
+  was cut short once its files were being written, the next `test` runs it first,
+  and `accept` and another `fix` refuse until then. A fix that is not right, that left files out of its
+  allowed set or that nobody could check stays applied, and `fix` exits 10 with
+  the stop `fix-check` or `unreviewed-fix`: it holds this workflow only, until
+  `stop clear`. A workflow started before this keeps its cast, and its
+  `correctness` reviewer checks the fixes.
 
 ## [1.6.0] - 2026-12-08
 

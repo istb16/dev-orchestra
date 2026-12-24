@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "before": "<before>",
+  "after": "<after>",
+  "sha256": "<diff>",
+  "status": "ok",
+  "changed": [
+    {
+      "symbol": "parse",
+      "kind": "function",
+      "change": "body",
+      "start": 1,
+      "end": 4,
+      "before_text": "def parse(add):\n    pass",
+      "after_text": "def parse(add):\n    add(\"--new-flag\")\n    add(\"review.scope\")\n    add(\"used_chars\")",
+      "path": "src/cli.py",
+      "terms": ["parse"]
+    }
+  ],
+  "added": [],
+  "terms_skipped": [],
+  "entries": [
+    {
+      "symbol": "--new-flag",
+      "term": "--new-flag",
+      "why": "doc-mention",
+      "via": "text",
+      "site": "docs/guide.md:3",
+      "enclosing": null,
+      "test": false,
+      "rank": 3,
+      "lines": [3],
+      "chars": 103,
+      "text": "# Guide\n\nUse --new-flag to start.\nThe key review.scope bounds it.\nThe field `used_chars` says how much."
+    },
+    {
+      "symbol": "review.scope",
+      "term": "review.scope",
+      "why": "doc-mention",
+      "via": "text",
+      "site": "docs/guide.md:4",
+      "enclosing": null,
+      "test": false,
+      "rank": 3,
+      "lines": [4],
+      "chars": 139,
+      "text": "\nUse --new-flag to start.\nThe key review.scope bounds it.\nThe field `used_chars` says how much.\nCall `parse` first, and parse nothing else."
+    },
+    {
+      "symbol": "used_chars",
+      "term": "used_chars",
+      "why": "doc-mention",
+      "via": "text",
+      "site": "docs/guide.md:5",
+      "enclosing": null,
+      "test": false,
+      "rank": 3,
+      "lines": [5],
+      "chars": 158,
+      "text": "Use --new-flag to start.\nThe key review.scope bounds it.\nThe field `used_chars` says how much.\nCall `parse` first, and parse nothing else.\nA word: used_chars."
+    },
+    {
+      "symbol": "parse",
+      "term": "parse",
+      "why": "doc-mention",
+      "via": "text",
+      "site": "docs/guide.md:6",
+      "enclosing": null,
+      "test": false,
+      "rank": 3,
+      "lines": [6],
+      "chars": 134,
+      "text": "The key review.scope bounds it.\nThe field `used_chars` says how much.\nCall `parse` first, and parse nothing else.\nA word: used_chars.\n"
+    }
+  ],
+  "cut": [],
+  "skipped": [],
+  "max_chars": 30000,
+  "budget_chars": 30000,
+  "used_chars": "<rendered>"
+}

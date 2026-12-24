@@ -1,0 +1,5 @@
+## Fix check
+- F1: fixed -- greet() now puts a comma after "Hello", and its test asserts it
+
+## New problems
+NO_FINDINGS

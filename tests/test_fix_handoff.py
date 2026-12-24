@@ -70,6 +70,14 @@ class HandoffCase(ImplementCase):
         with mock_writing():
             return run_cli("fix")
 
+    def fix_leaving_out(self) -> str:
+        """The stderr of a ``fix`` that left files out: applied, then stopped for the human by its check."""
+        code, out, err = self.fix()
+        self.assertEqual(code, 10, out + err)
+        self.assertEqual((self.state().get("fix_stop") or {}).get("kind"), "fix-check")
+        self.assertIsNone(home_state.read_stop(self.store), "a scope stop was recorded")
+        return err
+
     def text(self, relative: str) -> str:
         return ws.read_text(os.path.join(self.project, *relative.split("/")))
 
@@ -92,8 +100,7 @@ class Issue451Case(HandoffCase):
         """Criterion 1: the finding asks for two files, the note narrows it to one; only that one lands."""
         self.accepted(triage_note=NOTE_451)
         self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "config.yml": "retries: 5\n"})
-        code, out, err = self.fix()
-        self.assertEqual(code, 0, out + err)
+        self.fix_leaving_out()
         self.assertEqual(self.text("lib.py"), "RETRIES = 5\n")
         self.assertEqual(self.text("config.yml"), "retries: 3\n")
         event = self.events("review_fixer")[-1]
@@ -110,8 +117,7 @@ class ApplyBackFilter(HandoffCase):
         """Criterion 2: an edit outside the allowed set is not applied; ``scope-exceeded.json`` says so."""
         self.accepted()
         self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "app.py": "print('changed')\n"})
-        code, out, err = self.fix()
-        self.assertEqual(code, 0, out + err)
+        err = self.fix_leaving_out()
         self.assertIn("outside the allowed set, not applied: app.py", err)
         self.assertEqual(self.text("app.py"), "print('app')\n")
         found = self.exceeded()
@@ -122,19 +128,27 @@ class ApplyBackFilter(HandoffCase):
         shown = run_cli("status", "--json")
         self.assertEqual(shown[0], 0, shown[2])
         self.assertIn('"scope_exceeded"', shown[1])
+        # Said in ``status``'s text, and in the notes ``accept`` prints.
+        self.assertIn(
+            "last fix: 1 file(s) outside its allowed set, not applied: app.py", run_cli("status")[1]
+        )
+        notes = handoffs.event_notes(self.state())
+        self.assertTrue(
+            [n for n in notes if "the last fix changed 1 file(s) outside its allowed set" in n], notes
+        )
 
     def test_mixed_applies_allowed_rejects_rest(self):
         """T-A4: ``lib.py`` applied and ``app.py`` rejected in one fix."""
         self.accepted()
         self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "app.py": "print('changed')\n"})
-        self.assertEqual(self.fix()[0], 0)
+        self.fix_leaving_out()
         self.assertEqual((self.text("lib.py"), self.text("app.py")), ("RETRIES = 5\n", "print('app')\n"))
 
     def test_new_out_of_scope_file_rejected(self):
         """T-A6: a new file outside the set is ``kind: add``, and absent from the tree."""
         self.accepted()
         self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "extra.py": "x = 1\n"})
-        self.assertEqual(self.fix()[0], 0)
+        self.fix_leaving_out()
         self.assertFalse(os.path.exists(os.path.join(self.project, "extra.py")))
         (entry,) = self.exceeded()["rejected"]
         self.assertEqual((entry["path"], entry["kind"], entry["base_blob"]), ("extra.py", "add", None))
@@ -146,8 +160,7 @@ class ApplyBackFilter(HandoffCase):
         self.configure(tests={"commands": commands}, fix={"keep_rejected_content": True})
         self.accepted(triage_scope=["lib.py", "x.py"])
         self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "x.py": "x = 1\n", "[x].py": "rejected = 1\n"})
-        code, out, err = self.fix()
-        self.assertEqual(code, 0, out + err)
+        self.fix_leaving_out()
         self.assertEqual((self.text("lib.py"), self.text("x.py")), ("RETRIES = 5\n", "x = 1\n"))
         self.assertFalse(os.path.exists(os.path.join(self.project, "[x].py")))
         event = self.events("review_fixer")[-1]
@@ -166,7 +179,7 @@ class ApplyBackFilter(HandoffCase):
         self.accepted(triage_scope=["src/*.py", "docs/"])
         paths = ["src/a.py", "src/sub/b.py", "srcx/a.py", "docs/x/y.md", "docsx.md"]
         self.edits("fixer", files=dict.fromkeys(paths, "x\n"))
-        self.assertEqual(self.fix()[0], 0)
+        self.fix_leaving_out()
         for path, there in (
             ("src/a.py", True),
             ("src/sub/b.py", True),
@@ -182,7 +195,7 @@ class ApplyBackFilter(HandoffCase):
         secret = SECRET
         self.accepted()
         self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "config.yml": secret})
-        self.assertEqual(self.fix()[0], 0)
+        self.fix_leaving_out()
         found = self.exceeded()
         (entry,) = found["rejected"]
         self.assertEqual(
@@ -200,7 +213,7 @@ class ApplyBackFilter(HandoffCase):
         self.configure(tests={"commands": commands}, fix={"keep_rejected_content": True})
         self.accepted()
         self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "config.yml": SECRET})
-        self.assertEqual(self.fix()[0], 0)
+        self.fix_leaving_out()
         (entry,) = self.exceeded()["rejected"]
         self.assertTrue(entry["saved"])
         # Repository-relative, as every path the records hold (``workspace.relative``).
@@ -212,7 +225,7 @@ class ApplyBackFilter(HandoffCase):
         self.write(".dev-orchestra.yaml", "version: 2\nfix:\n  keep_rejected_content: true\n")
         self.accepted()
         self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "config.yml": SECRET})
-        self.assertEqual(self.fix()[0], 0)
+        self.fix_leaving_out()
         (entry,) = self.exceeded()["rejected"]
         self.assertIsNone(entry["saved"])
 
@@ -535,10 +548,9 @@ class FixBrief(HandoffCase):
         """F10: the fix's "outside the allowed set" line escapes a control character in a rejected name."""
         self.accepted()
         self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "bad\x1b[2J\nname.py": "x = 1\n"})
-        code, out, err = self.fix()
-        self.assertEqual(code, 0, out + err)
+        err = self.fix_leaving_out()
         self.assertIn("outside the allowed set, not applied: bad\\x1b[2J\\x0aname.py", err)
-        self.assertNotIn("\x1b", out + err)
+        self.assertNotIn("\x1b", err)
 
     def test_saved_names_do_not_collide(self):
         """F17: paths the readable part folds together keep apart by their hash."""

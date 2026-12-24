@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import ast
 import re
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import config as config_mod
 from . import workspace as ws
@@ -60,6 +60,8 @@ LEFT_OUT_SHOWN = 20
 _NAMED = ("ambiguous path", "changed while the snapshot was taken")
 
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+#: The old side's first line, and what git puts after the second ``@@``.
+_OLD_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@ ?(.*)$")
 _RELATION_RANK = {"encloses": 0, "adjacent": 1}
 
 #: What ``build_review_prompt`` puts between the notes after the diff.
@@ -140,9 +142,14 @@ class _Block:
         self.minus = ""
         self.plus = ""
         self.new_file = False
+        self.renamed_from = ""
         self.renamed_to = ""
         self.hunks = False
         self.pairs: "set[Tuple[int, int]]" = set()
+        self.old_lines: List[int] = []
+        self.ranges: List[Tuple[int, int]] = []
+        self.headings: List[str] = []
+        self.changed: List[str] = []
 
 
 def changed_lines(
@@ -155,18 +162,36 @@ def changed_lines(
     lines, and neither of them is the deleted one. Nothing is rounded -- line
     0 and a line past the end are in no symbol, which is what a deletion at
     the edge of a file is.
+    """
+    wanted = set(files)
+    pairs: Dict[str, "set[Tuple[int, int]]"] = {}
+    skipped: List[Dict[str, str]] = []
+    for block in _blocks(diff):
+        if not block.hunks or not block.pairs:
+            continue  # binary, mode-only, or a pure rename
+        path, reason = _block_path(block, wanted)
+        if reason:
+            for name in path.split("\0"):
+                skipped.append({"path": name, "reason": reason})
+            continue
+        if block.new_file or block.minus == "/dev/null":
+            skipped.append({"path": path, "reason": NEW_FILE})
+            continue
+        pairs.setdefault(path, set()).update(block.pairs)
+    return {path: sorted(found) for path, found in pairs.items()}, skipped
+
+
+def _blocks(diff: str) -> List[_Block]:
+    """Each file's block of ``diff``, with the lines its hunks change on both sides.
 
     The boundaries are ``_diff_line_counts``'s: ``diff --`` ends a hunk,
     ``@@`` starts one, and ``---`` / ``+++`` / ``new file mode`` /
     ``rename to`` are headers only outside a hunk.
     """
-    wanted = set(files)
-    pairs: Dict[str, "set[Tuple[int, int]]"] = {}
-    skipped: List[Dict[str, str]] = []
     blocks: List[_Block] = []
     block: Optional[_Block] = None
     in_hunk = False
-    new_line = 0
+    new_line = old_line = 0
     for line in diff.split("\n"):
         if line.startswith("diff --"):
             block = _Block(line)
@@ -184,6 +209,7 @@ def changed_lines(
                 # A zero-length new side is numbered by the line before it.
                 if match.group(2) == "0":
                     new_line += 1
+                old_line = _open_hunk(block, line, match)
             elif line.startswith("--- "):
                 block.minus = _header_path(line, "--- ")
             elif line.startswith("+++ "):
@@ -192,34 +218,85 @@ def changed_lines(
                 block.new_file = True
             elif line.startswith("rename to ") or line.startswith("copy to "):
                 block.renamed_to = line.split(" to ", 1)[1]
+            elif line.startswith("rename from ") or line.startswith("copy from "):
+                block.renamed_from = line.split(" from ", 1)[1]
             continue
         if line.startswith("@@"):
             match = _HUNK_RE.match(line)
             if match:
                 new_line = int(match.group(1)) + (1 if match.group(2) == "0" else 0)
+                old_line = _open_hunk(block, line, match)
             continue
         if line.startswith("+"):
             block.pairs.add((new_line, new_line))
+            block.changed.append(line[1:])
             new_line += 1
         elif line.startswith("-"):
             block.pairs.add((new_line - 1, new_line))
+            block.old_lines.append(old_line)
+            block.changed.append(line[1:])
+            old_line += 1
         elif line.startswith(" "):
             new_line += 1
+            old_line += 1
         # "\ No newline at end of file" and anything else moves nothing.
+    return blocks
 
-    for block in blocks:
+
+def _open_hunk(block: _Block, line: str, match: "re.Match[str]") -> int:
+    """Record the hunk ``line`` opens in ``block``; the old side's first line number."""
+    start, count = int(match.group(1)), int(match.group(2) or "1")
+    if count:
+        block.ranges.append((start, start + count - 1))
+    old = _OLD_HUNK_RE.match(line)
+    if old is None:
+        return 0
+    if old.group(2).strip():
+        block.headings.append(old.group(2).strip())
+    return int(old.group(1))
+
+
+class Sides(NamedTuple):
+    """Where one file changed, on both sides of a diff (:func:`changed_sides`)."""
+
+    #: ``changed_lines``'s pairs, on the new side.
+    new_pairs: List[Tuple[int, int]]
+    #: The removed lines, numbered on the old side.
+    old_lines: List[int]
+    #: The file's name on the old side; "" for a new file.
+    old_path: str
+    #: ``(first, last)`` new-side line of every hunk, its context included.
+    hunk_ranges: List[Tuple[int, int]]
+    #: What git shows after each hunk's second ``@@``.
+    headings: List[str]
+    #: The text of every removed and added line.
+    changed: List[str]
+
+
+def changed_sides(diff: str, files: Sequence[str]) -> Dict[str, Sides]:
+    """Both sides of each changed file of ``diff``, new and deleted files included.
+
+    Keyed by the new name, or by the old one of a deleted file. A block with
+    no hunk, or whose file cannot be told, is left out, as ``changed_lines``
+    skips it.
+    """
+    wanted = set(files)
+    found: Dict[str, Sides] = {}
+    for block in _blocks(diff):
         if not block.hunks or not block.pairs:
-            continue  # binary, mode-only, or a pure rename
+            continue
         path, reason = _block_path(block, wanted)
-        if reason:
-            for name in path.split("\0"):
-                skipped.append({"path": name, "reason": reason})
+        if reason and reason != "deleted":
             continue
-        if block.new_file or block.minus == "/dev/null":
-            skipped.append({"path": path, "reason": NEW_FILE})
-            continue
-        pairs.setdefault(path, set()).update(block.pairs)
-    return {path: sorted(found) for path, found in pairs.items()}, skipped
+        old = block.renamed_from
+        if old.startswith('"'):
+            old = _unquote_c(old) or old
+        if not old:
+            old = "" if block.new_file or block.minus == "/dev/null" else path
+        found[path] = Sides(
+            sorted(block.pairs), block.old_lines, old, block.ranges, block.headings, block.changed
+        )
+    return found
 
 
 def _block_path(block: _Block, wanted: "set[str]") -> Tuple[str, str]:
@@ -284,13 +361,188 @@ def _symbols(tree: ast.AST) -> List[Dict[str, Any]]:
                 else:
                     kind = "method" if parent_is_class else "function"
                 qualname = [*names, child.name]
-                found.append({"symbol": ".".join(qualname), "kind": kind, "start": start, "end": end})
+                name = ".".join(qualname)
+                found.append({"symbol": name, "kind": kind, "start": start, "end": end, "node": child})
                 walk(child, qualname, isinstance(child, ast.ClassDef))
             else:
                 walk(child, names, parent_is_class)
 
     walk(tree, [], False)
     return found
+
+
+def innermost(symbols: Sequence[Dict[str, Any]], line: int) -> Optional[Dict[str, Any]]:
+    """The smallest of ``symbols`` (``_symbols``) holding ``line``, or None."""
+    hits = [s for s in symbols if s["start"] <= line <= s["end"]]
+    return min(hits, key=lambda s: (s["end"] - s["start"], -s["start"])) if hits else None
+
+
+def symbols_in(source: str) -> List[Dict[str, Any]]:
+    """``_symbols`` of a source; ``SyntaxError`` or ``ValueError`` for one that does not parse."""
+    return _symbols(ast.parse(source))
+
+
+# --------------------------------------------------------------------------- before and after
+
+
+def module_names(tree: ast.Module) -> List[Dict[str, Any]]:
+    """Each name a module-scope assignment binds, with the span of its statement.
+
+    Module scope includes the branches of a top-level ``if`` or ``try``; a
+    function's and a class's own assignments are not.
+    """
+    found: List[Dict[str, Any]] = []
+
+    def walk(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                continue
+            if isinstance(child, (ast.Assign, ast.AnnAssign)):
+                targets = child.targets if isinstance(child, ast.Assign) else [child.target]
+                end = int(child.end_lineno or child.lineno)
+                for target in targets:
+                    for name in ast.walk(target):
+                        if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
+                            found.append(
+                                {"symbol": name.id, "kind": "name", "start": child.lineno, "end": end}
+                            )
+                continue
+            walk(child)
+
+    walk(tree)
+    return found
+
+
+def _contract(symbol: Dict[str, Any]) -> str:
+    """What callers see of a symbol: its arguments, return type and decorators, or a class's bases."""
+    node = symbol["node"]
+    parts: List[Any] = [*node.decorator_list]
+    if isinstance(node, ast.ClassDef):
+        parts += [*node.bases, *node.keywords]
+    else:
+        parts += [node.args, node.returns]
+    return "\n".join(ast.dump(part) if part is not None else "-" for part in parts)
+
+
+class _Side:
+    """The symbols and module names of one side of a file, by name."""
+
+    def __init__(self, source: str) -> None:
+        tree = ast.parse(source)
+        self.lines = source.split("\n")
+        self.symbols = _symbols(tree)
+        self.by_name: Dict[str, List[Dict[str, Any]]] = {}
+        for symbol in self.symbols:
+            self.by_name.setdefault(symbol["symbol"], []).append(symbol)
+        self.names: Dict[str, List[Dict[str, Any]]] = {}
+        for name in module_names(tree):
+            # A name that is also a function or class is that symbol's change.
+            if name["symbol"] not in self.by_name:
+                self.names.setdefault(name["symbol"], []).append(name)
+
+    def touched(self, lines: Sequence[int]) -> Dict[str, Dict[str, Any]]:
+        """The innermost symbol of each of ``lines``, and the module names they define."""
+        found: Dict[str, Dict[str, Any]] = {}
+        for line in lines:
+            symbol = innermost(self.symbols, line)
+            if symbol is not None:
+                found.setdefault(symbol["symbol"], symbol)
+                continue
+            for entries in self.names.values():
+                for entry in entries:
+                    if entry["start"] <= line <= entry["end"]:
+                        found.setdefault(entry["symbol"], entry)
+        return found
+
+    def text(self, span: Dict[str, Any]) -> str:
+        return "\n".join(self.lines[span["start"] - 1 : span["end"]])
+
+
+def changed_symbols(
+    before_src: str, after_src: str, sides: Sides
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """``(changed, added)``: what became of each Python symbol between two sources.
+
+    "" is a side the file is not on. Each item is ``{symbol, kind, change,
+    start, end, before_text, after_text}``, spans on the after side (the
+    before side of a removed one), and no text for a side it is not on:
+
+    * ``removed``: only on the before side;
+    * ``signature``: the arguments, return type, decorators or bases differ;
+    * ``body``: a changed line is in it, and in no symbol nested in it;
+    * ``name``: a changed line is in the statement of a module-level name;
+    * ``added``: only on the after side, and listed apart.
+
+    Raises ``SyntaxError`` or ``ValueError`` for a source ``ast`` will not parse.
+    """
+    before, after = _Side(before_src), _Side(after_src)
+    old_touched = before.touched(sides.old_lines)
+    new_touched = after.touched([lo for lo, hi in sides.new_pairs if lo == hi])
+    changed: List[Dict[str, Any]] = []
+    added: List[Dict[str, Any]] = []
+
+    def item(change: str, old: Optional[Dict[str, Any]], new: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        span = new or old or {}
+        entry = {key: span[key] for key in ("symbol", "kind")}
+        entry.update(change=change, start=span["start"], end=span["end"])
+        if old is not None:
+            entry["before_text"] = before.text(old)
+        if new is not None:
+            entry["after_text"] = after.text(new)
+        return entry
+
+    old_all = {**before.names, **before.by_name}
+    new_all = {**after.names, **after.by_name}
+    for name, olds in old_all.items():
+        news = new_all.get(name)
+        if news is None:
+            changed.append(item("removed", olds[0], None))
+            continue
+        old, new = olds[0], news[0]
+        if "node" in old and "node" in new:
+            if [_contract(s) for s in olds] != [_contract(s) for s in news]:
+                changed.append(item("signature", old, new))
+            elif name in old_touched or name in new_touched:
+                changed.append(item("body", old_touched.get(name, old), new_touched.get(name, new)))
+        elif ("node" in old) != ("node" in new):
+            changed.append(item("signature", old, new))
+        elif name in old_touched or name in new_touched:
+            changed.append(item("name", old_touched.get(name, old), new_touched.get(name, new)))
+    for name, news in new_all.items():
+        if name not in old_all:
+            added.append(item("added", None, news[0]))
+    for entries in (changed, added):
+        entries.sort(key=lambda e: (e["start"], e["symbol"]))
+    return changed, added
+
+
+_HEADING_NAME_RE = re.compile(
+    r"(?:def|function|func|fn|class|sub|method)\s+([A-Za-z_]\w*)|([A-Za-z_]\w*)\s*\("
+)
+_LINE_NAME_RE = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:def|function|class|func|fn)\s+([A-Za-z_]\w*)")
+
+
+def hunk_symbols(sides: Sides) -> List[Dict[str, Any]]:
+    """The names a file ``ast`` cannot read defines around its hunks.
+
+    From git's own hunk headings, and from the changed lines that define
+    something. An approximation: it only decides what is searched for.
+    """
+    names: List[str] = []
+    for heading in sides.headings:
+        match = _HEADING_NAME_RE.search(heading)
+        if match:
+            names.append(match.group(1) or match.group(2))
+    for line in sides.changed:
+        match = _LINE_NAME_RE.match(line)
+        if match:
+            names.append(match.group(1))
+    start = min((lo for lo, _ in sides.hunk_ranges), default=0)
+    end = max((hi for _, hi in sides.hunk_ranges), default=0)
+    return [
+        {"symbol": name, "kind": "symbol", "change": "body", "start": start, "end": end}
+        for name in dict.fromkeys(names)
+    ]
 
 
 def enclosing_nodes(source: str, pairs: Sequence[Tuple[int, int]], path: str = "") -> List[Dict[str, Any]]:

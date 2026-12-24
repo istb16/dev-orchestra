@@ -8,11 +8,13 @@ from __future__ import annotations
 import json
 import os
 import unittest
+from unittest import mock
 
 from helpers import CliCase, run_cli
 
 from orchestra import cast as cast_mod
-from orchestra import home_state
+from orchestra import config as config_mod
+from orchestra import home_state, stop_kinds
 from orchestra import jobs as jobs_mod
 from orchestra import status as status_mod
 from orchestra import workspace as ws
@@ -78,6 +80,51 @@ class TestStatus(CliCase):
         self.assertIn("SCOPE STOP: %s" % home_state.STOP_KINDS[0], out)
         self.assertIn("live run: architect (pid %d)" % os.getpid(), out)
 
+    def test_a_fix_stop_and_a_missing_callers_scope_are_said(self):
+        """T5: the workflow's own stop with its report, and the scope the last round went without."""
+        self.start()
+        workspace = self.workspace()
+        state = workspace.read_state()
+        state["fix_stop"] = {"kind": "unreviewed-fix", "report": "x/fix-check.md", "round": 1}
+        workspace.write_state(state)
+        ws.write_json(workspace.scope_path, {"schema": 1, "status": "failed", "reason": "boom"})
+        out = self.status()
+        self.assertIn("FIX STOP: %s" % stop_kinds.FIX_STOP_NOTE % ("unreviewed-fix", "x/fix-check.md"), out)
+        self.assertIn("callers scope: missing -- boom", out)
+        data = json.loads(run_cli("status", "--json")[1])
+        self.assertEqual(data["fix_stop"], state["fix_stop"])
+        self.assertIsNone(data["fix_check"])
+        self.assertEqual(
+            data["scope"],
+            {
+                "status": "failed",
+                "reason": "boom",
+                "source": "frozen",
+                "entries": 0,
+                "cut": 0,
+                "used_chars": None,
+                "file": workspace.relative(workspace.scope_path),
+            },
+        )
+        # A value that is no mapping is a stop all the same.
+        workspace.write_state(dict(state, fix_stop="edited"))
+        self.assertIn("FIX STOP: %s" % stop_kinds.FIX_STOP_NOTE % ("unknown", "its report"), self.status())
+
+    def test_the_cast_shown_is_the_one_of_its_kind(self):
+        """A range cast has a review alone: no other stage is asked for, and none is an error."""
+        self.start()
+        loaded = config_mod.load(self.project)
+        found = cast_mod.resolve(loaded, self.workspace().workflow, cast_mod.Probe(), "range")
+        self.assertEqual(found.problems, [])
+        with mock.patch.object(cast_mod, "load", return_value=found.cast):
+            data = json.loads(run_cli("status", "--json")[1])
+            out = self.status()
+        self.assertIsNone(data["cast_problem"])
+        self.assertEqual(list(data["cast"]), ["review"])
+        self.assertEqual(len(data["cast"]["review"]), 3)
+        self.assertNotIn("implement", data["cast"])
+        self.assertIn("review", out)
+
 
 #: ``status --json``'s keys, in order: ``coverage`` sits after the code half (T3 PR 2).
 STATUS_KEYS = [
@@ -92,6 +139,9 @@ STATUS_KEYS = [
     "approval",
     "code_review",
     "fix",
+    "fix_check",
+    "fix_stop",
+    "scope",
     "coverage",
     "acceptance",
     "live_runs",

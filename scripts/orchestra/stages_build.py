@@ -72,8 +72,13 @@ test touches a listed test-infrastructure file (``protected.TEST_INFRA``):
 code reached by any other route -- ``tests/*.py``, ``sitecustomize.py``,
 helper scripts -- runs with no human look first.
 
-``stop clear --note "<human's words>"`` lifts a recorded scope stop: the
-home's record and ``state["scope_stop"]`` both. It is a human gate --
+What a fix applied is then looked at by the ``fix_check`` seat
+(``fix_check.py``), whatever is left of the review rounds: a check that needs
+the human, or could not be made, is the workflow's ``fix_stop`` and exit 10.
+After conflicts, or when it was cut short, it is owed until the next ``test``.
+
+``stop clear --note "<human's words>"`` lifts a recorded stop: the home's
+record, ``state["scope_stop"]`` and ``state["fix_stop"]``. It is a human gate --
 refused without a one-line note, from a launched role's environment, or while
 a role run is live -- and it is the one command a stop does not refuse.
 """
@@ -90,6 +95,8 @@ from . import (
     changeset,
     diffcheck,
     execution,
+    fix_check,
+    fix_states,
     handoffs,
     home_state,
     host,
@@ -100,6 +107,7 @@ from . import (
     review_tests,
     stage_gate,
     stage_runner,
+    stop_kinds,
     units_merge,
     units_run,
     worktrees,
@@ -247,9 +255,10 @@ def test(ctx: Context, detach: bool = False) -> int:
     Refused (2) when no implement or fix is recorded. Each command runs in
     the repository's top with the guard environment (see the module
     docstring); the first one that fails ends the run, as a failed suite
-    needs nothing after it to be reported. The event is recorded only after
-    the guarded run's checks pass: before then the CLI writes nothing to the
-    workflow directory, the test log included.
+    needs nothing after it to be reported. A fix whose check is still owed is
+    checked first; one that needs the human is 10, with no command run. The
+    event is recorded only after the guarded run's checks pass: before then
+    the CLI writes nothing to the workflow directory, the test log included.
     """
     cast = cast_and_gate(ctx, "test", {})
     if isinstance(cast, int):
@@ -262,6 +271,12 @@ def test(ctx: Context, detach: bool = False) -> int:
     except cast_mod.CastError as exc:
         err(str(exc))
         return EXIT_REFUSED
+    # A fix that left conflicts, or whose check was cut short, is checked here, before any command runs.
+    waiting = fix_check.pending_inputs(workspace, stage_gate.code_report(workspace))
+    if waiting is not None:
+        checked = _say_check(fix_check.run(ctx, cast, waiting), quiet=ctx.as_json)
+        if checked != EXIT_OK:
+            return checked
     guard = ctx.loaded.tests_settings().guard
     env = push_guard.guard_env(os.environ) if guard else dict(os.environ)
     writer = stage_gate.last_writer(workspace.read_state()) or {}
@@ -366,12 +381,13 @@ def _record_test(
 
 
 def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
-    """``stop clear --note "<human's words>"``: lift the recorded scope stop, on the human's say-so.
+    """``stop clear --note "<human's words>"``: lift the recorded stop, on the human's say-so.
 
-    Refused (2) when no stop is recorded, and by the human-gate checks. Both
-    records go -- the home's and ``state["scope_stop"]`` -- and an event
-    keeps what was cleared, the note verbatim, and the host session. No git
-    is run: what the stop was about is the human's to look at.
+    Refused (2) when no stop is recorded, and by the human-gate checks. Every
+    record goes -- the home's, ``state["scope_stop"]`` and the workflow's own
+    ``state["fix_stop"]`` -- and an event keeps what was cleared (a fix stop
+    under ``fix_stop``), the note verbatim, and the host session. No git is
+    run: what the stop was about is the human's to look at.
     """
     workspace, store = ctx.workspace, _store(ctx)
     busy = observe_records(ctx)
@@ -387,24 +403,34 @@ def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
     with ws.file_lock(workspace.state_path):
         state = workspace.read_state()
         recorded = state.pop("scope_stop", None)
-        event = ws.new_event(
-            STOP_CLEAR_EVENT,
-            "ok",
-            {
-                "cleared": cleared if cleared is not None else recorded,
-                "note": note,
-                "confirmed_by": "human",
-                "session_id": host.session_id(),
-            },
-        )
+        pinned = stop_kinds.FIX_STOP in home_state.gate_digests(store, workspace.workflow)
+        fix_stop = state.pop(stop_kinds.FIX_STOP, None)
+        if fix_stop is None and pinned:  # its key was removed by hand: the pin still held the workflow
+            fix_stop = {"kind": stop_kinds.UNKNOWN, "removed_by_hand": True}
+        scope = cleared if cleared is not None else recorded
+        detail: Dict[str, Any] = {
+            "cleared": scope if scope is not None else fix_stop,
+            "note": note,
+            "confirmed_by": "human",
+            "session_id": host.session_id(),
+        }
+        if fix_stop is not None:
+            detail[stop_kinds.FIX_STOP] = fix_stop
+        event = ws.new_event(STOP_CLEAR_EVENT, "ok", detail)
         ws.append_event(state, event)
         workspace.write_state(state)
+        # After the record is gone: cut short here, the pin alone still holds, and is cleared again.
+        home_state.clear_gate(store, workspace.workflow, stop_kinds.FIX_STOP)
     home_state.clear_stop(store)
-    mirror_approval(ctx, "stop_clear", note, stop=cleared if cleared is not None else recorded)
+    mirror_approval(ctx, "stop_clear", note, stop=event["cleared"])
     if ctx.as_json:
         emit_json(dict(event, workflow=workspace.workflow))
     else:
-        out("scope stop cleared for workflow %s" % workspace.workflow)
+        if scope is not None:
+            out("scope stop cleared for workflow %s" % workspace.workflow)
+        held = stop_kinds.read_fix_stop(event)
+        if held is not None:
+            out("fix check stop (%s) cleared for workflow %s" % (held.kind, workspace.workflow))
     return EXIT_OK
 
 
@@ -1442,7 +1468,8 @@ def fix(ctx: Context, detach: bool = False) -> int:
 
     Exit 0; 1 when the run or the apply failed; 2 refused; 3 the fixer's
     budget spent; 7 the change conflicts with the main tree (the worktree is
-    kept, the brief written); 10 a scope stop (the worktree is kept).
+    kept, the brief written); 10 a scope stop (the worktree is kept), or a
+    fix check that needs the human (the fix stays applied).
     """
     cast = cast_and_gate(ctx, "fix")
     if isinstance(cast, int):
@@ -1575,15 +1602,28 @@ def fix(ctx: Context, detach: bool = False) -> int:
             "the fixer changed %d file(s) outside the allowed set, not applied: %s (see %s)"
             % (len(rejected), ", ".join(plain(path) for path in rejected), workspace.relative(record))
         )
+    exceeded = os.path.join(handoffs.fix_dir(workspace, iteration), handoffs.SCOPE_EXCEEDED)
+    checking = fix_check.Inputs(
+        iteration,
+        handoffs.accepted_findings(data),
+        applied,
+        found.base_tree,
+        exceeded if found.rejected else "",
+    )
+    # Owed from here until a check settles it, whatever ends this process first.
+    fix_check.owe(workspace, checking)
     try:
         code, conflicts = _apply_fix(ctx, name, found, links, rejected)
     except units_merge.NotPutBack as exc:
+        fix_check.note(ctx, checking, fix_check.PARTIAL_APPLY)
         err("the fixer's worktree is kept as it is: %s" % tree)
         stop = stage_runner.record_scope_stop(
             workspace, store, home_state.PARTIAL_APPLY, [str(exc)], stage=_FIX.job
         )
         return _say_stop(stop)
     if code == EXIT_FAILED:
+        # Every file written was put back (``units_merge.apply``): there is nothing to check.
+        fix_check.clear_owed(workspace)
         fields.update(answered=False, worktree_kept=tree)
         stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "failed", fields)
         err("the fixer's worktree is kept: %s" % tree)
@@ -1592,9 +1632,15 @@ def fix(ctx: Context, detach: bool = False) -> int:
         fields.update(conflicts=conflicts, worktree_kept=tree, brief=_fix_brief(workspace, name))
     else:
         worktrees.remove(workspace.root, made, name)
+    fields[fix_states.CHECK_OWED] = True
     event = stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "ok", fields)
+    # The check before any output: what is printed below only depends on how it is asked for.
+    if conflicts:
+        checked = fix_check.note(ctx, checking, fix_check.CONFLICTS)
+    else:
+        checked = fix_check.run(ctx, cast, checking)
     if ctx.as_json:
-        emit_json(dict(event, workflow=workspace.workflow))
+        emit_json(dict(event, workflow=workspace.workflow, fix_check=fix_check.view(workspace)))
     else:
         named = ", ".join(fields["findings"]) or "no finding"
         out("fixer ok: %d file(s) changed (%s)" % (len(applied), named))
@@ -1607,10 +1653,24 @@ def fix(ctx: Context, detach: bool = False) -> int:
         )
         err("resolve them with the brief %s, then run: test" % fields["brief"])
         err("the fixer's worktree is kept until then: %s" % tree)
+        err("the fix check waits for them: that test runs it first")
         return EXIT_CONFLICTS
-    if not ctx.as_json:
+    code = _say_check(checked, quiet=ctx.as_json)
+    if code == EXIT_OK and not ctx.as_json:
         out("next: test")
-    return EXIT_OK
+    return code
+
+
+def _say_check(record: fix_check.Record, quiet: bool = False) -> int:
+    """Say what came of a fix check (nothing on stdout when ``quiet``); 0, or 10 when it needs the human."""
+    if record.stop is None:
+        if not quiet:
+            for line in fix_check.lines_of(record):
+                out(line)
+        return EXIT_OK
+    for line in fix_check.lines_of(record):
+        err(line)
+    return EXIT_SCOPE_STOP
 
 
 def _fix_brief(workspace: ws.Workspace, name: str) -> str:

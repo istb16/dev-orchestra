@@ -19,7 +19,11 @@ reads as empty):
   adds;
 * ``interrupted``: the ``{command, args}`` a scope stop interrupted, for the
   proposal after ``stop clear`` (the ``issued_by`` of the ``next.json`` that
-  carried exit 10).
+  carried exit 10);
+* ``fix_stop_cleared``: whether that ``stop clear`` lifted a fix stop. The fix
+  is applied already, so the step is ``test``, not the ``fix`` again;
+* ``fix_check_owed``: whether a fix still owes its check then (one a scope
+  stop left part applied): ``test`` as well, which makes it.
 
 ``issued_by`` is ``next.json``'s: ``{command, args, exit, job, ...}``.
 """
@@ -153,6 +157,8 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
             return [entry("review")]
         return [entry("accept", gate=True)]
     if command == "stop clear":
+        if view.get("fix_stop_cleared") or view.get("fix_check_owed"):
+            return [entry("test")]
         interrupted = view.get("interrupted")
         if isinstance(interrupted, Mapping) and interrupted.get("command"):
             args = interrupted.get("args")

@@ -142,6 +142,8 @@ def _single_file(path: str) -> str:
 #: The reviewer's fields the brief carries, each fenced, in this order.
 _REVIEW_FIELDS = (
     ("Category", "category"),
+    ("Failing input", "failing_input"),
+    ("Wrong result", "wrong_result"),
     ("Problem", "problem"),
     ("Impact", "impact"),
     ("Evidence", "evidence"),
@@ -187,6 +189,17 @@ def _decision_lines(finding: Dict[str, Any], allowed: Sequence[str], why: str) -
         if isinstance(text, str):
             lines += [fenced(text), ""]
     lines += ["- %s" % PROTECTED_LINE, ""]
+    return lines
+
+
+def check_lines(finding: Dict[str, Any]) -> List[str]:
+    """``finding`` as the fix check is given it: the reviewer's words, then the triage note verbatim."""
+    lines = ["### %s [%s]" % (_finding_id(finding), _severity(finding)), "", *_review_lines(finding)]
+    note = finding.get("triage_note")
+    lines += ["- Triage decision (verbatim):", "", fenced(note if isinstance(note, str) else ""), ""]
+    for text in finding.get("triage_not") or []:
+        if isinstance(text, str):
+            lines += ["- Told not to change:", "", fenced(text), ""]
     return lines
 
 
@@ -284,7 +297,7 @@ def _sizes(root: str, blobs: Sequence[str]) -> Dict[str, int]:
     return found
 
 
-def _diffstats(root: str, base: str, result: str, paths: Sequence[str]) -> Dict[str, str]:
+def diffstats(root: str, base: str, result: str, paths: Sequence[str]) -> Dict[str, str]:
     """``+added -deleted`` per path (``-`` for a binary side), from one ``git diff --numstat``."""
     if not paths:
         return {}
@@ -361,7 +374,7 @@ def record_rejected(
     """
     directory = fix_dir(workspace, iteration)
     sizes = _sizes(root, [change.new_blob for change in rejected])
-    stats = _diffstats(root, base, result, [change.path for change in rejected])
+    stats = diffstats(root, base, result, [change.path for change in rejected])
     entries: List[Dict[str, Any]] = []
     for change in rejected:
         entries.append(

@@ -2,27 +2,37 @@
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import os
-import posixpath
 import uuid
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import approval as approval_mod
 from . import context as context_mod
 from . import questions as questions_mod
+from . import review_scope
 from . import units as units_mod
 from . import workspace as ws
 from .config import PROJECT_CONFIG_NAMES
 from .console import plain
-from .review_common import DEFAULT_EXCLUDE, accepted_findings
+from .review_common import DEFAULT_EXCLUDE, accepted_findings, withholds
 
 # --------------------------------------------------------------------------- snapshot
 
 #: An untracked file larger than this is not read: it is named in ``withheld``
 #: with a reason instead of being diffed.
 MAX_UNTRACKED_BYTES = 512_000
+
+
+class ScopeRequest(NamedTuple):
+    """``review.scope`` as a snapshot takes it."""
+
+    max_chars: int
+    #: The ``review.exclude`` never searched: the global one (``LoadedConfig.trusted_review_exclude``).
+    #: Every other pattern the diff is taken with is the project's own, and searched all the same.
+    trusted: Sequence[str]
+    #: ``review.scope.exclude``, not searched either.
+    exclude: Sequence[str] = ()
 
 
 def create_snapshot(
@@ -35,6 +45,7 @@ def create_snapshot(
     watched: Sequence[str] = (),
     recheck: bool = False,
     tested: bool = False,
+    scope: Optional[ScopeRequest] = None,
 ) -> Dict[str, Any]:
     """Freeze the change under review into ``.ai/reviews/review-target.diff``.
 
@@ -65,6 +76,11 @@ def create_snapshot(
     round's tests have to pass on (``review_tests``); a tree git cannot write
     raises :class:`ReviewError`. ``tree`` keeps its own meaning, the tree a
     later round may narrow from.
+
+    ``scope`` asks for the callers scope (``review_scope``), frozen in
+    ``review-scope.json``: the working tree is written for it whatever else
+    says. A scope that cannot be computed is recorded as failed and fails
+    nothing else.
     """
     workspace.ensure()
     root = workspace.root
@@ -77,7 +93,7 @@ def create_snapshot(
     context_on = context_mod.surrounding_mode(surrounding) == "enclosing"
 
     head, frozen_tree, tree, previous_tree, previous_head, revisions, strategy = _revisions(
-        workspace, root, base, incremental, context_on, recheck, tested
+        workspace, root, base, incremental, context_on, recheck, tested, scope is not None
     )
 
     tracked, withheld, suppressed, diff, strategy = _tracked_diff(
@@ -124,6 +140,9 @@ def create_snapshot(
             ws.remove_file(workspace.surrounding_path)
         except OSError:
             pass
+    if scope is not None:
+        reviewed = _reviewed_files(tracked, withheld, suppressed, untracked)
+        _freeze_scope(workspace, root, frozen_tree, diff, reviewed, previous_tree, meta, scope)
     units = _units_meta(workspace)
     if units:
         meta["units"] = units
@@ -202,6 +221,7 @@ def _revisions(
     context_on: bool,
     recheck: bool = False,
     tested: bool = False,
+    scope_on: bool = False,
 ) -> _Revisions:
     """Whether this round diffs against the last reviewed tree or against ``base``.
 
@@ -227,7 +247,8 @@ def _revisions(
     # then does "the working tree still matches this tree" imply "and the diff
     # taken after it". ``meta["tree"]`` keeps its meaning either way -- it is
     # what the next round may narrow from, and ``incremental: False`` says none.
-    written = _write_tree(root) if (wanted or context_on or tested) else ws.WrittenTree("", "")
+    needed = wanted or context_on or tested or scope_on
+    written = _write_tree(root) if needed else ws.WrittenTree("", "")
     frozen_tree = written.tree
     if tested and not frozen_tree:
         # Without it no test result can be matched to the round, and a round
@@ -592,6 +613,41 @@ def _freeze_surrounding(
     }
 
 
+def _freeze_scope(
+    workspace: ws.Workspace,
+    root: str,
+    frozen_tree: str,
+    diff: str,
+    reviewed: List[str],
+    previous_tree: str,
+    meta: Dict[str, Any],
+    scope: ScopeRequest,
+) -> None:
+    """Freeze what uses the changed contracts, or why it could not be told, in ``review-scope.json``.
+
+    The before side is the one the diff was taken from: the previous round's
+    tree, else the base commit. What only the project's ``review.exclude``
+    withholds from the diff is searched all the same, and named.
+    """
+    path = os.path.abspath(workspace.scope_path)
+    try:
+        found = review_scope.compute(
+            root,
+            previous_tree or str(meta.get("base_commit") or ""),
+            frozen_tree,
+            diff,
+            reviewed,
+            [*scope.trusted, *scope.exclude],
+            workspace.relative(workspace.dir).split("/", 1)[0],
+            [pattern for pattern in meta["exclude_patterns"] if pattern not in scope.trusted],
+            [str(entry["path"]) for entry in meta["withheld"]],
+        )
+        frozen = review_scope.adopt(found, meta, scope.max_chars, path, scope.max_chars)
+    except Exception as exc:  # a round without its callers scope says so; it is still a round
+        frozen = review_scope.failure(meta["sha256"], "%s: %s" % (type(exc).__name__, exc))
+    ws.write_json(workspace.scope_path, frozen)
+
+
 def _diff(root: str, revisions: Sequence[str], pathspecs: Sequence[str]) -> "tuple[int, str, str]":
     """One or two revisions, diffed the same way either time.
 
@@ -602,6 +658,8 @@ def _diff(root: str, revisions: Sequence[str], pathspecs: Sequence[str]) -> "tup
     return ws.git(
         [
             "diff",
+            "--no-ext-diff",
+            "--no-textconv",
             "--no-color",
             "-M",
             "--diff-algorithm=histogram",
@@ -716,28 +774,6 @@ def in_workspace(name: str, workspace: ws.Workspace) -> bool:
         normalised = normalised[2:]
     workspace_prefix = workspace.relative(workspace.dir).rstrip("/") + "/"
     return normalised == workspace_prefix.rstrip("/") or normalised.startswith(workspace_prefix)
-
-
-def withholds(path: str, patterns: Sequence[str]) -> str:
-    """The first pattern that withholds ``path``, or ``""``.
-
-    Matching is fnmatch, case-sensitively on every platform so a snapshot taken
-    on Windows contains the same thing as one taken on Linux, against two
-    targets: the full repository-relative path, and -- for a pattern with no
-    ``/`` in it -- the base name alone, so ``*.lock`` catches a lockfile at any
-    depth. ``*`` crosses ``/``, which is why the defaults spell out both
-    ``dist/*`` and ``*/dist/*`` instead of relying on a ``**`` this does not
-    implement.
-    """
-    name = posixpath.basename(path)
-    for pattern in patterns:
-        if not isinstance(pattern, str) or not pattern:
-            continue
-        if fnmatch.fnmatchcase(path, pattern):
-            return pattern
-        if "/" not in pattern and fnmatch.fnmatchcase(name, pattern):
-            return pattern
-    return ""
 
 
 def _withheld_entry(path: str, pattern: str, added: Optional[int], deleted: Optional[int] = 0):

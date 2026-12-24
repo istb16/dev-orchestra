@@ -95,8 +95,9 @@ class StageRunError(RuntimeError):
     """A stage this module cannot run: a writing role, or a stage without seats."""
 
 
-def _reading_role(stage: str) -> roles_mod.Role:
-    role = cast_mod.STAGES.get(stage)
+def _reading_role(stage: str, cast: Mapping[str, Any]) -> roles_mod.Role:
+    """The reading role of ``stage`` in ``cast``, by the stages of its kind."""
+    role = cast_mod.stages_of(cast).get(stage)
     if role is None:
         raise StageRunError("unknown stage %r" % stage)
     row = roles_mod.role(role)
@@ -113,13 +114,15 @@ def run_seat(
     prompt: str,
     timeout: int = 1800,
     idle_timeout: Optional[float] = None,
+    *,
+    cast: Mapping[str, Any],
 ) -> RunResult:
     """Run one reading seat of ``stage`` (``questions`` or ``design``) on ``prompt``.
 
     The prompt sent is the role's preamble, a blank line, then ``prompt``.
-    The live marker is held around the run.
+    The role is the stage's in ``cast``. The live marker is held around the run.
     """
-    row = _reading_role(stage)
+    row = _reading_role(stage, cast)
     provider = get_provider(str(seat.get("provider")))
     text = prompts.with_preamble(row.name, prompt)
     with home_state.holding_live(store, stage, workspace.workflow):
@@ -182,7 +185,7 @@ def run_seat_falling_back(
     while True:
         current = chain.seat
         try:
-            result = run_seat(workspace, store, stage, current, text, timeout, idle_timeout)
+            result = run_seat(workspace, store, stage, current, text, timeout, idle_timeout, cast=cast)
         except (ModelResolutionError, UnknownProviderError) as exc:
             result = _missing(str(exc))
         found = fallback_mod.classify(str(current.get("provider")), result, unreadable)
@@ -206,10 +209,11 @@ def run_seat_falling_back(
 
 def reviewers_for(cast: Dict[str, Any], stage: str) -> List[Dict[str, Any]]:
     """The reviewer dicts of a reviewing stage, one per cast seat, in run order."""
-    _reading_role(stage)
-    if stage not in cast_mod.PERSPECTIVES:
+    _reading_role(stage, cast)
+    if stage not in cast_mod.perspectives_of(cast):
         raise StageRunError("%s is not a reviewing stage" % stage)
-    found = [cast_mod.reviewer_of(stage, seat) for seat in cast_mod.seats(cast, stage)]
+    kind = cast_mod.kind_of(cast)
+    found = [cast_mod.reviewer_of(stage, seat, kind) for seat in cast_mod.seats(cast, stage)]
     if not found:
         raise StageRunError("the cast has no seat for %s" % stage)
     return found
@@ -221,6 +225,8 @@ def run_reviewers(
     stage: str,
     reviewers: Sequence[Dict[str, Any]],
     options: Optional[review_fanout.FanoutOptions] = None,
+    *,
+    cast: Mapping[str, Any],
 ) -> List[review_fanout.ReviewerRun]:
     """Run the reviewing stage's seats through ``review_fanout.run_reviews``.
 
@@ -229,7 +235,7 @@ def run_reviewers(
     held around the whole fan-out. ``workspace`` is the review's own scope
     (``design_review()`` for the design stage).
     """
-    _reading_role(stage)
+    _reading_role(stage, cast)
     options = (options or review_fanout.FanoutOptions())._replace(
         preamble_for=lambda reviewer: prompts.preamble(str(reviewer.get("seat_role")))
     )
@@ -253,6 +259,8 @@ def begin(
     stage: str,
     detail: Optional[Dict[str, Any]] = None,
     deadline: Optional[float] = None,
+    *,
+    cast: Mapping[str, Any],
 ) -> str:
     """Open the ledger's in-flight entry for a reading stage's run; the token :func:`finish` closes.
 
@@ -260,7 +268,7 @@ def begin(
     process is seen as a stall, and so its measured time is charged to the
     runtime budget when it ends.
     """
-    _reading_role(stage)
+    _reading_role(stage, cast)
     return _book(workspace, loaded).begin(EVENT_STAGES[stage], detail, deadline=deadline)
 
 
@@ -291,6 +299,8 @@ def finish(
     detail: Optional[Dict[str, Any]] = None,
     token: Optional[str] = None,
     earlier: Sequence[Tuple[Dict[str, Any], RunResult]] = (),
+    *,
+    cast: Mapping[str, Any],
 ) -> Dict[str, Any]:
     """Record a reading seat's run: its cost in the ledger, then its event in the run log.
 
@@ -300,10 +310,10 @@ def finish(
     :func:`begin` the in-flight entry is closed and the run's measured time,
     less its sleep, charged to the runtime budget. ``earlier`` are the runs a
     retry or a fallback made before this one (``SeatRun.earlier``): each is
-    charged under its own provider, and its time with this one's. Returns the
-    event.
+    charged under its own provider, and its time with this one's. ``role`` is
+    the stage's in ``cast``. Returns the event.
     """
-    _reading_role(stage)
+    row = _reading_role(stage, cast)
     event_stage = EVENT_STAGES[stage]
     for before_seat, before in earlier:
         if not before.invoked:  # a run whose CLI never started cost nothing, and is no run
@@ -315,7 +325,7 @@ def finish(
     fields: Dict[str, Any] = {
         "provider": seat.get("provider"),
         "model": result.resolved.display if result.resolved else "",
-        "role": cast_mod.STAGES[stage],
+        "role": row.name,
         "duration_seconds": round(result.duration, 2),
         "invoked": result.invoked,
         "usage": usage,
@@ -346,6 +356,8 @@ def finish_reviews(
     runs: Sequence[review_fanout.ReviewerRun],
     detail: Optional[Dict[str, Any]] = None,
     token: Optional[str] = None,
+    *,
+    cast: Mapping[str, Any],
 ) -> Dict[str, Any]:
     """Record a reviewing stage's round: each run's cost, then one event with every entry.
 
@@ -356,7 +368,7 @@ def finish_reviews(
     time, less their sleep -- the panel is what was delegated, not the wall
     clock of a parallel batch.
     """
-    _reading_role(stage)
+    _reading_role(stage, cast)
     event_stage = EVENT_STAGES[stage]
     entries = [run.to_dict() for run in runs]
     for run, entry in zip(runs, entries, strict=True):

@@ -23,6 +23,7 @@ from orchestra import cast as cast_mod
 from orchestra import config as config_mod
 from orchestra import (
     config_paths,
+    drive,
     execution,
     execution_tree,
     home_state,
@@ -35,6 +36,7 @@ from orchestra import (
     stage_runner,
     stage_worker,
     stages_design,
+    stop_kinds,
 )
 from orchestra import jobs as jobs_mod
 from orchestra import questions as questions_mod
@@ -205,6 +207,54 @@ class TestSharedRows(GateCase):
                 self.assertRefused(self.check(stage), stage_gate.EXIT_SCOPE_STOP)
         # The one row a stop does not refuse: the way out of it.
         self.assertIsNone(self.check("stop_clear", note=NOTE))
+
+    def test_a_fix_stop_holds_the_stages_that_build_on_the_fix(self):
+        """T5: exit 10 with the check's report for those stages of this workflow, and for no other."""
+        self.fix_stop({"kind": "fix-check", "report": "x/fix-check.md"})
+        self.assertEqual(stage_gate.FIX_STOPPED, ("implement", "test", "review", "fix", "accept"))
+        for stage in stage_gate.FIX_STOPPED:
+            with self.subTest(stage=stage):
+                self.assertRefused(
+                    self.check(stage), stage_gate.EXIT_SCOPE_STOP, "fix-check", "x/fix-check.md"
+                )
+        for stage in ("start", "questions_ask", "questions_record", "questions_answer"):
+            with self.subTest(stage=stage):
+                self.assertIsNone(self.check(stage))
+        self.assertRefused(self.check("stop_clear"), stage_gate.EXIT_REFUSED, "a note")
+        self.assertIsNone(self.check("stop_clear", note=NOTE))
+
+    def fix_stop(self, value: Any) -> None:
+        """A fix stop as the check records one: in ``state.json``, and pinned in the home."""
+        self.workspace.write_state(dict(self.workspace.read_state(), fix_stop=value))
+        home_state.record_gate(self.store, self.workspace.workflow, stop_kinds.FIX_STOP, value)
+
+    def test_a_fix_stop_that_is_no_mapping_holds_as_well(self):
+        """Read as every command reads it: an unknown stop, never no stop."""
+        for value in ("edited", [], 0, {"kind": "other"}, {"kind": ["fix-check"], "report": 3}):
+            with self.subTest(value=value):
+                self.fix_stop(value)
+                note = stop_kinds.FIX_STOP_NOTE % ("unknown", "its report")
+                self.assertRefused(self.check("review"), stage_gate.EXIT_SCOPE_STOP, note)
+                held = drive.fix_stop(self.workspace.read_state())
+                assert held is not None
+                self.assertEqual((held.name, held.exit, held.detail), ("scope-stop", 10, note))
+                self.assertIsNone(self.check("stop_clear", note=NOTE))
+
+    def test_a_fix_stop_removed_by_hand_is_refused(self):
+        """The pin in the home still holds the workflow; only ``stop clear`` leads on."""
+        self.fix_stop({"kind": "fix-check", "report": "x/fix-check.md"})
+        state = self.workspace.read_state()
+        del state["fix_stop"]
+        self.workspace.write_state(state)
+        for stage in (*stage_gate.FIX_STOPPED, "questions_ask"):
+            with self.subTest(stage=stage):
+                self.assertRefused(
+                    self.check(stage), stage_gate.EXIT_REFUSED, "was removed", "stop clear --note"
+                )
+        self.assertIsNone(self.check("stop_clear", note=NOTE))
+        home_state.clear_gate(self.store, self.workspace.workflow, stop_kinds.FIX_STOP)
+        self.assertRefused(self.check("stop_clear", note=NOTE), stage_gate.EXIT_REFUSED, "nothing to clear")
+        self.assertIsNone(gate_problem(self))
 
     def test_no_cast_refuses_every_stage_but_start(self):
         self.assertIsNone(self.check("start", cast=None))

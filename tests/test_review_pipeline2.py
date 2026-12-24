@@ -319,7 +319,7 @@ class TestTheReviewPipeline(PipelineCase):
         self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "Reviewer: %s |" % failing)
         self.change()
         _code, out, _err = self.round_ok()
-        self.assertIn("1 successful, 1 failed", out)
+        self.assertIn("2 successful, 1 failed", out)
         counts = self.report()["counts"]
         self.assertEqual((counts["reviewers_failed"], counts["findings_total"]), (1, 1))
 
@@ -329,11 +329,11 @@ class TestTheReviewPipeline(PipelineCase):
         self.change()
         _code, out, _err = self.round_ok(expected=1)
         self.assertIn("PARTIAL", out)
-        self.assertIn("0 successful, 0 failed, %d partial (change handed over as a file)" % 2, out)
+        self.assertIn("0 successful, 0 failed, %d partial (change handed over as a file)" % 3, out)
         data = self.report()
         counts = data["counts"]
         self.assertEqual(
-            (counts["reviewers_partial"], counts["reviewers_failed"], counts["reviewers_ok"]), (2, 0, 0)
+            (counts["reviewers_partial"], counts["reviewers_failed"], counts["reviewers_ok"]), (3, 0, 0)
         )
         self.assertEqual(counts["findings_total"], 1)
         self.assertEqual((data["coverage"]["round"], data["coverage"]["unverified_since"]), ("unverified", 1))
@@ -346,8 +346,8 @@ class TestTheReviewPipeline(PipelineCase):
         code, out, err = run_cli("--json", "review")
         self.assertEqual(code, 1, out + err)
         payload = json.loads(out)
-        self.assertEqual((payload["ok"], payload["failed"], payload["partial"]), (0, 0, 2))
-        self.assertEqual([r["delivery"] for r in payload["reviewers"]], ["file", "file"])
+        self.assertEqual((payload["ok"], payload["failed"], payload["partial"]), (0, 0, 3))
+        self.assertEqual([r["delivery"] for r in payload["reviewers"]], ["file"] * 3)
 
     def test_every_seat_failing_says_so_in_the_json_too(self):
         self.change()
@@ -357,7 +357,7 @@ class TestTheReviewPipeline(PipelineCase):
         code, out, err = run_cli("--json", "review")
         self.assertEqual(code, 1, out + err)
         payload = json.loads(out)
-        self.assertEqual((payload["ok"], payload["failed"], payload["partial"]), (0, 2, 0))
+        self.assertEqual((payload["ok"], payload["failed"], payload["partial"]), (0, 3, 0))
 
     def test_the_charge_is_the_panels_time_less_its_sleep(self):
         """Every seat's run is charged, not the batch's wall clock, and none of its sleep (1.x c6, d6)."""
@@ -367,16 +367,16 @@ class TestTheReviewPipeline(PipelineCase):
         self.round_ok()
         event = self.events("review")[-1]
         self.assertEqual(list(event)[:5], ["stage", "status", "at", "charged_seconds", "suspended_seconds"])
-        self.assertEqual(len(event["reviewers"]), 2)
+        self.assertEqual(len(event["reviewers"]), 3)
         suspended = sum(r["suspended_seconds"] for r in event["reviewers"])
         durations = sum(r["duration_seconds"] for r in event["reviewers"])
-        self.assertEqual(suspended, 180)
+        self.assertEqual(suspended, 270)
         self.assertEqual(event["suspended_seconds"], suspended)
         self.assertGreater(event["charged_seconds"], 0)
         self.assertAlmostEqual(event["charged_seconds"], durations - suspended, places=1)
         ledger = self.book().load()
         self.assertAlmostEqual(ledger["runtime_seconds"], event["charged_seconds"], places=1)
-        self.assertEqual(ledger["runtime_suspended_seconds"], 180)
+        self.assertEqual(ledger["runtime_suspended_seconds"], 270)
 
     def test_the_report_and_the_event(self):
         """What a round prints with ``--json`` and records in its event (1.x c8 plain, d6)."""

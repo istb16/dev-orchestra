@@ -1,0 +1,22 @@
+from __future__ import annotations
+
+import os
+from typing import NamedTuple, Optional
+
+from . import config_common
+
+
+class Paths(NamedTuple):
+    root: str
+    projects_value: Optional[str] = None
+
+    @property
+    def projects_dir(self) -> Optional[str]:
+        """The folder of the definitions, or None when they are in the workspace."""
+        value = self.projects_value
+        if value is None:
+            return None
+        return config_common.join_projects_dir(self.root, value)
+
+    def state_dir(self, project_id: str) -> str:
+        return os.path.join(self.root, ".ai", "projects", project_id)

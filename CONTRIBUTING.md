@@ -77,6 +77,18 @@ than in this one:
   edit outside that set is not applied; `execution/fix/r<N>/scope-exceeded.json`
   lists it by blob. `fix.keep_rejected_content: true`, global only, also keeps
   a redacted copy.
+- A code review runs three seats, `correctness`, `callers` and `tests`, and
+  gives each the callers scope: the sites that name what the change edited,
+  found with `git grep` and frozen in `reviews/review-scope.json`.
+  `review.scope.max_chars` caps it (what is left out is named as cut) and
+  `review.scope.exclude` leaves paths out; both are global only. A path only
+  the project's `review.exclude` names is searched, and named to the reviewers.
+- `fix` ends with the fix check: the `fix_check` seat of `cast.json` reads the
+  applied change in your tree and answers for each finding. Its record is
+  `execution/fix/r<N>/fix-check.json`, its budget `budgets.fix_check` (3). When
+  it needs you, or could not run, `fix` exits 10 with `fix-check` or
+  `unreviewed-fix` and names a report; the fix stays applied, only this workflow
+  is held, and `stop clear` leads on to `test`.
 - A run that fails for want of a login, a CLI or quota is handed to the seat's
   next `fallback[]` in `cast.json` (a reading run also after a second timeout,
   stall, crash or unreadable reply); each hand-over is a line of
@@ -309,6 +321,9 @@ keeps where is under "1.x only" below.
 | Read-only seat / write-role refusals and enforcement warnings | `config_policy.py` |
 | The reply-language hooks: the settings entries and relay, and what the hook decides | `claude_hooks.py`, `reply_language.py`; the script the relay runs is `scripts/hooks/orchestra_reply_language.py` |
 | Review snapshot, fan-out, parsing, consolidation, coverage wording | `review_snapshot.py`, `review_fanout.py`, `review_parsing.py`, `review_consolidation.py`, `review_coverage.py`, plan tokens in `review_plan.py`, re-review context in `review_round_context.py`; constants and prompt templates in `review_common.py` |
+| The callers scope: what is searched for, ranked, cut and shown | `review_scope.py`; which symbols a diff changed, in `context.py` (`changed_symbols`) |
+| The fix check: its prompt, how its answer is read, its record and stop | `fix_check.py`; its statuses and whether one is owed, in `fix_states.py`; the stop's kinds in `stop_kinds.py` |
+| The stages and review perspectives of each kind of workflow | `pipeline.py` (`KIND_STAGES`), read by `cast.py` |
 
 `review.py` re-exports the public names of the `review_*` modules, so
 `review.name` keeps working for those; a test imports an underscore helper

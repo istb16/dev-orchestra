@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "before": "<before>",
+  "after": "<after>",
+  "sha256": "<diff>",
+  "status": "ok",
+  "changed": [
+    {
+      "symbol": "Grid.x",
+      "kind": "method",
+      "change": "body",
+      "start": 2,
+      "end": 3,
+      "before_text": "    def x(self):\n        return 1",
+      "after_text": "    def x(self):\n        return 3",
+      "path": "src/grid.py",
+      "terms": ["x"]
+    }
+  ],
+  "added": [],
+  "terms_skipped": [],
+  "entries": [
+    {
+      "symbol": "Grid.x",
+      "term": "x",
+      "why": "caller",
+      "via": "attribute",
+      "site": "src/app.py:5",
+      "enclosing": "main",
+      "test": false,
+      "rank": 0,
+      "lines": [5],
+      "chars": 35,
+      "text": "def main(grid):\n    return grid.x()"
+    },
+    {
+      "symbol": "grid",
+      "term": "grid",
+      "why": "importer",
+      "via": "import",
+      "site": "src/app.py:1",
+      "enclosing": null,
+      "test": false,
+      "rank": 2,
+      "lines": [1],
+      "chars": 25,
+      "text": "from src.grid import Grid"
+    }
+  ],
+  "cut": [],
+  "skipped": [],
+  "max_chars": 30000,
+  "budget_chars": 30000,
+  "used_chars": "<rendered>"
+}

@@ -36,9 +36,10 @@ _PATH = re.compile(r"scripts[/\\]%s\b" % OLD)
 ALLOWED: Set[Tuple[str, str]] = set()
 
 #: Files whose fixture plans name ``scripts/orchestrator/...`` files on
-#: purpose, as plan text (test_units' scope checks, test_review's plan
-#: paths). Only the path form is allowed there; an import or a dotted name is not.
-FIXTURE_PATHS = ("tests/test_units.py", "tests/test_review.py")
+#: purpose: as plan text (test_units' scope checks, test_review's plan
+#: paths), or as where a 1.6.0 bug was (test_baseline_scope). Only the path
+#: form is allowed there; an import or a dotted name is not.
+FIXTURE_PATHS = ("tests/test_units.py", "tests/test_review.py", "tests/test_baseline_scope.py")
 
 #: Files that are about the 1.x package itself: the accounting that reads the
 #: 1.x tests, and these scans, which must name it to refuse it.

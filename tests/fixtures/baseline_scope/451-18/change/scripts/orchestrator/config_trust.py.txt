@@ -1,0 +1,4 @@
+from __future__ import annotations
+
+WORKSPACE_DIR = "workspace.dir"
+PROJECTS_DIR = "projects.dir"

@@ -2,10 +2,13 @@
 
 Never touches the network or a real CLI. Responses come from, in order:
 
-1. a file named ``<role>.txt`` (for a run launched with a role), else
-   ``<mode>.txt``, inside ``$DEV_ORCHESTRA2_MOCK_DIR``
+1. inside ``$DEV_ORCHESTRA2_MOCK_DIR``: ``<role>.by-marker.json``, ``{substring:
+   reply}``, for the first substring the prompt contains; then a file named
+   ``<role>.txt`` (for a run launched with a role), else ``<mode>.txt``
 2. ``$DEV_ORCHESTRA2_MOCK_RESPONSE``
-3. a built-in stub that echoes what was requested
+3. a built-in stub that echoes what was requested; the fix checker's says that
+   every id it was asked about is fixed, and it takes neither ``<mode>.txt``
+   nor 2, which are a reviewer's
 
 ``$DEV_ORCHESTRA2_MOCK_FAIL`` makes a run fail and ``$DEV_ORCHESTRA2_MOCK_DELAY``
 makes it take a measurable amount of time. ``$DEV_ORCHESTRA2_MOCK_SUSPENDED``
@@ -20,7 +23,7 @@ does for a missing session (``reject``) or stall (``stall``).
 otherwise), as it is on every run: nothing is added up. A test resuming a
 session sets it to the chain total a real CLI would report for that run.
 ``$DEV_ORCHESTRA2_MOCK_TRACE`` names a file each run appends one JSON line to:
-its mode, command, the session it resumed and the prompt's length; a run
+its mode, command, directory, the session it resumed and the prompt's length and sha256; a run
 launched with a role adds the role and the environment a child would get
 (the push guard's keys with their values, and every name).
 
@@ -67,9 +70,11 @@ made for it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Sequence
@@ -197,7 +202,8 @@ class MockProvider(Provider):
             mode, resolved, cwd, extra_args, options, resume_session, **(command_kwargs or {})
         )
         role = (command_kwargs or {}).get("role")
-        _trace(mode, command, resume_session, prompt, role, self._child_env(env) if role else None, self.name)
+        child_env = self._child_env(env) if role else None
+        _trace(mode, command, resume_session, prompt, role, child_env, self.name, cwd)
         # Before the delay and every early return, so a test can watch a
         # running job's activity, and a failed run's.
         sink = activity.current()
@@ -306,6 +312,7 @@ def _trace(
     role: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
     provider: str = "mock",
+    cwd: str = "",
 ) -> None:
     path = os.environ.get("DEV_ORCHESTRA2_MOCK_TRACE")
     if not path:
@@ -315,6 +322,8 @@ def _trace(
         "command": list(command),
         "resume_session": resume_session,
         "prompt_chars": len(prompt),
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8", "surrogateescape")).hexdigest(),
+        "cwd": cwd,
         "provider": provider,
         # What the prompt ends with: a retry's format reminder is appended last.
         "prompt_tail": prompt[-TRACE_TAIL_CHARS:],
@@ -663,11 +672,18 @@ def _canned_response(mode: str, role: Optional[str] = None, prompt: str = "") ->
     reminder run (its prompt carries ``prompts.CONFLICTS_REMINDER``) reads
     ``<role>.reminder.txt`` first. The built-in reply of a writing role ends
     with ``## Conflicts`` / ``None.``, unless ``DEV_ORCHESTRA2_MOCK_NO_CONFLICTS``
-    is set.
+    is set. A ``<role>.by-marker.json`` comes before them all. The fix
+    checker takes no reply but its own: ``<mode>.txt`` and
+    ``DEV_ORCHESTRA2_MOCK_RESPONSE`` are a reviewer's report, which a fix
+    check cannot read.
     """
     directory = os.environ.get("DEV_ORCHESTRA2_MOCK_DIR")
+    checker = role == "fix_checker"
     if directory:
-        names = ([role] if role else []) + [mode]
+        marked = _by_marker(directory, role, prompt)
+        if marked is not None:
+            return marked
+        names = ([role] if role else []) + ([] if checker else [mode])
         if role and prompts.CONFLICTS_REMINDER in prompt:
             names.insert(0, "%s.reminder" % role)
         for name in names:
@@ -675,6 +691,8 @@ def _canned_response(mode: str, role: Optional[str] = None, prompt: str = "") ->
             if os.path.isfile(candidate):
                 with open(candidate, "r", encoding="utf-8", errors="replace") as handle:
                     return handle.read()
+    if checker:
+        return _all_fixed(prompt)
     inline = os.environ.get("DEV_ORCHESTRA2_MOCK_RESPONSE")
     if inline:
         return inline
@@ -687,6 +705,27 @@ def _canned_response(mode: str, role: Optional[str] = None, prompt: str = "") ->
     if _writing(role) and not os.environ.get("DEV_ORCHESTRA2_MOCK_NO_CONFLICTS"):
         return stub.rstrip("\n") + DEFAULT_CONFLICTS
     return stub
+
+
+def _by_marker(directory: str, role: Optional[str], prompt: str) -> Optional[str]:
+    """The reply ``<role>.by-marker.json`` holds for the first of its substrings found in ``prompt``."""
+    path = os.path.join(directory, "%s.by-marker.json" % role)
+    if not role or not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as handle:
+        replies = json.load(handle)
+    for marker, reply in replies.items():
+        if marker in prompt:
+            return str(reply)
+    return None
+
+
+def _all_fixed(prompt: str) -> str:
+    """A fix check's answer that finds every id its prompt names ``fixed``, and nothing new."""
+    asked = re.search(r"^%s(.*)$" % re.escape(prompts.FIX_CHECK_IDS), prompt, re.MULTILINE)
+    ids = [item.strip() for item in asked.group(1).split(",") if item.strip()] if asked else []
+    verdicts = "".join("- %s: fixed -- mock\n" % item for item in ids)
+    return "## Fix check\n%s\n## New problems\nNO_FINDINGS\n" % verdicts
 
 
 def _writing(role: Optional[str]) -> bool:

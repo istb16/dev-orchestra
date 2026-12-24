@@ -296,6 +296,18 @@ def record_gate(store: Store, workflow: str, name: str, value: Any) -> str:
     return digest
 
 
+def clear_gate(store: Store, workflow: str, name: str) -> None:
+    """Drop the pin of the gate record ``name``, for the handler that removes the record itself."""
+    path = store.gate_path(workflow)
+    if not os.path.lexists(path):
+        return
+    with ws.file_lock(path):
+        data = _read(path)
+        gates = data.get("gates") if data else None
+        if data is not None and isinstance(gates, dict) and gates.pop(name, None) is not None:
+            ws.write_json(path, data)
+
+
 def gate_digests(store: Store, workflow: str) -> Dict[str, str]:
     """Every gate digest recorded for ``workflow``; ``{}`` when none is."""
     data = _read(store.gate_path(workflow))

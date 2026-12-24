@@ -47,7 +47,9 @@ class Stage(NamedTuple):
 #: or ``re-test`` after a fix (``stages_build.test``). ``unit`` is no command
 #: a human types: it is the stage worker one work unit of ``implement`` runs
 #: in (``__worker --stage unit``), on the implement seat, and its own gate row
-#: so the worker asks ``stage_gate`` again before it runs. ``accept``, ``stop
+#: so the worker asks ``stage_gate`` again before it runs. ``fix check`` is no
+#: command either: ``fix`` runs it on what it applied, and ``test`` when the fix
+#: left conflicts (``fix_check``), so it has no gate row. ``accept``, ``stop
 #: clear`` and ``design approve`` are human gates.
 TABLE: Tuple[Stage, ...] = (
     Stage("start", "start", None, None, "start"),
@@ -64,12 +66,14 @@ TABLE: Tuple[Stage, ...] = (
     Stage("review", "review", "review", "code_reviewer", "review", True),
     Stage("triage", "triage", None, None, None),
     Stage("fix", "fix", "fix", "fixer", "review_fixer", True),
+    Stage("fix check", None, "fix_check", "fix_checker", "fix_check"),
     Stage("accept", "accept", None, None, "workflow_acceptance"),
     Stage("stop clear", "stop_clear", None, None, None),
 )
 
-#: The stages that are no command of the parser: run only by a stage worker.
-WORKER_ONLY: Tuple[str, ...] = ("unit",)
+#: The stages that are no command of the parser: ``unit`` is run only by a stage
+#: worker, ``fix check`` only by ``fix`` and ``test``.
+WORKER_ONLY: Tuple[str, ...] = ("unit", "fix check")
 
 #: The rows ``stage_gate.check`` knows.
 GATES: Tuple[str, ...] = tuple(s.gate for s in TABLE if s.gate)
@@ -82,6 +86,43 @@ CAST_ROLES: Mapping[str, str] = MappingProxyType(
 #: The 1.x event stage each cast stage records.
 CAST_EVENTS: Mapping[str, str] = MappingProxyType(
     {s.cast: s.event for s in TABLE if s.cast is not None and s.event is not None}
+)
+
+#: The kind of a cast that names none: one task, from ``start`` to ``accept``.
+TASK = "task"
+
+#: The stages a cast may leave out: one written before the stage existed still runs.
+OPTIONAL_STAGES: Tuple[str, ...] = ("fix_check",)
+
+
+class KindStages(NamedTuple):
+    """What the cast of one kind of workflow seats."""
+
+    #: Each cast stage and the role that sits in it, in run order.
+    stages: Mapping[str, str]
+    #: The perspectives of each reviewing stage, in run order.
+    perspectives: Mapping[str, Tuple[str, ...]]
+
+
+def _kind(stages: Mapping[str, str], **perspectives: Tuple[str, ...]) -> KindStages:
+    return KindStages(MappingProxyType(dict(stages)), MappingProxyType(perspectives))
+
+
+#: Each kind's stages and review perspectives, which ``cast`` resolves and checks a cast by.
+KIND_STAGES: Mapping[str, KindStages] = MappingProxyType(
+    {
+        TASK: _kind(
+            CAST_ROLES,
+            design_review=("correctness", "architecture"),
+            review=("correctness", "callers", "tests"),
+        ),
+        "range": _kind({"review": "code_reviewer"}, review=("correctness", "callers", "tests")),
+        "sweep": _kind(
+            {"review": "sweep_reviewer", "fix_check": "fix_checker"},
+            review=("correctness", "callers", "security", "docs"),
+        ),
+        "sweep-cross": _kind({"review": "sweep_reviewer"}, review=("cross-change",)),
+    }
 )
 
 #: The stages ``--detach`` runs in a stage worker, by command name.
@@ -121,6 +162,7 @@ RUN_TIMEOUTS: Mapping[str, str] = MappingProxyType(
         "unit": "implementer",
         "review": REVIEW_TIMEOUT,
         "fix": "review_fixer",
+        "fix check": REVIEW_TIMEOUT,
     }
 )
 

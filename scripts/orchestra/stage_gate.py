@@ -55,7 +55,7 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Union
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import home_state, host, pipeline, review_tests, round_state, units_merge
+from . import fix_states, home_state, host, pipeline, review_tests, round_state, stop_kinds, units_merge
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import questions as questions_mod
@@ -86,8 +86,9 @@ REQUEST_FILE = "request.md"
 TEST_EVENTS = "test_events"
 
 #: The gate records of ``state.json`` the home pins (``home_state.record_gate``):
-#: the approval, the acceptance, and the test events (:func:`gate_value`).
-GATE_RECORDS = (approval_mod.STAGE, "workflow_acceptance", TEST_EVENTS)
+#: the approval, the acceptance, the test events (:func:`gate_value`), and the
+#: fix stop, whose removal by hand is refused as an edit is.
+GATE_RECORDS = (approval_mod.STAGE, "workflow_acceptance", TEST_EVENTS, stop_kinds.FIX_STOP)
 
 #: The writing stages whose ``ok`` event gives ``test`` something to test.
 TESTED_WRITERS = ("implementer", "review_fixer")
@@ -126,6 +127,23 @@ def stop_refusal(recorded: Any, stop: Any) -> Optional[Refusal]:
 def scope_stop_refusal(workspace: ws.Workspace, store: home_state.Store) -> Optional[Refusal]:
     """Exit 10 while a scope stop is recorded in ``state.json`` or the home. Runs no git."""
     return stop_refusal(workspace.read_state().get("scope_stop"), home_state.read_stop(store))
+
+
+#: The stages a fix stop holds: those that would build on the fix nobody has vouched for.
+FIX_STOPPED = ("implement", "test", "review", "fix", "accept")
+
+
+def fix_stop_refusal(state: Mapping[str, Any]) -> Optional[Refusal]:
+    """Exit 10 while this workflow's fix check needs the human (``state["fix_stop"]``)."""
+    found = stop_kinds.read_fix_stop(state)
+    return None if found is None else Refusal(EXIT_SCOPE_STOP, found.note)
+
+
+def _owed_check_refusal(state: Mapping[str, Any]) -> Optional[Refusal]:
+    """Exit 2 while the last fix's check has not been made (``fix_states.owed_check``)."""
+    if fix_states.owed_check(state) is None:
+        return None
+    return Refusal(EXIT_REFUSED, "the last fix has not been checked: run `test`, which checks it first")
 
 
 #: The gate record each gate command rewrites, which its own check leaves out.
@@ -169,15 +187,31 @@ def gate_record_refusal(
     ``rewriting`` is the record the stage asking is about to write again
     (:data:`REWRITES`): a pin with no record, or a record with no pin, left by
     a write cut short is what that stage repairs, so it is not refused for it.
-    Every other stage still is.
+    Every other stage still is. Nor is a fix stop refused for a missing pin
+    its check could not write, and said so in the record (``pinned: false``).
     """
     for name in GATE_RECORDS:
         if name == rewriting:
             continue
-        problem = home_state.gate_problem(store, workspace.workflow, name, gate_value(state, name))
+        value = gate_value(state, name)
+        unpinned = isinstance(value, dict) and value.get(stop_kinds.PINNED) is False
+        if name == stop_kinds.FIX_STOP and unpinned:
+            digests = home_state.gate_digests(store, workspace.workflow)
+            if name not in digests:
+                continue
+        problem = home_state.gate_problem(store, workspace.workflow, name, value)
         if problem:
+            if name == stop_kinds.FIX_STOP:  # no stage rewrites it: the human's word is the way out
+                problem += "; only `stop clear --note` lifts it"
             return Refusal(EXIT_REFUSED, problem)
     return None
+
+
+def fix_stop_recorded(workspace: ws.Workspace, store: home_state.Store) -> bool:
+    """Whether a fix stop is in ``state.json``, or pinned in the home though its key was removed by hand."""
+    if stop_kinds.read_fix_stop(workspace.read_state()) is not None:
+        return True
+    return stop_kinds.FIX_STOP in home_state.gate_digests(store, workspace.workflow)
 
 
 def human_gate_refusal(
@@ -663,8 +697,11 @@ def _stop_clear(
     args: Mapping[str, Any],
     env: Optional[Mapping[str, str]],
 ) -> Optional[Refusal]:
-    """``stop clear``'s rows: a stop to clear, then the human-gate checks. No scope stop refuses it."""
-    if scope_stop_refusal(workspace, store) is None:
+    """``stop clear``'s rows: a stop of either sort to clear, then the human-gate checks.
+
+    No stop refuses it.
+    """
+    if scope_stop_refusal(workspace, store) is None and not fix_stop_recorded(workspace, store):
         return Refusal(EXIT_REFUSED, "no scope stop is recorded: there is nothing to clear")
     return human_gate_refusal(store, args.get("note"), env)
 
@@ -900,6 +937,10 @@ def _fix_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any
     data = code_report(workspace)
     if not data.get("snapshot"):
         return Refusal(EXIT_REFUSED, "no code round to fix: run `review` first")
+    # A second fix would replace what the first one owes, and its base tree with it.
+    refusal = _owed_check_refusal(state)
+    if refusal:
+        return refusal
     unsettled = _unsettled(data)
     if unsettled:
         return Refusal(
@@ -987,6 +1028,9 @@ def _accept(
     data = code_report(workspace)
     if not data.get("snapshot"):
         return Refusal(EXIT_REFUSED, "nothing reviewed to accept: run `review` first")
+    refusal = _owed_check_refusal(state)
+    if refusal:
+        return refusal
     unsettled = _unsettled(data)
     if unsettled:
         return Refusal(
@@ -1098,8 +1142,8 @@ def evaluate(
     """
     if stage not in STAGES:
         raise ValueError("stage_gate does not know the stage %r" % stage)
-    # The scope stop comes first, then the gate records, then the stage's own row;
-    # ``stop clear`` alone is what a stop does not refuse.
+    # The scope stop comes first, then the workflow's fix stop, then the gate records, then
+    # the stage's own row; ``stop clear`` alone is what a stop does not refuse.
     args = args or {}
     if stage == "stop_clear":
         return _stop_clear(workspace, store, args, env)
@@ -1111,6 +1155,9 @@ def evaluate(
     if cast is None:
         return Refusal(EXIT_REFUSED, "no cast for workflow %s: run start first" % workspace.workflow)
     state = workspace.read_state()
+    refusal = fix_stop_refusal(state) if stage in FIX_STOPPED else None
+    if refusal:
+        return refusal
     refusal = gate_record_refusal(workspace, store, state, REWRITES.get(stage))
     if refusal:
         return refusal

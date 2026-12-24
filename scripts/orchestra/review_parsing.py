@@ -11,7 +11,7 @@ from .review_common import SEVERITIES
 
 _FIELD_RE = re.compile(
     r"^\s*(?:[-*+]\s*)?\*{0,2}(severity|file|line|lines|category|problem|impact|evidence|"
-    r"recommended fix|recommendation|fix)\*{0,2}\s*:\s*(.*)$",
+    r"recommended fix|recommendation|fix|failing input|wrong result)\*{0,2}\s*:\s*(.*)$",
     re.IGNORECASE,
 )
 #: A finding header. Models reach for every emphasis style there is, so accept
@@ -179,6 +179,11 @@ def _parse_block(lines: List[str]) -> Optional[Dict[str, Any]]:
     }
     if not finding["problem"] and not finding["evidence"]:
         return None
+    # Asked of tests findings only (``review_consolidation.apply_tests_rule``).
+    for label, name in (("failing input", "failing_input"), ("wrong result", "wrong_result")):
+        value = _join(fields.get(label))
+        if value:
+            finding[name] = value
     return finding
 
 

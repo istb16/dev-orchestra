@@ -43,6 +43,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from . import (
     WORKER_COMMAND,
     diffcheck,
+    fix_check,
     home_state,
     host,
     instructions,
@@ -67,7 +68,7 @@ from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .config_policy import project_ignored
-from .config_trust import GLOBAL_ONLY_BLOCKS, GLOBAL_ONLY_KEYS
+from .config_trust import GLOBAL_ONLY_BLOCKS, GLOBAL_ONLY_KEYS, PARENT_BLOCKS
 from .console import emit_json, err, out
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
@@ -277,7 +278,7 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
     for warning in resolution.warnings:
         err("warning: %s" % warning)
     for entry in project_ignored(loaded):
-        if entry.key in GLOBAL_ONLY_KEYS + GLOBAL_ONLY_BLOCKS:
+        if entry.key in GLOBAL_ONLY_KEYS + GLOBAL_ONLY_BLOCKS + PARENT_BLOCKS:
             err("warning: %s" % entry.line)
     allowlist = cast_mod.allowlist_line(loaded)
     if ctx.as_json:
@@ -287,7 +288,7 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
                 "cast": workspace.relative(cast_mod.cast_path(workspace)),
                 "digests": digests,
                 "warnings": list(resolution.warnings),
-                "seats": {stage: cast_mod.seats(cast, stage) for stage in cast_mod.STAGES},
+                "seats": {stage: cast_mod.seats(cast, stage) for stage in cast_mod.stages_of(cast)},
                 "task": link,
                 "fallback_allow": cast_mod.fallback_allow(loaded),
                 "replaced": replaced,
@@ -297,7 +298,7 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
     out("started workflow %s" % workspace.workflow)
     out("  task: %s (%s)" % (task, link["kind"]))
     out("  cast: %s" % workspace.relative(cast_mod.cast_path(workspace)))
-    for stage in cast_mod.STAGES:
+    for stage in cast_mod.stages_of(cast):
         labels = ", ".join(cast_mod.seat_label(seat) for seat in cast_mod.seats(cast, stage))
         out("  %-13s %s" % (stage, labels))
     for entry in replaced:
@@ -421,7 +422,8 @@ def questions_ask(ctx: Context, detach: bool = False) -> int:
     seat = cast_mod.seats(cast, "questions")[0]
     timeout, idle = _deadlines(ctx, MODE_PLAN)
     prompt = questioner_prompt(ctx)
-    token = stage_runner.begin(workspace, loaded, "questions", {"provider": seat.get("provider")}, timeout)
+    detail = {"provider": seat.get("provider")}
+    token = stage_runner.begin(workspace, loaded, "questions", detail, timeout, cast=cast)
     ran = stage_runner.run_seat_falling_back(
         workspace,
         _store(ctx),
@@ -451,6 +453,7 @@ def questions_ask(ctx: Context, detach: bool = False) -> int:
         {"answered": bool(reply.strip()), "readable": result.ok and not problems, **ran.chain.fields()},
         token=token,
         earlier=ran.earlier,
+        cast=cast,
     )
     if not result.ok:
         err("the questioner failed: %s" % ((result.stderr or "").strip() or "exit %s" % result.exit_code))
@@ -720,7 +723,8 @@ def design(ctx: Context, detach: bool = False) -> int:
     seat = cast_mod.seats(cast, "design")[0]
     timeout, idle = _deadlines(ctx, MODE_PLAN)
     prompt = architect_prompt(ctx)
-    token = stage_runner.begin(workspace, loaded, "design", {"provider": seat.get("provider")}, timeout)
+    detail = {"provider": seat.get("provider")}
+    token = stage_runner.begin(workspace, loaded, "design", detail, timeout, cast=cast)
     ran = stage_runner.run_seat_falling_back(
         workspace,
         _store(ctx),
@@ -755,6 +759,7 @@ def design(ctx: Context, detach: bool = False) -> int:
         },
         token=token,
         earlier=ran.earlier,
+        cast=cast,
     )
     if not result.ok:
         err("the architect failed: %s" % ((result.stderr or "").strip() or "exit %s" % result.exit_code))
@@ -902,6 +907,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         "design_review",
         {"iteration": iteration, "reviewers": [str(r.get("id")) for r in reviewers]},
         timeout,
+        cast=cast,
     )
     fallbacks = fallback_mod.ReviewerFallbacks(
         workspace,
@@ -922,7 +928,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         on_failure=fallbacks,
     )
     try:
-        runs = stage_runner.run_reviewers(scope, _store(ctx), "design_review", reviewers, options)
+        runs = stage_runner.run_reviewers(scope, _store(ctx), "design_review", reviewers, options, cast=cast)
     except review.ReviewError as exc:
         book.end(token, "failed", {"error": str(exc), "iteration": iteration, "reviewers": []})
         err(str(exc))
@@ -945,6 +951,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
             **fallbacks.fields(),
         },
         token=token,
+        cast=cast,
     )
     for run in runs:
         for warning in run.warnings:
@@ -1191,8 +1198,10 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
     (``pipeline.run_seconds``); times the reviewer
     seats of a review that is not parallel (``review.parallel: false``), or
     the unit batches of an ``implement``; plus ``jobs.DEADLINE_SLACK_SECONDS``.
-    ``test`` is every frozen command's deadline. None when it cannot be told:
-    the job then takes ``jobs.job_deadline``'s bound from its stage.
+    ``test`` is every frozen command's deadline. ``fix`` adds the fix check it
+    ends with (``fix_check.chain_seconds``), and so does a ``test`` that has a
+    pending one to run first. None when it cannot be told: the job then takes
+    ``jobs.job_deadline``'s bound from its stage.
     """
     slack = jobs_mod.DEADLINE_SLACK_SECONDS
     try:
@@ -1200,16 +1209,20 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
             from .stages_build import TEST_TIMEOUT  # lazy: stages_build imports this module
 
             commands = cast_mod.load_test_commands(ctx.workspace, _store(ctx))
-            return float(TEST_TIMEOUT) * max(len(commands), 1) + slack
+            checking = 0.0
+            if fix_check.pending(ctx.workspace) is not None:
+                checking = fix_check.chain_seconds(ctx.loaded, cast_mod.load(ctx.workspace, _store(ctx)))
+            return float(TEST_TIMEOUT) * max(len(commands), 1) + checking + slack
         row = pipeline.by_command(stage)
         if row.cast is None:
             return None
         cast = cast_mod.load(ctx.workspace, _store(ctx))
-        allow = cast_mod.fallback_allow(ctx.loaded)
+        allow = cast_mod.fallback_allow(ctx.loaded, cast_mod.kind_of(cast))
         chains = [
             1 + len(fallback_mod.candidates(seat, allow)) for seat in cast_mod.seats(cast, row.cast)
         ] or [1]
-        if row.cast in cast_mod.PERSPECTIVES and not ctx.loaded.review_settings().get("parallel", True):
+        reviewing = row.cast in cast_mod.perspectives_of(cast)
+        if reviewing and not ctx.loaded.review_settings().get("parallel", True):
             runs = sum(chains)
         else:
             runs = max(chains)
@@ -1218,7 +1231,8 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
         one = pipeline.run_seconds(ctx.loaded, stage)
         if one is None:
             return None
-        return one * pipeline.RUNS_PER_SEAT * runs + slack
+        checking = fix_check.chain_seconds(ctx.loaded, cast) if stage == "fix" else 0.0
+        return one * pipeline.RUNS_PER_SEAT * runs + checking + slack
     except Exception:  # the bound is advice: a job without one takes jobs.job_deadline's
         return None
 

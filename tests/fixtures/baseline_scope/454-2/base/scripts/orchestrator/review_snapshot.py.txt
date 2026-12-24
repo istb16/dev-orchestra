@@ -1,0 +1,41 @@
+from __future__ import annotations
+
+from typing import List, Sequence
+
+from . import workspace as ws
+# @line 266
+def _tracked_diff(
+    workspace: ws.Workspace,
+    root: str,
+    revisions: List[str],
+    strategy: str,
+    head: str,
+    patterns: List[str],
+    include_untracked: bool,
+    previous_tree: str,
+) -> _TrackedDiff:
+    """Diff the tracked change between ``revisions``, less what is withheld or not under review.
+
+    On a git that refuses the exclusions the whole diff is taken instead, and
+    nothing is reported withheld or suppressed: both lists are emptied.
+    """
+    # Which files changed, before asking for the diff itself: the exclusion is
+    # decided from this cheap listing, so the expensive call is made once and
+    # already filtered.
+    tracked, listed_code, listed_err = _numstat(root, revisions, patterns)
+    # A nested repository or worktree nothing ignores is in both trees as a
+    # gitlink, where round 1's untracked pass never listed it: it is no part
+    # of the change, not even a path the risk check reads (#414).
+    nested = _untracked_gitlinks(root, revisions) if previous_tree else set()
+    if nested:
+        tracked = [entry for entry in tracked if entry.get("path") not in nested]
+    return _TrackedDiff(tracked, withheld, suppressed, diff, strategy)
+# @line 996
+def _untracked_gitlinks(root: str, revisions: Sequence[str]) -> "set[str]":
+    """Gitlinks the diff between ``revisions`` changes that the user does not track."""
+    code, raw, _ = ws.git_bytes(["diff", "--raw", "-z", "--no-renames", *revisions, "--"], root)
+    if code != 0:
+        return set()
+    links: "set[str]" = _links_of(raw)
+    known = _listed_paths(root, ["ls-files", "-z"])
+    return links - known

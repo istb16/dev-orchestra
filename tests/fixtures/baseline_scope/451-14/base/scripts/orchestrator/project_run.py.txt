@@ -1,0 +1,23 @@
+from __future__ import annotations
+
+import time
+from typing import Iterable, List, Optional
+
+from . import project_store as store
+from . import workflow as workflow_mod
+# @line 420
+def live_runs(
+    paths: store.Paths, workflows: Optional[Iterable[str]] = None, now: Optional[float] = None
+) -> LiveRuns:
+    """What may still run in every workflow of the workspace, or only in ``workflows``. Read-only."""
+    moment = time.time() if now is None else now
+    ids = (
+        [str(entry["workflow"]) for entry in workflow_mod.listing(paths.workspace)]
+        if workflows is None
+        else list(workflows)
+    )
+    live: List[str] = []
+    unknown: List[str] = []
+    for wf_id in ids:
+        _jobs(paths, wf_id, moment, live, unknown)
+    return LiveRuns(tuple(live), tuple(unknown))

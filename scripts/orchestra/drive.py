@@ -63,7 +63,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
-from . import approval, execution_tree, home_state, ledger, pipeline, stage_gate
+from . import approval, execution_tree, home_state, ledger, pipeline, stage_gate, stop_kinds
 from . import jobs as jobs_mod
 from . import protected as protected_mod
 from . import questions as questions_mod
@@ -170,6 +170,9 @@ LOG = "drive.log"
 #: What a recorded scope stop is said with.
 SCOPE_STOP_NOTE = "a scope stop is recorded (%s): show the human, then stop clear"
 
+#: What a recorded fix stop is said with, here as in every other command.
+FIX_STOP_NOTE = stop_kinds.FIX_STOP_NOTE
+
 #: ``drive status``'s states.
 RUNNING = "running"
 ORPHANED = "orphaned"
@@ -191,6 +194,15 @@ class Stop(NamedTuple):
 
 def stop(code: int, detail: str = "") -> Stop:
     return Stop(EXITS.get(code, "host-step"), code, detail)
+
+
+def fix_stop(state: Mapping[str, Any]) -> Optional[Stop]:
+    """The stop a workflow's ``fix_stop`` is, named by its kind (``stop_kinds.read_fix_stop``)."""
+    found = stop_kinds.read_fix_stop(state)
+    if found is None:
+        return None
+    name = found.kind if found.kind != stop_kinds.UNKNOWN else EXITS[EXIT_SCOPE_STOP]
+    return Stop(name, EXIT_SCOPE_STOP, found.note)
 
 
 class Pick(NamedTuple):
@@ -764,16 +776,22 @@ class Driver:
                 self.job = ""
                 self.write_status(RUNNING)
                 ended = after_step(picked.command, result.exit)
+                if ended is not None and ended.exit == EXIT_SCOPE_STOP:
+                    # A fix stop is said with its kind and its report; a scope stop as it was.
+                    ended = fix_stop(self.workspace.read_state()) or ended
                 if ended is not None:
                     return self._end(ended, seq)
         finally:
             self._beat.set()
 
     def _check(self) -> Optional[Stop]:
-        """Before each step: a recorded scope stop (10), a lock that is no longer this driver's (13)."""
+        """Before each step: a recorded stop (10), a lock that is no longer this driver's (13)."""
         recorded = home_state.read_stop(self.store)
         if recorded is not None:
             return stop(EXIT_SCOPE_STOP, SCOPE_STOP_NOTE % recorded.get("kind"))
+        held = fix_stop(self.workspace.read_state())
+        if held is not None:
+            return held
         if driver_of(_read(self.paths.lock)) != self.driver:
             return stop(EXIT_HOST_STEP, "the drive lock no longer names this driver (%s)" % self.driver)
         return None
@@ -881,7 +899,7 @@ def drive(ctx: Any, run_step: Optional[Callable[[str, Dict[str, Any]], StepResul
 
     Its exit is the stop's (:data:`EXITS`). Refused (2) with no workflow, no
     ``next.json``, a live driver, or an orphan's job that may still run. A
-    recorded scope stop is 10, before any step.
+    recorded scope stop, or this workflow's fix stop, is 10, before any step.
     """
     workspace = ctx.workspace
     if not os.path.isdir(workspace.dir):
@@ -898,6 +916,10 @@ def drive(ctx: Any, run_step: Optional[Callable[[str, Dict[str, Any]], StepResul
     if recorded is not None:
         err(SCOPE_STOP_NOTE % recorded.get("kind"))
         return stage_gate.EXIT_SCOPE_STOP
+    held = fix_stop(workspace.read_state())
+    if held is not None:
+        err(held.detail)
+        return held.exit
     paths = paths_of(store, workspace.workflow)
     try:
         lock = acquire(workspace, paths, workspace.workflow)
@@ -952,6 +974,8 @@ def drive_status(ctx: Any, log_lines: int = 0) -> int:
         err("the 2.0 home cannot be opened")
         return EXIT_REFUSED
     found = read_status(store, ctx.workspace.workflow, log_lines)
+    held = fix_stop(ctx.workspace.read_state())
+    found["fix_stop"] = held.detail if held is not None else None
     if ctx.as_json:
         emit_json(found)
         return 0
@@ -970,6 +994,8 @@ def drive_status(ctx: Any, log_lines: int = 0) -> int:
     ended = status.get("stop") if isinstance(status, dict) else None
     if isinstance(ended, dict) and found["state"] == STOPPED:
         out("  stopped: %s (exit %s) -- %s" % (ended.get("name"), ended.get("exit"), ended.get("detail")))
+    if found["fix_stop"]:
+        out("  %s" % found["fix_stop"])
     for line in found.get("log") or []:
         out("  | %s" % line)
     return 0
