@@ -124,9 +124,13 @@ authors can find it.
   A sweep fails when a perspective was not answered by both vendors, or when a
   workflow's records were edited by hand. What the cross-change round had no
   room for is printed and fails nothing. A task stopped at its fix check counts
-  even when it began before the tag, until `stop clear`. `release fix-check` has another seat check a merged fix, and `release defer
-  --note` releases with a finding open, on the human's words. `triage` takes
-  `pre-existing` on a range or a sweep, with a note.
+  even when it began before the tag, until `stop clear`. `release fix-check` has
+  another seat check a merged fix, and `release defer --note` releases with a
+  finding open, on the human's words; both act on the latest sweep, or with
+  `--since TAG` on that tag's. `triage` takes `pre-existing` on a range or a
+  sweep, with a note. Only your own `review.exclude` keeps a file from these
+  reviews, not the project's, and the sweep and its check name what it kept
+  out.
 
 ## [1.6.0] - 2026-12-08
 

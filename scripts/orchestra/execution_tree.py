@@ -35,6 +35,9 @@ class _StopState:
         #: Set while a CLI is being started and not yet in ``active``.
         self.spawning = False
         self.requested = False
+        #: Set by :func:`interrupt_on_stop`'s handler, before it ends the CLIs, until that block is
+        #: over: the threads of a parallel round start no CLI and make no further attempt meanwhile.
+        self.interrupted = False
         #: Where the handler says which CLI group it could not end: a file beside the
         #: job record, which ``jobs cancel`` reads once the worker has gone. None
         #: outside a worker.
@@ -87,11 +90,19 @@ def interrupt_on_stop() -> Iterator[None]:
     finally:
         for number, handler in previous.items():
             signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        _stop.interrupted = False
+
+
+def interrupted() -> bool:
+    """Whether :func:`interrupt_on_stop`'s handler ran and its block is still being left."""
+    return _stop.interrupted
 
 
 def _interrupt(signum: int, frame: Any) -> None:
     # Once: a second signal must not break the clean-up the first one started.
     signal.signal(signum, signal.SIG_IGN)
+    # First: a run ended below is followed by no other.
+    _stop.interrupted = True
     for proc in _stop.active[:]:
         if proc.returncode is None:
             terminate_tree(proc, _STOP_GRACE_SECONDS)

@@ -68,7 +68,6 @@ from . import jobs as jobs_mod
 from . import protected as protected_mod
 from . import questions as questions_mod
 from . import units as units_mod
-from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out
 
@@ -968,11 +967,11 @@ def read_status(store: home_state.Store, workflow: str, log_lines: int = 0) -> D
     return found
 
 
-def fix_stops(workspace: ws.Workspace) -> List[Dict[str, str]]:
+def fix_stops(workspace: ws.Workspace, store: home_state.Store) -> List[Dict[str, str]]:
     """The workflows of this container stopped at their fix check, as ``{workflow, detail}``."""
     return [
         {"workflow": other.workflow, "detail": stopped.note}
-        for other, stopped in workflow_mod.fix_stopped(workspace)
+        for other, stopped in stage_gate.fix_stopped(workspace, store)
     ]
 
 
@@ -983,10 +982,10 @@ def drive_status(ctx: Any, log_lines: int = 0) -> int:
         err("the 2.0 home cannot be opened")
         return EXIT_REFUSED
     found = read_status(store, ctx.workspace.workflow, log_lines)
-    held = fix_stop(ctx.workspace.read_state())
-    found["fix_stop"] = held.detail if held is not None else None
+    held = stage_gate.recorded_fix_stop(ctx.workspace, store)
+    found["fix_stop"] = held.note if held is not None else None
     # Every workflow's, this one's included: ``release check`` fails on one left open in the range.
-    found["fix_stops"] = fix_stops(ctx.workspace)
+    found["fix_stops"] = fix_stops(ctx.workspace, store)
     if ctx.as_json:
         emit_json(found)
         return 0

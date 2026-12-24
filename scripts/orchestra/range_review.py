@@ -21,17 +21,17 @@ from __future__ import annotations
 
 import contextlib
 import os
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Sequence, Tuple
 
 from . import cast as cast_mod
 from . import context as context_mod
 from . import execution_tree, home_state, interventions, ledger, review, stage_gate, stages_review, worktrees
+from . import fallback as fallback_mod
 from . import review_snapshot as snapshot_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
-from .console import emit_json, err, out
+from .console import emit_json, err, out, plain
 from .stage_context import Context, refuse, store_of
-from .stages_design import record_preflight
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -271,7 +271,7 @@ def open_workflow(
     chunk_ctx = ctx._replace(workspace=workspace)
     interventions.observe_pending(chunk_ctx)
     workspace.record_event("start", "ok", dict(fields, digests=digests, warnings=list(resolution.warnings)))
-    record_preflight(workspace, cast, resolution.replaced)
+    fallback_mod.record_preflight(workspace, cast, resolution.replaced)
     return chunk_ctx, cast
 
 
@@ -303,11 +303,13 @@ def first_round(ctx: Context, cast: Dict[str, Any], meta: Dict[str, Any], root: 
 
 
 def entries_of(ctx: Context, base: str, head: str) -> List[Dict[str, Any]]:
-    """The files the range changed, with those the configuration withholds marked."""
-    exclude = ctx.loaded.review_settings().get("exclude")
-    patterns = list(review.DEFAULT_EXCLUDE if exclude is None else exclude)
+    """The files the range changed, with those the user's own configuration withholds marked.
+
+    The project file's ``review.exclude`` has no say: it may have come with
+    the commits, and would hide them.
+    """
     try:
-        return snapshot_mod.range_entries(ctx.root, base, head, patterns)
+        return snapshot_mod.range_entries(ctx.root, base, head, ctx.loaded.trusted_review_exclude())
     except review.ReviewError as exc:
         raise RangeError(str(exc)) from None
 
@@ -337,17 +339,18 @@ def run(
     root: str,
     command: str,
     conclude: Conclude,
+    bindings: Sequence[Mapping[str, Any]] = (),
 ) -> List[ChunkRun]:
     """Review each of ``chunks`` in the workflow of ``names`` beside it, the reviewers run in ``root``.
 
     ``base`` and ``head`` are commit ids :func:`resolve` gave, ``root`` the
     inert worktree of ``head``. Stops after a chunk that was refused.
+    ``bindings``, one per chunk, go on its ``start`` event: what a sweep binds it to.
     """
-    settings = ctx.loaded.review_settings()
     context_settings = dict(ctx.loaded.context_settings())
     runs: List[ChunkRun] = []
-    for chunk, name in zip(chunks, names, strict=True):
-        fields = {"base": base, "head": head, "module": chunk.module}
+    for chunk, name, bound in zip(chunks, names, bindings or [{}] * len(chunks), strict=True):
+        fields = {"base": base, "head": head, "module": chunk.module, **bound}
         chunk_ctx, cast = open_workflow(ctx, name, resolution, command, fields)
         # On stderr: with --json, stdout is the JSON alone.
         err("%s: %s, %d file(s)" % (name, chunk.module, len(chunk.paths)))
@@ -358,7 +361,7 @@ def run(
                 base,
                 head,
                 chunk.paths,
-                exclude=settings.get("exclude"),
+                exclude=ctx.loaded.trusted_review_exclude(),
                 surrounding=context_mod.surrounding_mode(context_settings.get("surrounding")),
                 scope=scope_request(ctx),
             )
@@ -400,7 +403,7 @@ def review_range(ctx: Context, argument: str, conclude: Conclude) -> int:
         with inert_worktree(ctx.root, store, head) as inert:
             scrubbed = inert.scrubbed
             for path in scrubbed:
-                err("note: %s was left out of the reviewers' worktree" % path)
+                err("note: %s was left out of the reviewers' worktree" % plain(path))
             runs = run(ctx, base, head, chunks, names, resolution, inert.path, "review range", conclude)
     except RangeError as exc:
         for line in str(exc).splitlines():

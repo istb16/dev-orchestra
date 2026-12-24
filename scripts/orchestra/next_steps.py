@@ -45,6 +45,10 @@ EXIT_SCOPE_STOP = 10
 #: The ``questions *`` commands, as one row.
 QUESTIONS = ("questions ask", "questions record", "questions answer")
 
+#: The argument that says which sweep ``release fix-check`` and ``defer`` act on. Shown in a proposal
+#: and never compared: the command is held against the ``next.json`` of the workflow it selected.
+SINCE = "since"
+
 
 class InvocationLike(Protocol):
     """What :func:`matches` reads of an invocation (``interventions.Invocation``)."""
@@ -125,10 +129,12 @@ def _after_range(found: Mapping[str, Any]) -> List[Dict[str, Any]]:
     if unsettled:
         return [entry("triage", ids=unsettled)]
     steps: List[Dict[str, Any]] = []
+    # The tag of a sweep that is not the latest: the commands take the latest one's findings without it.
+    since = {SINCE: found[SINCE]} if found.get(SINCE) else {}
     if _ids(found, "fixable"):
-        steps.append(entry("release fix-check", ids=_ids(found, "fixable")))
+        steps.append(entry("release fix-check", ids=_ids(found, "fixable"), **since))
     if _ids(found, "deferrable"):
-        steps.append(entry("release defer", gate=True, ids=_ids(found, "deferrable")))
+        steps.append(entry("release defer", gate=True, ids=_ids(found, "deferrable"), **since))
     return steps
 
 
@@ -201,7 +207,7 @@ def entry_matches(allowed: Mapping[str, Any], invocation: InvocationLike) -> boo
     found = allowed.get("args")
     wanted: Mapping[str, Any] = found if isinstance(found, Mapping) else {}
     given = invocation.args or {}
-    for key in set(given) | set(wanted):
+    for key in (set(given) | set(wanted)) - {SINCE}:
         value, limit = given.get(key), wanted.get(key)
         if isinstance(value, (list, tuple)) or isinstance(limit, (list, tuple)):
             items = list(value) if isinstance(value, (list, tuple)) else ([] if _unset(value) else [value])

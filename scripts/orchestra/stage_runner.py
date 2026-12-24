@@ -58,6 +58,7 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Seq
 from . import cast as cast_mod
 from . import (
     changeset,
+    execution_tree,
     home_state,
     interventions,
     pipeline,
@@ -194,6 +195,9 @@ def run_seat_falling_back(
         except (ModelResolutionError, UnknownProviderError) as exc:
             result = _missing(str(exc))
         found = fallback_mod.classify(str(current.get("provider")), result, unreadable)
+        if execution_tree.interrupted():
+            # It was ended, it did not fail: no run follows it.
+            return SeatRun(current, result, found, chain, tuple(earlier))
         action = chain.ran(found, fallback_mod.error_of(result.stderr, result.stdout, result.exit_code))
         if action in (fallback_mod.DONE, fallback_mod.FAIL, fallback_mod.BLOCKED_DIRTY):
             return SeatRun(current, result, found, chain, tuple(earlier))

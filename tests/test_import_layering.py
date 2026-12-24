@@ -115,6 +115,7 @@ _ALLOWED = {
     ("commands.py", "_review", ".stages_review"),
     # Only ``review range`` and ``release`` load the range engine, and only a
     # triaged finding of a sweep changes its ``sweep.json`` (T5).
+    ("commands.py", "_review", ".sweep_file"),
     ("commands.py", "_review", ".release"),
     ("commands.py", "_range_or_release", ".interventions"),
     ("commands.py", "_range_or_release", ".range_review"),

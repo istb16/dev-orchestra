@@ -77,9 +77,9 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `stop clear --note 'WORDS'` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
 | `review range A..B` | 0, 1, 2, 3, 10 | One review of commits already made; needs no `start`. 0: `triage` each finding in the workflow it prints; nothing follows triage there. 1: every reviewer of a part failed; report. |
 | `release sweep --since TAG [--name NAME]` | 0, 1, 2, 3, 10 | Rule (m). It prints how many runs it makes first, and has no cost cap: ask the human before you start it. 0: `triage` every finding, then `release check`. 2 with one vendor available: it needs two; report. |
-| `release check [COMMIT] [--since TAG]` | 0, 2, 9, 10 | Read-only. 9 as `missing` or `stale`: sweep (again); `partial` or `failed`: report; `untriaged`: triage; `open-blocking`: rule (m); `open-fix-check`: rule (d) for the workflow it names. Show the human a note of what the cross-change round did not see. |
-| `release fix-check COMMIT --finding CHUNK/ID…` | 0, 1, 2, 3, 10 | Once the fix of an accepted finding is merged: another seat checks that commit. 0: read its answers, then `release check`. 1: every run failed; report. |
-| `release defer CHUNK/ID… --note 'WORDS'` | 0, 2, 10 | Rule (m). |
+| `release check [COMMIT] [--since TAG]` | 0, 2, 9, 10 | Read-only. 9 as `missing` or `stale`: sweep (again); `partial` or `failed`: report; `untriaged`: triage; `open-blocking`: rule (m); `open-fix-check`: rule (d) for the workflow it names. Show the human its notes: what the cross-change round did not see, and what was withheld. |
+| `release fix-check COMMIT --finding CHUNK/ID… [--since TAG]` | 0, 1, 2, 3, 10 | Once the fix of an accepted finding is merged: another seat checks that commit. 0: read its answers, then `release check`. 1: every run failed; report. |
+| `release defer CHUNK/ID… --note 'WORDS' [--since TAG]` | 0, 2, 10 | Rule (m). |
 | `drive` | 0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14 | Rule (i). 0: accepted; report. 1, 3, 5, 6, 7, 10: as that stage's exit. 2: another driver, or its job, still runs; read the reason. 11: triage, then `drive`. 12: ask the human whether to accept. 13: run the step it names yourself, then `drive`. 14: rule (g). |
 | `drive status [--log N]` | 0, 2 | Read-only, a stop included: the step, its job, the last stop. |
 | `jobs wait ID… [--timeout S]` | the stage's own; 0, 1, 2, 4 | Rule (i). 4: wait again. Any other exit means what it means for the stage. |

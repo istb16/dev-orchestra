@@ -350,6 +350,25 @@ def record(
     )
 
 
+def record_preflight(
+    workspace: ws.Workspace, cast: Dict[str, Any], replaced: Sequence[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """One ``fallbacks.jsonl`` line (phase ``preflight``, 0 attempts) per seat ``start`` gave another
+    provider than the configured one, which was unavailable (``Resolution.replaced``); the entries."""
+    found = list(replaced)
+    for entry in found:
+        left = dict(entry["from"], name=entry["seat"])
+        record(
+            workspace,
+            cast,
+            entry["stage"],
+            Switch(left, dict(entry["to"]), entry["failure_class"], 0, entry["error"]),
+            sent=sent("", scope=False, history=False),
+            phase="preflight",
+        )
+    return found
+
+
 class ReviewerFallbacks:
     """``review_fanout.FanoutOptions.on_failure`` for a reviewing stage: one :class:`Chain` per reviewer.
 

@@ -956,10 +956,12 @@ class TestTheEdges(MetricsCase):
         shapes = {
             "not-json": "{",
             "a-list": "[1]",
-            "no-count": {"release": "v1"},
-            "text-count": {"release": "v1", "real_bugs": "3"},
-            "bool-count": {"release": "v1", "real_bugs": True},
-            "float-count": {"release": "v1", "real_bugs": 2.5},
+            "no-count": {"schema": 1, "release": "no-count"},
+            "text-count": {"schema": 1, "release": "text-count", "real_bugs": "3"},
+            "bool-count": {"schema": 1, "release": "bool-count", "real_bugs": True},
+            "float-count": {"schema": 1, "release": "float-count", "real_bugs": 2.5},
+            "no-schema": {"release": "no-schema", "real_bugs": 3},
+            "renamed": {"schema": 1, "release": "v1", "real_bugs": 3},
         }
         for name, content in shapes.items():
             directory = os.path.join(container, "releases", name)
@@ -975,12 +977,13 @@ class TestTheEdges(MetricsCase):
         self.assertEqual(found["releases"], [])
         self.assertIn("no sweep.json holds a real_bugs count", found["reason"])
 
-    def test_real_bugs_lists_every_release_and_names_one_without_a_release_key_by_its_folder(self):
+    def test_real_bugs_lists_every_release_the_other_commands_read(self):
         container = os.path.join(self.project, "work")
         sweeps = {
-            "v1": {"release": "v1.0.0", "real_bugs": 5, "cost_usd": 18.42},
-            "v2": {"real_bugs": 0},
-            "bad": {"real_bugs": "x"},
+            "v1": {"schema": 1, "release": "v1", "real_bugs": 5, "cost_usd": 18.42},
+            "v2": {"schema": 1, "release": "v2", "real_bugs": 0},
+            "bad": {"schema": 1, "release": "bad", "real_bugs": "x"},
+            "unnamed": {"schema": 1, "real_bugs": 7},
         }
         for folder, content in sweeps.items():
             os.makedirs(os.path.join(container, "releases", folder))
@@ -990,7 +993,7 @@ class TestTheEdges(MetricsCase):
         self.assertEqual(
             found["releases"],
             [
-                {"release": "v1.0.0", "real_bugs": 5, "cost_usd": 18.42},
+                {"release": "v1", "real_bugs": 5, "cost_usd": 18.42},
                 {"release": "v2", "real_bugs": 0, "cost_usd": None},
             ],
         )
@@ -1111,7 +1114,7 @@ class TestTheCommand(CliCase):
         self.start()
         path = os.path.join(self.project, ".ai", "releases", "v2.0.0", "sweep.json")
         os.makedirs(os.path.dirname(path))
-        ws.write_json(path, {"release": "v2.0.0", "real_bugs": 3, "cost_usd": 18.42})
+        ws.write_json(path, {"schema": 1, "release": "v2.0.0", "real_bugs": 3, "cost_usd": 18.42})
         bugs = self.metrics_json()["real_bugs"]
         releases = [{"release": "v2.0.0", "real_bugs": 3, "cost_usd": 18.42}]
         self.assertEqual(bugs, {"status": "measured", "reason": None, "releases": releases})
@@ -1200,11 +1203,11 @@ class TestTheCommand(CliCase):
         self.start()
         path = os.path.join(self.project, ".ai", "releases", "v2.0.0", "sweep.json")
         os.makedirs(os.path.dirname(path))
-        ws.write_json(path, {"release": "v9\x1b[2J", "real_bugs": 3})
+        ws.write_json(path, {"schema": 1, "release": "v9\x1b[2J", "real_bugs": 3})
         out = run_cli("report", "metrics")[1]
         self.assertNotIn("\x1b", out)
-        self.assertIn("3 in v2.0.0", out)
-        self.assertEqual(self.metrics_json()["real_bugs"]["releases"][0]["release"], "v2.0.0")
+        self.assertIn("no sweep.json holds a real_bugs count", out)
+        self.assertEqual(self.metrics_json()["real_bugs"]["releases"], [])
 
 
 FINDING = {"id": "F1", "key": "k", "severity": "medium", "title": "subtracts"}

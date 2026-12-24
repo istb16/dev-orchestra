@@ -42,7 +42,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import re
 from datetime import timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -57,6 +56,7 @@ from . import (
     review_consolidation,
     review_tests,
     scorecard_render,
+    sweep_file,
 )
 from . import scorecard as scorecard_mod
 from . import status as status_mod
@@ -105,9 +105,6 @@ CARRIER_LIMIT_NO_PATHS = 50
 
 #: ``cost_label`` of a task with no design run recorded: left out of the comparison.
 NO_DESIGN_RUN = "no-design-run"
-
-#: A release's name as a sweep file may give it.
-_RELEASE_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 
 #: The run-log stages a run of a seat ends with; the reviewing ones hold a round.
 RUN_STAGES: Tuple[str, ...] = tuple(pipeline.CAST_EVENTS.values())
@@ -797,37 +794,29 @@ def real_bugs(container: str, root: str) -> Dict[str, Any]:
     ``root`` is the repository's, which the reason names the container
     relative to.
     """
-    directory = os.path.join(container, "releases")
-    paths: List[str] = []
-    if os.path.isdir(directory):
-        for name in sorted(os.listdir(directory)):
-            path = os.path.join(directory, name, "sweep.json")
-            if os.path.isfile(path):
-                paths.append(path)
-    if not paths:
+    releases = [
+        {
+            "release": data["release"],
+            "real_bugs": data["real_bugs"],
+            "cost_usd": data.get("cost_usd") if ws.is_number(data.get("cost_usd")) else None,
+        }
+        for data in sweep_file.sweeps(container)
+        if ws.is_int(data.get("real_bugs"))
+    ]
+    if releases:
+        return {"status": "measured", "reason": None, "releases": releases}
+    try:
+        names = os.listdir(sweep_file.releases_dir(container))
+    except OSError:
+        names = []
+    if not any(os.path.isfile(sweep_file.sweep_path(container, name)) for name in names):
         try:
             shown_container = os.path.relpath(container, root)
         except ValueError:  # another drive
             shown_container = container
         where = os.path.join(shown_container, "releases", "*", "sweep.json")
         return {"status": "not-measured", "reason": "no %s (T5)" % where.replace(os.sep, "/"), "releases": []}
-    releases: List[Dict[str, Any]] = []
-    for path in paths:
-        data = ws.read_json(path, None)
-        if isinstance(data, dict) and ws.is_int(data.get("real_bugs")):
-            name, cost = data.get("release"), data.get("cost_usd")
-            releases.append(
-                {
-                    "release": name
-                    if isinstance(name, str) and _RELEASE_NAME.match(name)
-                    else os.path.basename(os.path.dirname(path)),
-                    "real_bugs": data["real_bugs"],
-                    "cost_usd": cost if ws.is_number(cost) else None,
-                }
-            )
-    if not releases:
-        return {"status": "not-measured", "reason": "no sweep.json holds a real_bugs count", "releases": []}
-    return {"status": "measured", "reason": None, "releases": releases}
+    return {"status": "not-measured", "reason": "no sweep.json holds a real_bugs count", "releases": []}
 
 
 # --------------------------------------------------------------------------- the report

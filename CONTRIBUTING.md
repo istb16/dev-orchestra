@@ -92,22 +92,25 @@ than in this one:
 - `review range A..B` reviews commits already made, with no `start`. The
   reviewers run in a worktree at `B`, made with no filter, hook or external
   diff and with agent configuration, CI files and links that lead out removed;
-  the configuration, instructions and cast come from your tree. A range too
-  large for one round becomes one workflow per part (`-c01`, `-c02`, ...). The
-  worktree goes when the command ends; one left by a killed run is listed by
-  `doctor` and removed by the next range review.
+  the configuration, instructions and cast come from your tree, but of
+  `review.exclude` only the global one withholds a file. A range too large for
+  one round becomes one workflow per part (`-c01`, `-c02`, ...). The worktree
+  goes when the command ends; one left by a killed run is listed by `doctor`
+  and removed by the next range review.
 - `release sweep --since TAG` needs two available vendors and has no cost cap:
   read the run count it prints first. Triage its findings in the workflows it
   names, then `release check [COMMIT]`: 0, or 9 and the step that fails (10
   under a recorded scope stop). Each perspective needs an answer from two
   vendors, and every workflow's records must verify, so do not edit them by
-  hand. A note says how much the cross-change round did not see: look at that
-  part yourself. A task stopped at its fix check fails the last step, also one
-  begun before the tag; clear a stale one with `stop clear`. A
-  finding is `c01/F3` to `release fix-check COMMIT --finding` (a merged fix,
-  checked by another seat) and to `release defer --note` (your decision to
-  release with it open). `.ai/releases/<name>/sweep.json` is written for
-  `report metrics`; `release check` reads the workflows' own records instead.
+  hand: a report edited once fails the check until a new sweep. A note says how
+  much the cross-change round did not see, another what your `review.exclude`
+  withheld: look at that part yourself. A task stopped at its fix check fails
+  the last step, also one begun before the tag; clear a stale one with `stop
+  clear`. A finding is `c01/F3` to `release fix-check COMMIT --finding` (a
+  merged fix, checked by another seat) and to `release defer --note` (your
+  decision to release with it open); both take `--since TAG` for a sweep that
+  is not the latest. `.ai/releases/<name>/sweep.json` is written for `report
+  metrics`; `release check` reads the workflows' own records instead.
 - A run that fails for want of a login, a CLI or quota is handed to the seat's
   next `fallback[]` in `cast.json` (a reading run also after a second timeout,
   stall, crash or unreadable reply); each hand-over is a line of

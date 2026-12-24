@@ -14,17 +14,26 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 from unittest import mock
 
 from helpers import REPO_ROOT, CliCase, git_shim, run_cli
-from test_fallback import OTHER, install_othermock
+from test_fallback import OTHER, install_othermock, script
 
 from orchestra import cast as cast_mod
 from orchestra import config as config_mod
-from orchestra import home_state, range_review, worktrees
+from orchestra import (
+    execution,
+    execution_tree,
+    home_state,
+    range_review,
+    review_snapshot,
+    stages_review,
+    worktrees,
+)
 from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
 from orchestra.providers import mock as mock_module
@@ -230,6 +239,15 @@ class Trust(RangeCase):
         self.assertEqual(cast_mod.kind_of(cast), "range")
         self.assert_removed(head)
 
+    def test_a_path_only_the_project_excludes_is_reviewed(self):
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  exclude:\n    - lib.py\n")
+        prompts: List[str] = []
+        with self.looking(lambda _cwd, prompt: prompts.append(prompt)):
+            self.range()
+        self.assertTrue(prompts)
+        for prompt in prompts:
+            self.assertIn("+    return []", prompt)
+
 
 class Inert(RangeCase):
     """Criterion 4, and what is taken out of the worktree."""
@@ -295,6 +313,8 @@ class Inert(RangeCase):
             "docs/AGENTS.override.md",
             ".agents/plugins.json",
             "pkg/.agents/skills/theirs/SKILL.md",
+            ".gitlab-ci.yml",
+            "pkg/Jenkinsfile",
         )
         # Named as an agent's settings are, and in no agent's directory: the change under review.
         ordinary = ("app/config.toml", "src/settings.json", "pkg/deep/code.py")
@@ -319,9 +339,38 @@ class Inert(RangeCase):
         for paths in listed:
             for name in ordinary:
                 self.assertIn(name, paths)
-            gone = (".claude", ".husky", ".github", ".cursor", ".agents", "AGENTS.md", "AGENTS.override.md")
+            gone = (
+                ".claude",
+                ".husky",
+                ".github",
+                ".cursor",
+                ".agents",
+                "AGENTS.md",
+                "AGENTS.override.md",
+                ".gitlab-ci.yml",
+                "Jenkinsfile",
+            )
             for name in gone:
                 self.assertEqual([path for path in paths if path.split("/")[-1] == name], [], name)
+
+    def test_a_name_with_a_control_character_is_not_echoed(self):
+        listing = b"100644 blob %s\tsub\x1b[2J/AGENTS.md\0" % (b"a" * 40)
+        with (
+            mock.patch.object(ws, "git_bytes", return_value=(0, listing, "")),
+            mock.patch.object(ws, "linked_on_path", return_value=True),
+            self.assertRaises(worktrees.WorktreeError) as caught,
+        ):
+            worktrees._scrub(self.project, self.project, self.head)
+        self.assertNotIn("\x1b", str(caught.exception))
+        self.assertIn("sub\\x1b[2J/AGENTS.md", str(caught.exception))
+
+    @unittest.skipUnless(os.name == "posix", "Windows has no file name with a control character")
+    def test_a_scrubbed_name_with_a_control_character_is_not_echoed(self):
+        self.save({"sub\x1b[2J/AGENTS.md": "steer\n"}, "a name that clears the screen")
+        code, out, err = run_cli("review", "range", "v1..HEAD")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("\x1b", out + err)
+        self.assertIn("sub\\x1b[2J/AGENTS.md was left out", err)
 
     @unittest.skipUnless(os.name == "posix", "git makes no symlink on Windows by default")
     def test_escaping_symlink_removed(self):
@@ -345,6 +394,68 @@ class Inert(RangeCase):
 
 
 class Cleanup(RangeCase):
+    @contextlib.contextmanager
+    def failing_in_parallel(self) -> Iterator[None]:
+        """The reviewers run beside one another, and every run fails in a way that is tried again."""
+        script(self, {"mock": ["crash"] * 50, OTHER: ["crash"] * 50})
+        settings = config_mod.LoadedConfig.review_settings
+
+        def parallel(loaded: config_mod.LoadedConfig) -> Dict[str, Any]:
+            return dict(settings(loaded), parallel=True)
+
+        with mock.patch.object(config_mod.LoadedConfig, "review_settings", parallel):
+            yield
+
+    def seats(self) -> int:
+        """How many reviewers the one workflow made has."""
+        (name,) = workflow_mod.names(self.container())
+        return len(cast_mod.seats(cast_mod.load(self.made(name), self.store()), "review"))
+
+    def test_no_run_follows_an_interrupt(self):
+        started: List[str] = []
+
+        def look(_cwd: str, prompt: str) -> None:
+            started.append(prompt)
+            execution_tree._stop.interrupted = True  # as the handler does, before it ends the CLIs
+
+        with self.failing_in_parallel(), self.looking(look):
+            self.range(expected=1)
+        self.assertTrue(started)
+        self.assertLessEqual(len(started), self.seats())
+        self.assertIs(execution_tree.interrupted(), False)
+        self.assert_removed(self.head)
+
+    @unittest.skipUnless(os.name == "posix", "SIGTERM ends a Windows process with no handler run")
+    def test_a_parallel_round_ended_by_a_signal_starts_nothing_more(self):
+        started: List[str] = []
+
+        def look(cwd: str, prompt: str) -> None:
+            started.append(prompt)
+            # Stands for the CLI, which the mock starts none of: the handler ends it.
+            execution.execute(
+                [sys.executable, "-c", "import time; time.sleep(%d)" % DEADLINE], cwd=cwd, timeout=DEADLINE
+            )
+
+        def send() -> None:
+            limit = time.monotonic() + DEADLINE / 2
+            while len(execution_tree._stop.active) < 2 and time.monotonic() < limit:
+                time.sleep(0.05)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        # Should the round end before the signal, it must not end the tests.
+        previous = signal.signal(signal.SIGTERM, lambda *_args: None)
+        self.addCleanup(signal.signal, signal.SIGTERM, previous)
+        sender = threading.Thread(target=send, daemon=True)
+        begun = time.monotonic()
+        with self.failing_in_parallel(), self.looking(look):
+            sender.start()
+            with self.assertRaises(KeyboardInterrupt):
+                run_cli("review", "range", "v1..HEAD")
+        sender.join(timeout=DEADLINE)
+        self.assertLess(time.monotonic() - begun, DEADLINE)
+        self.assertLessEqual(len(started), self.seats())
+        self.assert_removed(self.head)
+
     def test_failure_and_interrupt_remove_worktree(self):
         with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
             self.range(expected=1)
@@ -468,6 +579,51 @@ class Chunks(RangeCase):
         (chunk,) = self.range("HEAD~1..HEAD")["chunks"]
         report = ws.read_json(self.made(chunk["workflow"]).consolidated_json_path, {}) or {}
         self.assertEqual({run["status"] for run in report["reviewers"]}, {"partial"})
+
+    def test_an_oversized_file_is_handed_over_inside_the_worktree(self):
+        """The commit has the directory's name already, and keeps what is in it."""
+        taken = "%s/theirs.txt" % stages_review.HANDED_DIR
+        self.save({taken: "theirs\n"}, "a name we would take")
+        self.save({"a/x.py": self.LINES}, "one large file")
+        self.limit(1000)
+        held: Dict[str, List[bytes]] = {"review-target.diff": [], "review-scope.json": []}
+
+        def look(cwd: str, prompt: str) -> None:
+            for path in filter(os.path.isabs, prompt.split()):
+                name = os.path.basename(path)
+                if name in held:
+                    self.assertEqual(
+                        os.path.commonpath([os.path.realpath(cwd), os.path.realpath(path)]),
+                        os.path.realpath(cwd),
+                    )
+                    with open(path, "rb") as handle:
+                        held[name].append(handle.read())
+            with open(os.path.join(cwd, taken), "rb") as handle:
+                self.assertEqual(handle.read().strip(), b"theirs")
+            self.assertEqual(os.listdir(os.path.join(cwd, stages_review.HANDED_DIR)), ["theirs.txt"])
+
+        with self.looking(look):
+            (chunk,) = self.range("HEAD~1..HEAD")["chunks"]
+        workspace = self.made(chunk["workflow"])
+        for path, copies in (
+            (workspace.snapshot_path, held["review-target.diff"]),
+            (workspace.scope_path, held["review-scope.json"]),
+        ):
+            with self.subTest(path=os.path.basename(path)):
+                with open(path, "rb") as handle:
+                    self.assertEqual(set(copies), {handle.read()})
+        self.assert_removed(self.sha("HEAD"))
+
+    def test_a_long_list_of_paths_is_diffed_in_parts(self):
+        """Each file's hunk once, however many calls it takes."""
+        names = ("a.py", "b.py", "c.py")
+        self.save(dict.fromkeys(names, "X = 1\n"), "three files")
+        with mock.patch.object(review_snapshot, "_PATHS_BUDGET", 1):
+            (chunk,) = self.range("HEAD~1..HEAD")["chunks"]
+        diff = ws.read_text(self.made(chunk["workflow"]).snapshot_path)
+        for name in names:
+            self.assertEqual(diff.count("diff --git a/%s b/%s" % (name, name)), 1, name)
+        self.assertEqual(diff.count("+X = 1"), 3)
 
     def test_plan_chunks(self):
         """Second-level split, then file by file; the withheld files go with the first chunk."""

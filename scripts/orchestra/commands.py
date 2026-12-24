@@ -257,11 +257,13 @@ def build_parser() -> argparse.ArgumentParser:
     rl_defer = _sub(rl_sub, "defer", "release with a finding open, on the human's say-so")
     rl_defer.add_argument("ids", nargs="+", metavar="CHUNK/ID")
     rl_defer.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
+    rl_defer.add_argument("--since", default=None, metavar="TAG", help="the sweep since TAG, not the latest")
     rl_fix = _sub(rl_sub, "fix-check", "whether a merged commit fixes what the sweep found")
     rl_fix.add_argument("commit", metavar="COMMIT")
     rl_fix.add_argument(
         "--finding", dest="ids", nargs="+", action="extend", required=True, metavar="CHUNK/ID"
     )
+    rl_fix.add_argument("--since", default=None, metavar="TAG", help="the sweep since TAG, not the latest")
 
     fix = _sub(commands, "fix", "run the fixer seat on the accepted findings, in a worktree of its own")
     fix.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
@@ -669,10 +671,14 @@ def _review(ctx: Any, args: argparse.Namespace) -> int:
         return EXIT_REFUSED
     code = stages_review.triage(ctx, args.ids, args.status, note, args.scope or [], args.not_ or [])
     if code == EXIT_OK:
-        # lazy: a triaged finding of a sweep changes its sweep.json
-        from . import release
+        # lazy: only a triage looks for a sweep that lists the workflow
+        from . import sweep_file
 
-        release.after_triage(ctx)
+        if sweep_file.sweep_of(ctx.workspace.container, ctx.workspace.workflow) is not None:
+            # lazy: a triaged finding of a sweep changes its sweep.json
+            from . import release
+
+            release.after_triage(ctx)
     return code
 
 
@@ -696,8 +702,8 @@ def _range_or_release(ctx: Any, args: argparse.Namespace) -> int:
     if args.release_command == "check":
         return release.check(ctx, args.candidate, args.since)
     if args.release_command == "defer":
-        return release.defer(ctx, args.ids, args.note, conclude)
-    return release.fix_check_commit(ctx, args.commit, args.ids, conclude)
+        return release.defer(ctx, args.ids, args.note, conclude, since=args.since)
+    return release.fix_check_commit(ctx, args.commit, args.ids, conclude, args.since)
 
 
 def _intervene(ctx: Any, args: argparse.Namespace) -> int:

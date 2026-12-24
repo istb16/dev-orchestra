@@ -1,20 +1,26 @@
 """``.ai/releases/<NAME>/sweep.json``: where it is, which sweep is the latest, and a finding's key.
 
-A leaf under ``release``, which writes the file, and ``status``, which
-proposes the release commands of the latest sweep's findings without loading
-the range engine.
+A leaf under ``release``, which writes the file, ``status``, which proposes
+the release commands of a sweep's findings without loading the range engine,
+and ``metrics``. Which sweep a command means is :func:`sweep_of`'s alone to say.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import workspace as ws
+from .review_common import OUTSIDE_RANGE
 
 SCHEMA = 1
 FILE = "sweep.json"
+
+#: The severities of a finding that holds a release until it is fixed or deferred.
+BLOCKING = ("critical", "high")
+#: The triages such a finding may be deferred under.
+DEFERRABLE = ("accepted", OUTSIDE_RANGE, "rejected")
 
 #: The cross-change round's chunk id.
 CROSS = "x"
@@ -55,10 +61,14 @@ def sweeps(container: str) -> List[Dict[str, Any]]:
     return sorted(found, key=lambda data: str(data.get("generated_at") or ""))
 
 
-def sweep_of(container: str, workflow: str) -> Optional[Dict[str, Any]]:
-    """The latest sweep ``workflow`` is a chunk of."""
+def sweep_of(
+    container: str, workflow: Optional[str] = None, base: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """The latest sweep: of those that list ``workflow``, or that start at commit ``base``, when given."""
     for data in reversed(sweeps(container)):
-        if chunk_of(data, workflow) is not None:
+        if workflow is not None and chunk_of(data, workflow) is None:
+            continue
+        if base is None or data.get("base_sha") == base:
             return data
     return None
 
@@ -71,7 +81,23 @@ def chunk_of(data: Dict[str, Any], workflow: str) -> Optional[str]:
     return None
 
 
-def latest_chunk(container: str, workflow: str) -> Optional[str]:
-    """:func:`chunk_of` in the latest sweep: the only one ``release defer`` and ``fix-check`` act on."""
-    held = sweeps(container)
-    return chunk_of(held[-1], workflow) if held else None
+def addressed(container: str, workflow: str) -> Optional[Tuple[str, str]]:
+    """How ``release defer`` and ``fix-check`` reach ``workflow``: its chunk id, and their ``--since``.
+
+    "" for a workflow of the latest sweep, which they take with no ``--since``.
+    None when they cannot reach it: a newer sweep starts at the same commit.
+    """
+    own = sweep_of(container, workflow)
+    if own is None:
+        return None
+    chunk = str(chunk_of(own, workflow))
+
+    def is_own(found: Optional[Dict[str, Any]]) -> bool:
+        return found is not None and found.get("release") == own.get("release")
+
+    if is_own(sweep_of(container)):
+        return chunk, ""
+    since = own.get("since")
+    if not isinstance(since, str) or not since:
+        return None
+    return (chunk, since) if is_own(sweep_of(container, base=str(own.get("base_sha")))) else None

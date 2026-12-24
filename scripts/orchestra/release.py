@@ -24,7 +24,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import cast as cast_mod
 from . import (
@@ -43,13 +43,23 @@ from . import (
 from . import review_snapshot as snapshot_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
-from .console import emit_json, err, out
+from .console import emit_json, err, out, plain
 from .pipeline import SWEEP, SWEEP_CROSS
 from .range_review import Conclude, RangeError, is_ancestor, resolve_commit
 from .review_common import OUTSIDE_RANGE
 from .review_fanout import fenced
 from .stage_context import Context, redaction_refused, refuse, store_of
-from .sweep_file import CROSS, KEY_RE, SCHEMA, chunk_of, finding_key, sweep_of, sweep_path, sweeps
+from .sweep_file import (
+    BLOCKING,
+    CROSS,
+    DEFERRABLE,
+    KEY_RE,
+    SCHEMA,
+    chunk_of,
+    finding_key,
+    sweep_of,
+    sweep_path,
+)
 from .sweep_file import dicts as _dicts
 
 EXIT_OK = 0
@@ -60,12 +70,10 @@ EXIT_NOT_READY = pipeline.EXIT_NOT_READY
 #: The module the cross-change round is shown under.
 CROSS_MODULE = "(cross-change)"
 
-BLOCKING = ("critical", "high")
-#: The triages a blocking finding may be deferred under.
-DEFERRABLE = ("accepted", OUTSIDE_RANGE, "rejected")
-
 #: The files of one pull request the inventory names.
 MAX_PR_FILES = 20
+#: The withheld files a line of output names; ``--json`` has them all.
+MAX_WITHHELD = 20
 
 _PR_RE = re.compile(r"#(\d+)")
 _LINE_RE = re.compile(r"\d+")
@@ -409,7 +417,31 @@ def _cut_line(cut: Any) -> str:
     return "the cross-change round did not see %d contract(s) and %d pull request(s)" % (contracts, prs)
 
 
+def _withheld(metas: Sequence[Mapping[str, Any]]) -> List[str]:
+    """The files the user's own ``review.exclude`` kept from the reviewers of these snapshots."""
+    found = {
+        "%s (%s)" % (plain(str(entry.get("path"))), plain(str(entry["pattern"])))
+        for meta in metas
+        for entry in _dicts(meta.get("withheld"))
+        if entry.get("pattern")
+    }
+    return sorted(found)
+
+
+def _withheld_line(withheld: Sequence[str]) -> str:
+    """:func:`_withheld` as one line; "" for none."""
+    if not withheld:
+        return ""
+    more = " and %d more" % (len(withheld) - MAX_WITHHELD) if len(withheld) > MAX_WITHHELD else ""
+    return "not reviewed, withheld by your review.exclude: %s%s" % (", ".join(withheld[:MAX_WITHHELD]), more)
+
+
 # --------------------------------------------------------------------------- release sweep
+
+
+def _binding(chunk: str, release: str, head: str) -> Dict[str, str]:
+    """What a sweep's workflow says of itself on its ``start`` event: ``release check`` reads it there."""
+    return {"chunk": chunk, "release": release, "sweep_head": head}
 
 
 def _release_name(since: str, given: Optional[str]) -> str:
@@ -474,7 +506,16 @@ def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) ->
     }
     with range_review.inert_worktree(root, store, head) as inert:
         runs = range_review.run(
-            ctx, base, head, chunks, names[:-1], seated, inert.path, "release sweep", conclude
+            ctx,
+            base,
+            head,
+            chunks,
+            names[:-1],
+            seated,
+            inert.path,
+            "release sweep",
+            conclude,
+            [_binding(chunk, release, head) for chunk in ids],
         )
         for chunk_id, done in zip(ids, runs, strict=False):
             data["chunks"].append(
@@ -509,6 +550,7 @@ def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) ->
             code = range_review.exit_of([*runs, crossed_run])
     if code == stage_gate.EXIT_SCOPE_STOP:
         return code  # no git after a scope stop, and the mirrors ask it for the blame hints
+    data["withheld"] = _withheld([done.ctx.workspace.read_snapshot_meta() for done in runs])
     data = refresh(ctx, data)
     if ctx.as_json:
         emit_json(data)
@@ -518,6 +560,8 @@ def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) ->
         out("  %-4s %-14s %s (%s)" % (chunk["id"], chunk["coverage"], chunk["workflow"], chunk["module"]))
         if _cut_line(chunk.get("cut")):
             out("       %s" % _cut_line(chunk["cut"]))
+    if data["withheld"]:
+        out("  %s" % _withheld_line(data["withheld"]))
     for line in _hint_lines(data["findings"]):
         out(line)
     out("%s" % ctx.workspace.relative(sweep_path(ctx.workspace.container, release)))
@@ -541,7 +585,8 @@ def _cross(
         scope = ws.read_json(done.ctx.workspace.scope_path, {})
         scopes.append((chunk_id, done.chunk.paths, scope if isinstance(scope, dict) else {}))
     text, cut = inventory(data["prs"], scopes, range_review.chunk_limit(ctx))
-    fields = {"base": base, "head": head, "module": CROSS_MODULE}
+    bound = _binding(CROSS, str(data["release"]), head)
+    fields = {"base": base, "head": head, "module": CROSS_MODULE, **bound}
     crossed, cast = range_review.open_workflow(ctx, name, resolution, "release sweep", fields)
     meta = snapshot_mod.create_cross_snapshot(crossed.workspace, base, head, text, ids, cut)
     return range_review.first_round(crossed, cast, meta, root, False), cut
@@ -561,12 +606,40 @@ class FixRecord(NamedTuple):
     changed: List[str]
 
 
-def _trusted(workspace: ws.Workspace) -> bool:
-    """Whether the workflow's records verify; a workflow whose records cannot be read is not trusted."""
+def _verified(workspace: ws.Workspace) -> bool:
+    """Whether the workflow's records verify; one whose records cannot be read does not."""
     try:
         return records.verify(workspace, dry_run=True).clean
     except (records.RecordsError, OSError):
         return False
+
+
+def _edited(workspace: ws.Workspace) -> str:
+    """Which file ``release check`` judges by was edited by hand, though the records verify; "" for none.
+
+    The next command records such an edit and takes it in, so the journal
+    alone no longer shows it. A break of the journal could hide any edit.
+    """
+    judged = {
+        os.path.relpath(path, workspace.dir).replace(os.sep, "/")
+        for path in (workspace.consolidated_json_path, workspace.snapshot_meta_path, workspace.state_path)
+    }
+    for line in ws.read_jsonl(workspace.interventions_path):
+        detail = line.get("detail")
+        if line.get("kind") != records.ARTIFACT_EDIT or not isinstance(detail, dict):
+            continue
+        if detail.get("chain") == "broken":
+            return "its journal"
+        if str(detail.get("path")).replace("\\", "/") in judged:
+            return str(detail["path"])
+    return ""
+
+
+def _bound(workspace: ws.Workspace) -> Dict[str, Any]:
+    """The :func:`_binding` on the workflow's ``start`` event; its values are None on one of no sweep."""
+    events = _dicts(workspace.read_state().get("events"))
+    start = next((event for event in events if event.get("stage") == "start"), {})
+    return {key: start.get(key) for key in _binding("", "", "")}
 
 
 # --------------------------------------------------------------------------- release check
@@ -579,7 +652,12 @@ class Member(NamedTuple):
     workspace: ws.Workspace
     report: Dict[str, Any]
     meta: Dict[str, Any]
-    trusted: bool
+    #: Why nothing of it is used, and step 2 fails; "" when it may be relied on.
+    problem: str
+
+    @property
+    def trusted(self) -> bool:
+        return not self.problem
 
     def findings(self) -> Dict[str, Dict[str, Any]]:
         return {finding_key(self.id, f.get("id")): f for f in _dicts(self.report.get("findings"))}
@@ -601,8 +679,9 @@ class Judge:
 
     Nothing is read from ``sweep.json`` but the commits and the workflows it
     lists; every answer is derived again from those workflows and from git.
-    A workflow whose records do not verify fails step 2, and nothing of its
-    report is used before that.
+    A workflow whose records do not verify, that was edited by hand, or that
+    is not the chunk the file says it is, fails step 2, and nothing of its
+    report is used before that (:meth:`_problem`).
     """
 
     def __init__(self, ctx: Context, data: Mapping[str, Any], tag_sha: str, candidate: str) -> None:
@@ -613,18 +692,37 @@ class Judge:
         self.candidate = candidate
         self.head = str(data.get("head_sha") or "")
         self.members: List[Member] = []
-        for chunk in _dicts(data.get("chunks")):
-            workspace = _workspace(ctx, chunk)
+        listed = [(str(chunk.get("id")), _workspace(ctx, chunk)) for chunk in _dicts(data.get("chunks"))]
+        ids = [chunk_id for chunk_id, _ in listed]
+        names = [workspace.workflow for _, workspace in listed]
+        for chunk_id, workspace in listed:
             found = workspace.read_snapshot_meta()
             meta: Dict[str, Any] = found if isinstance(found, dict) else {}
-            self.members.append(
-                Member(str(chunk.get("id")), workspace, _report(workspace), meta, _trusted(workspace))
-            )
+            if ids.count(chunk_id) > 1 or names.count(workspace.workflow) > 1:
+                problem = "sweep.json lists it, or the id %s, more than once" % plain(chunk_id)
+            else:
+                problem = self._problem(chunk_id, workspace)
+            self.members.append(Member(chunk_id, workspace, _report(workspace), meta, problem))
         self.findings: Dict[str, Dict[str, Any]] = {}
         for member in self.members:
             if member.trusted:
                 self.findings.update(member.findings())
         self.fixes = [fix for member in self.members for fix in self._valid_fixes(member)]
+
+    def _problem(self, chunk_id: str, workspace: ws.Workspace) -> str:
+        """Why the workflow cannot be relied on as chunk ``chunk_id`` of this sweep; "" when it can."""
+        if not _verified(workspace):
+            return "its records do not verify: it was edited by hand, or is damaged"
+        edited = _edited(workspace)
+        if edited:
+            return "%s was edited by hand: run release sweep again" % plain(edited)
+        if _bound(workspace) != _binding(chunk_id, str(self.data.get("release")), self.head):
+            return "it was not made as %s of this sweep: run release sweep again" % plain(chunk_id)
+        return ""
+
+    def withheld(self) -> List[str]:
+        """What the user's own ``review.exclude`` kept from the reviewers."""
+        return _withheld([member.meta for member in self.members if member.trusted])
 
     def first_failure(self) -> Optional[Failure]:
         for step in (self.current, self.covered, self.triaged, self.settled, self.checked):
@@ -683,14 +781,14 @@ class Judge:
             return None
         return FixRecord(keys, str(commit), answers, new_problems, changed)
 
-    def _within_scope(self, fix: FixRecord) -> bool:
-        """Whether the commit changed nothing outside the files its findings cite or their triage scope."""
+    def _within_scope(self, keys: Iterable[str], changed: Sequence[str]) -> bool:
+        """Whether a commit ``changed`` nothing outside the files the findings cite or their triage scope."""
         allowed: List[str] = []
-        for key in fix.findings:
+        for key in keys:
             finding = self.findings[key]
             allowed += [cited(finding), *(str(p) for p in finding.get("triage_scope") or [])]
         paths = changeset.PathSet.of(allowed)
-        return all(paths.covers(path) for path in fix.changed)
+        return all(paths.covers(path) for path in changed)
 
     def fixed(self, key: str) -> bool:
         """Whether the last valid record of ``key`` says it is fixed, by a commit that touched its file."""
@@ -717,7 +815,11 @@ class Judge:
         return Failure(1, "stale", problems) if problems else None
 
     def _unchecked_commits(self) -> List[str]:
-        """The commits after the sweep that no fix check cleared, each with why."""
+        """The commits after the sweep that no fix check cleared, each with why.
+
+        A commit may fix findings of several chunks, each with a check of its
+        own: they are judged together, each finding by the last that lists it.
+        """
         if not is_ancestor(self.root, self.head, self.candidate):
             return ["the sweep's head %s is not in the candidate" % self.head[:12]]
         code, text, _ = ws.git(
@@ -731,12 +833,12 @@ class Judge:
             if not records_of:
                 problems.append("%s came after the sweep and no fix check names it" % commit[:12])
                 continue
-            fix = records_of[-1]
-            if any(fix.answers.get(key) != fix_check.FIXED for key in fix.findings):
+            latest = {key: fix for fix in records_of for key in fix.findings}
+            if any(fix.answers.get(key) != fix_check.FIXED for key, fix in latest.items()):
                 problems.append("%s: a finding it was to fix is not fixed" % commit[:12])
-            elif fix.new_problems:
+            elif any(fix.new_problems for fix in latest.values()):
                 problems.append("%s: its fix check found new problems" % commit[:12])
-            elif not self._within_scope(fix):
+            elif not self._within_scope(latest, records_of[-1].changed):
                 problems.append("%s changed files outside its findings' scope" % commit[:12])
         return problems
 
@@ -752,7 +854,7 @@ class Judge:
         for member in self.members:
             name = member.workspace.workflow
             if not member.trusted:
-                failed.append("%s: its records do not verify: it was edited by hand, or is damaged" % name)
+                failed.append("%s: %s" % (name, member.problem))
                 continue
             try:
                 cast = cast_mod.load(member.workspace, store_of(self.ctx))
@@ -860,7 +962,7 @@ class Judge:
         merged after the tag. The owner clears a stale one with ``stop clear``.
         """
         found: List[str] = []
-        for workspace, stop in workflow_mod.fix_stopped(self.ctx.workspace):
+        for workspace, stop in stage_gate.fix_stopped(self.ctx.workspace, store_of(self.ctx)):
             name = workspace.workflow
             base = workflow_mod.read_task(workspace.dir, name)[1].get("base_sha")
             if ws.is_tree_id(base) and not is_ancestor(self.root, str(base), self.candidate):
@@ -909,19 +1011,19 @@ def check(ctx: Context, candidate: Optional[str], since: Optional[str]) -> int:
     """``release check [CANDIDATE] [--since TAG]``: the five steps; 9 with the first that fails."""
     root = ctx.root
     cut: Optional[Dict[str, Any]] = None
+    withheld: List[str] = []
     try:
         head = resolve_commit(root, "HEAD" if candidate is None else candidate)
         tag = last_tag(root, head) if since is None else since
         tag_sha = resolve_commit(root, tag)
         if not is_ancestor(root, tag_sha, head):
             raise RangeError("%s is not an ancestor of the candidate" % tag)
-        found = [data for data in sweeps(ctx.workspace.container) if data.get("base_sha") == tag_sha]
-        if found:
-            data: Dict[str, Any] = found[-1]
+        data = sweep_of(ctx.workspace.container, base=tag_sha) or {}
+        if data:
             judge = Judge(ctx, data, tag_sha, head)
-            cut, failure = judge.cross_change_cut(), judge.first_failure()
+            cut, withheld = judge.cross_change_cut(), judge.withheld()
+            failure = judge.first_failure()
         else:
-            data = {}
             failure = Failure(1, "missing", ["no sweep since %s: run release sweep --since %s" % (tag, tag)])
     except RangeError as exc:
         err(str(exc))
@@ -940,23 +1042,25 @@ def check(ctx: Context, candidate: Optional[str], since: Optional[str]) -> int:
                 "failed_as": None if failure is None else failure.failed_as,
                 "detail": [] if failure is None else failure.detail,
                 "cross_change_cut": cut,
+                "withheld": withheld,
             }
         )
+    notes = [line for line in (_cut_line(cut), _withheld_line(withheld)) if line]
     if failure is None:
         if not ctx.as_json:
             out("release check: %s is ready (%s, since %s)" % (head[:12], data.get("release"), tag))
-            if _cut_line(cut):
-                out("  note: %s" % _cut_line(cut))
+            for line in notes:
+                out("  note: %s" % line)
         return EXIT_OK
     err("release check: step %d fails: %s" % (failure.step, failure.failed_as))
     for line in failure.detail:
         err("  %s" % line)
-    if _cut_line(cut):
-        err("  note: %s" % _cut_line(cut))
+    for line in notes:
+        err("  note: %s" % line)
     return EXIT_NOT_READY
 
 
-# --------------------------------------------------------------------------- one finding of the latest sweep
+# --------------------------------------------------------------------------- the findings of one sweep
 
 
 class _Found(NamedTuple):
@@ -967,12 +1071,16 @@ class _Found(NamedTuple):
     findings: Dict[str, Dict[str, Any]]
 
 
-def _find(ctx: Context, keys: Sequence[str]) -> _Found:
-    """The findings ``keys`` name in the latest sweep, all of one chunk; :class:`RangeError` otherwise."""
-    held = sweeps(ctx.workspace.container)
-    if not held:
-        raise RangeError("no sweep: run release sweep first")
-    data = held[-1]
+def _find(ctx: Context, keys: Sequence[str], since: Optional[str]) -> _Found:
+    """The findings ``keys`` name, all of one chunk; :class:`RangeError` otherwise.
+
+    They are of the latest sweep, or with ``since`` of the one ``release check --since`` reads.
+    """
+    base = None if since is None else resolve_commit(ctx.root, since)
+    data = sweep_of(ctx.workspace.container, base=base)
+    if data is None:
+        where = "" if since is None else " since %s" % since
+        raise RangeError("no sweep%s: run release sweep first" % where)
     parsed = [KEY_RE.match(key) for key in keys]
     bad = [key for key, match in zip(keys, parsed, strict=True) if match is None]
     if bad or not keys:
@@ -998,11 +1106,17 @@ def _find(ctx: Context, keys: Sequence[str]) -> _Found:
     return _Found(data, chunk_ctx, cast, {key: known[key] for key in keys})
 
 
-def _run_on(ctx: Context, keys: Sequence[str], conclude: Conclude, act: Callable[[_Found], int]) -> int:
+def _run_on(
+    ctx: Context,
+    keys: Sequence[str],
+    since: Optional[str],
+    conclude: Conclude,
+    act: Callable[[_Found], int],
+) -> int:
     """``act`` on the findings ``keys`` name, its chunk's records concluded and the mirror written after."""
     found: Optional[_Found] = None
     try:
-        found = _find(ctx, keys)
+        found = _find(ctx, keys, since)
         code = act(found)
     except RangeError as exc:
         for line in str(exc).splitlines():
@@ -1020,7 +1134,12 @@ def _run_on(ctx: Context, keys: Sequence[str], conclude: Conclude, act: Callable
 
 
 def defer(
-    ctx: Context, keys: Sequence[str], note: Any, conclude: Conclude, env: Optional[Mapping[str, str]] = None
+    ctx: Context,
+    keys: Sequence[str],
+    note: Any,
+    conclude: Conclude,
+    env: Optional[Mapping[str, str]] = None,
+    since: Optional[str] = None,
 ) -> int:
     """``release defer <chunk>/<ID> --note T``: the human releases with this finding open, in their words."""
     refusal = stage_gate.human_gate_refusal(store_of(ctx), note, env)
@@ -1054,13 +1173,15 @@ def defer(
             out("%s: deferred from %s" % (key, found.data["release"]))
         return EXIT_OK
 
-    return _run_on(ctx, keys, conclude, act)
+    return _run_on(ctx, keys, since, conclude, act)
 
 
 # --------------------------------------------------------------------------- release fix-check
 
 
-def fix_check_commit(ctx: Context, ref: str, keys: Sequence[str], conclude: Conclude) -> int:
+def fix_check_commit(
+    ctx: Context, ref: str, keys: Sequence[str], conclude: Conclude, since: Optional[str] = None
+) -> int:
     """``release fix-check COMMIT --finding <chunk>/<ID>…``: does the merged commit fix what the sweep found?
 
     Exits: 0 when the check was made, whatever it answered; 1 when every run
@@ -1103,4 +1224,4 @@ def fix_check_commit(ctx: Context, ref: str, keys: Sequence[str], conclude: Conc
             return ledger.EXIT_BUDGET_EXHAUSTED
         return EXIT_OK if data["status"] == fix_check.OK else EXIT_FAILED
 
-    return _run_on(ctx, keys, conclude, act)
+    return _run_on(ctx, keys, since, conclude, act)

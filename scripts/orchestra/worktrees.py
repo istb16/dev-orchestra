@@ -31,6 +31,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
 from . import protected, push_guard
 from . import workspace as ws
+from .console import plain
 
 #: The ignored environment directories a worktree borrows from the user's tree.
 LINKED_NAMES = (".venv", "venv", "node_modules")
@@ -464,7 +465,12 @@ def _scrub(root: str, path: str, head: str) -> List[str]:
     if code != 0:
         raise WorktreeError("git ls-tree failed: %s" % err.strip())
     directories = {name.casefold() for name in (*protected.PROTECTED_DIRS, *protected.CI_DIRS, *_INERT_DIRS)}
-    named = (*protected.PROTECTED_FILES, *push_guard.WORKTREE_AGENT_CONFIG, *_INERT_FILES)
+    named = (
+        *protected.PROTECTED_FILES,
+        *protected.CI_FILES,
+        *push_guard.WORKTREE_AGENT_CONFIG,
+        *_INERT_FILES,
+    )
     # Each with a slash before it, so it matches at any depth and never in the middle of a name.
     files = tuple({"/" + name.casefold() for name in named})
     scrubbed: List[str] = []
@@ -480,7 +486,7 @@ def _scrub(root: str, path: str, head: str) -> List[str]:
         if not steers and not leaves:
             continue
         if ws.linked_on_path(path, parts[:-1]):
-            raise WorktreeError("%s is reached through a link in the worktree" % name)
+            raise WorktreeError("%s is reached through a link in the worktree" % plain(name))
         try:
             if ws.is_link(target):
                 ws.unlink_link(target)
@@ -489,7 +495,9 @@ def _scrub(root: str, path: str, head: str) -> List[str]:
             elif os.path.lexists(target):
                 os.unlink(target)
         except OSError as exc:
-            raise WorktreeError("could not remove %s from the worktree: %s" % (name, exc)) from None
+            raise WorktreeError(
+                "could not remove %s from the worktree: %s" % (plain(name), plain(str(exc)))
+            ) from None
         scrubbed.append(name)
         for depth in range(len(parts) - 1, 0, -1):
             try:

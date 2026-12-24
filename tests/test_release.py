@@ -27,6 +27,7 @@ from orchestra import (
     interventions,
     release,
     stage_context,
+    stop_kinds,
     worktrees,
 )
 from orchestra import workflow as workflow_mod
@@ -52,7 +53,9 @@ class ReleaseCase(RangeCase):
         # One sweep serves many cases here, so its checks must not run out.
         super().panel(vendors, **dict({"budgets": {"fix_check": 50}}, **blocks))
 
-    def sweep(self, *found: str, others: Optional[Dict[str, str]] = None, name: str = "") -> Dict[str, Any]:
+    def sweep(
+        self, *found: str, others: Optional[Dict[str, str]] = None, name: str = "", since: str = "v1"
+    ) -> Dict[str, Any]:
         """``release sweep --since v1``, its correctness seat reporting ``found``; ``sweep.json``.
 
         ``others`` is what the seats of other markers report, ``name`` the sweep's ``--name``.
@@ -60,7 +63,7 @@ class ReleaseCase(RangeCase):
         replies = {CORRECTNESS: "".join(found)} if found else {}
         self.by_marker("sweep_reviewer", {**replies, **(others or {})})
         named = ("--name", name) if name else ()
-        code, out, err = run_cli("release", "sweep", "--since", "v1", *named, "--json")
+        code, out, err = run_cli("release", "sweep", "--since", since, *named, "--json")
         self.assertEqual(code, 0, out + err)
         data = json.loads(out)
         assert isinstance(data, dict)
@@ -196,6 +199,103 @@ class Sweep(ReleaseCase):
         meta = crossed.read_snapshot_meta()
         self.assertEqual((meta["base_commit"], meta["head"]), (self.sha("v1"), self.head))
         self.assertEqual((meta["kind"], meta["cut"]), ("cross-change", {"prs": [], "contracts": []}))
+
+    def test_a_range_with_no_merge_lists_its_commits(self):
+        self.save({"b.py": "X = 1\n"}, "add b")
+        self.head = self.save({"c.py": "X = 1\n", "d.py": "X = 1\n"}, "add c and d (#9)")
+        data = self.sweep()
+        self.assertEqual(
+            [(pr["pr"], pr["title"], pr["files"]) for pr in data["prs"]],
+            [
+                (None, "add c and d (#9)", ["c.py", "d.py"]),
+                (None, "add b", ["b.py"]),
+                (None, "change load", ["lib.py"]),
+            ],
+        )
+        self.assert_ready()
+
+    def test_a_merge_that_names_no_pull_request(self):
+        self.git("checkout", "-q", "-b", "side")
+        self.save({"b.py": "X = 1\n"}, "add b")
+        self.git("checkout", "-q", "-")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge branch side", "side")
+        (found,) = release.pull_requests(self.project, self.sha("v1"), self.sha("HEAD"))
+        self.assertEqual((found["pr"], found["title"], found["files"]), (None, "Merge branch side", ["b.py"]))
+
+    def test_a_rename_and_a_deletion_are_reviewed(self):
+        self.save({"old.py": "VALUE = 1\n" * 20, "gone.py": "GONE = 1\n"}, "two files")
+        self.git("tag", "-f", "v1")
+        self.git("mv", "old.py", "new.py")
+        self.git("rm", "-q", "gone.py")
+        self.git("commit", "-qm", "rename one, delete the other")
+        prompts: List[str] = []
+        with self.looking(lambda _cwd, prompt: prompts.append(prompt)):
+            self.sweep()
+        shown = [prompt for prompt in prompts if CORRECTNESS in prompt]
+        self.assertTrue(shown)
+        for prompt in shown:
+            for piece in ("rename from old.py", "rename to new.py", "deleted file mode", "-GONE = 1"):
+                self.assertIn(piece, prompt)
+        self.assert_ready()
+
+    def test_what_the_users_own_exclude_withheld_is_said(self):
+        self.save({"app.py": "print(1)\n"}, "change app")
+        self.panel(("mock", OTHER), review={"exclude": ["app.py"]})
+        said = "not reviewed, withheld by your review.exclude: app.py (app.py)"
+        code, out, err = run_cli("release", "sweep", "--since", "v1")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(said, out)
+        self.assertEqual(self.written()["withheld"], ["app.py (app.py)"])
+        code, out, err = run_cli("release", "check")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(said, out)
+        self.assertEqual(self.check()[1]["withheld"], ["app.py (app.py)"])
+
+    def test_an_inventory_over_the_limit_is_handed_over_inside_the_worktree(self):
+        self.panel(("mock", OTHER), review={"context": {"max_chars": 100000, "inline_chars": 20}})
+        held: List[bytes] = []
+
+        def look(cwd: str, prompt: str) -> None:
+            if CROSSED not in prompt:
+                return
+            for path in filter(os.path.isabs, prompt.split()):
+                if os.path.basename(path) == "review-target.diff":
+                    root = os.path.realpath(cwd)
+                    self.assertEqual(os.path.commonpath([root, os.path.realpath(path)]), root)
+                    with open(path, "rb") as handle:
+                        held.append(handle.read())
+
+        with self.looking(look):
+            self.sweep()
+        with open(self.chunk("x").snapshot_path, "rb") as handle:
+            self.assertEqual(set(held), {handle.read()})
+
+    def test_the_inventory_names_the_uses_in_another_chunk_and_keeps_them_first(self):
+        def item(symbol: str) -> Dict[str, Any]:
+            return {
+                "symbol": symbol,
+                "kind": "function",
+                "change": "body",
+                "path": "a/x.py",
+                "start": 1,
+                "end": 2,
+                "after_text": "x" * 300,
+            }
+
+        scope = {
+            "status": "ok",
+            "changed": [item("load"), item("save")],
+            "entries": [{"symbol": "load", "site": "a/x.py:9"}, {"symbol": "save", "site": "b/y.py:3"}],
+        }
+        chunks = [("c01", ["a/x.py"], scope), ("c02", ["b/y.py"], {"status": "ok"})]
+        text, cut = release.inventory([], chunks, 0)
+        self.assertEqual(cut["contracts"], [])
+        self.assertEqual(text.count("Used from another chunk: "), 1)
+        self.assertIn("Used from another chunk: b/y.py:3\n", text)
+        self.assertNotIn("a/x.py:9", text)
+        text, cut = release.inventory([], chunks, 700)
+        self.assertIn("Used from another chunk: b/y.py:3\n", text)
+        self.assertEqual(cut["contracts"], ["load"])
 
     def test_the_inventory_names_what_it_cut(self):
         def item(symbol: str, change: str) -> Dict[str, Any]:
@@ -359,6 +459,37 @@ class Triage(ReleaseCase):
         with self.subTest(next="written after it"):
             self.assertEqual((ws.read_json(self.made(older).next_path, {}) or {})["allowed"], [])
 
+    def test_the_sweep_of_another_tag_is_reached_with_since(self):
+        older = str(self.sweep(finding(), name="a-first")["chunks"][0]["workflow"])
+        self.sweep(finding(), name="b-second", since="v0")
+        self.triage("accepted", "F1", workflow=older)
+        code, out, err = run_cli("status", "--workflow", older, "--json")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(
+            [(entry["command"], entry["args"]) for entry in json.loads(out)["next"]["allowed"]],
+            [
+                ("release fix-check", {"ids": ["c01/F1"], "since": "v1"}),
+                ("release defer", {"ids": ["c01/F1"], "since": "v1"}),
+            ],
+        )
+        commit = self.fix_on("fix", FIXED_LIB)
+        self.reply("fix_checker", answer())
+        with self.subTest(command="fix-check"):
+            code, out, err = run_cli("release", "fix-check", commit, "--finding", "c01/F1", "--since", "v1")
+            self.assertEqual(code, 0, out + err)
+            self.assertEqual(ws.read_jsonl(self.made(older).interventions_path), [])
+            self.assert_ready("--since", "v1")
+        with self.subTest(command="defer"):
+            self.assert_fails("open-blocking", self.head, "--since", "v1")
+            code, out, err = run_cli("release", "defer", "c01/F1", "--since", "v1", "--note", NOTE)
+            self.assertEqual(code, 0, out + err)
+            self.assert_ready(self.head, "--since", "v1")
+        with self.subTest(since="a tag with no sweep"):
+            self.git("tag", "v2", self.head)
+            code, out, err = run_cli("release", "defer", "c01/F1", "--since", "v2", "--note", NOTE)
+            self.assertEqual(code, 2, out + err)
+            self.assertIn("no sweep since v2", err)
+
 
 class Check(ReleaseCase):
     """Criterion 6, and each precondition of the five steps."""
@@ -403,6 +534,41 @@ class Check(ReleaseCase):
                 with open(workspace.consolidated_json_path, "wb") as handle:
                     handle.write(whole)
                 self.assert_ready()
+
+    def test_a_hand_edit_a_triage_took_in_fails(self):
+        """The triage records the edit and writes the report again, so the records verify."""
+        self.sweep(finding(severity="critical"))
+        workspace = self.chunk()
+        report = ws.read_json(workspace.consolidated_json_path, {}) or {}
+        report["findings"][0]["severity"] = "low"
+        with open(workspace.consolidated_json_path, "w", encoding="utf-8") as handle:
+            json.dump(report, handle)
+        self.triage("accepted", "F1")
+        self.assertTrue(release._verified(workspace))
+        (line,) = self.assert_fails("failed")
+        self.assertIn("reviews/consolidated.json was edited by hand: run release sweep again", line)
+        self.assertTrue(line.startswith(workspace.workflow), line)
+
+    def test_a_chunk_is_the_one_its_workflow_was_made_as(self):
+        first = self.sweep()
+        second = self.sweep(name="second")
+        self.assert_ready()
+        path = release.sweep_path(self.container(), "after-v1")
+        os.remove(release.sweep_path(self.container(), "second"))
+        data = self.written()
+        one, cross = data["chunks"]
+        self.assertEqual((one["workflow"], cross["id"]), (first["chunks"][0]["workflow"], "x"))
+        for name, chunks in (
+            ("a duplicate id", [one, dict(cross, id="c01")]),
+            ("swapped ids", [dict(one, id="x"), dict(cross, id="c01")]),
+            ("a workflow listed twice", [one, dict(one, id="c02"), cross]),
+            ("a workflow of another sweep", [second["chunks"][0], cross]),
+        ):
+            with self.subTest(case=name):
+                ws.write_json(path, dict(data, chunks=chunks))
+                self.assert_fails("failed")
+        ws.write_json(path, data)
+        self.assert_ready()
 
     def test_each_perspective_needs_two_vendors(self):
         with self.subTest(seat="failed"):
@@ -497,6 +663,28 @@ class Check(ReleaseCase):
         self.assertEqual(len(self.written()["fix_checks"]), 1)
         self.assert_ready()
 
+    def test_one_commit_that_fixes_two_chunks_needs_both_checks(self):
+        lines = "".join("VALUE_%03d = %d\n" % (n, n) for n in range(100))
+        files = {"a/x.py": lines, "b/y.py": lines}
+        self.head = self.save(files, "two modules")
+        self.limit(3000)
+        replies = {"diff --git a/%s b/%s" % (path, path): finding(file=path) for path in files}
+        data = self.sweep(others=replies)
+        keys: List[List[str]] = []
+        for module in ("a", "b"):
+            (chunk,) = [c for c in data["chunks"] if c["module"] == module]
+            report = ws.read_json(self.made(chunk["workflow"]).consolidated_json_path, {}) or {}
+            ids = [str(f["id"]) for f in report["findings"]]
+            self.assertTrue(ids)
+            self.triage("accepted", *ids, workflow=chunk["workflow"])
+            keys.append(["%s/%s" % (chunk["id"], name) for name in ids])
+        fixed = lines.replace("VALUE_000 = 0", "VALUE_000 = 1")
+        commit = self.fix_on("fix", dict.fromkeys(files, fixed))
+        self.fix_check(commit, *keys[0])
+        self.assertIn("outside its findings' scope", self.assert_fails("stale")[0])
+        self.fix_check(commit, *keys[1])
+        self.assert_ready()
+
     def records_dir(self) -> str:
         return os.path.join(self.chunk().execution_dir, "fix-checks")
 
@@ -534,7 +722,7 @@ class Check(ReleaseCase):
             self.assert_fails("stale")
             self.assertIn("its records do not verify", self.assert_fails("failed", self.head)[0])
             # Were it verified, the ledger's sha256 of the record still tells.
-            with mock.patch.object(release, "_trusted", return_value=True):
+            with mock.patch.object(release, "_verified", return_value=True):
                 self.assertEqual(self.assert_fails("open-blocking"), ["c01/F2 (accepted)"])
 
     def test_fix_record_ancestry(self):
@@ -643,6 +831,22 @@ class Check(ReleaseCase):
         self.assertEqual(code, 0, out + err)
         self.assert_ready()
 
+    def test_a_fix_stop_taken_out_of_the_state_still_counts(self):
+        """Its pin in the home is left: ``drive status`` and ``release check`` name it alike."""
+        self.sweep()
+        self.start()
+        workspace = self.workspace()
+        stop = {"kind": "fix-check", "report": "x/fix-check.md", "round": 1}
+        home_state.record_gate(self.store(), workspace.workflow, stop_kinds.FIX_STOP, stop)
+        workspace.write_state(dict(workspace.read_state(), fix_stop=None))
+        self.assertIn(workspace.workflow, self.assert_fails("open-fix-check")[0])
+        code, out, err = run_cli("drive", "status", "--json")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([held["workflow"] for held in json.loads(out)["fix_stops"]], [workspace.workflow])
+        code, out, err = run_cli("stop", "clear", "--note", "I read the report: go on.")
+        self.assertEqual(code, 0, out + err)
+        self.assert_ready()
+
     def test_a_fix_stop_holds_no_other_command(self):
         """``release check`` answers for itself, and a range review goes on."""
         self.start()
@@ -729,6 +933,8 @@ class FixCheck(ReleaseCase):
             ("no such chunk", ("c09/F1", "--note", NOTE)),
             ("not a key", ("F1", "--note", NOTE)),
             ("low", ("c01/F2", "--note", NOTE)),
+            ("one of two is low", (key, "c01/F2", "--note", NOTE)),
+            ("a key in the note", (key, "--note", "it is sk-" + "a" * 24)),
         ):
             with self.subTest(case=name), self.nothing_deferred():
                 code, out, err = run_cli("release", "defer", *argv)
@@ -833,6 +1039,16 @@ class FixCheck(ReleaseCase):
         for name, ref in (("the sweep's own head", self.head), ("before it", "v1"), ("no commit", "nowhere")):
             with self.subTest(case=name):
                 self.fix_check(ref, "c01/F1", expected=2)
+        self.assertEqual(len(self.traced()), before)
+
+    def test_a_finding_of_the_cross_change_round_has_no_checker(self):
+        self.sweep(others={CROSSED: finding()})
+        self.triage("accepted", "F1", workflow=self.chunk("x").workflow)
+        commit = self.fix_on("fix", FIXED_LIB)
+        before = len(self.traced())
+        code, out, err = run_cli("release", "fix-check", commit, "--finding", "x/F1")
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("the findings of the cross-change round have no fix checker: sweep again", err)
         self.assertEqual(len(self.traced()), before)
 
     def test_the_commands_classes_are_known(self):

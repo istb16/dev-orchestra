@@ -50,7 +50,7 @@ at and the iteration it records cannot differ.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Union
+from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Tuple, Union
 
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
@@ -60,6 +60,7 @@ from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import questions as questions_mod
 from . import units as units_mod
+from . import workflow as workflow_mod
 from . import workspace as ws
 from .config import LoadedConfig
 from .config_policy import project_ignored_warnings
@@ -210,11 +211,26 @@ def gate_record_refusal(
     return None
 
 
-def fix_stop_recorded(workspace: ws.Workspace, store: home_state.Store) -> bool:
-    """Whether a fix stop is in ``state.json``, or pinned in the home though its key was removed by hand."""
-    if stop_kinds.read_fix_stop(workspace.read_state()) is not None:
-        return True
-    return stop_kinds.FIX_STOP in home_state.gate_digests(store, workspace.workflow)
+def recorded_fix_stop(workspace: ws.Workspace, store: home_state.Store) -> Optional[stop_kinds.FixStop]:
+    """The fix stop in ``state.json``, or an unknown one when only its pin in the home is left.
+
+    Its key was removed by hand then: the stop still holds.
+    """
+    found = stop_kinds.read_fix_stop(workspace.read_state())
+    if found is None and stop_kinds.FIX_STOP in home_state.gate_digests(store, workspace.workflow):
+        return stop_kinds.FixStop(stop_kinds.UNKNOWN, "its report")
+    return found
+
+
+def fix_stopped(
+    workspace: ws.Workspace, store: home_state.Store
+) -> Iterator[Tuple[ws.Workspace, stop_kinds.FixStop]]:
+    """Each workflow of ``workspace``'s container that holds a fix stop, and the stop."""
+    for name in workflow_mod.names(workspace.container):
+        other = ws.Workspace(workspace.root, workspace.container, name)
+        stop = recorded_fix_stop(other, store)
+        if stop is not None:
+            yield other, stop
 
 
 def human_gate_refusal(
@@ -704,7 +720,7 @@ def _stop_clear(
 
     No stop refuses it.
     """
-    if scope_stop_refusal(workspace, store) is None and not fix_stop_recorded(workspace, store):
+    if scope_stop_refusal(workspace, store) is None and recorded_fix_stop(workspace, store) is None:
         return Refusal(EXIT_REFUSED, "no scope stop is recorded: there is nothing to clear")
     return human_gate_refusal(store, args.get("note"), env)
 
