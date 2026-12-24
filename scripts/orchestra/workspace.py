@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import json
 import math
 import os
@@ -230,6 +231,26 @@ def git_bytes(
         return 127, b"", str(exc)
     stderr = (completed.stderr or b"").decode("utf-8", errors="replace")
     return completed.returncode, completed.stdout or b"", stderr
+
+
+@functools.lru_cache(maxsize=None)
+def _empty_tree(root: str) -> str:
+    """The id of the empty tree in the repository at ``root`` (its hash may be SHA-256); "" when git fails."""
+    code, out, _ = git(["hash-object", "-t", "tree", "--stdin"], root)
+    tree = out.strip()
+    return tree if code == 0 and is_tree_id(tree) else ""
+
+
+def no_attributes(root: str) -> Dict[str, str]:
+    """The environment under which git reads no ``.gitattributes`` of the repository at ``root``.
+
+    For a read that compares two trees, or greps one, for a reviewer: a
+    commit that marks its own file ``-diff`` would hide it. Never for the
+    working tree, or for writing a tree: attributes decide the line endings
+    there. git before 2.41 ignores the variable.
+    """
+    tree = _empty_tree(root)
+    return {"GIT_ATTR_SOURCE": tree} if tree else {}
 
 
 #: How long each git call that writes a tree may take. An index with no stat

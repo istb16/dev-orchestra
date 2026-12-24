@@ -67,6 +67,7 @@ from . import (
 )
 from . import ledger as ledger_mod
 from . import protected as protected_mod
+from . import review_snapshot as snapshot_mod
 from . import workspace as ws
 from .config import LoadedConfig
 from .console import err, plain
@@ -75,6 +76,7 @@ from .providers import MODE_REVIEW, RunResult
 from .review_common import ROLE_GUIDANCE
 from .review_consolidation import apply_tests_rule
 from .review_parsing import parse_findings, unparsed_report_warning
+from .review_snapshot import ReviewError
 from .stage_context import Context, store_of
 from .stop_kinds import FIX_CHECK, UNREVIEWED_FIX
 
@@ -366,23 +368,37 @@ def applied_diff(root: str, base: str, checked: str, paths: Sequence[str]) -> Op
         return None
     if not paths:
         return ""
-    code, text, _ = ws.git(
-        [
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--end-of-options",
-            base,
-            checked,
-            "--",
-            *[":(literal)%s" % path for path in paths],
-        ],
-        root,
-    )
-    return text if code == 0 else None
+    try:
+        listed = snapshot_mod.range_entries(root, base, checked, ())
+    except ReviewError:
+        return None
+    misread = {name for entry in listed if entry.get("text") for name in snapshot_mod.entry_names(entry)}
+    parts: List[str] = []
+    for as_text in (False, True):
+        chosen = [[path] for path in paths if (path in misread) is as_text]
+        for batch in snapshot_mod.path_batches(chosen):
+            code, text, _ = ws.git(
+                [
+                    "-c",
+                    "core.quotePath=false",
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    *(["--text"] if as_text else []),
+                    "--end-of-options",
+                    base,
+                    checked,
+                    "--",
+                    *batch,
+                ],
+                root,
+                env=ws.no_attributes(root),
+            )
+            if code != 0:
+                return None
+            parts.append(text)
+    return "".join(parts)
 
 
 class _Applied(NamedTuple):

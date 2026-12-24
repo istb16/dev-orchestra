@@ -91,12 +91,15 @@ def cited_path(value: Any, known: Optional[Sequence[str]]) -> str:
     In order: ``normalise_path``; a ``:N``, ``:N:M`` or ``#L...`` location
     dropped; an ``a/`` or ``b/`` prefix dropped only when the rest is a known
     file; an empty path, ``?``, an absolute path or one with ``..`` refused; a
-    glob, a ``dir/``, a known directory, or a path with a backtick or a
-    control character refused (only ``--scope`` allows more than one file); a
-    path that is not a known file but the suffix of exactly one is that one;
-    on a case-folding filesystem only, the one known file equal to it
-    case-insensitively. A file so found is refused as the cited path would
-    be (:func:`_single_file`): a known ``src/[ab]/app.py`` is a pattern too.
+    ``dir/``, or a path with a backtick or a control character refused; a
+    known file is itself, even one that reads as a glob (``app/[id]/page.tsx``);
+    any other glob, or a known directory, refused (only ``--scope`` allows
+    more than one file); a path that is not a known file but the suffix of
+    exactly one is that one; on a case-folding filesystem only, the one known
+    file equal to it case-insensitively. A file so found is refused when the
+    brief's line cannot carry its name (:func:`_nameable`).
+
+    What it gives is one file, never a pattern: :func:`fix_brief` allows it literally.
     """
     path = _LOCATION_RE.sub("", normalise_path(str(value or "")))
     files = list(known or [])
@@ -105,15 +108,17 @@ def cited_path(value: Any, known: Optional[Sequence[str]]) -> str:
     if not path or path == "?" or not units_mod.safe_path(path):
         return ""
     path = units_mod.normalise(path)
-    # A cited glob or directory would allow more than one file: only ``--scope`` may.
-    # A backtick or a control character would break the brief's line it is put on.
-    if units_mod.is_glob(path) or path.endswith("/") or plain(path) != path or "`" in path:
+    if path.endswith("/") or not _nameable(path):
         return ""
-    if known is None or path in files:
+    if path in files:
         return path
-    if any(f.startswith(path + "/") for f in files):
+    # A cited glob or directory would allow more than one file: only ``--scope`` may.
+    if units_mod.is_glob(path) or any(f.startswith(path + "/") for f in files):
         return ""
-    return _single_file(_resolved(path, files))
+    if known is None:
+        return path
+    found = _resolved(path, files)
+    return found if _nameable(found) else ""
 
 
 def _resolved(path: str, files: Sequence[str]) -> str:
@@ -128,15 +133,9 @@ def _resolved(path: str, files: Sequence[str]) -> str:
     return path if not suffixed else ""
 
 
-def _single_file(path: str) -> str:
-    """``path`` when it names one file only; "" for a glob or anything the brief's line cannot carry.
-
-    A known file found by its suffix or its case can itself hold glob
-    characters (``src/[ab]/app.py``): allowed, it would be a pattern.
-    """
-    if not path or units_mod.is_glob(path) or plain(path) != path or "`" in path:
-        return ""
-    return path
+def _nameable(path: str) -> bool:
+    """Whether the brief's line can carry ``path``: a backtick or a control character would break it."""
+    return plain(path) == path and "`" not in path
 
 
 #: The reviewer's fields the brief carries, each fenced, in this order.
@@ -203,11 +202,15 @@ def check_lines(finding: Dict[str, Any]) -> List[str]:
     return lines
 
 
+#: Why a finding's entries are allowed when a human named them: only these may be globs or directories.
+BY_SCOPE = "--scope"
+
+
 def finding_allowed(finding: Dict[str, Any], known: Optional[Sequence[str]]) -> Tuple[List[str], str]:
     """The finding's allowed entries, and why (``--scope``, or the cited file); [] when it has neither."""
     scope = [str(p) for p in finding.get("triage_scope") or [] if isinstance(p, str) and p]
     if scope:
-        return scope, "--scope"
+        return scope, BY_SCOPE
     cited = cited_path(finding.get("file"), known)
     return ([cited], "cited by the finding; no --scope") if cited else ([], "")
 
@@ -218,6 +221,7 @@ def fix_brief(workspace: ws.Workspace, data: Dict[str, Any], known: Optional[Seq
     ids = [str(f.get("id")) for f in findings]
     problems: List[str] = []
     entries: List[str] = []
+    cited: List[str] = []
     lines = [
         TITLE,
         "",
@@ -241,7 +245,7 @@ def fix_brief(workspace: ws.Workspace, data: Dict[str, Any], known: Optional[Seq
                 "%s cites no single file the brief can allow (%s): re-triage it with --scope"
                 % (_finding_id(finding), plain(repr(finding.get("file"))))
             )
-        entries += allowed
+        (entries if why == BY_SCOPE else cited).extend(allowed)
         review = _review_lines(finding)
         decided = _decision_lines(finding, allowed, why)
         lines += ["## %s [%s] %s" % (_finding_id(finding), _severity(finding), _cited(finding)), ""]
@@ -251,7 +255,7 @@ def fix_brief(workspace: ws.Workspace, data: Dict[str, Any], known: Optional[Seq
     text = "\n".join(lines).rstrip("\n") + "\n"
     return Brief(
         text,
-        changeset.PathSet.of(entries),
+        changeset.PathSet.of(entries, files=cited),
         ids,
         problems,
         "\n".join(decisions).rstrip("\n") + "\n",
@@ -314,6 +318,7 @@ def diffstats(root: str, base: str, result: str, paths: Sequence[str]) -> Dict[s
             *[":(literal)%s" % path for path in paths],
         ],
         root,
+        env=ws.no_attributes(root),
     )
     if code != 0:
         return {}

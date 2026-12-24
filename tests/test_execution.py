@@ -1310,6 +1310,30 @@ class TestStopOnSigterm(IsolatedCase):
             raise KeyboardInterrupt
         self.assertIs(execution_tree.interrupted(), False)
 
+    def test_ctrl_c_in_the_block_ends_the_clis_and_gives_the_handler_back(self):
+        """Raised in this process alone: no Ctrl-C reaches the group the tests run in."""
+
+        def own(signum, frame):
+            raise KeyboardInterrupt
+
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, own))
+        fake = self.running_cli()
+        execution_tree._stop.active.append(fake)
+        ended: List[Tuple[Any, bool]] = []
+
+        def terminate(proc, grace):
+            ended.append((proc, execution_tree.interrupted()))
+
+        with (
+            mock.patch.object(execution_tree, "terminate_tree", terminate),
+            self.assertRaises(KeyboardInterrupt),
+            execution_tree.interrupt_on_stop(),
+        ):
+            signal.raise_signal(signal.SIGINT)
+        self.assertEqual(ended, [(fake, True)])
+        self.assertIs(signal.getsignal(signal.SIGINT), own)
+        self.assertIs(execution_tree.interrupted(), False)
+
     def test_a_failed_spawn_with_no_sigterm_leaves_nothing_behind(self):
         with mock.patch.object(execution.subprocess, "Popen", mock.Mock(side_effect=OSError("nope"))):
             outcome = execution.execute([sys.executable], cwd=self.project, timeout=5)

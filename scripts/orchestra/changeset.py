@@ -85,17 +85,23 @@ class PathSet(NamedTuple):
     globs: Tuple[str, ...] = ()
 
     @classmethod
-    def of(cls, entries: Iterable[str]) -> "PathSet":
-        """Entries sorted by their shape: ``dir/``, a glob (``*?[``), or a literal path."""
+    def of(cls, entries: Iterable[str], files: Iterable[str] = ()) -> "PathSet":
+        """Entries sorted by their shape: ``dir/``, a glob (``*?[``), or a literal path.
+
+        ``files`` are paths git listed or a finding cites: each is literal,
+        whatever it holds (``app/[id]/page.tsx``).
+        """
         literal: List[str] = []
         dirs: List[str] = []
         globs: List[str] = []
-        for entry in entries:
+        for entry, is_file in [*((e, False) for e in entries), *((f, True) for f in files)]:
             text = str(entry).replace("\\", "/")
             text = text[2:] if text.startswith("./") else text
             if not text:
                 continue
-            target = dirs if text.endswith("/") else (globs if any(c in text for c in "*?[") else literal)
+            target = literal
+            if not is_file:
+                target = dirs if text.endswith("/") else (globs if any(c in text for c in "*?[") else literal)
             if text not in target:
                 target.append(text)
         return cls(tuple(literal), tuple(dirs), tuple(globs))

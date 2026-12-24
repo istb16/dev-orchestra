@@ -13,6 +13,7 @@ reviewer, with how many lines changed, and one flag brings it back in full.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -489,6 +490,28 @@ class TestUntrackedFileNames(IsolatedCase):
         return review_snapshot._tracked_diff(
             self.workspace, self.project, revisions, "tree diff", head, [], True, revisions[0], previous_head
         )
+
+    def test_an_attribute_hides_no_text_between_two_trees(self):
+        """The working tree's own diff keeps the user's attributes; a binary file is binary in both."""
+        self.write("plain.py", "X = 1\n")
+        before = ws.write_tree(self.project)
+        self.write(".gitattributes", "hidden.py -diff\n")
+        self.write("hidden.py", "HIDDEN = 1\n")
+        self.write("plain.py", "X = 2\n")
+        self.write("data.raw", "raw \0 one\n")
+        after = ws.write_tree(self.project)
+        for name, patched in (("left aside", None), ("read, as git before 2.41 does", {})):
+            with self.subTest(attributes=name), contextlib.ExitStack() as stack:
+                if patched is not None:
+                    stack.enter_context(mock.patch.object(ws, "no_attributes", return_value=patched))
+                result = self.tracked_diff([before, after])
+                for line in ("+HIDDEN = 1", "+X = 2"):
+                    self.assertEqual(result.diff.count(line), 1, line)
+                self.assertEqual(result.diff.count("Binary files"), 1)
+                self.assertEqual(result.withheld, [])
+        self.git("add", "-A")
+        _, diff, _ = review_snapshot._diff(self.project, ["HEAD"], ["hidden.py"])
+        self.assertIn("Binary files", diff)
 
     def test_a_previous_head_that_is_not_recorded_leaves_nothing_out(self):
         """No head, or one that is no string, reaches ``_tracked_diff`` as None (#454)."""

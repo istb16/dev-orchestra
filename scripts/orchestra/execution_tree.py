@@ -70,18 +70,19 @@ def end_children_on_sigterm(note_path: Optional[str] = None) -> None:
 
 @contextlib.contextmanager
 def interrupt_on_stop() -> Iterator[None]:
-    """SIGTERM, and SIGBREAK on Windows, as ``KeyboardInterrupt`` while the block runs.
+    """SIGINT (Ctrl-C), SIGTERM, and SIGBREAK on Windows, as ``KeyboardInterrupt`` while the block runs.
 
-    For a block whose ``finally`` has something to remove: the default action,
-    and a worker's own handler, exit without unwinding. The CLIs running are
-    ended first, so no thread is left waiting for one. Signal handlers belong
+    For a block whose ``finally`` has something to remove: SIGTERM's default
+    action, and a worker's own handler, exit without unwinding. The CLIs
+    running are ended first, so no thread is left waiting for one: they run in
+    groups of their own, which Ctrl-C does not reach. Signal handlers belong
     to the main thread; anywhere else this changes nothing.
     """
     if threading.current_thread() is not threading.main_thread():
         yield
         return
     previous = {}
-    for name in ("SIGTERM", "SIGBREAK"):
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         number = getattr(signal, name, None)
         if number is not None:
             previous[number] = signal.signal(number, _interrupt)

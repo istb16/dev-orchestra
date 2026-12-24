@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import approval as approval_mod
 from . import context as context_mod
@@ -161,8 +161,9 @@ _PATHS_BUDGET = 16_000
 def range_entries(root: str, base: str, head: str, patterns: Sequence[str]) -> List[Dict[str, Any]]:
     """Every file commit ``head`` changed since commit ``base``, as git lists it.
 
-    One ``patterns`` withholds carries ``pattern``, and a renamed one
-    ``previous``. Read from objects alone; the working tree is not looked at.
+    One ``patterns`` withholds carries ``pattern``, a renamed one
+    ``previous``, and one only an attribute makes binary ``text``. Read from
+    objects alone; the working tree's files are not looked at.
     """
     entries, code, err = _numstat(root, [base, head], patterns)
     if code != 0:
@@ -172,28 +173,38 @@ def range_entries(root: str, base: str, head: str, patterns: Sequence[str]) -> L
 
 def range_diff(root: str, base: str, head: str, entries: Sequence[Dict[str, Any]]) -> str:
     """The diff between two commits of the files ``entries`` name, less the withheld ones."""
-    batches: List[List[str]] = [[]]
-    used = 0
-    for entry in entries:
-        if entry.get("pattern") or entry.get("reason"):
-            continue
+    shown = [entry for entry in entries if not (entry.get("pattern") or entry.get("reason"))]
+    parts: List[str] = []
+    for text in (False, True):
         # Both names of a rename, in one call: git pairs them only when it sees both.
-        names = [str(name) for name in (entry.get("path"), entry.get("previous")) if name]
+        groups = [entry_names(entry) for entry in shown if bool(entry.get("text")) is text]
+        for batch in path_batches(groups):
+            code, diff, err = _diff(root, [base, head], batch, text)
+            if code != 0:
+                raise ReviewError("git diff failed: %s" % (err.strip() or code))
+            parts.append(diff)
+    return "".join(parts)
+
+
+def entry_names(entry: Mapping[str, Any]) -> List[str]:
+    """The path of a listed entry, and the one it was renamed from."""
+    return [str(name) for name in (entry.get("path"), entry.get("previous")) if name]
+
+
+def path_batches(groups: Iterable[Sequence[str]]) -> List[List[str]]:
+    """Groups of paths as literal pathspecs, in batches one command line takes; no group is split."""
+    batches: List[List[str]] = []
+    used = 0
+    for names in groups:
+        if not names:
+            continue
         size = sum(len(name) + len(":(literal) ") for name in names)
-        if batches[-1] and used + size > _PATHS_BUDGET:
+        if not batches or used + size > _PATHS_BUDGET:
             batches.append([])
             used = 0
         batches[-1].extend(":(literal)%s" % name for name in names)
         used += size
-    parts: List[str] = []
-    for batch in batches:
-        if not batch:
-            continue
-        code, diff, err = _diff(root, [base, head], batch)
-        if code != 0:
-            raise ReviewError("git diff failed: %s" % (err.strip() or code))
-        parts.append(diff)
-    return "".join(parts)
+    return batches
 
 
 def tree_of(root: str, commit: str) -> str:
@@ -466,7 +477,13 @@ def _tracked_diff(
         withheld = [entry for entry in withheld if entry["path"] not in suppressed]
 
     if listed_code == 0:
-        exclusions = _pathspecs(withheld) + [
+        # Diffed apart, as text (``range_diff``): set between two trees only.
+        misread = [
+            entry
+            for entry in tracked
+            if entry.get("text") and entry not in withheld and entry["path"] not in suppressed
+        ]
+        exclusions = _pathspecs([*withheld, *misread]) + [
             ":(exclude,literal)%s" % path for path in [*suppressed, *sorted(nested)]
         ]
         code, diff, err = _diff(root, revisions, exclusions)
@@ -477,6 +494,9 @@ def _tracked_diff(
             strategy += " (exclusions unsupported by this git)"
             withheld = []
             suppressed = []
+            misread = []
+        if code == 0 and misread:
+            diff += range_diff(root, revisions[0], revisions[1], misread)
     elif revisions == ["HEAD"] and not head:
         # A repository with no commits yet: everything is untracked. Only this
         # one case is benign -- any other failure is a revision git could not
@@ -777,12 +797,19 @@ def _freeze_scope(
     ws.write_json(workspace.scope_path, frozen)
 
 
-def _diff(root: str, revisions: Sequence[str], pathspecs: Sequence[str]) -> "tuple[int, str, str]":
+def _tree_env(root: str, revisions: Sequence[str]) -> Optional[Dict[str, str]]:
+    """The environment of a diff of ``revisions``: without the repository's attributes between two trees."""
+    return ws.no_attributes(root) if len(revisions) == 2 else None
+
+
+def _diff(
+    root: str, revisions: Sequence[str], pathspecs: Sequence[str], text: bool = False
+) -> "tuple[int, str, str]":
     """One or two revisions, diffed the same way either time.
 
     One revision compares it to the working tree; two compare them to each
     other, which is how an incremental round diffs against the tree the
-    previous round reviewed.
+    previous round reviewed. ``text`` shows every file as text.
     """
     return ws.git(
         [
@@ -792,11 +819,13 @@ def _diff(root: str, revisions: Sequence[str], pathspecs: Sequence[str]) -> "tup
             "--no-color",
             "-M",
             "--diff-algorithm=histogram",
+            *(["--text"] if text else []),
             *revisions,
             "--",
             *pathspecs,
         ],
         root,
+        env=_tree_env(root, revisions),
     )
 
 
@@ -972,7 +1001,8 @@ def _numstat(
     caller has to tell "there is no HEAD yet", which is an ordinary state, from
     "that revision does not exist", which is a mistake worth reporting.
     """
-    code, raw, err = ws.git_bytes(["diff", "--numstat", "-z", "-M", *revisions, "--"], root)
+    env = _tree_env(root, revisions)
+    code, raw, err = ws.git_bytes(["diff", "--numstat", "-z", "-M", *revisions, "--"], root, env=env)
     if code != 0:
         return [], code, err
     # Bytes, and each name decoded on its own, as ``_list_untracked`` does:
@@ -987,7 +1017,48 @@ def _numstat(
             # renamed *from*: the diff only carries where it landed.
             entry["previous"] = previous
         entries.append(entry)
+    if len(revisions) == 2:
+        _mark_misread(root, revisions, entries, env)
     return entries, 0, ""
+
+
+#: How much of a blob git looks at for a NUL to call it binary.
+_BINARY_PROBE = 8000
+
+
+def _mark_misread(
+    root: str, revisions: Sequence[str], entries: Sequence[Dict[str, Any]], env: Optional[Dict[str, str]]
+) -> None:
+    """Mark ``text`` on each entry an attribute made binary though neither side holds a NUL.
+
+    git before 2.41 reads the repository's attributes whatever ``env`` says,
+    and every git the user's own. A file no attribute names is binary by its
+    content, and is not read here.
+    """
+    listed = [e for e in entries if e["added"] is None and e["deleted"] is None and not e["pattern"]]
+    if not listed:
+        return
+    names = {name for entry in listed for name in entry_names(entry)}
+    asked = b"".join(os.fsencode(name) + b"\0" for name in sorted(names))
+    code, out, _ = ws.git_bytes(["check-attr", "-z", "--stdin", "diff"], root, env=env, input=asked)
+    if code == 0:
+        # Three fields each: the path, the attribute's name and its value.
+        fields = out.split(b"\0")
+        pairs = zip(fields[::3], fields[2::3], strict=False)
+        names = {_decode_name(path) for path, value in pairs if value != b"unspecified"}
+    for entry in listed:
+        if names.isdisjoint(entry_names(entry)):
+            continue
+        path = str(entry["path"])
+        sides = ((revisions[0], str(entry.get("previous") or path)), (revisions[1], path))
+        if not any(_holds_nul(root, tree, name) for tree, name in sides):
+            entry["text"] = True
+
+
+def _holds_nul(root: str, tree: str, path: str) -> bool:
+    """Whether git would take ``path`` in ``tree`` for binary by its content; False when it is not there."""
+    code, out, _ = ws.git_bytes(["cat-file", "blob", "%s:%s" % (tree, path)], root)
+    return code == 0 and b"\0" in out[:_BINARY_PROBE]
 
 
 def _head(root: str) -> str:

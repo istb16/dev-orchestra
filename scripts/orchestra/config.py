@@ -767,10 +767,11 @@ class LoadedConfig:
     def trusted_review_exclude(self) -> List[str]:
         """``review.exclude`` as the global config has it, or its default: never the project's.
 
-        What the callers scope may leave out of its search. The project file
-        can come with the branch under review, and one that excluded a caller
-        it broke would hide it; ``review_settings`` has the value the diff
-        is taken with.
+        What the callers scope may leave out of its search, and what the diff
+        of a range or a sweep withholds. The project file can come with the
+        branch under review, and one that excluded a caller it broke would
+        hide it; ``review_settings`` has the value a task's own diff is taken
+        with.
         """
         section = self.global_layer.get("review")
         found = section.get("exclude") if isinstance(section, dict) else None

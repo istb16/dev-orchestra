@@ -95,15 +95,25 @@ def resolve(root: str, argument: str) -> Tuple[str, str]:
 
 
 def clean_dead(root: str, store: home_state.Store) -> None:
-    """Remove the inert worktrees whose run is gone; say which could not be."""
-    for marker, live in home_state.range_markers(store):
-        path, head = str(marker.get("path") or ""), str(marker.get("head") or "")
-        if live or not path:
+    """Remove the inert worktrees whose run is gone; say which could not be.
+
+    Each under its marker's lock, which :func:`inert_worktree` claims a
+    commit under, and only if the marker read there is dead still: another
+    run may have cleaned it and claimed the commit since it was listed.
+    """
+    for listed, seen_live in home_state.range_markers(store):
+        if seen_live or not listed.get("path"):
             continue
-        if worktrees.remove_inert(root, path, head) or not os.path.lexists(path):
-            home_state.remove_range_marker(store, head)
-        else:
-            err("warning: %s was left by a range review and could not be removed" % path)
+        file = home_state.range_marker_path(store, str(listed["head"]))
+        with ws.file_lock(file):
+            marker, live = home_state.read_range_marker(file)
+            path, head = str(marker.get("path") or ""), str(marker.get("head") or "")
+            if live or not path:
+                continue
+            if worktrees.remove_inert(root, path, head) or not os.path.lexists(path):
+                home_state.remove_range_marker(store, head)
+            else:
+                err("warning: %s was left by a range review and could not be removed" % path)
 
 
 @contextlib.contextmanager
@@ -353,7 +363,7 @@ def run(
         fields = {"base": base, "head": head, "module": chunk.module, **bound}
         chunk_ctx, cast = open_workflow(ctx, name, resolution, command, fields)
         # On stderr: with --json, stdout is the JSON alone.
-        err("%s: %s, %d file(s)" % (name, chunk.module, len(chunk.paths)))
+        err("%s: %s, %d file(s)" % (name, plain(chunk.module), len(chunk.paths)))
         try:
             meta = snapshot_mod.create_range_snapshot(
                 chunk_ctx.workspace,

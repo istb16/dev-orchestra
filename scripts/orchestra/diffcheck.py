@@ -104,6 +104,8 @@ def approved_set(plan: str, known: Optional[Sequence[str]]) -> ApprovedSet:
     """The plan's approved set, resolved against ``known`` (``units.known_files``; None when git failed)."""
     files = list(known or [])
     entries: List[str] = []
+    #: The known files short names resolved to: paths git listed, never patterns.
+    resolved: List[str] = []
     problems: List[str] = []
     found = tokens(plan)
     if not found:
@@ -124,7 +126,7 @@ def approved_set(plan: str, known: Optional[Sequence[str]]) -> ApprovedSet:
             continue
         suffixed = [path for path in files if path.endswith("/" + entry)]
         if len(suffixed) == 1:
-            entries.append(suffixed[0])
+            resolved.append(suffixed[0])
         elif suffixed:
             problems.append("`%s` names %d files: %s" % (entry, len(suffixed), ", ".join(suffixed[:5])))
         elif any(path.startswith(entry + "/") for path in files):
@@ -139,7 +141,7 @@ def approved_set(plan: str, known: Optional[Sequence[str]]) -> ApprovedSet:
                 problems.append(
                     "`%s` names no file of the repository; a new file is listed by its path" % entry
                 )
-    return ApprovedSet(changeset.PathSet.of(entries), problems)
+    return ApprovedSet(changeset.PathSet.of(entries, files=resolved), problems)
 
 
 def after_pass(workspace: ws.Workspace, changed: Sequence[str]) -> None:

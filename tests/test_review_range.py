@@ -248,6 +248,32 @@ class Trust(RangeCase):
         for prompt in prompts:
             self.assertIn("+    return []", prompt)
 
+    def test_a_commit_cannot_hide_its_change_or_a_caller_as_binary(self):
+        """Its ``.gitattributes`` calls both ``-diff``; a file that is binary is shown as one still."""
+        self.save(
+            {".gitattributes": "lib.py -diff\napp.py -diff\n", "data.raw": "raw \0 one\n"}, "hide the change"
+        )
+        with self.subTest(git="leaves the attributes aside"):
+            prompts: List[str] = []
+            with self.looking(lambda _cwd, prompt: prompts.append(prompt)):
+                (chunk,) = self.range()["chunks"]
+            self.assertTrue(prompts)
+            for prompt in prompts:
+                self.assertIn("+    return []", prompt)
+            made = self.made(chunk["workflow"])
+            self.assertIn("b/data.raw differ", ws.read_text(made.snapshot_path))
+            scope = ws.read_json(made.scope_path, {}) or {}
+            sites = [str(entry.get("site")) for entry in [*scope["entries"], *scope["cut"]]]
+            self.assertTrue([site for site in sites if site.startswith("app.py:")], sites)
+        with (
+            self.subTest(git="reads them all the same, as before 2.41"),
+            mock.patch.object(ws, "no_attributes", return_value={}),
+        ):
+            (chunk,) = self.range()["chunks"]
+            diff = ws.read_text(self.made(chunk["workflow"]).snapshot_path)
+            self.assertEqual(diff.count("+    return []"), 1)
+            self.assertEqual(diff.count("Binary files"), 1)
+
 
 class Inert(RangeCase):
     """Criterion 4, and what is taken out of the worktree."""
@@ -493,6 +519,39 @@ class Cleanup(RangeCase):
                 self.assert_removed(head)
         self.assertNotIn("range review", run_cli("doctor")[1])
 
+    def test_a_marker_claimed_since_it_was_listed_is_kept(self):
+        """Another run cleaned the dead one and holds the commit by the time its lock is taken."""
+        left = worktrees.create_inert(self.project, self.head)
+        marker = self.leave_marker(left.path, self.head)
+        listed = home_state.range_markers(self.store())
+        self.assertEqual([live for _, live in listed], [False])
+        home_state.write_range_marker(self.store(), left.path, self.head)
+        with mock.patch.object(home_state, "range_markers", return_value=listed):
+            range_review.clean_dead(self.project, self.store())
+        self.assertTrue(os.path.isfile(os.path.join(left.path, "lib.py")))
+        self.assertTrue(os.path.isfile(marker))
+        with self.subTest(marker="gone since"):
+            os.remove(marker)
+            with mock.patch.object(home_state, "range_markers", return_value=listed):
+                range_review.clean_dead(self.project, self.store())
+            self.assertTrue(os.path.isfile(os.path.join(left.path, "lib.py")))
+
+    def test_a_dead_marker_is_removed_under_its_lock(self):
+        left = worktrees.create_inert(self.project, self.head)
+        marker = self.leave_marker(left.path, self.head)
+        held: List[bool] = []
+        real = worktrees.remove_inert
+
+        def remove(*args: Any) -> Any:
+            held.append(os.path.exists(marker + ".lock"))
+            return real(*args)
+
+        with mock.patch.object(worktrees, "remove_inert", remove):
+            range_review.clean_dead(self.project, self.store())
+        self.assertEqual(held, [True])
+        self.assertFalse(os.path.exists(marker + ".lock"))
+        self.assert_removed(self.head)
+
     def test_marker_with_foreign_path_not_removed(self):
         outside = os.path.join(self.tmp, "outside")
         os.makedirs(outside)
@@ -565,6 +624,14 @@ class Chunks(RangeCase):
         # The same range again: new workflows, under one suffix.
         again = [c["workflow"] for c in self.range("HEAD~1..HEAD")["chunks"]]
         self.assertEqual(again, [stem + "-c01-2", stem + "-c02-2"])
+
+    def test_a_module_name_with_a_control_character_is_not_echoed(self):
+        chunks = [range_review.Chunk("sub\x1b[2J", ["lib.py"], 1, False)]
+        with mock.patch.object(range_review, "chunks_of", return_value=chunks):
+            code, out, err = run_cli("review", "range", "v1..HEAD")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("\x1b", out + err)
+        self.assertIn("sub\\x1b[2J, 1 file(s)", err)
 
     def test_a_scope_stop_during_a_review_ends_the_range(self):
         self.head = self.save({"a/x.py": self.LINES, "b/y.py": self.LINES}, "two modules")

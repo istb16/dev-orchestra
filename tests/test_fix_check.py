@@ -31,6 +31,7 @@ from orchestra import (
     home_state,
     interventions,
     metrics,
+    review_snapshot,
     stage_context,
     stages_build,
     stop_kinds,
@@ -211,6 +212,50 @@ class View(CheckCase):
             for text in ("Failing input", "Wrong result", *asked.values()):
                 with self.subTest(role=role, text=text):
                     self.assertIn(text, prompt)
+
+
+class AppliedDiff(CheckCase):
+    def test_a_long_list_of_paths_is_diffed_in_parts(self):
+        """Each file's hunk once, however many calls it takes; in one call, the whole list as before."""
+        names = ["a.py", "b.py", "c.py"]
+        base = ws.write_tree(self.project)
+        for name in names:
+            self.write(name, "X = 1\n")
+        checked = ws.write_tree(self.project)
+        whole = fix_check.applied_diff(self.project, base, checked, names) or ""
+        real = ws.git
+        diffs: List[List[str]] = []
+
+        def git(args: Sequence[str], *rest: Any, **kwargs: Any) -> Any:
+            if "diff" in args:
+                diffs.append(list(args))
+            return real(args, *rest, **kwargs)
+
+        with mock.patch.object(ws, "git", git), mock.patch.object(review_snapshot, "_PATHS_BUDGET", 1):
+            parted = fix_check.applied_diff(self.project, base, checked, names) or ""
+        self.assertEqual(len(diffs), 3)
+        self.assertEqual(parted, whole)
+        for name in names:
+            self.assertEqual(parted.count("diff --git a/%s b/%s" % (name, name)), 1, name)
+
+    def test_the_fix_cannot_hide_its_change_as_binary(self):
+        base = ws.write_tree(self.project)
+        self.write(".gitattributes", "lib.py -diff\n")
+        self.write("lib.py", "RETRIES = 7\n")
+        self.write("data.raw", "raw \0 one\n")
+        checked = ws.write_tree(self.project)
+        paths = ["lib.py", "data.raw"]
+        with self.subTest(git="leaves the attributes aside"):
+            diff = fix_check.applied_diff(self.project, base, checked, paths) or ""
+            self.assertIn("+RETRIES = 7", diff)
+            self.assertIn("Binary files", diff)
+        with (
+            self.subTest(git="reads them all the same, as before 2.41"),
+            mock.patch.object(ws, "no_attributes", return_value={}),
+        ):
+            diff = fix_check.applied_diff(self.project, base, checked, paths) or ""
+            self.assertIn("+RETRIES = 7", diff)
+            self.assertEqual(diff.count("Binary files"), 1)
 
 
 class Statuses(CheckCase):

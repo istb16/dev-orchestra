@@ -95,8 +95,8 @@ than in this one:
   the configuration, instructions and cast come from your tree, but of
   `review.exclude` only the global one withholds a file. A range too large for
   one round becomes one workflow per part (`-c01`, `-c02`, ...). The worktree
-  goes when the command ends; one left by a killed run is listed by `doctor`
-  and removed by the next range review.
+  goes when the command ends; one left by a killed run or a scope stop is
+  listed by `doctor` and removed by the next range review.
 - `release sweep --since TAG` needs two available vendors and has no cost cap:
   read the run count it prints first. Triage its findings in the workflows it
   names, then `release check [COMMIT]`: 0, or 9 and the step that fails (10

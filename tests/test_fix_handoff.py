@@ -480,18 +480,13 @@ class FixBrief(HandoffCase):
         self.assertEqual(found.allowed.entries(), ["lib.py"])
 
     def test_a_known_file_found_by_its_suffix_is_checked_too(self):
-        """F1: ``app.py`` resolving to the one known ``src/[ab]/app.py`` would allow a pattern: refused."""
-        for known in (
-            ["src/[ab]/app.py", "lib.py"],
-            ["src/a*/app.py"],
-            ["src/a`b/app.py"],
-            ["src/a\x1b/app.py"],
-        ):
+        """F1: a name the brief's line cannot carry is refused, however it was found."""
+        for known in (["src/a`b/app.py"], ["src/a\x1b/app.py"]):
             with self.subTest(known=known):
                 self.assertEqual(handoffs.cited_path("app.py", known), "")
                 self.assertEqual(handoffs.finding_allowed({"file": "app.py"}, known), ([], ""))
         data = {"iteration": 1, "findings": [self.accepted(file="app.py")]}
-        brief = handoffs.fix_brief(self.workspace(), data, ["src/[ab]/app.py"])
+        brief = handoffs.fix_brief(self.workspace(), data, ["src/a`b/app.py"])
         self.assertTrue(brief.allowed.empty())
         self.assertTrue(any("--scope" in problem for problem in brief.problems), brief.problems)
         # A plain known file is still found by its suffix.
@@ -501,6 +496,19 @@ class FixBrief(HandoffCase):
             {"file": "app.py", "triage_scope": ["src/[ab]/app.py"]}, ["src/[ab]/app.py"]
         )
         self.assertEqual(allowed, (["src/[ab]/app.py"], "--scope"))
+
+    def test_a_cited_known_file_that_reads_as_a_glob_is_allowed_as_itself(self):
+        """Cited whole or by its suffix, ``src/[ab]/app.py`` allows that file and not ``src/a/app.py``."""
+        known = ["src/[ab]/app.py", "lib.py"]
+        for cited in ("src/[ab]/app.py", "src/[ab]/app.py:3", "app.py"):
+            with self.subTest(cited=cited):
+                data = {"iteration": 1, "findings": [self.accepted(file=cited)]}
+                brief = handoffs.fix_brief(self.workspace(), data, known)
+                self.assertEqual(brief.problems, [])
+                self.assertTrue(brief.allowed.covers("src/[ab]/app.py"))
+                self.assertFalse(brief.allowed.covers("src/a/app.py"))
+        # One that is no known file is a pattern still.
+        self.assertEqual(handoffs.cited_path("src/[xy]/app.py", known), "")
 
     def test_reviewer_text_is_kept_out_of_the_human_decisions(self):
         """F9: the reviewer's fields go fenced into ``reviewed``; ``decisions`` holds the human's words

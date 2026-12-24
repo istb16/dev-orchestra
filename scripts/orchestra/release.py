@@ -46,7 +46,7 @@ from . import workspace as ws
 from .console import emit_json, err, out, plain
 from .pipeline import SWEEP, SWEEP_CROSS
 from .range_review import Conclude, RangeError, is_ancestor, resolve_commit
-from .review_common import OUTSIDE_RANGE
+from .review_common import OUTSIDE_RANGE, PRE_EXISTING_CATEGORIES
 from .review_fanout import fenced
 from .stage_context import Context, redaction_refused, refuse, store_of
 from .sweep_file import (
@@ -98,7 +98,9 @@ def _report(workspace: ws.Workspace) -> Dict[str, Any]:
 def finding_class(finding: Mapping[str, Any], reported_apart: bool = False) -> str:
     """The class of a finding for ``real_bugs`` (design 7.4): the first that matches.
 
-    ``reported_apart``: one of the report's ``pre_existing`` notes (``P1``).
+    ``reported_apart``: one of the report's ``pre_existing`` notes (``P1``). A
+    critical or high finding with that category is triaged like any other, and
+    is of the same class once it is. ``release check`` goes by the triage alone.
     """
     if reported_apart:
         return "pre_existing"
@@ -111,7 +113,10 @@ def finding_class(finding: Mapping[str, Any], reported_apart: bool = False) -> s
         return "rejected"
     if finding.get("severity") == "low":
         return "low"
-    if str(finding.get("category") or "").strip().lower() == "docs-style":
+    category = str(finding.get("category") or "").strip().lower()
+    if category in PRE_EXISTING_CATEGORIES:
+        return "pre_existing"
+    if category == "docs-style":
         return "docs_style"
     return "counted"
 
@@ -344,7 +349,8 @@ def _contracts(chunks: Sequence[Tuple[str, Sequence[str], Mapping[str, Any]]]) -
     found: List[_Contract] = []
     for chunk, _, scope in chunks:
         uses: Dict[str, List[str]] = {}
-        for entry in _dicts(scope.get("entries")):
+        # A site the size budget cut is a use too; a cut with no ``site`` only counts more of them.
+        for entry in [*_dicts(scope.get("entries")), *_dicts(scope.get("cut"))]:
             site = str(entry.get("site") or "")
             if owner.get(site.rpartition(":")[0], chunk) != chunk:
                 uses.setdefault(str(entry.get("symbol")), []).append(site)
@@ -557,7 +563,8 @@ def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) ->
         return code
     out("release sweep %s: %d finding(s), $%.2f" % (release, len(data["findings"]), data["cost_usd"]))
     for chunk in data["chunks"]:
-        out("  %-4s %-14s %s (%s)" % (chunk["id"], chunk["coverage"], chunk["workflow"], chunk["module"]))
+        module = plain(chunk["module"])
+        out("  %-4s %-14s %s (%s)" % (chunk["id"], chunk["coverage"], chunk["workflow"], module))
         if _cut_line(chunk.get("cut")):
             out("       %s" % _cut_line(chunk["cut"]))
     if data["withheld"]:
@@ -783,11 +790,9 @@ class Judge:
 
     def _within_scope(self, keys: Iterable[str], changed: Sequence[str]) -> bool:
         """Whether a commit ``changed`` nothing outside the files the findings cite or their triage scope."""
-        allowed: List[str] = []
-        for key in keys:
-            finding = self.findings[key]
-            allowed += [cited(finding), *(str(p) for p in finding.get("triage_scope") or [])]
-        paths = changeset.PathSet.of(allowed)
+        findings = [self.findings[key] for key in keys]
+        scopes = [str(p) for finding in findings for p in finding.get("triage_scope") or []]
+        paths = changeset.PathSet.of(scopes, files=[cited(finding) for finding in findings])
         return all(paths.covers(path) for path in changed)
 
     def fixed(self, key: str) -> bool:
@@ -795,7 +800,7 @@ class Judge:
         listing = [fix for fix in self.fixes if key in fix.findings]
         if not listing or listing[-1].answers.get(key) != fix_check.FIXED:
             return False
-        return changeset.PathSet.of(listing[-1].changed).covers(cited(self.findings[key]))
+        return changeset.PathSet.of((), files=listing[-1].changed).covers(cited(self.findings[key]))
 
     # -- the steps
 
@@ -1185,7 +1190,8 @@ def fix_check_commit(
     """``release fix-check COMMIT --finding <chunk>/<ID>…``: does the merged commit fix what the sweep found?
 
     Exits: 0 when the check was made, whatever it answered; 1 when every run
-    failed; 2 refused; 3 with the chunk's fix-check budget spent.
+    failed; 2 refused; 3 with the chunk's fix-check budget spent; 10 under a
+    scope stop, also one recorded while the checker ran.
     """
 
     def act(found: _Found) -> int:
@@ -1213,6 +1219,10 @@ def fix_check_commit(
             )
             inputs = fix_check.Inputs(1, list(found.findings.values()), changed, parent, commit=view)
             data = fix_check.run(found.ctx, found.cast, inputs).data
+        # A stop recorded while the checker ran: nothing after it may run, git least of all.
+        stop = stage_gate.scope_stop_refusal(found.ctx.workspace, store)
+        if stop:
+            return refuse(stop)
         if ctx.as_json:
             emit_json(data)
         else:

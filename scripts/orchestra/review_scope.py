@@ -267,7 +267,10 @@ class _Repo:
     def grep(self, options: Sequence[str], positives: Sequence[str]) -> List[_Hit]:
         """``git grep`` over the frozen tree; exit 1 is no match, any other failure raises."""
         args = ["-c", "core.quotePath=false", "grep", "--no-color", "-n", "-I", "--null", *options]
-        code, out, err = ws.git_bytes([*args, self.after, "--", *positives, *self.pathspec], self.root)
+        # The attributes of the tree are left aside: ``-I`` skips a file they call binary.
+        code, out, err = ws.git_bytes(
+            [*args, self.after, "--", *positives, *self.pathspec], self.root, env=ws.no_attributes(self.root)
+        )
         if code == 1 and not out:
             return []
         if code != 0:
