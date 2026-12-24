@@ -247,10 +247,28 @@ def no_attributes(root: str) -> Dict[str, str]:
     For a read that compares two trees, or greps one, for a reviewer: a
     commit that marks its own file ``-diff`` would hide it. Never for the
     working tree, or for writing a tree: attributes decide the line endings
-    there. git before 2.41 ignores the variable.
+    there. git before 2.41 ignores the variable, so a reader of text checks the
+    content too (:func:`holds_nul`); a ``-`` of ``--numstat`` is then only a
+    missing count, with no text hidden.
     """
     tree = _empty_tree(root)
     return {"GIT_ATTR_SOURCE": tree} if tree else {}
+
+
+#: How much of a blob git looks at for a NUL to call it binary.
+_BINARY_PROBE = 8000
+
+
+def holds_nul(root: str, tree: str, path: str) -> bool:
+    """Whether ``path`` in ``tree`` is binary by its content, as git judges it.
+
+    False for a path the tree does not hold; True for one that cannot be read.
+    """
+    code, out, _ = git_bytes(["cat-file", "blob", "%s:%s" % (tree, path)], root)
+    if code == 0:
+        return b"\0" in out[:_BINARY_PROBE]
+    code, out, _ = git_bytes(["ls-tree", "-z", "--full-tree", tree, "--", path], root)
+    return code != 0 or bool(out)
 
 
 #: How long each git call that writes a tree may take. An index with no stat

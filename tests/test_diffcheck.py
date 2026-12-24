@@ -43,6 +43,9 @@ class TestApprovedSet(unittest.TestCase):
         self.assertEqual((found.paths.literal, found.paths.globs), (("app/[id]/page.tsx",), ()))
         self.assertTrue(found.paths.covers("app/[id]/page.tsx"))
         self.assertFalse(found.paths.covers("app/i/page.tsx"))
+        with self.subTest(named="in full"):
+            full = diffcheck.approved_set(plan_with("app/[id]/page.tsx"), ["app/[id]/page.tsx"])
+            self.assertEqual(full, found)
 
     def test_fenced_tokens_ignored(self):
         """T-I6: a backticked path inside a code fence under the heading is not approved."""

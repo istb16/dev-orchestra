@@ -1022,10 +1022,6 @@ def _numstat(
     return entries, 0, ""
 
 
-#: How much of a blob git looks at for a NUL to call it binary.
-_BINARY_PROBE = 8000
-
-
 def _mark_misread(
     root: str, revisions: Sequence[str], entries: Sequence[Dict[str, Any]], env: Optional[Dict[str, str]]
 ) -> None:
@@ -1051,14 +1047,8 @@ def _mark_misread(
             continue
         path = str(entry["path"])
         sides = ((revisions[0], str(entry.get("previous") or path)), (revisions[1], path))
-        if not any(_holds_nul(root, tree, name) for tree, name in sides):
+        if not any(ws.holds_nul(root, tree, name) for tree, name in sides):
             entry["text"] = True
-
-
-def _holds_nul(root: str, tree: str, path: str) -> bool:
-    """Whether git would take ``path`` in ``tree`` for binary by its content; False when it is not there."""
-    code, out, _ = ws.git_bytes(["cat-file", "blob", "%s:%s" % (tree, path)], root)
-    return code == 0 and b"\0" in out[:_BINARY_PROBE]
 
 
 def _head(root: str) -> str:

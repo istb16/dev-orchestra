@@ -251,28 +251,49 @@ class Trust(RangeCase):
     def test_a_commit_cannot_hide_its_change_or_a_caller_as_binary(self):
         """Its ``.gitattributes`` calls both ``-diff``; a file that is binary is shown as one still."""
         self.save(
-            {".gitattributes": "lib.py -diff\napp.py -diff\n", "data.raw": "raw \0 one\n"}, "hide the change"
+            {".gitattributes": "lib.py -diff\napp.py -diff\n", "data.raw": "load() \0 one\n"},
+            "hide the change",
         )
+
+        def assert_caller_alone(made: ws.Workspace) -> None:
+            scope = ws.read_json(made.scope_path, {}) or {}
+            sites = [str(entry.get("site")) for entry in [*scope["entries"], *scope["cut"]]]
+            self.assertTrue([site for site in sites if site.startswith("app.py:")], sites)
+            self.assertEqual([site for site in sites if site.startswith("data.raw")], [])
+
         with self.subTest(git="leaves the attributes aside"):
             prompts: List[str] = []
-            with self.looking(lambda _cwd, prompt: prompts.append(prompt)):
+            searched: List[bool] = []
+            real = ws.git_bytes
+
+            def git_bytes(args: Sequence[str], *rest: Any, **kwargs: Any) -> Any:
+                if "grep" in args:
+                    searched.append("GIT_ATTR_SOURCE" in (kwargs.get("env") or {}))
+                return real(args, *rest, **kwargs)
+
+            with (
+                mock.patch.object(ws, "git_bytes", git_bytes),
+                self.looking(lambda _cwd, prompt: prompts.append(prompt)),
+            ):
                 (chunk,) = self.range()["chunks"]
             self.assertTrue(prompts)
             for prompt in prompts:
                 self.assertIn("+    return []", prompt)
             made = self.made(chunk["workflow"])
             self.assertIn("b/data.raw differ", ws.read_text(made.snapshot_path))
-            scope = ws.read_json(made.scope_path, {}) or {}
-            sites = [str(entry.get("site")) for entry in [*scope["entries"], *scope["cut"]]]
-            self.assertTrue([site for site in sites if site.startswith("app.py:")], sites)
+            assert_caller_alone(made)
+            self.assertTrue(searched)
+            self.assertNotIn(False, searched)
         with (
             self.subTest(git="reads them all the same, as before 2.41"),
             mock.patch.object(ws, "no_attributes", return_value={}),
         ):
             (chunk,) = self.range()["chunks"]
-            diff = ws.read_text(self.made(chunk["workflow"]).snapshot_path)
+            made = self.made(chunk["workflow"])
+            diff = ws.read_text(made.snapshot_path)
             self.assertEqual(diff.count("+    return []"), 1)
             self.assertEqual(diff.count("Binary files"), 1)
+            assert_caller_alone(made)
 
 
 class Inert(RangeCase):
@@ -536,21 +557,35 @@ class Cleanup(RangeCase):
                 range_review.clean_dead(self.project, self.store())
             self.assertTrue(os.path.isfile(os.path.join(left.path, "lib.py")))
 
-    def test_a_dead_marker_is_removed_under_its_lock(self):
+    def test_a_dead_marker_is_claimed_before_its_worktree_is_removed(self):
+        """Another reader sees it live while it is removed, and no lock is held for that."""
         left = worktrees.create_inert(self.project, self.head)
         marker = self.leave_marker(left.path, self.head)
-        held: List[bool] = []
+        seen: List[Any] = []
         real = worktrees.remove_inert
 
         def remove(*args: Any) -> Any:
-            held.append(os.path.exists(marker + ".lock"))
+            seen.append((home_state.read_range_marker(marker)[1], os.path.exists(marker + ".lock")))
             return real(*args)
 
         with mock.patch.object(worktrees, "remove_inert", remove):
             range_review.clean_dead(self.project, self.store())
-        self.assertEqual(held, [True])
-        self.assertFalse(os.path.exists(marker + ".lock"))
+        self.assertEqual(seen, [(True, False)])
         self.assert_removed(self.head)
+
+    def test_a_dead_marker_is_left_when_its_lock_is_not_acquired(self):
+        left = worktrees.create_inert(self.project, self.head)
+        marker = self.leave_marker(left.path, self.head)
+        before = ws.read_text(marker)
+
+        class Busy(ws.file_lock):
+            def __enter__(self) -> "Busy":
+                return self
+
+        with mock.patch.object(ws, "file_lock", Busy):
+            range_review.clean_dead(self.project, self.store())
+        self.assertTrue(os.path.isfile(os.path.join(left.path, "lib.py")))
+        self.assertEqual(ws.read_text(marker), before)
 
     def test_marker_with_foreign_path_not_removed(self):
         outside = os.path.join(self.tmp, "outside")

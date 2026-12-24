@@ -191,6 +191,7 @@ class _Repo:
         self.skipped: Dict[str, str] = {}
         self._sources: Dict[Tuple[str, str], Optional[str]] = {}
         self._symbols: Dict[str, List[Dict[str, Any]]] = {}
+        self._binary: Dict[str, bool] = {}
         self.sizes: Dict[str, int] = {}
         for path, size in self._listing():
             if self._excluded(path):
@@ -251,6 +252,12 @@ class _Repo:
             return False
         return True
 
+    def binary(self, path: str) -> bool:
+        """Whether ``path`` as it is after the change is binary by its content."""
+        if path not in self._binary:
+            self._binary[path] = ws.holds_nul(self.root, self.after, path)
+        return self._binary[path]
+
     def symbols(self, path: str) -> List[Dict[str, Any]]:
         """The Python symbols of ``path`` as it is after the change; none for a file with none to read."""
         if path not in self._symbols:
@@ -266,8 +273,9 @@ class _Repo:
 
     def grep(self, options: Sequence[str], positives: Sequence[str]) -> List[_Hit]:
         """``git grep`` over the frozen tree; exit 1 is no match, any other failure raises."""
-        args = ["-c", "core.quotePath=false", "grep", "--no-color", "-n", "-I", "--null", *options]
-        # The attributes of the tree are left aside: ``-I`` skips a file they call binary.
+        args = ["-c", "core.quotePath=false", "grep", "--no-color", "-n", "--text", "--null", *options]
+        # ``-I`` would skip a file the tree's attributes call binary, and git before 2.41 reads
+        # them whatever the environment says: the content decides what is binary, below.
         code, out, err = ws.git_bytes(
             [*args, self.after, "--", *positives, *self.pathspec], self.root, env=ws.no_attributes(self.root)
         )
@@ -282,7 +290,7 @@ class _Repo:
             if match is None or not match.group(1).startswith(prefix):
                 continue
             path = match.group(1)[len(prefix) :].decode("utf-8", errors="replace")
-            if self.readable(path):
+            if self.allows(path) and not self.binary(path) and self.readable(path):
                 text = match.group(3).decode("utf-8", errors="replace").rstrip("\r")
                 hits.append(_Hit(path, int(match.group(2)), text))
         return hits

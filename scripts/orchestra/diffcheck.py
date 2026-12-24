@@ -104,7 +104,7 @@ def approved_set(plan: str, known: Optional[Sequence[str]]) -> ApprovedSet:
     """The plan's approved set, resolved against ``known`` (``units.known_files``; None when git failed)."""
     files = list(known or [])
     entries: List[str] = []
-    #: The known files short names resolved to: paths git listed, never patterns.
+    #: The known files named, in full or by a short name: paths git listed, never patterns.
     resolved: List[str] = []
     problems: List[str] = []
     found = tokens(plan)
@@ -115,13 +115,17 @@ def approved_set(plan: str, known: Optional[Sequence[str]]) -> ApprovedSet:
             problems.append("`%s` is not a repository-relative path" % token)
             continue
         entry = units_mod.normalise(token)
+        if entry in files:
+            # A file git listed is literal, whatever characters its name holds.
+            resolved.append(entry)
+            continue
         if units_mod.is_glob(entry) or entry.endswith("/"):
             problem = broad_problem(entry, known)
             if problem:
                 problems.append(problem)
             entries.append(entry)
             continue
-        if known is None or entry in files:
+        if known is None:
             entries.append(entry)
             continue
         suffixed = [path for path in files if path.endswith("/" + entry)]

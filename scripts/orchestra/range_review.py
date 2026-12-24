@@ -97,23 +97,28 @@ def resolve(root: str, argument: str) -> Tuple[str, str]:
 def clean_dead(root: str, store: home_state.Store) -> None:
     """Remove the inert worktrees whose run is gone; say which could not be.
 
-    Each under its marker's lock, which :func:`inert_worktree` claims a
-    commit under, and only if the marker read there is dead still: another
-    run may have cleaned it and claimed the commit since it was listed.
+    Each is claimed first, under its marker's lock as :func:`inert_worktree`
+    claims a commit: only if the marker read there is dead still, it is
+    written again as this process's. The slow removal then runs with no lock,
+    and another run leaves a live marker alone. A lock not acquired leaves
+    the marker to the next run.
     """
     for listed, seen_live in home_state.range_markers(store):
         if seen_live or not listed.get("path"):
             continue
         file = home_state.range_marker_path(store, str(listed["head"]))
-        with ws.file_lock(file):
+        with ws.file_lock(file) as lock:
+            if not lock.acquired:
+                continue
             marker, live = home_state.read_range_marker(file)
             path, head = str(marker.get("path") or ""), str(marker.get("head") or "")
             if live or not path:
                 continue
-            if worktrees.remove_inert(root, path, head) or not os.path.lexists(path):
-                home_state.remove_range_marker(store, head)
-            else:
-                err("warning: %s was left by a range review and could not be removed" % path)
+            home_state.write_range_marker(store, path, head)
+        if worktrees.remove_inert(root, path, head) or not os.path.lexists(path):
+            home_state.remove_range_marker(store, head)
+        else:
+            err("warning: %s was left by a range review and could not be removed" % path)
 
 
 @contextlib.contextmanager
@@ -127,12 +132,16 @@ def inert_worktree(root: str, store: home_state.Store, head: str) -> Iterator[wo
     marker = home_state.range_marker_path(store, head)
     os.makedirs(os.path.dirname(marker), exist_ok=True)
     path = worktrees.inert_location(root, head)
-    with ws.file_lock(marker):
-        if not os.path.lexists(marker) and os.path.lexists(path):
-            worktrees.remove_inert(root, path, head)  # its marker was lost: the checks are remove_inert's
-        if os.path.lexists(marker) or os.path.lexists(path):
-            raise RangeError("the worktree of %s is in use, or was left behind: %s" % (head[:12], path))
+    taken = "the worktree of %s is in use, or was left behind: %s" % (head[:12], path)
+    with ws.file_lock(marker) as lock:
+        if not lock.acquired or os.path.lexists(marker):
+            raise RangeError(taken)
         home_state.write_range_marker(store, path, head)
+    if os.path.lexists(path):
+        worktrees.remove_inert(root, path, head)  # its marker was lost: the checks are remove_inert's
+        if os.path.lexists(path):
+            home_state.remove_range_marker(store, head)
+            raise RangeError(taken)
     with execution_tree.interrupt_on_stop():
         try:
             yield worktrees.create_inert(root, head)

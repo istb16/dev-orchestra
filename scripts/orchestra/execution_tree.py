@@ -76,7 +76,9 @@ def interrupt_on_stop() -> Iterator[None]:
     action, and a worker's own handler, exit without unwinding. The CLIs
     running are ended first, so no thread is left waiting for one: they run in
     groups of their own, which Ctrl-C does not reach. Signal handlers belong
-    to the main thread; anywhere else this changes nothing.
+    to the main thread; anywhere else this changes nothing. A SIGINT that is
+    ignored already stays ignored: a shell starts a background job that way,
+    and Ctrl-C is then meant for another process.
     """
     if threading.current_thread() is not threading.main_thread():
         yield
@@ -84,8 +86,9 @@ def interrupt_on_stop() -> Iterator[None]:
     previous = {}
     for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         number = getattr(signal, name, None)
-        if number is not None:
-            previous[number] = signal.signal(number, _interrupt)
+        if number is None or (name == "SIGINT" and signal.getsignal(number) == signal.SIG_IGN):
+            continue
+        previous[number] = signal.signal(number, _interrupt)
     try:
         yield
     finally:

@@ -1310,6 +1310,12 @@ class TestStopOnSigterm(IsolatedCase):
             raise KeyboardInterrupt
         self.assertIs(execution_tree.interrupted(), False)
 
+    def test_an_ignored_ctrl_c_stays_ignored(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.SIG_IGN))
+        with execution_tree.interrupt_on_stop():
+            self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+        self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+
     def test_ctrl_c_in_the_block_ends_the_clis_and_gives_the_handler_back(self):
         """Raised in this process alone: no Ctrl-C reaches the group the tests run in."""
 

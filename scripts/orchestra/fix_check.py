@@ -373,9 +373,16 @@ def applied_diff(root: str, base: str, checked: str, paths: Sequence[str]) -> Op
     except ReviewError:
         return None
     misread = {name for entry in listed if entry.get("text") for name in snapshot_mod.entry_names(entry)}
+    # Both names of a rename, in one call: git pairs them only when it sees both.
+    groups = {path: [path] for path in paths}
+    for entry in listed:
+        names = snapshot_mod.entry_names(entry)
+        if len(names) > 1 and all(name in groups for name in names):
+            groups[names[0]] = names
+            del groups[names[1]]
     parts: List[str] = []
     for as_text in (False, True):
-        chosen = [[path] for path in paths if (path in misread) is as_text]
+        chosen = [names for path, names in groups.items() if (path in misread) is as_text]
         for batch in snapshot_mod.path_batches(chosen):
             code, text, _ = ws.git(
                 [

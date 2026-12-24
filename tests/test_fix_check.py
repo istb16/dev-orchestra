@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import types
 import unittest
 from typing import Any, Dict, Iterator, List, Optional, Sequence
@@ -238,6 +239,43 @@ class AppliedDiff(CheckCase):
         for name in names:
             self.assertEqual(parted.count("diff --git a/%s b/%s" % (name, name)), 1, name)
 
+    def test_a_rename_is_not_split_between_calls(self):
+        names = ["old.py", "new.py", "was.py", "now.py"]
+        body = "".join("LINE_%d = %d\n" % (n, n) for n in range(20))
+        self.write("old.py", body)
+        self.write("was.py", body.replace("LINE", "ROW"))
+        base = ws.write_tree(self.project)
+        os.remove(os.path.join(self.project, "old.py"))
+        os.remove(os.path.join(self.project, "was.py"))
+        self.write("new.py", body + "MORE = 1\n")
+        self.write("now.py", body.replace("LINE", "ROW") + "MORE = 2\n")
+        self.write(".gitattributes", "now.py -diff\n")
+        checked = ws.write_tree(self.project)
+        for git, patched in (("leaves the attributes aside", None), ("reads them, as before 2.41", {})):
+            with (
+                self.subTest(git=git),
+                contextlib.ExitStack() as stack,
+                mock.patch.object(review_snapshot, "_PATHS_BUDGET", 1),
+            ):
+                if patched is not None:
+                    stack.enter_context(mock.patch.object(ws, "no_attributes", return_value=patched))
+                diff = fix_check.applied_diff(self.project, base, checked, names) or ""
+                for line in ("rename from old.py", "rename from was.py", "+MORE = 1", "+MORE = 2"):
+                    self.assertEqual(diff.count(line), 1, line)
+                self.assertNotIn("deleted file", diff)
+
+    def test_a_file_the_attributes_call_binary_has_its_line_counts(self):
+        found = re.search(r"(\d+)\.(\d+)", self.git("--version").stdout)
+        assert found is not None
+        if (int(found.group(1)), int(found.group(2))) < (2, 41):
+            self.skipTest("git before 2.41 ignores GIT_ATTR_SOURCE")
+        self.write("lib.py", "RETRIES = 1\n")
+        base = ws.write_tree(self.project)
+        self.write(".gitattributes", "lib.py -diff\n")
+        self.write("lib.py", "RETRIES = 7\n")
+        result = ws.write_tree(self.project)
+        self.assertEqual(handoffs.diffstats(self.project, base, result, ["lib.py"]), {"lib.py": "+1 -1"})
+
     def test_the_fix_cannot_hide_its_change_as_binary(self):
         base = ws.write_tree(self.project)
         self.write(".gitattributes", "lib.py -diff\n")
@@ -246,9 +284,20 @@ class AppliedDiff(CheckCase):
         checked = ws.write_tree(self.project)
         paths = ["lib.py", "data.raw"]
         with self.subTest(git="leaves the attributes aside"):
-            diff = fix_check.applied_diff(self.project, base, checked, paths) or ""
+            aside: List[bool] = []
+            real = ws.git
+
+            def git(args: Sequence[str], *rest: Any, **kwargs: Any) -> Any:
+                if "diff" in args:
+                    aside.append("GIT_ATTR_SOURCE" in (kwargs.get("env") or {}))
+                return real(args, *rest, **kwargs)
+
+            with mock.patch.object(ws, "git", git):
+                diff = fix_check.applied_diff(self.project, base, checked, paths) or ""
             self.assertIn("+RETRIES = 7", diff)
             self.assertIn("Binary files", diff)
+            self.assertTrue(aside)
+            self.assertNotIn(False, aside)
         with (
             self.subTest(git="reads them all the same, as before 2.41"),
             mock.patch.object(ws, "no_attributes", return_value={}),
