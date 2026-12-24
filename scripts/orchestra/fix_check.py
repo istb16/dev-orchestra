@@ -193,10 +193,10 @@ class Commit(NamedTuple):
     #: The inert worktree of it, where the checker runs.
     cwd: str
     tree: str
-    #: The record's path; its report lies beside it.
-    record: str
-    #: The record's own keys: ``release``, ``sweep_head`` and the findings by their sweep keys.
-    fields: Dict[str, Any]
+    #: The sweep it answers to: its release and head, and the findings by their keys in it.
+    release: str
+    sweep_head: str
+    findings: List[str]
 
 
 class Inputs(NamedTuple):
@@ -562,11 +562,39 @@ def _to_human(answer: Answer, left_out: _LeftOut) -> List[str]:
 # --------------------------------------------------------------------------- the check
 
 
-def _paths(workspace: ws.Workspace, number: int, commit: Optional[Commit] = None) -> Tuple[str, str]:
-    if commit is not None:
-        return commit.record, os.path.splitext(commit.record)[0] + ".md"
-    directory = handoffs.fix_dir(workspace, number)
-    return os.path.join(directory, RECORD), os.path.join(directory, REPORT)
+def commit_records_dir(workspace: ws.Workspace) -> str:
+    """Where the records of the workflow's checks of commits are."""
+    return os.path.join(workspace.execution_dir, "fix-checks")
+
+
+def commit_records(workspace: ws.Workspace) -> List[Tuple[str, Dict[str, Any]]]:
+    """Every record of a commit's check, by file name, whether or not it is valid."""
+    directory = commit_records_dir(workspace)
+    found: List[Tuple[str, Dict[str, Any]]] = []
+    for path in ws.list_files(directory, ".json"):
+        name = os.path.basename(path)
+        data = ws.read_json(os.path.join(directory, name), None)
+        if isinstance(data, dict):
+            found.append((name, data))
+    return found
+
+
+def _paths(workspace: ws.Workspace, number: int, commit: Optional[Commit]) -> Tuple[str, str]:
+    """Where the record and its report go.
+
+    A commit's is ``fix-checks/<sha12>.json``, or the first free
+    ``<sha12>-N.json``: one commit may fix findings that are checked in two
+    calls, and the second must not replace the first's record.
+    """
+    if commit is None:
+        directory = handoffs.fix_dir(workspace, number)
+        return os.path.join(directory, RECORD), os.path.join(directory, REPORT)
+    stem = first = os.path.join(commit_records_dir(workspace), commit.sha[:12])
+    tried = 1
+    while os.path.lexists(stem + ".json"):
+        tried += 1
+        stem = "%s-%d" % (first, tried)
+    return stem + ".json", stem + ".md"
 
 
 def _in_workflow(workspace: ws.Workspace, path: str) -> str:
@@ -583,8 +611,16 @@ def _budget(book: ledger_mod.Ledger) -> Dict[str, Any]:
 def _blank(ctx: Context, inputs: Inputs, status: str) -> Dict[str, Any]:
     """The record before anything ran, every key in it."""
     workspace, commit = ctx.workspace, inputs.commit
+    of_commit: Dict[str, Any] = {}
+    if commit is not None:
+        of_commit = {
+            "release": commit.release,
+            "sweep_head": commit.sweep_head,
+            "findings": list(commit.findings),
+            "commit": commit.sha,
+        }
     return {
-        **(dict(commit.fields, commit=commit.sha) if commit is not None else {}),
+        **of_commit,
         "schema": SCHEMA,
         "round": inputs.round,
         "status": status,
@@ -657,18 +693,28 @@ def _report_text(data: Dict[str, Any], reply: str) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+def _stop_kind(data: Mapping[str, Any], commit: Optional[Commit]) -> Optional[str]:
+    """The stop the check in ``data`` calls for, or None: the one place it is decided.
+
+    The check of a commit sets none: ``release check`` is what holds the
+    release, and a stop here would hold a workflow that has no next stage.
+    """
+    if commit is not None:
+        return None
+    if data["status"] in (FAILED, BUDGET_SPENT):
+        return UNREVIEWED_FIX
+    return FIX_CHECK if data["to_human"] else None
+
+
 def _write(
     ctx: Context, data: Dict[str, Any], commit: Optional[Commit], reply: str = ""
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """Write the record and its report, redacted; what was written, and the event's fields.
-
-    A release's record names no stop: ``release check`` is what holds the
-    release, and a stop here would hold a workflow that has no next stage.
-    """
+    """Name the stop, and write the record and its report, redacted; what was written, and the event's
+    fields."""
     workspace = ctx.workspace
     record_path, report_path = _paths(workspace, int(data["round"]), commit)
+    data["stop"] = _stop_kind(data, commit)
     if commit is not None:
-        data["stop"] = None
         os.makedirs(os.path.dirname(record_path), exist_ok=True)
     if data["status"] in (OK, FAILED, BUDGET_SPENT):
         data["report"] = _in_workflow(workspace, report_path)
@@ -701,7 +747,7 @@ def _set_stop(ctx: Context, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     workspace = ctx.workspace
     stop: Dict[str, Any] = {
         "kind": data["stop"],
-        "report": workspace.relative(_paths(workspace, int(data["round"]))[1]),
+        "report": workspace.relative(_paths(workspace, int(data["round"]), None)[1]),
         "round": data["round"],
         "checked_tree": data["checked_tree"],
     }
@@ -717,7 +763,7 @@ def _set_stop(ctx: Context, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return stop
 
 
-def _unrun(ctx: Context, data: Dict[str, Any], commit: Optional[Commit] = None) -> Record:
+def _unrun(ctx: Context, data: Dict[str, Any], commit: Optional[Commit]) -> Record:
     """A record of a check that ran no CLI: written, its stop set, its event appended."""
     written, fields = _write(ctx, data, commit)
     stop = _set_stop(ctx, data)
@@ -731,11 +777,11 @@ def _unrun(ctx: Context, data: Dict[str, Any], commit: Optional[Commit] = None) 
 def note(ctx: Context, inputs: Inputs, status: str) -> Record:
     """Record a check that is not due now: :data:`CONFLICTS` (the next ``test`` runs it) or
     :data:`PARTIAL_APPLY`."""
-    return _unrun(ctx, _blank(ctx, inputs, status))
+    return _unrun(ctx, _blank(ctx, inputs, status), inputs.commit)
 
 
-def _failed(ctx: Context, data: Dict[str, Any], reason: str, commit: Optional[Commit] = None) -> Record:
-    data.update(status=FAILED, reason=reason, stop=UNREVIEWED_FIX)
+def _failed(ctx: Context, data: Dict[str, Any], reason: str, commit: Optional[Commit]) -> Record:
+    data.update(status=FAILED, reason=reason)
     return _unrun(ctx, data, commit)
 
 
@@ -769,7 +815,7 @@ def run(ctx: Context, cast: Dict[str, Any], inputs: Inputs) -> Record:
     try:
         book.consume(STAGE)
     except ledger_mod.BudgetExhausted as exc:
-        data.update(status=BUDGET_SPENT, reason=str(exc), stop=UNREVIEWED_FIX, budget=_budget(book))
+        data.update(status=BUDGET_SPENT, reason=str(exc), budget=_budget(book))
         return _unrun(ctx, data, commit)
     data["budget"] = _budget(book)
     ids = _ids(inputs, left_out)
@@ -783,12 +829,11 @@ def run(ctx: Context, cast: Dict[str, Any], inputs: Inputs) -> Record:
     ]
     reply = ran.result.stdout or ""
     if ran.failure_class:
-        data.update(status=FAILED, reason=ran.failure_class, stop=UNREVIEWED_FIX)
+        data.update(status=FAILED, reason=ran.failure_class)
     else:
         answer = parse(reply, ids)
         data.update(verdicts=answer.verdicts, new_findings=answer.new_findings)
         data["to_human"] = _to_human(answer, left_out)
-        data["stop"] = FIX_CHECK if data["to_human"] else None
     written, fields = _write(ctx, data, commit, reply)
     stop = _set_stop(ctx, data)
     stage_runner.finish(

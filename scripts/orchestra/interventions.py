@@ -664,6 +664,17 @@ def intervene(ctx: Any, sub_kind: str, reason: Optional[str]) -> Dict[str, Any]:
     return _append(workspace, ws.INTERVENTIONS_FILE, record)
 
 
+class Deferral(NamedTuple):
+    """What a ``release_defer`` line names beside the note: these fields, and no other."""
+
+    #: The finding, by its sweep key.
+    finding: str
+    severity: Any
+    triage: Any
+    release: str
+    sweep_head: str
+
+
 def approval_record(
     workspace: ws.Workspace,
     gate: str,
@@ -675,12 +686,11 @@ def approval_record(
     tree: Optional[str] = None,
     stop: Any = None,
     answer: Optional[Mapping[str, Any]] = None,
-    deferral: Optional[Mapping[str, Any]] = None,
+    deferral: Optional[Deferral] = None,
 ) -> Dict[str, Any]:
     """The ``approvals.jsonl`` line for ``gate`` (section 5), before its link.
 
-    ``deferral`` is what ``release_defer`` names beside the note: the
-    finding, its severity and triage, the release and the sweep's head.
+    ``deferral`` is ``release_defer``'s alone; its fields are keys of the line.
 
     ``pin`` is the home digest of the gate's record in ``state.json`` for
     ``design_approve`` and ``accept``; null, with ``gate_basis`` saying so,
@@ -717,7 +727,7 @@ def approval_record(
         "conditions": None,
         "fallback_reason": None,
         "recheck": None,
-        **dict(deferral or {}),
+        **(deferral._asdict() if deferral is not None else {}),
     }
 
 

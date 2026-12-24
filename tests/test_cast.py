@@ -402,7 +402,7 @@ class TestKinds(CastCase):
         probe = FakeProbe(installed=("mock", "codex"))
         for kind, (stages, perspectives) in self.EXPECTED.items():
             with self.subTest(kind=kind):
-                swept = kind in cast_mod.TWO_VENDOR_KINDS
+                swept = kind in pipeline.TWO_VENDOR_KINDS
                 loaded = two if swept else one
                 table = pipeline.KIND_STAGES[kind]
                 self.assertEqual(list(table.stages.items()), list(stages.items()))
@@ -441,7 +441,7 @@ class TestKinds(CastCase):
         self.assertEqual(len(set(ids)), 8)
 
     def test_a_sweep_with_one_available_vendor_is_a_problem(self):
-        for kind in cast_mod.TWO_VENDOR_KINDS:
+        for kind in pipeline.TWO_VENDOR_KINDS:
             with self.subTest(kind=kind):
                 found = cast_mod.resolve(self.two_vendors(), "w", FakeProbe(installed=("mock",)), kind)
                 self.assertIn(cast_mod.NEEDS_TWO_VENDORS, found.problems)

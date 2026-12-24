@@ -16,7 +16,20 @@ import tempfile
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, TypeGuard, TypeVar, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeGuard,
+    TypeVar,
+    Union,
+)
 
 from . import atomic_file
 
@@ -129,25 +142,31 @@ def fmt_usd(value: float) -> str:
     return "$%.4f" % value
 
 
-#: Subcommands that can run a repository's external diff or textconv driver.
-_DIFFING = ("diff", "show", "log")
-#: What :func:`_hardened_args` puts after one of them.
+#: What :func:`_hardened_args` puts after a ``diff``, ``show`` or ``log`` subcommand.
 NO_DIFF_DRIVERS = ("--no-ext-diff", "--no-textconv")
+#: The subcommands that can run a repository's external diff or textconv driver, and what stops each.
+_DIFFING: Mapping[str, Tuple[str, ...]] = {
+    "diff": NO_DIFF_DRIVERS,
+    "show": NO_DIFF_DRIVERS,
+    "log": NO_DIFF_DRIVERS,
+    "blame": ("--no-textconv",),
+}
 #: git's own options before the subcommand that take a separate value.
 _GIT_OPTIONS_WITH_VALUE = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path")
 
 
 def _hardened_args(args: Sequence[str]) -> List[str]:
-    """``args`` with :data:`NO_DIFF_DRIVERS` right after a ``diff``, ``show``
-    or ``log`` subcommand: a repository an agent wrote to may name an
-    external diff or a textconv driver, and the CLI's own git calls must not
-    run it (T1 plan section 6, with ``push_guard.harden_cli_git_env``)."""
+    """``args`` with the options of :data:`_DIFFING` right after a ``diff``,
+    ``show``, ``log`` or ``blame`` subcommand: a repository an agent wrote to
+    may name an external diff or a textconv driver, and the CLI's own git
+    calls must not run it (T1 plan section 6, with
+    ``push_guard.harden_cli_git_env``)."""
     found = [str(arg) for arg in args]
     index = 0
     while index < len(found) and found[index].startswith("-"):
         index += 2 if found[index] in _GIT_OPTIONS_WITH_VALUE else 1
     if index < len(found) and found[index] in _DIFFING:
-        found[index + 1 : index + 1] = list(NO_DIFF_DRIVERS)
+        found[index + 1 : index + 1] = list(_DIFFING[found[index]])
     return found
 
 
@@ -161,8 +180,8 @@ def git(
 
     ``env`` is merged over the caller's environment rather than replacing it,
     so a caller can point ``GIT_INDEX_FILE`` at a scratch index without losing
-    the git configuration the user's environment supplies. ``diff``, ``show``
-    and ``log`` never run an external diff or a textconv driver.
+    the git configuration the user's environment supplies. ``diff``, ``show``,
+    ``log`` and ``blame`` never run an external diff or a textconv driver.
     """
     try:
         completed = subprocess.run(
@@ -194,7 +213,7 @@ def git_bytes(
     that is not UTF-8 and turn a carriage return into a newline, and the
     name that came back would then name no file. ``env`` is merged as
     :func:`git` merges it; ``input`` is fed to git's standard input.
-    ``diff``, ``show`` and ``log`` are hardened as in :func:`git`.
+    ``diff``, ``show``, ``log`` and ``blame`` are hardened as in :func:`git`.
     """
     try:
         completed = subprocess.run(

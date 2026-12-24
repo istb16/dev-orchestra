@@ -93,6 +93,13 @@ CAST_EVENTS: Mapping[str, str] = MappingProxyType(
 #: The kind of a cast that names none: one task, from ``start`` to ``accept``.
 TASK = "task"
 
+#: The kinds of a release sweep's workflows: a chunk of the range, and the round across the chunks.
+SWEEP = "sweep"
+SWEEP_CROSS = "sweep-cross"
+
+#: The kinds every perspective of which sits on two vendors: a release sweep (design 4.3).
+TWO_VENDOR_KINDS: Tuple[str, ...] = (SWEEP, SWEEP_CROSS)
+
 #: The stages a cast may leave out: one written before the stage existed still runs.
 OPTIONAL_STAGES: Tuple[str, ...] = ("fix_check",)
 
@@ -119,11 +126,11 @@ KIND_STAGES: Mapping[str, KindStages] = MappingProxyType(
             review=("correctness", "callers", "tests"),
         ),
         "range": _kind({"review": "code_reviewer"}, review=("correctness", "callers", "tests")),
-        "sweep": _kind(
+        SWEEP: _kind(
             {"review": "sweep_reviewer", "fix_check": "fix_checker"},
             review=("correctness", "callers", "security", "docs"),
         ),
-        "sweep-cross": _kind({"review": "sweep_reviewer"}, review=("cross-change",)),
+        SWEEP_CROSS: _kind({"review": "sweep_reviewer"}, review=("cross-change",)),
     }
 )
 

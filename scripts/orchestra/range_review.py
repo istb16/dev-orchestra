@@ -290,7 +290,7 @@ def first_round(ctx: Context, cast: Dict[str, Any], meta: Dict[str, Any], root: 
     info = stages_review.RoundInfo(1, lineage)
     result = stages_review.run_round(ctx, cast, meta, info, root=root, oversized=large)
     empty = Chunk("", [], 0, large)
-    # A reviewer that moved a ref recorded a stop: nothing after it may run.
+    # A stop recorded while the reviewers ran: nothing after it may run.
     stop = stage_gate.scope_stop_refusal(workspace, store_of(ctx))
     if stop is not None:
         return ChunkRun(empty, ctx, refuse(stop), result.data)

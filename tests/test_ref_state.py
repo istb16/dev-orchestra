@@ -706,11 +706,12 @@ class TestHardenedCliGit(RepoCase):
         self.run_git("commit", "-q", "-am", "b")
         self.write("a.txt", "three\n")
         self.run_git("config", "diff.planted.textconv", self.script(os.path.join(self.tmp, "conv.sh")))
-        for control in (["diff"], ["show", "HEAD"], ["log", "-p", "-1"]):
+        blame = ["blame", "HEAD", "--", "a.txt"]
+        for control in (["diff"], ["show", "HEAD"], ["log", "-p", "-1"], blame):
             git(*control, cwd=self.repo)
             self.assertTrue(self.ran(), "the planted textconv did not run unhardened: %s" % control)
         self.harden()
-        for args in (["diff"], ["show", "HEAD"], ["log", "-p", "-1"]):
+        for args in (["diff"], ["show", "HEAD"], ["log", "-p", "-1"], blame):
             code, out, err = ws.git(args, self.repo)
             self.assertEqual(code, 0, err)
             self.assertFalse(self.ran(), args)
@@ -720,8 +721,10 @@ class TestHardenedCliGit(RepoCase):
 class TestDiffingArguments(unittest.TestCase):
     """Where ``workspace.git`` puts ``--no-ext-diff --no-textconv``."""
 
-    def test_after_diff_show_and_log_only(self):
+    def test_after_diff_show_log_and_blame_only(self):
         cases = [
+            # No --no-ext-diff: blame runs no external diff.
+            (["blame", "-L", "1,1", "a"], ["blame", "--no-textconv", "-L", "1,1", "a"]),
             (["diff", "--stat"], ["diff", "--no-ext-diff", "--no-textconv", "--stat"]),
             (["show", "HEAD:a"], ["show", "--no-ext-diff", "--no-textconv", "HEAD:a"]),
             (["log", "-1"], ["log", "--no-ext-diff", "--no-textconv", "-1"]),

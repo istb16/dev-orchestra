@@ -14,9 +14,8 @@ with. A 1.x command (``run``, ``config``, ``units``...) is no command here
 and exits 2 as argparse refuses any unknown choice.
 
 While a scope stop is recorded, every command but ``status``, ``jobs``,
-``hooks``, ``intervene``, ``doctor``, ``drive status``, ``release check``
-and ``stop clear`` exits 10 before it
-asks git anything (``stage_context.stop_before_git``); those open their
+``hooks``, ``intervene``, ``doctor``, ``drive status`` and ``stop clear``
+exits 10 before it asks git anything (``stage_context.stop_before_git``); those open their
 context with no git call (``stage_context.open_context_without_git``).
 ``doctor`` exits 0 or 1, a configuration that does not load included.
 
@@ -86,8 +85,8 @@ EXIT_TEST_INFRA = pipeline.EXIT_TEST_INFRA
 #: The commands a recorded scope stop does not refuse: they read, record a
 #: hand action, or lift it. ``doctor`` skips its merged check under one.
 STOP_EXEMPT = ("status", "jobs", "hooks", "stop", "intervene", "doctor")
-#: The actions a stop does not refuse either, of a command it does: they only read.
-STOP_EXEMPT_ACTIONS = ("drive status", "release check")
+#: The actions a stop does not refuse either, of a command it does: they only read, and ask git nothing.
+STOP_EXEMPT_ACTIONS = ("drive status",)
 
 
 class UsageError(Exception):

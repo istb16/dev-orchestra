@@ -387,11 +387,13 @@ def _remove_directory(root: str, path: str) -> bool:
 
 # --------------------------------------------------------------------------- inert worktrees
 
-#: Agent directories scrubbed beside the protected and the CI ones.
-_INERT_DIRS = (".cursor", ".gemini")
+#: Agent directories scrubbed beside the protected and the CI ones. ``.agents`` holds Codex's skills
+#: and Antigravity's plugins (``.agents/plugins/``, ``.agents/plugins.json``).
+_INERT_DIRS = (".agents", ".cursor", ".gemini")
 
-#: Agent instruction files scrubbed beside the protected ones.
-_INERT_FILES = ("GEMINI.md", "CLAUDE.local.md")
+#: Agent instruction files scrubbed beside the protected ones. Codex reads ``AGENTS.override.md``
+#: in place of the ``AGENTS.md`` beside it.
+_INERT_FILES = ("AGENTS.override.md", "GEMINI.md", "CLAUDE.local.md")
 
 
 #: The directory name :func:`inert_location` gives.
@@ -453,15 +455,18 @@ def _scrub(root: str, path: str, head: str) -> List[str]:
     """Remove from worktree ``path`` what could steer an agent run in it; the paths removed.
 
     Agent and CI directories and files at any depth, by the commit's own
-    listing, and any symlink that leads out of the worktree. Raises
-    ``WorktreeError`` when one cannot be removed.
+    listing, and any symlink that leads out of the worktree. A file named
+    with its directory (``.claude/settings.json``) matches with it only: an
+    ordinary ``src/settings.json`` stays. Raises ``WorktreeError`` when one
+    cannot be removed.
     """
     code, listing, err = ws.git_bytes(["ls-tree", "-r", "-z", head], root, timeout=600)
     if code != 0:
         raise WorktreeError("git ls-tree failed: %s" % err.strip())
     directories = {name.casefold() for name in (*protected.PROTECTED_DIRS, *protected.CI_DIRS, *_INERT_DIRS)}
     named = (*protected.PROTECTED_FILES, *push_guard.WORKTREE_AGENT_CONFIG, *_INERT_FILES)
-    files = {name.rpartition("/")[2].casefold() for name in named}
+    # Each with a slash before it, so it matches at any depth and never in the middle of a name.
+    files = tuple({"/" + name.casefold() for name in named})
     scrubbed: List[str] = []
     for entry in listing.split(b"\0"):
         header, tab, raw = entry.partition(b"\t")
@@ -470,7 +475,7 @@ def _scrub(root: str, path: str, head: str) -> List[str]:
         name = os.fsdecode(raw)
         parts = name.split("/")
         target = os.path.join(path, *parts)
-        steers = parts[-1].casefold() in files or any(part.casefold() in directories for part in parts)
+        steers = ("/" + name.casefold()).endswith(files) or any(p.casefold() in directories for p in parts)
         leaves = header.startswith(b"120000") and not _within(path, target)
         if not steers and not leaves:
             continue

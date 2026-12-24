@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -43,6 +42,7 @@ from . import (
     records,
     stage_gate,
     stop_kinds,
+    sweep_file,
 )
 from . import jobs as jobs_mod
 from . import questions as questions_mod
@@ -297,10 +297,16 @@ def next_section(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
     if not isinstance(found, dict):
         return None
     allowed = found.get("allowed")
-    return {
-        "issued_by": found.get("issued_by"),
-        "allowed": list(allowed) if isinstance(allowed, list) else [],
-    }
+    entries = list(allowed) if isinstance(allowed, list) else []
+    # Written while its sweep was the latest: after a newer one they would act on that one's findings.
+    if any(_acts_on_latest_sweep(entry) for entry in entries):
+        if sweep_file.latest_chunk(workspace.container, workspace.workflow) is None:
+            entries = [entry for entry in entries if not _acts_on_latest_sweep(entry)]
+    return {"issued_by": found.get("issued_by"), "allowed": entries}
+
+
+def _acts_on_latest_sweep(entry: Any) -> bool:
+    return isinstance(entry, dict) and entry.get("command") in ("release defer", "release fix-check")
 
 
 def records_section(workspace: ws.Workspace) -> Dict[str, Any]:
@@ -361,29 +367,26 @@ def _fix_stop_cleared(state: Dict[str, Any]) -> bool:
 _VIEW_EXITS = (0, 3, 6)
 
 
-#: The chunk id in the name of a sweep's workflow (``release``): the first half of a finding's key.
-_CHUNK_RE = re.compile(r"^sweep-[0-9a-f]{12}-(c\d+|x)(?:-\d+)?$")
-
-
 def _range_view(workspace: ws.Workspace) -> Optional[Dict[str, List[str]]]:
     """What is left to do on a range or sweep workflow; None on a task's.
 
     ``unsettled`` are finding ids, ``fixable`` and ``deferrable`` the keys
-    ``release fix-check`` and ``release defer`` take, for a sweep's critical
-    and high findings. The cross-change round seats no fix checker.
+    ``release fix-check`` and ``release defer`` take, for the critical and
+    high findings of the latest sweep: both commands act on no other. The
+    cross-change round seats no fix checker.
     """
     cast = ws.read_json(cast_mod.cast_path(workspace), {})
     kind = cast_mod.kind_of(cast) if isinstance(cast, dict) else pipeline.TASK
     if kind == pipeline.TASK:
         return None
     findings = [f for f in stage_gate.code_report(workspace).get("findings") or [] if isinstance(f, dict)]
-    chunk = _CHUNK_RE.match(workspace.workflow)
+    chunk = sweep_file.latest_chunk(workspace.container, workspace.workflow)
 
     def keys(*triages: str) -> List[str]:
         if chunk is None:
             return []
         return [
-            "%s/%s" % (chunk.group(1), f.get("id"))
+            sweep_file.finding_key(chunk, f.get("id"))
             for f in findings
             if f.get("triage") in triages and f.get("severity") in ("critical", "high")
         ]
@@ -392,7 +395,7 @@ def _range_view(workspace: ws.Workspace) -> Optional[Dict[str, List[str]]]:
         "unsettled": [
             str(f.get("id")) for f in findings if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
         ],
-        "fixable": keys("accepted") if kind == "sweep" else [],
+        "fixable": keys("accepted") if kind == pipeline.SWEEP else [],
         "deferrable": keys("accepted", OUTSIDE_RANGE, "rejected"),
     }
 

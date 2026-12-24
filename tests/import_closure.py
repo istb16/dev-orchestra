@@ -146,6 +146,7 @@ ADDED: Tuple[str, ...] = (
     # T5 PR 2: the review of a commit range, and the release sweep and its check.
     "range_review",
     "release",
+    "sweep_file",
 )
 
 

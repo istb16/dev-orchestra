@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import approval as approval_mod
 from . import context as context_mod
@@ -256,12 +256,13 @@ def create_cross_snapshot(
     head: str,
     text: str,
     chunks: Sequence[str],
-    cut: Sequence[str],
+    cut: Mapping[str, Sequence[str]],
 ) -> Dict[str, Any]:
     """Freeze a sweep's pull request list and contract inventory, ``text``, for its cross-change round.
 
     It stands where a diff would, as ``reviews/snapshot.md``; the meta file
-    is the usual one, with ``kind`` saying what it is.
+    is the usual one, with ``kind`` saying what it is. ``cut`` names what
+    ``text`` left out, by sort (``release.inventory``).
     """
     workspace.ensure()
     body = ws.redact(text)
@@ -272,7 +273,7 @@ def create_cross_snapshot(
         {
             "kind": CROSS_CHANGE,
             "chunks": list(chunks),
-            "cut": list(cut),
+            "cut": {sort: list(names) for sort, names in cut.items()},
             "bytes": len(body.encode("utf-8")),
             "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
             "empty": not body.strip(),

@@ -133,6 +133,25 @@ class RangeCase(CliCase):
         with mock.patch.object(mock_module, "_trace", traced):
             yield
 
+    def stopped_in_first_run(self, *argv: str) -> List[Dict[str, Any]]:
+        """Run ``argv``, a scope stop recorded as its first reviewer runs; asserted to exit 10 and to
+        leave the worktree of ``head`` and its marker. The git calls made after the stop."""
+        stopped: List[float] = []
+
+        def look(_cwd: str, _prompt: str) -> None:
+            if not stopped:
+                home_state.record_stop(self.store(), "ref", "w", ["HEAD moved"])
+                stopped.append(time.time())
+
+        with git_shim(self) as log, self.looking(look):
+            code, out, err = run_cli(*argv)
+            self.assertEqual(code, 10, out + err)
+            self.assertTrue(stopped)
+            calls = log.after(stopped[0])
+        self.assertTrue(os.path.isdir(worktrees.inert_location(self.project, self.head)))
+        self.assertTrue(os.path.isfile(home_state.range_marker_path(self.store(), self.head)))
+        return calls
+
     def assert_removed(self, head: str) -> None:
         """No worktree of ``head``, no marker of it, and git lists none."""
         self.assertFalse(os.path.lexists(worktrees.inert_location(self.project, head)))
@@ -272,8 +291,16 @@ class Inert(RangeCase):
             "pkg/deep/.cursor/rules.md",
             "AGENTS.md",
             "docs/AGENTS.md",
+            "AGENTS.override.md",
+            "docs/AGENTS.override.md",
+            ".agents/plugins.json",
+            "pkg/.agents/skills/theirs/SKILL.md",
         )
-        self.save({**dict.fromkeys(steering, "steer\n"), "pkg/deep/code.py": "X = 1\n"}, "steering files")
+        # Named as an agent's settings are, and in no agent's directory: the change under review.
+        ordinary = ("app/config.toml", "src/settings.json", "pkg/deep/code.py")
+        self.save(
+            {**dict.fromkeys(steering, "steer\n"), **dict.fromkeys(ordinary, "X = 1\n")}, "steering files"
+        )
         listed: List[List[str]] = []
 
         def look(cwd: str, _prompt: str) -> None:
@@ -290,8 +317,10 @@ class Inert(RangeCase):
         self.assertEqual(sorted(found["scrubbed"]), sorted(steering))
         self.assertTrue(listed)
         for paths in listed:
-            self.assertIn("pkg/deep/code.py", paths)
-            for name in (".claude", ".husky", ".github", ".cursor", "AGENTS.md"):
+            for name in ordinary:
+                self.assertIn(name, paths)
+            gone = (".claude", ".husky", ".github", ".cursor", ".agents", "AGENTS.md", "AGENTS.override.md")
+            for name in gone:
                 self.assertEqual([path for path in paths if path.split("/")[-1] == name], [], name)
 
     @unittest.skipUnless(os.name == "posix", "git makes no symlink on Windows by default")
@@ -425,6 +454,13 @@ class Chunks(RangeCase):
         # The same range again: new workflows, under one suffix.
         again = [c["workflow"] for c in self.range("HEAD~1..HEAD")["chunks"]]
         self.assertEqual(again, [stem + "-c01-2", stem + "-c02-2"])
+
+    def test_a_scope_stop_during_a_review_ends_the_range(self):
+        self.head = self.save({"a/x.py": self.LINES, "b/y.py": self.LINES}, "two modules")
+        self.limit(3000)
+        calls = self.stopped_in_first_run("review", "range", "HEAD~1..HEAD")
+        self.assertEqual(calls, [])
+        self.assertEqual(workflow_mod.names(self.container()), ["range-%s-c01" % self.head[:12]])
 
     def test_a_single_oversized_file_is_partial(self):
         self.save({"a/x.py": self.LINES}, "one large file")

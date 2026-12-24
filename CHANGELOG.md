@@ -121,7 +121,10 @@ authors can find it.
   which `report metrics` reads. `release check` exits 9 with the first step that
   fails: no sweep, a stale, partial or failed one, a finding with no triage, a
   critical or high finding still open, or a fix check that waits for the human.
-  `release fix-check` has another seat check a merged fix, and `release defer
+  A sweep fails when a perspective was not answered by both vendors, or when a
+  workflow's records were edited by hand. What the cross-change round had no
+  room for is printed and fails nothing. A task stopped at its fix check counts
+  even when it began before the tag, until `stop clear`. `release fix-check` has another seat check a merged fix, and `release defer
   --note` releases with a finding open, on the human's words. `triage` takes
   `pre-existing` on a range or a sweep, with a note.
 

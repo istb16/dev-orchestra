@@ -478,7 +478,10 @@ def triage(
     except review.ReviewError as exc:
         err(str(exc))
         return EXIT_REFUSED
-    out("%s: %s%s" % (", ".join(ids), status, " (%s)" % note if note else ""))
+    if ctx.as_json:
+        emit_json({"workflow": ctx.workspace.workflow, "ids": list(ids), "status": status, "note": note})
+    else:
+        out("%s: %s%s" % (", ".join(ids), status, " (%s)" % note if note else ""))
     return EXIT_OK
 
 

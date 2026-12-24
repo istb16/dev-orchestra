@@ -98,7 +98,12 @@ than in this one:
   `doctor` and removed by the next range review.
 - `release sweep --since TAG` needs two available vendors and has no cost cap:
   read the run count it prints first. Triage its findings in the workflows it
-  names, then `release check [COMMIT]`: 0, or 9 and the step that fails. A
+  names, then `release check [COMMIT]`: 0, or 9 and the step that fails (10
+  under a recorded scope stop). Each perspective needs an answer from two
+  vendors, and every workflow's records must verify, so do not edit them by
+  hand. A note says how much the cross-change round did not see: look at that
+  part yourself. A task stopped at its fix check fails the last step, also one
+  begun before the tag; clear a stale one with `stop clear`. A
   finding is `c01/F3` to `release fix-check COMMIT --finding` (a merged fix,
   checked by another seat) and to `release defer --note` (your decision to
   release with it open). `.ai/releases/<name>/sweep.json` is written for
@@ -338,7 +343,7 @@ keeps where is under "1.x only" below.
 | The callers scope: what is searched for, ranked, cut and shown | `review_scope.py`; which symbols a diff changed, in `context.py` (`changed_symbols`) |
 | The fix check: its prompt, how its answer is read, its record and stop | `fix_check.py`; its statuses and whether one is owed, in `fix_states.py`; the stop's kinds in `stop_kinds.py` |
 | A review of a commit range: resolving it, its parts, its rounds | `range_review.py`; the inert worktree itself in `worktrees.py`, its marker in `home_state.py` |
-| The release sweep, its real-bug count, `release check`, deferrals and the check of a merged fix | `release.py` |
+| The release sweep, its real-bug count, `release check`, deferrals and the check of a merged fix | `release.py`; where `sweep.json` is, the latest sweep and a finding's key, in `sweep_file.py` |
 | The stages and review perspectives of each kind of workflow | `pipeline.py` (`KIND_STAGES`), read by `cast.py` |
 
 `review.py` re-exports the public names of the `review_*` modules, so

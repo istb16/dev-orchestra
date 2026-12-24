@@ -11,20 +11,31 @@ import contextlib
 import json
 import os
 import unittest
-from typing import Any, Dict, Iterator, List, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 from unittest import mock
 
 from helpers import run_cli
-from test_fallback import OTHER
+from test_fallback import OTHER, script
 from test_review_range import RangeCase, finding
 
 from orchestra import cast as cast_mod
-from orchestra import execution, interventions, release, stage_context, worktrees
+from orchestra import (
+    execution,
+    fix_check,
+    fix_states,
+    home_state,
+    interventions,
+    release,
+    stage_context,
+    worktrees,
+)
 from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
 
 NOTE = "Release it; we fix it next week."
 CORRECTNESS = "Reviewer: mock-correctness |"
+CALLERS = "Reviewer: mock-callers |"
+CROSSED = "Reviewer: mock-cross-change |"
 
 #: ``filtered`` with nothing in it.
 ZERO: Dict[str, int] = dict.fromkeys(release.FILTERED, 0)
@@ -41,10 +52,15 @@ class ReleaseCase(RangeCase):
         # One sweep serves many cases here, so its checks must not run out.
         super().panel(vendors, **dict({"budgets": {"fix_check": 50}}, **blocks))
 
-    def sweep(self, *found: str) -> Dict[str, Any]:
-        """``release sweep --since v1``, its correctness seat reporting ``found``; ``sweep.json``."""
-        self.by_marker("sweep_reviewer", {CORRECTNESS: "".join(found)} if found else {})
-        code, out, err = run_cli("release", "sweep", "--since", "v1", "--json")
+    def sweep(self, *found: str, others: Optional[Dict[str, str]] = None, name: str = "") -> Dict[str, Any]:
+        """``release sweep --since v1``, its correctness seat reporting ``found``; ``sweep.json``.
+
+        ``others`` is what the seats of other markers report, ``name`` the sweep's ``--name``.
+        """
+        replies = {CORRECTNESS: "".join(found)} if found else {}
+        self.by_marker("sweep_reviewer", {**replies, **(others or {})})
+        named = ("--name", name) if name else ()
+        code, out, err = run_cli("release", "sweep", "--since", "v1", *named, "--json")
         self.assertEqual(code, 0, out + err)
         data = json.loads(out)
         assert isinstance(data, dict)
@@ -60,10 +76,18 @@ class ReleaseCase(RangeCase):
         name = next(c["workflow"] for c in self.written()["chunks"] if c["id"] == chunk_id)
         return self.made(str(name))
 
-    def triage(self, status: str, *ids: str, note: str = "As the finding says.", scope: str = "") -> None:
+    def triage(
+        self,
+        status: str,
+        *ids: str,
+        note: str = "As the finding says.",
+        scope: str = "",
+        workflow: str = "",
+    ) -> None:
         extra = ("--scope", scope) if scope else ()
+        where = workflow or self.chunk().workflow
         code, out, err = run_cli(
-            "triage", *ids, "--workflow", self.chunk().workflow, "--status", status, "--note", note, *extra
+            "triage", *ids, "--workflow", where, "--status", status, "--note", note, *extra
         )
         self.assertEqual(code, 0, out + err)
 
@@ -171,7 +195,7 @@ class Sweep(ReleaseCase):
                 self.assertIn(piece, text)
         meta = crossed.read_snapshot_meta()
         self.assertEqual((meta["base_commit"], meta["head"]), (self.sha("v1"), self.head))
-        self.assertEqual((meta["kind"], meta["cut"]), ("cross-change", []))
+        self.assertEqual((meta["kind"], meta["cut"]), ("cross-change", {"prs": [], "contracts": []}))
 
     def test_the_inventory_names_what_it_cut(self):
         def item(symbol: str, change: str) -> Dict[str, Any]:
@@ -194,8 +218,36 @@ class Sweep(ReleaseCase):
         text, cut = release.inventory(prs, [("c01", ["lib.py"], scope)], 700)
         self.assertLessEqual(len(text), 700)
         self.assertIn("resigned", text)
-        self.assertEqual(cut, ["altered", "brand_new"])
-        self.assertEqual(release.inventory(prs, [("c01", ["lib.py"], scope)], 0)[1], [])
+        self.assertEqual(cut, {"prs": [], "contracts": ["altered", "brand_new"]})
+        nothing = {"prs": [], "contracts": []}
+        self.assertEqual(release.inventory(prs, [("c01", ["lib.py"], scope)], 0)[1], nothing)
+        self.assertEqual(release.inventory(prs, [], 30)[1], {"prs": ["#1"], "contracts": []})
+
+    def test_what_the_cross_change_round_did_not_see_is_said(self):
+        """It fails no step: the inventory is bounded, and coverage cannot be deferred."""
+        cut = {"prs": ["#7"], "contracts": ["load", "save"]}
+        said = "the cross-change round did not see 2 contract(s) and 1 pull request(s)"
+        with mock.patch.object(release, "inventory", return_value=("# Merged in this range\n", cut)):
+            code, out, err = run_cli("release", "sweep", "--since", "v1")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(said, out)
+        code, out, err = run_cli("release", "check")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(said, out)
+        self.assertEqual(self.check()[1]["cross_change_cut"], cut)
+        self.save({"new.py": "X = 1\n"}, "after the sweep")
+        code, out, err = run_cli("release", "check")
+        self.assertEqual((code, out), (9, ""))
+        self.assertIn(said, err)
+
+    def test_a_scope_stop_during_a_review_ends_the_sweep(self):
+        lines = "".join("VALUE_%03d = %d\n" % (n, n) for n in range(100))
+        self.head = self.save({"a/x.py": lines, "b/y.py": lines}, "two modules")
+        self.limit(3000)
+        calls = self.stopped_in_first_run("release", "sweep", "--since", "v1")
+        self.assertEqual(calls, [])
+        self.assertEqual(workflow_mod.names(self.container()), ["sweep-%s-c01" % self.head[:12]])
+        self.assertFalse(os.path.exists(release.sweep_path(self.container(), "after-v1")))
 
 
 class RealBugs(ReleaseCase):
@@ -271,8 +323,106 @@ class RealBugs(ReleaseCase):
         self.assertEqual(measured(), [{"release": "after-v1", "real_bugs": 1, "cost_usd": 0.0}])
 
 
+class Triage(ReleaseCase):
+    def test_json_is_one_document(self):
+        self.sweep(finding(), finding(file="app.py", line="3", problem="the greeting is printed twice over"))
+        name = self.chunk().workflow
+        code, out, err = run_cli(
+            "triage", "F1", "--workflow", name, "--status", "accepted", "--note", "Fix it.", "--json"
+        )
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(
+            json.loads(out), {"workflow": name, "ids": ["F1"], "status": "accepted", "note": "Fix it."}
+        )
+        self.assertIn("after-v1: 1 real bug(s) so far", err)
+        self.assertIn("c01/F2: the line was last written", err)
+
+    def test_an_older_sweep_proposes_no_release_command(self):
+        """``release defer`` and ``fix-check`` act on the latest sweep's findings only."""
+
+        def allowed(workflow: str) -> List[str]:
+            code, out, err = run_cli("status", "--workflow", workflow, "--json")
+            self.assertEqual(code, 0, out + err)
+            return [str(entry["command"]) for entry in json.loads(out)["next"]["allowed"]]
+
+        both = ["release fix-check", "release defer"]
+        self.sweep(finding())
+        older = self.chunk().workflow
+        self.triage("accepted", "F1")
+        self.assertEqual(allowed(older), both)
+        newer = str(self.sweep(finding(), name="second")["chunks"][0]["workflow"])
+        self.triage("accepted", "F1", workflow=newer)
+        self.assertEqual(allowed(newer), both)
+        with self.subTest(next="written before the newer sweep"):
+            self.assertEqual(allowed(older), [])
+        self.triage("accepted", "F1", workflow=older)
+        with self.subTest(next="written after it"):
+            self.assertEqual((ws.read_json(self.made(older).next_path, {}) or {})["allowed"], [])
+
+
 class Check(ReleaseCase):
     """Criterion 6, and each precondition of the five steps."""
+
+    def test_a_scope_stop_refuses_it_before_git(self):
+        home_state.record_stop(self.store(), "ref", "w", ["HEAD moved"])
+        with (
+            mock.patch.object(ws, "git", side_effect=AssertionError("git was asked")) as text,
+            mock.patch.object(ws, "git_bytes", side_effect=AssertionError("git was asked")) as raw,
+        ):
+            code, out, err = run_cli("release", "check")
+        self.assertEqual((code, out), (10, ""), err)
+        self.assertEqual((text.call_count, raw.call_count), (0, 0))
+
+    def test_a_report_edited_by_hand_fails(self):
+        self.sweep(finding(severity="critical"))
+        self.triage("accepted", "F1")
+        self.defer("c01/F1")
+        self.assert_ready()
+        workspace = self.chunk()
+        with open(workspace.consolidated_json_path, "rb") as handle:
+            whole = handle.read()
+
+        def removed(report: Dict[str, Any]) -> None:
+            report["findings"] = []
+
+        def lowered(report: Dict[str, Any]) -> None:
+            report["findings"][0]["severity"] = "low"
+
+        def unknown(report: Dict[str, Any]) -> None:
+            report["findings"][0]["triage"] = "looked-at"
+
+        edits: Sequence[Callable[[Dict[str, Any]], None]] = (removed, lowered, unknown)
+        for edit in edits:
+            with self.subTest(edit=edit.__name__):
+                report = json.loads(whole)
+                edit(report)
+                with open(workspace.consolidated_json_path, "w", encoding="utf-8") as handle:
+                    json.dump(report, handle)
+                (line,) = self.assert_fails("failed")
+                self.assertIn("%s: its records do not verify" % workspace.workflow, line)
+                with open(workspace.consolidated_json_path, "wb") as handle:
+                    handle.write(whole)
+                self.assert_ready()
+
+    def test_each_perspective_needs_two_vendors(self):
+        with self.subTest(seat="failed"):
+            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "Reviewer: mock-docs |"}):
+                self.sweep()
+            (line,) = self.assert_fails("failed")
+            self.assertIn("reviewed on one vendor only: docs", line)
+        with self.subTest(seat="fell back onto the other vendor"):
+            # One at a time, in the cast's order: the failure is the first seat's.
+            self.panel(("mock", OTHER), review={"parallel": False})
+            script(self, {"mock": ["auth"]})
+            self.sweep()
+            report = ws.read_json(self.chunk().consolidated_json_path, {}) or {}
+            moved = next(run for run in report["reviewers"] if run["id"] == "mock-correctness")
+            self.assertEqual((moved["provider"], moved["status"]), (OTHER, "ok"))
+            (line,) = self.assert_fails("failed")
+            self.assertIn("reviewed on one vendor only: correctness", line)
+        with self.subTest(seat="every one on its own vendor"):
+            self.sweep()
+            self.assert_ready()
 
     def test_exit_table(self):
         with self.subTest(failed_as="missing"):
@@ -379,8 +529,10 @@ class Check(ReleaseCase):
             self.assertEqual(record["findings"], ["c01/F2"])
             record["verdicts"][0]["answer"] = "fixed"
             ws.write_json(first, record)
-            # The edit alone leaves the workflow's records unverified, and none of them counts.
+            # The edit alone leaves the workflow's records unverified, and none of them counts: no fix
+            # check clears the commit, and of the sweep's own head the workflow itself fails.
             self.assert_fails("stale")
+            self.assertIn("its records do not verify", self.assert_fails("failed", self.head)[0])
             # Were it verified, the ledger's sha256 of the record still tells.
             with mock.patch.object(release, "_trusted", return_value=True):
                 self.assertEqual(self.assert_fails("open-blocking"), ["c01/F2 (accepted)"])
@@ -434,21 +586,59 @@ class Check(ReleaseCase):
             self.triage("duplicate", "F1", note="Seen this one before.")
             self.assertEqual(len(self.assert_fails("open-blocking")), 1)
 
+    def test_a_duplicate_with_no_named_primary_takes_the_pair_the_report_found(self):
+        """The possible duplicates of another reviewer: what quotes ``lib.py`` too, far enough away."""
+        other = "nobody closes the handle once the loop is over"
+        with self.subTest(primary="blocking"):
+            self.sweep(finding(), others={CALLERS: finding(line="40", problem=other)})
+            report = ws.read_json(self.chunk().consolidated_json_path, {}) or {}
+            self.assertEqual([f["possible_duplicates"] for f in report["findings"]], [["F2"], ["F1"]])
+            self.triage("accepted", "F1")
+            self.triage("duplicate", "F2", note="Seen this one before.")
+            self.assertEqual(self.assert_fails("open-blocking"), ["c01/F1 (accepted)"])
+        with self.subTest(primary="not blocking, and a blocking one of its id in another chunk"):
+            self.sweep(
+                finding(),
+                others={
+                    CALLERS: finding(line="40", problem=other, severity="medium"),
+                    CROSSED: finding() + finding(file="app.py", line="3", problem=other),
+                },
+            )
+            report = ws.read_json(self.chunk().consolidated_json_path, {}) or {}
+            self.assertEqual(
+                [(f["severity"], f["possible_duplicates"]) for f in report["findings"]],
+                [("high", ["F2"]), ("medium", ["F1"])],
+            )
+            self.triage("duplicate", "F1", note="Seen this one before.")
+            self.triage("accepted", "F2")
+            self.triage("accepted", "F1", "F2", workflow=self.chunk("x").workflow)
+            lines = self.assert_fails("open-blocking")
+            self.assertEqual(lines[1:], ["x/F1 (accepted)", "x/F2 (accepted)"])
+            self.assertTrue(lines[0].startswith("c01/F1 (duplicate"), lines[0])
+
     def test_open_fix_check_step(self):
         self.sweep()
         self.start()
         workspace = self.workspace()
 
-        def stop(base: str) -> None:
+        def stop(base: Optional[str]) -> None:
             state = workspace.read_state()
             state["fix_stop"] = {"kind": "fix-check", "report": "x/fix-check.md", "round": 1}
             workspace.write_state(state)
             workflow_mod.write_task(workspace.dir, workflow_mod.own_task(workspace.workflow), "own", base)
 
-        stop(self.first)
-        self.assert_ready()  # based before the tag: another release's
-        stop(self.head)
-        self.assertIn(workspace.workflow, self.assert_fails("open-fix-check")[0])
+        self.git("checkout", "-q", "-b", "side", "v1")
+        side = self.save({"side.py": "X = 1\n"}, "beside the sweep")
+        self.git("checkout", "-q", "-")
+        stop(side)
+        self.assert_ready()  # not in the candidate's history: no part of it
+        # A base before the tag says nothing: the task may have been merged after it.
+        for name, base in (("before the tag", self.first), ("none recorded", None), ("in range", self.head)):
+            with self.subTest(base=name):
+                stop(base)
+                lines = self.assert_fails("open-fix-check")
+                self.assertIn(workspace.workflow, lines[0])
+                self.assertIn("stop clear", lines[-1])
         code, out, err = run_cli("stop", "clear", "--note", "I read the report: go on.")
         self.assertEqual(code, 0, out + err)
         self.assert_ready()
@@ -476,10 +666,14 @@ class Check(ReleaseCase):
         )
         ws.write_json(path, data)
         self.assertEqual(self.assert_fails("open-blocking"), ["c01/F1 (accepted)"])
-        # A workflow taken out of the list takes its files out of what was reviewed.
-        data["chunks"] = [chunk for chunk in data["chunks"] if chunk["id"] != "c01"]
-        ws.write_json(path, data)
-        self.assert_fails("partial")
+        listed = data["chunks"]
+        with self.subTest(removed="the cross-change round"):
+            ws.write_json(path, dict(data, chunks=[chunk for chunk in listed if chunk["id"] != "x"]))
+            self.assertEqual(self.assert_fails("failed"), ["the sweep has no cross-change round"])
+        with self.subTest(removed="a chunk"):
+            # It takes its files out of what was reviewed.
+            ws.write_json(path, dict(data, chunks=[chunk for chunk in listed if chunk["id"] != "c01"]))
+            self.assert_fails("partial")
 
     def test_candidate_is_tag_falls_back(self):
         code, data = self.check("v1")
@@ -563,6 +757,50 @@ class FixCheck(ReleaseCase):
         }
         self.assertEqual({name: line.get(name) for name in expected}, expected)
         self.assertEqual([entry["key"] for entry in self.written()["deferred"]], ["c01/F1"])
+        # A deferral has these fields and no other: it can overwrite nothing of the line's own.
+        fields: Dict[str, Any] = {name: expected[name] for name in interventions.Deferral._fields}
+        interventions.Deferral(**fields)
+        with self.assertRaises(TypeError):
+            interventions.Deferral(**dict(fields, by="somebody"))
+
+    def test_a_check_that_is_not_made(self):
+        """Exit 1 when every run fails, 3 with the budget spent: no stop is set, and no finding cleared."""
+        self.panel(("mock", OTHER), budgets={"fix_check": 1})
+        self.sweep(finding())
+        self.triage("accepted", "F1")
+        commit = self.fix_on("fix", FIXED_LIB)
+        chunk = self.chunk()
+        owed = {"iteration": 1, "findings": ["F1"], "changed": ["lib.py"]}
+        self.start()
+        task = self.workspace()
+        task.write_state(dict(task.read_state(), **{fix_states.OWED: owed}))
+        for status, name, expected in (
+            (fix_check.FAILED, "%s.json" % commit[:12], 1),
+            (fix_check.BUDGET_SPENT, "%s-2.json" % commit[:12], 3),
+        ):
+            with self.subTest(status=status):
+                with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+                    self.fix_check(commit, "c01/F1", expected=expected)
+                record = ws.read_json(os.path.join(chunk.execution_dir, "fix-checks", name), {}) or {}
+                self.assertEqual((record["status"], record["stop"]), (status, None))
+                self.assertNotIn("fix_stop", chunk.read_state())
+                self.assertEqual(task.read_state()[fix_states.OWED], owed)
+                self.assertIn("no fix check names it", self.assert_fails("stale")[0])
+                self.assertEqual(self.assert_fails("open-blocking", self.head), ["c01/F1 (accepted)"])
+
+    def test_the_check_of_a_commit_sets_no_stop(self):
+        commit = fix_check.Commit("a" * 40, self.project, "b" * 40, "after-v1", self.head, ["c01/F1"])
+        for status, human, kind in (
+            (fix_check.OK, [], None),
+            (fix_check.OK, ["F1 not-fixed"], "fix-check"),
+            (fix_check.FAILED, [], "unreviewed-fix"),
+            (fix_check.BUDGET_SPENT, [], "unreviewed-fix"),
+            (fix_check.CONFLICTS, [], None),
+        ):
+            with self.subTest(status=status, human=human):
+                data = {"status": status, "to_human": human}
+                self.assertEqual(fix_check._stop_kind(data, None), kind)
+                self.assertIsNone(fix_check._stop_kind(data, commit))
 
     def test_fix_check_runs_in_chunk_workflow(self):
         self.sweep(finding())

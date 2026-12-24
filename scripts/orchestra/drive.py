@@ -970,13 +970,10 @@ def read_status(store: home_state.Store, workflow: str, log_lines: int = 0) -> D
 
 def fix_stops(workspace: ws.Workspace) -> List[Dict[str, str]]:
     """The workflows of this container stopped at their fix check, as ``{workflow, detail}``."""
-    found: List[Dict[str, str]] = []
-    for name in workflow_mod.names(workspace.container):
-        other = ws.Workspace(workspace.root, workspace.container, name)
-        held = fix_stop(other.read_state())
-        if held is not None:
-            found.append({"workflow": name, "detail": held.detail})
-    return found
+    return [
+        {"workflow": other.workflow, "detail": stopped.note}
+        for other, stopped in workflow_mod.fix_stopped(workspace)
+    ]
 
 
 def drive_status(ctx: Any, log_lines: int = 0) -> int:

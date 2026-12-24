@@ -47,8 +47,9 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Union
 
+from . import stop_kinds
 from . import workspace as ws
 from .config_common import is_valid_id
 
@@ -322,6 +323,15 @@ def names(container: str) -> List[str]:
             continue  # not ours; leave it alone rather than report it
         found.append(name)
     return found
+
+
+def fix_stopped(workspace: ws.Workspace) -> Iterator[Tuple[ws.Workspace, stop_kinds.FixStop]]:
+    """Each workflow of ``workspace``'s container that holds a fix stop, and the stop."""
+    for name in names(workspace.container):
+        other = ws.Workspace(workspace.root, workspace.container, name)
+        stop = stop_kinds.read_fix_stop(other.read_state())
+        if stop is not None:
+            yield other, stop
 
 
 def listing(container: str) -> List[Dict[str, Any]]:

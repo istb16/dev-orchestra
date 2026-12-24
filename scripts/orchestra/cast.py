@@ -390,9 +390,6 @@ def _choose_reviewers(
     return _Reviewers(chosen, lost)
 
 
-#: The kinds every perspective of which sits on two vendors: a release sweep (design 4.3).
-TWO_VENDOR_KINDS = ("sweep", "sweep-cross")
-
 NEEDS_TWO_VENDORS = "release sweep needs two vendors (design 4.3); coverage is not deferrable"
 
 
@@ -483,7 +480,7 @@ def resolve(
     available and allowed by the configuration, the review correctness seat
     takes it.
 
-    A kind of :data:`TWO_VENDOR_KINDS` seats each perspective twice, on the
+    A kind of ``pipeline.TWO_VENDOR_KINDS`` seats each perspective twice, on the
     first two vendors with an available seat, and one vendor is a problem.
     """
     probe = probe or Probe()
@@ -519,7 +516,7 @@ def resolve(
         lends = BORROWS_FROM.get(stage)
         writer = DIFFERS_FROM[stage] if DIFFERS_FROM[stage] in table.stages else None
         against = chosen.get(writer) if writer else None
-        if kind in TWO_VENDOR_KINDS:
+        if kind in pipeline.TWO_VENDOR_KINDS:
             seated = _on_two_vendors(names, _Picker(view.of(role), probe, skipped, why).seats)
             asked_for = _on_two_vendors(names, view.of(role))
             if seated is None or asked_for is None:
