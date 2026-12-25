@@ -47,6 +47,7 @@ from . import (
     home_state,
     host,
     instructions,
+    peers,
     pipeline,
     project_store,
     review,
@@ -594,6 +595,7 @@ def accept(
     if not isinstance(view, stage_gate.AcceptView):  # evaluate's accept row returns one
         err("the gate returned nothing to accept")
         return EXIT_REFUSED
+    peers.note_passed_over(_store(ctx), ctx.workspace)  # once for ``task accept`` too
     refused = redaction_refused(note)
     if refused is not None:
         return refused

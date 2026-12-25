@@ -168,7 +168,15 @@ authors can find it.
   its workflow from any session. `task accept` accepts the task and its
   workflow on one note, `task reject` ends it, `task update` keeps its pull
   requests and leftover work, and `project show` says which tasks are merged
-  and what each cost, with a warning above its budget and at twice it.
+  and what each cost, with a warning above its budget and at twice it. Up to
+  `max_parallel` tasks run at once, each in its own worktree: a commit by one on
+  its own branch no longer stops the run of another (it is reported and kept as
+  a `peer_refs` event), and `design approve` and `task accept` do not wait for
+  the other tasks' runs. Any other change of a ref still stops, and the other
+  human gates still wait for every run. `implement`, `fix` and `test` in the
+  main checkout exit 2 while a task's worktree is under a directory they watch,
+  such as `.claude`, or elsewhere inside the main checkout where git does not
+  ignore it.
 
 ## [1.6.0] - 2026-12-08
 

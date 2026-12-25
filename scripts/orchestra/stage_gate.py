@@ -7,8 +7,12 @@ stage worker asks it again before it runs -- so the order is written once.
 It reads only what the 1.x stages already record (the event stages, the
 approval, the questions, the design review's report), the final-pass rules
 of ``round_state``, ``home_state`` (gate digests, the scope stop, the
-live markers) and the design review's job records. It writes nothing, launches nothing and runs no git: a
-refused stage leaves ``state.json`` byte-identical.
+live markers) and the design review's job records. While a run is live,
+``design approve``, ``accept`` and ``task accept`` also read what says whose
+it is (``peers.split_live``): the home's worktree registry, the registered
+Projects' records and the main checkout's configuration. It writes nothing,
+launches nothing and runs no git: a refused stage leaves ``state.json``
+byte-identical.
 
 Every gated stage is refused first, with exit 10, while a scope stop is
 recorded -- in ``state.json`` or in the home, so deleting one of the two by
@@ -32,7 +36,8 @@ and the code half (PR 2): ``implement`` and the ``unit`` a stage worker runs
 for it, ``test``, ``review``, ``triage``, ``fix``, ``accept`` and ``stop
 clear``. ``stop clear`` is the one row a scope stop does not refuse -- it is
 how a human lifts it -- and it shares the human-gate checks
-(:func:`human_gate_refusal`) with ``design approve`` and ``accept``. The test
+(:func:`human_gate_refusal`) with ``design approve`` and ``accept``, which
+alone do not wait for the runs of a Project's other tasks. The test
 events are pinned in the home as the approval is (:data:`TEST_EVENTS`), and
 ``test`` is the command that rewrites them; ``accept`` rewrites the
 acceptance. ``cast set`` is refused once the workflow is accepted; the rest
@@ -235,7 +240,10 @@ def fix_stopped(
 
 
 def human_gate_refusal(
-    store: home_state.Store, note: Any, env: Optional[Mapping[str, str]] = None
+    store: home_state.Store,
+    note: Any,
+    env: Optional[Mapping[str, str]] = None,
+    asking: Optional[ws.Workspace] = None,
 ) -> Optional[Refusal]:
     """The checks every human gate makes (T2 plan, 4c), in order.
 
@@ -243,6 +251,12 @@ def human_gate_refusal(
     refused -- what marks one is ``host.role_marks``'s to say; any live
     marker refuses (read only: dead markers are left for the next hold to
     prune).
+
+    ``design approve``, ``accept`` and ``task accept`` give the workspace
+    ``asking``: they concern one worktree, so a Project's task does not wait
+    for the runs of its other tasks (``peers.split_live``). The handler names
+    those once its gate passed (``peers.note_passed_over``). Every other gate
+    waits for every run.
     """
     problem = approval_mod.note_problem(note)
     if problem:
@@ -254,6 +268,11 @@ def human_gate_refusal(
             "a human gate cannot be recorded from a launched role's environment (%s)" % ", ".join(marks),
         )
     live = home_state.live_markers(store)
+    if live and asking is not None:
+        # lazy: `hooks` and `--version` load this module, and no records
+        from . import peers
+
+        live = peers.split_live(store, live, asking)[0]
     if live:
         shown = ", ".join("%s (pid %s)" % (m.get("stage"), m.get("pid")) for m in live)
         return Refusal(EXIT_REFUSED, "a role run is live (%s): wait for it, then ask the human again" % shown)
@@ -636,7 +655,7 @@ def _design_approve(
     args: Mapping[str, Any],
     env: Optional[Mapping[str, str]],
 ) -> Optional[Refusal]:
-    refusal = human_gate_refusal(store, args.get("note"), env)
+    refusal = human_gate_refusal(store, args.get("note"), env, asking=workspace)
     if refusal:
         return refusal
     design = _design(workspace, state)
@@ -1053,7 +1072,7 @@ def _accept(
     re-reviewed (``round_state``'s final pass ``done``), so the reviewed tree
     is then allowed to differ; the tested tree never is.
     """
-    refusal = human_gate_refusal(store, args.get("note"), env)
+    refusal = human_gate_refusal(store, args.get("note"), env, asking=workspace)
     if refusal:
         return refusal
     data = code_report(workspace)

@@ -518,6 +518,26 @@ def worktrees(store: Store) -> List[Dict[str, str]]:
     return [entry for entry in found if entry is not None]
 
 
+def has_worktree_files(store: Store) -> Optional[bool]:
+    """Whether the registry has any entry, readable or not; None when its directory cannot be listed."""
+    try:
+        return any(name.endswith(".json") for name in os.listdir(os.path.join(store.base, "worktrees")))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
+def unreadable_worktree(store: Store, root: str) -> bool:
+    """Whether the worktree at ``root`` may have a registry entry that cannot be read.
+
+    ``root`` is resolved, so a caller vouches for it first.
+    """
+    if worktree(store, root) is not None:
+        return False
+    return has_worktree_files(store) is None or os.path.lexists(store.worktree_path(root))
+
+
 def set_worktree_branch(store: Store, root: str, branch: str) -> bool:
     """Change the branch of an existing entry; False when the worktree has none (none is added)."""
     path = store.worktree_path(root)

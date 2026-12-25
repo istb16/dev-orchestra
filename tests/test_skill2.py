@@ -355,8 +355,8 @@ class TestRules(unittest.TestCase):
     def setUp(self):
         self.text = read_skill()
 
-    def test_rules_a_to_m_are_there_in_order(self):
-        places = [self.text.find("**(%s)**" % letter) for letter in "abcdefghijklm"]
+    def test_rules_a_to_n_are_there_in_order(self):
+        places = [self.text.find("**(%s)**" % letter) for letter in "abcdefghijklmn"]
         self.assertNotIn(-1, places)
         self.assertEqual(places, sorted(places))
 
@@ -427,6 +427,19 @@ class TestRules(unittest.TestCase):
             "l": ("Overrides-instruction:", "changes nothing in any prompt yet", "`design approve`"),
             # T5: the deferral is the human's, and a pre-existing triage has a reason.
             "m": ("`release defer` is a human gate", "only on the human's words", "it needs `--note`"),
+            # T7: the tasks of a Project run at once; what the guard does not let pass waits.
+            "n": (
+                "Make the worktree first",
+                "outside the main checkout's `.claude`",
+                "while a guarded run is live anywhere",
+                "a fetch or a push",
+                "Commit before `task accept`",
+                "a commit in the main checkout",
+                "until one writing command has run there",
+                "pass a follow-up's id as `--workflow`",
+                "by absolute path in `tests.commands`",
+                "one 2.0 home",
+            ),
         }
         for letter, needles in phrases.items():
             rule = next(block for block in paragraphs(self.text) if block.startswith("**(%s)**" % letter))

@@ -85,6 +85,7 @@ a role run is live -- and it is the one command a stop does not refuse.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
@@ -102,6 +103,7 @@ from . import (
     home_state,
     host,
     instructions,
+    peers,
     pipeline,
     prompts,
     push_guard,
@@ -838,6 +840,9 @@ def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, re
         return _implement_in_place(ctx, cast, seat, provider, plan_text, approved)
     if checked.problems:
         return _refuse_lines(["the plan's units cannot be run:", *["  - %s" % p for p in checked.problems]])
+    problem = peers.main_run_problem(_store(ctx), workspace)
+    if problem:  # each unit's guard asks it too, but only once the batch is claimed
+        return _refuse_lines(["refusing to implement: %s" % problem])
     for warning in checked.warnings:
         err("warning: %s" % warning)
     run = _UnitsRun(ctx, cast, seat, provider, plan_text, plan_sha, checked.units, approved)
@@ -1188,8 +1193,11 @@ class _UnitsRun:
             if started
             else []
         )
+        # Once, before the batch's outcome: what follows on a failing exit stays the last event.
+        moved = self.report_moves(batch, claims)
         stopped = self.stopped(batch, claims)
         if stopped is not None:
+            self.ended_after_moves(moved, batch, "stopped")
             return _say_stop(stopped)
         late = [str(job.get("id")) for job in ended if job.get("waited_out")]
         if late:
@@ -1198,9 +1206,11 @@ class _UnitsRun:
                 "units did not end in time (jobs %s): they were cancelled, and nothing was merged"
                 % ", ".join(late)
             )
+            self.ended_after_moves(moved, batch, "units did not end in time")
             return EXIT_FAILED
         stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
         if stop is not None:
+            self.ended_after_moves(moved, batch, "stopped")
             return _say_stop(stop)
         diffcheck.after_pass(workspace, sorted({path for changed, _ in results.values() for path in changed}))
         failed = False
@@ -1224,6 +1234,20 @@ class _UnitsRun:
             finished = units_run.finish(workspace, claimed.name, ok)
             self.charge(claimed, batch, outcome, finished.status, changed, result_tree)
         return EXIT_FAILED if failed else EXIT_OK
+
+    def report_moves(self, batch: str, claims: Sequence[units_run.Claimed]) -> bool:
+        """Say and keep what other tasks moved while the units that finished ran (``peers.report``)."""
+        outcomes = [home_state.read_unit_outcome(self.store, batch, c.name) or {} for c in claims]
+        moves = [move for each in outcomes for move in each.get(peers.PEER_REFS) or []]
+        peers.report(self.workspace, moves)
+        return bool(moves)
+
+    def ended_after_moves(self, moved: bool, batch: str, reason: str) -> None:
+        """A failed batch's own event after ``peer_refs``, so the workflow is not listed as ending in it."""
+        if not moved:
+            return
+        with contextlib.suppress(OSError):
+            self.workspace.record_event("units", "failed", {"batch": batch, "reason": reason})
 
     def start(
         self, batch: str, claims: Sequence[units_run.Claimed], job_ids: Mapping[str, str]
@@ -1483,6 +1507,8 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
         outcome["report"] = report
     if ran.missing:
         outcome["conflicts_missing"] = True
+    if found.peer_refs:
+        outcome[peers.PEER_REFS] = list(found.peer_refs)
     return ended(outcome, EXIT_OK if ran.ok else EXIT_FAILED)
 
 

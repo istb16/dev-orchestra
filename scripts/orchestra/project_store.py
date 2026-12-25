@@ -620,6 +620,18 @@ def last_accept(project: Project, task: str) -> Optional[Dict[str, Any]]:
     return found[-1] if found else None
 
 
+def ended(project: Project, entry: Dict[str, str]) -> bool:
+    """Whether the worktree registry's ``entry`` is stale: its task is accepted or rejected, or its run was.
+
+    A reject names the workflow it ended, which confirming the task again does not bring back.
+    """
+    given = decisions(project, entry["task"])
+    rejects = [item for item in given if item.get("kind") == REJECT]
+    if rejects and (given[-1] is rejects[-1] or entry["workflow"] in [r.get("workflow") for r in rejects]):
+        return True
+    return last_accept(project, entry["task"]) is not None
+
+
 def _unverified(project: Project, store: Optional[home_state.Store], task: str) -> str:
     """What to say of ``task``'s last decision when this home did not record it."""
     found = items(project.record, task, "decisions")
@@ -661,8 +673,8 @@ def started(project: Project, task: str) -> bool:
     return _open_run(project, task, rejects[-1] if rejects else None) is not None
 
 
-def _may_look_at(place: Place, path: str) -> bool:
-    """Whether ``path``, out of ``project.json`` or a run's ``.git``, may be looked at, by its text alone.
+def may_look_at(place: Place, path: str) -> bool:
+    """Whether ``path``, out of a file a role or a hand can write, may be looked at, by its text alone.
 
     Absolute, and on Windows on a drive or on the main checkout's own share
     (a checkout under ``\\\\wsl.localhost\\...``): asking whether a file is
@@ -688,12 +700,12 @@ def run_workspace(place: Place, run: Dict[str, Any]) -> Optional[ws.Workspace]:
     root, container, workflow = run.get("root"), run.get("container"), run.get("workflow")
     if not isinstance(root, str) or not isinstance(container, str) or not isinstance(workflow, str):
         return None
-    if not _may_look_at(place, root) or not _may_look_at(place, container):
+    if not may_look_at(place, root) or not may_look_at(place, container):
         return None
     try:
         found = ws.Workspace(root, container, workflow_mod.normalise(workflow))
         # What the ``.git`` file in ``root`` names is no more to be believed than ``root``.
-        own = home_state.repo_id(root, lambda path: _may_look_at(place, path))
+        own = home_state.repo_id(root, lambda path: may_look_at(place, path))
         if own != home_state.repo_id_of(place.common) or not os.path.isdir(found.dir):
             return None
     except (workflow_mod.WorkflowError, home_state.HomeStateError, ValueError):

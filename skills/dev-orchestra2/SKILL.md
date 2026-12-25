@@ -198,6 +198,24 @@ critical or high finding open, so run it only on the human's words. On a range
 or a sweep `triage` also takes `pre-existing`, for a real problem older than the
 range: it needs `--note` with the reason, and the blame hint shown is no reason.
 
+**(n)** The tasks of a Project run at once, each in a worktree of its own. Make
+the worktree first and run `start` in it, outside the main checkout's `.claude`
+if runs in the main checkout are needed meanwhile: they are refused while a task
+works below it, or elsewhere inside the main checkout in a directory git does
+not ignore. Never nest one task's worktree in another's: `start` refuses it.
+Use one 2.0 home for the whole Project. A worktree has no test
+environment: name one by absolute path in `tests.commands`, or make one there.
+In later commands pass a follow-up's id as `--workflow`. Of the human gates only
+`design approve` and `task accept` pass over the runs of other tasks. A commit
+on a running task's own branch passes; while a guarded run is live anywhere,
+these wait:
+- a fetch or a push, a new branch or worktree, a branch rewritten or deleted;
+- a commit in the main checkout, on the branch of an accepted task or of a
+  follow-up, or by a task that started during that run. Commit before
+  `task accept`;
+- the first commit on a task's new branch, until one writing command has run
+  there and recorded it: make the branch, run the next stage, then commit.
+
 ## Reply language
 
 Answer the human in their language, or in `language.reply` when the config

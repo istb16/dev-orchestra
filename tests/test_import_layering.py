@@ -106,6 +106,7 @@ _ALLOWED = {
     ("commands.py", "_intervene", ".interventions"),
     ("commands.py", "_intervene", ".records"),
     ("commands.py", "_intervene", ".console"),
+    ("stage_gate.py", "human_gate_refusal", ".peers"),
     # Only a worker that concludes reads the status view.
     ("stage_worker.py", "_view", ".status"),
     ("worker.py", "main", ".records"),

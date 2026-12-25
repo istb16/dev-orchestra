@@ -104,7 +104,7 @@ CARRIED: Tuple[str, ...] = (
 #: ``project_store`` and a ``project_view`` too; these are not those. T7 PR 2
 #: adds the start of a task (``project_start``), ``containment``, the end of a
 #: task (``project_accept``), whether it is merged (``project_merged``) and its
-#: cost (``project_cost``).
+#: cost (``project_cost``); T7 PR 3 the tasks that run beside it (``peers``).
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -174,6 +174,8 @@ ADDED: Tuple[str, ...] = (
     "project_accept",
     "project_merged",
     "project_cost",
+    # T7 PR 3: what the guard and the gates let pass for a Project's other tasks.
+    "peers",
 )
 
 
