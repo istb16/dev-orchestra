@@ -56,7 +56,7 @@ import json
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
-from . import home_state, next_steps, records
+from . import home_state, next_steps, project_file, records
 from . import jobs as jobs_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
@@ -554,7 +554,7 @@ def _refresh_project(workspace: ws.Workspace) -> None:
     tells that.
     """
     task, _link, _problem = workflow_mod.read_task(workspace.dir, workspace.workflow)
-    if "." not in task or not workspace.workflow.startswith(task + "-"):
+    if not project_file.is_workflow_of(task, workspace.workflow):
         return
     # lazy: a cycle through metrics and status; and only a Project's task needs it
     from . import project_cost

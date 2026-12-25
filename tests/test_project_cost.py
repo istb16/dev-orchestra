@@ -175,6 +175,46 @@ class TestFigures(CostCase):
         out = run_cli("project", "show")[1]
         self.assertIn("$5.0000 through merge (target %s)" % ws.fmt_usd(metrics.TARGET_USD), out)
 
+    def test_what_cannot_be_read_or_attributed_makes_a_floor(self):
+        self.confirmed(APART)
+        workspace = self.started("schema")
+        spend(workspace, 3.0)
+        self.accepted(workspace.root, {"new.txt": "new\n"})
+
+        def floors() -> Any:
+            cost = self.shown("schema")["cost"]
+            self.assertEqual(cost["total_usd"], 3.0)
+            return cost["total_floor"], cost["through_merge_floor"]
+
+        def unread(project: project_store.Project) -> None:
+            """A second run, whose worktree went before anything was kept of it."""
+            runs = project.record["tasks"]["schema"]["runs"]
+            gone = os.path.join(self.tmp, "gone")
+            run = dict(runs[0], workflow="orders.schema-2", root=gone, snapshot=None)
+            runs.append(dict(run, container=os.path.join(gone, ".ai")))
+
+        def read(project: project_store.Project) -> None:
+            project.record["tasks"]["schema"]["runs"].pop()
+
+        def ledger(usd: float) -> None:
+            state = workspace.read_state()
+            state["ledger"] = {"tokens": {"by_stage": {"implement": {"runs": 1, "cost_usd": usd}}}}
+            workspace.write_state(state)
+
+        ledger(3.0)
+        self.assertEqual(floors(), (False, None))
+        for merged in (False, True):
+            if merged:
+                self.merge("schema")
+                self.assertEqual(floors(), (False, False))
+            with self.subTest(merged=merged):
+                self.update(unread)
+                self.assertEqual(floors(), (True, merged or None))
+                self.update(read)
+                ledger(4.0)
+                self.assertEqual(floors(), (True, merged or None))
+                ledger(3.0)
+
     def test_a_worktree_of_another_repository_is_not_read(self):
         self.confirmed(APART)
         self.started()
@@ -235,6 +275,30 @@ class TestRefresh(CostCase):
             project_cost.refresh(workspace)
         git.assert_not_called()
         self.assertEqual(self.record(), before)
+
+    def test_stop_clear_catches_up(self):
+        """Whether the stop is in the home, or in ``state.json`` alone."""
+        self.confirmed(APART)
+        workspace = self.started()
+        for where, spent, crossed in (("home", 6.0, "over"), ("state", 12.0, "double")):
+            with self.subTest(stop=where):
+                spend(workspace, 6.0)
+                if where == "home":
+                    home_state.record_stop(self.store, "ref", workspace.workflow, ["refs/heads/main"])
+                else:
+                    state = workspace.read_state()
+                    state["scope_stop"] = {"kind": "ref", "detail": ["refs/heads/main"], "at": ws.utcnow()}
+                    workspace.write_state(state)
+                before = self.record()
+                project_cost.refresh(workspace)
+                self.assertEqual(self.record(), before)
+                code, out, err = run_cli("stop", "clear", "--note", NOTE)
+                self.assertEqual(code, 0, out + err)
+                self.assertIn("orders.report cost $%.4f" % spent, err)
+                task = self.record()["tasks"]["report"]
+                kept = [event["usage"]["cost_usd"] or 0 for event in task["runs"][0]["snapshot"]["events"]]
+                self.assertEqual(sum(kept), spent)
+                self.assertTrue(task["warned"][crossed])
 
 
 class TestBesideAGuardedRun(BuildCase):

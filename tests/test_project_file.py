@@ -129,6 +129,20 @@ class TestParse(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(project_file.ProjectFileError):
                 project_file.split_task_name(name)
 
+    def test_the_workflows_of_a_task(self):
+        for name, workflow, expected in (
+            ("orders.schema", "orders.schema-1", True),
+            ("orders.schema", "orders.schema-12", True),
+            ("orders.schema", "orders.schema-0", False),
+            ("orders.schema", "orders.schema-x", False),
+            ("orders.schema", "orders.schema-new-1", False),
+            ("orders.schema", "orders.schema", False),
+            ("463", "463-1", False),
+            ("", "-1", False),
+        ):
+            with self.subTest(name=name, workflow=workflow):
+                self.assertEqual(project_file.is_workflow_of(name, workflow), expected)
+
     def test_what_is_not_known_is_refused(self):
         """A mistyped key or section would otherwise be ignored without a word."""
         self.refused(changed("depends_on:", "depend_on:"), "unknown key 'depend_on'", "depends_on")

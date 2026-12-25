@@ -688,7 +688,7 @@ def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False, project: 
 
 def _end_task(ctx: Any, args: argparse.Namespace) -> int:
     """``task accept``, ``task update`` and ``task reject``."""
-    # lazy: only these commands (and ``project show``) load the acceptance and the review stages
+    # lazy: of the ``project`` and ``task`` commands only these load the review stages
     from . import project_accept
 
     if args.task_command == "accept":

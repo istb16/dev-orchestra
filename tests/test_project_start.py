@@ -238,6 +238,28 @@ class TestStart(StartCase):
         self.assertEqual(self.begin(root, "orders.schema")["workflow"], "orders.schema-3")
         self.assertEqual(self.registered(), {"one": "orders.schema-3"})
 
+    def test_a_claim_cut_short_is_undone(self):
+        """Between its writes: before the home's record, and once the entry it replaces is gone."""
+        self.confirmed(changed("max_parallel: 2", "max_parallel: 1"))
+        root = self.worktree("one")
+        self.begin(root, "orders.schema")
+        for name in ("write_project_record", "add_worktree"):
+            real, calls = getattr(home_state, name), []
+
+            def once(*args: Any, real: Any = real, calls: List[Any] = calls) -> Any:
+                calls.append(args)
+                if len(calls) == 1:
+                    raise home_state.HomeStateError("cut short")
+                return real(*args)
+
+            with self.subTest(cut=name), mock.patch.object(home_state, name, once):
+                code, _out, err = run_cli("start", "--task", "orders.schema")
+                self.assertEqual(code, 2)
+                self.assertIn("cut short", err)
+                self.assertGreater(len(calls), 1, "undone through the same function")
+                self.assertEqual(self.registered(), {"one": "orders.schema-1"})
+                self.assertEqual([run["workflow"] for run in self.runs("schema")], ["orders.schema-1"])
+
     def test_a_task_whose_worktree_is_gone_starts_elsewhere(self):
         self.confirmed()
         one, two = self.worktree("one"), self.worktree("two")
@@ -317,8 +339,9 @@ class TestStart(StartCase):
         definition = project_file.parse(DEFINITION)
         report = definition.task("report")
         assert report is not None
-        for part in (SUMMARY, definition.goal, report.section, self.REQUEST):
+        for part in (SUMMARY, definition.goal, report.section, report.title, self.REQUEST):
             self.assertIn(fenced(part, "text"), text)
+        self.assertEqual(text.splitlines()[0], "# orders.report", "the title is quoted, not a heading")
         self.assertIn("### orders.schema", text)
         self.assertNotIn("Add the column.", text, "the dependency's own definition is not repeated")
         # The summary's own fence cannot close the one around it.
@@ -365,6 +388,23 @@ class TestStart(StartCase):
         self.assertIn(self.REQUEST.strip(), text)
         self.assertNotIn("See the orders of each channel.", text)
         self.assertEqual(self.states()["orders.schema"], "accepted")
+
+    def test_a_follow_up_of_an_unsaved_definition_is_refused(self):
+        self.confirmed(APART)
+        root = self.worktree("one")
+        self.accepted(root, {"new.txt": "new\n"})
+        argv = ["--task", "orders.schema", "--request", self.request_file]
+        found = project_start.prepare(root, "orders.schema", request=self.request_file)
+        assert found is not None and found.follow_up
+        ws.write_text(self.definition_path, changed("Add the channel column", "Do something else", APART))
+        self.assertIn("not the definition last saved", self.refused_start(root, *argv))
+        # The same file, which the home no longer takes for the one saved: the claim asks again.
+        ws.write_text(self.definition_path, APART)
+        known = home_state.project_record(self.store, "orders")
+        home_state.write_project_record(self.store, "orders", known._replace(definition="0" * 64))
+        with self.assertRaisesRegex(project_store.ProjectError, "not the definition last saved"):
+            project_start.claim(found)
+        self.assertEqual(len(self.runs("schema")), 1)
 
 
 @unittest.skipUnless(has_git(), "needs git")

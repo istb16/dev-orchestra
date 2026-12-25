@@ -331,6 +331,13 @@ def new_entry() -> Dict[str, Any]:
     return {"decisions": [], "runs": [], "prs": [], "left": [], "warned": {"over": False, "double": False}}
 
 
+def ensure_entry(project: Project, task: str) -> Dict[str, Any]:
+    """``task``'s part of the record, to be changed in place; a new one is added when it has none."""
+    found = entry(project.record, task) or new_entry()
+    project.record["tasks"][task] = found
+    return found
+
+
 def decision_digest(project: str, task: str, decision: Dict[str, Any]) -> str:
     """What the home keeps of a decision; it covers the ids, so a copy under another task is none."""
     try:
@@ -485,10 +492,9 @@ def add_decision(
         "home_id": home_state.home_id(store),
         **fields,
     }
-    found = entry(project.record, task) or new_entry()
+    found = ensure_entry(project, task)
     decisions = found.get("decisions")
     found["decisions"] = [*(decisions if isinstance(decisions, list) else []), decision]
-    project.record["tasks"][task] = found
     project.digests.append(decision_digest(project.id, task, decision))
     return decision
 
@@ -525,10 +531,17 @@ def update(
     Nothing is written when ``change`` raises.
     """
     with locked(place, project):
-        found = load(place, store, project)
-        result = change(found)
-        write(found, store)
-        return result
+        return update_held(place, store, project, change)
+
+
+def update_held(
+    place: Place, store: home_state.Store, project: str, change: Callable[[Project], _Result]
+) -> _Result:
+    """:func:`update` for a caller that holds the lock already: it cannot be taken twice."""
+    found = load(place, store, project)
+    result = change(found)
+    write(found, store)
+    return result
 
 
 def create(place: Place, store: home_state.Store, project: str) -> Project:
@@ -703,11 +716,11 @@ def own_task(workspace: ws.Workspace, store: Optional[home_state.Store]) -> Opti
     if entry is not None and entry["workflow"] == workspace.workflow:
         return entry["project"], entry["task"]
     name, link, _problem = workflow_mod.read_task(workspace.dir, workspace.workflow)
-    project, dot, task = name.partition(".")
-    if not dot or link.get("kind") != workflow_mod.TASK_INITIAL:
+    if link.get("kind") != workflow_mod.TASK_INITIAL:
         return None
-    if not re.fullmatch(re.escape(name) + r"-[1-9][0-9]*", workspace.workflow):
+    if not project_file.is_workflow_of(name, workspace.workflow):
         return None
+    project, _dot, task = name.partition(".")
     try:
         return (project, task) if is_project(locate(workspace.root), project) else None
     except ProjectError:

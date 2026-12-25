@@ -41,6 +41,21 @@ class AcceptCase(StartCase):
         ws.write_text(path, text)
         return path
 
+    def edited_lists(self) -> List[List[Any]]:
+        """Put items of every wrong shape in ``orders.schema``'s ``prs`` and ``left`` by hand; both lists."""
+        prs = [{"url": URL}, [URL], 7, None, URL]
+        left = [
+            {"id": ["L1"], "text": {"a": 1}, "done_at": [2]},
+            {"id": 5, "text": 6, "done_at": 7},
+            ["L3"],
+            8,
+            {"id": "L4", "text": "kept", "at": ws.utcnow(), "done_at": None},
+        ]
+        data = self.record()
+        data["tasks"]["schema"].update(prs=prs, left=left)
+        ws.write_json(os.path.join(self.projects, "orders", "project.json"), data)
+        return [prs, left]
+
 
 @unittest.skipUnless(has_git(), "needs git")
 class TestAccept(AcceptCase):
@@ -193,6 +208,33 @@ class TestAccept(AcceptCase):
         self.assertIn("the working tree is not the", self.refused("task", "accept", "--note", NOTE))
         self.assertEqual(self.registered(), {"one": "orders.schema-1"})
 
+    def test_what_refuses_before_the_workflows_half_is_written(self):
+        """The Project held by another command, then its task rejected: ``state.json`` stays as it was."""
+        self.confirmed()
+        root = self.worktree("one")
+        self.reviewed(root, {"new.txt": "new\n"})
+        workspace = ws.Workspace(root, workflow="orders.schema-1")
+        before = workspace.read_state()
+        self.assertNotIn(acceptance.STAGE, before)
+        argv = ["task", "accept", "--note", NOTE, "--workflow", workspace.workflow]
+        with project_store.locked(project_store.locate(self.project), "orders"):
+            self.assertIn("another command; nothing was written", self.refused(*argv))
+        self.assertEqual(workspace.read_state(), before)
+        self.rejected(root)
+        self.assertIn("orders.schema is rejected", self.refused(*argv))
+        self.assertEqual(workspace.read_state(), before)
+
+    def test_lists_edited_by_hand_are_kept(self):
+        self.confirmed()
+        self.reviewed(self.worktree("one"), {"new.txt": "new\n"})
+        prs, left = self.edited_lists()
+        found = self.accept_task("--pr", URL, "--pr", URL + "1", "--left", "kept", "--left", "new")
+        self.assertEqual([item["id"] for item in found["left"]], [None, None, "L4", "L5"])
+        task = self.record()["tasks"]["schema"]
+        self.assertEqual(task["prs"], [*prs, URL + "1"])
+        self.assertEqual(task["left"][:-1], left)
+        self.assertEqual((task["left"][-1]["id"], task["left"][-1]["text"]), ("L5", "new"))
+
 
 @unittest.skipUnless(has_git(), "needs git")
 class TestUpdateAndReject(AcceptCase):
@@ -244,6 +286,69 @@ class TestUpdateAndReject(AcceptCase):
         self.assertIn("is not the one orders.schema runs in now", err)
         self.accepted(one, {"new.txt": "new\n"})
         self.assertIn("accepted already", self.refused("task", "reject", "orders.schema", "--note", NOTE))
+
+    def test_update_and_show_keep_lists_edited_by_hand(self):
+        self.confirmed()
+        prs, left = self.edited_lists()
+        shown = self.ok("project", "show")["tasks"][0]
+        self.assertEqual((shown["prs"], len(shown["left"])), ([URL], 3))
+        argv = ["--pr", URL + "1", "--done", "L4", "--left", "new"]
+        found = self.ok("task", "update", "orders.schema", *argv)
+        self.assertEqual(found["prs"], [URL, URL + "1"])
+        task = self.record()["tasks"]["schema"]
+        self.assertEqual(task["prs"], [*prs, URL + "1"])
+        self.assertEqual(task["left"][:4], left[:4])
+        self.assertTrue(task["left"][4]["done_at"])
+        self.assertEqual([item["text"] for item in task["left"][4:]], ["kept", "new"])
+        self.assertEqual(run_cli("project", "show")[0], 0)
+        # A value where the list itself belongs is kept as its item.
+        data = self.record()
+        data["tasks"]["schema"].update(prs=URL, left=left[4])
+        ws.write_json(os.path.join(self.projects, "orders", "project.json"), data)
+        self.ok("task", "update", "orders.schema", "--pr", URL + "1", "--done", "L4")
+        task = self.record()["tasks"]["schema"]
+        self.assertEqual((task["prs"], len(task["left"])), ([URL, URL + "1"], 1))
+        self.assertTrue(task["left"][0]["done_at"])
+
+    def test_reject_is_a_human_gate(self):
+        self.confirmed()
+        root = self.worktree("one")
+        self.begin(root, "orders.schema")
+        argv = ["task", "reject", "--note"]
+        secret = "ghp_" + "a1B2" * 9
+        err = self.refused(*argv, secret)
+        self.assertIn("secret", err)
+        self.assertNotIn(secret, err)
+        self.assertIn("one line", self.refused(*argv, "one\ntwo"))
+        with home_state.holding_live(self.store, "implement", "w", root, os.path.join(root, ".ai")):
+            self.assertIn("a role run is live", self.refused(*argv, NOTE))
+        self.set_env("DEV_ORCHESTRA2_DELEGATED", "1")
+        self.assertIn("launched role", self.refused(*argv, NOTE))
+        self.assertEqual((self.registered(), self.decided()), ({"one": "orders.schema-1"}, []))
+
+    def test_an_entry_that_could_not_be_removed_is_a_warning_and_holds_no_slot(self):
+        self.confirmed(changed("max_parallel: 2", "max_parallel: 1", APART))
+        one, two, three = self.worktree("one"), self.worktree("two"), self.worktree("three")
+
+        def ended(command: str) -> None:
+            with mock.patch.object(home_state, "remove_worktree", side_effect=OSError("held open")):
+                code, out, err = run_cli("task", command, "--note", NOTE)
+            self.assertEqual(code, 0, out + err)
+            self.assertIn("still registered for it (held open)", err)
+
+        self.reviewed(one, {"new.txt": "new\n"})
+        ended("accept")
+        self.assertEqual([item["kind"] for item in self.decided()], ["accept"])
+        self.begin(two, "orders.report")
+        ended("reject")
+        self.assertEqual(self.registered(), {"one": "orders.schema-1", "two": "orders.report-1"})
+        # Confirming the task again does not bring back the run that was rejected.
+        self.ok("task", "confirm", "orders.report", "--note", NOTE)
+        self.assertEqual(self.begin(three, "orders.report")["workflow"], "orders.report-2")
+        self.assertEqual(self.registered(), {"one": "orders.schema-1", "three": "orders.report-2"})
+        os.chdir(one)
+        self.ok("start", "--request", self.request_file)
+        self.assertEqual(self.registered(), {"three": "orders.report-2"})
 
 
 @unittest.skipUnless(has_git(), "needs git")

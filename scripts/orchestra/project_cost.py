@@ -26,7 +26,7 @@ from . import home_state, metrics, project_store, tasks
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import err, plain
-from .project_file import task_name
+from .project_file import is_workflow_of, task_name
 
 #: How long :func:`refresh` waits for a command that holds the Project's lock.
 _TRIES = 20
@@ -63,7 +63,7 @@ def figures(
 ) -> Optional[Dict[str, Any]]:
     """``{total_usd, total_floor, through_merge_usd, through_merge_floor}``; None when nothing is measured.
 
-    ``merged`` is ``project_accept.merged``'s finding. The figure through
+    ``merged`` is ``project_merged.merged``'s finding. The figure through
     merge is null until the task is merged.
     """
     runs = project_store.items(project.record, task_id, "runs")
@@ -155,9 +155,9 @@ def refresh(workspace: ws.Workspace) -> None:
     The caller answers for whatever this raises.
     """
     name, _link, _problem = workflow_mod.read_task(workspace.dir, workspace.workflow)
-    project_id, dot, task_id = name.partition(".")
-    if not dot or not workspace.workflow.startswith(name + "-"):
+    if not is_workflow_of(name, workspace.workflow):
         return
+    project_id, _dot, task_id = name.partition(".")
     store = home_state.open_store(workspace.root)
     if home_state.read_stop(store) is not None or workspace.read_state().get("scope_stop"):
         return
@@ -166,8 +166,7 @@ def refresh(workspace: ws.Workspace) -> None:
         return
     entry = home_state.worktree(store, workspace.root)
     if entry is not None and entry["workflow"] == workspace.workflow:
-        _code, out, _err = ws.git(["symbolic-ref", "-q", "--short", "HEAD"], workspace.root)
-        home_state.set_worktree_branch(store, workspace.root, out.strip())  # "" on a detached HEAD
+        home_state.set_worktree_branch(store, workspace.root, ws.current_branch(workspace.root))
 
     def change(project: project_store.Project) -> List[str]:
         return [*project.warnings, *_refreshed(project, task_id, workspace)]
@@ -194,7 +193,7 @@ def _refreshed(project: project_store.Project, task_id: str, workspace: ws.Works
         raise project_store.ProjectError("%s has no run %s on record" % (name, workspace.workflow))
     own["snapshot"] = project_store.snapshot(workspace)
     cost, budget = figures(project, task_id), budget_for(project, task_id)
-    entry = project_store.entry(project.record, task_id)
+    entry = project_store.ensure_entry(project, task_id)
     before = entry.get("warned")
     before = before if isinstance(before, dict) else {}
     now = crossed(cost, budget)

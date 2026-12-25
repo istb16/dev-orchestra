@@ -3,7 +3,7 @@
 :func:`overview` gathers it, :func:`render` words it. The state of a task that
 is running is read from its worktree while that exists; its Project's record
 is never written. Whether an accepted task reached main is asked of git each
-time (``project_accept.merged``, which may keep a finding in the 2.0 home). A
+time (``project_merged.merged``, which may keep a finding in the 2.0 home). A
 ``cost`` nobody measured is null, and one that misses something says so.
 
 Every text of ``project.md`` or ``project.json`` is data somebody else wrote:
@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Optional
 
-from . import home_state, metrics, project_accept, project_cost, project_store
+from . import home_state, metrics, project_cost, project_merged, project_store
 from . import workspace as ws
 from .console import plain
 from .project_file import task_name
@@ -27,7 +27,7 @@ def overview(project: project_store.Project, store: home_state.Store) -> Dict[st
     found = project_store.states(project, store)
     accepted = any(state.state == project_store.ACCEPTED for state in found.values())
     main = metrics.resolve_main(project.place.root, None) if accepted else (None, None)
-    on_main = {task_id: project_accept.merged(project, store, task_id, main) for task_id in found}
+    on_main = {task_id: project_merged.merged(project, store, task_id, main) for task_id in found}
     costs = {task_id: project_cost.figures(project, task_id, on_main[task_id]) for task_id in found}
     tasks = [_task(project, task_id, found[task_id], on_main[task_id], costs[task_id]) for task_id in found]
     counts: Dict[str, int] = dict.fromkeys((*project_store.STATES, metrics.MERGED), 0)

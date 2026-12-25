@@ -1,19 +1,17 @@
-"""How a Project's task ends (``task accept``, ``update``, ``reject``), and whether it is merged (T7).
+"""How a Project's task ends: ``task accept`` and ``task reject``, and ``task update`` beside them (T7).
 
 ``task accept`` is ``accept`` of the task's own workflow with a second record:
 ``stages_review.accept`` makes every check of the gate and writes the
 workflow's acceptance, then calls back to write the Project's decision from
 the same note. In that order, so a task is never accepted without its
 workflow; a failure between the two is exit 2, and running ``task accept``
-again completes it.
+again completes it. All of it is under the Project's lock, so while another
+command holds that, nothing is written.
 
 The decision keeps what later tasks need: the accepted tree, the commit the
 task started from, and a summary that reaches their request. All of it is
-under the decision's digest. ``prs[]`` and ``left[]`` are advisory.
-
-*Merged* is derived each time (:func:`merged`) from the latest accept
-decision, in the main checkout: it does not need the worktree. A finding is
-kept in the 2.0 home (``metrics.write_cache``) and nowhere in the Project.
+under the decision's digest. ``prs[]`` and ``left[]`` are advisory, and a hand
+can edit them: an item of another shape is kept and otherwise passed over.
 """
 
 from __future__ import annotations
@@ -23,17 +21,15 @@ import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
-from . import acceptance as acceptance_mod
 from . import (
-    containment,
     home_state,
     metrics,
     project_cost,
     project_file,
+    project_merged,
     project_store,
     stage_gate,
     stages_review,
-    tasks,
 )
 from . import workflow as workflow_mod
 from . import workspace as ws
@@ -52,56 +48,6 @@ _UNUSABLE = re.compile("[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 def _refused(message: Any) -> int:
     return refuse(stage_gate.Refusal(EXIT_REFUSED, str(message)))
-
-
-# --------------------------------------------------------------------------- merged
-
-
-def merged(
-    project: project_store.Project,
-    store: home_state.Store,
-    task_id: str,
-    main: Optional[Tuple[Optional[str], Optional[str]]] = None,
-) -> Optional[Dict[str, Any]]:
-    """Whether the change last accepted for ``task_id`` was brought onto main; None while it is not accepted.
-
-    ``metrics``' finding (``merged, reason, sha, at, source, tree``), kept in
-    the home's cache. The exact content is looked for first, then a merge of
-    the change that would do nothing (``containment.carried_by``). An older
-    acceptance never counts. ``main`` is ``metrics.resolve_main``'s answer
-    when the caller has it already.
-    """
-    decision = project_store.last_accept(project, task_id)
-    if decision is None:
-        return None
-    root, name = project.place.root, task_name(project.id, task_id)
-    ref, commit = main if main is not None else metrics.resolve_main(root, None)
-    try:
-        workflow = workflow_mod.normalise(str(decision.get("workflow") or ""))
-    except workflow_mod.WorkflowError:
-        workflow = name  # it only says which folder's records are no part of the change
-    workspace = ws.Workspace(root, project.place.container, workflow)
-    base, tree, at = decision.get("base_sha"), decision.get("tree"), decision.get("at")
-    state = {acceptance_mod.STAGE: {"tree": tree, "accepted_at": at}}
-    link = {"task": name, "kind": workflow_mod.TASK_INITIAL, "base_sha": base, "linked_at": at}
-    member = tasks.Member(workflow, workspace, state, name, link, "")
-    found = metrics.merged_of(root, store, name, [member], ref, commit, True)
-    if found["merged"] or commit is None or not isinstance(base, str) or not isinstance(tree, str):
-        return found
-    if not ws.is_tree_id(base) or not ws.is_tree_id(tree):
-        return found
-    base_tree = acceptance_mod.resolve_tree(root, base)
-    touched = acceptance_mod.diff_paths(root, base_tree, tree) if base_tree else None
-    if not touched:
-        return found
-    paths = acceptance_mod.outside_workspace(workspace, touched)
-    carrier, cut = containment.carried_by(root, base, tree, commit, paths)
-    if carrier is None:
-        return dict(found, reason=metrics.NOT_FOUND_WITHIN % cut, capped=True) if cut else found
-    when, source = metrics.merged_at(root, carrier, ref, commit, base)
-    found = {"merged": True, "reason": "", "sha": carrier, "at": when, "source": source, "tree": tree}
-    metrics.write_cache(store, name, found, ref)
-    return found
 
 
 # --------------------------------------------------------------------------- the arguments
@@ -160,28 +106,36 @@ def _summary(file: str) -> str:
 # --------------------------------------------------------------------------- the advisory lists
 
 
+def _listed(entry: Dict[str, Any], name: str) -> List[Any]:
+    """Everything in the list ``name``, whatever its shape; a value in place of the list is its one item."""
+    found = entry.get(name)
+    if isinstance(found, list):
+        return list(found)
+    return [] if found is None else [found]
+
+
 def _add_prs(entry: Dict[str, Any], urls: Sequence[str]) -> None:
-    known = entry.get("prs")
-    entry["prs"] = list(dict.fromkeys([*(known if isinstance(known, list) else []), *urls]))
+    known = _listed(entry, "prs")
+    entry["prs"] = [*known, *(url for url in dict.fromkeys(urls) if url not in known)]
 
 
-def _add_left(entry: Dict[str, Any], left: List[Dict[str, Any]], texts: Sequence[str]) -> None:
+def _done(item: Dict[str, Any]) -> bool:
+    """Whether leftover work is marked done, as :func:`_shown_left` shows it."""
+    return isinstance(item.get("done_at"), str) and bool(item["done_at"])
+
+
+def _add_left(entry: Dict[str, Any], texts: Sequence[str]) -> None:
     """Add each text not open already, numbered on from the highest: a repeated command adds none twice."""
-    matches = [_LEFT_ID.fullmatch(str(item.get("id"))) for item in left]
+    left = _listed(entry, "left")
+    known = [item for item in left if isinstance(item, dict)]
+    matches = [_LEFT_ID.fullmatch(str(item.get("id"))) for item in known]
     number = max((int(match[1]) for match in matches if match), default=0)
-    still_open = {item.get("text") for item in left if not item.get("done_at")}
+    still_open = [item.get("text") for item in known if not _done(item)]
     for text in dict.fromkeys(text.strip() for text in texts):
         if text not in still_open:
             number += 1
             left.append({"id": "L%d" % number, "text": text, "at": ws.utcnow(), "done_at": None})
     entry["left"] = left
-
-
-def _entry(project: project_store.Project, task_id: str) -> Dict[str, Any]:
-    """``task_id``'s part of the record, to be changed in place."""
-    found = project_store.entry(project.record, task_id) or project_store.new_entry()
-    project.record["tasks"][task_id] = found
-    return found
 
 
 def _shown_left(project: project_store.Project, task_id: str) -> List[Dict[str, Any]]:
@@ -217,9 +171,19 @@ def _own_run(
 
 
 def _unregister(store: home_state.Store, project_id: str, task_id: str) -> None:
-    for entry in home_state.worktrees(store):
-        if (entry["project"], entry["task"]) == (project_id, task_id):
-            home_state.remove_worktree(store, entry["root"])
+    """Remove the ended task's registry entry; a failure is only said, as the decision is written by now.
+
+    An entry left behind holds no slot (``project_start._ended``).
+    """
+    try:
+        for entry in home_state.worktrees(store):
+            if (entry["project"], entry["task"]) == (project_id, task_id):
+                home_state.remove_worktree(store, entry["root"])
+    except (home_state.HomeStateError, OSError) as exc:
+        err(
+            "warning: %s has ended, but its worktree is still registered for it (%s): the next `start` "
+            "there clears that" % (task_name(project_id, task_id), plain(str(exc)))
+        )
 
 
 def accept(
@@ -251,18 +215,6 @@ def accept(
             return refused
     project_id, task_id = found
     name = task_name(project_id, task_id)
-    try:
-        place = project_store.locate(ctx.root)
-        project = project_store.load(place, store, project_id)
-        _own_run(project, store, task_id, workspace.workflow)
-        before = merged(project, store, task_id)
-    except (ProjectError, home_state.HomeStateError) as exc:
-        return _refused(exc)
-    if before is not None and before["merged"]:
-        return _refused(
-            "%s is accepted and merged already: what is still to do is a follow-up, started with "
-            "`start --task %s --request FILE`" % (name, name)
-        )
 
     def record(acceptance: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
         """The Project's half, once the workflow's acceptance is recorded."""
@@ -283,16 +235,30 @@ def accept(
                 summary=summary or None,
             )
             run["snapshot"] = project_store.snapshot(workspace)
-            entry = _entry(project, task_id)
+            entry = project_store.ensure_entry(project, task_id)
             _add_prs(entry, prs)
-            _add_left(entry, project_store.items(project.record, task_id, "left"), left)
+            _add_left(entry, left)
             return project
 
-        project = project_store.update(place, store, project_id, change)
+        project = project_store.update_held(place, store, project_id, change)
         _unregister(store, project_id, task_id)
         return _accepted(project, store, task_id, bool(summary))
 
-    return stages_review.accept(ctx, note, task=record)
+    try:
+        place = project_store.locate(ctx.root)
+        # From the checks to the last write: a busy lock refuses before the workflow's half is written.
+        with project_store.locked(place, project_id):
+            project = project_store.load(place, store, project_id)
+            _own_run(project, store, task_id, workspace.workflow)
+            before = project_merged.merged(project, store, task_id)
+            if before is not None and before["merged"]:
+                raise ProjectError(
+                    "%s is accepted and merged already: what is still to do is a follow-up, started with "
+                    "`start --task %s --request FILE`" % (name, name)
+                )
+            return stages_review.accept(ctx, note, task=record)
+    except (ProjectError, home_state.HomeStateError) as exc:
+        return _refused(exc)
 
 
 def _accepted(
@@ -300,7 +266,7 @@ def _accepted(
 ) -> Tuple[Dict[str, Any], List[str]]:
     """What ``task accept`` adds to the output of ``accept``, as JSON and as text."""
     name = task_name(project.id, task_id)
-    on_main = merged(project, store, task_id)
+    on_main = project_merged.merged(project, store, task_id)
     done = on_main is not None and on_main["merged"]
     cost = project_cost.figures(project, task_id, on_main)
     payload = {
@@ -349,16 +315,18 @@ def update(
 
     def change(project: project_store.Project) -> project_store.Project:
         project_store.derive_state(project, task_id, store)  # refuses a task the Project does not have
+        entry = project_store.ensure_entry(project, task_id)
+        entry["left"] = _listed(entry, "left")
         items = project_store.items(project.record, task_id, "left")
-        known = {item.get("id"): item for item in items}
+        known = {item["id"]: item for item in items if isinstance(item.get("id"), str)}
         unknown = [each for each in done if each not in known]
         if unknown:
             raise ProjectError("no such leftover work: %s" % plain(", ".join(unknown)))
         for each in done:
-            known[each]["done_at"] = known[each].get("done_at") or ws.utcnow()
-        entry = _entry(project, task_id)
+            if not _done(known[each]):
+                known[each]["done_at"] = ws.utcnow()
         _add_prs(entry, prs)
-        _add_left(entry, items, left)
+        _add_left(entry, left)
         return project
 
     try:
