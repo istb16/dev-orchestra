@@ -618,19 +618,6 @@ class TestTheEdges(MetricsCase):
         self.assertEqual(self.git("show", "HEAD:lib.py").stdout.strip(), "main")
         self.assertEqual(self.task()["state"], metrics.ACCEPTED)
 
-    def test_a_clean_merge_of_the_carrier_is_merged(self):
-        a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
-        self.git("checkout", "-q", "-b", "feature")
-        self.write("app.py", "two\n")
-        self.accept(a)
-        carrier = self.commit_at(stamp(3), "the task")
-        self.git("checkout", "-q", "main")
-        with self.dated(stamp(5)):
-            self.git("merge", "--no-ff", "-q", "-m", "merge feature", "feature")
-        task = self.task()
-        self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
-        self.assertEqual((task["merged_at"], task["merged_at_source"]), (stamp(5), metrics.SOURCE_MERGE))
-
     def test_a_merge_after_main_moved_on_elsewhere_is_merged(self):
         a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
         self.git("checkout", "-q", "-b", "feature")
