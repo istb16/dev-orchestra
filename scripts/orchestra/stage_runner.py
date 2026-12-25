@@ -61,6 +61,7 @@ from . import (
     execution_tree,
     home_state,
     interventions,
+    peers,
     pipeline,
     project_store,
     prompts,
@@ -444,6 +445,9 @@ class Guarded(NamedTuple):
     #: tree, and the ignored-file manifest is unchanged. False whenever any
     #: part could not be told.
     clean: bool = False
+    #: The branches other tasks moved meanwhile (``peers.compare``). Recorded
+    #: already, but for a unit: its coordinator does that (``peers.report``).
+    peer_refs: Tuple[peers.Move, ...] = ()
 
 
 #: The guarded kinds whose run may be handed to another vendor, and so take the ignored-file manifest.
@@ -494,6 +498,8 @@ class ResultCheck(NamedTuple):
     tree: str
     #: A fix only: the entries outside its allowed set.
     rejected: Tuple[changeset.Change, ...] = ()
+    #: A whole guarded run's only: the branches other tasks moved meanwhile.
+    peer_refs: Tuple[peers.Move, ...] = ()
 
 
 class _Before(NamedTuple):
@@ -505,6 +511,8 @@ class _Before(NamedTuple):
     digest: str
     #: The protected paths the baseline was taken of, and the change set is checked against.
     paths: protected_mod.ProtectedSet
+    #: The other tasks whose branches may move forward (``peers.eligible``).
+    beside: Tuple[peers.Peer, ...] = ()
 
 
 def _entry(path: str) -> Optional[str]:
@@ -797,10 +805,10 @@ def _check(
     hit = _check_without_git(workspace, cwd, before, value, skip)
     if hit is not None:
         return ResultCheck(hit, (), "")
-    moved = before.refs.compare(push_guard.RefState.capture(cwd), ignore)
+    moved, peer_refs = peers.compare(before.refs, push_guard.RefState.capture(cwd), ignore, before.beside)
     if moved:
         return ResultCheck(("ref", list(moved)), (), "")
-    return result_check(
+    checked = result_check(
         workspace,
         cwd,
         before.tree,
@@ -811,6 +819,7 @@ def _check(
         approved=sets.approved,
         paths=before.paths,
     )
+    return checked._replace(peer_refs=peer_refs)
 
 
 def _check_without_git(
@@ -975,6 +984,10 @@ def guarded(
     refs moved sets the flag before it lets the lock go. Its result tree, the
     deny-list and the links are its coordinator's to check, once every unit
     has ended.
+
+    Beside a Project's other tasks (``peers``): a run in the main checkout is
+    refused while one works below a directory it watches, and a commit of
+    theirs on their own branch is reported, not a stop.
     """
     if kind not in GUARDED_KINDS:
         raise ValueError("unknown guarded kind %r" % kind)
@@ -987,9 +1000,14 @@ def guarded(
         if problems:
             raise GuardError("; ".join(problems))
     with home_state.holding_live(store, stage, workspace.workflow, workspace.root, workspace.container):
+        # Asked with the marker held: a task that starts after this sees the run.
+        problem = peers.main_run_problem(store, workspace)
+        if problem:
+            raise GuardError(problem)
         own = [*_own_job_files(workspace, batch, store, job), *skip]
         existed = set(_job_dir_names(workspace))
         before = _capture(workspace, cwd, links, own, loaded)
+        before = before._replace(beside=peers.eligible(store, workspace.root, before.refs))
         manifest = ignored_manifest(cwd, before.excludes, own) if kind in FALLBACK_KINDS else None
         mark = records.chain_mark(workspace)
         value = run()
@@ -1003,11 +1021,13 @@ def guarded(
         late = [p for p in _own_job_files(workspace, batch, store, job) if os.path.basename(p) not in existed]
         own = [*own, *late]
         if kind == "unit":
-            hit, elsewhere = _check_unit(workspace, store, str(batch), cwd, before, value, ignore, own)
+            hit, elsewhere, peer_refs = _check_unit(
+                workspace, store, str(batch), cwd, before, value, ignore, own
+            )
             if elsewhere is not None:
                 return Guarded(value, None, (), elsewhere, before.tree)
             if hit is None:
-                return Guarded(value, None, (), None, before.tree)
+                return Guarded(value, None, (), None, before.tree, peer_refs=peer_refs)
         else:
             sets = _Sets(kind, allowed, approved)
             checked = _check(workspace, cwd, before, value, ignore, links, own, sets)
@@ -1018,8 +1038,17 @@ def guarded(
                     and checked.tree == before.tree
                     and ignored_manifest(cwd, before.excludes, own) == manifest
                 )
+                peers.report(workspace, checked.peer_refs)
                 return Guarded(
-                    value, None, checked.changed, None, before.tree, checked.tree, checked.rejected, clean
+                    value,
+                    None,
+                    checked.changed,
+                    None,
+                    before.tree,
+                    checked.tree,
+                    checked.rejected,
+                    clean,
+                    checked.peer_refs,
                 )
         entry = record_scope_stop(workspace, store, hit[0], hit[1], batch, stage)
     return Guarded(value, entry, (), None, before.tree)
@@ -1062,24 +1091,25 @@ def _check_unit(
     value: Any,
     ignore: Sequence[str],
     skip: Sequence[str],
-) -> "tuple[Optional[tuple[str, Any]], Optional[Dict[str, Any]]]":
+) -> "tuple[Optional[tuple[str, Any]], Optional[Dict[str, Any]], Tuple[peers.Move, ...]]":
     """A unit's step 5: the checks without git, then its compare under the batch lock.
 
-    Returns ``(hit, elsewhere)``: the first hit, or the flag another unit set
-    first (and then no compare was made).
+    Returns ``(hit, elsewhere, peer_refs)``: the first hit, or the flag another
+    unit set first (and then no compare was made), and what other tasks moved.
     """
     hit = _check_without_git(workspace, cwd, before, value, skip)
     if hit is not None:
-        return hit, None
+        return hit, None, ()
     with home_state.batch_lock(store, batch) as directory:
         flag = home_state.batch_stopped(store, batch)
         if flag is not None:
-            return None, flag
-        moved = before.refs.compare(push_guard.RefState.capture(cwd), ignore)
+            return None, flag, ()
+        after = push_guard.RefState.capture(cwd)
+        moved, peer_refs = peers.compare(before.refs, after, ignore, before.beside)
         if moved:
             home_state.set_batch_stop_held(directory, batch, "ref", list(moved))
-            return ("ref", list(moved)), None
-    return None, None
+            return ("ref", list(moved)), None, ()
+    return None, None, peer_refs
 
 
 class UnitPlace(NamedTuple):

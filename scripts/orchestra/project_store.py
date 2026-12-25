@@ -625,6 +625,18 @@ def last_accept(project: Project, task: str) -> Optional[Dict[str, Any]]:
     return found[-1] if found else None
 
 
+def ended(project: Project, entry: Dict[str, str]) -> bool:
+    """Whether the worktree registry's ``entry`` is stale: its task is accepted or rejected, or its run was.
+
+    A reject names the workflow it ended, which confirming the task again does not bring back.
+    """
+    given = decisions(project, entry["task"])
+    rejects = [item for item in given if item.get("kind") == REJECT]
+    if rejects and (given[-1] is rejects[-1] or entry["workflow"] in [r.get("workflow") for r in rejects]):
+        return True
+    return last_accept(project, entry["task"]) is not None
+
+
 def _unverified(project: Project, store: Optional[home_state.Store], task: str) -> str:
     """What to say of ``task``'s last decision when this home did not record it."""
     found = items(project.record, task, "decisions")

@@ -83,9 +83,12 @@ def _checked(prs: Sequence[str], left: Sequence[str]) -> Optional[int]:
     return None
 
 
-def _checked_note(store: home_state.Store, note: Any) -> Optional[int]:
-    """The refusal every human gate makes of its note, its environment and the live runs, said."""
-    refusal = stage_gate.human_gate_refusal(store, note)
+def _checked_note(store: home_state.Store, note: Any, asking: Optional[ws.Workspace] = None) -> Optional[int]:
+    """The refusal every human gate makes of its note, its environment and the live runs, said.
+
+    With ``asking``, the runs of other tasks are passed over; ``accept`` asks once more, and names them.
+    """
+    refusal = stage_gate.human_gate_refusal(store, note, asking=asking, say=False)
     if refusal:
         return refuse(refusal)
     refused = redaction_refused(note)
@@ -190,7 +193,7 @@ def _unregister(store: home_state.Store, project_id: str, task_id: str, workflow
 
     Whatever entry the task has when no run of it is on record (``workflow``
     None). A failure is only said, as the decision is written by now: an
-    entry left behind holds no slot (``project_start._ended``).
+    entry left behind holds no slot (``project_store.ended``).
     """
     try:
         for entry in home_state.worktrees(store):
@@ -209,7 +212,7 @@ def accept(
 ) -> int:
     """``task accept``: the workflow and its task accepted together, on one note of the human's."""
     store, workspace = store_of(ctx), ctx.workspace
-    refused = _checked_note(store, note)
+    refused = _checked_note(store, note, workspace)
     if refused is None:
         refused = _checked(prs, left)
     if refused is not None:

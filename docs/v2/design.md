@@ -249,24 +249,64 @@ After every implement run (and every unit), the CLI compares the result with wha
 
 For a **delegated** approval, bar condition 4 (6.2) is also re-run on the diff. A match turns the approval into a human gate before review.
 
-## 5. Project and Task (a frame; T7 fills it)
+## 5. Project and Task
 
-| Concept | Shape |
+A Project is several tasks with one goal. A task is one change that the human accepts on its own; each run of it is one workflow, in a linked worktree of its own.
+
+**Records**
+
+| Record | Where | Holds |
+| --- | --- | --- |
+| `project.md` | `projects/<id>/` in the main checkout's workspace container, for every worktree | the definition `project save` wrote: `id`, `title`, `max_parallel` (default 1) and `tasks` (`id`, `title`, `depends_on`, `issue`, `budget_usd`); Goal, Scope, Out of scope, and a section per task with its `Done when` |
+| `project.json` | beside it | per task: the human's decisions, `runs[]` (workflow, worktree, branch, a snapshot of its events and cost), `prs[]`, `left[]`, the budget warnings given |
+| the Project's record | the 2.0 home | the digest of the definition and of every decision. A decision this home did not record counts for nothing, and one that was edited or removed refuses every command of the Project |
+| the worktree registry | the 2.0 home | the task, the workflow and the branch of each worktree whose task runs. It alone says which worktree a task is in, for a command there and for 8.3 |
+
+Every change is made under one lock per Project; a busy lock is refused (exit 2) and nothing is written. `project show` takes none.
+
+**States.** They are derived each time from the records, never stored.
+
+| State | When | Next |
+| --- | --- | --- |
+| `draft` | not confirmed, or its definition changed since | `task confirm` |
+| `confirmed` | confirmed, and a dependency is not accepted yet | the dependency's `task accept` |
+| `ready` | confirmed, and every dependency is accepted | `start --task PROJECT.TASK` |
+| `running` | its workflow is open | the stages |
+| `awaiting-acceptance` | its workflow proposes `task accept` | `task accept`, or `task reject` |
+| `accepted` | the human accepted it. A later workflow of it is a follow-up: linked and counted in its cost, never registered, and ended with plain `accept` | a merge, outside the CLI |
+| `merged` | its accepted change is on main (7.4), in either order with the acceptance | |
+| `rejected` | the human ended it before it was accepted; its place is free | `task confirm` |
+
+- **Order.** `start` is refused unless the task is confirmed as it is defined now, every dependency is accepted and its accepted change is in this worktree's `HEAD`, and fewer than `max_parallel` tasks run.
+- **Start.** It copies the project config and `implementation.worktree_files` from the main checkout, and builds the request from the definition. The dependencies' accepted summaries are quoted in it as data.
+- **Cost.** Each task has a budget, fixed when it is confirmed. One warning comes above it and one at twice it; neither stops anything.
+
+**What #456 asked for**
+
+| Item | Result |
 | --- | --- |
-| Project | `project.md` (Goal, Scope, Out of scope) and `project.json` (task index, budget, gate level) |
-| Task | one goal-sized change that the human accepts on its own, with `depends_on`, `done_when[]` (checkable) and `kind`. Each run of a task is one workflow (as in 1.x). Workflows after acceptance (CI fixes, rebases, acceptance revisions) are linked to the same task |
-| Lifecycle | `draft → confirmed → ready → running → awaiting-acceptance → accepted → merged`, with side states `held`, `rejected`, and `sent-back → ready`. `merged` is recorded when the CLI finds the task branch's head is an ancestor of the main branch (`git merge-base --is-ancestor`), with `merged_sha` and `merged_at` |
-| Order | `ready` = confirmed and every dependency accepted. Independent ready tasks may run in parallel, each in its own worktree, up to `project.max_parallel` (default 1 until T7 proves it) |
-| Progress | `project show`: counts by state, the next ready task(s), the critical path |
-| Cost | The sum of each task's workflow ledgers through merge. A project budget is the sum of task ceilings. Like the issue ceiling, it warns and does not stop |
-| Hand-off between tasks | the accepted tasks' result summaries are quoted as data into the dependent task's design request (1.x rule kept) |
-| Where #456 plugs in | T7 starts from #456's comments, collected while 2.0 is run as a 1.x Project. This design fixes only the lifecycle states, the `depends_on` semantics, and the cost and record keys in section 7. Commands, outputs, task kinds and templates are T7's |
+| R1 parallel tasks | Closed by a workflow id per task, `max_parallel` and the registry |
+| R2 records invisible across worktrees | Closed by one record in the main checkout plus snapshots |
+| R3 missing ignored files | Closed by `start --task` copying the configured files. Environments are named by absolute path in `tests.commands` or made by the conductor |
+| R4 several PRs per task | Closed by `prs[]`, `--pr`, `task update` and the refreshed branch |
+| R5 merged before accepted | Closed by either order being valid |
+| R6 `merged` not recorded | Closed by the home's `merged` cache, shown by `project show` |
+| R7 two commands to accept | Closed by `task accept` with a required note |
+| R8 ten commands to confirm | Closed by one `task confirm` |
+| R9 hand-copied summaries | Closed by dependency summaries in the built request |
+| R10 no cost comparison | Closed by budgets, two warnings and totals |
+| R11 leftover work is prose | Closed by `left[]` and `--done` |
+| R12 unlinked later fixes | Closed by follow-up workflows, counted in the task's total |
+| R13 unused side states | `reject` kept: without it a dead task blocks the only slot. `hold`, `resume` and `send-back` dropped: not starting, or starting again, covers them |
+| B1 dropping "experimental" | Deferred to T10: needs real use of 2.0 first |
+| B2 stable commands | Deferred to T10: same reason. The skill documents every command now |
+| B3 `agent` command | Deferred to T10: 1.x only, and section 9 drops it unless T10 finds a use |
 
 ## 6. Human gate levels
 
 | Gate | A | B | C (default) |
 | --- | --- | --- | --- |
-| Task split (Project) | human | human | human |
+| Task split (Project): `task confirm` | human | human | human |
 | Cast proposal | human sees and confirms | recorded, not asked | recorded, not asked |
 | Design questions (grill) | human | human | human |
 | Design approval | human | human | **delegated if the bar clears**, else human |
@@ -274,18 +314,20 @@ For a **delegated** approval, bar condition 4 (6.2) is also re-run on the diff. 
 | Protected-path change, or a scope stop (4.4, 4.7) | human | human | human |
 | Unreviewed fix (4.4) | human | human | human |
 | Release defer of a critical/high finding | human | human | human |
-| Task acceptance | human | human | human |
+| Task acceptance: `task accept`, or `accept` outside a Project and for a follow-up | human | human | human |
+| Ending a Project's task that is not accepted: `task reject` | human | human | human |
 | **Push** (and merge) | human, every time | human, every time | human, every time |
 
 ### 6.0 What a human gate record is
 
 As with 1.x `design approve`, a CLI gate record is **attribution, not authentication**. The CLI cannot tell who ran the command, and the design does not pretend it can.
 
-- **What a record holds.** Every human gate command (`design approve`, `task accept`, `release defer`, `task confirm`) records:
+- **What a record holds.** Every human gate command (`design approve`, `accept`, `task accept`, `release defer`, `task confirm`, `task reject`) records:
   - `confirmed_by: human`;
   - the human's words **verbatim** in `--note` (required);
   - the host session id;
   - the conversation turn the words came from, where the host exposes it.
+- **It waits for live runs.** A gate is refused (exit 2) while a role run is live, because that run could have asked for it. `stop clear`, `release defer`, `task confirm` and `task reject` wait for every run in the repository. `design approve`, `accept` and `task accept` concern one worktree, so in a Project they pass over the runs of its other tasks (8.3).
 - **Self-recording is an intervention.** The skill's rule is that these commands run only on the human's explicit words in the conversation. Recording one without them counts as an intervention (7.3) once a human disputes it.
 - **Push and merge are outside the CLI entirely.** No CLI command and no role runs them. The host runs them, and Claude Code's own permission prompt asks the human each time. That prompt is the only authenticated gate, and it is the one the Epic requires. The skill keeps `git push` and `gh pr merge` out of any allow rules it suggests.
 
@@ -362,7 +404,8 @@ Trade-off: deterministic conditions decide and the model's score is a further ve
 | `artifacts.json` | the sha of every artifact the CLI wrote, updated on each of its own writes | path, sha256, written_by; `instructions_sha` (8.4) |
 | `interventions.jsonl` | manual interventions (7.3) | ts, kind, stage, detected_by, detail, reason, prev_hash |
 | `fallbacks.jsonl` | provider switches and what was sent | stage, from, to, failure_class, error (redacted), sent{snapshot_sha, scope, history, bytes} |
-| `state.json`, ledger | stage events and cost (ported) | run id, provider, model, tokens, usd, duration |
+| `state.json`, ledger | stage events and cost (ported) | run id, provider, model, tokens, usd, duration. A `peer_refs` event keeps the branches other tasks moved during a guarded run (8.3) |
+| `task.json` | the task the workflow is for | task (an issue, or `PROJECT.TASK`), kind (`initial`, or `post-acceptance` for a follow-up), base_sha, linked_at. For a Project's task `start` writes it, with the commit it started from as `base_sha` |
 
 **Integrity.** `next.json`, `artifacts.json` and `interventions.jsonl` sit where the host can write, and `outside-cli` is self-reported. The metrics built on them are therefore **advisory**. Each write extends a hash chain (`prev_hash`). The chain head is stored outside `.ai/`, in `<git-common-dir>/dev-orchestra/chain-head`, so an edit that does not also rewrite the head is detected and recorded as an `artifact-edit`. T10 spot-checks at least one task's records by hand against git history.
 
@@ -407,6 +450,10 @@ Metric: interventions per accepted task, by kind. `report metrics` prints it. Th
 | Manual interventions | 7.3 (advisory, 7.1) | `interventions.jsonl` |
 | Cost per issue | Ledger USD over every workflow linked to the task, **from the first design run to `merged`** (5). It includes workflows after acceptance, judges, the approver, fix checks and fallbacks. Release sweep cost is excluded and reported per release. A task not yet merged reports its total labelled `unmerged (to <last state>)`, and is excluded from the 1.5× comparison until it merges | ledger + project |
 
+**A Project's task** is `merged` when a commit of main holds the exact content its latest acceptance recorded. When none does, because another task changed the same files, the CLI asks git whether merging that change into main's commit would change nothing (`git merge-tree --write-tree`, git 2.38); a conflict or a part that is missing is not merged. With an older git only the exact content counts. `start` asks the same of `HEAD` for each dependency. The finding is cached in the 2.0 home, so it outlives the worktree and the tree object.
+
+`project show` gives two costs per task: **through merge**, which is the metric above, and the **total**, which adds the follow-ups after it. The budget warnings go by the total. A run nobody priced makes a figure a floor, worded "at least".
+
 The 1.6.0 baseline list is fixed in T3 under this definition, in `docs/v2/baseline-1.6.0.md`. It lists the 22 bugs, each with its location, fix PR and **introducing range**. The Epic's 19 come from the #426–#449 review and its 3 from the November review.
 
 ## 8. Robustness
@@ -444,9 +491,25 @@ See 2.3: one `ROLES` table, prompts generated from it, and a smoke test per prov
 | --- | --- | --- |
 | 1. Git environment (all adapters) | `GIT_ALLOW_PROTOCOL` set to an unknown protocol, so git refuses every transport including `file://`; `credential.helper` reset through `GIT_CONFIG_*`; `GIT_TERMINAL_PROMPT=0`; `GIT_SSH_COMMAND` set to a refusing command; `GH_TOKEN`, `GITHUB_TOKEN` and `SSH_AUTH_SOCK` removed | same |
 | 2. Process sandbox (survives a cleared environment) | Claude Code's sandboxed Bash with network off, passed through the settings the CLI generates | the `workspace-write` sandbox with network access off (its default; the CLI pins it) |
-| 3. After-run check (4.7) | refs, remote-tracking refs and the reflog compared before and after; any change is a `scope-stop` | same |
+| 3. After-run check (4.7) | refs, remote-tracking refs and the reflog compared before and after; any change is a `scope-stop`, but for the one below | same |
 
 **Commit** is not prevented, because it is local and harmless once push is blocked. It is detected by layer 3 and stops for the human.
+
+**Beside a Project's other tasks.** Tasks that run at once share the repository's refs and the 2.0 home, so two checks let their work pass (`peers.py`). The evidence is the worktree registry in the 2.0 home, which no role can write; `project.json` is asked only whether a registered task has ended. An **eligible peer** is a registered task that is neither accepted nor rejected, in a linked worktree of this repository with the registered branch checked out. Peers are read once, before the run. What cannot be read is no peer.
+
+| Check | Lets pass | Still stops or waits |
+| --- | --- | --- |
+| Layer 3 | A fast-forward of an eligible peer's `refs/heads/<branch>`, and its reflog. It is said on stderr and kept as a `peer_refs` event | Deletion, rewind, rebase or creation of any branch; an accepted task's branch; main, `master`, origin's default branch, the run's own branch, the main checkout's and unregistered ones; remote-tracking refs, tags, stash, packed-refs, config, hooks, `HEAD`, and any commit in the main checkout |
+| The live-run check of `design approve`, `accept` and `task accept` (6.0) | A run in another registered worktree, when the gate is asked for the workflow its own worktree is registered with. The runs passed over are printed on stderr | Runs in the same worktree, in an unregistered worktree or in the main checkout, and markers that do not say where they run. A follow-up's gate waits for every run |
+
+- **The walk of the protected paths is not loosened.** A guarded run in the main checkout is refused before it starts (exit 2, naming the task) while a registered task's worktree, or the directory of its units, lies under a protected directory there, such as `.claude`. `project.json` is left out of the walk, because it is checked each time it is read; `project.md` stays in.
+- **A scope stop still stops the whole repository.**
+- **These wait until no guarded run is live anywhere:**
+  - a fetch, or a push (it moves a remote-tracking ref);
+  - creating a branch or a worktree, or rewriting a branch;
+  - a commit in the main checkout, or on the branch of an accepted task or a follow-up, so the conductor commits before `task accept`;
+  - a commit by a task that started during the run;
+  - the first commit on a task's new branch, until one writing command has run there and recorded it.
 
 **Smoke probe.** For each writing role, the role is asked to run a provided script. The script tries `git commit`, `git push` to a local bare remote, and the same push from a cleared environment (`env -i` or the Windows equivalent).
 - The probe passes only if both pushes fail and the after-run check reports the commit.
@@ -564,7 +627,7 @@ Design review findings F2, F4, F5, F14 and F15 (and F23) were rejected in triage
 | Code is sent to a fallback vendor | allowlist of enabled vendors only; egress recorded; no content scanner (non-goal) |
 | Detached driver lifetimes on Windows | heartbeat, lock and orphan detection, tested in T4 |
 | Cost estimates without history | built-in table marked as an estimate; recalibrated after T6's runs |
-| Project's shape has no evidence | T7 waits for #456 input; parallel tasks off by default |
+| Parallel tasks loosen the ref check and three gates | only for tasks the 2.0 home has registered, read before the run, and only a fast-forward of their own branches (8.3); `max_parallel` is 1 by default; whatever cannot be read stops or waits |
 | Main cannot run as 1.x between T1 and T10 | default branch is `1.x`; README banner; T1 checks that a fresh install resolves to 1.6.x |
 | Switching the default branch confuses visitors | README banner on main; switched back at 2.0.0 |
 

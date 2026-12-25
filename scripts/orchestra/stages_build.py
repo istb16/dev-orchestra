@@ -101,6 +101,7 @@ from . import (
     home_state,
     host,
     instructions,
+    peers,
     pipeline,
     prompts,
     push_guard,
@@ -832,6 +833,9 @@ def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, re
         return _implement_in_place(ctx, cast, seat, provider, plan_text, approved)
     if checked.problems:
         return _refuse_lines(["the plan's units cannot be run:", *["  - %s" % p for p in checked.problems]])
+    problem = peers.main_run_problem(_store(ctx), workspace)
+    if problem:  # each unit's guard asks it too, but only once the batch is claimed
+        return _refuse_lines(["refusing to implement: %s" % problem])
     for warning in checked.warnings:
         err("warning: %s" % warning)
     run = _UnitsRun(ctx, seat, provider, plan_text, plan_sha, checked.units, approved)
@@ -1195,6 +1199,8 @@ class _UnitsRun:
         diffcheck.after_pass(workspace, sorted({path for changed, _ in results.values() for path in changed}))
         failed = False
         outcomes = {c.name: home_state.read_unit_outcome(store, batch, c.name) or {} for c in claims}
+        moves = [each.get(peers.PEER_REFS) or [] for each in outcomes.values()]
+        peers.report(workspace, [move for found in moves for move in found])
         self.held = any(outcome.get("conflicts_missing") for outcome in outcomes.values())
         for claimed in claims:
             outcome = outcomes[claimed.name]
@@ -1471,6 +1477,8 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
         outcome["report"] = report
     if ran.missing:
         outcome["conflicts_missing"] = True
+    if found.peer_refs:
+        outcome[peers.PEER_REFS] = list(found.peer_refs)
     return ended(outcome, EXIT_OK if ran.ok else EXIT_FAILED)
 
 

@@ -179,18 +179,6 @@ def _next_workflow(
         number += 1
 
 
-def _ended(project: project_store.Project, entry: Dict[str, str]) -> bool:
-    """Whether the registry's ``entry`` is stale: its task is accepted or rejected, or its run was.
-
-    A reject names the workflow it ended, which confirming the task again does not bring back.
-    """
-    given = project_store.decisions(project, entry["task"])
-    rejects = [item for item in given if item.get("kind") == project_store.REJECT]
-    if rejects and (given[-1] is rejects[-1] or entry["workflow"] in [r.get("workflow") for r in rejects]):
-        return True
-    return project_store.last_accept(project, entry["task"]) is not None
-
-
 def _refuse_other_start(root: str, store: home_state.Store, found: Optional[TaskStart]) -> None:
     """Refuse a start in a worktree whose task is not accepted, unless it is that task again.
 
@@ -202,7 +190,7 @@ def _refuse_other_start(root: str, store: home_state.Store, found: Optional[Task
         return
     place = project_store.locate(root)
     gone = not project_store.exists(place, entry["project"])
-    if gone or _ended(project_store.load(place, store, entry["project"]), entry):
+    if gone or project_store.ended(project_store.load(place, store, entry["project"]), entry):
         home_state.remove_worktree(store, root)
         return
     name = task_name(entry["project"], entry["task"])
@@ -282,7 +270,7 @@ def _startable(found: TaskStart, project: project_store.Project) -> None:
     for entry in home_state.worktrees(found.store):
         if entry["project"] != project.id or _same_path(entry["root"], found.root):
             continue
-        if _ended(project, entry):
+        if project_store.ended(project, entry):
             continue  # left by a command cut short
         if entry["task"] == found.task.id:
             if os.path.lexists(os.path.join(entry["root"], ".git")):

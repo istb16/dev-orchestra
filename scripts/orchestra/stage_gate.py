@@ -32,7 +32,8 @@ and the code half (PR 2): ``implement`` and the ``unit`` a stage worker runs
 for it, ``test``, ``review``, ``triage``, ``fix``, ``accept`` and ``stop
 clear``. ``stop clear`` is the one row a scope stop does not refuse -- it is
 how a human lifts it -- and it shares the human-gate checks
-(:func:`human_gate_refusal`) with ``design approve`` and ``accept``. The test
+(:func:`human_gate_refusal`) with ``design approve`` and ``accept``, which
+alone do not wait for the runs of a Project's other tasks. The test
 events are pinned in the home as the approval is (:data:`TEST_EVENTS`), and
 ``test`` is the command that rewrites them; ``accept`` rewrites the
 acceptance.
@@ -65,6 +66,7 @@ from . import workspace as ws
 from .config import LoadedConfig
 from .config_policy import project_ignored_warnings
 from .config_trust import TESTS, TESTS_COMMANDS
+from .console import err, plain
 from .review_common import OUTSIDE_RANGE, TRIAGE_STATUSES, accepted_findings
 from .review_consolidation import next_iteration, review_lineage, unresolved_blocking
 from .review_loop import LoopDecision
@@ -234,7 +236,11 @@ def fix_stopped(
 
 
 def human_gate_refusal(
-    store: home_state.Store, note: Any, env: Optional[Mapping[str, str]] = None
+    store: home_state.Store,
+    note: Any,
+    env: Optional[Mapping[str, str]] = None,
+    asking: Optional[ws.Workspace] = None,
+    say: bool = True,
 ) -> Optional[Refusal]:
     """The checks every human gate makes (T2 plan, 4c), in order.
 
@@ -242,6 +248,11 @@ def human_gate_refusal(
     refused -- what marks one is ``host.role_marks``'s to say; any live
     marker refuses (read only: dead markers are left for the next hold to
     prune).
+
+    ``design approve``, ``accept`` and ``task accept`` give the workspace
+    ``asking``: they concern one worktree, so a Project's task does not wait
+    for the runs of its other tasks (``peers.split_live``). Those are named on
+    stderr, unless ``say`` is False. Every other gate waits for every run.
     """
     problem = approval_mod.note_problem(note)
     if problem:
@@ -253,9 +264,20 @@ def human_gate_refusal(
             "a human gate cannot be recorded from a launched role's environment (%s)" % ", ".join(marks),
         )
     live = home_state.live_markers(store)
+    passed: List[Dict[str, Any]] = []
+    if live and asking is not None:
+        # lazy: `hooks` and `--version` load this module, and no records
+        from . import peers
+
+        live, passed = peers.split_live(store, live, asking)
     if live:
         shown = ", ".join("%s (pid %s)" % (m.get("stage"), m.get("pid")) for m in live)
         return Refusal(EXIT_REFUSED, "a role run is live (%s): wait for it, then ask the human again" % shown)
+    for marker in passed if say else []:
+        err(
+            "note: not waiting for the run of another task: %s (pid %s) in %s"
+            % (marker.get("stage"), marker.get("pid"), plain(str(marker.get("root"))))
+        )
     return None
 
 
@@ -635,7 +657,7 @@ def _design_approve(
     args: Mapping[str, Any],
     env: Optional[Mapping[str, str]],
 ) -> Optional[Refusal]:
-    refusal = human_gate_refusal(store, args.get("note"), env)
+    refusal = human_gate_refusal(store, args.get("note"), env, asking=workspace)
     if refusal:
         return refusal
     design = _design(workspace, state)
@@ -1052,7 +1074,7 @@ def _accept(
     re-reviewed (``round_state``'s final pass ``done``), so the reviewed tree
     is then allowed to differ; the tested tree never is.
     """
-    refusal = human_gate_refusal(store, args.get("note"), env)
+    refusal = human_gate_refusal(store, args.get("note"), env, asking=workspace)
     if refusal:
         return refusal
     data = code_report(workspace)
