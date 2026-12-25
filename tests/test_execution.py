@@ -20,7 +20,7 @@ import unittest
 from typing import Any, List, Optional, Tuple
 from unittest import mock
 
-from helpers import SCRIPTS_DIR, IsolatedCase
+from helpers import GONE_PID, SCRIPTS_DIR, IsolatedCase
 
 from orchestrator import clocks, execution, execution_drain, execution_launch, execution_tree
 
@@ -872,9 +872,9 @@ class TestProcessTree(IsolatedCase):
                         pass
 
     def test_kill_tree_on_an_already_dead_pid_is_fine(self):
-        proc = subprocess.Popen(python_code("pass"), **execution_launch.spawn_kwargs())
-        proc.wait(timeout=30)
-        self.assertTrue(execution_tree.kill_tree(proc.pid))
+        """GONE_PID, not the pid of a child that has exited: Windows may have given
+        that one to another process already, and this would end its whole tree."""
+        self.assertTrue(execution_tree.kill_tree(GONE_PID))
 
     @unittest.skipIf(execution.IS_WINDOWS, "process groups are POSIX")
     def test_kill_tree_leaves_a_pid_that_does_not_lead_its_group_alone(self):
