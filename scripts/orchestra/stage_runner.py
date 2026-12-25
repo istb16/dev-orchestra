@@ -321,7 +321,8 @@ def finish(
     less its sleep, charged to the runtime budget. ``earlier`` are the runs a
     retry or a fallback made before this one (``SeatRun.earlier``): each is
     charged under its own provider, and its time with this one's. ``role`` is
-    the stage's in ``cast``. Returns the event.
+    the stage's in ``cast``, whose sha the event keeps: the cast the stage
+    loaded, whatever replaced it since. Returns the event.
     """
     row = _reading_role(stage, cast)
     event_stage = EVENT_STAGES[stage]
@@ -339,6 +340,7 @@ def finish(
         "duration_seconds": round(result.duration, 2),
         "invoked": result.invoked,
         "usage": usage,
+        "cast_sha256": cast_mod.sha_of(cast),
     }
     if not result.ok:
         lines = (result.stderr or result.stdout or "").strip().splitlines()
@@ -396,7 +398,7 @@ def finish_reviews(
         if run.ran:
             _charge(workspace, loaded, event_stage, entry["usage"], str(entry.get("provider") or ""))
     status = "ok" if any(run.status == "ok" for run in runs) else "failed"
-    fields: Dict[str, Any] = {"reviewers": entries}
+    fields: Dict[str, Any] = {"reviewers": entries, "cast_sha256": cast_mod.sha_of(cast)}
     fields.update(detail or {})
     suspended = sum(run.suspended for run in runs)
     charged = sum(run.duration - run.suspended for run in runs)
@@ -1209,10 +1211,13 @@ def charge_writing(
     summary: Dict[str, Any],
     status: str,
     fields: Dict[str, Any],
+    *,
+    cast: Mapping[str, Any],
 ) -> Dict[str, Any]:
     """Record a writing run that passed its guard: its cost, its runtime, then its event.
 
-    ``summary`` is :func:`run_summary`'s. Written only now, after
+    ``summary`` is :func:`run_summary`'s, ``cast`` the one the stage loaded
+    (the event keeps its sha, as :func:`finish`'s). Written only now, after
     :func:`guarded` returned without a stop: the ledger lives in
     ``state.json``, which the CLI does not write while a guarded run runs.
     The in-flight entry is opened and closed here at once, so the run's
@@ -1223,6 +1228,7 @@ def charge_writing(
     if summary.get("invoked"):
         book.record_usage(event_stage, dict(usage or {}), str(summary.get("provider") or ""))
     detail = {key: value for key, value in summary.items() if key != "suspended_seconds"}
+    detail["cast_sha256"] = cast_mod.sha_of(cast)
     detail.update(fields)
     suspended = float(summary.get("suspended_seconds") or 0.0)
     charged = max(float(summary.get("duration_seconds") or 0.0) - suspended, 0.0)

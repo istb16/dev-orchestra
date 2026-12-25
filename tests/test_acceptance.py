@@ -702,7 +702,7 @@ class TestAcceptCommand(CommandCase):
     def test_the_json_is_the_entry_with_the_workflow_and_what_it_replaced(self):
         payload = self.accept_json("--note", "ok")
         entry = present(acceptance.entry_of(self.state()))
-        self.assertEqual(set(payload), set(entry) | {"workflow", "replaced"})
+        self.assertEqual(set(payload), set(entry) | {"workflow", "replaced", "casting"})
         self.assertEqual(payload["tree"], self.tree())
         self.assertEqual(payload["head"], acceptance.head_commit(self.project))
         self.assertEqual(payload["note"], "ok")
@@ -723,7 +723,10 @@ class TestAcceptCommand(CommandCase):
         tested = acceptance.relation_text(
             entry["tested"], acceptance.TESTED_SUBJECT, acceptance.TESTED_UNKNOWN
         )
-        self.assertEqual(lines[1:], ["Reviewed: %s" % reviewed, "Tested: %s" % tested])
+        self.assertEqual(lines[1:3], ["Reviewed: %s" % reviewed, "Tested: %s" % tested])
+        # Then what the cast is estimated at (T6): no cut under the budget these tests run with.
+        self.assertEqual(len(lines), 4)
+        self.assertRegex(lines[3], r"^estimate: \$\d+\.\d\d of the \$700\.00 limit ")
 
     def test_accepting_again_names_the_replaced_tree_and_time(self):
         first = self.accept_json("--note", "ok")

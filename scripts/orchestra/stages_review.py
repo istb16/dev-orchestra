@@ -38,9 +38,9 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Seq
 
 from . import acceptance as acceptance_mod
 from . import cast as cast_mod
-from . import config as config_mod
-from . import context as context_mod
 from . import (
+    cast_points,
+    casting,
     diffcheck,
     fix_check,
     handoffs,
@@ -53,12 +53,14 @@ from . import (
     stage_gate,
     stage_runner,
 )
+from . import config as config_mod
+from . import context as context_mod
 from . import fallback as fallback_mod
 from . import ledger as ledger_mod
 from . import optimization as opt_mod
 from . import units as units_mod
 from . import workspace as ws
-from .console import emit_json, err, out
+from .console import emit_json, err, out, plain
 from .providers import MODE_REVIEW
 from .review_decisions import render_code_decisions
 from .review_snapshot import CROSS_CHANGE
@@ -275,7 +277,14 @@ def review_round(ctx: Context, detach: bool = False) -> int:
         return EXIT_REFUSED
     if planned.recheck:
         err(RECHECK_NOTE)
-    result = run_round(ctx, cast, meta, RoundInfo(planned.iteration, planned.lineage))
+    try:
+        cast = cast_points.check_spend(ctx, cast, "review")
+        risky = cast_points.high_risk(ctx, cast, [str(path) for path in meta.get("changed_paths") or []])
+        cast = cast_points.add_required(ctx, cast, risky)
+    except cast_points.ERRORS as exc:
+        err(str(exc))
+        return EXIT_REFUSED
+    result = run_round(ctx, cast, meta, RoundInfo(planned.iteration, planned.lineage), high_risk=risky)
     if result.refused is not None:
         return result.refused
     return _print_round(ctx, result.runs, result.data, planned.iteration, planned.cap, result.skipped)
@@ -288,6 +297,7 @@ def run_round(
     round_info: RoundInfo,
     root: Optional[str] = None,
     oversized: bool = False,
+    high_risk: Optional[Sequence[str]] = None,
 ) -> RoundResult:
     """Run every review seat of ``cast`` over the snapshot ``meta`` describes, and consolidate.
 
@@ -297,6 +307,8 @@ def run_round(
     range, which is given a copy of what the prompts name; None is the workspace's.
     ``oversized``: the change cannot be made smaller (one file of a range), so
     over ``max_chars`` it is handed over as a file, a partial review, and not refused.
+    ``high_risk``: a task's changed paths that match a high-risk pattern, kept in
+    the event for ``accept`` (``cast_points.review_gaps``); None for a range's.
     """
     workspace, loaded = ctx.workspace, ctx.loaded
     settings = loaded.review_settings()
@@ -354,6 +366,13 @@ def run_round(
         timeout,
         cast=cast,
     )
+    # A withheld file is in the change, so it seats its reviewer, but no reviewer got its diff.
+    withheld = {
+        str(entry[key])
+        for entry in meta.get("withheld") or []
+        for key in ("path", "previous")
+        if entry.get(key)
+    }
     fallbacks = fallback_mod.ReviewerFallbacks(
         workspace,
         cast,
@@ -408,6 +427,14 @@ def run_round(
             "tested_tree": meta.get("tested_tree"),
             "scope": meta.get("scope"),
             "callers_scope": callers_scope,
+            **(
+                {}
+                if high_risk is None
+                else {
+                    "high_risk": list(high_risk),
+                    "high_risk_withheld": [path for path in high_risk if path in withheld],
+                }
+            ),
             **fallbacks.fields(),
         },
         token=token,
@@ -555,6 +582,9 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
     if refused is not None:
         return refused
     workspace, store = ctx.workspace, _store(ctx)
+    cast, unstored = cast_points.review_gaps(ctx, cast, view.reviewed)
+    if unstored:
+        err("warning: the review gaps could not be stored, so status will not show them: %s" % unstored)
 
     def pin(entry: Dict[str, Any]) -> None:
         try:
@@ -586,7 +616,9 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
         {"tree": previous.get("tree"), "accepted_at": previous.get("accepted_at")} if previous else None
     )
     if ctx.as_json:
-        emit_json(dict(entry, workflow=workspace.workflow, replaced=replaced))
+        emit_json(
+            dict(entry, workflow=workspace.workflow, replaced=replaced, casting=casting.cost_section(cast))
+        )
     else:
         out("accepted tree %s for workflow %s" % (view.tree[:12], workspace.workflow))
         if replaced:
@@ -606,6 +638,10 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
                 view.tested, acceptance_mod.TESTED_SUBJECT, acceptance_mod.TESTED_UNKNOWN
             )
         )
+        for line in casting.cost_lines(casting.cost_section(cast)):
+            out(line)
+    for line in casting.gap_lines(casting.cost_section(cast)):
+        err("warning: %s" % plain(line))
     if view.final_pass == "done":
         err("note: the last fix was re-tested, not re-reviewed -- say so in the report")
     for line in cast_mod.diversity_notes(cast, workspace):

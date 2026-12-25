@@ -15,9 +15,12 @@ scope stop, so a check that stops a clean run would fail here first.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import sys
+import types
 import unittest
 from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
@@ -27,7 +30,18 @@ from helpers import CliCase, fixture_path, has_git, mock_writing, refused_cli_la
 from orchestra import acceptance as acceptance_mod
 from orchestra import approval as approval_mod
 from orchestra import cast as cast_mod
-from orchestra import home_state, pipeline, prompts, stage_context, stage_gate, status, worktrees
+from orchestra import (
+    casting,
+    home_state,
+    pipeline,
+    prompts,
+    stage_context,
+    stage_gate,
+    status,
+    worker,
+    worktrees,
+)
+from orchestra import jobs as jobs_mod
 from orchestra import questions as questions_mod
 from orchestra import workspace as ws
 from orchestra.providers import get_provider
@@ -422,6 +436,48 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(self.records_of("interventions.jsonl"), [])
         # No real provider CLI was started (the guard refuses and records any attempt).
         self.assertEqual(refused_cli_launches()[refused_before:], [])
+
+    def test_a_detached_design_recasts_and_the_review_runs_the_new_cast(self):
+        """T6: the worker re-pins the cast to fit the plan, and the next stage takes it as its own."""
+        store = home_state.open_store(self.project)
+        self.reply("architect", "# Plan\n\n## Files to Modify\n- `auth.py`\n")
+        self.reply("design_reviewer", "NO_FINDINGS\n")
+        self.start()
+        started = cast_mod.load(self.workspace(), store)
+        self.assertIsNone(casting.seat_of(started, "design_review", "security"))
+
+        spawned: List[List[str]] = []
+
+        def spawn(command: List[str], **_: Any) -> Any:
+            spawned.append(command)
+            return types.SimpleNamespace(pid=os.getpid())
+
+        stand_in = types.SimpleNamespace(Popen=spawn, DEVNULL=jobs_mod.subprocess.DEVNULL)
+        with mock.patch.object(jobs_mod, "subprocess", stand_in):
+            code, out, err = run_cli("design", "--detach")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(spawned), 1)
+        (job,) = jobs_mod.list_jobs(self.workspace())
+        said = io.StringIO()
+        with (
+            contextlib.redirect_stderr(said),
+            mock.patch.object(worker.execution_tree, "end_children_on_sigterm"),
+            mock.patch.dict(os.environ),
+        ):
+            self.assertEqual(worker.main(list(job["command"]), root=self.project), 0, said.getvalue())
+
+        recast = cast_mod.load(self.workspace(), store)
+        self.assertNotEqual(cast_mod.sha_of(recast), cast_mod.sha_of(started))
+        seat = casting.seat_of(recast, "design_review", "security")
+        assert seat is not None
+        self.assertIs(seat["required"], True)
+        code, out, err = run_cli("design", "review")
+        self.assertEqual(code, 0, out + err)
+        event = self.events("design_review")[-1]
+        self.assertIn("mock-security", [run["id"] for run in event["reviewers"]])
+        self.assertEqual(event["cast_sha256"], cast_mod.sha_of(recast))
+        # The re-pinning is the CLI's own writing: no intervention.
+        self.assertEqual(self.records_of("interventions.jsonl"), [])
 
 
 if __name__ == "__main__":

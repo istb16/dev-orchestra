@@ -798,8 +798,13 @@ def append_event(state: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]
     return state
 
 
+def json_text(data: Any) -> str:
+    """The text :func:`write_json` writes for ``data``."""
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
 def write_json(path: str, data: Any) -> None:
-    _atomic_write(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    _atomic_write(path, json_text(data))
 
 
 #: Reader patience for a file another process may be rewriting.

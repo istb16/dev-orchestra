@@ -63,7 +63,9 @@ from .config_common import (  # noqa: F401 - re-exported
     design_review_mode,
     finish_layer,
     implementation_settings_of,
+    is_usd,
     is_valid_reviewer_id,
+    issue_usd_of,
     join_workspace_dir,
     language_settings_of,
     normalise_language_tag,
@@ -784,6 +786,43 @@ class LoadedConfig:
         settings = default_config()["optimization"]
         settings.update(self.data.get("optimization") or {})
         return settings
+
+    def casting_patterns(self) -> Dict[str, Any]:
+        """The path lists the casting rules match (``casting``), as ``optimization`` settings.
+
+        Each of ``high_risk_paths``, ``security_paths`` and
+        ``architecture_paths`` is the global file's with its ``extra_``
+        entries, or the built-in list, plus whatever the project file lists
+        under either name: a project file can come with the branch under
+        review, and may add a path but not take one out.
+        """
+
+        def listed(layer: Dict[str, Any], key: str) -> Optional[List[Any]]:
+            block = layer.get("optimization")
+            found = block.get(key) if isinstance(block, dict) else None
+            return list(found) if isinstance(found, list) else None
+
+        settings: Dict[str, Any] = {}
+        for key in ("high_risk_paths", "security_paths", "architecture_paths"):
+            extra = "extra_" + key
+            chosen = listed(self.global_layer, key)
+            settings[key] = default_config()["optimization"][key] if chosen is None else chosen
+            settings[extra] = [
+                pattern
+                for found in (
+                    listed(self.global_layer, extra),
+                    listed(self.project_layer, key),
+                    listed(self.project_layer, extra),
+                )
+                for pattern in found or []
+            ]
+        return settings
+
+    def issue_budget(self) -> Tuple[float, str]:
+        """``(budget.issue_usd, "global" | "default")``: what one issue may cost, never the project's."""
+        block = self.global_layer.get("budget")
+        value = block.get("issue_usd") if isinstance(block, dict) else None
+        return issue_usd_of(self.global_layer), "global" if is_usd(value) else "default"
 
     def risk_judge_mode(self) -> str:
         """``optimization.risk_judge``: ``rules`` or ``record``.
