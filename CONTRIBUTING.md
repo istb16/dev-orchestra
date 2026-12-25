@@ -183,6 +183,15 @@ every machine, so `--shard 2/3` run locally runs the tests of that CI job, and
 every run checks that the parts together hold every test exactly once. A
 stale file can only make the parts uneven, never leave a test out.
 
+On a pull request the Windows and macOS jobs add `--skip-portable`, which
+leaves out the classes in `PORTABLE_CLASSES` in `tests/run_parallel.py`: slow
+ones that test what the pipeline decides or records, not anything the OS
+decides. Ubuntu runs every class, and a push to `main` runs every class on
+every OS. A class that is not listed runs everywhere, so a new test needs
+nothing; list a class only if it takes long on Windows and is not about
+processes, locks, paths, links, line endings, file modes, the push guard, an
+acceptance or keeping the user's files.
+
 Each job prints a line such as
 `run_parallel: shard 2/3: 219 of 657 tasks, 1452 of 4353 tests, 3 without a recorded time`.
 When many tasks have no recorded time, or the parts' times drift more than

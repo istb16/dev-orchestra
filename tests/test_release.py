@@ -397,7 +397,7 @@ class RealBugs(ReleaseCase):
         self.assertEqual(self.written()["filtered"], data["filtered"])
         return data["filtered"], data["real_bugs"]
 
-    def test_each_filtered_class(self):
+    def test_each_filtered_class_and_their_order(self):
         self.sweep()
         found = self.counted(
             [
@@ -413,8 +413,7 @@ class RealBugs(ReleaseCase):
         )
         self.assertEqual(found, (dict.fromkeys(release.FILTERED, 1), 2))
 
-    def test_class_order_pairs(self):
-        self.sweep()
+        # The order of the classes, on the same sweep: each call puts its own findings in the report.
         low: Dict[str, Any] = {"severity": "low"}
         for fields, klass in (
             (dict(low, triage="needs-triage"), "untriaged"),

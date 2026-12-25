@@ -783,20 +783,8 @@ class AfterTheLastRound(PipelineCase):
         self.run_tests()
         self.assertEqual(self.said_of_the_tree(), [True, True])
 
-    def test_checked_tree_reader_says_nothing_of_the_same_tree(self):
-        self.reviewed_at_the_cap()
-        self.fix(FIXED % 1)
-        self.run_tests()
-        self.assertEqual(self.said_of_the_tree(), [False, False])
-
-    def test_after_round_budget_still_checked(self):
-        self.reviewed_at_the_cap()
-        self.fix(FIXED % 1)
-        (event,) = self.events("fix_check")
-        self.assertEqual((event["check"], event["iteration"]), ("ok", 1))
-        self.assertEqual(runs_of(self, "fix_checker"), ["mock"])
-
-    def test_never_starts_a_round(self):
+    def test_the_check_runs_and_starts_no_round(self):
+        """The budget of rounds is spent: still checked, and nothing said of the tree it checked."""
         self.reviewed_at_the_cap()
 
         def rounds() -> Any:
@@ -811,6 +799,11 @@ class AfterTheLastRound(PipelineCase):
         before = rounds()
         self.fix(FIXED % 1)
         self.assertEqual(rounds(), before)
+        (event,) = self.events("fix_check")
+        self.assertEqual((event["check"], event["iteration"]), ("ok", 1))
+        self.assertEqual(runs_of(self, "fix_checker"), ["mock"])
+        self.run_tests()
+        self.assertEqual(self.said_of_the_tree(), [False, False])
 
 
 class LeftOut(CheckCase):
