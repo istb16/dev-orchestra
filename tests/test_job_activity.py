@@ -61,6 +61,14 @@ class TestRenderingWithoutActivity(IsolatedCase):
         self.assertIsNone(jobs_mod.read_activity(workspace, job))
         self.assertEqual(jobs_mod.read_job(workspace, "a-1"), job)
 
+    def test_a_failed_write_is_told_from_nothing_to_write(self):
+        job = {"id": "a-1", "status": "failed", "output_written": False, "output_target": "plan.md"}
+        self.assertIn("plan.md was not updated (nothing usable to write)", jobs_mod.render(job))
+        rendered = jobs_mod.render(dict(job, write_failed=True, rejected_file="plan.md.rejected"))
+        self.assertIn("plan.md was not updated (writing it failed)", rendered)
+        self.assertNotIn("nothing usable", rendered)
+        self.assertIn("rejected: plan.md.rejected", rendered)
+
     def test_elapsed_for_a_running_job(self):
         job = {"id": "a-1", "stage": "implementer", "status": "running", "claimed_at": ws.utcnow()}
         with mock.patch.object(time, "time", return_value=time.time() + 723):
