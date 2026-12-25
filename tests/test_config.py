@@ -13,7 +13,7 @@ from unittest import mock
 from helpers import IsolatedCase, make_dir_link, present, remove_link
 
 from orchestrator import config as config_mod
-from orchestrator import config_paths, config_validation, providers, summary
+from orchestrator import config_paths, config_validation, doctor, providers, summary
 from orchestrator import config_policy as policy_mod
 
 DESIGN_DEFAULTS = {
@@ -2885,6 +2885,10 @@ class TestOutputWithoutProjects(IsolatedCase):
 
     def setUp(self):
         super().setUp()
+        # A Microsoft Store Python adds a field to `doctor --json`; the fixture has none.
+        patcher = mock.patch.object(doctor, "store_python", lambda: False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         role = {"provider": "mock", "model": {"family": "small", "version": "latest"}}
         data = config_mod.default_config()
         data.update(orchestrator=role, architect=role, implementer=role, review_fixer=role)
