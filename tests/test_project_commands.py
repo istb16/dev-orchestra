@@ -18,6 +18,8 @@ from orchestra import home_state, metrics, project_store
 from orchestra import workspace as ws
 
 NOTE = "Yes, go ahead with both."
+#: ``budget.issue_usd`` of the config every CLI test runs with (``helpers``).
+ISSUE_USD = 1000.0
 
 
 def snapshot(directory: str) -> Dict[str, bytes]:
@@ -97,7 +99,7 @@ class TestSave(ProjectCase):
             "created": True,
             "changed": both,
             "drafts": both,
-            "budgets": {"orders.schema": metrics.TARGET_USD, "orders.report": 5.0},
+            "budgets": {"orders.schema": ISSUE_USD, "orders.report": 5.0},
             "max_parallel": 2,
             "warnings": [],
         }
@@ -426,9 +428,9 @@ class TestConfirm(ProjectCase):
         found = self.ok("task", "confirm", "--note", NOTE)
         self.assertEqual(found["project"], "orders")
         self.assertEqual(found["confirmed"], ["orders.schema", "orders.report"])
-        self.assertEqual(found["budgets"], {"orders.schema": metrics.TARGET_USD, "orders.report": 5.0})
+        self.assertEqual(found["budgets"], {"orders.schema": ISSUE_USD, "orders.report": 5.0})
         self.assertEqual(found["max_parallel"], 2)
-        for task, budget in (("schema", metrics.TARGET_USD), ("report", 5.0)):
+        for task, budget in (("schema", ISSUE_USD), ("report", 5.0)):
             (decision,) = self.record()["tasks"][task]["decisions"]
             self.assertEqual((decision["kind"], decision["confirmed_by"]), ("confirm", "human"))
             self.assertEqual((decision["note"], decision["budget_usd"]), (NOTE, budget))
@@ -506,10 +508,10 @@ class TestShow(ProjectCase):
 
     def test_a_drafts_budget_is_the_one_confirming_would_fix(self):
         self.save()
-        self.assertEqual(self.budgets(), [(metrics.TARGET_USD, True), (5.0, True)])
+        self.assertEqual(self.budgets(), [(ISSUE_USD, True), (5.0, True)])
         self.assertIn("budget %s (proposed)" % ws.fmt_usd(5.0), run_cli("project", "show")[1])
         self.ok("task", "confirm", "--note", NOTE)
-        self.assertEqual(self.budgets(), [(metrics.TARGET_USD, False), (5.0, False)])
+        self.assertEqual(self.budgets(), [(ISSUE_USD, False), (5.0, False)])
         self.assertNotIn("(proposed)", run_cli("project", "show")[1])
 
     def test_an_accepted_or_rejected_task_keeps_its_confirmed_budget(self):
@@ -518,7 +520,7 @@ class TestShow(ProjectCase):
         self.accept("schema")
         self.update(lambda p: project_store.add_decision(p, self.store, "report", "reject", NOTE))
         self.assertEqual(self.states(), {"orders.schema": "accepted", "orders.report": "rejected"})
-        self.assertEqual(self.budgets(), [(metrics.TARGET_USD, False), (5.0, False)])
+        self.assertEqual(self.budgets(), [(ISSUE_USD, False), (5.0, False)])
 
     def test_nothing_reads_as_measured(self):
         self.save()

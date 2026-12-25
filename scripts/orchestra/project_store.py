@@ -177,13 +177,8 @@ def locate(root: str) -> Place:
 
 
 def default_budget(place: Place) -> float:
-    """What a task with no budget of its own gets: ``budget.issue_usd`` when configured, else the target."""
-    # lazy: metrics reaches stage_runner, which imports this module
-    from . import metrics
-
-    block = place.loaded.data.get("budget")
-    value = block.get("issue_usd") if isinstance(block, dict) else None
-    return float(value) if ws.is_number(value) and value > 0 else metrics.TARGET_USD
+    """What a task with no budget of its own gets: ``budget.issue_usd``, the ceiling its cast is fitted to."""
+    return place.loaded.issue_budget()[0]
 
 
 def proposed_budget(place: Place, task: project_file.Task) -> float:
