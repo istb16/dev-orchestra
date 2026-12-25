@@ -7,7 +7,6 @@ or 2 for a refusal that wrote nothing.
 
 from __future__ import annotations
 
-import os
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -109,33 +108,12 @@ def _read(file: str) -> str:
 
 
 def _no_live_run(place: project_store.Place, store: home_state.Store) -> None:
-    """Refuse while a run is live whose guard watches ``project.md`` and would take the save for the role's.
-
-    A guarded run watches its checkout and its workspace container
-    (``stage_runner.protected_baseline``), and its live marker names both. A
-    marker that lacks either, as an older version wrote it, may be such a run.
-    """
-    main, ours = os.path.realpath(place.root), os.path.realpath(place.container)
-    for marker in home_state.live_markers(store):
-        root, container = marker.get("root"), marker.get("container")
-        if not (isinstance(root, str) and root and isinstance(container, str) and container):
-            where = "in a checkout it does not name"
-        elif os.path.normcase(root) == os.path.normcase(main):
-            where = "in the main checkout"
-        elif _overlap(container, ours):
-            where = "in a checkout that shares this workspace"
-        else:
-            continue
+    """Refuse while a live run's guard watches ``project.md`` and would take the save for the role's."""
+    live = project_store.live_run(place, store)
+    if live:
         raise ProjectError(
-            "a run is live %s (%s, pid %s), and may watch %s: wait for it, then save again"
-            % (where, marker.get("stage"), marker.get("pid"), project_store.DEFINITION_FILE)
+            "%s, and may watch %s: wait for it, then save again" % (live, project_store.DEFINITION_FILE)
         )
-
-
-def _overlap(one: str, other: str) -> bool:
-    """Whether two resolved directories are the same, or one lies in the other."""
-    same = os.path.normcase(one) == os.path.normcase(other)
-    return same or bool(ws.inside_root(one, other) or ws.inside_root(other, one))
 
 
 def _keep_started(project: project_store.Project, definition: project_file.Definition, text: str) -> None:

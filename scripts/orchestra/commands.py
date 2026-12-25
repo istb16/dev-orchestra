@@ -6,7 +6,8 @@ The code half: ``implement``, ``test``, ``review``, ``triage``, ``fix``,
 ``accept`` and ``stop clear``. What is merged already: ``review range``
 (``range_review``) and ``release sweep|check|defer|fix-check`` (``release``),
 which make and conclude workflows of their own. The Projects: ``project save|show``
-and ``task confirm`` (``project_commands``), which touch no workflow.
+and ``task confirm`` (``project_commands``), which touch no workflow; ``start
+--task PROJECT.TASK`` starts one of their tasks (``project_start``).
 Beside them ``drive`` and ``drive status``
 (``drive.py``), ``jobs wait|list|show|cancel``,
 ``intervene``, ``hooks install|uninstall|status``, ``report metrics``
@@ -164,9 +165,18 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
 
     start = _sub(commands, "start", "resolve the cast, freeze the tests and keep the request")
-    start.add_argument("--request", required=True, metavar="FILE", help="the task, as a file (- for stdin)")
     start.add_argument(
-        "--task", default=None, metavar="ID", help="the issue this workflow is for (#463 or 463)"
+        "--request",
+        default=None,
+        metavar="FILE",
+        help="the task, as a file (- for stdin); optional for a Project's task",
+    )
+    start.add_argument(
+        "--task",
+        default=None,
+        metavar="ID",
+        help="the issue this workflow is for (#463 or 463), or the Project's task to start here "
+        "(PROJECT.TASK)",
     )
 
     _sub(commands, "status", "where this workflow is")
@@ -498,6 +508,18 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
         or drive_status
         or (command == "questions" and args.questions_command == "show")
     )
+    project: Any = None
+    if command == "start":
+        # lazy: only ``start`` asks which Project's task a worktree has
+        from . import project_start
+
+        try:
+            project = project_start.prepare(cwd, args.task, _workflow(args), args.request)
+        except project_start.ProjectError as exc:
+            return stage_context.refuse(stage_gate.Refusal(EXIT_REFUSED, str(exc)))
+        if project is None and args.request is None:
+            err("start needs --request FILE: only a Project's task starts without one")
+            return EXIT_REFUSED
     try:
         if stopped:
             ctx = stage_context.open_context_without_git(
@@ -506,9 +528,10 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
         else:
             ctx = stage_context.open_context(
                 cwd,
-                _workflow(args),
+                project.workflow if project is not None else _workflow(args),
                 as_json=as_json,
-                create=command == "start",
+                # The registry, not the pointer file, says which workflow a Project's task has.
+                create=command == "start" and project is None,
                 need_store=not store_optional,
             )
     except stage_context.ContextError as exc:
@@ -523,9 +546,13 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
     interventions.begin(invocation)
     code: Optional[int] = None
     try:
-        code = _handle(ctx, args, stopped is not None)
+        code = _handle(ctx, args, stopped is not None, project)
         return code
     finally:
+        if project is not None and code != EXIT_OK:
+            from . import project_start  # lazy: loaded above already
+
+            project_start.release(project)
         try:
             _conclude(ctx, invocation, code)
         finally:
@@ -571,8 +598,11 @@ def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
         err("warning: this command's records were not written: %s" % exc)
 
 
-def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False) -> int:
-    """The handler of ``args``' command, once its context is open; ``stopped`` under a scope stop."""
+def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False, project: Any = None) -> int:
+    """The handler of ``args``' command, once its context is open; ``stopped`` under a scope stop.
+
+    ``project`` is the Project's task a ``start`` is of (``project_start.TaskStart``), or None.
+    """
     command = args.command
     if command == "intervene":
         return _intervene(ctx, args)
@@ -607,7 +637,7 @@ def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False) -> int:
     from . import stages_design as stages
 
     if command == "start":
-        return stages.start(ctx, args.request, args.task)
+        return stages.start(ctx, args.request, args.task, project)
     if command == "questions":
         action = args.questions_command
         if action == "ask":

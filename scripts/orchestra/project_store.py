@@ -46,7 +46,7 @@ import os
 import re
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
 
-from . import approval, atomic_file, home_state, project_file
+from . import approval, atomic_file, home_state, project_file, protected
 from . import config as config_mod
 from . import records as records_mod
 from . import workflow as workflow_mod
@@ -250,6 +250,52 @@ def is_record_file(container: str, path: str) -> bool:
     name = os.path.normcase(name)
     # The temporary file is named after the record (:func:`write`).
     return name == RECORD_FILE or (name.startswith(".%s." % RECORD_FILE) and name.endswith(".part"))
+
+
+# --------------------------------------------------------------------------- what a guarded run watches
+
+
+def live_run(place: Place, store: home_state.Store) -> str:
+    """The live run whose guard watches the main checkout or its workspace, in words; "" for none.
+
+    A guarded run watches its checkout and its workspace container
+    (``stage_runner.protected_baseline``), and its live marker names both. A
+    marker that lacks either, as an older version wrote it, may be such a run.
+    """
+    main, ours = os.path.realpath(place.root), os.path.realpath(place.container)
+    for marker in home_state.live_markers(store):
+        root, container = marker.get("root"), marker.get("container")
+        if not (isinstance(root, str) and root and isinstance(container, str) and container):
+            where = "in a checkout it does not name"
+        elif os.path.normcase(root) == os.path.normcase(main):
+            where = "in the main checkout"
+        elif _overlap(container, ours):
+            where = "in a checkout that shares this workspace"
+        else:
+            continue
+        return "a run is live %s (%s, pid %s)" % (where, marker.get("stage"), marker.get("pid"))
+    return ""
+
+
+def _overlap(one: str, other: str) -> bool:
+    """Whether two resolved directories are the same, or one lies in the other."""
+    same = os.path.normcase(one) == os.path.normcase(other)
+    return same or bool(ws.inside_root(one, other) or ws.inside_root(other, one))
+
+
+def protecting_dir(place: Place, path: str) -> str:
+    """The protected directory of the main checkout that holds ``path`` (``.claude``); "" when none does.
+
+    A guarded run in the main checkout walks it, so whatever changes at
+    ``path`` meanwhile is taken for the role's.
+    """
+    relative = ws.inside_root(os.path.realpath(path), os.path.realpath(place.root))
+    if not relative:
+        return ""
+    guarded = protected.ProtectedSet.build(ws.Workspace(place.root, place.container), place.loaded)
+    parts = relative.split("/")
+    heads = ("/".join(parts[:depth]) for depth in range(1, len(parts) + 1))
+    return next((head for head in heads if guarded.reason(head)), "")
 
 
 # --------------------------------------------------------------------------- the records
@@ -556,6 +602,12 @@ def decisions(project: Project, task: str) -> List[Dict[str, Any]]:
 def last_confirm(project: Project, task: str) -> Optional[Dict[str, Any]]:
     """The last ``confirm`` this home recorded of ``task``, whatever was decided after it; None for none."""
     found = [item for item in decisions(project, task) if item.get("kind") == CONFIRM]
+    return found[-1] if found else None
+
+
+def last_accept(project: Project, task: str) -> Optional[Dict[str, Any]]:
+    """The last ``accept`` this home recorded of ``task``; None while it is not accepted."""
+    found = [item for item in decisions(project, task) if item.get("kind") == ACCEPT]
     return found[-1] if found else None
 
 

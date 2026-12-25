@@ -58,7 +58,7 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 
 | Command | Exits | Your next step |
 | --- | --- | --- |
-| `start --request FILE [--task ID]` | 0, 2, 10 | Write the human's task to a file (or `-` for stdin); `--task` is the issue it is for (`#463` or `463`). 0: `questions ask`. It warns when only one vendor is available, and says where code may be sent on a failure: tell the human. |
+| `start --request FILE [--task ID]` | 0, 2, 10 | Write the human's task to a file (or `-` for stdin); `--task` is the issue it is for (`#463` or `463`), or a Project's confirmed task to run in this worktree (`PROJECT.TASK`; its request comes from the Project, so `--request` only adds to it). An accepted task starts again as a follow-up: `--request` is needed, and every later command takes the `--workflow` it prints. 0: `questions ask`. It warns when only one vendor is available, and says where code may be sent on a failure: tell the human. |
 | `status` | 0, 2 | Read-only, any time. Its `next` is what to run next: rule (k). |
 | `questions ask [--detach]` | 0, 1, 2, 3, 6, 10 | 6: show the human every open question, with its options. 0: `design`. 1: the reply is kept; report. |
 | `questions record --file F` | 0, 2, 6, 10 | Questions of your own, in the same blocks; all or none is recorded. 6 as above. |

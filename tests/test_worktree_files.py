@@ -163,6 +163,48 @@ class TestWorktreeFiles(IsolatedCase):
         self.assertFalse(os.path.lexists(os.path.join(record["worktree"], "local")))
 
 
+@unittest.skipUnless(has_git(), "needs git")
+class TestCopyIgnored(IsolatedCase):
+    """``copy_ignored``: into a worktree the user made, whose tree is their own work."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_git_repo()
+        self.write(".gitignore", ".env\nlocal/\n")
+        self.commit_all("base")
+        self.tree = os.path.join(self.tmp, "linked")
+        self.git("worktree", "add", "-q", "--detach", self.tree)
+
+    def copy(self, *files: str) -> Any:
+        return worktrees.copy_ignored(self.project, self.tree, files)
+
+    def test_an_ignored_file_is_copied_and_none_is_overwritten(self):
+        self.write(".env", "TOKEN=main\n")
+        self.write("local/config.json", "{}\n")
+        kept = os.path.join(self.tree, ".env")
+        ws.write_text(kept, "TOKEN=mine\n")
+        self.assertEqual(self.copy(".env", "local/config.json"), [])
+        self.assertEqual(read_file(kept), "TOKEN=mine\n")
+        self.assertEqual(read_file(os.path.join(self.tree, "local", "config.json")), "{}\n")
+
+    def test_a_file_git_does_not_ignore_there_is_left_out(self):
+        self.write("shown.txt", "x\n")
+        reason = "not ignored by git in this worktree"
+        self.assertEqual(self.copy("shown.txt"), [{"path": "shown.txt", "reason": reason}])
+        # The worktree's own rules decide, not the main checkout's.
+        self.write(".env", "TOKEN=x\n")
+        ws.write_text(os.path.join(self.tree, ".gitignore"), "local/\n")
+        self.assertEqual(self.copy(".env"), [{"path": ".env", "reason": reason}])
+        self.assertEqual(sorted(os.listdir(self.tree)), [".git", ".gitignore"])
+
+    def test_a_path_out_of_the_repository_is_left_out(self):
+        ws.write_text(os.path.join(self.tmp, "outside.txt"), "secret\n")
+        for path in ("../outside.txt", os.path.join(self.tmp, "outside.txt"), "local/../../outside.txt"):
+            with self.subTest(path=path):
+                self.assertEqual(self.copy(path), [{"path": path, "reason": "outside the repository"}])
+        self.assertEqual(sorted(os.listdir(self.tree)), [".git", ".gitignore"])
+
+
 class TestCheckedSkip(IsolatedCase):
     """``_check_copy`` on two plain trees, the way ``create`` asks it."""
 

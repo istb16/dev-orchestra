@@ -49,6 +49,7 @@ from . import (
     instructions,
     interventions,
     pipeline,
+    project_start,
     review,
     stage_gate,
     stage_runner,
@@ -219,8 +220,24 @@ def task_kind(workspace: ws.Workspace, task: str) -> str:
     return workflow_mod.TASK_INITIAL
 
 
-def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int:
+def _request_text(request_arg: Optional[str], project: Optional[project_start.TaskStart]) -> Optional[str]:
+    """The request to keep, built around the file for a Project's task; None when the file cannot be read."""
+    given = None if request_arg is None else _read_input(request_arg, "request file")
+    if given is None and request_arg is not None:
+        return None
+    return (given or "") if project is None else project_start.build_request(project, given)
+
+
+def start(
+    ctx: Context,
+    request_arg: Optional[str],
+    task_arg: Optional[str] = None,
+    project: Optional[project_start.TaskStart] = None,
+) -> int:
     """``start --request FILE|- [--task ID]``: resolve and write the cast, freeze the tests, keep the request.
+
+    ``project`` is the Project's task ``project_start.prepare`` found; the
+    caller releases its claim when this fails.
 
     ``task.json`` links the workflow to its task (T3 plan, section 6): the
     ``--task`` given, or the workflow's own ``workflow:<id>``, with the
@@ -236,7 +253,7 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
     except workflow_mod.WorkflowError as exc:
         err(str(exc))
         return EXIT_REFUSED
-    text = _read_input(request_arg, "request file")
+    text = _request_text(request_arg, project)
     if text is None:
         return EXIT_REFUSED
     refusal = stage_gate.start_refusal(workspace, loaded, store, text)
@@ -253,21 +270,23 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
         return _refuse(refusal)
     commands = loaded.tests_settings().commands
     try:
+        if project is not None:
+            project_start.claim(project)
         digests = cast_mod.write(workspace, resolution.cast, commands, store)
         # The writing roles' instructions, read once now (T4 plan, 1.7); the
         # tree is kept for audit only.
         start_tree = ws.write_tree_or_error(workspace.root, worktrees.excludes(workspace, [])).tree
         frozen_sha, notes = instructions.write_frozen(workspace, loaded, start_tree)
         home_state.record_instructions(store, workspace.workflow, frozen_sha)
-    except (cast_mod.CastError, home_state.HomeStateError) as exc:
+    except (cast_mod.CastError, home_state.HomeStateError, project_start.ProjectError) as exc:
         err(str(exc))
         return EXIT_REFUSED
     for line in notes:
         err(line)
     ws.write_text(stage_gate.request_path(workspace), text)
-    link = workflow_mod.write_task(
-        workspace.dir, task, task_kind(workspace, task), acceptance_mod.head_commit(workspace.root)
-    )
+    # A Project's task may have been accepted in another worktree, whose workflows are not here.
+    kind = project.kind if project is not None else task_kind(workspace, task)
+    link = workflow_mod.write_task(workspace.dir, task, kind, acceptance_mod.head_commit(workspace.root))
     workspace.record_event(
         "start",
         "ok",
@@ -292,10 +311,13 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
                 "task": link,
                 "fallback_allow": cast_mod.fallback_allow(loaded),
                 "replaced": replaced,
+                **(project.payload() if project is not None else {}),
             }
         )
         return EXIT_OK
     out("started workflow %s" % workspace.workflow)
+    if project is not None and project.follow_up:
+        out("  a follow-up: give every later command of it `--workflow %s`" % workspace.workflow)
     out("  task: %s (%s)" % (task, link["kind"]))
     out("  cast: %s" % workspace.relative(cast_mod.cast_path(workspace)))
     for stage in cast_mod.stages_of(cast):

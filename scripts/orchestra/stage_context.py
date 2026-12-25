@@ -10,6 +10,7 @@ the others import.
 
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple, Union
 
 from . import cast as cast_mod
@@ -45,6 +46,22 @@ class Context(NamedTuple):
     job_id: str = ""
 
 
+def _requested(root: str, requested: str) -> str:
+    """``requested``, or the workflow of the Project task the worktree at ``root`` runs (T7).
+
+    The 2.0 home's registry decides, whatever the session, unless
+    ``--workflow`` or the environment names a workflow. "" when neither does
+    and the worktree runs no task: ``workflow.resolve`` goes on from there.
+    """
+    if requested or (os.environ.get(workflow_mod.WORKFLOW_ENV) or "").strip():
+        return requested
+    try:
+        entry = home_state.worktree(home_state.open_store(root), root)
+    except home_state.HomeStateError:
+        return ""  # the caller opens the store too, and says so where it needs one
+    return entry["workflow"] if entry is not None else ""
+
+
 def open_context(
     start: str,
     requested: str = "",
@@ -65,6 +82,7 @@ def open_context(
         loaded = config_mod.load(start, validate_result=False)
         root = loaded.root
         where = container or loaded.workspace_dir(root)
+        requested = _requested(root, requested)
         if create:
             workflow = workflow_mod.ensure(where, requested)
         else:
@@ -102,7 +120,7 @@ def open_context_without_git(
         loaded = config_mod.load(start, validate_result=False)
         loaded._root = top  # the top found on the filesystem, so `root` asks git nothing
         where = loaded.workspace_dir(top)
-        workflow, _origin = workflow_mod.resolve(where, requested)
+        workflow, _origin = workflow_mod.resolve(where, _requested(top, requested))
     except config_mod.ConfigError as exc:
         raise ContextError(str(exc), "config") from None
     except workflow_mod.WorkflowError as exc:
@@ -138,7 +156,7 @@ def stop_before_git(start: str, requested: str = "") -> Optional[stage_gate.Refu
         try:
             loaded = config_mod.load(start, validate_result=False)
             where = loaded.workspace_dir(top)
-            workflow, _origin = workflow_mod.resolve(where, requested)
+            workflow, _origin = workflow_mod.resolve(where, _requested(top, requested))
             recorded = ws.Workspace(top, where, workflow).read_state().get("scope_stop")
         except (config_mod.ConfigError, workflow_mod.WorkflowError, OSError):
             recorded = None
