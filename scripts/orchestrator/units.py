@@ -51,6 +51,10 @@ PARTS_HEADING = "Parts (one run)"
 _STEP_RE = re.compile(r"^(\d+)\.")
 #: The second line of a section ``with_units`` generates.
 _GENERATED_RE = re.compile(r"Implementation Steps ([0-9, \-]+); files: ")
+#: The files a generated line lists; words after them mean it was edited by hand.
+_GENERATED_FILES_RE = re.compile(r"[^\s,]+(?:, [^\s,]+)*")
+#: A bare file name: a dotfile, or a name with an extension (``units.with_units`` has none), not a version.
+_FILE_NAME_RE = re.compile(r"\.[\w-]+|(?!v?[0-9.]+$).*\.[A-Za-z0-9+-]+")
 _STEP_RANGE_LIMIT = 1000
 _STRING_LIMIT = 200
 _GOAL_HEADING = "Goal"
@@ -232,8 +236,10 @@ def with_units(plan_text: str, units: Sequence[Unit], steps_by_name: Dict[str, s
     An existing yaml block is replaced and its prose and ``### Unit:`` sections
     stay. A ``## Units`` with no block gets the block right after its heading.
     A plan with none gets a new section before ``## Implementation Steps``, or
-    at the end. A unit with no ``### Unit:`` section in the plan gets one at
-    the end of the span: "Implementation Steps <steps>; files: <files>".
+    at the end. A section generated here earlier gets the unit's files as they
+    are now and keeps its steps; one written by hand is not touched. A unit
+    with no ``### Unit:`` section in the plan gets one at the end of the span:
+    "Implementation Steps <steps>; files: <files>".
     """
     block = _block(units)
     have = set(section_names(plan_text, outside_units=False))
@@ -247,6 +253,7 @@ def with_units(plan_text: str, units: Sequence[Unit], steps_by_name: Dict[str, s
     if span is None:
         return _insert_span(plan_text, "## %s\n\n%s\n%s" % (_UNITS_HEADING, block, "".join(generated)))
     lines = plan_text.splitlines(keepends=True)
+    _refresh_generated(plan_text, lines, span, units)
     if span.yaml_start is not None and span.yaml_end is not None:
         inner = [*lines[span.start : span.yaml_start], block, *lines[span.yaml_end : span.end]]
     else:
@@ -257,6 +264,31 @@ def with_units(plan_text: str, units: Sequence[Unit], steps_by_name: Dict[str, s
             inner.append("\n")
         inner += generated
     return "".join(lines[: span.start] + inner + lines[span.end :])
+
+
+def _refresh_generated(plan_text: str, lines: List[str], span: Span, units: Sequence[Unit]) -> None:
+    """Put each unit's files in the generated line of its section inside ``span``, in ``lines``."""
+    files = {unit.name: ", ".join(unit.files) for unit in units}
+    for level, title, start, end in _sections(plan_text):
+        heading = _UNIT_HEADING_RE.match(title.strip()) if level == 3 else None
+        if heading is None or heading.group(1) not in files or not span.start < start < span.end:
+            continue
+        line = lines[start + 1] if start + 1 < end else ""
+        generated = _GENERATED_RE.match(line)
+        if generated and _GENERATED_FILES_RE.fullmatch(line[generated.end() :].rstrip("\r\n")):
+            ending = line[len(line.rstrip("\r\n")) :]
+            lines[start + 1] = generated.group(0) + files[heading.group(1)] + ending
+
+
+def stale_sections(plan_text: str, units: Sequence[Unit]) -> bool:
+    """Whether a generated section of the plan lists other files than its unit in ``units`` does."""
+    span = units_span(plan_text)
+    if span is None:
+        return False
+    lines = plan_text.splitlines(keepends=True)
+    refreshed = list(lines)
+    _refresh_generated(plan_text, refreshed, span, units)
+    return refreshed != lines
 
 
 def without_units(plan_text: str) -> str:
@@ -641,6 +673,17 @@ def in_scope(
         ]:
             return True
     return False
+
+
+def looks_like_file(entry: str) -> bool:
+    """Whether a backticked ``entry`` reads as a path, not as a function (``parse_answer``) or an option.
+
+    It has a ``/``, an extension, or is a dotfile. A file with neither
+    (``Makefile``) cannot be told from a name by its text alone.
+    """
+    if entry.startswith("-") or entry.endswith(")"):
+        return False
+    return "/" in entry or bool(_FILE_NAME_RE.fullmatch(entry))
 
 
 def ends_with_short_name(path: str, entry: str) -> bool:

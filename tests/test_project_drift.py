@@ -162,8 +162,6 @@ class TestDrift(_Case):
             "ready (entry before the decision)": ("confirmed", LATER, {}),
             "on-hold": ("held", EARLIER, {}),
             "sent back after the entry was linked": ("sent-back", LATER, {}),
-            "rejected": ("rejected", EARLIER, {}),
-            "done": ("accepted", EARLIER, {}),
         }
         for index, (name, (kind, at, extra)) in enumerate(cases.items()):
             with self.subTest(case=name):
@@ -173,6 +171,17 @@ class TestDrift(_Case):
                 self.link_workflow(paths, "t", reserved=True, **extra)
                 self.assertEqual(self.candidates(paths), {})
                 self.assertEqual(self.kinds(self.check_exempt(paths)), [drift.MISSING_WORKFLOW])
+
+    def test_a_finished_task_does_not_need_its_workflow(self):
+        """``project task start`` refuses a done or a rejected task, so no hint may send the user there."""
+        for index, kind in enumerate(("accepted", "rejected")):
+            with self.subTest(kind=kind):
+                paths = self.paths(workspace_value="ws%d" % index)
+                self.tasks(paths, t=[])
+                self.link_workflow(paths, "t", reported_at=STAMP)
+                self.assertEqual(self.kinds(self.check(paths)), [drift.MISSING_WORKFLOW])
+                self.decide("t", kind, LATER, paths=paths)
+                self.assertEqual(self.check(paths), [])
 
     def test_a_draft_entry_is_exempt(self):
         self.tasks(self.p, t=[])

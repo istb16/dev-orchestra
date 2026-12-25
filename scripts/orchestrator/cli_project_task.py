@@ -199,7 +199,7 @@ def _send_back(
     ``(None, [])`` for any other start.
     """
     current, _ = state_mod.current_entry(record)
-    if task.decision is None or not run._fresh_send_back(task.decision, current):
+    if task.decision is None or not state_mod.fresh_send_back(task.decision, current):
         return None, []
     send_back, notes = decide.send_back_view(task.decision)
     if send_back["note"] is not None:

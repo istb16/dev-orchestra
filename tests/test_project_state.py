@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from typing import Any, Dict, Iterable, List, Optional
 
-import helpers  # noqa: F401 - puts scripts/ on the path
+import helpers
 
 from orchestrator import project_state as ps
 from orchestrator import project_store as store
@@ -149,6 +149,30 @@ class TestStoredStates(unittest.TestCase):
         found = self.derive(record(decision("sent-back")))
         self.assertEqual(found.state, "running")
         self.assertIn("sent back; no workflow linked since", found.notes)
+
+    def test_sent_back_with_only_an_older_reported_workflow_can_start(self):
+        rec = record(decision("sent-back", T3), entry(started=T1, reported_at=T2))
+        # What the older workflow still waits for is not asked of the user any more.
+        found = self.derive(rec, {"p.t-1": view(pending=True, questions=1)})
+        self.assertEqual((found.state, found.shown, found.human), ("running", "running", None))
+        self.assertIn("sent back; no workflow linked since", found.notes)
+        self.assertEqual(found.next_command, "project task start t --project p")
+        self.assertIsNone(found.hint)
+        self.assertEqual([item["task"] for item in ps.next_tasks([found])], ["t"])
+
+    def test_sent_back_waits_for_a_live_run_of_the_older_workflow(self):
+        rec = record(decision("sent-back", T3), entry(started=T1, reported_at=T2))
+        found = self.derive(rec, {"p.t-1": view(in_flight=["implementer"])})
+        self.assertTrue(found.held_back)
+        self.assertIsNone(found.next_command)
+        self.assertTrue(any("still has implementer running" in note for note in found.notes))
+
+    def test_sent_back_and_started_again_is_not_offered(self):
+        rec = record(decision("sent-back", T2), entry(started=T2))
+        found = self.derive(rec, {"p.t-1": view()})
+        self.assertIsNone(found.next_command)
+        self.assertNotIn("sent back; no workflow linked since", found.notes)
+        self.assertIn("--workflow p.t-1 status", helpers.present(found.hint))
 
     def test_held_and_rejected_keep_their_state_over_a_stage_in_flight(self):
         busy = {"p.t-1": view(in_flight=["implementer"])}

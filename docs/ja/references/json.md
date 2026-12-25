@@ -1,4 +1,4 @@
-<!-- translated-from: references/json.md sha256:8085098123bc94d8b98246f3c8adc0680859a4eb689ea311d868d59f99c84ac8 -->
+<!-- translated-from: references/json.md sha256:38fef4fef201eb932f5859d1165f1eabae10daec698a2a2982335f40378b5cfd -->
 
 > この文書は [references/json.md](../../../references/json.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -232,6 +232,7 @@ Object. 実行のあとの結果で、キーとそれが入る条件は終わっ
 | `warnings` | list of strings | Only: adapter に実行の警告があったときだけ。 |
 | `suspended_seconds` | number | Only: 実行中にマシンがスリープしたときだけ。 |
 | `output_written` | boolean | Only: `--output` への書き込みを断ったか、失敗したときだけ。`false`。 |
+| `write_failed` | boolean | Only: `--output` への書き込みが失敗したときだけ（断ったときは入りません）。`true`。 |
 | `output_target` | string | Only: `--output` への書き込みを断ったか、失敗したときだけ。そのまま残したファイル。 |
 | `rejected_file` | string or null | Only: `--output` への書き込みを断ったか、失敗したときだけ。書くはずだったもの（実行が出したもの、判定役が走ったときは判定後の plan）を残した場所。何も残さなかったときは `null`。 |
 | `units_judge` | object | Only: 分け方の判定役が plan を見たときだけ（`units_judge` ロールがある `run architect`。[workflow](workflow.md#design) を参照）。`status`、`used`、`outcome`、`plan_written`。意味は `status` の記録と同じ。 |
@@ -265,7 +266,7 @@ Object. ジョブの記録です。
 | `output_file` | string | 実行の答えを書く場所。 |
 | `activity` | object | Only: ジョブに activity のファイルができてからだけ。`count`、`context_tokens`、`elapsed_seconds`、`lines`（`n`、`s`、`line`）、`dropped`、`omitted`、`quiet_seconds`（新しいツール行が出ていない秒数。ジョブが終わった後は `null`）、`may_be_stuck`（`quiet_seconds` が `progress.quiet_notice_seconds` に達したか。`0` で止まります）。[jobs](cli.md#jobs) を参照。 |
 
-記録には、ジョブが進むにつれて書いたもの（`command`、`timeout_seconds`、`prompt_file`、`force`、`pid`、`claimed_at`、`finished_at`）と、終わったあとは `run --json` が持つ結果のキー（`output` と `answered` を除く）も入ります。作業単位のジョブには `unit` と `worktree`（作業単位がその場で走るときは `null`）も入ります。判定役が見た `run architect` のジョブには、`run --json` と同じく結果のキー（その `detail`）として `units_judge` が入ります。`--output` への書き込みを断ったか失敗したジョブには `output_written: false`、`output_target`、`rejected_file` が入ります。
+記録には、ジョブが進むにつれて書いたもの（`command`、`timeout_seconds`、`prompt_file`、`force`、`pid`、`claimed_at`、`finished_at`）と、終わったあとは `run --json` が持つ結果のキー（`output` と `answered` を除く）も入ります。作業単位のジョブには `unit` と `worktree`（作業単位がその場で走るときは `null`）も入ります。判定役が見た `run architect` のジョブには、`run --json` と同じく結果のキー（その `detail`）として `units_judge` が入ります。`--output` への書き込みを断ったか失敗したジョブには `output_written: false`、`output_target`、`rejected_file` が入り、失敗したときは `write_failed: true` も入ります。
 
 <a id="jobs-wait"></a>
 

@@ -236,6 +236,7 @@ as text. The exit code is the same as without `--json`.
 | `warnings` | list of strings | Only when the adapter had run warnings. |
 | `suspended_seconds` | number | Only when the machine slept during the run. |
 | `output_written` | boolean | Only when an `--output` write was refused or failed: `false`. |
+| `write_failed` | boolean | Only when an `--output` write failed, not when it was refused: `true`. |
 | `output_target` | string | Only when an `--output` write was refused or failed: the file left as it was. |
 | `rejected_file` | string or null | Only when an `--output` write was refused or failed: where the text it would have written was kept (what the run printed, or the plan after the units judge when one ran), `null` when nothing was. |
 | `units_judge` | object | Only when the units judge looked at the plan (`run architect` with a `units_judge` role, see [workflow](workflow.md#design)): `status`, `used`, `outcome` and `plan_written`, as in its record under `status`. |
@@ -273,7 +274,7 @@ The record also carries what the job recorded as it went: `command`,
 `worktree` (`null` when the unit runs in place). A judged `run architect` job
 carries `units_judge` among its outcome keys (its `detail`), as `run --json`
 does; a job whose `--output` write was refused or failed carries `output_written: false`,
-`output_target` and `rejected_file`.
+`output_target` and `rejected_file`, and `write_failed: true` when it failed.
 
 ### `jobs wait`
 

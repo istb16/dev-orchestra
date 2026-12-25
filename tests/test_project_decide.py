@@ -516,8 +516,28 @@ class TestAcceptVerdict(_GitCase):
         verdict = self.verdict(self.reported(tree))[0]
         self.assertEqual(verdict.code, 2)
         self.assertIn("differs from the tree reported in: app.py", verdict.message)
-        self.assertIn("git stash -u", verdict.message)
+        self.assertNotIn("git stash", verdict.message)
         self.assertNotIn("definition files", verdict.message)
+
+    def test_the_restore_it_names_keeps_what_was_reported_uncommitted(self):
+        self.write("app.py", "reported\n")
+        self.write("new.py", "reported, never added\n")
+        tree = self.tree()
+        self.accepted(tree)
+        rec = self.reported(tree)
+        self.write("app.py", "changed since\n")
+        self.write("new.py", "changed since\n")
+        verdict = self.verdict(rec)[0]
+        self.assertEqual(verdict.code, 2)
+        named = "git restore --source=%s --worktree -- <path>" % tree
+        self.assertIn(named, verdict.message)
+        # What the command does for each file: the content that tree holds.
+        for name in ("app.py", "new.py"):
+            held = subprocess.run(
+                ["git", "show", "%s:%s" % (tree, name)], cwd=self.root(), check=True, capture_output=True
+            )
+            self.write(name, held.stdout.decode("utf-8"))
+        self.assertTrue(self.verdict(rec)[0].ok)
 
     def test_a_definition_file_edited_after_the_report(self):
         self.write(".dev-orchestra.yaml", "version: 1\nprojects:\n  dir: defs\n")

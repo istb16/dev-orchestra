@@ -426,7 +426,7 @@ exits 1 although the architect succeeded: the error names the plan and the
 `<output>.rejected` file holding the plan it would have written (the judged
 one), the job is `failed`, and its record and `run --json` carry
 `output_written: false` with `output_target` and `rejected_file`, as for a
-refused write. Without the role the plan is written the same way, unjudged,
+refused write, and `write_failed: true`, which a refused one does not have. Without the role the plan is written the same way, unjudged,
 also before the job is finished.
 
 `--detach` starts the run in its own process and returns a job id immediately,
@@ -1545,7 +1545,8 @@ started since), `running`, `awaiting-acceptance` (reported), `done`
 that a `running` task shows `waiting-for-answer` while its workflow has a plan
 approval pending or design questions open, `awaiting-report` when `status`
 says to stop and report, or `no-activity` while a stage of it is in flight
-with its process gone or well past its deadline; and a `ready` task shows
+with its process gone or well past its deadline (a task sent back with no
+workflow started since stays `running`, and is offered as next); and a `ready` task shows
 `blocked` while one of its dependencies is not `done` (not accepted, rejected,
 undefined, unreadable, or in a cycle). `awaiting-report` is not worked out
 yet: a running task carries a hint to check with `dev-orchestra --workflow
@@ -1562,8 +1563,9 @@ that may still be going refuses (`may still be running`, `is in flight`,
 `unit <name> is running`, with the `jobs` or `units` command to wait for or
 cancel it). A workflow whose `state.json`, `execution/units.json` or job file
 cannot be read, is not a mapping or is a link refuses with `whether it runs is
-not known`; `--force` goes on all the same and lists those in `notes` and on
-stderr. `--force` overrides nothing else: not a live run, a dirty tree, a busy
+not known`, and so does a stage more than 1.5 times past its deadline whose
+process is still there (it may be at work again after the machine slept);
+`--force` goes on all the same and lists those in `notes` and on stderr. `--force` overrides nothing else: not a live run, a dirty tree, a busy
 lock or the active record held by another task. The active record names one
 task at a time; another task holding it refuses (`P/T`), the same task may
 start again. A lock another `project` command holds refuses (`another project
@@ -1596,8 +1598,10 @@ the reported tree), dirty submodules (`uncommitted changes inside
 submodule(s): ...; commit them first`, or `git could not check the
 submodules`), and a working tree that is not the reported one: the paths are
 listed, those under `projects.dir` or the workspace apart as `Project
-definition files edited after the report`; restore them (`git stash -u`, `git
-checkout`), or send the task back and start and report it again -- a reported
+definition files edited after the report`; put only those files back as they
+were reported (the message gives the `git restore --source=<reported tree>`
+command; `git stash -u` or a `git checkout` would also take away what was
+reported before it was committed), or send the task back and start and report it again -- a reported
 task cannot be reported again. Under the state lock it reads the record, the
 submodules and the working tree once more; a change refuses (2) with `changed
 while accepting: ...`. A task file changed since the confirmation, `by:
@@ -1611,8 +1615,8 @@ These commands keep records; they do not authorize anyone. `by` is a label
 the environment decides, `DEV_ORCHESTRA_UNATTENDED=0` turns off the exit 8,
 and `workflow accept` is open to whoever runs it, a model included. A decision
 a model made shows as `by: model` in the command's output and its `notes`, and
-in `decision_history`. Before a merge, `workflow check-accepted <rev>` stays
-the check.
+in `decision_history`. Before a merge, `workflow check-accepted <rev>`, run with
+the task's `--workflow <id>`, stays the check.
 
 Exit codes: `0`, also when `project list` or `project show` finds drift,
 unreadable files or a missing definition; `2` for a refusal, an unknown or

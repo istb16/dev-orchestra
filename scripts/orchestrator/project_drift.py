@@ -10,7 +10,8 @@ except for the exact ``(task, workflow)`` pairs the caller passes as
 ``exempt``: those ``project_state.not_started_candidates`` gives, a workflow
 ``project task start`` reserved (``reserved: true``) that has not run yet.
 A workflow attached with ``project task link`` existed when it was linked,
-so its folder going missing is always drift.
+so its folder going missing is drift. A ``done`` or ``rejected`` task needs
+its workflow no more: a folder removed after that is not drift.
 """
 
 from __future__ import annotations
@@ -203,6 +204,8 @@ def _state_drift(
                 )
             )
         record = tasks.get(task_id, {})
+        if state_mod.finished(record):
+            continue  # nothing runs in its workflow again, and ``project task start`` refuses it
         # Only the entry ``current_entry`` picks can be exempt; another marked current stays drift.
         candidate = state_mod.current_entry(record)[0] if task_id in exempt else None
         for entry in record.get("workflows", []):

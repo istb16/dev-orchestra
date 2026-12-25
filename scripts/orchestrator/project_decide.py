@@ -83,7 +83,7 @@ def transition_verdict(command: str, task: state_mod.TaskView, record: Mapping[s
         return run.go()
     if command == "reject" and state == "running":
         current, _ = state_mod.current_entry(record)
-        if run._fresh_send_back(task.decision, current):
+        if state_mod.fresh_send_back(task.decision, current):
             return run.stop(
                 2,
                 "task %s is sent back and no workflow is started since: start it (project task start %s) "
@@ -416,11 +416,14 @@ def accept_verdict(
         return (
             run.stop(
                 2,
-                "not accepting task %s: %s. Restore them (git stash -u, or git checkout -- <path>), "
+                "not accepting task %s: %s. Put only those files back as they were reported "
+                "(git restore --source=%s --worktree -- <path>, in the repository root; "
+                "delete one added since), "
                 "or send the task back (%s), then start and report it again"
                 % (
                     task.id,
                     tree_mismatch_message(root, paths, tree, working),
+                    tree,
                     _send_back_step(task.id, project_id),
                 ),
             ),

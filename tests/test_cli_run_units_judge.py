@@ -419,6 +419,9 @@ class TestJudgeBreaks(JudgeCase):
         self.assertEqual(job["status"], "failed")
         self.assertIs(job["output_written"], False)
         self.assertEqual(os.path.normcase(os.path.realpath(job["output_target"])), plan_path)
+        shown = jobs_mod.render(job)
+        self.assertIn("was not updated (writing it failed)", shown)
+        self.assertNotIn("nothing usable", shown)
         # The sidecar holds what would have been written: the judged plan.
         sidecar = read_file(job["rejected_file"])
         self.assertNotEqual(sidecar, PLAN_NONE)

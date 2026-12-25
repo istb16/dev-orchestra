@@ -286,6 +286,48 @@ class TestOtherViews(_Case):
         os.mkdir(self.workspace.state_path)
         self.assertTrue(self.read().activity_unknown)
 
+    def unread_state(self) -> pw.WorkflowView:
+        """The view, which must not have read ``state.json`` in full by any way."""
+        ws.write_text(self.workspace.plan_path, "# Plan\n")
+        with mock.patch.object(ws, "_read_shared", side_effect=AssertionError("read in full")):
+            found = self.read()
+        self.assertEqual((found.exists, found.activity_unknown, found.in_flight), (True, True, ()))
+        self.assertEqual((found.plan_pending, found.questions_open), (False, 0))
+        [note] = found.notes
+        self.assertIn("state.json could not be read", note)
+        return found
+
+    def test_a_state_over_the_cap_is_not_read(self):
+        self.make({"a": in_flight_entry("implementer", os.getpid())})
+        with mock.patch.object(store, "WORKFLOW_STATE_CAP", 32):
+            [note] = self.unread_state().notes
+        self.assertIn("larger than 32 bytes", note)
+
+    def test_a_read_that_fails_once_is_tried_again(self):
+        self.make({"a": in_flight_entry("implementer", os.getpid())})
+        real, calls = store.read_contained, []
+
+        def once_broken(*args: Any) -> Any:
+            calls.append(args)
+            if len(calls) == 1:
+                raise store.ProjectError("could not be read (busy)")
+            return real(*args)
+
+        with mock.patch.object(store, "read_contained", once_broken):
+            found = self.read()
+        self.assertEqual((found.in_flight, found.activity_unknown), (("implementer",), False))
+
+    def test_a_state_that_is_a_link_is_not_read(self):
+        target = os.path.join(self.tmp, "outside.json")
+        with open(target, "w", encoding="utf-8") as handle:
+            json.dump({"ledger": {"in_flight": {"a": in_flight_entry("implementer", os.getpid())}}}, handle)
+        os.makedirs(self.workspace.dir)
+        try:
+            os.symlink(target, self.workspace.state_path)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest("cannot make a link here: %s" % exc)
+        self.unread_state()
+
     def test_an_absent_state_is_known_and_idle(self):
         self.make({})
         os.remove(self.workspace.state_path)

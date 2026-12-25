@@ -150,7 +150,9 @@ to record the revised definition, ask the human whether to `hold` it and then
 `resume` it, each with their words; `resume` records the new hash. Do not do
 this for a task that is `running` or `awaiting-acceptance`: `resume` would make
 it `ready` and drop its workflow. Leave the hint, and let the human decide (a
-`send-back`, for example). Before a merge, run `workflow check-accepted <rev>`: a
+`send-back`, for example). Before a merge, run
+`dev-orchestra --workflow <id> workflow check-accepted <rev>` with the task's
+workflow id (without `--workflow`, another workflow's acceptance is read): a
 tree changed since the acceptance (CI fixes, a rebase) needs a new one.
 
 ## Reading the totals
@@ -190,13 +192,18 @@ yourself to get past it.
   first.
 - **A run that may still be going**: `may still be running`. Wait for it or
   cancel it with `jobs wait` / `jobs cancel`, or `units`; `--force` is only
-  for activity that cannot be read.
+  for `whether it runs is not known`: activity that cannot be read, or a stage
+  far past its deadline whose process is still there. For the second, ask the
+  human whether it still runs before forcing.
 - **Lock busy**: `another project command holds`. Retry.
 - **Same second**: `run the command again in a second`. Wait one second and
   retry once.
 - **Clock went back**: `check the clock`. Do not loop; tell the human.
-- **Accept refused**, the working tree differs from the report: restore it,
-  or send the task back and report again.
+- **Accept refused**, the working tree differs from the report: ask the human
+  to put only the listed files back, with the command the message gives (never
+  `git stash -u`: it takes the reported, uncommitted changes away too), or send
+  the task back and report again. The command discards what changed in those
+  files since the report.
 
 Known limit: until the first Project exists, only [cli](cli.md#project)
 points here.
