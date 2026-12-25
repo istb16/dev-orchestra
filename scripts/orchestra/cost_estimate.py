@@ -151,12 +151,16 @@ def _believable(usd: Any, runs: int = 1) -> bool:
 
 
 def table_price(stage: str, perspective: str, family: str) -> float:
-    """The built-in price of a claude run; a family with no factor is charged as opus."""
+    """The built-in price of a claude run; a family with no factor is charged as opus.
+
+    A stage with no opus price is charged :data:`OTHER_RUN_USD` whatever the
+    family: that price is already a light run's.
+    """
     own = TABLE.get((stage, perspective), {})
     if family in own:
         return own[family]
-    opus = own.get("opus", GENERAL.get(stage, OTHER_RUN_USD))
-    return opus * FACTORS.get(family, 1.0)
+    opus = own.get("opus", GENERAL.get(stage))
+    return OTHER_RUN_USD if opus is None else opus * FACTORS.get(family, 1.0)
 
 
 def estimate(

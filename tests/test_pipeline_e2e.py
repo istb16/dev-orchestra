@@ -228,8 +228,17 @@ class TestPipelineEndToEnd(CliCase):
             architect = handle.read()
         with open(workspace.plan_path, "rb") as handle:
             self.assertEqual(handle.read(), architect)
-        role, prompt, _cwd = self.prompts[-1]
-        self.assertEqual(role, "architect")
+        # T6: the casting judge is asked before the architect and on its plan, outside the repository.
+        self.assertEqual(
+            [role for role, _, _ in self.prompts[-3:]], ["judge_cast", "architect", "judge_cast"]
+        )
+        for _role, _prompt, where in (self.prompts[-3], self.prompts[-1]):
+            self.assertNotEqual(real(where), real(self.project))
+        points = cast_mod.load(workspace, store)["judge_points"]
+        self.assertEqual(
+            [(points[p]["status"], points[p]["risk"]) for p in casting.JUDGED], [("ok", "low")] * 2
+        )
+        _role, prompt, _cwd = self.prompts[-2]
         self.assertTrue(prompt.startswith(prompts.preamble("architect")), prompt[:300])
 
         # 5. design review: one run per design-review seat

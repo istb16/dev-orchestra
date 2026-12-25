@@ -494,7 +494,16 @@ CHAIN_FILE = "chain.jsonl"
 INTERVENTIONS_FILE = "interventions.jsonl"
 APPROVALS_FILE = "approvals.jsonl"
 FALLBACKS_FILE = "fallbacks.jsonl"
-RECORD_FILES = (NEXT_FILE, ARTIFACTS_FILE, CHAIN_FILE, INTERVENTIONS_FILE, APPROVALS_FILE, FALLBACKS_FILE)
+CAST_LOG_FILE = "cast-log.jsonl"
+RECORD_FILES = (
+    NEXT_FILE,
+    ARTIFACTS_FILE,
+    CHAIN_FILE,
+    INTERVENTIONS_FILE,
+    APPROVALS_FILE,
+    FALLBACKS_FILE,
+    CAST_LOG_FILE,
+)
 
 #: The writing roles' instructions as ``start`` froze them, relative to the workflow
 #: directory (T4 plan, 1.7): ``instructions`` writes it, ``records`` digests it.
@@ -666,6 +675,11 @@ class Workspace:
     @property
     def fallbacks_path(self) -> str:
         return os.path.join(self.dir, FALLBACKS_FILE)
+
+    @property
+    def cast_log_path(self) -> str:
+        """The host's changes to the cast, one line each (``cast set``)."""
+        return os.path.join(self.dir, CAST_LOG_FILE)
 
     @property
     def units_path(self) -> str:

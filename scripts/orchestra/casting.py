@@ -6,11 +6,15 @@ result. Every function that changes a cast changes the one it is given, so
 the caller hands in a copy: the cast a stage loaded is never changed under it.
 
 The order at a point: the cuts of the stages still to run are undone
-(:func:`restore`), the rules add and promote (:func:`compose`), and the cast
-is priced and cut afresh (:func:`fit`). A cut takes what costs least to
-lose first and stops once the cast fits. What no cut removes: a required
-seat, a seat the host added, the fix check. What no cut downgrades: the
-architect, the review's correctness seat, the fix check, a seat the host added.
+(:func:`restore`), the rules add and promote (:func:`compose`), the casting
+judge adds (:func:`add_judged`), what the host chose is made again
+(:func:`apply_host`), a stage left with no seat gets an old one back
+(:func:`refill`), and the cast is priced and cut afresh (:func:`fit`). A
+cut takes what costs least to lose first and stops once the cast fits. What
+no cut removes: a required seat, a seat the host added, the last seat of a
+stage, the fix check. What no cut downgrades: the
+architect, the review's correctness seat, the fix check, a seat the host added
+or chose the model of.
 """
 
 from __future__ import annotations
@@ -37,6 +41,9 @@ RISKY_UNIT = "risky-unit"
 PRE = "pre"
 POST = "post"
 DIFF = "diff"
+
+#: The points the casting judge is asked at (``cast_judge``), once each.
+JUDGED: Tuple[str, ...] = (PRE, POST)
 
 SECURITY_SEAT = "security"
 HOST = cast_mod.HOST_SOURCE
@@ -274,11 +281,26 @@ def host_removed(cast: Mapping[str, Any], stage: str, perspective: str) -> bool:
     )
 
 
+def _sources(seat: Mapping[str, Any]) -> List[str]:
+    """Every source that asks for ``seat``; ``sources`` is written only for more than one."""
+    return [str(source) for source in seat.get("sources") or [seat.get("source")]]
+
+
+def _set_sources(seat: Dict[str, Any], sources: List[str]) -> None:
+    """Record ``sources``, not empty, on ``seat``; its ``source`` stays while it is one of them."""
+    if seat.get("source") not in sources:
+        seat["source"] = sources[0]
+    if len(sources) > 1:
+        seat["sources"] = sources
+    else:
+        seat.pop("sources", None)
+
+
 def add_seat(cast: Dict[str, Any], stage: str, perspective: str, source: str, required: bool) -> bool:
     """Seat ``perspective`` in ``stage``; False when nothing on the bench can sit there.
 
-    One already seated is kept, and made required when ``required`` whatever
-    its source. One that was cut is put back, its cut dropped, when
+    One already seated is kept, ``source`` recorded beside its own, and made
+    required when ``required`` whatever its sources. One that was cut is put back, its cut dropped, when
     ``required`` -- an optional one stays cut.
     """
     if host_removed(cast, stage, perspective):
@@ -306,6 +328,8 @@ def add_seat(cast: Dict[str, Any], stage: str, perspective: str, source: str, re
                 return False
             seat = dict(copy.deepcopy(found), source=source)
         _insert(cast, stage, seat)
+    if source not in _sources(seat):
+        _set_sources(seat, [*_sources(seat), source])
     if required:
         seat["required"] = True
     return True
@@ -328,13 +352,149 @@ def compose(cast: Dict[str, Any], rules: Rules, ran: Collection[str]) -> List[st
     return added
 
 
-def drop_rule_seats(cast: Dict[str, Any], ran: Collection[str]) -> None:
-    """Take out the optional seats an earlier plan's rules added, from the stages still to run."""
-    optional = (cast_mod.rule_source(SECURITY), cast_mod.rule_source(ARCHITECTURE))
-    for stage in REVIEWING:
-        if stage not in ran:
+def judge_source(point: str) -> str:
+    """The ``source`` of a seat the casting judge asked for at ``point``."""
+    return "judge:%s" % point
+
+
+def add_judged(
+    cast: Dict[str, Any], point: str, asked: Sequence[Mapping[str, str]], ran: Collection[str]
+) -> Tuple[List[str], List[str]]:
+    """Seat what the judge ``asked`` for (``{"stage", "name"}``), as optional seats of stages still to run.
+
+    Which were added, and which were not and why; one already seated is neither,
+    and records that the judge asked for it too.
+    """
+    added: List[str] = []
+    ignored: List[str] = []
+    for wish in asked:
+        stage, name = wish["stage"], wish["name"]
+        label = "%s:%s" % (stage, name)
+        if stage in ran:
+            ignored.append("%s (the stage has run)" % label)
+        else:
+            before = seat_of(cast, stage, name)
+            if not add_seat(cast, stage, name, judge_source(point), False):
+                ignored.append("%s (the bench has no seat for it)" % label)
+            elif before is None and seat_of(cast, stage, name) is not None:
+                added.append(label)
+    return added, ignored
+
+
+# --------------------------------------------------------------------------- the host's choices
+
+ADD = "add"
+REMOVE = "remove"
+MODEL = "model"
+
+
+def is_required(seat: Mapping[str, Any]) -> bool:
+    """Whether only ``--force-required`` takes the reviewer ``seat`` out."""
+    return bool(seat.get("required")) or seat.get("name") in cast_mod.REQUIRED_PERSPECTIVES
+
+
+def choose(cast: Dict[str, Any], entry: Dict[str, Any]) -> None:
+    """Record a host's choice in ``host[]``, in place of its earlier one about the same seat.
+
+    ``entry`` is ``{"action", "stage", "perspective"}`` with ``forced``
+    (a removal), or ``provider`` and ``family`` (a model).
+    """
+
+    def about(other: Mapping[str, Any]) -> Tuple[Any, ...]:
+        return (other.get("stage"), other.get("perspective"), other.get("action") == MODEL)
+
+    others = [other for other in cast.get("host") or [] if isinstance(other, dict)]
+    cast["host"] = [*(other for other in others if about(other) != about(entry)), entry]
+
+
+def host_model(cast: Mapping[str, Any], stage: str, seat: Mapping[str, Any]) -> Optional[str]:
+    """The family the host chose for ``seat``; None when it chose none on its provider."""
+    for entry in cast.get("host") or []:
+        if not isinstance(entry, dict) or entry.get("action") != MODEL:
+            continue
+        if (entry.get("stage"), entry.get("perspective"), entry.get("provider")) == (
+            stage,
+            seat.get("name"),
+            seat.get("provider"),
+        ):
+            return str(entry.get("family"))
+    return None
+
+
+def apply_host(cast: Dict[str, Any], ran: Collection[str]) -> None:
+    """Make the host's choices again in the stages still to run, after the rules and the judge.
+
+    A seat it added is its own: no cut takes it. One it removed stays out,
+    unless a rule requires the seat and the removal was not forced. A seat
+    taken out goes to the bench, so the host can add it back. The high-risk
+    matches are those ``judge_points`` records: record a point before this.
+    """
+    chosen = [entry for entry in cast.get("host") or [] if isinstance(entry, dict)]
+    risky = any(rule_matches(cast, point, HIGH_RISK) for point in JUDGED)
+    # The models last: a seat added back takes the one chosen for it before it was removed.
+    for entry in sorted(chosen, key=lambda entry: entry.get("action") == MODEL):
+        if entry.get("stage") in ran:
+            continue
+        stage, name = str(entry.get("stage")), entry.get("perspective")
+        if entry.get("action") == ADD:
+            # On a high-risk change the security seat is as required as the rule's own.
+            add_seat(cast, stage, str(name), HOST, name == SECURITY_SEAT and risky)
+        seat = seat_of(cast, stage, name)
+        if seat is None:
+            continue
+        if entry.get("action") == ADD:
+            seat["source"] = HOST
+        elif entry.get("action") == MODEL:
+            if host_model(cast, stage, seat) is not None:
+                seat["model"] = {"family": entry.get("family")}
+        elif entry.get("forced") or not seat.get("required"):
             seats = _seats(cast, stage)
-            seats[:] = [s for s in seats if s.get("required") or s.get("source") not in optional]
+            seats[:] = [other for other in seats if other is not seat]
+            if not cast_mod.bench_seat(cast, stage, str(name)).get("provider"):
+                parked = dict(seat, required=False, source="default")
+                parked.pop("sources", None)
+                cast["bench"].setdefault(stage, {})[name] = parked
+
+
+def drop_rule_seats(
+    cast: Dict[str, Any], ran: Collection[str], point: str = POST
+) -> Dict[str, Dict[str, Any]]:
+    """Take back what an earlier answer at ``point`` asked of the stages still to run.
+
+    At :data:`POST` that is what an earlier plan's rules, or the judge on it,
+    asked for; what was asked for on the request stays. At :data:`PRE` it is
+    what the judge asked for on an earlier request or decisions. A seat another
+    source asks for, or a required one, stays; any other goes. Returns the
+    first seat taken from each stage, for :func:`refill`.
+    """
+    if point == PRE:
+        optional: Tuple[str, ...] = (judge_source(PRE),)
+    else:
+        optional = (cast_mod.rule_source(SECURITY), cast_mod.rule_source(ARCHITECTURE), judge_source(POST))
+    dropped: Dict[str, Dict[str, Any]] = {}
+    for stage in REVIEWING:
+        if stage in ran:
+            continue
+        seats = _seats(cast, stage)
+        kept: List[Dict[str, Any]] = []
+        for seat in seats:
+            left = [source for source in _sources(seat) if source not in optional]
+            if left:
+                _set_sources(seat, left)
+            if left or seat.get("required"):
+                kept.append(seat)
+            else:
+                dropped.setdefault(stage, seat)
+        seats[:] = kept
+    return dropped
+
+
+def refill(cast: Dict[str, Any], dropped: Mapping[str, Dict[str, Any]]) -> None:
+    """Put a ``dropped`` seat back in a stage nothing else seats now: no stage is left with no seat."""
+    for stage, seat in dropped.items():
+        seats = _seats(cast, stage)
+        if not seats:
+            seats.append(seat)
 
 
 # --------------------------------------------------------------------------- the estimate
@@ -348,8 +508,18 @@ def _runs(cast: Mapping[str, Any], stage: str, units: int) -> int:
 
 
 def price(cast: Dict[str, Any], units: int, known: Medians) -> float:
-    """Set each seat's ``est_cost`` and ``est_basis`` (one run) and the cast's ``est_total``."""
+    """Set each seat's ``est_cost`` and ``est_basis`` (one run) and the cast's ``est_total``.
+
+    The total holds the casting judge's run at each point too, when the cast has a judge.
+    """
     total = 0.0
+    judge = cast_mod.judge_seat(cast)
+    if judge.get("provider"):
+        usd, basis = cost_estimate.estimate(
+            pipeline.JUDGE_EVENT, None, judge["provider"], judge.get("model"), known
+        )
+        judge["est_cost"], judge["est_basis"] = usd, basis
+        total += usd * len(JUDGED)
     for stage in cast.get("stages") or {}:
         for seat in _seats(cast, stage):
             usd, basis = cost_estimate.estimate(
@@ -446,6 +616,8 @@ def cut(
         seat = seat_of(cast, stage, name)
         if seat is None or seat.get("source") == HOST or not open_(stage) or fits():
             return
+        if host_model(cast, stage, seat) is not None:
+            return
         light = light_seat(stage, seat, known)
         if light is not None:
             before = copy.deepcopy(seat)
@@ -463,8 +635,9 @@ def cut(
             seat = seat_of(cast, stage, name)
             if seat is None or seat.get("required") or seat.get("source") == HOST:
                 continue
-            if open_(stage) and not fits():
-                seats = _seats(cast, stage)
+            seats = _seats(cast, stage)
+            # The last seat stays whatever it is: the host may have removed the required ones.
+            if open_(stage) and not fits() and len(seats) > 1:
                 seats[:] = [other for other in seats if other is not seat]
                 record(3, "remove", stage, name, copy.deepcopy(seat))
     for stage, name in LIGHT_REVIEWERS:
@@ -497,6 +670,9 @@ def verdict(cast: Dict[str, Any], units: int, known: Medians, ran: Collection[st
     A cast over the limit after every cut is ``infeasible``: it keeps every
     mandatory seat, and ``mandatory_est`` is what they cost. The cuts are
     tried on a copy: ``cast`` loses no seat here.
+
+    The host's word to go on with an infeasible cast (``infeasible_ack``) was
+    about the cost it was shown: it lapses when that rises, or when the cast fits.
     """
     limit = float(cast["ceiling"]["limit_usd"])
     floor = copy.deepcopy(cast)
@@ -504,6 +680,33 @@ def verdict(cast: Dict[str, Any], units: int, known: Medians, ran: Collection[st
     over = float(floor["est_total"]) > limit
     cast["status"] = "infeasible" if over else "ok"
     cast["mandatory_est"] = floor["est_total"] if over else None
+    ack = cast.get("infeasible_ack")
+    if isinstance(ack, dict) and (
+        not over or float(floor["est_total"]) > float(ack.get("mandatory_est") or 0.0)
+    ):
+        cast["infeasible_ack"] = None
+
+
+def set_ceiling(cast: Dict[str, Any], usd: float, source: str) -> None:
+    """Give ``cast`` the ceiling ``usd``; an overspend it covers is over."""
+    cast["ceiling"] = {"issue_usd": usd, "limit_usd": limit_of(usd), "source": source}
+    over = cast.get("over_ceiling")
+    if isinstance(over, dict) and float(over.get("spent_usd") or 0.0) <= usd:
+        cast["over_ceiling"] = None
+
+
+def acknowledge(cast: Dict[str, Any], reason: str, at: str) -> None:
+    """Record the host's word to go on with the priced, infeasible ``cast`` (:func:`verdict` lapses it)."""
+    cast["infeasible_ack"] = {"at": at, "mandatory_est": cast["mandatory_est"], "reason": reason}
+
+
+def awaits_host(cast: Mapping[str, Any]) -> bool:
+    """Whether the cast is infeasible and the host has not said to go on (``gates.level: A`` stops on it)."""
+    return (
+        cast_mod.has_bench(cast)
+        and cast.get("status") == "infeasible"
+        and not isinstance(cast.get("infeasible_ack"), dict)
+    )
 
 
 # --------------------------------------------------------------------------- display
@@ -522,7 +725,50 @@ def cost_section(cast: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         "over_ceiling": cast.get("over_ceiling"),
         "cuts": [{key: entry.get(key) for key in kept} for entry in cast.get("cuts") or []],
         "gaps": [dict(gap) for gap in cast.get("gaps") or [] if isinstance(gap, dict)],
+        "infeasible_ack": cast.get("infeasible_ack"),
+        "judge": {point: _judged(cast, point) for point in JUDGED},
+        "host": [dict(entry) for entry in cast.get("host") or [] if isinstance(entry, dict)],
     }
+
+
+def _judged(cast: Mapping[str, Any], point: str) -> Optional[Dict[str, Any]]:
+    """What the casting judge came to at ``point``; None while it has not been asked there."""
+    found = point_of(cast, point)
+    if found.get("risk") is None and not found.get("error"):
+        return None
+    kept = ("status", "risk", "error", "added", "ignored", "risky_units")
+    return {key: found[key] for key in kept if key in found}
+
+
+def _judge_lines(judged: Mapping[str, Any]) -> List[str]:
+    lines: List[str] = []
+    for point, found in judged.items():
+        if found is None:
+            continue
+        if found.get("error"):
+            lines.append("judge (%s): no answer (%s); the rules' cast is used" % (point, found["error"]))
+            continue
+        units = ", ".join(found.get("risky_units") or [])
+        marked = "; risky units: %s" % units if units else ""
+        lines.append("judge (%s): risk %s%s" % (point, found["risk"], marked))
+    return lines
+
+
+def _host_lines(host: Sequence[Mapping[str, Any]]) -> List[str]:
+    lines: List[str] = []
+    for entry in host:
+        seat = ("%s %s" % (entry.get("stage"), entry.get("perspective") or "")).strip()
+        if entry.get("action") == MODEL:
+            lines.append("host: %s on %s" % (seat, entry.get("family")))
+        elif entry.get("action") == REMOVE:
+            lines.append("host: %s removed%s" % (seat, " (it is required)" if entry.get("forced") else ""))
+        else:
+            lines.append("host: %s added" % seat)
+    return lines
+
+
+#: Where a ceiling came from, as the estimate names it; any other source is the default's.
+_CEILING_FROM: Mapping[str, str] = {"global": "budget.issue_usd", HOST: "set by the host"}
 
 
 def _usd(value: Any) -> str:
@@ -530,7 +776,8 @@ def _usd(value: Any) -> str:
 
 
 def cost_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
-    """:func:`cost_section`'s estimate against the limit, each cut, and an infeasible or overspent cast."""
+    """:func:`cost_section`'s estimate against the limit, what the judge and the host said, each cut, and
+    an infeasible or overspent cast."""
     if found is None:
         return []
     ceiling = found["ceiling"]
@@ -539,9 +786,9 @@ def cost_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
         _usd(ceiling.get("limit_usd")),
         round(LIMIT_SHARE * 100),
         _usd(ceiling.get("issue_usd")),
-        "budget.issue_usd" if ceiling.get("source") == "global" else "the default budget.issue_usd",
+        _CEILING_FROM.get(str(ceiling.get("source")), "the default budget.issue_usd"),
     )
-    lines = [line]
+    lines = [line, *_judge_lines(found["judge"]), *_host_lines(found["host"])]
     for entry in found["cuts"]:
         seat = "%s %s" % (entry["stage"], entry["perspective"] or "")
         if entry["step"] in (1, 2):
@@ -556,6 +803,9 @@ def cost_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
             "INFEASIBLE: the seats that may not be cut are estimated at %s, over the limit; they all stay"
             % _usd(found["mandatory_est"])
         )
+        ack = found["infeasible_ack"]
+        if isinstance(ack, dict):
+            lines.append("host: go on at %s: %s" % (_usd(ack.get("mandatory_est")), ack.get("reason")))
     over = found["over_ceiling"]
     if isinstance(over, dict):
         lines.append(

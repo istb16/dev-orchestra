@@ -1,7 +1,10 @@
 """``cast_points``: when a task's cast changes after ``start``, run through the 2.0 commands (T6).
 
 Every seat is on the mock, so its price is the claude opus one of the built-in
-table: a default cast is $13.65, of which the two optional seats, the design
+table: a default cast is $13.85, $0.20 of it the casting judge's two runs. The
+judge answers nothing it can read (the mock's reply is a reviewer's), so the
+rules decide alone here; ``test_cast_judge`` is about what it adds. The two
+optional seats, the design
 review's ``architecture`` and the review's ``tests``, are $1.00 and $0.64. The
 mock has no light model, so those two are all a cut can take.
 """
@@ -162,7 +165,7 @@ class TestDesignPoints(PointsCase):
         self.assertEqual(self.names("review"), ["correctness", "callers"])
         self.assertEqual(self.cuts(), [("review", "tests")])
         cast = self.cast()
-        self.assertEqual((cast["status"], cast["mandatory_est"]), ("infeasible", 13.01))
+        self.assertEqual((cast["status"], cast["mandatory_est"]), ("infeasible", 13.21))
 
     def test_a_revision_adds_required_security_to_the_next_design_round(self):
         self.plan("src/app.py")
@@ -177,12 +180,18 @@ class TestDesignPoints(PointsCase):
         self.assertIn("mock-security", self.reviewers("design_review"))
 
     def test_the_same_inputs_reuse_the_point(self):
+        def judged() -> List[Any]:
+            events = self.workspace().read_state()["events"]
+            return [event["point"] for event in events if event.get("stage") == "cast_judge"]
+
         self.plan("src/auth.py")
         self.design_round()
         before = self.cast_bytes()
+        self.assertEqual(judged(), ["pre", "post"])
         with mock.patch.object(casting, "rules_at", wraps=casting.rules_at) as asked:
             self.plan("src/auth.py")
             self.assertEqual(asked.call_count, 0)
+            self.assertEqual(judged(), ["pre", "post"], "the judge was asked again")
             self.assertEqual(self.cast_bytes(), before)
             # The control: another plan is asked about.
             self.plan("src/auth.py", change="Print another thing.")
@@ -190,22 +199,23 @@ class TestDesignPoints(PointsCase):
         self.assertNotEqual(self.cast_bytes(), before)
 
     def test_a_revised_plan_restores_then_recuts(self):
-        self.hold_to(20, limit_usd=12.10)
+        self.hold_to(20, limit_usd=12.30)
         self.plan("src/app.py")
         both = [("design_review", "architecture"), ("review", "tests")]
         self.assertEqual(self.cuts(), both)
-        self.hold_to(20, limit_usd=12.70)
+        self.hold_to(20, limit_usd=12.90)
         self.apply_post("src/app.py", change="Print another thing.")
         self.assertEqual(self.names("review"), ["correctness", "callers", "tests"])
         self.assertEqual(self.cuts(), both[:1])
-        self.hold_to(20, limit_usd=12.10)
+        self.hold_to(20, limit_usd=12.30)
         self.apply_post("src/app.py", change="Print a third thing.")
         self.assertEqual(self.cuts(), both, "each cut is recorded once")
         self.assertEqual(self.names("review"), ["correctness", "callers"])
-        self.assertEqual(self.cast()["est_total"], 12.01)
+        self.assertEqual(self.cast()["est_total"], 12.21)
 
     def test_a_plan_edited_by_hand_reapplies_the_rules(self):
         self.one_round()
+        self.reply("judge_cast", '{"risk": "low"}')
         self.plan("src/app.py")
         self.design_round()
         self.plan("src/app.py", change="Print another thing.")
@@ -274,10 +284,24 @@ class TestDesignPoints(PointsCase):
             self.assertIs(self.security(stage)["required"], True, stage)
 
     def test_a_revised_plan_keeps_a_broad_seat_the_diff_made_required(self):
-        """Required, while its source still names a rule whose optional seats are dropped."""
+        """The broad rule's source goes with its plan; the diff's rule keeps the seat."""
         self.apply_post("src/config.py")
         cast_points.add_required(self.context(), self.cast(), ["src/auth.py"])
+        seat = self.security("review")
+        self.assertEqual(seat["sources"], ["rule:security-path", "rule:high-risk-path"])
         self.apply_post("src/app.py")
+        seat = self.security("review")
+        self.assertEqual((seat["required"], seat["source"]), (True, "rule:high-risk-path"))
+        self.assertNotIn("sources", seat)
+
+        # A cast with no ``sources``: required, while its one source is a rule whose seats are dropped.
+        def one_source(cast: Dict[str, Any]) -> None:
+            found = casting.seat_of(cast, "review", "security")
+            assert found is not None
+            found["source"] = "rule:security-path"
+
+        self.recast(one_source)
+        self.apply_post("src/app.py", change="Print another thing.")
         seat = self.security("review")
         self.assertEqual((seat["required"], seat["source"]), (True, "rule:security-path"))
 
@@ -324,44 +348,44 @@ class TestDesignPoints(PointsCase):
     def test_every_unit_of_the_plan_is_priced(self):
         self.hold_to(20, limit_usd=16.0)
         self.plan("src/app.py")
-        self.assertEqual((self.cast()["est_total"], self.cuts()), (13.65, []))
+        self.assertEqual((self.cast()["est_total"], self.cuts()), (13.85, []))
         units = [("a", ["src/a.py"]), ("b", ["src/b.py"]), ("c", ["src/c.py"])]
         self.reply("architect", units_plan(["src/a.py", "src/b.py", "src/c.py"], units))
         self.step("design")
-        # Three implement runs are 17.31, over the limit the one run of a unit is under.
+        # Three implement runs are 17.51, over the limit the one run of a unit is under.
         self.assertEqual(self.cuts(), [("design_review", "architecture"), ("review", "tests")])
-        self.assertEqual(self.cast()["est_total"], 15.67)
+        self.assertEqual(self.cast()["est_total"], 15.87)
         cast_points.add_required(self.context(), self.cast(), ["src/auth.py"])
-        self.assertEqual(self.cast()["est_total"], 16.31)
+        self.assertEqual(self.cast()["est_total"], 16.51)
 
     def test_the_cut_over_the_ceiling_prices_every_unit(self):
         units = [("a", ["src/a.py"]), ("b", ["src/b.py"]), ("c", ["src/c.py"])]
         self.reply("architect", units_plan(["src/a.py", "src/b.py", "src/c.py"], units))
         self.step("design")
-        self.assertEqual(self.cast()["est_total"], 17.31)
+        self.assertEqual(self.cast()["est_total"], 17.51)
         self.spend(2000.0)
         cast_points.check_spend(self.context(), self.cast(), "design_review")
-        self.assertEqual(self.cast()["est_total"], 16.31)
+        self.assertEqual(self.cast()["est_total"], 16.51)
 
     def test_an_added_seat_can_leave_the_cast_infeasible(self):
-        self.hold_to(20, limit_usd=12.10)
+        self.hold_to(20, limit_usd=12.30)
         self.plan("src/app.py")
         cuts = self.cast()["cuts"]
         self.assertEqual(self.cast()["status"], "ok")
         cast_points.add_required(self.context(), self.cast(), ["src/auth.py"])
         cast = self.cast()
         found = (cast["est_total"], cast["status"], cast["mandatory_est"])
-        self.assertEqual(found, (12.65, "infeasible", 12.65))
+        self.assertEqual(found, (12.85, "infeasible", 12.85))
         self.assertEqual(cast["cuts"], cuts)
         self.assertIn("INFEASIBLE", self.step("status")[0])
 
     def test_an_added_seat_cuts_nothing_that_a_cut_could_pay_for(self):
-        self.hold_to(20, limit_usd=12.70)
+        self.hold_to(20, limit_usd=12.90)
         self.plan("src/app.py")
         cast_points.add_required(self.context(), self.cast(), ["src/auth.py"])
         cast = self.cast()
         found = (cast["est_total"], cast["status"], cast["mandatory_est"])
-        self.assertEqual(found, (13.29, "ok", None))
+        self.assertEqual(found, (13.49, "ok", None))
         self.assertEqual(self.cuts(), [("design_review", "architecture")])
         self.assertIn("tests", self.names("review"))
 
@@ -475,9 +499,9 @@ class TestStartCuts(PointsCase):
         out, err = self.step("start", "--request", self.request_file)
         self.assertEqual(self.cuts(), [("design_review", "architecture"), ("review", "tests")])
         cast = self.cast()
-        self.assertEqual((cast["status"], cast["est_total"]), ("ok", 12.01))
+        self.assertEqual((cast["status"], cast["est_total"]), ("ok", 12.21))
         shown = out + err
-        self.assertIn("estimate: $12.01 of the $12.60 limit (70% of $18.00, budget.issue_usd)", shown)
+        self.assertIn("estimate: $12.21 of the $12.60 limit (70% of $18.00, budget.issue_usd)", shown)
         self.assertIn("cut: design_review architecture left out (saves $1.00)", shown)
         self.assertIn("cut: review tests left out (saves $0.64)", shown)
 
@@ -514,7 +538,7 @@ class TestForgedCosts(PointsCase):
         known = self.known()
         self.assertEqual((known.medians, known.spent().usd), ({}, 0.0))
         self.plan("src/app.py")
-        self.assertEqual(self.cast()["est_total"], 13.65)
+        self.assertEqual(self.cast()["est_total"], 13.85)
 
 
 class TestTheTasksOtherWorkflows(PointsCase):
@@ -561,6 +585,8 @@ class TestSpentOnAFallback(PointsCase):
         install_othermock(self)
         self.configure(roles={"questioner": {"provider": OTHER}})
         self.start()
+        # A cast from before the judge, so the scripted failure is the architect's.
+        self.recast(lambda cast: cast["bench"].update(judge={}))
         self.set_env("DEV_ORCHESTRA2_MOCK_COST_USD", "3")
         script(self, {"mock": ["quota"]})
         self.plan("src/app.py")
@@ -903,8 +929,9 @@ class TestOverTheCeiling(BuildPointsCase):
                     self.assertEqual(cuts, expected)
                     over = cast["over_ceiling"]
                     self.assertEqual((over["stage"], over["issue_usd"]), ("design_review", 1000))
-                    # The design run had no price: it is charged the architect's table price.
-                    self.assertEqual((over["spent_usd"], over["spent_estimated_runs"]), (2001.11, 1))
+                    # The design run had no price: it is charged the architect's table price, and
+                    # the judge's two runs $0.10 each.
+                    self.assertEqual((over["spent_usd"], over["spent_estimated_runs"]), (2001.31, 3))
         self.assertIn("OVER THE CEILING", self.step("status")[0])
 
 

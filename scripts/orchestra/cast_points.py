@@ -6,7 +6,8 @@ wrote, ``design approve`` applies ``post`` again when the plan was changed
 since (:func:`apply_point`), ``review`` adds the seat a high-risk path of the
 real diff needs (:func:`add_required`), ``accept`` looks once more for what no
 review covered (:func:`review_gaps`), and the stages that spend most check
-what the task has spent (:func:`check_spend`).
+what the task has spent (:func:`check_spend`). In between the host may change
+it with ``cast set`` (``cast_cmd``, through :func:`host_change`).
 
 Each takes the cast its stage loaded and returns the one to run from: a new
 dict, re-pinned through ``cast.replace``, or the same one when nothing
@@ -30,7 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import casting, cost_estimate, home_state, pipeline, run_log, stage_gate
+from . import cast_judge, casting, cost_estimate, home_state, pipeline, run_log, stage_gate
 from . import questions as questions_mod
 from . import tasks as tasks_mod
 from . import workspace as ws
@@ -66,8 +67,10 @@ class _Known:
         ]
         found = [member for member in self.members if tasks_mod.is_task(member)]
         found.sort(key=_last_event_at, reverse=True)
+        #: The newest task workflows: what the prices, and the judge's counts, are read from.
+        self.history = found[:HISTORY_WORKFLOWS]
         self.medians = cost_estimate.medians(
-            run for member in found[:HISTORY_WORKFLOWS] for run in run_log.runs_of(member)
+            run for member in self.history for run in run_log.runs_of(member)
         )
 
     def spent(self) -> cost_estimate.Spent:
@@ -130,7 +133,7 @@ def propose(ctx: Context, cast: Dict[str, Any]) -> Dict[str, Any]:
         return cast
     proposed = copy.deepcopy(cast)
     usd, source = ctx.loaded.issue_budget()
-    proposed["ceiling"] = {"issue_usd": usd, "limit_usd": casting.limit_of(usd), "source": source}
+    casting.set_ceiling(proposed, usd, source)
     casting.fit(proposed, 1, _Known(ctx.workspace, store_of(ctx)).medians)
     return proposed
 
@@ -142,45 +145,67 @@ def _sha(*parts: str) -> str:
 def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = False) -> Dict[str, Any]:
     """The cast after ``point`` (``casting.PRE`` or ``casting.POST``): its rules, then its cuts afresh.
 
-    A point already applied to the same input is left as it is. ``stale``
-    marks a ``post`` applied by ``design approve`` to a plan ``design`` did
-    not write: the rules are asked, and nothing else is.
+    The casting judge is asked once, before anything changes, and what it
+    answers is added beside the rules (``cast_judge``; its ``Interrupted``
+    passes through). A point already applied to the same input is left as it
+    is, and nobody is asked again. ``stale`` marks a ``post`` applied by
+    ``design approve`` to a plan ``design`` did not write: the rules are
+    asked, and nothing else is.
     """
     if not cast_mod.has_bench(cast):
         return cast
     workspace = ctx.workspace
     state = workspace.read_state()
+    request = ws.read_text(stage_gate.request_path(workspace))
+    decisions = questions_mod.decisions_text(state)
     if point == casting.PRE:
-        request = ws.read_text(stage_gate.request_path(workspace))
-        decisions = questions_mod.decisions_text(state)
         text, plan_sha = "%s\n%s" % (request, decisions), ""
         inputs = _sha(request, decisions)
     else:
         text, plan_sha = approval_mod.read_plan(workspace)
-        inputs = _sha(plan_sha)
+        inputs = _sha(request, decisions, plan_sha)
     if casting.point_of(cast, point).get("inputs_sha256") == inputs:
         return cast
     ran = stages_run(state)
     rules = casting.rules_at(point, ctx.loaded.casting_patterns(), text=text)
     known = _Known(workspace, store_of(ctx))
     units = _units(workspace)
+    verdict: Optional[cast_judge.Verdict] = None
+    if not stale:
+        cast_mod.check_lock(workspace, store_of(ctx))
+        plan = text if point == casting.POST else ""
+        verdict = cast_judge.judge(ctx, cast, point, (request, decisions, plan), known.history)
+    answer = verdict.answer if verdict is not None else None
 
     def change(changed: Dict[str, Any]) -> None:
         casting.restore(changed, ran)
-        if point == casting.POST:
-            casting.drop_rule_seats(changed, ran)
+        dropped = casting.drop_rule_seats(changed, ran, point)
         added = casting.compose(changed, rules, ran)
+        ignored: List[str] = []
+        if answer is not None:
+            judged, unseated = casting.add_judged(changed, point, answer.perspectives, ran)
+            added.extend(judged)
+            ignored.extend([*answer.ignored, *unseated])
         entry: Dict[str, Any] = {
-            "status": "stale" if stale else "ok",
+            "status": "stale" if stale else verdict.status if verdict is not None else cast_judge.OK,
             "inputs_sha256": inputs,
-            "risk": None,
+            "risk": answer.risk if answer is not None else None,
             "rules": [dict(found) for found in rules.matched],
-            "added": added,
-            "ignored": [],
+            "added": [],
+            "ignored": ignored,
         }
         if point == casting.POST:
-            entry.update(plan_sha256=plan_sha or None, risky_units=[])
+            risky = [part["unit"] for part in answer.risky_parts] if answer is not None else []
+            entry.update(plan_sha256=plan_sha or None, risky_units=risky)
+        if verdict is not None and verdict.error:
+            entry["error"] = verdict.error
+        # Recorded first: the host's choices are made under this point's matches, not the last one's.
         changed["judge_points"] = dict(changed.get("judge_points") or {}, **{point: entry})
+        casting.apply_host(changed, ran)
+        casting.refill(changed, dropped)
+        entry["added"] = [
+            label for label in added if casting.seat_of(changed, *label.split(":", 1)) is not None
+        ]
         casting.wanted(changed, ran)
         casting.fit(changed, units, known.medians, ran)
         _set_gaps(changed, "design_review", _design_gaps(ctx, changed, state, approving=False))
@@ -203,6 +228,29 @@ def approve_point(ctx: Context, cast: Dict[str, Any]) -> Dict[str, Any]:
         _set_gaps(changed, "design_review", _design_gaps(ctx, changed, state, approving=True))
 
     return _update(ctx, cast, change)
+
+
+def host_change(
+    ctx: Context, cast: Dict[str, Any], stage: str, choose: Callable[[Dict[str, Any]], None]
+) -> Dict[str, Any]:
+    """What ``cast set`` makes of ``cast``: ``choose``'s change, priced and cut afresh as at a point.
+
+    ``stage`` is the one changed, "" for none: its gaps are worked out again.
+    Nothing is stored: the caller records the change first.
+    """
+    state = ctx.workspace.read_state()
+    ran = stages_run(state)
+    changed = copy.deepcopy(cast)
+    casting.restore(changed, ran)
+    choose(changed)
+    casting.apply_host(changed, ran)
+    known = _Known(ctx.workspace, store_of(ctx))
+    casting.fit(changed, _units(ctx.workspace), known.medians, ran)
+    if stage == "design_review":
+        _set_gaps(changed, stage, _design_gaps(ctx, changed, state, approving=False))
+    elif stage == "review":
+        _set_gaps(changed, stage, _bench_gaps(changed, stage, _design_match(changed)))
+    return changed
 
 
 def high_risk(ctx: Context, cast: Dict[str, Any], paths: Sequence[str]) -> List[str]:

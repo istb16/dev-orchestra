@@ -2,20 +2,23 @@
 
 Apart from ``metrics``, which reads the same runs per task and which no
 stage may load: the casting points (``cast_points``) price a cast from them
-at every stage.
+at every stage, and the casting judge is told what each perspective's
+findings came to (:func:`scorecard_inputs`).
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+import copy
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import pipeline
+from . import pipeline, review_consolidation
 from . import workspace as ws
 from .review_common import PERSPECTIVES
 from .tasks import Member
 
-#: The run-log stages a run of a seat ends with; the reviewing ones hold a round.
-RUN_STAGES: Tuple[str, ...] = tuple(pipeline.CAST_EVENTS.values())
+#: The run-log stages a run ends with: each cast seat's, and the casting judge's. The reviewing ones
+#: hold a round.
+RUN_STAGES: Tuple[str, ...] = (*pipeline.CAST_EVENTS.values(), pipeline.JUDGE_EVENT)
 REVIEW_STAGES = (pipeline.CAST_EVENTS["design_review"], pipeline.CAST_EVENTS["review"])
 
 
@@ -73,3 +76,66 @@ def perspective_of(reviewer_id: Any) -> str:
         if text.endswith("-" + name):
             return name
     return text
+
+
+# --------------------------------------------------------------------------- the scorecard's inputs
+
+
+def rekeyed(item: Dict[str, Any]) -> Dict[str, Any]:
+    """A scorecard input with every reviewer id re-keyed by :func:`perspective_of`: a copy."""
+    item = copy.deepcopy(item)
+    for event in item.get("events") or []:
+        if not isinstance(event, dict):
+            continue
+        for run in event.get("reviewers") or []:
+            if isinstance(run, dict) and "id" in run:
+                run["id"] = perspective_of(run["id"])
+        plan = event.get("optimization")
+        if isinstance(plan, dict):
+            for record in plan.get("conditional") or []:
+                if isinstance(record, dict) and record.get("id"):
+                    record["id"] = perspective_of(record["id"])
+    for report in item.get("rounds") or []:
+        if not isinstance(report, dict):
+            continue
+        for finding in report.get("findings") or []:
+            if isinstance(finding, dict) and isinstance(finding.get("reported_by"), list):
+                names: List[str] = []
+                for name in finding["reported_by"]:
+                    key = perspective_of(name)
+                    if key not in names:
+                        names.append(key)
+                finding["reported_by"] = names
+    return item
+
+
+def _finished(event: Dict[str, Any]) -> Dict[str, Any]:
+    """A review round's event as the scorecard reads it: a round whose seats all ran is finished.
+
+    2.0 records a round where every seat failed as ``failed``
+    (``stage_runner.finish_reviews``); 1.x recorded it ``ok``, and the
+    scorecard counts such a round as one no reviewer reviewed -- paid for,
+    with nothing to read. Its seats' entries say it ran.
+    """
+    if event.get("status") == "failed" and any(isinstance(run, dict) for run in event.get("reviewers") or []):
+        return dict(event, status="ok")
+    return event
+
+
+def scorecard_inputs(group: Sequence[Member]) -> List[Dict[str, Any]]:
+    """One input per workflow and stage, as 1.x's ``cli_state._scorecard_inputs`` built them, re-keyed."""
+    inputs: List[Dict[str, Any]] = []
+    for member in group:
+        events = [_finished(event) for event in member.state.get("events") or [] if isinstance(event, dict)]
+        for stage, scope, event_stage in (
+            ("code", member.workspace, pipeline.CAST_EVENTS["review"]),
+            ("design", member.workspace.design_review(), pipeline.CAST_EVENTS["design_review"]),
+        ):
+            item = {
+                "workflow": member.workflow,
+                "stage": stage,
+                "events": [event for event in events if event.get("stage") == event_stage],
+                "rounds": review_consolidation.recorded_rounds(scope),
+            }
+            inputs.append(rekeyed(item))
+    return inputs

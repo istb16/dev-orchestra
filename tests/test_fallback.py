@@ -884,6 +884,14 @@ class DesignSequence(CliCase):
         install_othermock(self)
         super().configure(dict(self.ROLES, **(roles or {})), drop, **blocks)
 
+    def start(self) -> None:
+        """A cast without the casting judge (T6), so the scripted failures are the architect's."""
+        super().start()
+        store = home_state.open_store(self.project)
+        cast = cast_mod.load(self.workspace(), store)
+        changed = dict(cast, bench=dict(cast["bench"], judge={}))
+        cast_mod.replace(self.workspace(), store, changed, cast_mod.sha_of(cast))
+
     def test_row_18_the_plan_is_the_fallbacks_reply(self):
         self.start()
         plan = "# Plan\n\nWritten after the fallback.\n"

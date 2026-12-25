@@ -133,6 +133,12 @@ _ALLOWED = {
     # Only ``drive`` loads the driver; it reads the frozen test commands only for a pick of ``test``.
     ("commands.py", "_handle", ".drive"),
     ("drive.py", "infra", ".cast"),
+    # Only ``gates.level: A`` reads the cast before each step (T6).
+    ("drive.py", "_infeasible", ".cast"),
+    ("drive.py", "_infeasible", ".casting"),
+    # Only ``cast set`` changes a cast by hand, and only a judge run loads the scorecard (T6).
+    ("commands.py", "_handle", ".cast_cmd"),
+    ("cast_judge.py", "_stats", ".perspective_stats"),
     # Only ``project`` and ``task`` load their handlers (T7); the guard loads ``project_store`` too.
     ("commands.py", "_handle", ".project_commands"),
     ("commands.py", "_end_task", ".project_accept"),

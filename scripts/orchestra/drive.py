@@ -41,7 +41,10 @@ row; a pick of ``test`` stops with 14 when a file changed since the last test
 is on ``protected.TEST_INFRA`` -- **the listed files only**: code reached any
 other way (``tests/*.py``, ``sitecustomize.py``, helper scripts) runs with no
 human look first (decision 7); otherwise the first entry by
-:data:`PRECEDENCE`. Arguments are held to :data:`ARGS`.
+:data:`PRECEDENCE`. Arguments are held to :data:`ARGS`. Under ``gates.level:
+A`` a cast whose required seats do not fit the ceiling stops with 15 before
+any step, until the host answers with ``cast set``; ``next.json`` still
+proposes the ordinary step.
 
 **Lock and takeover.** A lock is live while its pid is alive and started
 when the lock says; where the start cannot be read (macOS), a live pid also
@@ -63,6 +66,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
+from . import acceptance as acceptance_mod
 from . import approval, execution_tree, home_state, ledger, pipeline, stage_gate, stop_kinds
 from . import jobs as jobs_mod
 from . import protected as protected_mod
@@ -87,6 +91,7 @@ EXIT_TRIAGE = pipeline.EXIT_TRIAGE
 EXIT_ACCEPT_GATE = pipeline.EXIT_ACCEPT_GATE
 EXIT_HOST_STEP = pipeline.EXIT_HOST_STEP
 EXIT_TEST_INFRA = pipeline.EXIT_TEST_INFRA
+EXIT_CAST_INFEASIBLE = pipeline.EXIT_CAST_INFEASIBLE
 
 #: The name of each stop, by its exit.
 EXITS: Mapping[int, str] = {
@@ -102,7 +107,14 @@ EXITS: Mapping[int, str] = {
     EXIT_ACCEPT_GATE: "accept",
     EXIT_HOST_STEP: "host-step",
     EXIT_TEST_INFRA: "test-infra",
+    EXIT_CAST_INFEASIBLE: "cast-infeasible",
 }
+
+#: What the host is told when the cast does not fit under ``gates.level: A``.
+INFEASIBLE_NOTE = (
+    "the seats that may not be cut are estimated at $%.2f, over the $%.2f limit: raise it with "
+    "`cast set --ceiling USD --reason TEXT`, or go on with `cast set --proceed --reason TEXT`; then `drive`"
+)
 
 #: The drivable commands, first wins.
 PRECEDENCE: Tuple[str, ...] = (
@@ -786,7 +798,8 @@ class Driver:
             self._beat.set()
 
     def _check(self) -> Optional[Stop]:
-        """Before each step: a recorded stop (10), a lock that is no longer this driver's (13)."""
+        """Before each step: a recorded stop (10), a lock that is no longer this driver's (13), and
+        under ``gates.level: A`` an infeasible cast the host has not answered (15)."""
         recorded = home_state.read_stop(self.store)
         if recorded is not None:
             return stop(EXIT_SCOPE_STOP, SCOPE_STOP_NOTE % recorded.get("kind"))
@@ -795,7 +808,23 @@ class Driver:
             return held
         if driver_of(_read(self.paths.lock)) != self.driver:
             return stop(EXIT_HOST_STEP, "the drive lock no longer names this driver (%s)" % self.driver)
-        return None
+        return self._infeasible() if self.ctx.loaded.gate_level() == "A" else None
+
+    def _infeasible(self) -> Optional[Stop]:
+        from . import cast as cast_mod  # lazy: only level A reads the cast before a step
+        from . import casting  # lazy: as above
+
+        # Nothing is left to spend on an accepted workflow, and ``cast set`` refuses it.
+        if self.workspace.read_state().get(acceptance_mod.STAGE) is not None:
+            return None
+        try:
+            cast = cast_mod.load(self.workspace, self.store)
+        except (cast_mod.CastError, home_state.HomeStateError):  # the step itself says what is wrong with it
+            return None
+        if not casting.awaits_host(cast):
+            return None
+        limit = float(cast["ceiling"]["limit_usd"])
+        return stop(EXIT_CAST_INFEASIBLE, INFEASIBLE_NOTE % (float(cast["mandatory_est"] or 0.0), limit))
 
     def _end(self, ended: Stop, seq: Optional[int]) -> int:
         self.command, self.job = "", ""

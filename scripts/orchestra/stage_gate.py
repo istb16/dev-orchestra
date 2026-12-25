@@ -35,7 +35,8 @@ how a human lifts it -- and it shares the human-gate checks
 (:func:`human_gate_refusal`) with ``design approve`` and ``accept``. The test
 events are pinned in the home as the approval is (:data:`TEST_EVENTS`), and
 ``test`` is the command that rewrites them; ``accept`` rewrites the
-acceptance.
+acceptance. ``cast set`` is refused once the workflow is accepted; the rest
+of its checks are its handler's (``cast_cmd``).
 
 "Runs no git" holds for everything read before a row's own checks: the scope
 stop, the gate records and the design half. The rows of ``review`` and
@@ -1221,6 +1222,8 @@ def evaluate(
         return _fix_run(workspace, loaded, state)
     if stage == "accept":
         return _accept(workspace, loaded, state, store, args, env)
+    if stage == "cast_set" and state.get(acceptance_mod.STAGE) is not None:
+        return Refusal(EXIT_REFUSED, "the workflow is accepted: its cast runs nothing any more")
     return None  # questions record and answer: only their own arguments are left to check
 
 
