@@ -51,11 +51,19 @@ UNREADABLE = "the change since the last reviewed tree could not be read"
 
 
 class _Known:
-    """What the workflows of this container say of costs, read once per point."""
+    """What the workflows of this container say of costs, read once per point.
 
-    def __init__(self, workspace: ws.Workspace) -> None:
+    Only those this home has a record of: a workflow directory that came
+    with a branch must not decide which seats are cut.
+    """
+
+    def __init__(self, workspace: ws.Workspace, store: home_state.Store) -> None:
         self.workspace = workspace
-        self.members = tasks_mod.members(workspace.root, workspace.container)
+        self.members = [
+            member
+            for member in tasks_mod.members(workspace.root, workspace.container)
+            if home_state.workflow_digests(store, member.workflow) is not None
+        ]
         found = [member for member in self.members if tasks_mod.is_task(member)]
         found.sort(key=_last_event_at, reverse=True)
         self.medians = cost_estimate.medians(
@@ -123,7 +131,7 @@ def propose(ctx: Context, cast: Dict[str, Any]) -> Dict[str, Any]:
     proposed = copy.deepcopy(cast)
     usd, source = ctx.loaded.issue_budget()
     proposed["ceiling"] = {"issue_usd": usd, "limit_usd": casting.limit_of(usd), "source": source}
-    casting.fit(proposed, 1, _Known(ctx.workspace).medians)
+    casting.fit(proposed, 1, _Known(ctx.workspace, store_of(ctx)).medians)
     return proposed
 
 
@@ -154,7 +162,7 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
         return cast
     ran = stages_run(state)
     rules = casting.rules_at(point, ctx.loaded.casting_patterns(), text=text)
-    known = _Known(workspace)
+    known = _Known(workspace, store_of(ctx))
     units = _units(workspace)
 
     def change(changed: Dict[str, Any]) -> None:
@@ -209,13 +217,15 @@ def add_required(ctx: Context, cast: Dict[str, Any], risky: Sequence[str]) -> Di
     """The cast with the security seat the round's ``risky`` paths need. Adds only: nothing is cut."""
     if not cast_mod.has_bench(cast) or not risky:
         return cast
-    known = _Known(ctx.workspace)
+    known = _Known(ctx.workspace, store_of(ctx))
     units = _units(ctx.workspace)
+    ran = stages_run(ctx.workspace.read_state())
     rules = casting.Rules((casting.Add("review", casting.SECURITY_SEAT, casting.HIGH_RISK, True),), ())
 
     def change(changed: Dict[str, Any]) -> None:
         if casting.compose(changed, rules, ()):
             casting.price(changed, units, known.medians)
+            casting.verdict(changed, units, known.medians, ran)
         _set_gaps(changed, "review", _bench_gaps(changed, "review", risky[0]))
 
     return _update(ctx, cast, change)
@@ -230,7 +240,7 @@ def check_spend(ctx: Context, cast: Dict[str, Any], stage: str) -> Dict[str, Any
     ceiling = cast.get("ceiling")
     if not cast_mod.has_bench(cast) or not isinstance(ceiling, dict):
         return cast
-    known = _Known(ctx.workspace)
+    known = _Known(ctx.workspace, store_of(ctx))
     spent = known.spent()
     issue_usd = float(ceiling["issue_usd"])
     if spent.usd <= issue_usd:

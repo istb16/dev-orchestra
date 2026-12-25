@@ -17,6 +17,7 @@ from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Sequ
 from unittest import mock
 
 from helpers import CliCase, mock_writing, run_cli, usage_dict
+from test_casting import plan as units_plan
 from test_commands import QUESTION
 from test_design_review import DESIGN_FINDING
 from test_fallback import OTHER, install_othermock, script, script_left
@@ -25,9 +26,10 @@ from test_stages_review import FINDING, NOTE, ReviewCase
 from orchestra import acceptance as acceptance_mod
 from orchestra import approval as approval_mod
 from orchestra import cast as cast_mod
-from orchestra import cast_points, casting, home_state, stage_context
+from orchestra import cast_points, casting, home_state, stage_context, stage_gate
 from orchestra import config as config_mod
 from orchestra import ledger as ledger_mod
+from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
 
 CLEAN = "NO_FINDINGS\n"
@@ -45,6 +47,9 @@ class PointsCase(CliCase):
     def cast(self) -> Dict[str, Any]:
         return cast_mod.load(self.workspace(), home_state.open_store(self.project))
 
+    def known(self) -> Any:
+        return cast_points._Known(self.workspace(), home_state.open_store(self.project))
+
     def cast_bytes(self) -> bytes:
         with open(cast_mod.cast_path(self.workspace()), "rb") as handle:
             return handle.read()
@@ -56,6 +61,11 @@ class PointsCase(CliCase):
         found = casting.seat_of(self.cast(), stage, "security")
         assert found is not None, "%s has no security seat" % stage
         return found
+
+    def refuse_security(self, stage: str) -> None:
+        """The bench can give ``stage`` no security seat."""
+        refused = {"refused": "codex is unavailable"}
+        self.recast(lambda cast: cast["bench"][stage].update(security=refused))
 
     def cuts(self) -> List[Tuple[Any, Any]]:
         return [(cut["stage"], cut["perspective"]) for cut in self.cast()["cuts"]]
@@ -311,6 +321,65 @@ class TestDesignPoints(PointsCase):
         self.assertNotIn("bench", found)
         self.assertEqual(self.cast_bytes(), before)
 
+    def test_every_unit_of_the_plan_is_priced(self):
+        self.hold_to(20, limit_usd=16.0)
+        self.plan("src/app.py")
+        self.assertEqual((self.cast()["est_total"], self.cuts()), (13.65, []))
+        units = [("a", ["src/a.py"]), ("b", ["src/b.py"]), ("c", ["src/c.py"])]
+        self.reply("architect", units_plan(["src/a.py", "src/b.py", "src/c.py"], units))
+        self.step("design")
+        # Three implement runs are 17.31, over the limit the one run of a unit is under.
+        self.assertEqual(self.cuts(), [("design_review", "architecture"), ("review", "tests")])
+        self.assertEqual(self.cast()["est_total"], 15.67)
+        cast_points.add_required(self.context(), self.cast(), ["src/auth.py"])
+        self.assertEqual(self.cast()["est_total"], 16.31)
+
+    def test_the_cut_over_the_ceiling_prices_every_unit(self):
+        units = [("a", ["src/a.py"]), ("b", ["src/b.py"]), ("c", ["src/c.py"])]
+        self.reply("architect", units_plan(["src/a.py", "src/b.py", "src/c.py"], units))
+        self.step("design")
+        self.assertEqual(self.cast()["est_total"], 17.31)
+        self.spend(2000.0)
+        cast_points.check_spend(self.context(), self.cast(), "design_review")
+        self.assertEqual(self.cast()["est_total"], 16.31)
+
+    def test_an_added_seat_can_leave_the_cast_infeasible(self):
+        self.hold_to(20, limit_usd=12.10)
+        self.plan("src/app.py")
+        cuts = self.cast()["cuts"]
+        self.assertEqual(self.cast()["status"], "ok")
+        cast_points.add_required(self.context(), self.cast(), ["src/auth.py"])
+        cast = self.cast()
+        found = (cast["est_total"], cast["status"], cast["mandatory_est"])
+        self.assertEqual(found, (12.65, "infeasible", 12.65))
+        self.assertEqual(cast["cuts"], cuts)
+        self.assertIn("INFEASIBLE", self.step("status")[0])
+
+    def test_an_added_seat_cuts_nothing_that_a_cut_could_pay_for(self):
+        self.hold_to(20, limit_usd=12.70)
+        self.plan("src/app.py")
+        cast_points.add_required(self.context(), self.cast(), ["src/auth.py"])
+        cast = self.cast()
+        found = (cast["est_total"], cast["status"], cast["mandatory_est"])
+        self.assertEqual(found, (13.29, "ok", None))
+        self.assertEqual(self.cuts(), [("design_review", "architecture")])
+        self.assertIn("tests", self.names("review"))
+
+    def test_a_refused_security_seat_is_a_gap_of_both_stages(self):
+        for stage in casting.REVIEWING:
+            self.refuse_security(stage)
+        self.plan("src/auth.py")
+        why = "no seat can be added: codex is unavailable"
+        expected = [("design_review", "src/auth.py", why), ("review", "src/auth.py", why)]
+        self.assertEqual(self.gaps(), expected)
+        shown = "review gap: design_review security (high-risk-path, src/auth.py): " + why
+        self.assertIn(shown, self.step("status")[0])
+        self.design_round(CLEAN)
+        _out, err = self.step("design", "approve", "--note", APPROVE)
+        self.assertIn(shown, err)
+        # ``approve`` writes the design review's gap again, after the other one.
+        self.assertEqual(sorted(self.gaps()), expected)
+
     def test_spent_between_limit_and_ceiling_cuts_nothing(self):
         self.hold_to(20)
         self.plan("src/app.py")
@@ -322,7 +391,7 @@ class TestDesignPoints(PointsCase):
         self.assertEqual(self.reviewers("design_review"), ["mock-correctness", "mock-architecture"])
 
     def spent(self) -> Tuple[float, int]:
-        found = cast_points._Known(self.workspace()).spent()
+        found = self.known().spent()
         return found.usd, found.estimated_runs
 
     def test_spent_charges_unpriced_and_judge_runs(self):
@@ -377,6 +446,77 @@ class TestThePrePoint(PointsCase):
         self.assert_security_for_the_request()
 
 
+class TestARequestAloneNamesTheRisk(PointsCase):
+    """A high-risk path named by the request and not by the plan: any design security review answers it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        ws.write_text(self.request_file, "Make src/auth.py print something else.\n")
+        self.configure(review={"design": {"max_iterations": 1}})
+        self.start()
+        self.plan("src/app.py")
+
+    def test_a_security_review_of_the_design_leaves_no_gap(self):
+        self.design_round(CLEAN)
+        self.assertIn("mock-security", self.reviewers("design_review"))
+        self.step("design", "approve", "--note", APPROVE)
+        self.assertEqual(self.gaps(), [])
+
+    def test_a_failed_security_review_is_a_gap(self):
+        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "Reviewer: mock-security |")
+        self.design_round(CLEAN)
+        self.step("design", "approve", "--note", APPROVE)
+        self.assertEqual(self.gaps(), [("design_review", "src/auth.py", cast_points.APPROVED_UNREVIEWED)])
+
+
+class TestStartCuts(PointsCase):
+    def test_start_cuts_to_the_global_budget(self):
+        self.configure(budget={"issue_usd": 18})
+        out, err = self.step("start", "--request", self.request_file)
+        self.assertEqual(self.cuts(), [("design_review", "architecture"), ("review", "tests")])
+        cast = self.cast()
+        self.assertEqual((cast["status"], cast["est_total"]), ("ok", 12.01))
+        shown = out + err
+        self.assertIn("estimate: $12.01 of the $12.60 limit (70% of $18.00, budget.issue_usd)", shown)
+        self.assertIn("cut: design_review architecture left out (saves $1.00)", shown)
+        self.assertIn("cut: review tests left out (saves $0.64)", shown)
+
+
+class TestForgedCosts(PointsCase):
+    def recorded(self, workflow: str, cost: float) -> None:
+        """Three architect runs and a ledger account of ``cost`` in ``workflow``."""
+        workspace = ws.Workspace(self.project, workflow=workflow).ensure()
+        (seat,) = cast_mod.seats(self.cast(), "design")
+        for _ in range(3):
+            run = {
+                "invoked": True,
+                "provider": seat["provider"],
+                "model": seat["model"],
+                "usage": usage_dict(cost_usd=cost),
+            }
+            workspace.record_event("architect", "ok", run)
+        book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings({}))
+        book.record_usage("architect", usage_dict(cost_usd=cost), "seeded")
+
+    def test_a_workflow_this_home_did_not_start_counts_nothing(self):
+        self.step("start", "--request", self.request_file, "--task", "7")
+        self.recorded("forged", 500.0)
+        forged = ws.Workspace(self.project, workflow="forged")
+        workflow_mod.write_task(forged.dir, "7", workflow_mod.TASK_INITIAL, None)
+        known = self.known()
+        self.assertNotIn("forged", [member.workflow for member in known.members])
+        self.assertEqual(known.medians, {})
+        self.assertEqual(known.spent().usd, 0.0)
+
+    def test_an_implausible_cost_does_not_stop_a_stage(self):
+        self.start()
+        self.recorded(self.workspace().workflow, 1e300)
+        known = self.known()
+        self.assertEqual((known.medians, known.spent().usd), ({}, 0.0))
+        self.plan("src/app.py")
+        self.assertEqual(self.cast()["est_total"], 13.65)
+
+
 class TestTheTasksOtherWorkflows(PointsCase):
     def test_an_earlier_workflow_of_the_task_counts(self):
         def start_as(workflow: str) -> None:
@@ -400,7 +540,7 @@ class TestTheTasksOtherWorkflows(PointsCase):
         start_as(current)
         (priced,) = cast_mod.seats(self.cast(), "design")
         self.assertEqual((priced["est_basis"], priced["est_cost"]), ("median", 5.0))
-        self.assertEqual(cast_points._Known(self.workspace()).spent().usd, 15.0)
+        self.assertEqual(self.known().spent().usd, 15.0)
 
 
 class TestStagesRun(unittest.TestCase):
@@ -426,7 +566,7 @@ class TestSpentOnAFallback(PointsCase):
         self.plan("src/app.py")
         self.assertEqual(script_left(self), {})
         self.assertEqual([line["provider"] for line in self.traced()], ["mock", OTHER])
-        self.assertEqual(tuple(cast_points._Known(self.workspace()).spent()), (6.0, 0))
+        self.assertEqual(tuple(self.known().spent()), (6.0, 0))
 
 
 class BuildPointsCase(PointsCase, ReviewCase):
@@ -642,6 +782,32 @@ class TestALockedCast(BuildPointsCase):
         self.spend(2000.0)
         self.refused_locked("fix")
         self.assertEqual(self.events("review_fixer"), [])
+
+    def test_design_review_is_refused_over_the_ceiling(self):
+        self.settings(code=1)
+        self.plan("src/app.py")
+        self.spend(2000.0)
+
+        def iteration() -> Any:
+            state = self.workspace().read_state()
+            return stage_gate.design_view(self.workspace(), state).data.get("iteration")
+
+        before = iteration()
+        self.refused_locked("design", "review")
+        self.assertEqual(self.events("design_review"), [])
+        self.assertEqual(iteration(), before)
+
+    def test_a_refused_security_seat_is_a_gap_of_the_round(self):
+        self.settings(code=1)
+        self.refuse_security("review")
+        self.change("src/auth.py", "KEY = 1\n")
+        self.run_tests()
+        self.code_round()
+        why = "no seat can be added: codex is unavailable"
+        self.assertEqual(self.gaps(), [("review", "src/auth.py", why)])
+        self.assertIn(
+            "review gap: review security (high-risk-path, src/auth.py): " + why, self.step("status")[0]
+        )
 
     def test_design_approve_is_refused(self):
         self.settings(design=1)

@@ -93,6 +93,9 @@ class PlanToken(NamedTuple):
     #: A plain word on a line whose entry is backticked -- the description
     #: beside it, so ``read/write`` there is not read as a directory.
     prose: bool = False
+    #: A word of a fenced line inside Files to Modify, its subsections
+    #: included; ``in_files`` stays false for it.
+    fenced_in_files: bool = False
 
 
 class PlanScan(NamedTuple):
@@ -182,7 +185,7 @@ def plan_tokens(plan_text: str) -> PlanScan:
         line = fenced.text
         if fenced.part == INSIDE and in_files:
             for word in _plain_words(line):
-                tokens.append(PlanToken(word, section, False))
+                tokens.append(PlanToken(word, section, False, fenced_in_files=True))
         if fenced.part:
             continue
         heading = HEADING_TEXT_RE.match(line)

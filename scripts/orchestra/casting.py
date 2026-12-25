@@ -27,7 +27,9 @@ from . import units as units_mod
 #: The share of ``budget.issue_usd`` a proposed cast may take; the rest is for later rounds and fallbacks.
 LIMIT_SHARE = 0.7
 
-HIGH_RISK, SECURITY, ARCHITECTURE = cast_mod.SEATING_RULES
+HIGH_RISK = cast_mod.HIGH_RISK_RULE
+SECURITY = cast_mod.SECURITY_RULE
+ARCHITECTURE = cast_mod.ARCHITECTURE_RULE
 SMALL_PLAN = "small-plan"
 RISKY_UNIT = "risky-unit"
 
@@ -37,7 +39,7 @@ POST = "post"
 DIFF = "diff"
 
 SECURITY_SEAT = "security"
-HOST = "host"
+HOST = cast_mod.HOST_SOURCE
 
 #: The most code files a small plan names.
 SMALL_PLAN_FILES = opt_mod.DESIGN_LARGE_PLAN_FILES - 1
@@ -101,18 +103,17 @@ def text_paths(text: str) -> List[str]:
 
 
 def plan_paths(plan_text: str) -> List[str]:
-    """Every path-shaped token under Files to Modify, a file tree there and what follows a glob included.
+    """Every path-shaped token under Files to Modify, a fenced file tree there and what follows a glob
+    included, and each list entry's name (``Dockerfile`` has no ``/`` and no extension).
 
     A path the plan only mentions elsewhere is not one: it must not force a seat.
     """
-    return list(
-        dict.fromkeys(
-            item.token
-            for item in review_plan.plan_tokens(plan_text).tokens
-            if (item.in_files or review_plan.FILES_HEADING_RE.match(item.section))
-            and _PATH_SHAPED.search(item.token)
-        )
-    )
+    shaped = [
+        item.token
+        for item in review_plan.plan_tokens(plan_text).tokens
+        if (item.in_files or item.fenced_in_files) and _PATH_SHAPED.search(item.token)
+    ]
+    return list(dict.fromkeys([*shaped, *review_plan.files_entries(plan_text)]))
 
 
 def high_risk_matches(paths: Sequence[str], patterns: Dict[str, Any]) -> List[str]:
@@ -211,7 +212,7 @@ def wanted(cast: Dict[str, Any], ran: Collection[str]) -> None:
         if point_of(cast, PRE).get("risk") == "high":
             reasons.append("pre judge: high")
         if rule_matches(cast, PRE, HIGH_RISK):
-            reasons.append("rule:%s" % HIGH_RISK)
+            reasons.append(cast_mod.rule_source(HIGH_RISK))
         design.update(wanted=2 if reasons else 1, reason=", ".join(reasons) or None)
     implement = _redundancy(cast, "implement")
     if implement is not None and "implement" not in ran:
@@ -220,7 +221,7 @@ def wanted(cast: Dict[str, Any], ran: Collection[str]) -> None:
         units = [name for name in judged if name in ruled]
         implement.update(
             wanted=2 if units else 1,
-            reason="post judge and rule:%s" % RISKY_UNIT if units else None,
+            reason="post judge and %s" % cast_mod.rule_source(RISKY_UNIT) if units else None,
             units=units,
         )
 
@@ -321,7 +322,7 @@ def compose(cast: Dict[str, Any], rules: Rules, ran: Collection[str]) -> List[st
         if add.stage in ran and not add.required:
             continue
         before = seat_of(cast, add.stage, add.perspective)
-        add_seat(cast, add.stage, add.perspective, "rule:%s" % add.rule, add.required)
+        add_seat(cast, add.stage, add.perspective, cast_mod.rule_source(add.rule), add.required)
         if before is None and seat_of(cast, add.stage, add.perspective) is not None:
             added.append("%s:%s" % (add.stage, add.perspective))
     return added
@@ -329,7 +330,7 @@ def compose(cast: Dict[str, Any], rules: Rules, ran: Collection[str]) -> List[st
 
 def drop_rule_seats(cast: Dict[str, Any], ran: Collection[str]) -> None:
     """Take out the optional seats an earlier plan's rules added, from the stages still to run."""
-    optional = ("rule:%s" % SECURITY, "rule:%s" % ARCHITECTURE)
+    optional = (cast_mod.rule_source(SECURITY), cast_mod.rule_source(ARCHITECTURE))
     for stage in REVIEWING:
         if stage not in ran:
             seats = _seats(cast, stage)
@@ -480,20 +481,26 @@ def fit(
     ran: Collection[str] = (),
     only: Optional[str] = None,
 ) -> None:
-    """Price ``cast``, cut it to its limit, and record whether it fits: ``status``, ``mandatory_est``.
+    """Price ``cast``, cut it to its limit, and record whether it fits (:func:`verdict`).
+
+    ``only`` is :func:`cut`'s: that stage alone is cut, and the verdict is
+    still on what every allowed cut would leave.
+    """
+    price(cast, units, known)
+    cut(cast, float(cast["ceiling"]["limit_usd"]), units, known, ran, only)
+    verdict(cast, units, known, ran)
+
+
+def verdict(cast: Dict[str, Any], units: int, known: Medians, ran: Collection[str] = ()) -> None:
+    """Record whether the priced ``cast`` fits its limit: ``status``, ``mandatory_est``.
 
     A cast over the limit after every cut is ``infeasible``: it keeps every
-    mandatory seat, and ``mandatory_est`` is what they cost. ``only`` is
-    :func:`cut`'s: that stage alone is cut, and the verdict is still on what
-    every allowed cut would leave.
+    mandatory seat, and ``mandatory_est`` is what they cost. The cuts are
+    tried on a copy: ``cast`` loses no seat here.
     """
     limit = float(cast["ceiling"]["limit_usd"])
-    price(cast, units, known)
-    cut(cast, limit, units, known, ran, only)
-    floor = cast
-    if only is not None:
-        floor = copy.deepcopy(cast)
-        cut(floor, limit, units, known, ran)
+    floor = copy.deepcopy(cast)
+    cut(floor, limit, units, known, ran)
     over = float(floor["est_total"]) > limit
     cast["status"] = "infeasible" if over else "ok"
     cast["mandatory_est"] = floor["est_total"] if over else None

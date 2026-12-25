@@ -26,6 +26,12 @@ CLAUDE_FAMILIES: Tuple[str, ...] = ("opus", "sonnet", "fable", "haiku")
 MAX_SAMPLES = 30
 MIN_SAMPLES = 3
 
+#: The most one run is believed to have cost. A record above it, below zero or
+#: not finite is a damaged or forged one and is left out.
+MAX_RUN_USD = 10000.0
+#: The most runs one stage's ledger account is believed to hold.
+MAX_ACCOUNT_RUNS = 100000
+
 #: How an estimate was reached (a seat's ``est_basis``).
 BASIS_MEDIAN = "median"
 BASIS_STAGE_MEDIAN = "stage-median"
@@ -116,12 +122,12 @@ def medians(runs: Iterable[Mapping[str, Any]]) -> Dict[Key, float]:
     """The median price per key with enough samples, over ``run_log.runs_of``'s dicts.
 
     Each run also counts for its stage over any perspective, and over any
-    family. Failed and unpriced runs are left out.
+    family. Failed, unpriced and implausible runs are left out.
     """
     priced = [
         run
         for run in runs
-        if run.get("status") != "failed" and ws.is_number(run.get("cost_usd")) and run["cost_usd"] > 0
+        if run.get("status") != "failed" and _believable(run.get("cost_usd")) and run["cost_usd"] > 0
     ]
     priced.sort(key=lambda run: str(run.get("at") or ""), reverse=True)
     samples: Dict[Key, List[float]] = {}
@@ -137,6 +143,11 @@ def medians(runs: Iterable[Mapping[str, Any]]) -> Dict[Key, float]:
             if len(found) < MAX_SAMPLES:
                 found.append(float(run["cost_usd"]))
     return {key: statistics.median(found) for key, found in samples.items() if len(found) >= MIN_SAMPLES}
+
+
+def _believable(usd: Any, runs: int = 1) -> bool:
+    """Whether ``usd`` can be what ``runs`` runs cost."""
+    return ws.is_number(usd) and 0 <= usd <= MAX_RUN_USD * runs
 
 
 def table_price(stage: str, perspective: str, family: str) -> float:
@@ -177,16 +188,22 @@ def spent(ledgers: Sequence[Any], known: Mapping[Key, float]) -> Spent:
 
     The ledger's own USD, which holds retries, fallbacks and runs of no cast
     seat, and the claude price of the stage for each run it counts as
-    unpriced. A ledger that cannot be read counts nothing.
+    unpriced. A ledger that cannot be read counts nothing, and neither does a
+    stage with an implausible count of runs; an implausible cost is left out.
     """
     usd, estimated = 0.0, 0
     for stored in ledgers:
         try:
             by_stage = ledger.token_report_of(stored if isinstance(stored, dict) else {})["by_stage"]
             for stage, account in by_stage.items():
-                unpriced = max(int(account.get("runs") or 0) - int(account.get("priced_runs") or 0), 0)
-                usd += float(account.get("cost_usd") or 0.0) + unpriced * _claude_price(stage, "", known)
+                runs = int(account.get("runs") or 0)
+                if not 0 <= runs <= MAX_ACCOUNT_RUNS:
+                    continue
+                unpriced = max(runs - max(int(account.get("priced_runs") or 0), 0), 0)
+                cost = account.get("cost_usd")
+                usd += float(cost) if _believable(cost, max(runs, 1)) else 0.0
+                usd += unpriced * _claude_price(stage, "", known)
                 estimated += unpriced
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError, OverflowError):
             continue
     return Spent(cents(usd), estimated)

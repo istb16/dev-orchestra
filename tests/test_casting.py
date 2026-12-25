@@ -15,8 +15,9 @@ from unittest import mock
 from test_cast import CastCase, FakeProbe
 
 from orchestra import cast as cast_mod
-from orchestra import casting, cost_estimate
+from orchestra import casting, cost_estimate, pipeline
 from orchestra import config as config_mod
+from orchestra.review_common import PERSPECTIVES as CATALOG
 
 OPUS = {"family": "opus", "version": "latest"}
 
@@ -169,6 +170,18 @@ class TestCuts(CastingCase):
         self.fit(cast)
         with mock.patch.object(casting, "LIMIT_SHARE", 0.55):
             self.assertIn("(55% of $20.00", casting.cost_lines(casting.cost_section(cast))[0])
+
+    def test_the_cut_lines_of_one_run_and_the_light_model(self):
+        lines = casting.cost_lines(casting.cost_section(self.cut_twice_over()))
+        self.assertIn("cut: implement: one run instead of several (saves $1.83)", lines)
+        self.assertIn("cut: design: one run instead of several (saves $1.11)", lines)
+        self.assertIn("cut: review callers on the light model (saves $1.88)", lines)
+
+    def test_the_review_order_holds_the_catalog_after_the_defaults(self):
+        order = cast_mod.CASTABLE["review"]
+        self.assertEqual(sorted(order), sorted(set(CATALOG) - {"cross-change"}))
+        defaults = pipeline.KIND_STAGES[pipeline.TASK].perspectives["review"]
+        self.assertEqual(order[: len(defaults)], defaults)
 
     def test_the_ordinary_default_cast(self):
         cast = self.default(None)
@@ -358,6 +371,12 @@ class TestRules(CastingCase):
                 ["high-risk-path"],
             ),
             ("a broad diff", (casting.DIFF, "", ["src/config.py"]), [], []),
+            (
+                "a risky root file with no extension",
+                (casting.POST, plan(["src/m.py", "Dockerfile"])),
+                [*self.HIGH, self.BROAD],
+                ["high-risk-path", "security-path"],
+            ),
         ]
         for case, given, adds, matched in cases:
             with self.subTest(case=case):
@@ -365,6 +384,15 @@ class TestRules(CastingCase):
         text = plan(["src/m.py", "src/auth.py"], units)
         found = casting.rules_at(casting.POST, self.patterns, text=text)
         self.assertEqual(found.matched[-1], {"id": "risky-unit", "match": "src/auth.py", "unit": "b"})
+
+    def test_a_file_tree_fenced_in_a_subsection_is_read(self):
+        text = plan(["src/m.py"]) + "\n### New files\n\n```\nsrc/auth.py\n```\n"
+        self.assertIn("src/auth.py", casting.plan_paths(text))
+        adds, matched = self.at(casting.POST, text)
+        self.assertEqual(adds[:2], self.HIGH)
+        self.assertNotIn("small-plan", matched)
+        # Fenced outside the section, it is still not one the plan changes.
+        self.assertEqual(casting.plan_paths("## Notes\n\n```\nsrc/auth.py\n```\n" + plan([])), [])
 
     def test_a_required_rule_promotes_and_restores(self):
         rules = casting.rules_at(casting.DIFF, self.patterns, paths=["src/auth.py"])

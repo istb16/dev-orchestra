@@ -106,6 +106,21 @@ class TestMedians(unittest.TestCase):
             with self.subTest(stage=stage):
                 self.assertTrue(all(price > 0 for price in seats.values()))
 
+    def test_an_implausible_record_is_ignored(self):
+        def stored(**account: Any) -> Dict[str, Any]:
+            return {"tokens": {"by_stage": {"architect": account}}}
+
+        for cost in (1e300, float("nan"), float("inf"), -5.0, 10001.0, 10**400):
+            with self.subTest(cost=cost):
+                run = {"stage": "architect", "cost_usd": cost, "provider": "claude", "model": "opus"}
+                self.assertEqual(cost_estimate.medians([run] * 3), {})
+                ledger = stored(runs=1, priced_runs=1, cost_usd=cost)
+                self.assertEqual(tuple(cost_estimate.spent([ledger], {})), (0.0, 0))
+        for runs in (10**30, float("inf"), -1):
+            with self.subTest(runs=runs):
+                ledger = stored(runs=runs, priced_runs=0, cost_usd=1.0)
+                self.assertEqual(tuple(cost_estimate.spent([ledger], {})), (0.0, 0))
+
     def test_only_the_newest_samples_count(self):
         newest = cost_estimate.MAX_SAMPLES
         events = [event("architect", 0, 100.0, "opus") for _ in range(newest)]

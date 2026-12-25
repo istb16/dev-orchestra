@@ -83,12 +83,24 @@ FILE = "cast.json"
 TEST_COMMANDS_FILE = "test-commands.json"
 
 #: The ids of the rules that seat a perspective (``casting``).
-SEATING_RULES: Tuple[str, str, str] = ("high-risk-path", "security-path", "architecture-path")
-#: The same, as a seat's ``source`` names them.
-RULE_SOURCES: Tuple[str, ...] = tuple("rule:%s" % rule for rule in SEATING_RULES)
+HIGH_RISK_RULE = "high-risk-path"
+SECURITY_RULE = "security-path"
+ARCHITECTURE_RULE = "architecture-path"
+SEATING_RULES: Tuple[str, ...] = (HIGH_RISK_RULE, SECURITY_RULE, ARCHITECTURE_RULE)
+
+
+def rule_source(rule: str) -> str:
+    """A rule as a seat's ``source`` and a recorded reason name it."""
+    return "rule:%s" % rule
+
+
+#: The seating rules, as a seat's ``source`` names them.
+RULE_SOURCES: Tuple[str, ...] = tuple(rule_source(rule) for rule in SEATING_RULES)
+#: The ``source`` of a seat the host added.
+HOST_SOURCE = "host"
 
 #: The seat sources :func:`load` runs in a ``task`` cast; any other kind's holds the default seats alone.
-TASK_SOURCES: Tuple[str, ...] = ("default", *RULE_SOURCES, "judge:pre", "judge:post", "host")
+TASK_SOURCES: Tuple[str, ...] = ("default", *RULE_SOURCES, "judge:pre", "judge:post", HOST_SOURCE)
 ACCEPTED_SOURCES: Tuple[str, ...] = ("default",)
 
 
@@ -129,7 +141,18 @@ CASTABLE: Mapping[str, Tuple[str, ...]] = MappingProxyType(
             "performance",
             "docs",
         ),
-        "review": tuple(name for name in CATALOG if name != "cross-change"),
+        # The run order of a task's seats, the default ones first.
+        "review": (
+            "correctness",
+            "callers",
+            "tests",
+            "architecture",
+            "security",
+            "docs",
+            "data",
+            "performance",
+            "refactoring",
+        ),
     }
 )
 
@@ -1031,7 +1054,7 @@ def stages_of(cast: Mapping[str, Any]) -> Mapping[str, str]:
 
 
 def perspectives_of(cast: Mapping[str, Any]) -> Mapping[str, Tuple[str, ...]]:
-    """The reviewing stages of the cast's kind and the perspectives of each, in run order."""
+    """The reviewing stages of the cast's kind and the default perspectives of each, in run order."""
     return _table_of(cast).perspectives
 
 
