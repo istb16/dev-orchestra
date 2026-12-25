@@ -9,7 +9,7 @@ again completes it. All of it is under the Project's lock, so while another
 command holds that, nothing is written.
 
 The decision keeps what later tasks need: the accepted tree, the commit the
-task started from, and a summary that reaches their request. All of it is
+task first started from, and a summary that reaches their request. All of it is
 under the decision's digest. ``prs[]`` and ``left[]`` are advisory, and a hand
 can edit them: an item of another shape is kept and otherwise passed over.
 """
@@ -23,11 +23,11 @@ from urllib.parse import urlsplit
 
 from . import (
     home_state,
-    metrics,
     project_cost,
     project_file,
     project_merged,
     project_store,
+    project_view,
     stage_gate,
     stages_review,
 )
@@ -120,7 +120,7 @@ def _add_prs(entry: Dict[str, Any], urls: Sequence[str]) -> None:
 
 
 def _done(item: Dict[str, Any]) -> bool:
-    """Whether leftover work is marked done, as :func:`_shown_left` shows it."""
+    """Whether leftover work is marked done, as ``project_view.left_items`` shows it."""
     return isinstance(item.get("done_at"), str) and bool(item["done_at"])
 
 
@@ -136,18 +136,6 @@ def _add_left(entry: Dict[str, Any], texts: Sequence[str]) -> None:
             number += 1
             left.append({"id": "L%d" % number, "text": text, "at": ws.utcnow(), "done_at": None})
     entry["left"] = left
-
-
-def _shown_left(project: project_store.Project, task_id: str) -> List[Dict[str, Any]]:
-    fields = ("id", "text", "at", "done_at")
-    return [
-        {field: plain(item[field]) if isinstance(item.get(field), str) else None for field in fields}
-        for item in project_store.items(project.record, task_id, "left")
-    ]
-
-
-def _left_lines(left: Sequence[Dict[str, Any]]) -> List[str]:
-    return ["left over %s%s: %s" % (i["id"], " (done)" if i["done_at"] else "", i["text"]) for i in left]
 
 
 # --------------------------------------------------------------------------- task accept
@@ -170,14 +158,44 @@ def _own_run(
     return own[-1]
 
 
-def _unregister(store: home_state.Store, project_id: str, task_id: str) -> None:
-    """Remove the ended task's registry entry; a failure is only said, as the decision is written by now.
+def _is_ancestor(root: str, older: Any, newer: Any) -> bool:
+    """Whether commit ``older`` is in ``newer``'s history; False when git cannot resolve one of them."""
+    if not ws.is_tree_id(older) or not ws.is_tree_id(newer):
+        return False
+    code, _, _ = ws.git(["merge-base", "--is-ancestor", older, newer], root)
+    return code == 0
 
-    An entry left behind holds no slot (``project_start._ended``).
+
+def _base_of(project: project_store.Project, task_id: str, own: Any) -> Any:
+    """The commit the accepted change is counted from: ``own``, or an older one an earlier run started from.
+
+    A task started again starts from a ``HEAD`` that may hold what its
+    earlier runs committed, which is part of the change too. ``runs[]`` can
+    be edited by hand, so a run's base is only taken when it is in the
+    history of the one held so far: an edit then makes the change larger than
+    this workflow's own, never smaller.
+    """
+    base = own
+    for run in project_store.items(project.record, task_id, "runs"):
+        started = run.get("base_sha")
+        if run.get("kind") == workflow_mod.TASK_POST_ACCEPTANCE or started == base:
+            continue
+        if _is_ancestor(project.place.root, started, base):
+            base = started
+    return base
+
+
+def _unregister(store: home_state.Store, project_id: str, task_id: str, workflow: Any) -> None:
+    """Remove the registry entry of the task's ``workflow``, which ended; the caller holds the Project's lock.
+
+    Whatever entry the task has when no run of it is on record (``workflow``
+    None). A failure is only said, as the decision is written by now: an
+    entry left behind holds no slot (``project_start._ended``).
     """
     try:
         for entry in home_state.worktrees(store):
-            if (entry["project"], entry["task"]) == (project_id, task_id):
+            ended = workflow is None or entry["workflow"] == workflow
+            if ended and (entry["project"], entry["task"]) == (project_id, task_id):
                 home_state.remove_worktree(store, entry["root"])
     except (home_state.HomeStateError, OSError) as exc:
         err(
@@ -230,7 +248,7 @@ def accept(
                 str(note),
                 workflow=workspace.workflow,
                 tree=acceptance["tree"],
-                base_sha=link.get("base_sha") or run.get("base_sha"),
+                base_sha=_base_of(project, task_id, link.get("base_sha") or run.get("base_sha")),
                 root=ctx.root,
                 summary=summary or None,
             )
@@ -241,7 +259,7 @@ def accept(
             return project
 
         project = project_store.update_held(place, store, project_id, change)
-        _unregister(store, project_id, task_id)
+        _unregister(store, project_id, task_id, workspace.workflow)
         return _accepted(project, store, task_id, bool(summary))
 
     try:
@@ -267,18 +285,14 @@ def _accepted(
     """What ``task accept`` adds to the output of ``accept``, as JSON and as text."""
     name = task_name(project.id, task_id)
     on_main = project_merged.merged(project, store, task_id)
-    done = on_main is not None and on_main["merged"]
+    recorded = project_store.derive_state(project, task_id, store)
+    state, _reason, merged = project_merged.shown(recorded, on_main)
     cost = project_cost.figures(project, task_id, on_main)
-    payload = {
-        "project": project.id,
-        "task_id": name,
-        "state": metrics.MERGED if done else project_store.ACCEPTED,
-        "cost": cost,
-        "left": _shown_left(project, task_id),
-    }
-    lines = ["%s: %s" % (name, "accepted, and on main already" if done else "accepted")]
+    left = project_view.left_items(project, task_id)
+    payload = {"project": project.id, "task_id": name, "state": state, "cost": cost, "left": left}
+    lines = ["%s: %s" % (name, "accepted, and on main already" if merged else "accepted")]
     budget = project_cost.budget_for(project, task_id)
-    lines += [project_cost.describe(cost, budget), *_left_lines(payload["left"])]
+    lines += [project_cost.describe(cost, budget), *project_view.left_lines(left)]
     for line in (*project.warnings, *project_cost.warnings(name, cost, budget)):
         err("warning: %s" % plain(line))
     if not summarised:
@@ -335,18 +349,19 @@ def update(
     except (ProjectError, home_state.HomeStateError) as exc:
         return _refused(exc)
     urls = project_store.entry(project.record, task_id)["prs"]
+    left_over = project_view.left_items(project, task_id)
     payload = {
         "project": project.id,
         "task_id": task_name(project.id, task_id),
         "prs": [plain(url) for url in urls if isinstance(url, str)],
-        "left": _shown_left(project, task_id),
+        "left": left_over,
         "warnings": [plain(line) for line in project.warnings],
     }
     if ctx.as_json:
         emit_json(payload)
         return EXIT_OK
     out("%s updated" % payload["task_id"])
-    for line in (*("pull request: %s" % url for url in payload["prs"]), *_left_lines(payload["left"])):
+    for line in (*("pull request: %s" % url for url in payload["prs"]), *project_view.left_lines(left_over)):
         out("  " + line)
     for line in payload["warnings"]:
         out("warning: %s" % line)
@@ -360,7 +375,7 @@ def reject(ctx: Context, name: Optional[str], note: Any) -> int:
     if refused is not None:
         return refused
 
-    def change(project: project_store.Project) -> project_store.Project:
+    def change(project: project_store.Project) -> Tuple[project_store.Project, Any]:
         state = project_store.derive_state(project, task_id, store).state
         if state in (project_store.ACCEPTED, project_store.REJECTED):
             raise ProjectError("%s is %s already" % (task_name(project.id, task_id), state))
@@ -369,12 +384,15 @@ def reject(ctx: Context, name: Optional[str], note: Any) -> int:
         # The run it ends: one started within the same second is another (``project_store._open_run``).
         kind = project_store.REJECT
         project_store.add_decision(project, store, task_id, kind, str(note), workflow=workflow)
-        return project
+        return project, workflow
 
     try:
         project_id, task_id = _named(ctx, store, name)
-        project = project_store.update(project_store.locate(ctx.root), store, project_id, change)
-        _unregister(store, project_id, task_id)
+        place = project_store.locate(ctx.root)
+        # Held until the entry is gone too: the task may be confirmed and started again right after.
+        with project_store.locked(place, project_id):
+            project, workflow = project_store.update_held(place, store, project_id, change)
+            _unregister(store, project_id, task_id, workflow)
     except (ProjectError, home_state.HomeStateError) as exc:
         return _refused(exc)
     payload = {

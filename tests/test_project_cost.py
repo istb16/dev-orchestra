@@ -266,6 +266,16 @@ class TestRefresh(CostCase):
             self.run_test_stage()
         refresh.assert_not_called()
 
+    def test_a_link_edited_to_what_is_no_tasks_name_is_of_no_project(self):
+        self.save()
+        workspace = ws.Workspace(self.project, workflow="orders.a.b-1")
+        workspace.ensure()
+        workflow_mod.write_task(workspace.dir, "orders.a.b", workflow_mod.TASK_INITIAL, None)
+        before = self.record()
+        self.assertIsNone(project_store.own_task(workspace, self.store))
+        project_cost.refresh(workspace)
+        self.assertEqual(self.record(), before)
+
     def test_nothing_is_written_while_a_scope_stop_is_recorded(self):
         self.confirmed(APART)
         workspace = self.started()

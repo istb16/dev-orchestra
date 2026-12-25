@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import stat
 import unittest
 from typing import Any, Dict, List
 from unittest import mock
@@ -168,6 +167,16 @@ class TestAccept(AcceptCase):
         self.assertIn("accepted and merged already", err)
         self.assertEqual(len(self.decided()), 2)
 
+    def test_a_follow_up_does_not_stand_in_the_way_of_accepting_again(self):
+        self.confirmed()
+        root = self.worktree("one")
+        self.accepted(root, {"new.txt": "new\n"})
+        follow_up = self.begin(root, "orders.schema", "--request", self.request_file)["workflow"]
+        self.assertEqual([run["workflow"] for run in self.runs("schema")], ["orders.schema-1", follow_up])
+        self.reviewed(root, {"new.txt": "newer\n"}, workflow="orders.schema-1")
+        self.assertEqual(self.accept_task("--workflow", "orders.schema-1")["state"], "accepted")
+        self.assertEqual([item["workflow"] for item in self.decided()], ["orders.schema-1"] * 2)
+
     def test_what_is_no_projects_task_or_no_humans_word_is_refused(self):
         self.confirmed()
         root = self.worktree("one")
@@ -237,6 +246,64 @@ class TestAccept(AcceptCase):
 
 
 @unittest.skipUnless(has_git(), "needs git")
+class TestStartedAgain(AcceptCase):
+    """The accepted change of a task whose earlier run was committed and never accepted."""
+
+    def again(self, root: str) -> str:
+        """Start ``orders.schema``, commit ``first.txt``, start it again; the commit it first started from."""
+        self.begin(root, "orders.schema")
+        base = self.at(root, "rev-parse", "HEAD")
+        ws.write_text(os.path.join(root, "first.txt"), "first\n")
+        self.commit(root, "the first run")
+        self.assertEqual(self.begin(root, "orders.schema")["workflow"], "orders.schema-2")
+        return base
+
+    def test_what_an_earlier_run_committed_is_part_of_the_change(self):
+        self.confirmed()
+        one, two = self.worktree("one"), self.worktree("two")
+        base = self.again(one)
+        self.accepted(one, {"second.txt": "second\n"})
+        self.assertEqual(self.decided()[0]["base_sha"], base)
+        # What the last run changed alone is neither what a dependent needs nor the task merged.
+        ws.write_text(os.path.join(two, "second.txt"), "second\n")
+        self.commit(two)
+        self.assertIn("not in HEAD here: first.txt", self.refused_start(two, "--task", "orders.report"))
+        os.chdir(self.project)
+        self.on_main({"second.txt": "second\n"})
+        self.assertEqual(self.states()["orders.schema"], "accepted")
+        self.merge("one")
+        self.assertEqual(self.states()["orders.schema"], "merged")
+
+    def test_a_last_run_with_no_net_change(self):
+        self.confirmed()
+        one, two = self.worktree("one"), self.worktree("two")
+        self.again(one)
+        first = self.at(one, "rev-parse", "HEAD^{tree}")
+        ws.write_text(os.path.join(one, "shared.txt"), self.shared(l2="tried"))
+        self.commit(one, "tried")
+        self.accepted(one, {"shared.txt": self.shared()})
+        self.assertEqual(self.decided()[0]["tree"], first)
+        self.assertIn("not in HEAD here: first.txt", self.refused_start(two, "--task", "orders.report"))
+
+    def test_a_base_on_another_line_or_that_git_cannot_resolve_is_passed_over(self):
+        self.confirmed()
+        one, two = self.worktree("one"), self.worktree("two")
+        ws.write_text(os.path.join(one, "other.txt"), "other\n")
+        elsewhere = self.commit(one, "another line")
+        self.begin(one, "orders.schema")
+        self.assertEqual(self.runs("schema")[0]["base_sha"], elsewhere)
+        os.chdir(self.project)
+        self.git("worktree", "remove", "--force", one)
+        self.reviewed(two, {"new.txt": "new\n"})
+        data = self.record()
+        by_hand = [{"workflow": "gone", "base_sha": base} for base in ("0" * 40, "--all", 7, None)]
+        data["tasks"]["schema"]["runs"][:0] = by_hand
+        ws.write_json(os.path.join(self.projects, "orders", "project.json"), data)
+        self.accept_task()
+        self.assertEqual(self.decided()[0]["base_sha"], self.at(two, "rev-parse", "HEAD"))
+
+
+@unittest.skipUnless(has_git(), "needs git")
 class TestUpdateAndReject(AcceptCase):
     def test_update_adds_pr_and_left_and_marks_done(self):
         self.confirmed()
@@ -286,6 +353,26 @@ class TestUpdateAndReject(AcceptCase):
         self.assertIn("is not the one orders.schema runs in now", err)
         self.accepted(one, {"new.txt": "new\n"})
         self.assertIn("accepted already", self.refused("task", "reject", "orders.schema", "--note", NOTE))
+
+    def test_reject_removes_the_entry_of_the_run_it_ended_under_the_lock(self):
+        self.confirmed()
+        one, two = self.worktree("one"), self.worktree("two")
+        self.begin(one, "orders.schema")
+        home_state.add_worktree(self.store, two, "orders", "schema", "orders.schema-9", "two")
+        place, real, held = project_store.locate(self.project), home_state.remove_worktree, []
+
+        def remove(store: home_state.Store, root: str) -> bool:
+            try:
+                with project_store.locked(place, "orders"):
+                    held.append(False)
+            except project_store.ProjectBusy:
+                held.append(True)
+            return real(store, root)
+
+        with mock.patch.object(home_state, "remove_worktree", remove):
+            self.rejected(one)
+        self.assertEqual(held, [True], "nobody can start the task again before its entry is gone")
+        self.assertEqual(self.registered(), {"two": "orders.schema-9"})
 
     def test_update_and_show_keep_lists_edited_by_hand(self):
         self.confirmed()
@@ -416,10 +503,7 @@ class TestMerged(AcceptCase):
         # Main moves on, so that no commit asked about needs the tree that is lost.
         self.on_main({"later.txt": "later\n"})
         self.assertEqual(self.states()["orders.schema"], "merged")
-        tree = self.decided()[0]["tree"]
-        path = os.path.join(self.project, ".git", "objects", tree[:2], tree[2:])
-        os.chmod(path, stat.S_IWRITE)
-        os.remove(path)
+        self.lose(self.decided()[0]["tree"])
         self.assertEqual(self.states()["orders.schema"], "merged")
         # Without the finding it is not known any more, and the command still answers.
         os.remove(self.store.task_path("orders.schema"))
@@ -462,6 +546,25 @@ class TestMerged(AcceptCase):
         half_of_a_file()
         self.on_main({"shared.txt": self.shared(l11="other", **edits)})
         self.assertEqual(self.states()["orders.schema"], "merged")
+
+    def test_a_search_cut_before_it_found_anything_is_said(self):
+        self.confirmed()
+        self.accepted(self.worktree("one"), {"shared.txt": self.shared(l2="task")})
+        os.chdir(self.project)
+        for text in ("one", "two"):
+            self.on_main({"shared.txt": self.shared(l10=text)})
+
+        def shown() -> Any:
+            task = self.ok("project", "show")["tasks"][0]
+            return task["state"], task["reason"], task["merged"]
+
+        self.assertEqual(shown(), ("accepted", "", None))
+        # The search for the exact content says nothing here, so that the reason is the second one's.
+        with (
+            mock.patch.object(metrics, "CARRIER_LIMIT", 1),
+            mock.patch.object(metrics, "carrier", return_value=(None, 0)),
+        ):
+            self.assertEqual(shown(), ("accepted", metrics.NOT_FOUND_WITHIN % 1, None))
 
     def test_an_edited_accept_decision_is_refused(self):
         self.confirmed()

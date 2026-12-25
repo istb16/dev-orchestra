@@ -15,6 +15,9 @@ from . import workflow as workflow_mod
 from . import workspace as ws
 from .project_file import task_name
 
+#: Every state a task is shown in: the records' own, and the one git tells (:func:`shown`).
+STATES = (*project_store.STATES, metrics.MERGED)
+
 
 def merged(
     project: project_store.Project,
@@ -61,3 +64,20 @@ def merged(
     found = {"merged": True, "reason": "", "sha": carrier, "at": when, "source": source, "tree": tree}
     metrics.write_cache(store, name, found, ref)
     return found
+
+
+def shown(
+    state: project_store.TaskState, on_main: Optional[Dict[str, Any]]
+) -> Tuple[str, str, Optional[Dict[str, Any]]]:
+    """``(state, reason, merged)`` of a task as every command shows it: one of :data:`STATES`.
+
+    ``on_main`` is :func:`merged`'s finding. ``merged`` is the commit that
+    brought the change onto main, and when; None while the task is not merged.
+    """
+    if on_main is None:
+        return state.state, state.reason, None
+    if on_main["merged"]:
+        return metrics.MERGED, state.reason, {"sha": on_main["sha"], "at": on_main["at"]}
+    # Any reason but the plain one: main could not be searched through.
+    reason = state.reason if on_main["reason"] == metrics.UNMERGED else on_main["reason"]
+    return state.state, reason, None

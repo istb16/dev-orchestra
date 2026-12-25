@@ -4,8 +4,7 @@
 context is opened: which task it is, whether it may start here, and the files
 the worktree lacks. The workflow it then opens is the task's own,
 ``<project>.<task>-<n>``. ``stages_design.start`` calls :func:`claim` just
-before it writes the cast, and ``dispatch`` calls :func:`release` when the
-start failed.
+before it writes the cast, and :func:`release` when the start failed.
 
 The registry in the 2.0 home (``home_state.worktrees``) is what says that a
 task runs, where, and how many do. ``runs[]`` in ``project.json`` only tells
@@ -173,7 +172,7 @@ def _next_workflow(
     taken = {run.get("workflow") for run in project_store.items(project.record, task_id, "runs")}
     number = 1
     while True:
-        found = "%s-%d" % (task_name(project.id, task_id), number)
+        found = project_file.workflow_name(project.id, task_id, number)
         paths = (workflow_mod.workflow_dir(container, found), store.workflow_path(found))
         if found not in taken and not any(os.path.lexists(path) for path in paths):
             return found

@@ -236,14 +236,30 @@ def start(
 ) -> int:
     """``start --request FILE|- [--task ID]``: resolve and write the cast, freeze the tests, keep the request.
 
-    ``project`` is the Project's task ``project_start.prepare`` found; the
-    caller releases its claim when this fails.
+    ``project`` is the Project's task ``project_start.prepare`` found; its
+    claim is released when this fails, or raises.
 
     ``task.json`` links the workflow to its task (T3 plan, section 6): the
     ``--task`` given, or the workflow's own ``workflow:<id>``, with the
     commit HEAD names as ``base_sha`` -- where ``report metrics`` starts
     looking for the commit that carried the accepted change.
     """
+    code: Optional[int] = None
+    try:
+        code = _start(ctx, request_arg, task_arg, project)
+        return code
+    finally:
+        if project is not None and code != EXIT_OK:
+            project_start.release(project)
+
+
+def _start(
+    ctx: Context,
+    request_arg: Optional[str],
+    task_arg: Optional[str],
+    project: Optional[project_start.TaskStart],
+) -> int:
+    """:func:`start`, but for the release of a claim."""
     workspace, loaded, store = ctx.workspace, ctx.loaded, _store(ctx)
     try:
         if task_arg is None:

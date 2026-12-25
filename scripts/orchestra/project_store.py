@@ -46,6 +46,7 @@ import os
 import re
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
 
+from . import acceptance as acceptance_mod
 from . import approval, atomic_file, home_state, pipeline, project_file, protected
 from . import config as config_mod
 from . import records as records_mod
@@ -720,10 +721,10 @@ def own_task(workspace: ws.Workspace, store: Optional[home_state.Store]) -> Opti
         return None
     if not project_file.is_workflow_of(name, workspace.workflow):
         return None
-    project, _dot, task = name.partition(".")
     try:
+        project, task = project_file.split_task_name(name)
         return (project, task) if is_project(locate(workspace.root), project) else None
-    except ProjectError:
+    except (project_file.ProjectFileError, ProjectError):
         return None
 
 
@@ -762,8 +763,7 @@ def snapshot(workspace: ws.Workspace) -> Dict[str, Any]:
     """What ``runs[]`` keeps of a workflow, for when its worktree is gone."""
     state = workspace.read_state()
     _task, link, _problem = workflow_mod.read_task(workspace.dir, workspace.workflow)
-    # The key is ``acceptance.STAGE``: that module's imports are not this one's to load.
-    return {**costs_of(state), "acceptance": state.get("workflow_acceptance"), "link": link}
+    return {**costs_of(state), "acceptance": state.get(acceptance_mod.STAGE), "link": link}
 
 
 def _proposes_accept(place: Place, run: Dict[str, Any]) -> bool:

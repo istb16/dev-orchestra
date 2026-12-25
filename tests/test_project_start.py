@@ -6,14 +6,18 @@ after: :meth:`StartCase.reviewed` leaves one ready for its acceptance.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import unittest
 from typing import Any, Dict, List
 from unittest import mock
 
-from helpers import has_git, read_file, run_cli
+from helpers import has_git, present, read_file, run_cli
 from test_containment import has_merge_tree
 from test_project_commands import NOTE, ProjectCase, snapshot
 from test_project_file import DEFINITION, changed
@@ -26,6 +30,7 @@ from orchestra import (
     project_store,
     stage_context,
     stage_gate,
+    stages_design,
 )
 from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
@@ -134,6 +139,12 @@ class StartCase(ProjectCase):
         os.chdir(root)
         self.ok("task", "reject", "--note", NOTE)
 
+    def lose(self, tree: str) -> None:
+        """Delete the object ``tree``, as git does once nothing refers to it."""
+        path = os.path.join(self.project, ".git", "objects", tree[:2], tree[2:])
+        os.chmod(path, stat.S_IWRITE)
+        os.remove(path)
+
     def shared(self, **edits: str) -> str:
         lines = [edits.get("l%d" % number, "line %d" % number) for number in range(1, 13)]
         return "\n".join(lines) + "\n"
@@ -225,6 +236,29 @@ class TestStart(StartCase):
         self.assertEqual(self.states()["orders.schema"], "ready")
         self.assertEqual(self.begin(root, "orders.schema")["workflow"], "orders.schema-2")
         self.assertEqual(self.registered(), {"one": "orders.schema-2"})
+
+    def test_a_start_that_fails_or_raises_releases_its_own_claim(self):
+        """Whoever calls ``stages_design.start``: ``dispatch`` has no part in it."""
+        self.confirmed()
+        root = self.worktree("one")
+
+        def start(failure: Exception) -> int:
+            found = present(project_start.prepare(root, "orders.schema"))
+            ctx = stage_context.open_context(root, found.workflow)
+            with (
+                mock.patch.object(instructions, "write_frozen", side_effect=failure) as written,
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                try:
+                    return stages_design.start(ctx, None, found.name, found)
+                finally:
+                    written.assert_called_once()  # the claim was made by then
+
+        self.assertEqual(start(home_state.HomeStateError("cut short")), 2)
+        self.assertEqual((self.registered(), self.runs("schema")), ({}, []))
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            start(RuntimeError("boom"))
+        self.assertEqual((self.registered(), self.runs("schema")), ({}, []))
 
     def test_the_same_task_starts_again_in_its_worktree(self):
         self.confirmed(changed("max_parallel: 2", "max_parallel: 1"))
@@ -367,6 +401,24 @@ class TestStart(StartCase):
         two = self.worktree("two", "one")
         self.assertEqual(self.begin(two, "orders.report")["workflow"], "orders.report-1")
 
+    def test_the_accepting_workflows_records_do_not_hold_up_a_dependent(self):
+        """In a repository that commits ``.ai/``: they change after the acceptance itself."""
+        self.write(".gitignore", "*.lock\n")
+        ws.write_text(os.path.join(self.project, ".ai", ".gitignore"), "*.lock\n")
+        self.commit_all("the workspace is committed")
+        self.confirmed()
+        one = self.worktree("one")
+        self.reviewed(one, {"new.txt": "new\n"})
+        self.accept_task()
+        self.commit(one)
+        accept = self.record()["tasks"]["schema"]["decisions"][-1]
+        state = ".ai/workflows/orders.schema-1/state.json"
+        apart = self.at(one, "diff", "--name-only", accept["tree"], "HEAD").splitlines()
+        self.assertIn(state, apart)
+        self.assertIn(state, self.at(one, "ls-tree", "-r", "--name-only", accept["tree"]).splitlines())
+        two = self.worktree("two", "one")
+        self.assertEqual(self.begin(two, "orders.report")["workflow"], "orders.report-1")
+
     def test_an_accepted_task_starts_again_as_a_follow_up(self):
         self.confirmed(changed("max_parallel: 2", "max_parallel: 1", APART))
         one, two = self.worktree("one"), self.worktree("two")
@@ -486,6 +538,15 @@ class TestRefused(StartCase):
         self.assertIn("not in HEAD here: new.txt, shared.txt", err)
         self.assertIn("without that dependency", err)
 
+    def test_a_dependency_whose_accepted_tree_is_lost(self):
+        self.confirmed()
+        one, two = self.worktree("one"), self.worktree("two")
+        self.accepted(one, {"new.txt": "new\n"})
+        self.lose(self.record()["tasks"]["schema"]["decisions"][-1]["tree"])
+        err = self.refused_start(two, "--task", "orders.report")
+        self.assertIn("git can no longer tell whether its change is in HEAD here", err)
+        self.assertEqual((self.registered(), self.runs("report")), ({}, []))
+
     def test_a_dependency_merged_and_then_reverted(self):
         self.confirmed()
         one = self.worktree("one")
@@ -536,6 +597,20 @@ class TestRefused(StartCase):
         self.assertEqual(self.registered(), {"one": "orders.schema-1"})
         self.assertEqual((len(self.runs("schema")), self.runs("report")), (1, []))
 
+    def test_two_follow_ups_at_once_do_not_share_a_workflow(self):
+        """A follow-up holds no slot, so only the claim's own check tells them apart."""
+        self.confirmed()
+        one, two = self.worktree("one"), self.worktree("two")
+        self.accepted(one, {"new.txt": "new\n"})
+        first = present(project_start.prepare(one, "orders.schema", request=self.request_file))
+        second = present(project_start.prepare(two, "orders.schema", request=self.request_file))
+        self.assertEqual((first.workflow, second.workflow), ("orders.schema-2", "orders.schema-2"))
+        project_start.claim(first)
+        with self.assertRaisesRegex(project_store.ProjectError, "by another command meanwhile"):
+            project_start.claim(second)
+        found = [run["workflow"] for run in self.runs("schema")]
+        self.assertEqual(found, ["orders.schema-1", "orders.schema-2"])
+
     def test_busy_lock_exits_2_and_writes_nothing(self):
         self.confirmed()
         root = self.worktree("one")
@@ -568,6 +643,15 @@ class TestRefused(StartCase):
         root = self.worktree("one")
         self.begin(root, "orders.schema")
         self.update(lambda p: project_store.add_decision(p, self.store, "schema", "accept", NOTE))
+        found = self.ok("start", "--request", self.request_file)
+        self.assertEqual(found["workflow"], workflow_mod.from_session(SESSION))
+        self.assertEqual(self.registered(), {})
+
+    def test_an_entry_of_a_deleted_project_does_not_hold_the_worktree(self):
+        self.confirmed()
+        root = self.worktree("one")
+        self.begin(root, "orders.schema")
+        shutil.rmtree(os.path.join(self.projects, "orders"))
         found = self.ok("start", "--request", self.request_file)
         self.assertEqual(found["workflow"], workflow_mod.from_session(SESSION))
         self.assertEqual(self.registered(), {})

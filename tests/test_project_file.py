@@ -130,6 +130,7 @@ class TestParse(unittest.TestCase):
                 project_file.split_task_name(name)
 
     def test_the_workflows_of_a_task(self):
+        self.assertEqual(project_file.workflow_name("orders", "schema", 12), "orders.schema-12")
         for name, workflow, expected in (
             ("orders.schema", "orders.schema-1", True),
             ("orders.schema", "orders.schema-12", True),

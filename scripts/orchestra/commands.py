@@ -63,13 +63,16 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
 
 from . import PROGRAM, WORKER_COMMAND, __version__, activity, approval, host, ledger, pipeline, stage_gate
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import units as units_mod
 from .console import err, out
+
+if TYPE_CHECKING:
+    from .project_start import TaskStart
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -526,7 +529,7 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
         or drive_status
         or (command == "questions" and args.questions_command == "show")
     )
-    project: Any = None
+    project: Optional[TaskStart] = None
     if command == "start":
         # lazy: only ``start`` asks which Project's task a worktree has
         from . import project_start
@@ -567,10 +570,6 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
         code = _handle(ctx, args, stopped is not None, project)
         return code
     finally:
-        if project is not None and code != EXIT_OK:
-            from . import project_start  # lazy: loaded above already
-
-            project_start.release(project)
         try:
             _conclude(ctx, invocation, code)
         finally:
@@ -616,10 +615,12 @@ def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
         err("warning: this command's records were not written: %s" % exc)
 
 
-def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False, project: Any = None) -> int:
+def _handle(
+    ctx: Any, args: argparse.Namespace, stopped: bool = False, project: Optional[TaskStart] = None
+) -> int:
     """The handler of ``args``' command, once its context is open; ``stopped`` under a scope stop.
 
-    ``project`` is the Project's task a ``start`` is of (``project_start.TaskStart``), or None.
+    ``project`` is the Project's task a ``start`` is of, or None.
     """
     command = args.command
     if command == "intervene":

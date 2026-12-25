@@ -26,7 +26,7 @@ from . import home_state, metrics, project_store, tasks
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import err, plain
-from .project_file import is_workflow_of, task_name
+from .project_file import ProjectFileError, is_workflow_of, split_task_name, task_name
 
 #: How long :func:`refresh` waits for a command that holds the Project's lock.
 _TRIES = 20
@@ -157,7 +157,10 @@ def refresh(workspace: ws.Workspace) -> None:
     name, _link, _problem = workflow_mod.read_task(workspace.dir, workspace.workflow)
     if not is_workflow_of(name, workspace.workflow):
         return
-    project_id, _dot, task_id = name.partition(".")
+    try:
+        project_id, task_id = split_task_name(name)
+    except ProjectFileError:
+        return
     store = home_state.open_store(workspace.root)
     if home_state.read_stop(store) is not None or workspace.read_state().get("scope_stop"):
         return

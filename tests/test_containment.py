@@ -155,6 +155,12 @@ class TestContainment(unittest.TestCase):
             self.assertEqual(self.carried(later), (later, 1))
         self.assertEqual(self.carried(later), (self.both, 0))
 
+    def test_a_search_that_was_cut_and_found_nothing_says_so(self):
+        later = self.commit(self.other, {"shared.txt": text(l11="other", l15="later")})
+        with mock.patch.object(metrics, "CARRIER_LIMIT", 1):
+            self.assertEqual(self.carried(later), (None, 1))
+        self.assertEqual(self.carried(later), (None, 0))
+
     def test_old_git_falls_back_to_carrier(self):
         """Without ``merge-tree --write-tree`` only the exact content counts."""
         with mock.patch.object(ws, "git", side_effect=old_git):

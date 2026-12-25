@@ -14,7 +14,7 @@ terminal, ``--json`` included.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from . import home_state, metrics, project_cost, project_merged, project_store
 from . import workspace as ws
@@ -30,7 +30,7 @@ def overview(project: project_store.Project, store: home_state.Store) -> Dict[st
     on_main = {task_id: project_merged.merged(project, store, task_id, main) for task_id in found}
     costs = {task_id: project_cost.figures(project, task_id, on_main[task_id]) for task_id in found}
     tasks = [_task(project, task_id, found[task_id], on_main[task_id], costs[task_id]) for task_id in found]
-    counts: Dict[str, int] = dict.fromkeys((*project_store.STATES, metrics.MERGED), 0)
+    counts: Dict[str, int] = dict.fromkeys(project_merged.STATES, 0)
     for task in tasks:
         counts[task["state"]] += 1
     warnings = [plain(line) for line in project.warnings]
@@ -74,11 +74,7 @@ def _task(
     else:
         budget = project_cost.budget_for(project, task_id)
     prs = project_store.entry(project.record, task_id).get("prs")
-    shown, reason, merged = state.state, state.reason, None
-    if on_main is not None and on_main["merged"]:
-        shown, merged = metrics.MERGED, {"sha": on_main["sha"], "at": on_main["at"]}
-    elif on_main is not None and on_main["reason"] != metrics.UNMERGED:
-        reason = on_main["reason"]  # main could not be searched through
+    shown, reason, merged = project_merged.shown(state, on_main)
     return {
         "id": task_name(project.id, task_id),
         "title": task.title,
@@ -96,7 +92,7 @@ def _task(
         "worktree": _text(run.get("root")),
         "worktree_exists": project_store.run_workspace(project.place, run) is not None if run else None,
         "prs": [plain(url) for url in prs if isinstance(url, str)] if isinstance(prs, list) else [],
-        "left": [_left(item) for item in project_store.items(project.record, task_id, "left")],
+        "left": left_items(project, task_id),
     }
 
 
@@ -104,8 +100,19 @@ def _text(value: Any) -> Optional[str]:
     return plain(value) if isinstance(value, str) else None
 
 
-def _left(item: Dict[str, Any]) -> Dict[str, Any]:
-    return {name: _text(item.get(name)) for name in ("id", "text", "at", "done_at")}
+def left_items(project: project_store.Project, task_id: str) -> List[Dict[str, Optional[str]]]:
+    """The leftover work of ``task_id`` as every command shows it; a field of another shape is null."""
+    fields = ("id", "text", "at", "done_at")
+    found = project_store.items(project.record, task_id, "left")
+    return [{name: _text(item.get(name)) for name in fields} for item in found]
+
+
+def left_lines(left: Sequence[Dict[str, Optional[str]]]) -> List[str]:
+    """:func:`left_items` in words, a line each."""
+    return [
+        "left over %s%s: %s" % (item["id"], " (done)" if item["done_at"] else "", item["text"])
+        for item in left
+    ]
 
 
 def render(data: Dict[str, Any]) -> List[str]:
@@ -152,8 +159,5 @@ def _task_lines(task: Dict[str, Any]) -> List[str]:
     if task["cost"] is not None:
         lines.append("    " + project_cost.describe(task["cost"], task["budget_usd"]))
     lines += ["    pull request: %s" % url for url in task["prs"]]
-    lines += [
-        "    left over %s%s: %s" % (item["id"], " (done)" if item["done_at"] else "", item["text"])
-        for item in task["left"]
-    ]
+    lines += ["    " + line for line in left_lines(task["left"])]
     return lines
