@@ -23,7 +23,9 @@ reads as empty):
 * ``fix_stop_cleared``: whether that ``stop clear`` lifted a fix stop. The fix
   is applied already, so the step is ``test``, not the ``fix`` again;
 * ``fix_check_owed``: whether a fix still owes its check then (one a scope
-  stop left part applied): ``test`` as well, which makes it.
+  stop left part applied): ``test`` as well, which makes it;
+* ``project_task``: whether the workflow is the own one of a Project's task
+  (``project_store.own_task``), which ``task accept`` ends instead of ``accept``.
 
 ``issued_by`` is ``next.json``'s: ``{command, args, exit, job, ...}``.
 """
@@ -116,11 +118,16 @@ def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[
         if final == "pending":
             return [entry("fix")]
         if final == "done":
-            return [entry("accept", gate=True)]
+            return [_accept(view)]
         return []
     if code != EXIT_OK:
         return []
     return _after_success(view, command)
+
+
+def _accept(view: Mapping[str, Any]) -> Dict[str, Any]:
+    """The gate that ends the workflow: ``task accept`` on the own workflow of a Project's task."""
+    return entry("task accept" if view.get("project_task") else "accept", gate=True)
 
 
 def _after_range(found: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -166,7 +173,7 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
     if command == "test":
         found = [entry("review")]
         if code.get("final_pass") == "done":
-            found.append(entry("accept", gate=True))
+            found.append(_accept(view))
         return found
     if command in ("review", "triage"):
         unsettled = _ids(code, "unsettled")
@@ -176,7 +183,7 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
             return [entry("fix")]
         if view.get("whole_change_owed"):
             return [entry("review")]
-        return [entry("accept", gate=True)]
+        return [_accept(view)]
     if command == "stop clear":
         if view.get("fix_stop_cleared") or view.get("fix_check_owed"):
             return [entry("test")]

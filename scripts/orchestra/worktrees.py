@@ -36,8 +36,8 @@ from .console import plain
 #: The ignored environment directories a worktree borrows from the user's tree.
 LINKED_NAMES = (".venv", "venv", "node_modules")
 
-#: Who the base commit is by: fixed, so it never depends on the user's identity.
-_IDENTITY = {
+#: Who a commit the CLI makes for itself is by: fixed, so it never depends on the user's identity.
+IDENTITY = {
     "GIT_AUTHOR_NAME": "dev-orchestra",
     "GIT_AUTHOR_EMAIL": "dev-orchestra@localhost",
     "GIT_COMMITTER_NAME": "dev-orchestra",
@@ -164,6 +164,32 @@ def _copy_missing(source: str, target: str) -> None:
         shutil.copy2(source, target)
 
 
+def copy_ignored(root: str, worktree: str, files: Sequence[str]) -> List[Dict[str, str]]:
+    """Copy each of ``files`` from ``root`` into ``worktree``, one the user made; those left out, with why.
+
+    For a worktree whose tree is the user's own work, unlike a unit's copy:
+    beside ``_check_copy``, a file git does not ignore *there* is left out,
+    since it would read as part of the change. One already there is kept as
+    it is, without a word. Raises ``OSError`` when a copy fails.
+    """
+    skipped: List[Dict[str, str]] = []
+    for relative in files:
+        checked = _check_copy(root, worktree, relative)
+        reason = checked.reason
+        if not reason:
+            if os.path.lexists(checked.target):
+                continue
+            # "./" first, so that no name reads as an option or a pathspec's magic.
+            name = "./" + "/".join(ws.repository_parts(relative) or [])
+            code, _, _ = ws.git(["check-ignore", "-q", "--", name], worktree)
+            if code == 0:
+                _copy_missing(checked.source, checked.target)
+                continue
+            reason = "not ignored by git in this worktree"
+        skipped.append({"path": relative, "reason": reason})
+    return skipped
+
+
 def _units_dir(path: str) -> None:
     """Make ``<repo>.units``, the parent of worktree ``path``, for this user alone.
 
@@ -217,7 +243,7 @@ def create(
     code, out, err = ws.git(
         ["commit-tree", "--no-gpg-sign", base_tree, *parents, "-m", _commit_message(name)],
         root,
-        env=_IDENTITY,
+        env=IDENTITY,
     )
     base_commit = out.strip()
     if code != 0 or not base_commit:
@@ -440,15 +466,19 @@ def _inert_env(root: str, hooks: str) -> Dict[str, str]:
     for driver in drivers:
         for name, value in (("smudge", ""), ("clean", ""), ("process", ""), ("required", "false")):
             pairs.append(("filter.%s.%s" % (driver, name), value))
+    return {"GIT_LFS_SKIP_SMUDGE": "1", "GIT_TERMINAL_PROMPT": "0", **config_env(pairs)}
+
+
+def config_env(pairs: Sequence["tuple[str, str]"]) -> Dict[str, str]:
+    """The environment that sets each ``(key, value)`` of git's configuration, after what the process has."""
     try:
         count = max(int(os.environ.get("GIT_CONFIG_COUNT", "0") or "0"), 0)
     except ValueError:
         count = 0
-    env = {"GIT_LFS_SKIP_SMUDGE": "1", "GIT_TERMINAL_PROMPT": "0"}
+    env = {"GIT_CONFIG_COUNT": str(count + len(pairs))}
     for index, (key, value) in enumerate(pairs, count):
         env["GIT_CONFIG_KEY_%d" % index] = key
         env["GIT_CONFIG_VALUE_%d" % index] = value
-    env["GIT_CONFIG_COUNT"] = str(count + len(pairs))
     return env
 
 

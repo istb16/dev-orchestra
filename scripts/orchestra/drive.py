@@ -123,6 +123,7 @@ GATES: Mapping[str, int] = {
     "design approve": EXIT_APPROVAL,
     "questions answer": EXIT_QUESTIONS,
     "accept": EXIT_ACCEPT_GATE,
+    "task accept": EXIT_ACCEPT_GATE,
     "stop clear": EXIT_SCOPE_STOP,
 }
 
@@ -279,8 +280,8 @@ def choose(
     """The next step from ``next.json`` (``found``), or the stop it is.
 
     In order: no ``next.json`` (2); an empty ``allowed[]`` after ``accept``
-    (0, the end); a ``triage`` entry (11); a gate (its row); then the first
-    drivable entry by :data:`PRECEDENCE` -- a pick of ``test`` with
+    or ``task accept`` (0, the end); a ``triage`` entry (11); a gate (its
+    row); then the first drivable entry by :data:`PRECEDENCE` -- a pick of ``test`` with
     ``infra()`` naming any file stops with 14 -- its arguments held to
     :data:`ARGS` (13 otherwise); nothing drivable is 13.
     """
@@ -291,7 +292,7 @@ def choose(
     if not allowed:
         issued = found.get("issued_by")
         by: Mapping[str, Any] = issued if isinstance(issued, Mapping) else {}
-        if by.get("command") == "accept" and by.get("exit") == 0:
+        if by.get("command") in ("accept", "task accept") and by.get("exit") == 0:
             return stop(EXIT_END, "the workflow is accepted")
         return stop(EXIT_HOST_STEP, "next.json proposes nothing after `%s`" % (by.get("command") or "?"))
     commands = [str(entry.get("command") or "") for entry in allowed]

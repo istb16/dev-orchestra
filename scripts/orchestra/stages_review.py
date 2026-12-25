@@ -48,6 +48,7 @@ from . import (
     host,
     instructions,
     pipeline,
+    project_store,
     review,
     review_scope,
     stage_gate,
@@ -562,8 +563,19 @@ def triage(
     return EXIT_OK
 
 
-def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
+#: Records the acceptance (the entry of ``state.json``) for a Project's task too; what it adds to the
+#: output, as JSON keys and as lines.
+TaskRecord = Callable[[Dict[str, Any]], Tuple[Dict[str, Any], List[str]]]
+
+
+def accept(
+    ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None, task: Optional[TaskRecord] = None
+) -> int:
     """``accept --note "<human's words>"``: record the human's acceptance of the working tree.
+
+    ``task`` is ``task accept``'s second record (``project_accept``), made
+    once this one is there. Without it, the own workflow of a Project's task
+    is refused: its task would stay unaccepted.
 
     Every refusal is ``stage_gate``'s (the human-gate checks first), and so
     are the tree and the two relations recorded (``stage_gate.AcceptView``).
@@ -571,6 +583,10 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
     ``pin``, under the state lock and before ``state.json`` is written, as
     ``design approve`` pins the approval.
     """
+    own = project_store.own_task(ctx.workspace, ctx.store) if task is None else None
+    if own is not None:
+        err("workflow %s is the task %s.%s of a Project: use `task accept`" % (ctx.workspace.workflow, *own))
+        return EXIT_REFUSED
     checked = cast_and_checked(ctx, "accept", {"note": note}, env)
     if isinstance(checked, int):
         return checked
@@ -611,13 +627,28 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
         err("not recording an acceptance: its digest could not be pinned in the 2.0 home (%s)" % exc)
         return EXIT_REFUSED
     mirror_approval(ctx, "accept", note, tree=view.tree)
+    extra: Dict[str, Any] = {}
+    lines: List[str] = []
+    if task is not None:
+        try:
+            extra, lines = task(entry)
+        except (project_store.ProjectError, home_state.HomeStateError, OSError) as exc:
+            err("the workflow's acceptance is recorded, but not the task's: %s" % exc)
+            err("run `task accept` again with the same words: it completes the record")
+            return EXIT_REFUSED
     # 1.x ``workflow accept``'s output, unchanged: what was replaced, then the two relations.
     replaced = (
         {"tree": previous.get("tree"), "accepted_at": previous.get("accepted_at")} if previous else None
     )
     if ctx.as_json:
         emit_json(
-            dict(entry, workflow=workspace.workflow, replaced=replaced, casting=casting.cost_section(cast))
+            dict(
+                entry,
+                workflow=workspace.workflow,
+                replaced=replaced,
+                casting=casting.cost_section(cast),
+                **extra,
+            )
         )
     else:
         out("accepted tree %s for workflow %s" % (view.tree[:12], workspace.workflow))
@@ -639,6 +670,8 @@ def accept(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> 
             )
         )
         for line in casting.cost_lines(casting.cost_section(cast)):
+            out(line)
+        for line in lines:
             out(line)
     for line in casting.gap_lines(casting.cost_section(cast)):
         err("warning: %s" % plain(line))

@@ -13,7 +13,8 @@ each kind is detected where it happens:
   moved meanwhile the command is classified again against it; its kinds
   (``off-path-command``, ``manual-rerun``) and the new ``next.json``
   (``next_steps.propose``) are written. Exit 2 writes neither, so a refused
-  command leaves ``next.json`` byte-identical.
+  command leaves ``next.json`` byte-identical. Once the lock is released, a
+  Project's task has its cost and branch refreshed (``project_cost.refresh``).
 * The recorders the other call sites use: ``note_wait_out`` (``jobs wait``
   exit 4), ``record_scope_stop`` (``stage_runner.record_scope_stop``),
   ``cast_override`` (``force``, ``required-removed``; T6 calls it),
@@ -55,10 +56,11 @@ import json
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
-from . import home_state, next_steps, records
+from . import home_state, next_steps, project_file, records
 from . import jobs as jobs_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
+from .console import err
 
 SCHEMA = 1
 
@@ -119,6 +121,8 @@ CLASSES: Dict[str, str] = {
     "project show": READ_ONLY,
     "task confirm": OUTSIDE,
     "task accept": GATE,
+    "task update": OUTSIDE,
+    "task reject": OUTSIDE,
 }
 
 #: The key arguments of each command: the only ones matching and re-runs compare.
@@ -535,12 +539,30 @@ def conclude(
         skip_next = not worker and code is None and worker_outcome
         build = None if skip_next else next_record(workspace, issued, allowed)
         nodes = held.commit(appends, build, late=late)
-    if build is None:
+    if build is None or not any(node.get("file") == ws.NEXT_FILE for node in nodes):
         return None
-    for node in reversed(nodes):
-        if node.get("file") == ws.NEXT_FILE:
-            return ws.read_json(workspace.next_path, None)
-    return None
+    if issued["exit"] is not None:
+        _refresh_project(workspace)
+    return ws.read_json(workspace.next_path, None)
+
+
+def _refresh_project(workspace: ws.Workspace) -> None:
+    """Let the Project whose task ``workspace``'s workflow is of, if any, take in what the command cost.
+
+    The records lock is released by now. A failure is said and never changes
+    the command's exit. Most workflows are of no Project: ``task.json`` alone
+    tells that.
+    """
+    task, _link, _problem = workflow_mod.read_task(workspace.dir, workspace.workflow)
+    if not project_file.is_workflow_of(task, workspace.workflow):
+        return
+    # lazy: a cycle through metrics and status; and only a Project's task needs it
+    from . import project_cost
+
+    try:
+        project_cost.refresh(workspace)
+    except Exception as exc:  # whatever it is, the command itself is done
+        err("warning: what this cost was not recorded in the Project: %s" % exc)
 
 
 # --------------------------------------------------------------------------- the recorders
