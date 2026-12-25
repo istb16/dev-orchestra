@@ -133,6 +133,10 @@ _ALLOWED = {
     # Only ``drive`` loads the driver; it reads the frozen test commands only for a pick of ``test``.
     ("commands.py", "_handle", ".drive"),
     ("drive.py", "infra", ".cast"),
+    # Only ``project`` and ``task`` load their handlers (T7); the guard loads ``project_store`` too.
+    ("commands.py", "_handle", ".project_commands"),
+    # Cycle: metrics reaches stage_runner, which imports project_store.
+    ("project_store.py", "default_budget", ".metrics"),
     # The stage table stays free of the package but for one read of the configuration.
     ("pipeline.py", "run_seconds", ".config"),
     # Cycle: stages_build imports stages_design.

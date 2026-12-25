@@ -327,6 +327,13 @@ class TestTheRules(unittest.TestCase):
             "runs no command whose subject is deleted", self.only(problems, "test_runs_a_kept_command")
         )
 
+    def test_a_reused_name_counts_as_a_deleted_module(self):
+        """T7: a new module with a 1.x name is not the 1.x module, so a command of that one is gone."""
+        entry = removal("test_runs_a_kept_command", "a", "jobs wait")
+        with mock.patch.object(pa, "REUSED", frozenset({"jobs"})):
+            problems = self.problems(self.full(test_runs_a_kept_command=entry))
+        self.assertEqual(self.only(problems, "test_runs_a_kept_command"), "")
+
     def test_rule_b_holds_only_for_a_deleted_module(self):
         problems = self.problems(self.full())
         self.assertFalse(self.only(problems, "test_refers_to_a_deleted_module"))

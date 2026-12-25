@@ -18,6 +18,7 @@ from unittest import mock
 
 from helpers import IsolatedCase
 from test_cast import WRITERS_AND_PLANNERS, FakeProbe
+from test_stages_build import BuildCase
 
 from orchestra import cast as cast_mod
 from orchestra import config as config_mod
@@ -26,6 +27,7 @@ from orchestra import home_state, prompts, review_fanout, round_state, stage_run
 from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
+from orchestra.providers import RunResult
 from orchestra.providers.mock import MockProvider
 
 DIFF = (
@@ -122,6 +124,80 @@ class TestRunSeat(RunnerCase):
                 )
         self.assertEqual(self.prompts, [])
         self.assertFalse(os.path.exists(self.store.live_dir) and os.listdir(self.store.live_dir))
+
+
+class TestLiveMarkerRoot(RunnerCase):
+    """T7: a marker says which worktree its run is in."""
+
+    def test_live_marker_records_root(self):
+        """A reading seat and a review round; a guarded run's is in ``TestProjectsDuringAMainRun``."""
+        stage_runner.run_seat(self.workspace, self.store, "design", self.seat("design"), "x", cast=self.cast)
+        design = self.workspace.design_review()
+        ws.write_text(design.snapshot_path, "# Plan\n")
+        ws.write_json(design.snapshot_meta_path, {"sha256": "abc", "round_id": "r1"})
+        options = review_fanout.FanoutOptions(
+            parallel=False, prompt_for=lambda r: review_fanout.BuiltPrompt("DESIGN", "inline", 6)
+        )
+        reviewers = stage_runner.reviewers_for(self.cast, "design_review")
+        stage_runner.run_reviewers(design, self.store, "design_review", reviewers, options, cast=self.cast)
+        self.assertEqual(len(self.live_during), 1 + len(reviewers))
+        container = os.path.realpath(self.workspace.container)
+        for during in self.live_during:
+            self.assertEqual([m["root"] for m in during], [os.path.realpath(self.project)])
+            self.assertEqual([m["container"] for m in during], [container])
+
+
+class TestProjectsDuringAMainRun(BuildCase):
+    """T7: what the walk of the main checkout's run makes of a Project's files."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.projects = os.path.join(self.workspace().container, "projects", "orders")
+        os.makedirs(self.projects)
+        for name in ("project.json", "project.md"):
+            ws.write_text(os.path.join(self.projects, name), "{}\n")
+
+    def run_writing(self, *names: str) -> Any:
+        """A guarded run in the main checkout, during which another command writes ``names``."""
+        during: List[List[Dict[str, Any]]] = []
+
+        def launch() -> RunResult:
+            during.append(home_state.live_markers(self.store))
+            for name in names:
+                ws.write_text(os.path.join(self.projects, name), '{"seq": 2}\n')
+            return RunResult(True, 0, "", "", ["mock"], 0.0)
+
+        found, _spy = self.writing_run(run=launch)
+        self.assertEqual([m["root"] for m in during[0]], [os.path.realpath(self.project)])
+        container = os.path.realpath(self.workspace().container)
+        self.assertEqual([m["container"] for m in during[0]], [container])
+        return found
+
+    def test_project_writes_during_detached_main_run_pass(self):
+        found = self.run_writing("project.json", ".project.json.abc123.part")
+        self.assertIsNone(found.stop, found.stop)
+        self.assertEqual(tuple(found.changed), ())
+
+    def test_another_temporary_file_beside_it_stops(self):
+        found = self.run_writing(".tmp-abc123.part")
+        self.assertEqual((found.stop or {}).get("kind"), "protected")
+
+    def test_project_md_edit_stops(self):
+        found = self.run_writing("project.md")
+        self.assertEqual((found.stop or {}).get("kind"), "protected")
+        self.assertTrue(any("project.md" in label for label in found.stop["detail"]), found.stop)
+
+    def test_only_a_projects_own_record_is_left_out(self):
+        """A ``project.json`` anywhere else in the container is walked."""
+        elsewhere = os.path.join(self.workspace().container, "other")
+        os.makedirs(elsewhere)
+
+        def launch() -> RunResult:
+            ws.write_text(os.path.join(elsewhere, "project.json"), "{}\n")
+            return RunResult(True, 0, "", "", ["mock"], 0.0)
+
+        found, _spy = self.writing_run(run=launch)
+        self.assertEqual((found.stop or {}).get("kind"), "protected")
 
 
 class TestTheMockReadsTheRoleFirst(RunnerCase):

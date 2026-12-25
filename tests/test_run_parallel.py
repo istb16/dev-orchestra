@@ -121,6 +121,13 @@ class RunnerCase(unittest.TestCase):
         )
         return completed.returncode, completed.stderr
 
+    def run_with_defaults(self, serial, split, *args, portable=()):
+        """The runner with its class lists replaced: (exit code, stderr)."""
+        script = WITH_DEFAULTS % (os.path.dirname(RUNNER), tuple(serial), tuple(split), tuple(portable))
+        argv = [sys.executable, "-c", script, "--start-dir", self.start_dir, "-j", "2", *args]
+        completed = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        return completed.returncode, completed.stderr
+
     def assertSummary(self, stderr: str, ran: int, verdict: str) -> None:
         self.assertIn("\nRan %d test%s in " % (ran, "" if ran == 1 else "s"), stderr)
         self.assertIn("\n%s\n" % verdict, stderr, stderr)
@@ -486,6 +493,7 @@ sys.path.insert(0, %r)
 import run_parallel
 run_parallel.SERIAL_CLASSES = %r
 run_parallel.SPLIT_CLASSES = %r
+run_parallel.PORTABLE_CLASSES = %r
 sys.exit(run_parallel.main(sys.argv[1:]))
 """
 
@@ -547,13 +555,6 @@ class TestPatterns(RunnerCase):
         self.assertSummary(stderr, 2, "OK")
         self.assertNotIn("test_broken", stderr)
 
-    def run_with_defaults(self, serial, split, *args):
-        """The runner with ``SERIAL_CLASSES`` and ``SPLIT_CLASSES`` replaced: (exit code, stderr)."""
-        script = WITH_DEFAULTS % (os.path.dirname(RUNNER), tuple(serial), tuple(split))
-        argv = [sys.executable, "-c", script, "--start-dir", self.start_dir, "-j", "2", *args]
-        completed = subprocess.run(argv, capture_output=True, text=True, timeout=120)
-        return completed.returncode, completed.stderr
-
     def test_a_default_class_outside_the_selection_is_skipped(self):
         self.three_modules()
         other = ["test_other.TestOther"]
@@ -578,6 +579,52 @@ class TestPatterns(RunnerCase):
         code, stderr = self.run_with_defaults([], hangs, "-p", "test_hangs.py", "--timeout", "3")
         self.assertEqual(code, 1, stderr)
         self.assertIn("ERROR: test_hangs.TestHangs.test_sleeps\n", stderr)
+
+
+class TestSkipPortable(RunnerCase):
+    PORTABLE = ("test_passing.TestPasses", "test_gone.TestGone")
+
+    def test_a_portable_class_is_left_out_only_when_asked_and_it_is_said(self):
+        self.module("test_passing", PASSING)
+        self.module("test_failing", FAILING)
+        code, stderr = self.run_with_defaults([], [], portable=self.PORTABLE)
+        self.assertEqual(code, 1, stderr)
+        self.assertSummary(stderr, 3, "FAILED (failures=1)")
+        self.assertNotIn("left out", stderr)
+        # The class that is not listed still runs, and still fails the run.
+        code, stderr = self.run_with_defaults([], [], "--skip-portable", portable=self.PORTABLE)
+        self.assertEqual(code, 1, stderr)
+        self.assertSummary(stderr, 1, "FAILED (failures=1)")
+        self.assertIn("run_parallel: left out 1 portable classes, 2 tests\n", stderr)
+
+    def test_the_shards_divide_what_is_left(self):
+        self.module("test_passing", PASSING)
+        for name in ("TestOne", "TestTwo"):
+            self.module("test_%s" % name.lower(), PASSING.replace("TestPasses", name))
+        for shard in ("1/2", "2/2"):
+            with self.subTest(shard=shard):
+                code, stderr = self.run_with_defaults(
+                    [], [], "--skip-portable", "--shard", shard, portable=self.PORTABLE
+                )
+                self.assertEqual(code, 0, stderr)
+                self.assertSummary(stderr, 2, "OK")
+                self.assertIn("shard %s: 1 of 2 tasks, 2 of 4 tests" % shard, stderr)
+
+    def test_with_written_timings_is_refused(self):
+        self.module("test_passing", PASSING)
+        code, stderr = self.run_runner(
+            "--skip-portable", "--write-timings", os.path.join(self.start_dir, "t")
+        )
+        self.assertEqual(code, 2, stderr)
+        self.assertIn("--skip-portable cannot be used with --write-timings", stderr)
+
+    def test_every_listed_class_exists_once(self):
+        """A renamed class would otherwise go back to running everywhere with nobody told."""
+        self.assertEqual(len(run_parallel.PORTABLE_CLASSES), len(set(run_parallel.PORTABLE_CLASSES)))
+        for name in run_parallel.PORTABLE_CLASSES:
+            module, _, cls = name.partition(".")
+            with open(os.path.join(run_parallel.TESTS_DIR, module + ".py"), encoding="utf-8") as handle:
+                self.assertIn("\nclass %s(" % cls, handle.read(), name)
 
 
 if __name__ == "__main__":

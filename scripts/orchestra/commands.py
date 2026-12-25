@@ -5,7 +5,9 @@ The design half: ``start``, ``status``, ``questions ask|record|answer|show``,
 The code half: ``implement``, ``test``, ``review``, ``triage``, ``fix``,
 ``accept`` and ``stop clear``. What is merged already: ``review range``
 (``range_review``) and ``release sweep|check|defer|fix-check`` (``release``),
-which make and conclude workflows of their own. Beside them ``drive`` and ``drive status``
+which make and conclude workflows of their own. The Projects: ``project save|show``
+and ``task confirm`` (``project_commands``), which touch no workflow.
+Beside them ``drive`` and ``drive status``
 (``drive.py``), ``jobs wait|list|show|cancel``,
 ``intervene``, ``hooks install|uninstall|status``, ``report metrics``
 (``metrics``), ``doctor`` (``health``; not 1.x's), ``--version`` and the
@@ -271,6 +273,22 @@ def build_parser() -> argparse.ArgumentParser:
     accept = _sub(commands, "accept", "record the human's acceptance of the working tree, with their words")
     accept.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
 
+    project = _sub(commands, "project", "several tasks as one Project")
+    p_sub = project.add_subparsers(dest="project_command", metavar="ACTION", required=True)
+    p_save = _sub(p_sub, "save", "create a Project, or replace its definition")
+    p_save.add_argument("--file", required=True, metavar="F", help="the definition (- for stdin)")
+    p_show = _sub(p_sub, "show", "its tasks: their states, what is ready, what waits and for what")
+    p_show.add_argument("project_id", nargs="?", default=None, metavar="ID", help="default: the only one")
+
+    task = _sub(commands, "task", "the tasks of a Project")
+    t_sub = task.add_subparsers(dest="task_command", metavar="ACTION", required=True)
+    t_confirm = _sub(t_sub, "confirm", "record the human's yes to the tasks as defined, with their words")
+    t_confirm.add_argument(
+        "ids", nargs="*", metavar="ID", help="<project>.<task>; default: every draft of the Project"
+    )
+    t_confirm.add_argument("--project", default=None, metavar="P", help="default: the only one")
+    t_confirm.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
+
     stop = _sub(commands, "stop", "the recorded scope stop")
     s_sub = stop.add_subparsers(dest="stop_command", metavar="ACTION", required=True)
     s_clear = _sub(s_sub, "clear", "lift the scope stop, on the human's say-so")
@@ -390,6 +408,8 @@ def command_name(args: argparse.Namespace) -> str:
         "drive": "drive_command",
         "review": "review_command",
         "release": "release_command",
+        "project": "project_command",
+        "task": "task_command",
     }.get(command)
     if action is not None and getattr(args, action, None):
         return "%s %s" % (command, getattr(args, action))
@@ -567,6 +587,15 @@ def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False) -> int:
         if args.drive_command == "status":
             return drive_mod.drive_status(ctx, args.log)
         return drive_mod.drive(ctx)
+    if command in ("project", "task"):
+        # lazy: only these commands load their handlers (the guard loads ``project_store`` too)
+        from . import project_commands
+
+        if command == "task":
+            return project_commands.confirm(ctx, args.ids, args.project, args.note)
+        if args.project_command == "save":
+            return project_commands.save(ctx, args.file)
+        return project_commands.show(ctx, args.project_id)
     if command in ("implement", "test", "fix", "stop"):
         return _build(ctx, args)
     if command == "release" or command_name(args) == "review range":

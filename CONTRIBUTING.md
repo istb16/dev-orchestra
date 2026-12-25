@@ -194,6 +194,15 @@ every machine, so `--shard 2/3` run locally runs the tests of that CI job, and
 every run checks that the parts together hold every test exactly once. A
 stale file can only make the parts uneven, never leave a test out.
 
+On a pull request the Windows and macOS jobs add `--skip-portable`, which
+leaves out the classes in `PORTABLE_CLASSES` in `tests/run_parallel.py`: slow
+ones that test what the pipeline decides or records, not anything the OS
+decides. Ubuntu runs every class, and a push to `main` runs every class on
+every OS. A class that is not listed runs everywhere, so a new test needs
+nothing; list a class only if it takes long on Windows and is not about
+processes, locks, paths, links, line endings, file modes, the push guard, an
+acceptance or keeping the user's files.
+
 Each job prints a line such as
 `run_parallel: shard 2/3: 219 of 657 tasks, 1452 of 4353 tests, 3 without a recorded time`.
 When many tasks have no recorded time, or the parts' times drift more than
@@ -358,6 +367,7 @@ keeps where is under "1.x only" below.
 | The fix check: its prompt, how its answer is read, its record and stop | `fix_check.py`; its statuses and whether one is owed, in `fix_states.py`; the stop's kinds in `stop_kinds.py` |
 | A review of a commit range: resolving it, its parts, its rounds | `range_review.py`; the inert worktree itself in `worktrees.py`, its marker in `home_state.py` |
 | The release sweep, its real-bug count, `release check`, deferrals and the check of a merged fix | `release.py`; where `sweep.json` is, the latest sweep and a finding's key, in `sweep_file.py` |
+| Projects: the definition and its checks, the records and task states, the commands, what `project show` says | `project_file.py`, `project_store.py`, `project_commands.py`, `project_view.py`; the decision digests and the worktree registry in `home_state.py` |
 | The stages and review perspectives of each kind of workflow | `pipeline.py` (`KIND_STAGES`), read by `cast.py` |
 | What a task's cast becomes after `start`: the rules, the order of the cuts, the ceiling | `casting.py` (pure); when it is asked and re-pinned, in `cast_points.py`; the one way to replace `cast.json`, `cast.replace` |
 | What a run is expected to cost, and what a task has spent | `cost_estimate.py` (the built-in table, the medians); each seat's past runs, in `run_log.py` |

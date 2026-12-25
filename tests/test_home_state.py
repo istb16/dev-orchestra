@@ -83,6 +83,27 @@ class TestTheRepoId(HomeCase):
             handle.write("gitdir: %s\n" % os.path.relpath(own, sub))
         self.assertEqual(real(home_state.common_dir(sub)), real(own))
 
+    def test_a_directory_a_file_names_is_asked_about_first(self):
+        """The git dir before its ``commondir`` is read, then the common directory."""
+        sub, own, shared = (os.path.join(self.tmp, name) for name in ("sub", "own", "shared"))
+        os.makedirs(sub)
+        os.makedirs(own)
+        ws.write_text(os.path.join(sub, ".git"), "gitdir: %s\n" % own)
+        ws.write_text(os.path.join(own, "commondir"), "%s\n" % shared)
+        asked: List[str] = []
+
+        def refusing(refused: str) -> Any:
+            asked.clear()
+            return lambda path: bool(asked.append(path) or path != refused)
+
+        self.assertEqual(home_state.common_dir(sub, refusing("")), shared)
+        self.assertEqual(asked, [own, shared])
+        for refused, expected in ((own, [own]), (shared, [own, shared])):
+            with self.subTest(refused=refused):
+                with self.assertRaises(home_state.HomeStateError):
+                    home_state.repo_id(sub, refusing(refused))
+                self.assertEqual(asked, expected)
+
 
 class TestTheHomeIsOutsideTheRepository(HomeCase):
     """T2-N22: a home a role could write is refused."""
@@ -272,6 +293,7 @@ class TestLiveMarkers(HomeCase):
     def setUp(self):
         super().setUp()
         self.store = home_state.open_store(self.project)
+        self.container = os.path.join(self.project, ".ai")
 
     def write_marker(self, pid: int, started):
         os.makedirs(self.store.live_dir, exist_ok=True)
@@ -282,20 +304,23 @@ class TestLiveMarkers(HomeCase):
 
     def test_a_hold_writes_the_marker_and_removes_it(self):
         path = os.path.join(self.store.live_dir, "%d.json" % os.getpid())
-        with home_state.holding_live(self.store, "design", "w1") as marker:
+        with home_state.holding_live(self.store, "design", "w1", self.project, self.container) as marker:
             self.assertTrue(os.path.isfile(path))
+            self.assertEqual(marker["root"], os.path.realpath(self.project))
+            self.assertEqual(marker["container"], os.path.realpath(self.container))
             self.assertEqual(
                 (marker["pid"], marker["stage"], marker["workflow"]), (os.getpid(), "design", "w1")
             )
             self.assertEqual([m["pid"] for m in home_state.live_markers(self.store)], [os.getpid()])
-            with home_state.holding_live(self.store, "design_review", "w1"):
+            with home_state.holding_live(self.store, "design_review", "w1", self.project, self.container):
                 pass
             self.assertTrue(os.path.isfile(path), "a nested hold keeps the outer marker")
         self.assertFalse(os.path.exists(path))
         self.assertEqual(home_state.live_markers(self.store), [])
 
     def test_the_marker_goes_even_when_the_run_raises(self):
-        with self.assertRaises(RuntimeError), home_state.holding_live(self.store, "design", "w1"):
+        held = home_state.holding_live(self.store, "design", "w1", self.project, self.container)
+        with self.assertRaises(RuntimeError), held:
             raise RuntimeError("boom")
         self.assertEqual(home_state.live_markers(self.store), [])
 
@@ -306,7 +331,7 @@ class TestLiveMarkers(HomeCase):
         with mock.patch.object(execution_tree, "pid_alive", side_effect=lambda pid: pid != 4242):
             self.assertEqual(home_state.live_markers(self.store), [])
             self.assertTrue(os.path.exists(path), "a reader removes nothing")
-            with home_state.holding_live(self.store, "design", "w1"):
+            with home_state.holding_live(self.store, "design", "w1", self.project, self.container):
                 self.assertFalse(os.path.exists(path))
         self.write_marker(4242, "t0")
         with mock.patch.object(execution_tree, "pid_alive", return_value=False):
@@ -368,6 +393,53 @@ class TestLiveMarkers(HomeCase):
         with open(path, "w", encoding="utf-8") as handle:
             handle.write("garbage")
         self.assertEqual([m["pid"] for m in home_state.live_markers(self.store)], [os.getpid()])
+
+
+class TestProjects(HomeCase):
+    """T7: what the home keeps of a Project, and which worktree runs which task."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = home_state.open_store(self.project)
+
+    def test_a_record_is_kept_per_project(self):
+        self.assertEqual(home_state.project_record(self.store, "orders"), home_state.ProjectRecord())
+        record = home_state.ProjectRecord(("a" * 64, "b" * 64), "c" * 64, "d" * 64)
+        home_state.write_project_record(self.store, "orders", record)
+        self.assertEqual(home_state.project_record(self.store, "orders"), record)
+        self.assertEqual(home_state.project_record(self.store, "other"), home_state.ProjectRecord())
+
+    def test_an_unreadable_record_is_not_an_empty_one(self):
+        home_state.write_project_record(self.store, "orders", home_state.ProjectRecord())
+        with open(self.store.project_path("orders"), "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        with self.assertRaises(home_state.HomeStateError):
+            home_state.project_record(self.store, "orders")
+
+    def test_the_worktree_registry(self):
+        root = os.path.join(self.tmp, "wt")
+        os.makedirs(root)
+        self.assertIsNone(home_state.worktree(self.store, root))
+        self.assertFalse(home_state.set_worktree_branch(self.store, root, "x"), "none is added")
+        home_state.add_worktree(self.store, root, "orders", "schema", "orders.schema-1", "feat/a")
+        entry = home_state.worktree(self.store, os.path.join(root, ".")) or {}
+        self.assertEqual(real(entry["root"]), real(root))
+        self.assertEqual(
+            (entry["project"], entry["task"], entry["workflow"], entry["branch"]),
+            ("orders", "schema", "orders.schema-1", "feat/a"),
+        )
+        self.assertTrue(home_state.set_worktree_branch(self.store, root, "feat/b"))
+        self.assertEqual([e["branch"] for e in home_state.worktrees(self.store)], ["feat/b"])
+        self.assertTrue(home_state.remove_worktree(self.store, root))
+        self.assertFalse(home_state.remove_worktree(self.store, root))
+        self.assertEqual(home_state.worktrees(self.store), [])
+
+    def test_an_entry_that_names_another_root_is_not_one(self):
+        home_state.add_worktree(self.store, self.project, "orders", "schema", "w", "b")
+        path = self.store.worktree_path(self.project)
+        ws.write_json(path, dict(ws.read_json(path), root=os.path.join(self.tmp, "elsewhere")))
+        self.assertIsNone(home_state.worktree(self.store, self.project))
+        self.assertEqual(home_state.worktrees(self.store), [])
 
 
 class TestRangeMarkers(HomeCase):

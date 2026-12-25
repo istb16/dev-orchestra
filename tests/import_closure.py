@@ -99,6 +99,9 @@ CARRIED: Tuple[str, ...] = (
 #: T5 PR 1 adds the callers scope (``review_scope``) and the fix check
 #: (``fix_check``), whose statuses are a leaf of their own (``fix_states``);
 #: T5 PR 2 the review of a commit range (``range_review``) and ``release``.
+#: T7 PR 1 adds the Projects: the definition (``project_file``), the records
+#: and the states (``project_store``), and the commands over them. 1.x had a
+#: ``project_store`` and a ``project_view`` too; these are not those.
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -152,6 +155,11 @@ ADDED: Tuple[str, ...] = (
     "cost_estimate",
     "cast_points",
     "run_log",
+    # T7 PR 1: a Project's definition, its records and states, and its commands.
+    "project_file",
+    "project_store",
+    "project_commands",
+    "project_view",
 )
 
 

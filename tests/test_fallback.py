@@ -510,17 +510,14 @@ class MockSequences(FallbackReviewCase):
         # F11: the run handed over from is charged too, under its own provider.
         self.assertEqual(more_runs(before, charged_runs(self)), {"mock": 1, OTHER: 1})
 
-    def test_a_retried_run_is_charged_as_well(self):
-        before = charged_runs(self)
-        code, said = self.round({"mock": ["timeout"]})
-        self.assert_sequence(code, said, 0, ["mock", "mock"], [])
-        self.assertEqual(more_runs(before, charged_runs(self)), {"mock": 2})
-
     def test_row_4_one_timeout_is_retried_on_the_same_seat(self):
+        """Both runs are charged."""
+        before = charged_runs(self)
         code, said = self.round({"mock": ["timeout"]})
         self.assert_sequence(code, said, 0, ["mock", "mock"], [])
         models = [line.get("command") for line in self.traced() if line.get("role") == "code_reviewer"]
         self.assertEqual(models[0], models[1], "the retry is the same seat and model")
+        self.assertEqual(more_runs(before, charged_runs(self)), {"mock": 2})
 
     def test_row_5_timeout_twice(self):
         code, said = self.round({"mock": ["timeout", "timeout"]})
