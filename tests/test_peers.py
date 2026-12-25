@@ -445,6 +445,46 @@ class TestPeerBranches(PeerCase):
         with self.running(self.two):
             self.assertIn(LIVE, self.asked(self.one))
 
+    def test_a_git_file_that_names_no_path_is_no_peers(self):
+        before = push_guard.RefState.capture(self.one)
+        ws.write_text(os.path.join(self.two, ".git"), "gitdir: no\0path\n")
+        self.assertEqual(peers.eligible(self.store, self.one, before), ())
+        with self.running(self.two):
+            self.assertIn(LIVE, self.asked(self.one, "orders.schema-1"))
+
+    def test_two_peers_give_a_stop_or_moves_and_never_both(self):
+        before = push_guard.RefState.capture(self.project)
+        found = peers.eligible(self.store, self.project, before)
+        self.assertEqual(len(found), 2)
+        self.grow(self.one)
+        self.grow(self.two)
+        self.at(self.two, "reset", "-q", "--soft", "HEAD~1")
+        moved, passed = peers.compare(before, push_guard.RefState.capture(self.project), (), found)
+        self.assertEqual(passed, ())
+        self.assertTrue(any("logs/refs/heads/two changed" in line for line in moved), moved)
+
+    def test_a_move_is_said_and_kept_when_a_later_check_stops_the_run(self):
+        hit = stage_runner.ResultCheck(("protected", ["x"]), (), "")
+        with mock.patch.object(stage_runner, "result_check", return_value=hit):
+            found, said = self.guarded(self.one, lambda: self.grow(self.two))
+        self.assertEqual((found.stop or {}).get("kind"), "protected")
+        self.assertIn("refs/heads/two moved", said)
+        events = ws.Workspace(self.one, workflow="orders.schema-1").read_state()["events"]
+        self.assertEqual(len([e for e in events if e["stage"] == peers.PEER_REFS]), 1)
+
+    def test_a_move_that_cannot_be_recorded_does_not_replace_how_the_run_ended(self):
+        real = ws.Workspace.record_event
+
+        def locked(workspace: ws.Workspace, stage: str, *args: Any) -> Any:
+            if stage == peers.PEER_REFS:
+                raise OSError("locked")
+            return real(workspace, stage, *args)
+
+        with mock.patch.object(ws.Workspace, "record_event", locked):
+            found, said = self.guarded(self.one, lambda: self.grow(self.two))
+        self.assertIsNone(found.stop)
+        self.assertIn("could not be recorded: locked", said)
+
     def test_a_registration_written_into_project_json_is_none(self):
         """A role may write there unseen, so nothing in it makes a peer."""
         loose = self.worktree("loose")
@@ -544,6 +584,19 @@ class TestGates(PeerCase):
                 self.assertNotIn(LIVE, self.gated(self.one, command))
             self.assertNotIn(LIVE, self.refused("task", "accept", "--note", NOTE))
 
+    def test_a_run_in_a_checkout_that_holds_the_asker_is_waited_for(self):
+        self.rejected(self.one)
+        self.rejected(self.two)
+        for task in ("orders.schema", "orders.report"):
+            self.ok("task", "confirm", task, "--note", NOTE)
+        inner = self.worktree("inner", under=os.path.join(self.project, "local"))
+        self.begin(self.project, "orders.schema")
+        self.begin(inner, "orders.report")
+        with self.running(self.project):
+            self.assertIn(LIVE, self.asked(inner))
+        with self.running(inner):
+            self.assertEqual(self.asked(self.project), "")
+
     def test_unregistered_asker_waits(self):
         loose = self.worktree("loose")
         # A workflow of its own in a task's worktree is not the task either.
@@ -609,6 +662,30 @@ class TestMainCheckout(PeerCase):
         self.assertEqual(tuple(found.changed), ())
         self.assertEqual([move["ref"] for move in found.peer_refs], ["refs/heads/two"])
         self.assertIn("refs/heads/two moved", said)
+
+    def test_the_tasks_are_asked_about_with_the_marker_held(self):
+        real = peers.main_run_problem
+        held: List[int] = []
+
+        def asked(store: home_state.Store, workspace: ws.Workspace) -> str:
+            held.append(len(home_state.live_markers(store)))
+            return real(store, workspace)
+
+        with mock.patch.object(peers, "main_run_problem", asked):
+            self.guarded(self.project, nothing)
+        self.assertEqual(held, [1])
+
+    def test_what_cannot_be_told_refuses(self):
+        workspace = ws.Workspace(self.project, workflow=self.here(self.project))
+        self.worktree("loose", under=self.inside)
+        self.assertEqual(peers.main_run_problem(self.store, workspace), "")
+        broken = project_store.ProjectError("broken")
+        with mock.patch.object(project_store, "locate", side_effect=broken):
+            self.assertIn("cannot be told: broken", peers.main_run_problem(self.store, workspace))
+        with mock.patch.object(home_state, "has_worktree_files", return_value=None):
+            said = peers.main_run_problem(self.store, workspace)
+        self.assertIn("a task whose registration cannot be read runs in ", said)
+        self.assertIn("below .claude of the main checkout", said)
 
     def test_unregistered_worktree_write_stops(self):
         loose = self.worktree("loose", under=self.inside)
@@ -676,6 +753,20 @@ class TestMainCheckout(PeerCase):
         ws.write_text(path, kept)
         self.accept("report")
         self.assertIsNone(self.guarded(self.project, nothing)[0].stop)
+
+
+@unittest.skipUnless(has_git(), "needs git")
+class TestTasksBelowDotClaude(PeerCase):
+    """Both tasks' worktrees lie under the main checkout's ``.claude``, as is usual."""
+
+    def worktree(self, name: str, start: str = "HEAD", under: str = "") -> str:
+        return super().worktree(name, start, under or os.path.join(self.project, ".claude", "worktrees"))
+
+    def test_a_tasks_run_is_neither_refused_nor_stopped_by_the_other(self):
+        self.assertIsNone(self.guarded(self.one, nothing)[0].stop)
+        found, _said = self.guarded(self.one, lambda: self.grow(self.two))
+        self.assertIsNone(found.stop)
+        self.assertEqual([move["ref"] for move in found.peer_refs], ["refs/heads/two"])
 
 
 class BesideCase(ImplementCase):
@@ -764,6 +855,10 @@ class TestImplementBesideATask(BesideCase):
         self.assertEqual({move["task"] for move in event["refs"]}, {"orders.schema"})
         self.assertEqual(err.count("refs/heads/one moved"), 2)
 
+    def assert_the_batch_is_the_last_event(self) -> None:
+        last = self.state()["events"][-1]
+        self.assertEqual((last["stage"], last["status"]), ("units", "failed"))
+
     def test_units_report_a_peers_commits(self):
         code, err = self.units_beside_a_commit()
         self.assertEqual(code, 0, err)
@@ -781,6 +876,7 @@ class TestImplementBesideATask(BesideCase):
         self.assertEqual(code, 1, err)
         self.assertIn("units did not end in time", err)
         self.assert_both_reported(err)
+        self.assert_the_batch_is_the_last_event()
 
     def test_a_batch_stopped_by_the_coordinators_check_still_reports(self):
         stop = ({"kind": "protected", "detail": "x"}, {})
@@ -788,6 +884,7 @@ class TestImplementBesideATask(BesideCase):
             code, err = self.units_beside_a_commit()
         self.assertEqual(code, 10, err)
         self.assert_both_reported(err)
+        self.assert_the_batch_is_the_last_event()
 
     def test_a_stopped_batch_still_reports(self):
         real = stages_build._UnitsRun.stopped
@@ -799,6 +896,7 @@ class TestImplementBesideATask(BesideCase):
             code, err = self.units_beside_a_commit()
         self.assertEqual(code, 10, err)
         self.assert_both_reported(err)
+        self.assert_the_batch_is_the_last_event()
 
 
 @unittest.skipUnless(has_git(), "needs git")

@@ -200,7 +200,8 @@ range: it needs `--note` with the reason, and the blame hint shown is no reason.
 the worktree first and run `start` in it, outside the main checkout's `.claude`
 if runs in the main checkout are needed meanwhile: they are refused while a task
 works below it, or elsewhere inside the main checkout in a directory git does
-not ignore. Use one 2.0 home for the whole Project. A worktree has no test
+not ignore. Never nest one task's worktree in another's: `start` refuses it.
+Use one 2.0 home for the whole Project. A worktree has no test
 environment: name one by absolute path in `tests.commands`, or make one there.
 In later commands pass a follow-up's id as `--workflow`. Of the human gates only
 `design approve` and `task accept` pass over the runs of other tasks. A commit

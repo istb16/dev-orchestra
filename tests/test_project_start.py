@@ -14,7 +14,7 @@ import stat
 import subprocess
 import sys
 import unittest
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from unittest import mock
 
 from helpers import has_git, present, read_file, run_cli
@@ -25,6 +25,7 @@ from test_project_file import DEFINITION, changed
 from orchestra import (
     home_state,
     instructions,
+    peers,
     project_file,
     project_start,
     project_store,
@@ -703,12 +704,68 @@ class TestRefused(StartCase):
         os.chdir(root)
         found = project_start.prepare(root, "orders.schema")
         assert found is not None
-        container = os.path.join(self.project, ".ai")
-        with home_state.holding_live(self.store, "implement", "w", self.project, container):
+        held = home_state.holding_live(
+            self.store, "implement", "w", self.project, os.path.join(self.project, ".ai")
+        )
+        real = home_state.add_worktree
+
+        def registers_then_a_run_starts(*args: Any) -> None:
+            real(*args)
+            held.__enter__()
+            self.addCleanup(held.__exit__, None, None, None)
+
+        # The marker is there only once the registration is written, so a check made before it passes.
+        with mock.patch.object(home_state, "add_worktree", registers_then_a_run_starts):
             with self.assertRaisesRegex(project_store.ProjectError, "below .claude of the main checkout"):
                 project_start.claim(found)
         project_start.release(found)
         self.assertEqual((self.registered(), self.runs("schema")), ({}, []))
+
+    def nested(self) -> Tuple[str, str]:
+        """A worktree ``one`` and, in its ignored ``.claude``, a worktree ``two``."""
+        self.confirmed(APART)
+        outer = self.worktree("one")
+        return outer, self.worktree("two", under=os.path.join(outer, ".claude", "worktrees"))
+
+    def test_no_task_starts_inside_the_worktree_of_one_that_runs(self):
+        outer, inner = self.nested()
+        self.begin(outer, "orders.schema")
+        err = self.refused_start(inner, "--task", "orders.report")
+        self.assertIn("orders.schema runs in ", err)
+        self.assertIn("which holds this worktree", err)
+        self.assertIn("beside that one", err)
+        unreadable = project_store.ProjectError("unreadable")
+        with mock.patch.object(peers, "_running", side_effect=unreadable):
+            self.assertIn("which holds this worktree", self.refused_start(inner, "--task", "orders.report"))
+        entry = self.store.worktree_path(outer)
+        kept = ws.read_text(entry)
+        ws.write_text(entry, "{")
+        said = self.refused_start(inner, "--task", "orders.report")
+        self.assertIn("a task whose registration cannot be read runs in ", said)
+        ws.write_text(entry, kept)
+        self.rejected(outer)
+        self.begin(inner, "orders.report")
+
+    def test_no_task_starts_around_the_worktree_of_one_that_runs(self):
+        outer, inner = self.nested()
+        self.begin(inner, "orders.schema")
+        err = self.refused_start(outer, "--task", "orders.report")
+        self.assertIn("orders.schema runs in ", err)
+        self.assertIn("which lies inside this worktree", err)
+
+    def test_a_nested_task_registered_between_the_checks_and_the_claim(self):
+        outer, inner = self.nested()
+        os.chdir(inner)
+        found = present(project_start.prepare(inner, "orders.report"))
+        real = home_state.add_worktree
+
+        def registers_beside_another(*args: Any) -> None:
+            real(*args)
+            real(self.store, outer, "orders", "schema", "orders.schema-1", "one")
+
+        with mock.patch.object(home_state, "add_worktree", registers_beside_another):
+            with self.assertRaisesRegex(project_store.ProjectError, "which holds this worktree"):
+                project_start.claim(found)
 
     def test_a_dotted_id_that_names_a_project_but_no_task(self):
         self.confirmed()

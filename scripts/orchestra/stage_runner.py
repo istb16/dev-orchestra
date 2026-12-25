@@ -1039,13 +1039,15 @@ def guarded(
             sets = _Sets(kind, allowed, approved)
             checked = _check(workspace, cwd, before, value, ignore, links, own, sets)
             hit = checked.hit
+            clean = (
+                hit is None
+                and manifest is not None
+                and checked.tree == before.tree
+                and ignored_manifest(cwd, before.excludes, own) == manifest
+            )
+            # What the ref check let pass is said even when a later check stops the run.
+            peers.report(workspace, checked.peer_refs)
             if hit is None:
-                clean = (
-                    manifest is not None
-                    and checked.tree == before.tree
-                    and ignored_manifest(cwd, before.excludes, own) == manifest
-                )
-                peers.report(workspace, checked.peer_refs)
                 return Guarded(
                     value,
                     None,

@@ -14,6 +14,8 @@ nothing: the run stops and the gate waits, as they do without a Project.
   a ``peer_refs`` event (:func:`report`).
 * :func:`split_live`: a gate of a task's own workflow passes over the runs live
   in the worktrees of other tasks (:func:`note_passed_over` names them).
+* :func:`nested_problem`: a task is not started in a worktree nested with
+  that of another task that runs.
 * :func:`main_run_problem`: a guarded run in the main checkout walks its
   protected directories and records its working tree, so it is refused while a
   task works below one of those directories, or anywhere else inside the
@@ -37,7 +39,7 @@ _HEADS = "refs/heads/"
 _ORIGIN = "refs/remotes/origin/"
 
 #: What reading the registry, a Project or its configuration can raise.
-_UNREADABLE = (project_store.ProjectError, home_state.HomeStateError, OSError)
+_UNREADABLE = (project_store.ProjectError, home_state.HomeStateError, OSError, ValueError)
 
 
 class Peer(NamedTuple):
@@ -165,7 +167,7 @@ def compare(
     allowed = list(ignore)
     moved, moves = _judged(before, after, allowed, peers)
     if moved and peers and _only_unmoved_reflogs(before, after, allowed, peers, moves):
-        return _judged(before, push_guard.RefState.capture(after.cwd), allowed, peers)[:2]
+        moved, moves = _judged(before, push_guard.RefState.capture(after.cwd), allowed, peers)
     return moved, () if moved else moves
 
 
@@ -207,7 +209,11 @@ def _only_unmoved_reflogs(
 
 
 def report(workspace: ws.Workspace, moves: Iterable[Move]) -> None:
-    """Say each of ``moves`` on stderr and keep them as one ``peer_refs`` event; nothing for none."""
+    """Say each of ``moves`` on stderr and keep them as one ``peer_refs`` event; nothing for none.
+
+    It is a note, so an event that cannot be written is a warning: it must
+    not replace how the run or the batch ended.
+    """
     found: List[Move] = []
     for move in moves:
         if move not in found:  # two units of a batch see the same commit
@@ -219,7 +225,10 @@ def report(workspace: ws.Workspace, moves: Iterable[Move]) -> None:
             "note: %s moved from %s to %s during the run: that is the branch of %s, which runs in %s"
             % (plain(move["ref"]), move["from"][:12], move["to"][:12], move["task"], plain(move["root"]))
         )
-    workspace.record_event(PEER_REFS, "ok", {"refs": found})
+    try:
+        workspace.record_event(PEER_REFS, "ok", {"refs": found})
+    except OSError as exc:
+        err("warning: the branches other tasks moved could not be recorded: %s" % exc)
 
 
 # --------------------------------------------------------------------------- the human gates
@@ -232,8 +241,10 @@ def split_live(
 
     It passes over a run only when ``asking`` is the workflow its worktree is
     registered with and the marker names the worktree of another registered
-    task; neither task may have ended. A follow-up is never registered, so its
-    gates wait for every run. Runs no git and takes no lock.
+    task; neither task may have ended. It waits all the same for a run whose
+    checkout holds that of ``asking``, or its workspace: that run may write
+    them. A follow-up is never registered, so its gates wait for every run.
+    Runs no git and takes no lock.
     """
     try:
         place = project_store.locate(asking.root)
@@ -249,6 +260,13 @@ def split_live(
             return None
         return entry
 
+    def holds(top: str) -> bool:
+        outer = os.path.realpath(top)
+        return any(
+            ws.same_path(path, outer) or ws.inside_root(os.path.realpath(path), outer)
+            for path in (asking.root, asking.container)
+        )
+
     own = registered(asking.root)
     if own is None or own["workflow"] != asking.workflow:
         return list(markers), []
@@ -256,7 +274,7 @@ def split_live(
     passed: List[Dict[str, Any]] = []
     for marker in markers:
         root = marker.get("root")
-        named = isinstance(root, str) and os.path.isabs(root) and not ws.same_path(root, asking.root)
+        named = isinstance(root, str) and os.path.isabs(root) and not holds(str(root))
         (passed if named and registered(str(root)) is not None else waiting).append(marker)
     return waiting, passed
 
@@ -319,6 +337,54 @@ def in_the_way(place: project_store.Place, root: str) -> Tuple[str, str]:
     return "", ""
 
 
+def nested_problem(place: project_store.Place, store: home_state.Store, root: str) -> str:
+    """Why a task may not start in the worktree at ``root`` beside the tasks that run; "" when it may.
+
+    Refused when ``root`` lies inside, or holds, the worktree of another task
+    that runs: a guarded run of the outer one would take what the inner one
+    writes for the role's. Nesting in the main checkout is not judged here
+    (:func:`in_the_way`). A task that cannot be read counts as running.
+    """
+    if home_state.has_worktree_files(store) is False or ws.same_path(root, place.root):
+        return ""
+    mine = os.path.realpath(root)
+
+    def relation(other: str) -> str:
+        if ws.same_path(other, root) or ws.same_path(other, place.root) or not os.path.lexists(other):
+            return ""
+        theirs = os.path.realpath(other)
+        if ws.inside_root(mine, theirs):
+            return "holds"
+        return "lies inside" if ws.inside_root(theirs, mine) else ""
+
+    def said(task: str, other: str, how: str) -> str:
+        return (
+            "%s runs in %s, which %s this worktree: what one task writes would be taken for the other's. "
+            "Make this worktree beside that one, not inside it" % (plain(task), plain(other), how)
+        )
+
+    for entry in home_state.worktrees(store):
+        how = relation(entry["root"])
+        if not how:
+            continue
+        try:
+            if not _running(place, store, entry):
+                continue  # left by a command cut short
+        except _UNREADABLE:
+            pass
+        return said(task_name(entry["project"], entry["task"]), entry["root"], how)
+    for other in worktrees.linked_roots(place.common):
+        # git's own files name it, and a role can write those: looked at by its text first.
+        try:
+            if project_store.may_look_at(place, other) and home_state.unreadable_worktree(store, other):
+                how = relation(other)
+                if how:
+                    return said("a task whose registration cannot be read", other, how)
+        except ValueError:
+            continue  # no path at all
+    return ""
+
+
 def main_run_problem(store: home_state.Store, workspace: ws.Workspace) -> str:
     """Why a guarded run may not start in the main checkout beside the tasks that run; "" when it may.
 
@@ -326,7 +392,9 @@ def main_run_problem(store: home_state.Store, workspace: ws.Workspace) -> str:
     (``.claude``), so what a task writes in a worktree below one would be taken
     for the role's; so would a task's commit in a worktree inside the checkout
     that git does not ignore. Said before the run, since a stop after it would
-    hold the whole repository. A run in any other worktree has no such problem.
+    hold the whole repository. A run in any other worktree is not refused here:
+    no task is started in a worktree nested with another's
+    (:func:`nested_problem`).
 
     What cannot be read refuses only when a worktree does lie there.
     """

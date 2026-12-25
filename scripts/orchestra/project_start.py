@@ -223,7 +223,15 @@ def check(found: TaskStart, request: Optional[str]) -> None:
             "%s is accepted: starting it again opens a follow-up workflow, which needs --request with what "
             "is asked now" % found.name
         )
+    _refuse_nested(found)
     _refuse_watched(found)
+
+
+def _refuse_nested(found: TaskStart) -> None:
+    """Refuse a worktree nested with that of another task that runs (``peers.nested_problem``)."""
+    problem = peers.nested_problem(found.place, found.store, found.root)
+    if problem:
+        raise ProjectError(problem)
 
 
 def _refuse_watched(found: TaskStart) -> None:
@@ -403,6 +411,7 @@ def claim(found: TaskStart) -> None:
         # Again, now that the task is registered: a run that took its marker since ``check`` read no
         # entry, and one that takes it from here on reads this one.
         _refuse_watched(found)
+        _refuse_nested(found)  # likewise, of two starts in nested worktrees
 
 
 def release(found: TaskStart) -> None:
