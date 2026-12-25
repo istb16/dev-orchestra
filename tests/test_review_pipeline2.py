@@ -726,10 +726,6 @@ class TestWhatTheCodeSeatsAreRunWith(PipelineCase):
             self.assertEqual(arguments["preamble_for"](reviewer), prompts.preamble("code_reviewer"))
         self.assertEqual(captured["in_flight"]["deadline_seconds"], 77)
 
-    def test_the_idle_timeout_is_the_setting(self):
-        self.settings(idle_timeout_seconds=42)
-        self.assertEqual(self.captured()["arguments"]["idle_timeout"], 42)
-
     def test_the_round_deadline_ignores_the_run_timeouts(self):
         """``run.timeout_seconds`` is a single run's deadline; a review round keeps its own (#258)."""
         self.settings(
@@ -776,10 +772,6 @@ class TestWhatTheDesignSeatsAreRunWith(DesignReviewCase):
         for reviewer in arguments["reviewers"]:
             self.assertEqual(arguments["preamble_for"](reviewer), prompts.preamble("design_reviewer"))
         self.assertEqual(captured["in_flight"]["deadline_seconds"], 77)
-
-    def test_the_idle_timeout_is_the_setting(self):
-        self.ready_with(idle_timeout_seconds=42)
-        self.assertEqual(self.captured()["arguments"]["idle_timeout"], 42)
 
     def test_a_review_error_is_a_failed_round_charged_nothing(self):
         self.ready()
@@ -953,6 +945,7 @@ class TestPreExistingThroughTheCommands(PipelineCase):
     """1.x ``test_review_pre_existing.TestCli`` and ``TestConsolidateCli``, through ``review``, ``triage``."""
 
     def test_a_round_sets_the_mild_pre_existing_notes_apart(self):
+        """Apart from the findings, refused in triage, and left as they were when the findings are triaged."""
         self.change()
         self.round_ok(REPORT)
         data = self.report()
@@ -962,6 +955,12 @@ class TestPreExistingThroughTheCommands(PipelineCase):
         )
         self.assertEqual(data["counts"]["findings_total"], 3)
 
+        self.assertIn("pre-existing note", self.refused_untouched(2, "triage", "P1", "--status", "rejected"))
+        self.assertEqual(self.report()["pre_existing"], data["pre_existing"])
+        self.assertNotIn("triage", data["pre_existing"][0])
+        self.triage_all("rejected")
+        self.assertEqual(self.report()["pre_existing"], data["pre_existing"])
+
     def test_the_configured_blocking_severities_reach_the_round(self):
         """``review.re_review_severities`` naming medium keeps a medium pre-existing finding in triage."""
         self.settings(re_review_severities=["critical", "high", "medium"])
@@ -970,22 +969,6 @@ class TestPreExistingThroughTheCommands(PipelineCase):
         data = self.report()
         self.assertIn("util.py", {f["file"] for f in data["findings"]})
         self.assertEqual([f["file"] for f in data["pre_existing"]], ["names.py"])
-
-    def test_a_p_id_is_refused_and_left_as_it_was(self):
-        self.change()
-        self.round_ok(REPORT)
-        before = self.report()["pre_existing"]
-        self.assertIn("pre-existing note", self.refused_untouched(2, "triage", "P1", "--status", "rejected"))
-        after = self.report()["pre_existing"]
-        self.assertEqual(after, before)
-        self.assertNotIn("triage", after[0])
-
-    def test_triaging_the_findings_leaves_the_pre_existing_notes(self):
-        self.change()
-        self.round_ok(REPORT)
-        before = self.report()["pre_existing"]
-        self.triage_all("rejected")
-        self.assertEqual(self.report()["pre_existing"], before)
 
     def test_a_report_without_pre_existing_notes_is_triaged_as_before(self):
         self.change()

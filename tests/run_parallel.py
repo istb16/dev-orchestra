@@ -7,6 +7,7 @@ locally. Standard library only, like the rest of the suite::
     python tests/run_parallel.py [-v] [-j N] [--timeout SECONDS] [--serial module.Class ...]
                                  [--split module.Class ...] [--timings PATH]
                                  [--write-timings PATH] [--shard I/N] [-p GLOB ...]
+                                 [--skip-portable]
 
 ``-p GLOB`` (repeatable) runs only the modules whose file name matches, with
 the meaning ``unittest discover -p`` gives it (``test_x.py``, not ``test_x``
@@ -30,6 +31,13 @@ checks that the N parts together hold every task exactly once. Only this
 part's tests count towards "every discovered test ran"; a module that failed
 to import is reported in every part. ``--shard 2/3`` run locally runs the same
 tests as that CI job.
+
+``--skip-portable`` leaves out the classes in ``PORTABLE_CLASSES``, whose
+result does not depend on the OS, and says how many. CI passes it on Windows
+and macOS for a pull request, where Ubuntu runs those classes; a push to
+``main`` runs every class everywhere. A class not listed there always runs, so
+a new test runs on every OS until someone decides otherwise. It cannot be
+combined with ``--write-timings``.
 
 ``--timeout`` is per task, counted from when a worker starts it; the first
 task to run past it stops the whole run.
@@ -81,6 +89,80 @@ SERIAL_CLASSES = ()
 #: temp dir and none has a class or module fixture. ``--split`` adds to it; a
 #: class that is also serial is not split.
 SPLIT_CLASSES: Tuple[str, ...] = ()
+
+#: Classes that test a decision, a record or a message of the pipeline and
+#: nothing the OS decides, and that are slow on Windows, where each starts many
+#: git processes. ``--skip-portable`` leaves them out. Not for a class about
+#: processes, locks, paths, links, line endings or file modes, nor for one that
+#: covers the push guard, an acceptance or the user's files being kept; and a
+#: quick class gains nothing by being here.
+PORTABLE_CLASSES: Tuple[str, ...] = (
+    "test_baseline_scope.BaselineCallers",
+    "test_commands.TestARoundNoSeatReviewed",
+    "test_commands.TestQuestionsCommands",
+    "test_commands.TestTheDesignRoundCap",
+    "test_conflicts.TestConflicts",
+    "test_design_review.TestRounds",
+    "test_design_review.TestRunningIt",
+    "test_design_review.TestTheFinalRevision",
+    "test_drive.DriveEndToEnd",
+    "test_drive.DriverTable",
+    "test_drive.RerunAfterStop",
+    "test_fallback.DesignSequence",
+    "test_fallback.DiversityLost",
+    "test_fallback.MockSequences",
+    "test_fallback.PreflightSequences",
+    "test_fallback.SeveralSeats",
+    "test_fix_check.AfterTheLastRound",
+    "test_fix_check.Budget",
+    "test_fix_check.Conflicts",
+    "test_fix_check.Interrupted",
+    "test_fix_check.Json",
+    "test_fix_check.LeftOut",
+    "test_fix_check.RemovedByHand",
+    "test_fix_check.Status",
+    "test_fix_check.StopsOneWorkflow",
+    "test_fix_check.ToTheHuman",
+    "test_fix_check.Unpinned",
+    "test_fix_handoff.Carry",
+    "test_fix_handoff.Issue451Case",
+    "test_instruction_precedence.TaskStartInstructions",
+    "test_metrics.TestMerged",
+    "test_metrics.TestPerspectiveStats",
+    "test_metrics.TestTheCommand",
+    "test_metrics.TestTheEdges",
+    "test_metrics.TestTheFigures",
+    "test_metrics.TestTheWindowAndMain",
+    "test_pipeline_stages.FixDeadline",
+    "test_port_accounting.TestAgainstTheRelease",
+    "test_port_accounting.TestTheCommittedFiles",
+    "test_records_wiring.TestTheDesignHalf",
+    "test_records_wiring.TestWhatIsCounted",
+    "test_release.Check",
+    "test_release.RealBugs",
+    "test_release.Sweep",
+    "test_release.Triage",
+    "test_review.TestCoverageOfTheChangeBody",
+    "test_review_decisions.ReviewRunWiringTest",
+    "test_review_instructions.SnapshotTest",
+    "test_review_pinning.TestFanoutEntries",
+    "test_review_pipeline2.TestCodeReviewerInstructions",
+    "test_review_pipeline2.TestDesignFinalPassInStatus",
+    "test_review_pipeline2.TestDesignReviewerInstructions",
+    "test_review_pipeline2.TestPreExistingThroughTheCommands",
+    "test_review_pipeline2.TestReviewOnTheTestedTree",
+    "test_review_pipeline2.TestTheLastRoundsFix",
+    "test_review_pipeline2.TestTheReviewPipeline",
+    "test_review_pipeline2.TestTheSpareWholeChangeRound",
+    "test_review_pipeline2.TestWhatTheCodeSeatsAreRunWith",
+    "test_review_pipeline2.TestWhatTheDesignSeatsAreRunWith",
+    "test_review_rounds.TestStaleReports",
+    "test_review_scope.ScopeInARound",
+    "test_stages_review.TestCodeRefusalTable",
+    "test_stages_review.TestDocsOnly",
+    "test_stages_review.TestReview",
+    "test_stages_review.TestTriage",
+)
 
 JOBS_ENV = "DEV_ORCHESTRA_TEST_JOBS"
 
@@ -237,6 +319,11 @@ def _parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
             " repeatable; not with --shard or --write-timings"
         ),
     )
+    parser.add_argument(
+        "--skip-portable",
+        action="store_true",
+        help="leave out PORTABLE_CLASSES, which another OS runs; not with --write-timings",
+    )
     args = parser.parse_args(argv)
     # Shards split the whole suite, and timings written from part of it would
     # drop every other task's time.
@@ -244,6 +331,8 @@ def _parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
         parser.error("--pattern cannot be used with --shard")
     if args.pattern and args.write_timings is not None:
         parser.error("--pattern cannot be used with --write-timings")
+    if args.skip_portable and args.write_timings is not None:
+        parser.error("--skip-portable cannot be used with --write-timings")
     if args.jobs is None:
         args.jobs = _default_jobs()
     if args.jobs < 1:
@@ -424,6 +513,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             name = "%s.%s" % (cls.__module__, cls.__qualname__)
             classes.setdefault(name, []).append(test.id())
+
+    if args.skip_portable:
+        left_out = [name for name in PORTABLE_CLASSES if name in classes]
+        count = sum(len(classes.pop(name)) for name in left_out)
+        sys.stderr.write("run_parallel: left out %d portable classes, %d tests\n" % (len(left_out), count))
+        sys.stderr.flush()
 
     # A default missing from what was discovered (a -p selection, or a tree
     # that is not this repository's) is skipped, as SPLIT_CLASSES is below;

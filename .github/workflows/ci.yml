@@ -102,7 +102,12 @@ jobs:
         # `orchestrator`, so that holds whatever the runner image has installed.
         # The runner is the same discover, one test class per worker process,
         # and checks that the parts together cover every test once.
-        run: python tests/run_parallel.py -v --shard ${{ matrix.shard }}/${{ matrix.shards }}
+        # On a pull request, Windows and macOS leave out the classes whose
+        # result does not depend on the OS (PORTABLE_CLASSES in the runner);
+        # Ubuntu runs every class, and a push to main runs every class everywhere.
+        run: >-
+          python tests/run_parallel.py -v --shard ${{ matrix.shard }}/${{ matrix.shards }}
+          ${{ github.event_name == 'pull_request' && runner.os != 'Linux' && '--skip-portable' || '' }}
 
   tests:
     # One check name for branch protection, green only when every part of
