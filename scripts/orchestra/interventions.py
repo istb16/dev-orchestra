@@ -114,7 +114,10 @@ CLASSES: Dict[str, str] = {
     "release check": READ_ONLY,
     "release fix-check": MUTATING,
     "release defer": GATE,
-    "task confirm": GATE,
+    # T7: these change a Project and no workflow. ``task accept`` is the gate of a task's own workflow.
+    "project save": OUTSIDE,
+    "project show": READ_ONLY,
+    "task confirm": OUTSIDE,
     "task accept": GATE,
 }
 
@@ -128,8 +131,6 @@ KEY_ARGS: Dict[str, Tuple[str, ...]] = {
     "cast set": ("stage",),
     "release fix-check": ("ids",),
     "release defer": ("ids",),
-    "task confirm": ("stage",),
-    "task accept": ("stage",),
 }
 
 #: The classes that write ``next.json`` at ``conclude``.

@@ -506,7 +506,10 @@ class TestARoundNoSeatReviewed(DesignCase):
         meta_path = self.workspace().design_review().snapshot_meta_path
         ws.write_json(meta_path, dict(ws.read_json(meta_path, {}), round_id="a-retry-still-running"))
         store = home_state.open_store(self.project)
-        with home_state.holding_live(store, "design_review", self.workspace().workflow):
+        workspace = self.workspace()
+        with home_state.holding_live(
+            store, "design_review", workspace.workflow, self.project, workspace.container
+        ):
             err = self.refused_untouched(2, "design", "review")
         self.assertIn("no report yet", err)
 

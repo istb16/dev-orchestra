@@ -75,7 +75,10 @@ class TestStatus(CliCase):
         self.start()
         store = home_state.open_store(self.project)
         home_state.record_stop(store, home_state.STOP_KINDS[0], self.workspace().workflow, "x")
-        with home_state.holding_live(store, "architect", self.workspace().workflow):
+        workspace = self.workspace()
+        with home_state.holding_live(
+            store, "architect", workspace.workflow, self.project, workspace.container
+        ):
             out = self.status()
         self.assertIn("SCOPE STOP: %s" % home_state.STOP_KINDS[0], out)
         self.assertIn("live run: architect (pid %d)" % os.getpid(), out)

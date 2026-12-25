@@ -88,6 +88,9 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `jobs cancel ID` | 0, 1, 2 | Only on the human's say-so; it is counted (rule (k)). 1: the job did not stop. |
 | `intervene --kind K --reason 'WORDS'` | 0, 2 | Rule (j). `K` is `hand-git`, `hand-worktree`, `hand-edit-code` or `other`. 2: no reason, more than one line, or a secret in it; restate it. |
 | `report metrics [--task ID] [--main REF]` | 0, 2, 10 | Writes only the home's merged cache (and says so when it cannot): per task, merged or not, its cost through the merge, the interventions, the reviewer scorecard. Show it when the human asks. 2: an unknown task or a ref that names no commit. |
+| `project save --file F` | 0, 2, 10 | Several tasks as one Project; it changes no workflow. `F` (`-` for stdin) is the definition: front matter with `id`, `title`, `max_parallel` and `tasks` (`id`, `title`, `depends_on`, `issue`, `budget_usd`), then `## Goal`, `## Scope`, `## Out of scope` and one `## Task: ID` each, with a `Done when`. 0: show the human the drafts it lists, each with its proposed budget, and any `warning`, then `task confirm`. |
+| `project show [ID]` | 0, 2, 10 | Read-only: each task's state, what is ready, what waits for what. A draft's budget is the one `task confirm` would fix. Its costs are not measured yet; never give one from it. |
+| `task confirm [PROJECT.TASK…] [--project P] --note 'WORDS'` | 0, 2, 10 | A human gate: rule (b). Every draft, or the tasks named. It fixes each budget and how many may run at once: show the human both first. Show any `warning`. 2 for a `project.md` that is not the one last saved: `project save` first. |
 | `doctor` | 0, 1 | Writes only the home's merged cache, any time, a stop included. 1: show the human each `problem` line; never fix the records yourself (rule (a)). |
 
 `S` is `accepted`, `rejected`, `duplicate` or `needs-investigation`.
@@ -101,7 +104,7 @@ move or delete anything under `.ai/` (the workflow directory, `state.json`,
 `cast.json`, `plan.md`, `execution/`) or the 2.0 home, not even to "fix" a
 refusal.
 
-**(b)** Run `design approve`, `accept` and `stop clear` only after the human
+**(b)** Run `design approve`, `accept`, `task confirm` and `stop clear` only after the human
 says so explicitly in this conversation, and pass their words verbatim, on
 one line, as `--note`: never words of your own, a summary or a translation.
 Pass the words as ONE single-quoted shell argument (`WORDS` in the table),

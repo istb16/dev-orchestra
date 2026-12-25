@@ -264,9 +264,11 @@ tests/test_project_gates.py::TestGlobalOnly::test_doctor_notes_an_ignored_value_
 tests/test_project_gates.py::TestGlobalOnly::test_config_set_writes_it_to_the_global_file	a	any	tests/test_project_gates.py::TestGlobalOnly
 tests/test_project_gates.py::TestGlobalOnly::test_config_set_refuses_the_project_scope	a	any	tests/test_project_gates.py::TestGlobalOnly
 tests/test_project_gates.py::TestGlobalOnly::test_config_set_refuses_a_whole_block_holding_one	a	any	tests/test_project_gates.py::TestGlobalOnly
-tests/test_project_gates.py::TestProjectsDir::test_a_project_value_outside_is_reported_by_doctor_and_validate	a	any	tests/test_project_gates.py::TestProjectsDir::test_a_project_value_outside_is_reported
-tests/test_project_gates.py::TestProjectsDir::test_a_global_value_is_shown_and_not_reported	a	any	tests/test_project_gates.py::TestProjectsDir::test_a_global_value_is_used_and_not_reported
-tests/test_project_gates.py::TestProjectsDir::test_config_set_refuses_the_project_scope	a	any	tests/test_project_gates.py::TestProjectsDir::test_the_workspace_wording_is_unchanged
+tests/test_project_gates.py::TestProjectsDir::test_a_project_value_outside_is_reported_by_doctor_and_validate	a	any	tests/test_project_gates.py::TestGlobalOnly::test_a_project_workspace_outside_the_repository_is_ignored
+tests/test_project_gates.py::TestProjectsDir::test_a_global_value_is_shown_and_not_reported	a	any	tests/test_project_gates.py::TestGlobalOnly::test_a_global_workspace_outside_the_repository_is_kept
+tests/test_project_gates.py::TestProjectsDir::test_config_set_refuses_the_project_scope	a	any	tests/test_project_gates.py::TestWorkspaceDir::test_the_workspace_wording_is_unchanged
+# The rest of the class: 2.0 has no `projects.dir` (#467); what it checked of `workspace.dir` moved.
+tests/test_project_gates.py::TestProjectsDir	m	-	tests/test_project_gates.py::TestWorkspaceDir
 tests/test_project_gates.py::TestLoosened::test_doctor_notes_them_without_failing	b	doctor	tests/test_project_gates.py::TestLoosened
 tests/test_project_gates.py::TestLoosened::test_config_validate_warns_without_failing	a	any	tests/test_project_gates.py::TestLoosened
 tests/test_project_gates.py::TestLoosened::test_review_run_warns	a	any	tests/test_project_gates.py::TestLoosened

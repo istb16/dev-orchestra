@@ -64,14 +64,11 @@ from .config_common import (  # noqa: F401 - re-exported
     finish_layer,
     implementation_settings_of,
     is_valid_reviewer_id,
-    join_projects_dir,
     join_workspace_dir,
     language_settings_of,
     normalise_language_tag,
     progress_settings_of,
     progress_updates_mode,
-    projects_dir_in,
-    projects_dir_of,
     stamp_version,
     test_command_problem,
     tests_settings_of,
@@ -830,24 +827,6 @@ class LoadedConfig:
             workspace_dir_in(root, self.data, self.global_layer, self.project_layer),
             workspace_dir_origin(root, self.data, self.global_layer, self.project_layer),
         )
-
-    def projects_setting(self, root: Optional[str] = None) -> Tuple[Optional[str], str]:
-        """``(projects.dir as written, its origin)``; ``(None, "")`` when none is in force (experimental)."""
-        root = self.root if root is None else root
-        return projects_dir_in(root, self.data, self.global_layer, self.project_layer)
-
-    def projects_dir(self, root: Optional[str] = None) -> Optional[Tuple[str, str]]:
-        """Where Project definitions are kept in ``root``, and which file said so (experimental).
-
-        ``(absolute path, "project" | "global")``, or None when ``projects.dir``
-        is not in force and the definitions stay in the workspace. A relative
-        value is joined to ``root``, the repository, never to the workspace.
-        """
-        root = self.root if root is None else root
-        directory, origin = projects_dir_in(root, self.data, self.global_layer, self.project_layer)
-        if directory is None:
-            return None
-        return join_projects_dir(root, directory), origin
 
     def stale_notice_days(self) -> int:
         """``workspace.stale_notice_days``, or the default for anything unusable.

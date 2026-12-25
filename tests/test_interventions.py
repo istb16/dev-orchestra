@@ -124,6 +124,16 @@ class TestTheClassTable(IsolatedCase):
             self.assertEqual(interventions.command_class(command), klass, command)
         for command in ("release defer", "release fix-check"):
             self.assertEqual(interventions.KEY_ARGS[command], ("ids",))
+        # T7: these change a Project and no workflow, so none is observed or proposed.
+        for command, klass in (
+            ("project save", interventions.OUTSIDE),
+            ("project show", interventions.READ_ONLY),
+            ("task confirm", interventions.OUTSIDE),
+        ):
+            self.assertEqual(interventions.command_class(command), klass, command)
+            self.assertNotIn(klass, interventions.WRITES_NEXT)
+            self.assertNotIn(command, interventions.KEY_ARGS)
+        self.assertNotIn("task accept", interventions.KEY_ARGS)
         self.assertIsNone(interventions.command_class("no such command"))
         for command in interventions.KEY_ARGS:
             self.assertIn(command, interventions.CLASSES)

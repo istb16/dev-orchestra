@@ -356,6 +356,7 @@ keeps where is under "1.x only" below.
 | The fix check: its prompt, how its answer is read, its record and stop | `fix_check.py`; its statuses and whether one is owed, in `fix_states.py`; the stop's kinds in `stop_kinds.py` |
 | A review of a commit range: resolving it, its parts, its rounds | `range_review.py`; the inert worktree itself in `worktrees.py`, its marker in `home_state.py` |
 | The release sweep, its real-bug count, `release check`, deferrals and the check of a merged fix | `release.py`; where `sweep.json` is, the latest sweep and a finding's key, in `sweep_file.py` |
+| Projects: the definition and its checks, the records and task states, the commands, what `project show` says | `project_file.py`, `project_store.py`, `project_commands.py`, `project_view.py`; the decision digests and the worktree registry in `home_state.py` |
 | The stages and review perspectives of each kind of workflow | `pipeline.py` (`KIND_STAGES`), read by `cast.py` |
 
 `review.py` re-exports the public names of the `review_*` modules, so
