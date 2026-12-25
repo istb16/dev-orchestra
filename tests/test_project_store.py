@@ -11,7 +11,7 @@ from unittest import mock
 from helpers import IsolatedCase, has_git, make_dir_link, read_file, remove_link
 from test_project_file import DEFINITION, changed, without_report
 
-from orchestra import atomic_file, home_state, metrics, project_file, project_store
+from orchestra import atomic_file, config_common, home_state, project_file, project_store
 from orchestra import workspace as ws
 
 NOTE = "Yes, these two."
@@ -209,11 +209,12 @@ class TestWhere(StoreCase):
         self.assertEqual(self.load().warnings, [])
         self.assertEqual(project_store.names(self.place), ["orders"])
 
-    def test_the_default_budget_is_the_configurations_or_the_target(self):
-        self.assertEqual(project_store.default_budget(self.place), metrics.TARGET_USD)
-        for value, expected in ((4, 4.0), (0, metrics.TARGET_USD), ("x", metrics.TARGET_USD)):
+    def test_the_default_budget_is_the_global_configurations_or_its_default(self):
+        default = config_common.DEFAULT_ISSUE_USD
+        self.assertEqual(project_store.default_budget(self.place), default)
+        for value, expected in ((4, 4.0), (0, default), ("x", default)):
             with self.subTest(value=value):
-                self.place.loaded.data["budget"] = {"issue_usd": value}
+                self.place.loaded.global_layer["budget"] = {"issue_usd": value}
                 self.assertEqual(project_store.default_budget(self.place), expected)
 
 

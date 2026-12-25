@@ -153,6 +153,11 @@ ADDED: Tuple[str, ...] = (
     "range_review",
     "release",
     "sweep_file",
+    # T6 PR 1: the casting rules and cuts, the estimates, when they apply, and the runs they read.
+    "casting",
+    "cost_estimate",
+    "cast_points",
+    "run_log",
     # T7 PR 1: a Project's definition, its records and states, and its commands.
     "project_file",
     "project_store",

@@ -1,29 +1,42 @@
 """``cast.json``: resolved once at ``start``, then the only place a stage reads its seats.
 
 P1 (resolution and availability), P2 (two vendors keep review diversity),
-the kinds' stages (T5 PR 1), T2-N6 (only ``default`` seats run), T2-N7 (every
-refusal of ``cast.load``) and T2-N8 (no other module reads the seat
-configuration).
+the kinds' stages (T5 PR 1), T2-N6 (only seats of a known source run), T2-N7 (every
+refusal of ``cast.load``), T2-N8 (no other module reads the seat
+configuration), and the one way a cast changes after ``start`` (T6: ``cast.replace``).
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
 import hashlib
 import json
 import os
 import unittest
 from types import SimpleNamespace
-from typing import Any, ClassVar, Dict, List, Optional, Tuple
+from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
 from helpers import CliCase, IsolatedCase, mock_writing, run_cli, user_adapter_source
 from test_fix_handoff import HandoffCase
 
 from orchestra import cast as cast_mod
+from orchestra import (
+    cast_points,
+    casting,
+    config_trust,
+    config_v2,
+    fix_check,
+    handoffs,
+    home_state,
+    interventions,
+    pipeline,
+    records,
+    stages_build,
+)
 from orchestra import config as config_mod
-from orchestra import config_trust, config_v2, fix_check, handoffs, home_state, pipeline, stages_build
 from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
 from orchestra.config_policy import global_only_write, project_ignored, project_ignored_warnings
@@ -336,6 +349,12 @@ class TestResolution(CastCase):
             "est_total",
             "cuts",
             "stages",
+            "mandatory_est",
+            "infeasible_ack",
+            "over_ceiling",
+            "gaps",
+            "host",
+            "bench",
         ):
             self.assertIn(key, cast)
         self.assertEqual(list(cast["stages"]), list(cast_mod.STAGES))
@@ -355,7 +374,77 @@ class TestResolution(CastCase):
                 "options",
             },
         )
-        self.assertEqual(cast["stages"]["design"]["redundancy"], {"n": 1, "reason": None, "pick": None})
+        self.assertEqual(
+            cast["stages"]["design"]["redundancy"],
+            {"n": 1, "wanted": 1, "reason": None, "pick": None, "units": []},
+        )
+        self.assertEqual(
+            {
+                (stage, seat["name"])
+                for stage in cast["stages"]
+                for seat in cast["stages"][stage]["perspectives"]
+                if seat["required"]
+            },
+            {("design_review", "correctness"), ("review", "correctness"), ("review", "callers")},
+        )
+        # The bench holds every castable perspective that is not seated, and no other.
+        for stage, castable in cast_mod.CASTABLE.items():
+            seated = {seat["name"] for seat in cast["stages"][stage]["perspectives"]}
+            self.assertEqual(set(cast["bench"][stage]), set(castable) - seated)
+
+    def test_a_bench_seat_on_a_vendor_not_allowed_is_left_out(self):
+        """The security seat's vendor is away: it may not move to one the allowlist leaves out."""
+        loaded = self.configure(
+            providers={"fallback_allow": ["mock"]},
+            **panels(
+                [reviewer("m", "mock"), reviewer("s", "third", "security")],
+                [reviewer("m", "mock")],
+            ),
+        )
+        found = self.resolve(loaded, FakeProbe(installed=("mock",)))
+        # Moving to mock is allowed, and the cast itself sends code there.
+        self.assertEqual(cast_mod.bench_seat(found.cast, "review", "security")["provider"], "mock")
+        self.assertEqual(cast_mod.bench_refusals(found.cast), [])
+
+        # The only seat left is on a vendor the configured cast does not use and the allowlist leaves out.
+        loaded = self.configure(
+            providers={"fallback_allow": ["mock"]},
+            **panels(
+                [
+                    reviewer("m", "mock"),
+                    reviewer("c", "mock", "callers"),
+                    reviewer("t", "mock", "test"),
+                    reviewer("s", "third", "security"),
+                ],
+                [reviewer("m", "mock"), reviewer("a", "mock", "architecture")],
+            ),
+        )
+        view = config_v2.seats(loaded)
+        seated = {"name": "correctness", "provider": "other", "model": None, "from": "x", "options": {}}
+        bench = cast_mod._bench(
+            view._replace(seats=tuple(seat for seat in view.seats if seat.perspective == "security")),
+            FakeProbe(installed=("other",)),
+            {},
+            "review",
+            {"role": "code_reviewer", "perspectives": [seated]},
+            ["mock"],
+            {"mock"},
+        )
+        refused = bench["security"]["refused"]
+        self.assertIn("third is unavailable", refused)
+        self.assertIn("would move to other, which providers.fallback_allow does not", refused)
+        cast = self.resolve(loaded, FakeProbe(installed=("mock",))).cast
+        cast["bench"]["review"]["security"] = bench["security"]
+        self.assertEqual(
+            cast_mod.bench_refusals(cast),
+            ["review security cannot be added: %s" % refused],
+        )
+        # A rule that needs it adds nothing, and the gap says why.
+        rules = casting.rules_at(casting.DIFF, loaded.casting_patterns(), paths=["src/auth.py"])
+        self.assertEqual(casting.compose(cast, rules, ()), [])
+        (gap,) = cast_points._bench_gaps(cast, "review", "src/auth.py")
+        self.assertEqual((gap["perspective"], gap["match"]), ("security", "src/auth.py"))
+        self.assertIn(refused, gap["why"])
 
 
 class TestKinds(CastCase):
@@ -456,6 +545,23 @@ class TestKinds(CastCase):
         self.assertEqual(
             cast_mod.shape_problems(dict(task, kind="other")), ["cast.json has the unknown kind 'other'"]
         )
+
+    def test_range_and_sweep_accept_only_default_and_carry_no_bench(self):
+        loaded = self.two_vendors()
+        probe = FakeProbe(installed=("mock", "codex"))
+        for kind in pipeline.KIND_STAGES:
+            if kind == pipeline.TASK:
+                continue
+            with self.subTest(kind=kind):
+                cast = cast_mod.resolve(loaded, "w", probe, kind).cast
+                self.assertNotIn("bench", cast)
+                self.assertFalse(cast_mod.has_bench(cast))
+                self.assertFalse(any(seat["required"] for seat in cast["stages"]["review"]["perspectives"]))
+                self.assertEqual(cast_mod.shape_problems(cast), [])
+                for source in cast_mod.TASK_SOURCES[1:]:
+                    cast["stages"]["review"]["perspectives"][0]["source"] = source
+                    (problem,) = cast_mod.shape_problems(cast)
+                    self.assertIn("source %r; a %s cast runs only default seats" % (source, kind), problem)
 
     def test_a_missing_fix_checker_falls_to_the_review_correctness_seat(self):
         loaded = self.configure(
@@ -665,6 +771,29 @@ class TestGlobalOnlyKeys(CliCase):
         self.assertIn("warning: providers: [] is set in the project config", err)
         self.assertIn(cast_mod.allowlist_text(["mock"]), out)
 
+    def test_a_project_budget_is_ignored(self):
+        """T6: what a task may cost is the global file's, whether the project names the key or the block."""
+        project_file = os.path.join(self.project, ".dev-orchestra.yaml")
+        cases: Tuple[Tuple[Any, str], ...] = (({"issue_usd": 1}, "budget.issue_usd"), ([], "budget"))
+        for given, expected in (({"issue_usd": 30}, (30.0, "global")), ({}, (20.0, "default"))):
+            self.configure(budget=given)
+            for block, key in cases:
+                with self.subTest(given=given, project=block):
+                    config_mod.write_config_file(project_file, {"budget": block}, "project")
+                    loaded = config_mod.load(self.project, validate_result=False)
+                    self.assertEqual(loaded.issue_budget(), expected)
+                    self.assertIn(key, [entry.key for entry in project_ignored(loaded)])
+                    warnings = project_ignored_warnings(loaded)
+                    self.assertTrue(any(line.startswith(key + ":") for line in warnings), warnings)
+        self.configure(budget={"issue_usd": 30})
+        code, out, err = run_cli("--json", "start", "--request", self.request_file)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("warning: budget", err)
+        self.assertEqual(
+            json.loads(out)["casting"]["ceiling"],
+            {"issue_usd": 30.0, "limit_usd": 21.0, "source": "global"},
+        )
+
     #: The global ``review`` the project files below meet.
     REVIEW: ClassVar[Dict[str, Any]] = {
         "design": {"max_iterations": 2},
@@ -746,6 +875,32 @@ class TestProvidersValidation(unittest.TestCase):
             with self.subTest(block=block):
                 self.assertEqual(self.problems(block), expected)
         self.assertEqual(self.problems(None), [])
+
+
+class TestBudgetValidation(unittest.TestCase):
+    """T6: ``budget`` as ``validate`` reads it; a value it refuses is never the ceiling."""
+
+    REFUSED = "budget.issue_usd: must be a number of USD above 0, or null"
+
+    def test_issue_usd(self):
+        for value in (0, -1, True, float("inf"), float("nan"), "20"):
+            with self.subTest(value=value):
+                data: Dict[str, Any] = {"version": 2, "budget": {"issue_usd": value}}
+                self.assertIn(self.REFUSED, config_mod.validate(data))
+                self.assertEqual(self.budget(data), (20.0, "default"))
+        for value in (0.01, 30, None):
+            with self.subTest(value=value):
+                problems = config_mod.validate({"version": 2, "budget": {"issue_usd": value}})
+                self.assertNotIn(self.REFUSED, problems)
+
+    def test_a_budget_that_is_no_mapping(self):
+        data: Dict[str, Any] = {"version": 2, "budget": []}
+        self.assertIn("budget: must be a mapping", config_mod.validate(data))
+        self.assertEqual(self.budget(data), (20.0, "default"))
+
+    def budget(self, data: Dict[str, Any]) -> Tuple[float, str]:
+        loaded: Any = SimpleNamespace(global_layer=data)  # all ``issue_budget`` reads
+        return config_mod.LoadedConfig.issue_budget(loaded)
 
 
 class TestReviewScopeValidation(unittest.TestCase):
@@ -919,6 +1074,200 @@ class TestWriting(LoadCase):
         )
 
 
+class CutOff(Exception):
+    """A replace cut short: what a crash at that step would leave."""
+
+
+class TestReplace(LoadCase):
+    """T6: the one way a cast changes after ``start``."""
+
+    #: Each step of a replace, cut off before or after it, and whether the new cast is then the one loaded.
+    CUTS: ClassVar[Tuple[Tuple[str, str, bool], ...]] = (
+        ("begin", "before", False),
+        ("begin", "after", False),
+        ("write", "before", False),
+        ("write", "after", True),
+        ("promote", "before", True),
+        ("promote", "after", True),
+    )
+
+    def changed(self, tier: str) -> Dict[str, Any]:
+        return dict(copy.deepcopy(self.cast), tier=tier)
+
+    @contextlib.contextmanager
+    def cut_off(self, workspace: ws.Workspace, step: str, when: str) -> Iterator[None]:
+        owner, name = {
+            "begin": (home_state, "begin_cast_change"),
+            "write": (ws, "write_json"),
+            "promote": (home_state, "promote_cast"),
+        }[step]
+        real = getattr(owner, name)
+
+        def cut(*args: Any, **kwargs: Any) -> Any:
+            if step == "write" and args[0] != cast_mod.cast_path(workspace):
+                return real(*args, **kwargs)
+            if when == "after":
+                real(*args, **kwargs)
+            raise CutOff(step)
+
+        with mock.patch.object(owner, name, cut), self.assertRaises(CutOff):
+            yield
+
+    def tier(self, workspace: ws.Workspace) -> str:
+        return str(cast_mod.load(workspace, self.store)["tier"])
+
+    def replaced(self, workspace: ws.Workspace, tier: str) -> str:
+        loaded = cast_mod.load(workspace, self.store)
+        return cast_mod.replace(workspace, self.store, self.changed(tier), cast_mod.sha_of(loaded))
+
+    def journaled(self) -> None:
+        records.install()
+        self.addCleanup(records.uninstall)
+        self.addCleanup(records._late.clear)
+
+    def assert_no_edit(self, workspace: ws.Workspace) -> None:
+        self.assertEqual(records.verify(workspace).edits, [])
+        path = os.path.join(workspace.dir, ws.INTERVENTIONS_FILE)
+        lines = ws.read_jsonl(path) if os.path.exists(path) else []
+        self.assertEqual([line for line in lines if line.get("kind") == records.ARTIFACT_EDIT], [])
+
+    def test_replace_survives_a_crash_at_each_step(self):
+        self.journaled()
+        number = 0
+        for step, when, is_new in self.CUTS:
+            for again, again_when, again_new in self.CUTS:
+                number += 1
+                with self.subTest(first=(step, when), then=(again, again_when)):
+                    workspace = self.cli_workspace("crash%d" % number)
+                    cast_mod.write(workspace, self.changed("one"), [["x"]], self.store)
+                    with self.cut_off(workspace, step, when):
+                        self.replaced(workspace, "two")
+                    first = "two" if is_new else "one"
+                    self.assertEqual(self.tier(workspace), first)
+                    # The next replace finishes that one first; its own promote is then what is cut.
+                    finishing = (step, when) in (("write", "after"), ("promote", "before"))
+                    with self.cut_off(workspace, again, again_when):
+                        self.replaced(workspace, "three")
+                    took = again_new and not (finishing and again == "promote")
+                    self.assertEqual(self.tier(workspace), "three" if took else first)
+                    self.replaced(workspace, "four")
+                    self.assertEqual(self.tier(workspace), "four")
+                    digest = home_state.file_sha256(cast_mod.cast_path(workspace))
+                    self.assertEqual(
+                        home_state.cast_digests(self.store, workspace.workflow, cast_mod.FILE), (digest,)
+                    )
+                    self.assert_no_edit(workspace)
+
+    def test_a_replace_journaled_late_is_no_edit(self):
+        """The records lock was taken when the cast was written: ``conclude`` journals it."""
+        self.journaled()
+        workspace = self.cli_workspace("late")
+        cast_mod.write(workspace, self.changed("one"), [["x"]], self.store)
+        with records.locked(workspace):
+            self.replaced(workspace, "two")
+        interventions.conclude(workspace, None)
+        self.assertEqual(self.tier(workspace), "two")
+        self.assert_no_edit(workspace)
+
+    def test_a_replace_between_the_two_reads_still_loads(self):
+        real = cast_mod._accepted_digests
+        waiting = ["two"]
+
+        def then_replaced(workspace: ws.Workspace, store: home_state.Store, name: str) -> Tuple[str, ...]:
+            found = real(workspace, store, name)
+            if waiting:
+                cast_mod.replace(workspace, store, self.changed(waiting.pop()), self.digests[cast_mod.FILE])
+            return found
+
+        with mock.patch.object(cast_mod, "_accepted_digests", then_replaced):
+            self.assertEqual(self.tier(self.workspace), "two")
+        self.assertEqual(waiting, [])
+
+    def test_a_hand_edit_is_still_refused(self):
+        """Neither the recorded sha nor the pending one is the file's."""
+        path = cast_mod.cast_path(self.workspace)
+        home_state.begin_cast_change(self.store, self.workspace.workflow, "f" * 64)
+        self.assertEqual(self.tier(self.workspace), "standard")
+        ws.write_json(path, self.changed("edited"))
+        self.assertIn("its digest differs from the one in the 2.0 home", self.refusal())
+        edited = home_state.file_sha256(path) or ""
+        with self.assertRaises(cast_mod.CastError) as caught:
+            cast_mod.replace(self.workspace, self.store, self.changed("two"), edited)
+        self.assertIn("its digest differs", str(caught.exception))
+        self.assertEqual(home_state.file_sha256(path), edited)
+
+    def test_a_cast_that_moved_is_not_replaced(self):
+        self.replaced(self.workspace, "two")
+        with self.assertRaises(cast_mod.CastMoved):
+            cast_mod.replace(self.workspace, self.store, self.changed("three"), self.digests[cast_mod.FILE])
+        self.assertEqual(self.tier(self.workspace), "two")
+
+    def test_before_may_refuse(self):
+        """The seam a host's change is recorded through: it sees the new sha, and raising changes nothing."""
+        given: List[str] = []
+
+        def refuse(new_sha: str) -> None:
+            given.append(new_sha)
+            raise cast_mod.CastError("no")
+
+        with self.assertRaises(cast_mod.CastError):
+            cast_mod.replace(
+                self.workspace, self.store, self.changed("two"), self.digests[cast_mod.FILE], refuse
+            )
+        self.assertEqual(given, [cast_mod.sha_of(self.changed("two"))])
+        self.assertEqual(self.tier(self.workspace), "standard")
+
+    def test_a_cast_load_would_refuse_is_not_written(self):
+        bad = self.changed("two")
+        bad["stages"]["review"]["perspectives"][0]["source"] = "rule:no-such-rule"
+        before = home_state.file_sha256(cast_mod.cast_path(self.workspace))
+        given: List[str] = []
+        with self.assertRaises(cast_mod.CastError) as caught:
+            cast_mod.replace(self.workspace, self.store, bad, self.digests[cast_mod.FILE], given.append)
+        self.assertIn("rule:no-such-rule", str(caught.exception))
+        self.assertEqual(given, [])
+        self.assertEqual(home_state.file_sha256(cast_mod.cast_path(self.workspace)), before)
+        self.assertEqual(
+            home_state.cast_digests(self.store, self.workspace.workflow, cast_mod.FILE), (before,)
+        )
+
+    def test_sha_of_is_the_files_sha(self):
+        path = cast_mod.cast_path(self.workspace)
+        loaded = cast_mod.load(self.workspace, self.store)
+        self.assertEqual(cast_mod.sha_of(loaded), home_state.file_sha256(path))
+        new_sha = self.replaced(self.workspace, "段階")
+        self.assertEqual(new_sha, home_state.file_sha256(path))
+        self.assertEqual(cast_mod.sha_of(cast_mod.load(self.workspace, self.store)), new_sha)
+
+
+class TestTheCastLock(CliCase):
+    def test_a_lock_held_past_the_timeout_refuses(self):
+        """``start`` writes no cast and ``design`` replaces none: both exit 2, and no seat runs."""
+        store = home_state.open_store(self.project)
+        path = cast_mod.cast_path(self.workspace())
+        lock_path = store.cast_lock_path(self.workspace().workflow)
+        self.reply("architect", "# Plan\n")
+        with (
+            mock.patch.object(cast_mod, "LOCK_TIMEOUT", 0.2),
+            mock.patch.object(cast_mod, "LOCK_MAX_WAIT", 0.2),
+        ):
+            with ws.owned_lock(lock_path) as held:
+                self.assertTrue(held.acquired)
+                code, out, err = run_cli("start", "--request", self.request_file)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn(cast_mod.CAST_LOCKED, err)
+                self.assertFalse(os.path.lexists(path))
+                self.assertIsNone(home_state.workflow_digests(store, self.workspace().workflow))
+            self.start()
+            before = home_state.file_sha256(path)
+            with ws.owned_lock(lock_path) as held:
+                self.assertTrue(held.acquired)
+                self.assertIn(cast_mod.CAST_LOCKED, self.refused_untouched(2, "design"))
+            self.assertEqual(home_state.file_sha256(path), before)
+            self.assertEqual(run_cli("design")[0], 0)
+            self.assertNotEqual(home_state.file_sha256(path), before)
+
+
 class TestLoadRefusals(LoadCase):
     """T2-N6 and T2-N7: each refusal, with its named text."""
 
@@ -967,23 +1316,38 @@ class TestLoadRefusals(LoadCase):
         self.forge(lambda data: data["stages"]["questions"].update(role="conductor"))
         self.assertIn("not a launched role", self.refusal())
 
-    def test_a_source_other_than_default_in_each_stage(self):
-        """T2-N6, at the reader: every stage, both sources."""
+    def with_source(self, stage: str, source: Any) -> None:
+        self.forge(lambda data: data["stages"][stage]["perspectives"][0].update(source=source))
+
+    def test_load_refuses_an_unknown_source(self):
+        """T2-N6, at the reader: every stage."""
         for stage in cast_mod.STAGES:
-            for source in ("judge:pre", "host"):
+            for source in ("rule:other", "judge", None):
                 with self.subTest(stage=stage, source=source):
+                    self.with_source(stage, source)
+                    said = self.refusal()
+                    self.assertIn("a %s seat has source %r; a task cast runs only" % (stage, source), said)
+                    self.with_source(stage, "default")
+        for source in ("rule:high-risk-path", "judge:pre", "judge:post", "host"):
+            with self.subTest(accepted=source):
+                self.with_source("review", source)
+                loaded = cast_mod.load(self.workspace, self.store)
+                self.assertEqual(cast_mod.seats(loaded, "review")[0]["source"], source)
 
-                    def change(data, stage=stage, source=source):
-                        data["stages"][stage]["perspectives"][0]["source"] = source
-
-                    self.forge(change)
-                    self.assertIn("has source %r; T2 runs only default seats" % source, self.refusal())
-                    self.forge(
-                        lambda data, stage=stage: data["stages"][stage]["perspectives"][0].update(
-                            source="default"
-                        )
+    def test_load_refuses_n_other_than_one(self):
+        """No second run is made yet, so a cast that asks for one is not run as if it were."""
+        for stage in cast_mod.STAGES:
+            for count in (0, 2, "1", True, None):
+                with self.subTest(stage=stage, count=count):
+                    self.forge(lambda data, s=stage, n=count: data["stages"][s]["redundancy"].update(n=n))
+                    self.assertIn(
+                        "stage %s has redundancy n %r; only 1 is run" % (stage, count), self.refusal()
                     )
-        self.assertEqual(cast_mod.ACCEPTED_SOURCES, ("default",))
+                    self.forge(lambda data, s=stage: data["stages"][s]["redundancy"].update(n=1))
+        self.forge(lambda data: data["stages"]["design"]["redundancy"].update(wanted=2))
+        self.assertEqual(
+            cast_mod.load(self.workspace, self.store)["stages"]["design"]["redundancy"]["wanted"], 2
+        )
 
     def test_the_bytes_checked_are_the_bytes_read(self):
         """F2: a file swapped after its digest is checked is not what is parsed."""
@@ -1055,7 +1419,7 @@ class TestLoadRefusals(LoadCase):
 
 
 class TestAForgedSourceRunsNothing(CliCase):
-    """T2-N6 (F26), at the stages: a cast naming a non-default seat refuses the stage, and no seat runs."""
+    """T2-N6 (F26), at the stages: a seat of an unknown source refuses the stage, and no seat runs."""
 
     #: Each stage's own commands: what would run the forged seat.
     STAGE_COMMANDS: ClassVar[Dict[str, Tuple[Tuple[str, ...], ...]]] = {
@@ -1085,7 +1449,7 @@ class TestAForgedSourceRunsNothing(CliCase):
         ws.write_json(store.workflow_path(workspace.workflow), record)
 
     def test_each_stage_command_refuses(self):
-        """T2-N6 in each stage: ``judge:pre`` and ``host`` each refuse the stage's commands; nothing runs."""
+        """T2-N6 in each stage: a source no cast may hold refuses the stage's commands; nothing runs."""
         self.reply("architect", "# Plan\n")
         self.start()
         path = cast_mod.cast_path(self.workspace())
@@ -1095,12 +1459,12 @@ class TestAForgedSourceRunsNothing(CliCase):
         recorded = ws.read_json(store.workflow_path(self.workspace().workflow), {})
         self.assertEqual(sorted(self.STAGE_COMMANDS), sorted(cast_mod.STAGES))
         for stage, commands in self.STAGE_COMMANDS.items():
-            for source in ("judge:pre", "host"):
+            for source in ("judge", "rule:other"):
                 self.forge(stage, source)
                 for argv in (*commands, *self.READERS):
                     with self.subTest(stage=stage, source=source, argv=argv), mock_writing():
                         err = self.refused_untouched(2, *argv)
-                        self.assertIn("T2 runs only default seats", err)
+                        self.assertIn("a task cast runs only default, ", err)
                 with open(path, "wb") as handle:
                     handle.write(pristine)
                 ws.write_json(store.workflow_path(self.workspace().workflow), recorded)
@@ -1153,6 +1517,10 @@ STAGE_MODULES = (
     "stages_build.py",
     "stages_review.py",
     "status.py",
+    "casting.py",
+    "cast_points.py",
+    "cost_estimate.py",
+    "run_log.py",
     "review_scope.py",
     "fix_check.py",
 )

@@ -46,19 +46,23 @@ FIX_KEEP_REJECTED = "fix.keep_rejected_content"
 #: leaves out (T5): a branch that set either could hide a caller it broke.
 SCOPE_MAX_CHARS = "review.scope.max_chars"
 SCOPE_EXCLUDE = "review.scope.exclude"
-#: The T4 and T5 keys, each taken from the global config alone.
+#: What one issue may cost (T6): a branch that lowered it would cut the seats that review it.
+BUDGET_ISSUE_USD = "budget.issue_usd"
+#: The T4, T5 and T6 keys, each taken from the global config alone.
 GLOBAL_ONLY_KEYS = (
     PROVIDERS_FALLBACK_ALLOW,
     PROVIDERS_PREFLIGHT,
     FIX_KEEP_REJECTED,
     SCOPE_MAX_CHARS,
     SCOPE_EXCLUDE,
+    BUDGET_ISSUE_USD,
 )
 #: The blocks holding them: a project one that is not a mapping is left out whole, as :data:`TESTS` is.
 PROVIDERS = "providers"
 FIX = "fix"
 SCOPE = "review.scope"
-GLOBAL_ONLY_BLOCKS = (PROVIDERS, FIX, SCOPE)
+BUDGET = "budget"
+GLOBAL_ONLY_BLOCKS = (PROVIDERS, FIX, SCOPE, BUDGET)
 #: The blocks that hold one of those beside keys of the project's own. A project one that is not a
 #: mapping is left out whole too: ``review: []`` would drop the global ``review.scope`` as
 #: ``review.scope: []`` would.
