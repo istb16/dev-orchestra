@@ -55,6 +55,8 @@ MEANINGS: Dict[str, str] = {
     "EXIT_ACCEPT_GATE": "accept gate",
     "EXIT_HOST_STEP": "host step",
     "EXIT_TEST_INFRA": "test infrastructure",
+    # T6: under ``gates.level: A``.
+    "EXIT_CAST_INFEASIBLE": "do not fit",
 }
 
 STAGE_HEADER = "| Command | Exits | Your next step |"
@@ -96,8 +98,10 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "intervene": {0, 2},
     "report metrics": {0, 2, 10},
     "doctor": {0, 1},
-    # T4: a stage's stop as the stage gives it, and drive's own 11-14.
-    "drive": {0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14},
+    # T6: the host's change of the cast; nothing of it runs a seat.
+    "cast set": {0, 2, 10},
+    # T4: a stage's stop as the stage gives it, and drive's own 11-15.
+    "drive": {0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14, 15},
     "drive status": {0, 2},
     # T5: a range and a sweep end as a review does; only ``release check`` gives 9.
     "review range": {0, 1, 2, 3, 10},

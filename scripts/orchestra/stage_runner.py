@@ -78,6 +78,7 @@ from . import protected as protected_mod
 from . import roles as roles_mod
 from . import workspace as ws
 from .config import LoadedConfig
+from .console import plain
 from .execution import ExecOutcome
 from .providers import (
     MODE_IMPLEMENT,
@@ -360,6 +361,82 @@ def finish(
         max(measured - suspended, 0.0),
         suspended,
     )
+
+
+class JudgeRun(NamedTuple):
+    """What :func:`run_judge` made of the casting judge's run: one of the two is set."""
+
+    #: What ``read`` returned, or None.
+    answer: Any
+    #: Why there is no answer, or "".
+    error: str
+
+
+def run_judge(
+    workspace: ws.Workspace,
+    loaded: LoadedConfig,
+    store: home_state.Store,
+    seat: Mapping[str, Any],
+    prompt: str,
+    cwd: str,
+    timeout: int,
+    detail: Dict[str, Any],
+    read: Callable[[str], Any],
+    *,
+    cast: Mapping[str, Any],
+) -> JudgeRun:
+    """Run the casting judge once in ``cwd`` and record it: no retry, no other vendor.
+
+    ``read`` turns its reply into a NamedTuple, whose fields the event keeps,
+    or raises ``ValueError``: a reply nobody can read is a failed run. The
+    run is charged as a stage's is (:func:`finish`), under the
+    ``pipeline.JUDGE_EVENT`` account.
+    """
+    row = roles_mod.role(cast_mod.JUDGE_ROLE)
+    name = str(seat.get("provider") or "")
+    token = _book(workspace, loaded).begin(pipeline.JUDGE_EVENT, dict(detail, provider=name), timeout)
+    marker = (pipeline.JUDGE_EVENT, workspace.workflow, workspace.root, workspace.container)
+    try:
+        with home_state.holding_live(store, *marker):
+            result = get_provider(name).run(
+                prompts.with_preamble(row.name, prompt),
+                row.mode,
+                cwd,
+                seat.get("model"),
+                timeout=timeout,
+                options=seat.get("options") or None,
+                role=row.name,
+            )
+    except (ModelResolutionError, UnknownProviderError) as exc:
+        result = _missing(str(exc))
+    answer, error = None, ""
+    if result.ok:
+        try:
+            answer = read(result.stdout or "")
+        except ValueError as exc:
+            error = str(exc)
+    else:
+        # A CLI's own words, printed later from the cast and the event.
+        error = plain(fallback_mod.error_of(result.stderr, result.stdout, result.exit_code))
+    usage = result.usage.to_dict() if result.usage is not None else {}
+    if result.invoked:
+        _charge(workspace, loaded, pipeline.JUDGE_EVENT, usage, name)
+    fields: Dict[str, Any] = {
+        "provider": name,
+        "model": result.resolved.display if result.resolved else "",
+        "role": row.name,
+        "duration_seconds": round(result.duration, 2),
+        "invoked": result.invoked,
+        "usage": usage,
+        "cast_sha256": cast_mod.sha_of(cast),
+        **detail,
+        **(answer._asdict() if answer is not None else {"error": error}),
+    }
+    suspended = float(result.suspended or 0.0)
+    charged = max(float(result.duration) - suspended, 0.0)
+    status = "ok" if answer is not None else "failed"
+    _record(workspace, loaded, pipeline.JUDGE_EVENT, status, fields, token, charged, suspended)
+    return JudgeRun(answer, error)
 
 
 def finish_reviews(

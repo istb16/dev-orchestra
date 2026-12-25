@@ -137,8 +137,9 @@ KEY_ARGS: Dict[str, Tuple[str, ...]] = {
     "release defer": ("ids",),
 }
 
-#: The classes that write ``next.json`` at ``conclude``.
-WRITES_NEXT = (GENESIS, MUTATING, GATE, OVERRIDE)
+#: The classes that write ``next.json`` at ``conclude``. An override changes who runs, not what runs
+#: next: the step proposed before it still is.
+WRITES_NEXT = (GENESIS, MUTATING, GATE)
 
 # The kinds of design 7.3.
 OFF_PATH = "off-path-command"

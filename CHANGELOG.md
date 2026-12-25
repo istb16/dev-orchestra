@@ -145,6 +145,17 @@ authors can find it.
   and did not happen is named at both approvals. `cast.json` now changes after
   `start`, by the CLI only; an edit by hand is refused as before. A workflow
   started before this keeps its cast.
+- **2.0 asks a casting judge, and lets the host change the cast** (#466).
+  `design` asks a light model, before the architect and again on the plan, how
+  risky the change is and which optional reviewers to add. It only adds; when
+  it fails, the rules' cast is used. `roles.judge_cast` names another seat, and
+  `budgets.cast_judge` (default 8, global only) limits its runs. `cast set
+  --reason` adds or removes a reviewer, changes a model, sets the ceiling, or
+  goes on with a cast that does not fit; each change is logged in
+  `cast-log.jsonl`, and later points keep it. With the new `gates.level: A`
+  (default `C`, global only) `drive` stops at a cast that does not fit, with
+  exit 15. `report metrics` counts these changes and shows how often each
+  perspective's findings were kept.
 - **2.0 keeps several tasks as one Project** (#467). `project save --file F`
   creates a Project from one file (its goal, its scope and its tasks with what
   each depends on) or replaces the definition, `task confirm --note` records

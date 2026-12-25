@@ -48,6 +48,10 @@ SCOPE_MAX_CHARS = "review.scope.max_chars"
 SCOPE_EXCLUDE = "review.scope.exclude"
 #: What one issue may cost (T6): a branch that lowered it would cut the seats that review it.
 BUDGET_ISSUE_USD = "budget.issue_usd"
+#: How often the casting judge may run, and whether an infeasible cast stops
+#: ``drive`` (T6): a branch could switch either off.
+BUDGET_CAST_JUDGE = "budgets.cast_judge"
+GATES_LEVEL = "gates.level"
 #: The T4, T5 and T6 keys, each taken from the global config alone.
 GLOBAL_ONLY_KEYS = (
     PROVIDERS_FALLBACK_ALLOW,
@@ -56,18 +60,22 @@ GLOBAL_ONLY_KEYS = (
     SCOPE_MAX_CHARS,
     SCOPE_EXCLUDE,
     BUDGET_ISSUE_USD,
+    BUDGET_CAST_JUDGE,
+    GATES_LEVEL,
 )
 #: The blocks holding them: a project one that is not a mapping is left out whole, as :data:`TESTS` is.
 PROVIDERS = "providers"
 FIX = "fix"
 SCOPE = "review.scope"
 BUDGET = "budget"
-GLOBAL_ONLY_BLOCKS = (PROVIDERS, FIX, SCOPE, BUDGET)
+GATES = "gates"
+GLOBAL_ONLY_BLOCKS = (PROVIDERS, FIX, SCOPE, BUDGET, GATES)
 #: The blocks that hold one of those beside keys of the project's own. A project one that is not a
 #: mapping is left out whole too: ``review: []`` would drop the global ``review.scope`` as
 #: ``review.scope: []`` would.
 REVIEW = "review"
-PARENT_BLOCKS = (REVIEW,)
+BUDGETS = "budgets"
+PARENT_BLOCKS = (REVIEW, BUDGETS)
 
 
 def setting_at(layer: Dict[str, Any], dotted: str) -> Any:

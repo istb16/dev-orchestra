@@ -62,6 +62,7 @@ from .config_common import (  # noqa: F401 - re-exported
     default_config,
     design_review_mode,
     finish_layer,
+    gate_level_of,
     implementation_settings_of,
     is_usd,
     is_valid_reviewer_id,
@@ -823,6 +824,10 @@ class LoadedConfig:
         block = self.global_layer.get("budget")
         value = block.get("issue_usd") if isinstance(block, dict) else None
         return issue_usd_of(self.global_layer), "global" if is_usd(value) else "default"
+
+    def gate_level(self) -> str:
+        """``gates.level`` (``A``, ``B`` or ``C``), never the project's."""
+        return gate_level_of(self.global_layer)
 
     def risk_judge_mode(self) -> str:
         """``optimization.risk_judge``: ``rules`` or ``record``.

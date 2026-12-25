@@ -38,6 +38,7 @@ from orchestra import (
 )
 from orchestra import config as config_mod
 from orchestra import jobs as jobs_mod
+from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
 from orchestra.config_policy import global_only_write, project_ignored, project_ignored_warnings
 from orchestra.providers.base import Detection
@@ -391,6 +392,10 @@ class TestResolution(CastCase):
         for stage, castable in cast_mod.CASTABLE.items():
             seated = {seat["name"] for seat in cast["stages"][stage]["perspectives"]}
             self.assertEqual(set(cast["bench"][stage]), set(castable) - seated)
+        # Beside them the casting judge's seat, on the architect's provider.
+        self.assertEqual(set(cast["bench"]), {"judge", *cast_mod.CASTABLE})
+        architect = cast["stages"]["design"]["perspectives"][0]
+        self.assertEqual(cast_mod.judge_seat(cast)["provider"], architect["provider"])
 
     def test_a_bench_seat_on_a_vendor_not_allowed_is_left_out(self):
         """The security seat's vendor is away: it may not move to one the allowlist leaves out."""
@@ -793,6 +798,32 @@ class TestGlobalOnlyKeys(CliCase):
             json.loads(out)["casting"]["ceiling"],
             {"issue_usd": 30.0, "limit_usd": 21.0, "source": "global"},
         )
+
+    def test_a_project_gate_level_and_judge_budget_are_ignored(self):
+        """T6: a repository must not lower where ``drive`` stops, or turn the casting judge off."""
+        project_file = os.path.join(self.project, ".dev-orchestra.yaml")
+        self.configure(gates={"level": "A"}, budgets={"cast_judge": 5})
+        cases: Tuple[Tuple[Dict[str, Any], str], ...] = (
+            ({"gates": {"level": "C"}}, "gates.level"),
+            ({"gates": []}, "gates"),
+            ({"budgets": {"cast_judge": 0}}, "budgets.cast_judge"),
+        )
+        for block, key in cases:
+            with self.subTest(project=block):
+                config_mod.write_config_file(project_file, block, "project")
+                loaded = config_mod.load(self.project, validate_result=False)
+                self.assertEqual(loaded.gate_level(), "A")
+                self.assertEqual(ledger_mod.budget_settings(loaded.data)["cast_judge"], 5)
+                self.assertIn(key, [entry.key for entry in project_ignored(loaded)])
+                warnings = project_ignored_warnings(loaded)
+                self.assertTrue(any(line.startswith(key + ":") for line in warnings), warnings)
+        # The control: the global file's own values are read, and a level nobody defined is refused.
+        self.configure()
+        self.assertEqual(config_mod.load(self.project, validate_result=False).gate_level(), "C")
+        self.configure(gates={"level": "D"})
+        with self.assertRaises(config_mod.ConfigError) as caught:
+            config_mod.load(self.project)
+        self.assertIn("gates.level", str(caught.exception))
 
     #: The global ``review`` the project files below meet.
     REVIEW: ClassVar[Dict[str, Any]] = {
@@ -1519,8 +1550,11 @@ STAGE_MODULES = (
     "status.py",
     "casting.py",
     "cast_points.py",
+    "cast_judge.py",
+    "cast_cmd.py",
     "cost_estimate.py",
     "run_log.py",
+    "perspective_stats.py",
     "review_scope.py",
     "fix_check.py",
 )

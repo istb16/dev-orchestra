@@ -71,6 +71,7 @@ TABLE: Tuple[Stage, ...] = (
     Stage("fix check", None, "fix_check", "fix_checker", "fix_check"),
     Stage("accept", "accept", None, None, "workflow_acceptance"),
     Stage("stop clear", "stop_clear", None, None, None),
+    Stage("cast set", "cast_set", None, None, None),
 )
 
 #: The stages that are no command of the parser: ``unit`` is run only by a stage
@@ -89,6 +90,10 @@ CAST_ROLES: Mapping[str, str] = MappingProxyType(
 CAST_EVENTS: Mapping[str, str] = MappingProxyType(
     {s.cast: s.event for s in TABLE if s.cast is not None and s.event is not None}
 )
+
+#: The run-log stage of a casting judge's run (``cast_judge``), which sits in no cast stage: it is made
+#: inside ``design``, and is the key of its budget and its live marker too.
+JUDGE_EVENT = "cast_judge"
 
 #: The kind of a cast that names none: one task, from ``start`` to ``accept``.
 TASK = "task"
@@ -142,11 +147,12 @@ EXIT_NOT_READY = 9
 
 #: ``drive``'s own stops, which no stage gives (``commands`` and ``drive`` alias them); 8 stays
 #: reserved. Triage the findings; the accept gate; a step for the host; a test-infrastructure file
-#: changed since the last test.
+#: changed since the last test; a cast whose required seats do not fit the budget (``gates.level: A``).
 EXIT_TRIAGE = 11
 EXIT_ACCEPT_GATE = 12
 EXIT_HOST_STEP = 13
 EXIT_TEST_INFRA = 14
+EXIT_CAST_INFEASIBLE = 15
 
 
 def by_command(command: str) -> Stage:

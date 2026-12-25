@@ -82,28 +82,32 @@ The smoke check runs one probe per (provider, role) and checks each capability. 
 ### 3.1 The proposal (`cast.json`, one per task workflow)
 
 Per stage it lists:
-- `perspectives[]`, each with `provider`, `model`, `count`, `required` (bool) and `source` (`rule:<id>`, `judge:pre`, `judge:post`, `default` or `host`);
-- `redundancy` (`n`, the reason, and how the winner is picked);
+- `perspectives[]`, each with `provider`, `model`, `count`, `required` (bool) and `source` (`rule:<id>`, `judge:pre`, `judge:post`, `default` or `host`; `sources` lists them all when more than one asked for the seat);
+- `redundancy` (`n`, the `wanted` number, the reason, how the winner is picked, and the `units` it is wanted for);
 - `fallback[]` per seat, drawn from the allowlist (8.1);
-- `est_cost`.
+- `est_cost`, and `est_basis`: whether it comes from past runs or from the built-in table.
 
 At the top it has:
 - `judge_points`: the `pre` and `post` records (3.2);
-- `ceiling`, `est_total`, the `cuts[]` made to fit the ceiling, and `status` (`ok | infeasible`, 3.3).
+- `ceiling`, `est_total`, the `cuts[]` made to fit the ceiling, and `status` (`ok | infeasible`, 3.3);
+- `mandatory_est`: what an infeasible cast costs after every cut; `infeasible_ack`: the host's word to go on with it; `over_ceiling`: when spending passed the ceiling (3.3);
+- `bench`: the casting judge's seat and every seat that may still be added, resolved at `start`, so that no later change brings in a new vendor;
+- `host[]`: the host's own changes (3.2), applied again at each point;
+- `gaps[]`: each security review a high-risk path needed and did not get. A gap is shown and refuses nothing.
 
 ### 3.2 Who decides
 
-1. **Rules (deterministic, run first).** They port 1.x's path patterns (`high_risk_paths`, `security_paths`, `architecture_paths`), the size and directory tests, the docs-only test, the `light`-tier rule and the units rules. A rule that fires adds a perspective marked `required`.
-2. **The cast judge** (a cheap model) takes over and widens the work of 1.x's `risk_judge` and `units_judge`. It runs at two points and does not see the rules' output:
+1. **Rules (deterministic, run first).** They port 1.x's path patterns (`high_risk_paths`, `security_paths`, `architecture_paths`), the size and directory tests, the docs-only test, the `light`-tier rule and the units rules. Only a match on `high_risk_paths` marks `security` as `required`; a match on the broad lists adds an optional seat. A project file can only widen the lists. The high-risk rule is asked again on each review round's diff, and at `accept`, where a missing security review is shown as a gap.
+2. **The cast judge** (a cheap model) takes over and widens the work of 1.x's `risk_judge` and `units_judge`. It runs at two points, both inside `design`, and does not see the rules' output. When the plan was changed since, `design approve` applies the rules again, without the judge:
 
    | Point | Reads | Decides |
    | --- | --- | --- |
    | `pre` (before design) | the request and `decisions.md` | the design and design-review casts, and design redundancy |
    | `post` (after the plan is written) | the request, `decisions.md` and the plan | the implement, review and fix casts, implementation redundancy, and the `risk` that may veto bar condition 3 (6.2) |
 
-   It answers in JSON: `risk`, a perspective per stage, and the parts that are hard or risky. **Its answer is acted on, but it can only add** perspectives or redundancy. It can never remove what a rule required. If it fails, the rules' cast is used, with a note and `status: failed` at that point.
+   It answers in JSON: `risk`, up to two perspectives for each review stage, and which of the plan's units are risky. The architect alone writes the split into units. **Its answer is acted on, but it can only add** perspectives or redundancy. It can never remove what a rule required. If it fails, the rules' cast is used, with a note and `status: failed` at that point.
 3. **The CLI** merges the two, applies the ceiling (3.3) and writes `cast.json`.
-4. **Host override:** `cast set --stage review --add security --reason "<text>"` (also `--remove`, `--model`, `--count`, `--redundancy`, `--ceiling`).
+4. **Host override:** `cast set --stage review --add security --reason "<text>"` (also `--remove`, `--model`, `--ceiling`, and `--proceed` for an infeasible cast; `--redundancy` comes with T9).
    - It is refused without `--reason`.
    - Every override is appended to `cast-log.jsonl` with the before and after state.
    - Removing a `required` perspective also needs `--force-required` and counts as an intervention (7.3).
@@ -112,20 +116,20 @@ Trade-off: the judge acts but can only add, versus 1.x's record-only judge. A re
 
 ### 3.3 Cost ceiling
 
-- `budget.issue_usd` defaults to 1.5 × baseline, where `baseline_usd` is 4.3. Both can be configured.
-- Cost per run is estimated from the ledger's history as the median cost per (stage, provider, model). Without history, a built-in table is used and the result is marked as an estimate.
+- `budget.issue_usd` defaults to $20 and is read from the global config only. The target, 1.5 × the 1.6.0 baseline of $4.3 ($6.45), is reported and limits nothing; the baseline cannot be configured.
+- Cost per run is estimated from the ledger's history as the median cost per (stage, provider, model). Without history, a built-in table is used and the result is marked as an estimate. A run whose CLI reports no price is charged the claude median of its stage, also as an estimate.
 - The proposal must fit within **70% of the ceiling**. That leaves 30% for fix rounds and fallbacks.
 - When it does not fit, cuts are made in this order, and each cut is recorded:
   1. implementation redundancy;
   2. design redundancy;
-  3. perspectives that are not `required`, lowest priority first (performance, refactoring, docs, architecture);
-  4. downgrading seats to the light model, except the `correctness` seat named below.
+  3. perspectives that are not `required`, lowest priority first (performance, refactoring, docs, architecture, data, tests, security);
+  4. downgrading seats to the light model, except the `correctness` seat named below: reviewers first, then the implementer and the fixer, but only on a small plan the judge did not mark risky. Never the architect.
 - **Never cut:** one `correctness` seat from a different vendor than the implementer's, `callers` on code review, the fix check, and any `required` perspective.
 - **Infeasible.** If every allowed cut is made and the never-cut set still exceeds 70%, the CLI writes `status: infeasible` with `mandatory_est` and keeps the mandatory cast. Coverage is never traded away. The proposal is not silently trimmed.
   - At level A, `drive` stops (`cast-infeasible`) for the host to raise the ceiling with `cast set --ceiling --reason`, or to proceed with a recorded reason.
   - At levels B and C, the run proceeds.
   - Either way, the state is shown at acceptance and counted in cost reports.
-- If spending passes the ceiling during a run, the run does not stop. It records `over_ceiling`, and the next stage's cast is cut in the same order. The release sweep has its own per-release budget and is not charged to issues.
+- The proposal is held to 70% of the ceiling, and spending to all of it. If spending passes the ceiling during a run, the run does not stop. It records `over_ceiling`, and the next stage's cast is cut in the same order. The release sweep has its own per-release budget and is not charged to issues.
 
 ### 3.4 Redundancy
 
@@ -228,7 +232,7 @@ A finding is named by its chunk and its id there: `c01/F3`, or `x/F1` for the cr
 ### 4.5 Test-gap noise (lesson 7)
 
 - **Findings must be concrete.** A `tests` finding must name an input and the wrong result that today's code gives untested. Without both, the parser forces it to `low`, outside the blocking set.
-- **Acceptance rate is fed back.** The accepted/rejected ratio per perspective and per model is kept in `perspective-stats.json` (from the 1.x scorecard). The cast judge sees it. The rules drop a non-required perspective whose acceptance rate stays below 20% over at least 10 findings.
+- **Acceptance rate is fed back.** The accepted/rejected ratio per perspective and per model is kept in `perspective-stats.json` (from the 1.x scorecard). The cast judge sees the rates over the newest task workflows; `report metrics` shows those of the tasks it is asked for. Dropping a non-required perspective whose rate stays below 20% over at least 10 findings is deferred until there is data to set the threshold from.
 
 ### 4.6 Triage itself
 
@@ -307,7 +311,7 @@ Every change is made under one lock per Project; a busy lock is refused (exit 2)
 | Gate | A | B | C (default) |
 | --- | --- | --- | --- |
 | Task split (Project): `task confirm` | human | human | human |
-| Cast proposal | human sees and confirms | recorded, not asked | recorded, not asked |
+| Cast proposal | human sees and confirms (until T8, only a cast that does not fit: `cast-infeasible`, 3.3) | recorded, not asked | recorded, not asked |
 | Design questions (grill) | human | human | human |
 | Design approval | human | human | **delegated if the bar clears**, else human |
 | Triage before fix | human confirms | conductor | conductor |

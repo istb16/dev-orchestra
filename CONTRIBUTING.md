@@ -370,6 +370,8 @@ keeps where is under "1.x only" below.
 | Projects: the definition and its checks, the records and task states, the commands, what `project show` says, starting a task, accepting or rejecting one and whether it is merged, what it cost against its budget, whether an accepted change is in a commit, what a guarded run and a gate let pass for the tasks beside them | `project_file.py`, `project_store.py`, `project_commands.py`, `project_view.py`, `project_start.py`, `project_accept.py`, `project_merged.py`, `project_cost.py`, `containment.py`, `peers.py`; the decision digests and the worktree registry in `home_state.py` |
 | The stages and review perspectives of each kind of workflow | `pipeline.py` (`KIND_STAGES`), read by `cast.py` |
 | What a task's cast becomes after `start`: the rules, the order of the cuts, the ceiling | `casting.py` (pure); when it is asked and re-pinned, in `cast_points.py`; the one way to replace `cast.json`, `cast.replace` |
+| The casting judge: its prompt, how its answer is read, what a failure leaves | `cast_judge.py`; the counts it is told, in `perspective_stats.py` |
+| The host's changes of a cast (`cast set`): what is refused, what is recorded first | `cast_cmd.py` |
 | What a run is expected to cost, and what a task has spent | `cost_estimate.py` (the built-in table, the medians); each seat's past runs, in `run_log.py` |
 
 `review.py` re-exports the public names of the `review_*` modules, so

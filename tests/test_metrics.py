@@ -24,7 +24,7 @@ from helpers import TEST_WORKFLOW, CliCase, IsolatedCase, has_git, run_cli
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import cast as cast_mod
-from orchestra import config_common, home_state, metrics, review_consolidation
+from orchestra import config_common, home_state, metrics, review_consolidation, run_log
 from orchestra import scorecard as scorecard_mod
 from orchestra import tasks as tasks_mod
 from orchestra import workflow as workflow_mod
@@ -289,6 +289,21 @@ class TestTheWindowAndMain(MetricsCase):
         self.assertAlmostEqual(task["cost_usd"], 3.0)
         self.assertEqual(task["runs"], 2)
         self.assertEqual([run["stage"] for run in task["after_merge"]], ["review_fixer"])
+
+    def test_a_judge_run_before_the_plan_is_in_the_cost(self):
+        """T6: the ``pre`` run opens the window, so it is the issue's cost and not the questions'."""
+        self.workflow(
+            "wf-a",
+            events=[
+                run_event("architect_questions", stamp(1), 0.4),
+                dict(run_event("cast_judge", stamp(2), 0.1), point="pre"),
+                run_event("architect", stamp(3), 1.0),
+            ],
+        )
+        task = self.task()
+        self.assertAlmostEqual(task["pre_design_usd"], 0.4)
+        self.assertAlmostEqual(task["cost_usd"], 1.1)
+        self.assertEqual(task["runs"], 2)
 
     def test_p12j_main_falls_back_in_order(self):
         root = self.project
@@ -1039,6 +1054,7 @@ TOP_KEYS = [
     "cost_per_issue",
     "real_bugs",
     "perspectives",
+    "kept_rates",
     "overrides",
     "chain",
 ]
@@ -1092,10 +1108,24 @@ class TestTheCommand(CliCase):
         self.assertEqual(list(data), TOP_KEYS)
         self.assertEqual(list(data["tasks"][0]), TASK_KEYS)
         self.assertEqual(data["targets"]["cost_per_issue_usd"], 6.45)
-        self.assertEqual(data["overrides"], {"cast_set": None})
+        self.assertEqual(data["overrides"], {"cast_set": {"total": 0, "forced": 0, "by_action": {}}})
         self.assertEqual(data["real_bugs"]["status"], "not-measured")
         self.assertEqual(data["tasks"][0]["interventions"]["total"], 0)
         self.assertIs(data["tasks"][0]["interventions_verified"], True)
+
+    def test_the_hosts_cast_changes_are_counted(self):
+        self.start()
+        for argv in (
+            ("--stage", "review", "--add", "docs"),
+            ("--stage", "review", "--add", "data"),
+            ("--stage", "review", "--remove", "callers", "--force-required"),
+        ):
+            code, out, err = run_cli("cast", "set", *argv, "--reason", "This change needs it.")
+            self.assertEqual(code, 0, out + err)
+        expected = {"total": 3, "forced": 1, "by_action": {"add": 2, "remove": 1}}
+        self.assertEqual(self.metrics_json()["overrides"], {"cast_set": expected})
+        out = run_cli("report", "metrics")[1]
+        self.assertIn("Casts changed by the host: 3 (add 2, remove 1); 1 forced", out)
 
     def test_p13_real_bugs_are_read_from_a_sweep(self):
         self.start()
@@ -1328,16 +1358,16 @@ class TestPerspectiveStats(CliCase):
 
 class TestRekeying(unittest.TestCase):
     def test_a_perspective_id_is_its_perspective(self):
-        self.assertEqual(metrics.perspective_of("claude-correctness"), "correctness")
-        self.assertEqual(metrics.perspective_of("my-provider-architecture"), "architecture")
-        self.assertEqual(metrics.perspective_of("codex-tests"), "tests")
-        self.assertEqual(metrics.perspective_of("x"), "x")
-        self.assertEqual(metrics.perspective_of(None), "?")
+        self.assertEqual(run_log.perspective_of("claude-correctness"), "correctness")
+        self.assertEqual(run_log.perspective_of("my-provider-architecture"), "architecture")
+        self.assertEqual(run_log.perspective_of("codex-tests"), "tests")
+        self.assertEqual(run_log.perspective_of("x"), "x")
+        self.assertEqual(run_log.perspective_of(None), "?")
 
     def test_a_finding_reported_by_two_seats_of_one_perspective_is_reported_once(self):
         both = ["claude-correctness", "codex-correctness"]
         item = {"rounds": [{"findings": [{"reported_by": list(both)}]}]}
-        self.assertEqual(metrics.rekeyed(item)["rounds"][0]["findings"][0]["reported_by"], ["correctness"])
+        self.assertEqual(run_log.rekeyed(item)["rounds"][0]["findings"][0]["reported_by"], ["correctness"])
         self.assertEqual(item["rounds"][0]["findings"][0]["reported_by"], both)
 
 

@@ -39,7 +39,6 @@ can write.
 
 from __future__ import annotations
 
-import copy
 import json
 import os
 from datetime import timezone
@@ -50,9 +49,9 @@ from . import (
     home_state,
     interventions,
     ledger,
+    perspective_stats,
     pipeline,
     records,
-    review_consolidation,
     review_tests,
     scorecard_render,
     sweep_file,
@@ -62,7 +61,7 @@ from . import status as status_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out, plain
-from .run_log import perspective_of, runs_of
+from .run_log import runs_of, scorecard_inputs
 from .tasks import Member, by_task, is_accepted, is_task, members
 
 SCHEMA = 1
@@ -559,14 +558,15 @@ def _ledger_cost(member: Member) -> float:
 def cost_window(group: Sequence[Member], merged_at_stamp: Optional[str]) -> Dict[str, Any]:
     """What the task's runs cost from its first design run to ``merged_at``, both ends counted.
 
-    Runs before the first design run are ``pre_design``; runs after
+    The casting judge ``design`` asks before the architect is part of that
+    run. Runs before the first design run are ``pre_design``; runs after
     ``merged_at`` are listed in ``after_merge``. A task not merged counts
     every run from its first design run on. A task with no design run to start
     from (none invoked, or none with a readable ``at``) has no window: it is
     labelled :data:`NO_DESIGN_RUN`, never ``complete`` at $0.
     """
     runs = [run for member in group for run in runs_of(member)]
-    designs = [ws.epoch_of(run["at"]) for run in runs if run["stage"] == DESIGN_STAGE]
+    designs = [ws.epoch_of(run["at"]) for run in runs if run["stage"] in (DESIGN_STAGE, pipeline.JUDGE_EVENT)]
     first = min((at for at in designs if at is not None), default=None)
     end = ws.epoch_of(merged_at_stamp) if merged_at_stamp else None
     counted: List[Dict[str, Any]] = []
@@ -673,69 +673,35 @@ def chain_section(group: Sequence[Member], found: Dict[str, Dict[str, Any]]) -> 
 # --------------------------------------------------------------------------- the scorecard, by perspective
 
 
-def rekeyed(item: Dict[str, Any]) -> Dict[str, Any]:
-    """A scorecard input with every reviewer id re-keyed by :func:`perspective_of`: a copy."""
-    item = copy.deepcopy(item)
-    for event in item.get("events") or []:
-        if not isinstance(event, dict):
-            continue
-        for run in event.get("reviewers") or []:
-            if isinstance(run, dict) and "id" in run:
-                run["id"] = perspective_of(run["id"])
-        plan = event.get("optimization")
-        if isinstance(plan, dict):
-            for record in plan.get("conditional") or []:
-                if isinstance(record, dict) and record.get("id"):
-                    record["id"] = perspective_of(record["id"])
-    for report in item.get("rounds") or []:
-        if not isinstance(report, dict):
-            continue
-        for finding in report.get("findings") or []:
-            if isinstance(finding, dict) and isinstance(finding.get("reported_by"), list):
-                names: List[str] = []
-                for name in finding["reported_by"]:
-                    key = perspective_of(name)
-                    if key not in names:
-                        names.append(key)
-                finding["reported_by"] = names
-    return item
-
-
-def _finished(event: Dict[str, Any]) -> Dict[str, Any]:
-    """A review round's event as the scorecard reads it: a round whose seats all ran is finished.
-
-    2.0 records a round where every seat failed as ``failed``
-    (``stage_runner.finish_reviews``); 1.x recorded it ``ok``, and the
-    scorecard counts such a round as one no reviewer reviewed -- paid for,
-    with nothing to read. Its seats' entries say it ran.
-    """
-    if event.get("status") == "failed" and any(isinstance(run, dict) for run in event.get("reviewers") or []):
-        return dict(event, status="ok")
-    return event
-
-
-def scorecard_inputs(group: Sequence[Member]) -> List[Dict[str, Any]]:
-    """One input per workflow and stage, as 1.x's ``cli_state._scorecard_inputs`` built them, re-keyed."""
-    inputs: List[Dict[str, Any]] = []
-    for member in group:
-        events = [_finished(event) for event in member.state.get("events") or [] if isinstance(event, dict)]
-        for stage, scope, event_stage in (
-            ("code", member.workspace, pipeline.CAST_EVENTS["review"]),
-            ("design", member.workspace.design_review(), pipeline.CAST_EVENTS["design_review"]),
-        ):
-            item = {
-                "workflow": member.workflow,
-                "stage": stage,
-                "events": [event for event in events if event.get("stage") == event_stage],
-                "rounds": review_consolidation.recorded_rounds(scope),
-            }
-            inputs.append(rekeyed(item))
-    return inputs
-
-
 def perspectives(group: Sequence[Member]) -> Dict[str, Any]:
     """The reviewer scorecard over ``group``, by perspective (and, within it, by model)."""
     return scorecard_mod.reviewer_scorecard(scorecard_inputs(group))
+
+
+def kept_rates(group: Sequence[Member], store: Optional[home_state.Store]) -> Dict[str, Any]:
+    """Each perspective's accepted and rejected findings (``perspective_stats``), over the
+    workflows of ``group`` the home has a record of."""
+    known = [
+        member
+        for member in group
+        if store is not None and home_state.workflow_digests(store, member.workflow) is not None
+    ]
+    return perspective_stats.build(known)["perspectives"]
+
+
+# --------------------------------------------------------------------------- what the host changed
+
+
+def cast_overrides(group: Sequence[Member]) -> Dict[str, Any]:
+    """The ``cast set`` changes of ``group``'s workflows (``cast-log.jsonl``): in all, forced, by action."""
+    by_action: Dict[str, int] = {}
+    forced = 0
+    for member in group:
+        for line in ws.read_jsonl(member.workspace.cast_log_path):
+            action = str(line.get("action") or "?")
+            by_action[action] = by_action.get(action, 0) + 1
+            forced += 1 if line.get("forced") else 0
+    return {"total": sum(by_action.values()), "forced": forced, "by_action": dict(sorted(by_action.items()))}
 
 
 # --------------------------------------------------------------------------- real bugs
@@ -924,7 +890,8 @@ def build(
         "cost_per_issue": _cost_per_issue(tasks),
         "real_bugs": real_bugs(container, root),
         "perspectives": perspectives(every),
-        "overrides": {"cast_set": None},
+        "kept_rates": kept_rates(every, ctx.store),
+        "overrides": {"cast_set": cast_overrides(every)},
         "chain": chain_section(every, found),
     }
 
@@ -1054,6 +1021,15 @@ def render(report: Dict[str, Any]) -> List[str]:
             % (bugs["reason"], REAL_BUGS_TARGET, BASELINE_DOC)
         )
     lines.extend(scorecard_render.rows(report["perspectives"]))
+    rates = report["kept_rates"]
+    if rates:
+        lines.append("Findings kept, by perspective")
+        lines.extend("  %s" % line for line in perspective_stats.table({"perspectives": rates}))
+    changed = report["overrides"]["cast_set"]
+    if changed["total"]:
+        shown = ", ".join("%s %d" % (action, count) for action, count in changed["by_action"].items())
+        counts = (changed["total"], shown, changed["forced"])
+        lines.append("Casts changed by the host: %d (%s); %d forced" % counts)
     lines.append(_chain_text(report["chain"]))
     # Every string here may come from a file the host can edit: a release name,
     # a cached date, a reviewer id or model name, a journal's words.
