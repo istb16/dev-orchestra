@@ -23,6 +23,12 @@ SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
+#: A pid no process is given, for a record whose process is gone: Linux stops
+#: at 2**22, macOS at 99999, and Windows hands out small multiples of 4. The pid
+#: of a child that has exited will not do: Windows gives it to another process
+#: within moments, and the record then reads as a live run.
+GONE_PID = 2**31 - 4
+
 # Importing the provider registry imports every `.py` in the user's config
 # directory. Nothing has pointed DEV_ORCHESTRA2_HOME anywhere yet at this point,
 # so that would be the real user's adapters -- which is why this module has to
