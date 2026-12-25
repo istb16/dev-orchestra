@@ -64,6 +64,8 @@ if TYPE_CHECKING:  # pragma: no cover
 #: The bounds an in-flight entry's numbers are held to before use.
 STARTED_MAX = 1e11
 PID_MAX = 2**31 - 1
+#: How often ``state.json`` is tried: on Windows a read in the instant a rename replaces it fails.
+_READ_ATTEMPTS = 3
 
 
 class WorkflowView(NamedTuple):
@@ -185,13 +187,18 @@ def _read(loaded: "LoadedConfig", paths: store.Paths, wf_id: str, command: str, 
     # size, and through a link: ``refused`` keeps the readers below off such a file.
     state: Dict[str, Any] = {}
     problem, refused = "", False
-    try:
-        data = store.read_contained(
-            paths.workspace, [ws.WORKFLOWS, wf_id, "state.json"], store.WORKFLOW_STATE_CAP
-        )
-    except store.ProjectError as exc:
-        problem, refused = str(exc), True
-    else:
+    data = None
+    for attempt in range(_READ_ATTEMPTS):
+        try:
+            data = store.read_contained(
+                paths.workspace, [ws.WORKFLOWS, wf_id, "state.json"], store.WORKFLOW_STATE_CAP
+            )
+            problem, refused = "", False
+            break
+        except store.ProjectError as exc:
+            problem, refused = str(exc), True
+            time.sleep(0.02 * (attempt + 1))
+    if not refused:
         if data is not None:
             parsed, problem = store.json_of(data)
             state = parsed or {}

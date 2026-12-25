@@ -303,6 +303,20 @@ class TestOtherViews(_Case):
             [note] = self.unread_state().notes
         self.assertIn("larger than 32 bytes", note)
 
+    def test_a_read_that_fails_once_is_tried_again(self):
+        self.make({"a": in_flight_entry("implementer", os.getpid())})
+        real, calls = store.read_contained, []
+
+        def once_broken(*args: Any) -> Any:
+            calls.append(args)
+            if len(calls) == 1:
+                raise store.ProjectError("could not be read (busy)")
+            return real(*args)
+
+        with mock.patch.object(store, "read_contained", once_broken):
+            found = self.read()
+        self.assertEqual((found.in_flight, found.activity_unknown), (("implementer",), False))
+
     def test_a_state_that_is_a_link_is_not_read(self):
         target = os.path.join(self.tmp, "outside.json")
         with open(target, "w", encoding="utf-8") as handle:

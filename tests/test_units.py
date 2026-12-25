@@ -632,6 +632,10 @@ class TestRewrite(unittest.TestCase):
         first = first.replace(units_mod.section(first, "b"), written)
         first = first.replace("files: a.py\n", "files: a.py\nA note added by hand.\n")
         moved = [U("a", "feature", ["a.py", "c.py"], []), U("b", "feature", ["d.py"], [])]
+        edited = first.replace("files: a.py\n", "files: a.py. Keep its API.\n")
+        self.assertEqual(
+            units_mod.section(units_mod.with_units(edited, moved, {}), "a"), units_mod.section(edited, "a")
+        )
         for text in (first, first.replace("\n", "\r\n")):
             with self.subTest(crlf="\r\n" in text):
                 new = units_mod.with_units(text, moved, {})

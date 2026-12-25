@@ -784,6 +784,7 @@ def _apply(
         current
         and not units_mod.check(plan_text, settings, known).problems
         and units_mod.same_split(proposed, current)
+        and not units_mod.stale_sections(plan_text, current)
     ):
         return _Verdict("ok", OUTCOME_SAME, plan_text, [])
     dropped = _dropped_files(plan_text, architect_units, proposed, known)
@@ -801,6 +802,7 @@ def _apply(
         _conflicting(plan_text, span_text)
         or not _sections_kept(plan_text, span_text)
         or _restored_step_problems(plan_text, span_text)
+        or _steps_differ(plan_text, span_text, answer)
     ):
         restoring = False
     orphans = [
@@ -842,8 +844,7 @@ def _dropped_files(
     wanted = [
         entry
         for entry in units_mod.literal_listed_files(plan_text)
-        if units_mod.looks_like_file(entry)
-        or any(file == entry or units_mod.ends_with_short_name(file, entry) for file in known or ())
+        if units_mod.looks_like_file(entry) or any(_matches(entry, file) for file in known or ())
     ]
     wanted.extend(units_mod.normalise(entry) for unit in architect_units for entry in unit.files)
     covering = [units_mod.normalise(path) for unit in proposed for path in unit.files]
@@ -934,6 +935,24 @@ def _restored_step_problems(plan_text: str, span_text: str) -> List[str]:
     if not problems and generated_only:
         problems.extend(_coverage_problems(plan_steps, taken))
     return problems
+
+
+def _steps_differ(plan_text: str, span_text: str, answer: Dict[str, Any]) -> bool:
+    """Whether the answer gives a unit other steps than its generated section in ``span_text``.
+
+    A unit whose section the plan still holds is not compared: its steps are
+    that section's, and the answer's are ignored (``sanitize``). Asked only
+    once ``_restored_step_problems`` could read the saved steps.
+    """
+    have = set(units_mod.section_names(plan_text, outside_units=False))
+    for entry in answer.get("units") or []:
+        name = str(entry["name"])
+        saved = units_mod.generated_steps(units_mod.section(span_text, name))
+        if name in have or saved is None:
+            continue
+        if set(units_mod.parse_steps(str(entry["steps"]))) != set(units_mod.parse_steps(saved)):
+            return True
+    return False
 
 
 def _single(plan_text: str) -> _Verdict:

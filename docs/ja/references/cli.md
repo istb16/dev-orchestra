@@ -1,4 +1,4 @@
-<!-- translated-from: references/cli.md sha256:df8e551cd9537cbfe726f3390442facee777c2ad3b09a67f47803a4e9218fd31 -->
+<!-- translated-from: references/cli.md sha256:e97a8d728f62ec134f361113748fee662e4e95bca3f20ac6722c2d0912026783 -->
 
 > この文書は [references/cli.md](../../../references/cli.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -1375,7 +1375,8 @@ Project の `state.json` とアクティブ記録 `<workspace>/project-active.js
 `done`（受け入れ済み）、`rejected`、`on-hold` です。`shown` は読むべき値で、ふつうは同じですが、
 `running` のタスクは、そのワークフローに保留中の plan 承認か未回答の design の質問があれば
 `waiting-for-answer`、`status` が止めて報告するよう言っていれば `awaiting-report`、プロセスがもういないか
-期限を大きく過ぎたステージが実行中のままなら `no-activity` と表示します。`ready` のタスクは、依存先の
+期限を大きく過ぎたステージが実行中のままなら `no-activity` と表示します（差し戻されてからワークフローが始まって
+いないタスクは `running` のままで、次の候補に挙がります）。`ready` のタスクは、依存先の
 どれかが `done` でない間（受け入れられていない、却下された、定義されていない、読めない、循環している）は
 `blocked` と表示します。`awaiting-report` はまだ判定していません。代わりに、実行中のタスクには
 `dev-orchestra --workflow <id> status` で確かめるようにというヒントが付きます。古いワークフローで生きている
@@ -1388,7 +1389,8 @@ Project の `state.json` とアクティブ記録 `<workspace>/project-active.js
 `running` の作業単位です。まだ動いているかもしれない実行があれば拒否します（`may still be running`、
 `is in flight`、`unit <name> is running`。待つか取り消すための `jobs` か `units` のコマンドを添えます）。
 `state.json`、`execution/units.json`、ジョブのファイルが読めない、マッピングでない、リンクであるワークフローが
-あれば `whether it runs is not known` で拒否します。`--force` を付けるとそれでも進み、それらを `notes` と
+あれば `whether it runs is not known` で拒否します。期限の 1.5 倍を過ぎても、プロセスがまだ残っている
+ステージ（マシンのスリープのあとで動き続けているかもしれません）も同じです。`--force` を付けるとそれでも進み、それらを `notes` と
 stderr に並べます。`--force` はほかの何も上書きしません。生きている実行、汚れた作業ツリー、使用中のロック、
 ほかのタスクが持つアクティブ記録はそのままです。アクティブ記録は一度に 1 つのタスクを指します。ほかのタスクが
 持っていれば拒否し（`P/T`）、同じタスクはもう一度始められます。ほかの `project` コマンドが持っているロックが
@@ -1425,7 +1427,8 @@ stderr に並べます。`--force` はほかの何も上書きしません。生
 これらのコマンドは記録を残すだけで、誰かに権限を与えるものではありません。`by` は環境で決まるラベルで、
 `DEV_ORCHESTRA_UNATTENDED=0` で exit 8 はなくなり、`workflow accept` はモデルも含めて誰でも実行できます。
 モデルがした判断は、コマンドの出力とその `notes` の `by: model`、および `decision_history` に出ます。
-マージの前の確認は、これまでどおり `workflow check-accepted <rev>` です。
+マージの前の確認は、これまでどおり、タスクの `--workflow <id>` を付けた
+`workflow check-accepted <rev>` です。
 
 終了コード: `0`。`project list` や `project show` がずれ、読めないファイル、見つからない定義を見つけたときも
 `0` です。`2` は拒否、知らないか無効な `--project`、Project が 1 つもないとき、`--project` を省略して

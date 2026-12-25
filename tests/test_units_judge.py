@@ -361,6 +361,8 @@ class TestDroppedFiles(unittest.TestCase):
             self.dropped([], ["src/a.py"], known=[*KNOWN, "Makefile", "sub/LICENSE"], plan=plan),
             ["new.py", ".gitignore", "src/new", "Makefile", "LICENSE"],
         )
+        plan = "# Plan\n\n## Files to Modify\n\n- `docs`, `tool.1`, `main.c++`\n\n"
+        self.assertEqual(self.dropped([], ["src/a.py"], plan=plan), ["docs", "tool.1", "main.c++"])
 
     def test_an_architect_unit_file_left_out_is_dropped(self):
         self.assertEqual(self.dropped([["src/b.py"]], ["src/a.py", "src/config.py"]), ["src/b.py"])
@@ -652,10 +654,10 @@ class TestPreviousSplit(_Case):
         self.first()
         sidecar = self.span()
         self.assertIsNotNone(sidecar)
-        # Other steps: a normal application would write different generated sections.
+        # The same steps written otherwise: a normal application would write "1, 2".
         again = answer(
-            entry("u-a", ["src/a.py"], "1"),
-            entry("u-b", ["src/b.py"], "2-3"),
+            entry("u-a", ["src/a.py"], "1, 2"),
+            entry("u-b", ["src/b.py"], "3"),
             entry("u-c", ["src/c.py"], "4-5"),
         )
         text, record, previous = self.captured_previous(self.REVISED, again, resumed=True)
@@ -665,6 +667,19 @@ class TestPreviousSplit(_Case):
         self.assertEqual(units_mod.units_text(text), sidecar)
         self.assertIsNotNone(previous)
         self.assertEqual([u.name for u in present(previous)[0]], ["u-a", "u-b", "u-c"])
+
+    def test_the_same_split_with_other_steps_takes_the_new_steps(self):
+        self.first()  # u-a 1-2, u-b 3, u-c 4-5
+        again = answer(
+            entry("u-a", ["src/a.py"], "1"),
+            entry("u-b", ["src/b.py"], "2-3"),
+            entry("u-c", ["src/c.py"], "4-5"),
+        )
+        text, record = self.judge(self.REVISED, again, resumed=True)
+        self.expect(text, record, self.REVISED, "ok", "applied", True, applied=True)
+        self.assertFalse(record.restored)
+        self.assertIn("Implementation Steps 1; files: src/a.py", units_mod.section(text, "u-a"))
+        self.assertIn("Implementation Steps 2-3; files: src/b.py", units_mod.section(text, "u-b"))
 
     def test_previous_split_ignored_when_last_record_not_applied(self):
         later = {
@@ -806,6 +821,26 @@ class TestPreviousSplit(_Case):
                 self.assertEqual(record.status, "invalid")
                 self.assertEqual(record.outcome, "not_applied")
                 self.assertEqual(out, revised)
+
+    def test_a_revision_that_moved_files_gets_its_generated_sections_refreshed(self):
+        text = self.first()
+        # The architect swapped the files in the yaml only; the judge agrees with it.
+        head, tail = text.split("### Unit: u-a", 1)
+        block = head.split("```yaml", 1)
+        swapped = (
+            block[1].replace("src/a.py", "TMP").replace("src/b.py", "src/a.py").replace("TMP", "src/b.py")
+        )
+        revised = block[0] + "```yaml" + swapped + "### Unit: u-a" + tail
+        self.assertNotEqual(revised, text)
+        proposal = answer(
+            entry("u-a", ["src/b.py"], "1-2"),
+            entry("u-b", ["src/a.py"], "3"),
+            entry("u-c", ["src/c.py"], "4-5"),
+        )
+        out, record = self.judge(revised, proposal, resumed=True)
+        self.expect(out, record, revised, "ok", "applied", True, applied=True)
+        self.assertIn("Implementation Steps 1-2; files: src/b.py", units_mod.section(out, "u-a"))
+        self.assertIn("Implementation Steps 3; files: src/a.py", units_mod.section(out, "u-b"))
 
     def test_rewritten_units_intro_is_not_restored_over(self):
         text = self.first()

@@ -288,7 +288,8 @@ class LiveRuns(NamedTuple):
     """What may still run: each a sentence naming the workflow, with what to run about it."""
 
     live: Tuple[str, ...]
-    #: What could not be read, so whether it runs is not known.
+    #: What could not be read, or is far past its deadline with its process
+    #: still there, so whether it runs is not known.
     unknown: Tuple[str, ...]
 
 
@@ -357,9 +358,17 @@ def _in_flight(
     entries, notes = workflows_mod.valid_in_flight(raw)
     if notes:
         unknown.append(_unknown_note(wf_id, "an in-flight stage", "; ".join(notes)))
-    stalled = {str(stall["token"]) for stall in ledger_mod.stalls_of(entries, now)}
+    stalls = {str(stall["token"]): stall for stall in ledger_mod.stalls_of(entries, now)}
     for token, entry in entries.items():
-        if token not in stalled:
+        stall = stalls.get(token)
+        if stall is not None and stall["process_alive"]:
+            # Still at work after a sleep, or its pid is another program's by now: the ledger
+            # keeps no start time to tell the two apart, so ``--force`` decides.
+            unknown.append(
+                "workflow %s: stage %s is well past its deadline but process %d is still there; "
+                "whether it runs is not known" % (wf_id, state_mod.plain(entry["stage"]), stall["pid"])
+            )
+        elif stall is None:
             live.append(
                 "workflow %s: stage %s is in flight; dev-orchestra --workflow %s status shows it"
                 % (wf_id, state_mod.plain(entry["stage"]), wf_id)

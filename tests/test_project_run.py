@@ -141,18 +141,26 @@ class TestInFlight(_Case):
         self.assertEqual(self.runs(), run.LiveRuns((), ()))
 
     def test_a_live_pid_past_its_deadline(self):
-        """Stalled once it has run more than 1.5 times its deadline; until then it is live."""
+        """Live until 1.5 times its deadline; then not known, which ``--force`` overrides."""
         self.state({"a": in_flight_entry("implementer", os.getpid(), NOW - 120)})
         self.assertEqual(len(self.runs().live), 1)
         self.state({"a": in_flight_entry("implementer", os.getpid(), NOW - 1000)})
+        found = self.runs()
+        self.assertEqual(found.live, ())
+        [line] = found.unknown
+        self.assertIn("stage implementer is well past its deadline", line)
+        self.assertIn("process %d is still there; whether it runs is not known" % os.getpid(), line)
+
+    def test_a_dead_pid_past_its_deadline_is_not_running(self):
+        self.state({"a": in_flight_entry("implementer", GONE_PID, NOW - 1000)})
         self.assertEqual(self.runs(), run.LiveRuns((), ()))
 
     def test_the_stall_boundary_and_a_missing_deadline(self):
-        """Just under 1.5 times the deadline is live, just over is stalled; no deadline never stalls."""
+        """Just under 1.5 times the deadline is live, just over is not known; no deadline is live."""
         self.state({"a": in_flight_entry("implementer", os.getpid(), NOW - 149)})
         self.assertEqual(len(self.runs().live), 1)
         self.state({"a": in_flight_entry("implementer", os.getpid(), NOW - 151)})
-        self.assertEqual(self.runs(), run.LiveRuns((), ()))
+        self.assertEqual((self.runs().live, len(self.runs().unknown)), ((), 1))
         # A zero deadline is not a valid entry at all; only None reaches the stall rule.
         self.state({"a": in_flight_entry("implementer", os.getpid(), NOW - 100000, None)})
         self.assertEqual(len(self.runs().live), 1)
@@ -287,6 +295,16 @@ class TestUnits(_Case):
                 self.assertIn("whether it runs is not known", line)
                 self.assertEqual([path for path in opened if not path.startswith(self.wf_dir + os.sep)], [])
                 self.assertFalse(any(os.sep + "jobs" + os.sep in path for path in opened))
+
+    def test_a_units_file_of_another_shape(self):
+        for content, reason in (("[]", "not a mapping"), ({"units": ["u"]}, "units is not a mapping")):
+            with self.subTest(content=content):
+                self.put("execution/units.json", content)
+                found = self.runs()
+                self.assertEqual(found.live, ())
+                [line] = found.unknown
+                self.assertIn("execution/units.json", line)
+                self.assertIn(reason, line)
 
     def test_an_unreadable_units_file(self):
         self.put("execution/units.json", "{")
@@ -536,6 +554,15 @@ class TestTreeChanges(_Case):
         self.write("b.py", "b\n")
         self.assertEqual(run.tree_changes(self.project, paths)[1], ["b.py"])
 
+    def test_dirty_submodules_count_once_and_unknown_ones_make_it_unknown(self):
+        self.write("a.py", "a\n")
+        with mock.patch.object(acceptance, "dirty_submodules", return_value=["sub", "a.py"]):
+            self.assertEqual(run.tree_changes(self.project, self.paths)[1], ["a.py", "sub"])
+        with mock.patch.object(acceptance, "dirty_submodules", return_value=None):
+            tree, found = run.tree_changes(self.project, self.paths)
+        self.assertTrue(tree)
+        self.assertIsNone(found)
+
     def test_outside_a_repository(self):
         shutil.rmtree(os.path.join(self.project, ".git"))
         self.assertEqual(run.tree_changes(self.project, self.paths), ("", None))
@@ -707,6 +734,10 @@ class TestResultCopy(_Case):
         entry, notes = self.copy("f" * 40)
         self.assertIsNone(entry["changed_files"])
         self.assertTrue(any("is not in this repository" in note for note in notes))
+        with mock.patch.object(run.review_tests, "tree_diff_paths", return_value=None):
+            entry, notes = self.copy(self.base)
+        self.assertEqual((entry["changed_files"], entry["changed_files_total"]), (None, None))
+        self.assertTrue(any("could not compare the starting commit" in note for note in notes))
 
     def test_a_null_base_lists_the_whole_tree(self):
         self.write("b.py", "b\n")

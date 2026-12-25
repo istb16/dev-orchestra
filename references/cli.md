@@ -1545,7 +1545,8 @@ started since), `running`, `awaiting-acceptance` (reported), `done`
 that a `running` task shows `waiting-for-answer` while its workflow has a plan
 approval pending or design questions open, `awaiting-report` when `status`
 says to stop and report, or `no-activity` while a stage of it is in flight
-with its process gone or well past its deadline; and a `ready` task shows
+with its process gone or well past its deadline (a task sent back with no
+workflow started since stays `running`, and is offered as next); and a `ready` task shows
 `blocked` while one of its dependencies is not `done` (not accepted, rejected,
 undefined, unreadable, or in a cycle). `awaiting-report` is not worked out
 yet: a running task carries a hint to check with `dev-orchestra --workflow
@@ -1562,8 +1563,9 @@ that may still be going refuses (`may still be running`, `is in flight`,
 `unit <name> is running`, with the `jobs` or `units` command to wait for or
 cancel it). A workflow whose `state.json`, `execution/units.json` or job file
 cannot be read, is not a mapping or is a link refuses with `whether it runs is
-not known`; `--force` goes on all the same and lists those in `notes` and on
-stderr. `--force` overrides nothing else: not a live run, a dirty tree, a busy
+not known`, and so does a stage more than 1.5 times past its deadline whose
+process is still there (it may be at work again after the machine slept);
+`--force` goes on all the same and lists those in `notes` and on stderr. `--force` overrides nothing else: not a live run, a dirty tree, a busy
 lock or the active record held by another task. The active record names one
 task at a time; another task holding it refuses (`P/T`), the same task may
 start again. A lock another `project` command holds refuses (`another project
@@ -1613,8 +1615,8 @@ These commands keep records; they do not authorize anyone. `by` is a label
 the environment decides, `DEV_ORCHESTRA_UNATTENDED=0` turns off the exit 8,
 and `workflow accept` is open to whoever runs it, a model included. A decision
 a model made shows as `by: model` in the command's output and its `notes`, and
-in `decision_history`. Before a merge, `workflow check-accepted <rev>` stays
-the check.
+in `decision_history`. Before a merge, `workflow check-accepted <rev>`, run with
+the task's `--workflow <id>`, stays the check.
 
 Exit codes: `0`, also when `project list` or `project show` finds drift,
 unreadable files or a missing definition; `2` for a refusal, an unknown or

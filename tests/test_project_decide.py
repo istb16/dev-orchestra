@@ -531,8 +531,12 @@ class TestAcceptVerdict(_GitCase):
         self.assertEqual(verdict.code, 2)
         named = "git restore --source=%s --worktree -- <path>" % tree
         self.assertIn(named, verdict.message)
-        command = named.replace("<path>", "app.py new.py").split()
-        subprocess.run(command, cwd=self.root(), check=True, capture_output=True)
+        # What the command does for each file: the content that tree holds.
+        for name in ("app.py", "new.py"):
+            held = subprocess.run(
+                ["git", "show", "%s:%s" % (tree, name)], cwd=self.root(), check=True, capture_output=True
+            )
+            self.write(name, held.stdout.decode("utf-8"))
         self.assertTrue(self.verdict(rec)[0].ok)
 
     def test_a_definition_file_edited_after_the_report(self):

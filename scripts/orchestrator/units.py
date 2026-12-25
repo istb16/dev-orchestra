@@ -51,8 +51,10 @@ PARTS_HEADING = "Parts (one run)"
 _STEP_RE = re.compile(r"^(\d+)\.")
 #: The second line of a section ``with_units`` generates.
 _GENERATED_RE = re.compile(r"Implementation Steps ([0-9, \-]+); files: ")
-#: A bare file name: a dotfile, or a name whose extension holds a letter (``1.6.0`` has none).
-_FILE_NAME_RE = re.compile(r"\.[\w-]+|.*\.(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9-]+")
+#: The files a generated line lists; words after them mean it was edited by hand.
+_GENERATED_FILES_RE = re.compile(r"[^\s,]+(?:, [^\s,]+)*")
+#: A bare file name: a dotfile, or a name with an extension (``units.with_units`` has none), not a version.
+_FILE_NAME_RE = re.compile(r"\.[\w-]+|(?!v?[0-9.]+$).*\.[A-Za-z0-9+-]+")
 _STEP_RANGE_LIMIT = 1000
 _STRING_LIMIT = 200
 _GOAL_HEADING = "Goal"
@@ -273,9 +275,20 @@ def _refresh_generated(plan_text: str, lines: List[str], span: Span, units: Sequ
             continue
         line = lines[start + 1] if start + 1 < end else ""
         generated = _GENERATED_RE.match(line)
-        if generated:
+        if generated and _GENERATED_FILES_RE.fullmatch(line[generated.end() :].rstrip("\r\n")):
             ending = line[len(line.rstrip("\r\n")) :]
             lines[start + 1] = generated.group(0) + files[heading.group(1)] + ending
+
+
+def stale_sections(plan_text: str, units: Sequence[Unit]) -> bool:
+    """Whether a generated section of the plan lists other files than its unit in ``units`` does."""
+    span = units_span(plan_text)
+    if span is None:
+        return False
+    lines = plan_text.splitlines(keepends=True)
+    refreshed = list(lines)
+    _refresh_generated(plan_text, refreshed, span, units)
+    return refreshed != lines
 
 
 def without_units(plan_text: str) -> str:

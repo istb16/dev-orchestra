@@ -674,7 +674,8 @@ shows nothing changed inside it -- but only after the restored plan passes
 every check a new split does; otherwise the revision stays as the architect
 wrote it. It is not written back when the revision's own `## Units` holds
 `### Unit:` sections other than the saved ones, or the same ones reworded, or
-when a section the judge generated names a step the revision no longer has:
+when a section the judge generated names a step the revision no longer has or
+other steps than the judge now gives that unit:
 the judge's proposal is then written into the revision as a new split would
 be, keeping the architect's text. A section the judge generated and the plan
 still holds keeps its steps and gets its unit's files as the new split has

@@ -417,7 +417,8 @@ def accept_verdict(
             run.stop(
                 2,
                 "not accepting task %s: %s. Put only those files back as they were reported "
-                "(git restore --source=%s --worktree -- <path>; delete one added since), "
+                "(git restore --source=%s --worktree -- <path>, in the repository root; "
+                "delete one added since), "
                 "or send the task back (%s), then start and report it again"
                 % (
                     task.id,

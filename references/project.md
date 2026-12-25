@@ -192,14 +192,18 @@ yourself to get past it.
   first.
 - **A run that may still be going**: `may still be running`. Wait for it or
   cancel it with `jobs wait` / `jobs cancel`, or `units`; `--force` is only
-  for activity that cannot be read.
+  for `whether it runs is not known`: activity that cannot be read, or a stage
+  far past its deadline whose process is still there. For the second, ask the
+  human whether it still runs before forcing.
 - **Lock busy**: `another project command holds`. Retry.
 - **Same second**: `run the command again in a second`. Wait one second and
   retry once.
 - **Clock went back**: `check the clock`. Do not loop; tell the human.
-- **Accept refused**, the working tree differs from the report: put only the
-  listed files back, with the command the message gives (never `git stash -u`:
-  it takes the reported, uncommitted changes away too), or send the task back and report again.
+- **Accept refused**, the working tree differs from the report: ask the human
+  to put only the listed files back, with the command the message gives (never
+  `git stash -u`: it takes the reported, uncommitted changes away too), or send
+  the task back and report again. The command discards what changed in those
+  files since the report.
 
 Known limit: until the first Project exists, only [cli](cli.md#project)
 points here.

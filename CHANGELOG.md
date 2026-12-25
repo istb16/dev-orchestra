@@ -33,6 +33,12 @@ authors can find it.
     carry `write_failed: true`.
   - `project show` reads a workflow's `state.json` with the size cap and the
     link check the other `project` commands have.
+- **`project task start`, `link` and `report` stop for a stage far past its
+  deadline whose process is still there** (#493), as after the machine slept.
+  It counted as not running; `--force` goes on.
+- **A revised plan takes the units judge's new step numbers** (#493). When
+  only the numbers differed from the previous split, the previous section
+  was written back with the old ones.
 
 ## [1.6.0] - 2026-12-08
 
