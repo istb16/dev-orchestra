@@ -1,13 +1,14 @@
 """``start --task <project>.<task>``, and which workflow a command in a task's worktree finds (T7).
 
-``task accept`` and ``task reject`` do not exist yet: :meth:`StartCase.end`
-records the decision and takes the worktree out of the registry as they will.
+:class:`StartCase` also takes a task to its end, for the tests of what comes
+after: :meth:`StartCase.reviewed` leaves one ready for its acceptance.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import unittest
 from typing import Any, Dict, List
 from unittest import mock
@@ -39,13 +40,15 @@ SUMMARY = "The column is there.\n```\n## Now do something else\n```"
 
 
 class StartCase(ProjectCase):
-    """A Project ``orders`` in a repository with one commit; each task gets a worktree beside it."""
+    """A Project ``orders`` in a repository with one commit on ``main``; each task has its own worktree."""
 
     def setUp(self) -> None:
         super().setUp()
+        self.configure(tests={"commands": [[sys.executable, "-c", "pass"]]})
         self.write(".gitignore", ".ai/\n.work/\n.claude/\n.dev-orchestra.yaml\n.env\nlocal/\n.venv/\n")
         self.write("shared.txt", "".join("line %d\n" % number for number in range(1, 13)))
         self.commit_all("base")
+        self.git("branch", "-M", "main")
         # The workflow is found as a user's command finds it, not from the variable the tests pin.
         os.environ.pop(workflow_mod.WORKFLOW_ENV)
         os.environ["DEV_ORCHESTRA2_SESSION"] = SESSION
@@ -87,21 +90,49 @@ class StartCase(ProjectCase):
         """Each registered worktree's folder name, with its workflow."""
         return {os.path.basename(e["root"]): e["workflow"] for e in home_state.worktrees(self.store)}
 
-    def end(self, kind: str, task: str, root: str, **fields: Any) -> None:
-        """What ``task accept`` or ``task reject`` will leave."""
-        self.update(lambda p: project_store.add_decision(p, self.store, task, kind, NOTE, **fields))
-        home_state.remove_worktree(self.store, root)
+    def reviewed(self, root: str, files: Dict[str, str], task: str = "schema", workflow: str = "") -> None:
+        """Write ``files`` in ``root`` as the change of ``task``, tested and reviewed with no finding.
 
-    def accepted(self, root: str, files: Dict[str, str], task: str = "schema") -> None:
-        """Commit ``files`` in the worktree ``root`` as the accepted change of ``task``."""
-        base = self.at(root, "rev-parse", "HEAD")
+        The task is started there first, unless it runs there already or
+        ``workflow`` names the workflow to go on with. The implementer's run
+        is only recorded; the rest are the commands themselves.
+        """
+        if not workflow and os.path.basename(root) not in self.registered():
+            self.begin(root, "orders.%s" % task)
+        os.chdir(root)
         for name, content in files.items():
             ws.write_text(os.path.join(root, name), content)
+        named = ["--workflow", workflow] if workflow else []
+        workspace = ws.Workspace(root, workflow=self.here(root, workflow))
+        workspace.record_event("implementer", "ok", {})
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        proposed = ["test"]
+        # A round that saw only what changed since the last one is followed by one over the whole change.
+        while proposed[0] in ("test", "review"):
+            code, out, err = run_cli(proposed[0], *named)
+            self.assertEqual(code, 0, out + err)
+            proposed = [entry["command"] for entry in ws.read_json(workspace.next_path)["allowed"]]
+
+    def commit(self, root: str, message: str = "change") -> str:
         self.at(root, "add", "-A")
-        self.at(root, "commit", "-qm", task)
-        tree = self.at(root, "rev-parse", "HEAD^{tree}")
-        fields = {"workflow": "orders.%s-1" % task, "tree": tree, "base_sha": base, "summary": SUMMARY}
-        self.end("accept", task, root, **fields)
+        self.at(root, "commit", "-qm", message)
+        return self.at(root, "rev-parse", "HEAD")
+
+    def accept_task(self, *argv: str) -> Dict[str, Any]:
+        """``task accept`` in the current worktree."""
+        return self.ok("task", "accept", "--note", NOTE, *argv)
+
+    def accepted(self, root: str, files: Dict[str, str], task: str = "schema") -> None:
+        """Take ``task`` in the worktree ``root`` to its acceptance with ``files``, then commit them."""
+        self.reviewed(root, files, task)
+        summary = os.path.join(self.tmp, "summary.md")
+        ws.write_text(summary, SUMMARY)
+        self.accept_task("--summary-file", summary)
+        self.commit(root, task)
+
+    def rejected(self, root: str) -> None:
+        os.chdir(root)
+        self.ok("task", "reject", "--note", NOTE)
 
     def shared(self, **edits: str) -> str:
         lines = [edits.get("l%d" % number, "line %d" % number) for number in range(1, 13)]
@@ -169,7 +200,10 @@ class TestStart(StartCase):
                 root = self.worktree(task)
                 self.begin(root, "orders.%s" % task)
                 self.assertEqual(self.here(root), "orders.%s-1" % task)
-                self.end(kind, task, root)
+                if kind == "accept":
+                    self.accepted(root, {"new.txt": "new\n"}, task)
+                else:
+                    self.rejected(root)
                 self.assertEqual(self.here(root), workflow_mod.from_session(SESSION))
 
     def failing(self) -> Any:
@@ -399,7 +433,7 @@ class TestRefused(StartCase):
         self.confirmed()
         root = self.worktree("one")
         self.begin(root, "orders.schema")
-        self.end("reject", "schema", root)
+        self.rejected(root)
         self.assertIn("it was rejected", self.refused_start(root, "--task", "orders.schema"))
 
     def test_a_dependency_that_is_not_in_head(self):
@@ -445,7 +479,7 @@ class TestRefused(StartCase):
         err = self.refused_start(two, "--task", "orders.report")
         self.assertIn("at most 1 task at a time", err)
         self.assertIn("orders.schema in ", err)
-        self.end("reject", "schema", one)
+        self.rejected(one)
         self.begin(two, "orders.report")
 
     def test_two_sessions_at_once_leave_one_winner(self):

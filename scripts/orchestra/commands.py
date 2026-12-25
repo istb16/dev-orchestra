@@ -6,8 +6,10 @@ The code half: ``implement``, ``test``, ``review``, ``triage``, ``fix``,
 ``accept`` and ``stop clear``. What is merged already: ``review range``
 (``range_review``) and ``release sweep|check|defer|fix-check`` (``release``),
 which make and conclude workflows of their own. The Projects: ``project save|show``
-and ``task confirm`` (``project_commands``), which touch no workflow; ``start
---task PROJECT.TASK`` starts one of their tasks (``project_start``).
+and ``task confirm`` (``project_commands``), ``task update|reject``
+(``project_accept``), which touch no workflow; ``start --task PROJECT.TASK``
+starts one of their tasks (``project_start``) and ``task accept``
+(``project_accept``) accepts it with its workflow.
 Beside them ``drive`` and ``drive status``
 (``drive.py``), ``jobs wait|list|show|cancel``,
 ``intervene``, ``hooks install|uninstall|status``, ``report metrics``
@@ -298,6 +300,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     t_confirm.add_argument("--project", default=None, metavar="P", help="default: the only one")
     t_confirm.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
+    t_accept = _sub(t_sub, "accept", "accept the task and its workflow together, with the human's words")
+    t_accept.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
+    t_accept.add_argument(
+        "--summary-file", default=None, metavar="F", help="what later tasks are told was done (- for stdin)"
+    )
+    t_update = _sub(t_sub, "update", "add pull requests and leftover work, or mark leftover work done")
+    t_update.add_argument("--done", action="append", default=[], metavar="L1", help="leftover work now done")
+    t_reject = _sub(t_sub, "reject", "end a task that is not accepted, with the human's words")
+    t_reject.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
+    for each in (t_update, t_reject):
+        each.add_argument(
+            "id", nargs="?", default=None, metavar="ID", help="<project>.<task>; default: this worktree's"
+        )
+    for each in (t_accept, t_update):
+        each.add_argument("--pr", action="append", default=[], metavar="URL", help="a pull request of it")
+        each.add_argument("--left", action="append", default=[], metavar="TEXT", help="work left for later")
 
     stop = _sub(commands, "stop", "the recorded scope stop")
     s_sub = stop.add_subparsers(dest="stop_command", metavar="ACTION", required=True)
@@ -621,6 +639,8 @@ def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False, project: 
         # lazy: only these commands load their handlers (the guard loads ``project_store`` too)
         from . import project_commands
 
+        if command == "task" and args.task_command != "confirm":
+            return _end_task(ctx, args)
         if command == "task":
             return project_commands.confirm(ctx, args.ids, args.project, args.note)
         if args.project_command == "save":
@@ -664,6 +684,18 @@ def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False, project: 
     if note is _NO_NOTE:
         return EXIT_REFUSED
     return stages.triage_design(ctx, args.ids, args.status, note)
+
+
+def _end_task(ctx: Any, args: argparse.Namespace) -> int:
+    """``task accept``, ``task update`` and ``task reject``."""
+    # lazy: only these commands (and ``project show``) load the acceptance and the review stages
+    from . import project_accept
+
+    if args.task_command == "accept":
+        return project_accept.accept(ctx, args.note, args.summary_file, args.pr, args.left)
+    if args.task_command == "update":
+        return project_accept.update(ctx, args.id, args.pr, args.left, args.done)
+    return project_accept.reject(ctx, args.id, args.note)
 
 
 #: What :func:`_triage_note` returns after saying why the note is refused.

@@ -140,7 +140,10 @@ authors can find it.
   neither shown nor changed. 2.0 no longer reads `projects.dir`. `start --task
   PROJECT.TASK` starts a confirmed task in the current worktree, once what it
   depends on is in that branch and a place is free; later commands there find
-  its workflow from any session. What a task cost comes later.
+  its workflow from any session. `task accept` accepts the task and its
+  workflow on one note, `task reject` ends it, `task update` keeps its pull
+  requests and leftover work, and `project show` says which tasks are merged
+  and what each cost, with a warning above its budget and at twice it.
 
 ## [1.6.0] - 2026-12-08
 

@@ -102,7 +102,8 @@ CARRIED: Tuple[str, ...] = (
 #: T7 PR 1 adds the Projects: the definition (``project_file``), the records
 #: and the states (``project_store``), and the commands over them. 1.x had a
 #: ``project_store`` and a ``project_view`` too; these are not those. T7 PR 2
-#: adds the start of a task (``project_start``) and ``containment``.
+#: adds the start of a task (``project_start``), ``containment``, the end of a
+#: task (``project_accept``) and its cost (``project_cost``).
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -159,6 +160,9 @@ ADDED: Tuple[str, ...] = (
     # T7 PR 2: whether a change is in a commit, and the start of a Project's task.
     "containment",
     "project_start",
+    # The end of a Project's task, and what it cost against its budget.
+    "project_accept",
+    "project_cost",
 )
 
 

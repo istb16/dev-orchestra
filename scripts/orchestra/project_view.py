@@ -2,8 +2,9 @@
 
 :func:`overview` gathers it, :func:`render` words it. The state of a task that
 is running is read from its worktree while that exists; its Project's record
-is never written. What a task cost and whether it reached main are not
-measured here yet: ``cost`` is null, never a figure that reads as one.
+is never written. Whether an accepted task reached main is asked of git each
+time (``project_accept.merged``, which may keep a finding in the 2.0 home). A
+``cost`` nobody measured is null, and one that misses something says so.
 
 Every text of ``project.md`` or ``project.json`` is data somebody else wrote:
 :func:`overview` puts each through ``console.plain`` before it can reach a
@@ -15,7 +16,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Optional
 
-from . import home_state, metrics, project_store
+from . import home_state, metrics, project_accept, project_cost, project_store
 from . import workspace as ws
 from .console import plain
 from .project_file import task_name
@@ -24,27 +25,45 @@ from .project_file import task_name
 def overview(project: project_store.Project, store: home_state.Store) -> Dict[str, Any]:
     """``project show``'s payload."""
     found = project_store.states(project, store)
-    counts: Dict[str, int] = dict.fromkeys(project_store.STATES, 0)
-    for state in found.values():
-        counts[state.state] += 1
+    accepted = any(state.state == project_store.ACCEPTED for state in found.values())
+    main = metrics.resolve_main(project.place.root, None) if accepted else (None, None)
+    on_main = {task_id: project_accept.merged(project, store, task_id, main) for task_id in found}
+    costs = {task_id: project_cost.figures(project, task_id, on_main[task_id]) for task_id in found}
+    tasks = [_task(project, task_id, found[task_id], on_main[task_id], costs[task_id]) for task_id in found]
+    counts: Dict[str, int] = dict.fromkeys((*project_store.STATES, metrics.MERGED), 0)
+    for task in tasks:
+        counts[task["state"]] += 1
     warnings = [plain(line) for line in project.warnings]
     for task_id, state in found.items():
         if state.unverified:
             warnings.append("%s: %s" % (task_name(project.id, task_id), state.unverified))
+    for task_id, cost in costs.items():
+        budget = project_cost.budget_for(project, task_id)
+        warnings += project_cost.warnings(task_name(project.id, task_id), cost, budget)
+    ran = [task_id for task_id in found if project_store.items(project.record, task_id, "runs")]
+    total = project_cost.total(costs, ran)
+    if total is not None:
+        total["unmeasured"] = [task_name(project.id, task_id) for task_id in total["unmeasured"]]
     return {
         "project": project.id,
         "title": project.definition.title if project.definition else "",
         "max_parallel": project.definition.max_parallel if project.definition else None,
         "counts": counts,
         "ready": [task_name(project.id, t) for t, s in found.items() if s.state == project_store.READY],
-        "tasks": [_task(project, task_id, state) for task_id, state in found.items()],
-        "cost": None,
+        "tasks": tasks,
+        "cost": total,
         "warnings": warnings,
         "target_usd": metrics.TARGET_USD,
     }
 
 
-def _task(project: project_store.Project, task_id: str, state: project_store.TaskState) -> Dict[str, Any]:
+def _task(
+    project: project_store.Project,
+    task_id: str,
+    state: project_store.TaskState,
+    on_main: Optional[Dict[str, Any]],
+    cost: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
     task = project.definition.task(task_id) if project.definition else None
     assert task is not None  # the states are those of the definition's tasks
     runs = project_store.items(project.record, task_id, "runs")
@@ -53,20 +72,26 @@ def _task(project: project_store.Project, task_id: str, state: project_store.Tas
     if proposed:
         budget: Any = project_store.proposed_budget(project.place, task)
     else:
-        budget = (project_store.last_confirm(project, task_id) or {}).get("budget_usd")
+        budget = project_cost.budget_for(project, task_id)
     prs = project_store.entry(project.record, task_id).get("prs")
+    shown, reason, merged = state.state, state.reason, None
+    if on_main is not None and on_main["merged"]:
+        shown, merged = metrics.MERGED, {"sha": on_main["sha"], "at": on_main["at"]}
+    elif on_main is not None and on_main["reason"] != metrics.UNMERGED:
+        reason = on_main["reason"]  # main could not be searched through
     return {
         "id": task_name(project.id, task_id),
         "title": task.title,
-        "state": state.state,
-        "reason": state.reason,
+        "state": shown,
+        "reason": reason,
+        "merged": merged,
         "waiting_for": [task_name(project.id, needed) for needed in state.waiting_for],
         "depends_on": [task_name(project.id, needed) for needed in task.depends_on],
         "issue": task.issue or None,
-        "budget_usd": budget if ws.is_number(budget) else None,
+        "budget_usd": budget,
         # True for a draft's: what `task confirm` would fix, which nobody has agreed to yet.
         "budget_proposed": proposed,
-        "cost": None,
+        "cost": cost,
         "workflow": _text(run.get("workflow")),
         "worktree": _text(run.get("root")),
         "worktree_exists": project_store.run_workspace(project.place, run) is not None if run else None,
@@ -95,9 +120,17 @@ def render(data: Dict[str, Any]) -> List[str]:
     ]
     for task in data["tasks"]:
         lines += _task_lines(task)
-    lines += ["", "cost: not measured here yet; the target is %s a task" % ws.fmt_usd(data["target_usd"])]
+    lines += ["", _total_line(data["cost"], data["target_usd"])]
     lines += ["warning: %s" % line for line in data["warnings"]]
     return lines
+
+
+def _total_line(cost: Optional[Dict[str, Any]], target: float) -> str:
+    if cost is None:
+        return "cost: nothing measured yet; the target is %s a task" % ws.fmt_usd(target)
+    spent = project_cost.amount(cost["total_usd"], cost["floor"])
+    missing = " (not measured: %s)" % ", ".join(cost["unmeasured"]) if cost["unmeasured"] else ""
+    return "cost: %s in all%s; the target is %s a task through merge" % (spent, missing, ws.fmt_usd(target))
 
 
 def _task_lines(task: Dict[str, Any]) -> List[str]:
@@ -116,6 +149,8 @@ def _task_lines(task: Dict[str, Any]) -> List[str]:
         about.append("worktree %s%s" % (task["worktree"].replace(os.sep, "/"), gone))
     if about:
         lines.append("    " + ", ".join(about))
+    if task["cost"] is not None:
+        lines.append("    " + project_cost.describe(task["cost"], task["budget_usd"]))
     lines += ["    pull request: %s" % url for url in task["prs"]]
     lines += [
         "    left over %s%s: %s" % (item["id"], " (done)" if item["done_at"] else "", item["text"])

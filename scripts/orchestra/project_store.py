@@ -46,7 +46,7 @@ import os
 import re
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
 
-from . import approval, atomic_file, home_state, project_file, protected
+from . import approval, atomic_file, home_state, pipeline, project_file, protected
 from . import config as config_mod
 from . import records as records_mod
 from . import workflow as workflow_mod
@@ -626,10 +626,16 @@ def _unverified(project: Project, store: Optional[home_state.Store], task: str) 
 
 
 def _open_run(project: Project, task: str, ended: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """``task``'s latest run, unless it began before the reject decision ``ended``."""
+    """``task``'s latest run, unless the reject decision ``ended`` ended it.
+
+    The decision names the workflow it ended; one that names none is told by
+    the time, which has whole seconds only.
+    """
     runs = items(project.record, task, "runs")
     if not runs:
         return None
+    if ended is not None and "workflow" in ended:
+        return None if runs[-1].get("workflow") == ended["workflow"] else runs[-1]
     if ended is not None:
         began, closed = ws.epoch_of(runs[-1].get("started_at")), ws.epoch_of(ended.get("at"))
         if began is None or closed is None or began <= closed:
@@ -684,6 +690,67 @@ def run_workspace(place: Place, run: Dict[str, Any]) -> Optional[ws.Workspace]:
     except (workflow_mod.WorkflowError, home_state.HomeStateError, ValueError):
         return None
     return found
+
+
+def own_task(workspace: ws.Workspace, store: Optional[home_state.Store]) -> Optional[Tuple[str, str]]:
+    """The Project and the task ``workspace``'s workflow is the own one of; None for any other workflow.
+
+    The registry says so while the task runs, and ``task.json`` once the
+    entry is gone. A follow-up is none: it ends with plain ``accept``. Cheap
+    for a workflow of no Project: two small files are read, and no git runs.
+    """
+    entry = home_state.worktree(store, workspace.root) if store is not None else None
+    if entry is not None and entry["workflow"] == workspace.workflow:
+        return entry["project"], entry["task"]
+    name, link, _problem = workflow_mod.read_task(workspace.dir, workspace.workflow)
+    project, dot, task = name.partition(".")
+    if not dot or link.get("kind") != workflow_mod.TASK_INITIAL:
+        return None
+    if not re.fullmatch(re.escape(name) + r"-[1-9][0-9]*", workspace.workflow):
+        return None
+    try:
+        return (project, task) if is_project(locate(workspace.root), project) else None
+    except ProjectError:
+        return None
+
+
+#: What ``metrics.runs_of`` reads of a run-end event, and of each reviewer in it.
+_EVENT_FIELDS = ("stage", "at", "invoked")
+
+
+def _priced(item: Dict[str, Any]) -> Dict[str, Any]:
+    usage = item.get("usage")
+    cost = usage.get("cost_usd") if isinstance(usage, dict) else None
+    return {"invoked": item.get("invoked"), "usage": {"cost_usd": cost}}
+
+
+def costs_of(state: Any) -> Dict[str, Any]:
+    """What a workflow's cost is read from in its ``state.json``: the events that ended a run, the ledger.
+
+    Also what makes a ``runs[].snapshot``, which a hand can edit, safe to
+    read: whatever has another shape is left out.
+    """
+    state = state if isinstance(state, dict) else {}
+    events = state.get("events")
+    kept = []
+    for event in events if isinstance(events, list) else []:
+        if not isinstance(event, dict) or event.get("stage") not in pipeline.CAST_EVENTS.values():
+            continue
+        found = {**{name: event.get(name) for name in _EVENT_FIELDS}, "usage": _priced(event)["usage"]}
+        reviewers = event.get("reviewers")
+        if isinstance(reviewers, list):
+            found["reviewers"] = [_priced(run) for run in reviewers if isinstance(run, dict)]
+        kept.append(found)
+    ledger = state.get("ledger")
+    return {"events": kept, "ledger": ledger if isinstance(ledger, dict) else {}}
+
+
+def snapshot(workspace: ws.Workspace) -> Dict[str, Any]:
+    """What ``runs[]`` keeps of a workflow, for when its worktree is gone."""
+    state = workspace.read_state()
+    _task, link, _problem = workflow_mod.read_task(workspace.dir, workspace.workflow)
+    # The key is ``acceptance.STAGE``: that module's imports are not this one's to load.
+    return {**costs_of(state), "acceptance": state.get("workflow_acceptance"), "link": link}
 
 
 def _proposes_accept(place: Place, run: Dict[str, Any]) -> bool:

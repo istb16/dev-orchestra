@@ -109,6 +109,9 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "project save": {0, 2, 10},
     "project show": {0, 2, 10},
     "task confirm": {0, 2, 10},
+    "task accept": {0, 2, 10},
+    "task update": {0, 2, 10},
+    "task reject": {0, 2, 10},
 }
 
 #: Options a command's row may leave out on purpose: the ones that only tune
@@ -370,7 +373,8 @@ class TestRules(unittest.TestCase):
 
     def test_the_gate_rule_states_the_residual_risk(self):
         rule = next(block for block in paragraphs(self.text) if block.startswith("**(b)**"))
-        for gate in ("`design approve`", "`accept`", "`stop clear`"):
+        tasks = ("`task confirm`", "`task accept`", "`task reject`")
+        for gate in ("`design approve`", "`accept`", "`stop clear`", *tasks):
             self.assertIn(gate, rule)
         self.assertIn("verbatim", rule)
         risk = self.text[self.text.index("**(b)**") : self.text.index("**(c)**")]

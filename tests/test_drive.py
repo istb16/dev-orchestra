@@ -172,6 +172,7 @@ class DriverTable(DriveCase):
             ([{"command": "design approve", "gate": True}, {"command": "design"}], 5),
             ([{"command": "questions answer", "gate": True, "args": {"ids": ["Q1"]}}], 6),
             ([{"command": "accept", "gate": True}], 12),
+            ([{"command": "task accept", "gate": True}], 12),
             ([{"command": "triage", "args": {"ids": ["F1"]}}], 11),
             ([{"command": "triage --design", "args": {"ids": ["F1"]}}], 11),
             ([{"command": "stop clear", "gate": True}], 10),
@@ -181,6 +182,10 @@ class DriverTable(DriveCase):
                 self.assertIsInstance(found, drive.Stop)
                 assert isinstance(found, drive.Stop)
                 self.assertEqual(found.exit, expected)
+        for command in ("accept", "task accept"):
+            ended = drive.choose({"allowed": [], "issued_by": {"command": command, "exit": 0}}, lambda: [])
+            assert isinstance(ended, drive.Stop)
+            self.assertEqual(ended.exit, 0, command)
         self.offer({"command": "accept", "gate": True})
         fake = FakeSteps(self, [(0, None)])
         self.assertEqual(self.driven(fake)[0], 12)
