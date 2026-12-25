@@ -828,7 +828,9 @@ def _dropped_files(
 ) -> List[str]:
     """The planned entries no proposed unit fully covers: Files to Modify files, the architect's unit files.
 
-    A listed glob or directory is not asked for (it names no one file); the
+    A listed glob or directory is not asked for (it names no one file), nor is
+    a name that neither reads as a path nor is a known file (a function or an
+    option mentioned beside the files); the
     architect's own entries are, globs and directories included. An entry is
     covered when a proposed entry names it (``_covers``). Otherwise one that
     may stand for several files (a glob, a directory, a path that is not a
@@ -837,7 +839,12 @@ def _dropped_files(
     with no known file matched, coverage cannot be shown and the entry counts
     as dropped, so the architect's split is kept rather than guessed at.
     """
-    wanted = units_mod.literal_listed_files(plan_text)
+    wanted = [
+        entry
+        for entry in units_mod.literal_listed_files(plan_text)
+        if units_mod.looks_like_file(entry)
+        or any(file == entry or units_mod.ends_with_short_name(file, entry) for file in known or ())
+    ]
     wanted.extend(units_mod.normalise(entry) for unit in architect_units for entry in unit.files)
     covering = [units_mod.normalise(path) for unit in proposed for path in unit.files]
     missing: List[str] = []

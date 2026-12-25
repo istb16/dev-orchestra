@@ -1156,7 +1156,12 @@ def _finish_job(run: _Run, attempt: _Attempt, finished: Dict[str, Any], saved: O
                 output_written=False, output_target=saved.target, rejected_file=saved.refused.rejected_file
             )
         if not saved.written:
-            detail.update(output_written=False, output_target=saved.target, rejected_file=saved.rejected_file)
+            detail.update(
+                output_written=False,
+                write_failed=True,
+                output_target=saved.target,
+                rejected_file=saved.rejected_file,
+            )
             jobs_mod.finish(
                 args.job_file,
                 "failed",
@@ -1309,7 +1314,8 @@ def _foreground_json(
     The outcome keys of a finished job record, set under the same conditions:
     ``stage``, ``status``, the ones :func:`_finished_fields` gives, ``error``
     on a failed run that said something, and ``output_written: false``,
-    ``output_target`` and ``rejected_file`` only when ``--output`` was refused.
+    ``output_target`` and ``rejected_file`` only when ``--output`` was refused
+    or could not be written; ``write_failed: true`` tells the second apart.
     Two keys a job does not have: ``output``, the answer inline when there was
     no ``--output`` (a job keeps it in its ``.out`` file), and ``answered``.
     ``status`` says how the run went, as a job's does; the exit code also
@@ -1334,7 +1340,12 @@ def _foreground_json(
         if saved.summary is not None:
             payload["units_judge"] = saved.summary
         if not saved.written:
-            payload.update(output_written=False, output_target=target, rejected_file=saved.rejected_file)
+            payload.update(
+                output_written=False,
+                write_failed=True,
+                output_target=target,
+                rejected_file=saved.rejected_file,
+            )
             payload["status"] = "failed"
     if saved is None:
         payload["output"] = result.stdout

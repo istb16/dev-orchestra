@@ -952,7 +952,7 @@ class TestDetachedRun(IsolatedCase):
         self.assertFalse(record["output_written"])
         self.assertEqual(record["output_target"], target)
         self.assertEqual(ws.read_text(target), "# Plan\n\nevery section, all of it\n")
-        self.assertIn("was not updated", self.run_cli("jobs", "show", job_id)[1])
+        self.assertIn("was not updated (nothing usable to write)", self.run_cli("jobs", "show", job_id)[1])
         # The run succeeded; the file it was told to fill did not get filled,
         # and `jobs wait` is how a chained caller learns which one it got.
         self.assertEqual(self.run_cli("jobs", "wait", job_id)[0], 1)

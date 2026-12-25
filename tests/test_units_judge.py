@@ -346,6 +346,22 @@ class TestDroppedFiles(unittest.TestCase):
         # docs/ and src/*.md are listed, but no one file of theirs is asked for.
         self.assertEqual(self.dropped([], ["src/a.py", "src/config.py"]), [])
 
+    def test_names_that_are_not_files_are_not_required(self):
+        plan = (
+            "# Plan\n\n## Files to Modify\n\n- `src/a.py`: change `parse_answer`, `run()`,"
+            " `units.with_units`, `--output` and `--config=src/x.yaml` for `1.6.0`\n\n"
+        )
+        self.assertEqual(self.dropped([], ["src/a.py"], plan=plan), [])
+
+    def test_files_are_required_by_their_path_extension_or_being_known(self):
+        plan = (
+            "# Plan\n\n## Files to Modify\n\n- `new.py`, `.gitignore`, `src/new`, `Makefile`, `LICENSE`\n\n"
+        )
+        self.assertEqual(
+            self.dropped([], ["src/a.py"], known=[*KNOWN, "Makefile", "sub/LICENSE"], plan=plan),
+            ["new.py", ".gitignore", "src/new", "Makefile", "LICENSE"],
+        )
+
     def test_an_architect_unit_file_left_out_is_dropped(self):
         self.assertEqual(self.dropped([["src/b.py"]], ["src/a.py", "src/config.py"]), ["src/b.py"])
 

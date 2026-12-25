@@ -1,4 +1,4 @@
-<!-- translated-from: references/project.md sha256:fa97ae28249ea34deb3e1e8768eccf4b319542e58666af41904563993d77e7e3 -->
+<!-- translated-from: references/project.md sha256:2e32122f2d5b48938a32d9e95f7e8ad42c870bb9ac5768e4e950c1600303ba56 -->
 
 > この文書は [references/project.md](../../../references/project.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -156,8 +156,9 @@ dev-orchestra project task accept t1
 タスクなら、見直した定義を記録するために、`hold` してから `resume` するかを人に尋ね、それぞれ人の言葉を
 メモにして実行します。`resume` が新しいハッシュを記録します。`running` や `awaiting-acceptance` の
 タスクにはこれをしません。`resume` で `ready` に戻り、そのワークフローが外れるためです。知らせはその
-ままにして、どうするか（たとえば `send-back`）は人に任せます。マージの前には `workflow check-accepted <rev>` を
-実行します。受け入れのあとでツリーが変わった（CI の修正、rebase）ときは、受け入れをやり直す必要が
+ままにして、どうするか（たとえば `send-back`）は人に任せます。マージの前には、タスクの
+ワークフローの id を付けて `dev-orchestra --workflow <id> workflow check-accepted <rev>` を実行します
+（`--workflow` がないと、別のワークフローの受け入れを読みます）。受け入れのあとでツリーが変わった（CI の修正、rebase）ときは、受け入れをやり直す必要が
 あります。
 
 <a id="reading-the-totals"></a>
@@ -197,6 +198,7 @@ exit `2` は拒否です。メッセージを読み、原因を直してから�
 - **ロック中**: `another project command holds`。再実行します。
 - **同じ秒**: `run the command again in a second`。1 秒待って 1 回だけ再実行します。
 - **時計の巻き戻り**: `check the clock`。繰り返さず、人に伝えます。
-- **受け入れの拒否**（作業ツリーが報告と違う）: 元に戻すか、タスクを差し戻してもう一度報告します。
+- **受け入れの拒否**（作業ツリーが報告と違う）: メッセージが示すコマンドで、並んだファイルだけを元に戻すか
+  （`git stash -u` は使いません。報告した、コミット前の変更まで退避されます）、タスクを差し戻してもう一度報告します。
 
 既知の制限: 最初の Project ができるまでは、ここを指すのは [cli](cli.md#project) だけです。

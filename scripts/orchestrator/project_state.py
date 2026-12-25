@@ -328,6 +328,25 @@ def _stored_state(decision: Optional[Dict[str, Any]], current: Optional[Dict[str
     return "awaiting-acceptance" if reported is not None and reported >= at else "running"
 
 
+def finished(record: Mapping[str, Any]) -> bool:
+    """Whether the task is ``done`` or ``rejected`` by a decision that can be used."""
+    decision = record.get("decision")
+    return (
+        isinstance(decision, dict)
+        and not decision_problem(decision)
+        and decision["kind"] in ("accepted", "rejected")
+    )
+
+
+def fresh_send_back(decision: Optional[Mapping[str, Any]], current: Optional[Mapping[str, Any]]) -> bool:
+    """A send-back with no workflow linked since: strictly before it."""
+    return (
+        decision is not None
+        and decision["kind"] == "sent-back"
+        and (current is None or current["started_at"] < decision["at"])
+    )
+
+
 def not_started_candidates(project: store.Project, state_read: store.StateRead) -> Dict[str, str]:
     """The defined tasks whose current workflow may simply not have run yet: task id -> workflow id.
 
@@ -337,8 +356,8 @@ def not_started_candidates(project: store.Project, state_read: store.StateRead) 
     entry linked at or after it. A ``ready``, ``on-hold``, ``rejected``,
     ``done`` or ``awaiting-acceptance`` task, and a sent-back task whose
     entry predates the send-back, is never one: its missing workflow is
-    drift. ``project_drift.check`` exempts these pairs, and ``cli_project``
-    marks their views ``not_started``.
+    drift, unless the task is ``finished``. ``project_drift.check`` exempts
+    these pairs, and ``cli_project`` marks their views ``not_started``.
     """
     tasks_state = state_read.data.get("tasks") or {}
     found: Dict[str, str] = {}
@@ -478,8 +497,13 @@ def derive(
         held_back = False
         # The view of a workflow that is there to read; None otherwise.
         seen: Any = view if view is not None and view.exists else None
+        # ``project task start`` takes such a task even with a dependency not done. What its older
+        # workflow waited for is over; only a live run of it holds the task back.
+        sent_back = state == "running" and fresh_send_back(decision, current)
 
-        if state == "running":
+        if sent_back:
+            notes.append("sent back; no workflow linked since")
+        elif state == "running":
             if seen is not None and (seen.plan_pending or seen.questions_open):
                 shown = "waiting-for-answer"
             elif workflow_id is not None and verdicts.get(workflow_id) == STOP_AND_REPORT:
@@ -490,12 +514,16 @@ def derive(
                 hint = "check with %s whether it waits for its report" % seen.status_command
             elif not_started:
                 hint = step
-            if decision is not None and decision["kind"] == "sent-back" and current is None:
-                notes.append("sent back; no workflow linked since")
         elif state == "ready":
             waiting_on = unmet
             if unmet:
                 shown = "blocked"
+        elif state == "draft":
+            waiting_on = unmet
+            if workflow_id is not None:
+                notes.append("workflow %s is linked but the task is not confirmed" % workflow_id)
+
+        if state == "ready" or sent_back:
             if current is not None and decision is not None:
                 live = len(seen.in_flight) - len(seen.stalled_stages) if seen is not None else 0
                 if seen is not None and seen.activity_unknown:
@@ -517,16 +545,12 @@ def derive(
                         "workflow %s (from before the %s) stays linked; starting makes a new one"
                         % (workflow_id, decision["kind"])
                     )
-        elif state == "draft":
-            waiting_on = unmet
-            if workflow_id is not None:
-                notes.append("workflow %s is linked but the task is not confirmed" % workflow_id)
 
         human = _ACTIONS.get(shown)
         if shown == "waiting-for-answer":
             human = "answer the plan approval or design questions in workflow %s" % workflow_id
         next_command = None
-        if shown == "ready" and not held_back:
+        if (shown == "ready" or sent_back) and not held_back:
             next_command = "project task start %s --project %s" % (task_id, project.id)
         changed = None
         if state != "draft":

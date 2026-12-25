@@ -27,7 +27,10 @@ reset is the one place this differs from ``Ledger.stalls``. A stall forged
 in a local ``state.json`` can only make a task look stalled; nothing acts
 on it.
 
-**The reads**, none of which writes:
+**The reads**, none of which writes. The first is ``state.json`` through
+``project_store.read_contained``: when that refuses it (over the size cap,
+reached through a link, not readable), the others are skipped, since each
+reads the same file with no such check.
 
 * ``approval_auto.current``: ``state.json`` and ``plan.md`` (strictly);
   through its ``requirement``, the configuration (``without_project()``
@@ -45,7 +48,6 @@ for ``status``. Any other exception becomes a view with a note.
 
 from __future__ import annotations
 
-import os
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
@@ -62,9 +64,6 @@ if TYPE_CHECKING:  # pragma: no cover
 #: The bounds an in-flight entry's numbers are held to before use.
 STARTED_MAX = 1e11
 PID_MAX = 2**31 - 1
-
-#: ``read_json``'s default, so a file that is not there or cannot be read is told from its content.
-_UNREAD = object()
 
 
 class WorkflowView(NamedTuple):
@@ -182,27 +181,38 @@ def read(
 def _read(loaded: "LoadedConfig", paths: store.Paths, wf_id: str, command: str, now: float) -> WorkflowView:
     workspace = ws.Workspace(loaded.root, paths.workspace, wf_id)
     # ``Workspace.read_state`` turns a file it cannot read into an empty state; here
-    # that must stay apart from a file that is not there.
-    loaded_state = ws.read_json(workspace.state_path, _UNREAD)
-    activity_unknown = False
-    if loaded_state is _UNREAD or not isinstance(loaded_state, dict):
-        state: Dict[str, Any] = {}
-        if loaded_state is not _UNREAD or os.path.lexists(workspace.state_path):
-            activity_unknown = True
+    # that must stay apart from a file that is not there. It also reads a file of any
+    # size, and through a link: ``refused`` keeps the readers below off such a file.
+    state: Dict[str, Any] = {}
+    problem, refused = "", False
+    try:
+        data = store.read_contained(
+            paths.workspace, [ws.WORKFLOWS, wf_id, "state.json"], store.WORKFLOW_STATE_CAP
+        )
+    except store.ProjectError as exc:
+        problem, refused = str(exc), True
     else:
-        state = loaded_state
+        if data is not None:
+            parsed, problem = store.json_of(data)
+            state = parsed or {}
+    activity_unknown = bool(problem)
     ledger = state.get("ledger")
     raw = ledger.get("in_flight") if isinstance(ledger, dict) else None
     entries, notes = valid_in_flight(raw)
     notes = ["workflow %s: %s" % (wf_id, note) for note in notes]
     if activity_unknown:
         notes.append(
-            "workflow %s: state.json could not be read; whether it has a stage running is not known" % wf_id
+            "workflow %s: state.json could not be read (%s); whether it has a stage running is not known"
+            % (wf_id, problem)
         )
     stalls = ledger_mod.stalls_of(entries, now)
     in_flight = tuple(str(entry["stage"]) for entry in entries.values())
     stalled = tuple(str(stall["stage"]) for stall in stalls)
 
+    if refused:
+        return WorkflowView(
+            wf_id, True, status_command=command, notes=tuple(notes), activity_unknown=activity_unknown
+        )
     plan_pending, plan_approval = False, None
     try:
         info = approval_auto.current(loaded, workspace)

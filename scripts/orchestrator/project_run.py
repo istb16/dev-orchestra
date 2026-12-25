@@ -131,22 +131,13 @@ def _clock(decision: Optional[Mapping[str, Any]], now: str) -> Optional[Verdict]
     return None
 
 
-def _fresh_send_back(decision: Optional[Mapping[str, Any]], current: Optional[Mapping[str, Any]]) -> bool:
-    """A send-back with no workflow linked since: strictly before it."""
-    return (
-        decision is not None
-        and decision["kind"] == "sent-back"
-        and (current is None or current["started_at"] < decision["at"])
-    )
-
-
 def startability(task: state_mod.TaskView, record: Mapping[str, Any], now: str) -> Verdict:
     """Whether ``project task start`` may start ``task`` (its stored ``record``) at ``now``."""
     current, _ = state_mod.current_entry(record)
     refused = _clock(task.decision, now)
     if refused is not None:
         return refused
-    if _fresh_send_back(task.decision, current):
+    if state_mod.fresh_send_back(task.decision, current):
         return go()
     if task.state == "ready":
         if task.waiting_on:
@@ -197,7 +188,7 @@ def report_readiness(
         return _waiting(task)
     decision = task.decision
     current, _ = state_mod.current_entry(record)
-    if task.state == "ready" or _fresh_send_back(decision, current) or current is None:
+    if task.state == "ready" or state_mod.fresh_send_back(decision, current) or current is None:
         kind = decision["kind"] if decision is not None else "decision"
         return stop(
             2,

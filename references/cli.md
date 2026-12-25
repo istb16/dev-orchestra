@@ -426,7 +426,7 @@ exits 1 although the architect succeeded: the error names the plan and the
 `<output>.rejected` file holding the plan it would have written (the judged
 one), the job is `failed`, and its record and `run --json` carry
 `output_written: false` with `output_target` and `rejected_file`, as for a
-refused write. Without the role the plan is written the same way, unjudged,
+refused write, and `write_failed: true`, which a refused one does not have. Without the role the plan is written the same way, unjudged,
 also before the job is finished.
 
 `--detach` starts the run in its own process and returns a job id immediately,
@@ -1596,8 +1596,10 @@ the reported tree), dirty submodules (`uncommitted changes inside
 submodule(s): ...; commit them first`, or `git could not check the
 submodules`), and a working tree that is not the reported one: the paths are
 listed, those under `projects.dir` or the workspace apart as `Project
-definition files edited after the report`; restore them (`git stash -u`, `git
-checkout`), or send the task back and start and report it again -- a reported
+definition files edited after the report`; put only those files back as they
+were reported (the message gives the `git restore --source=<reported tree>`
+command; `git stash -u` or a `git checkout` would also take away what was
+reported before it was committed), or send the task back and start and report it again -- a reported
 task cannot be reported again. Under the state lock it reads the record, the
 submodules and the working tree once more; a change refuses (2) with `changed
 while accepting: ...`. A task file changed since the confirmation, `by:

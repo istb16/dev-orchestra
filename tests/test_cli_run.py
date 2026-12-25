@@ -1111,6 +1111,7 @@ class TestRunJsonInTheForeground(IsolatedCase):
         payload = json.loads(out)
         self.assertEqual(payload["status"], "failed")
         self.assertIs(payload["output_written"], False)
+        self.assertNotIn("write_failed", payload)
         self.assertEqual(payload["rejected_file"], payload["output_target"] + ".rejected")
         self.assertNotIn("output", payload)
         with open(payload["rejected_file"], encoding="utf-8") as handle:
@@ -1131,6 +1132,7 @@ class TestRunJsonInTheForeground(IsolatedCase):
         payload = json.loads(out)
         # The run succeeded; the command failed on the write.
         self.assertEqual(payload["status"], "failed")
+        self.assertIs(payload["write_failed"], True)
         self.assertIs(payload["output_written"], False)
         self.assertEqual(payload["output_target"], target)
         self.assertEqual(payload["rejected_file"], target + ".rejected")

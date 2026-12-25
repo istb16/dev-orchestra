@@ -13,6 +13,27 @@ authors can find it.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Eight bugs found by reviewing the changes since 1.5.0** (#493):
+  - `project show` offers `project task start` for a task that was sent back;
+    it used to point at the older, already reported workflow.
+  - When the units judge moves files between units, the `### Unit:` sections
+    it generated earlier list the new files. Sections written by hand stay.
+  - A function or an option in backticks under Files to Modify no longer
+    makes the judge's split count as leaving a planned file out.
+  - A refused `project task accept` says how to put back only the files that
+    differ. The `git stash -u` it named also took away the reported,
+    uncommitted work.
+  - `references/project.md` gives `workflow check-accepted` with the
+    `--workflow` it needs.
+  - Removing the workflow of a `done` or `rejected` task is no longer drift.
+  - A job whose `--output` could not be written says that writing failed,
+    not that there was nothing usable to write; its record and `run --json`
+    carry `write_failed: true`.
+  - `project show` reads a workflow's `state.json` with the size cap and the
+    link check the other `project` commands have.
+
 ## [1.6.0] - 2026-12-08
 
 ### Added

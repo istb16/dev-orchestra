@@ -1,4 +1,4 @@
-<!-- translated-from: references/workflow.md sha256:155bd36bdb556800ad443a75c6aa4d522e93823408497a293a4ba5c990a6d4d3 -->
+<!-- translated-from: references/workflow.md sha256:bbe865161cd540ab4e4318241b499382b52e2c766f4c132bae09dd3b7b62f9e8 -->
 
 > この文書は [references/workflow.md](../../../references/workflow.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -648,7 +648,8 @@ judge の分け方を持っていることがあります。継続したセッ�
 通ったときだけです。通らなければ、改訂は architect が書いたとおりに残ります。改訂自身の
 `## Units` が保存したものと違う `### Unit:` セクションを持つとき（同じ名前で書き直したものも含む）や、
 judge が作ったセクションが改訂にもうないステップを挙げているときは書き戻しません。そのときは
-judge の提案を新しい分け方と同じように改訂へ書き込み、architect の本文は残します。前回の分け方とは
+judge の提案を新しい分け方と同じように改訂へ書き込み、architect の本文は残します。judge が前に作ったセクションが
+plan に残っていれば、ステップはそのままにして、担当ファイルを新しい分け方のものに直します。前回の分け方とは
 最新の judge の記録のもので、その記録の分け方が実際に書かれたときに限ります。`units join` で
 書かれた plan や手で編集した plan は judge を通りません。そのとき `status` は、judge の記録が
 古い plan のものだと示します。

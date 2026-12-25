@@ -623,6 +623,26 @@ class TestRewrite(unittest.TestCase):
         self.assertEqual(units_mod.section(new, "first"), units_mod.section(NORYTHIA, "first"))
         self.assertIn("Implementation Steps 2; files: c.md", units_mod.section(new, "third"))
 
+    def test_a_generated_section_follows_its_unit_and_a_written_one_stays(self):
+        base = "# Plan\n\n## Implementation Steps\n1. One.\n2. Two.\n"
+        first = units_mod.with_units(
+            base, [U("a", "feature", ["a.py"], []), U("b", "feature", ["b.py"], [])], {"a": "1", "b": "2"}
+        )
+        written = "### Unit: b\nMind b.py; files: b.py\n"
+        first = first.replace(units_mod.section(first, "b"), written)
+        first = first.replace("files: a.py\n", "files: a.py\nA note added by hand.\n")
+        moved = [U("a", "feature", ["a.py", "c.py"], []), U("b", "feature", ["d.py"], [])]
+        for text in (first, first.replace("\n", "\r\n")):
+            with self.subTest(crlf="\r\n" in text):
+                new = units_mod.with_units(text, moved, {})
+                self.assertEqual(
+                    units_mod.section(new, "a"),
+                    "### Unit: a\nImplementation Steps 1; files: a.py, c.py\nA note added by hand.\n",
+                )
+                self.assertEqual(units_mod.section(new, "b"), written)
+                self.assertTrue(units_mod.only_units_changed(text, new))
+                self.assertEqual("files: a.py, c.py\r\n" in new, "\r\n" in text)
+
     def test_without_units_renames_and_keeps_prose(self):
         text = plan([{"name": "a", "files": ["x.py"]}])
         new = units_mod.without_units(text)

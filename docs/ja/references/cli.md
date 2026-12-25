@@ -1,4 +1,4 @@
-<!-- translated-from: references/cli.md sha256:f8f01f001a8fb30ef6c806b39010b6b9a5c5028dd10d2f1e938c1797f6ed4cd7 -->
+<!-- translated-from: references/cli.md sha256:df8e551cd9537cbfe726f3390442facee777c2ad3b09a67f47803a4e9218fd31 -->
 
 > この文書は [references/cli.md](../../../references/cli.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -388,7 +388,7 @@ review fixer、`--mode implement` では 1200 秒で、その設定の方が大�
 architect が成功していても終了コード 1 になります。エラーは plan と、書くはずだった plan（判定を
 経たもの）を残した `<output>.rejected` を示し、ジョブは `failed` になり、その記録と `run --json`
 には、書き込みを拒否したときと同じく `output_written: false` と `output_target`、`rejected_file`
-が入ります。このロールがなければ、plan は判定を経ずに同じように、やはりジョブを終える前に書かれます。
+が入り、拒否のときにはない `write_failed: true` も入ります。このロールがなければ、plan は判定を経ずに同じように、やはりジョブを終える前に書かれます。
 
 `--detach` は実行を独自のプロセスで開始し、すぐにジョブ id を返すので、呼び出しがブロックすることは
 ありません。後述の `jobs` を参照してください。
@@ -1414,7 +1414,8 @@ stderr に並べます。`--force` はほかの何も上書きしません。生
 受け入れ直してください）、汚れたサブモジュール（`uncommitted changes inside submodule(s): ...; commit them first`、
 または `git could not check the submodules`）、報告した木と違う作業ツリー。違うパスを並べ、`projects.dir`
 かワークスペースの下のものは `Project definition files edited after the report` として分けて示します。
-元に戻す（`git stash -u`、`git checkout`）か、差し戻してもう一度開始と報告をしてください。報告済みの
+並んだファイルだけを報告したときの状態に戻す（メッセージに `git restore --source=<報告した木>` のコマンドが
+出ます。`git stash -u` や `git checkout` では、コミット前に報告した変更まで失われます）か、差し戻してもう一度開始と報告をしてください。報告済みの
 タスクは報告し直せません。状態のロックを持ったまま、記録、サブモジュール、作業ツリーをもう一度読み、
 変わっていれば `changed while accepting: ...` で拒否します（2）。確認の後に変わったタスクのファイル、
 `by: model`、メモのない `workflow accept` の記録はメモになるだけで、拒否はしません。どの判断も、この
