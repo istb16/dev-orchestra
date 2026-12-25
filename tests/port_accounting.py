@@ -20,7 +20,8 @@ is in the revision and not on main must be covered by a line of
 
 Whatever the rule, a body that also imports or patches a module that moved
 needs a retargeted id, and that id must be a test (or a class, or a file) on
-main. The body is the test, everything of its class and of the file it calls
+main. A module of ``REUSED`` has only its name in common with the 1.x one, so
+it counts as deleted. The body is the test, everything of its class and of the file it calls
 (``setUp`` included), the module-level names it reads, and so on. Every id of ``tests/ported_regressions.txt``
 must be on main.
 
@@ -61,6 +62,9 @@ INFRASTRUCTURE_TESTS = (
     "test_isolation.py",
     "test_port_accounting.py",
 )
+
+#: 1.x module names 2.0 gave to new modules (T7): the 1.x module did not come back.
+REUSED = frozenset({"project_store", "project_view"})
 
 #: Options the 1.x CLI takes before the command, each with a value.
 GLOBAL_OPTIONS = ("--cwd", "--workflow")
@@ -740,8 +744,8 @@ def account(
     """
     on_main = on_main or repository_has
     problems: List[str] = []
-    deleted = old_modules - new_modules
-    moved = old_modules & new_modules
+    moved = (old_modules & new_modules) - REUSED
+    deleted = old_modules - moved
     old_parsed, old_ids = ids_of(old_files, OLD_PACKAGE)
     new_parsed, new_ids = ids_of(new_files, NEW_PACKAGE)
     kept = dict.fromkeys(sorted(moved), 0)

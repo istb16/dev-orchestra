@@ -17,6 +17,8 @@ is the one owner of that state (T2 plan, section 4a):
 ``tasks/<hash>.json``       a task's ``merged`` finding (``metrics``, T3)
 ``drive/<wf>/``             ``drive``'s lock, heartbeat, status and log (T4)
 ``ranges/<sha12>.json``     the inert worktree a range review is running in (T5)
+``projects/<hash>.json``    a Project's decision digests, and the sha of its record (T7)
+``worktrees/<hash>.json``   the Project task a worktree is running (T7)
 ==========================  ============================================
 
 all under ``repos/<repo_id>/``, where ``repo_id`` is derived from git's
@@ -46,7 +48,7 @@ import hashlib
 import json
 import os
 import time
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import config_paths, execution_tree, stop_kinds, verified
 from . import workspace as ws
@@ -84,7 +86,7 @@ def home_dir() -> str:
     return config_paths.global_config_dir()
 
 
-def common_dir(root: str) -> str:
+def common_dir(root: str, may_open: Optional[Callable[[str], bool]] = None) -> str:
     """git's common directory for ``root``, absolute; ``HomeStateError`` outside a repository.
 
     Read from the filesystem, as git itself finds it -- the nearest ``.git``
@@ -92,6 +94,10 @@ def common_dir(root: str) -> str:
     worktree's ``gitdir:`` file names its own git dir, whose ``commondir``
     names the shared one -- and never by running git: a recorded scope stop
     is read through the store, and that check makes no git call (T2 plan, 4a).
+
+    ``may_open`` is for a ``root`` nobody vouches for: it is asked of each
+    directory a file names, before anything there is opened, and one it says
+    no to is a ``HomeStateError``.
     """
     current = os.path.abspath(root)
     while not os.path.lexists(os.path.join(current, ".git")):
@@ -109,13 +115,21 @@ def common_dir(root: str) -> str:
         raise HomeStateError("%s cannot be read: %s" % (marker, exc)) from exc
     if not first.startswith("gitdir:"):
         raise HomeStateError("%s is neither a git directory nor a gitdir file" % marker)
-    git_dir = os.path.normpath(os.path.join(current, first[len("gitdir:") :].strip()))
+    git_dir = _named_dir(current, first[len("gitdir:") :].strip(), marker, may_open)
     try:
         with open(os.path.join(git_dir, "commondir"), encoding="utf-8", errors="surrogateescape") as handle:
             shared = handle.readline().strip()
     except OSError:
         return git_dir  # a submodule's git dir, or a worktree git dir without one: its own
-    return os.path.normpath(os.path.join(git_dir, shared))
+    return _named_dir(git_dir, shared, os.path.join(git_dir, "commondir"), may_open)
+
+
+def _named_dir(base: str, name: str, file: str, may_open: Optional[Callable[[str], bool]]) -> str:
+    """The directory ``file`` names as ``name``, seen from ``base``; refused when ``may_open`` says no."""
+    found = os.path.normpath(os.path.join(base, name))
+    if may_open is not None and not may_open(found):
+        raise HomeStateError("%s names %s, which is not opened" % (file, found))
+    return found
 
 
 def repo_id_of(common: str) -> str:
@@ -124,9 +138,12 @@ def repo_id_of(common: str) -> str:
     return hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
 
 
-def repo_id(root: str) -> str:
-    """``sha256(normcase(realpath(git common dir)))[:16]``: one id per repository, worktrees included."""
-    return repo_id_of(common_dir(root))
+def repo_id(root: str, may_open: Optional[Callable[[str], bool]] = None) -> str:
+    """``sha256(normcase(realpath(git common dir)))[:16]``: one id per repository, worktrees included.
+
+    ``may_open`` is :func:`common_dir`'s.
+    """
+    return repo_id_of(common_dir(root, may_open))
 
 
 class Store(NamedTuple):
@@ -164,6 +181,17 @@ class Store(NamedTuple):
         """The sticky ``merged`` cache of ``task``, named by a hash so no task id is a path step."""
         name = hashlib.sha256(str(task).encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
         return os.path.join(self.base, "tasks", "%s.json" % name)
+
+    def project_path(self, project: str) -> str:
+        """The record of the Project ``project``, named by a hash as a task's is."""
+        name = hashlib.sha256(str(project).encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
+        return os.path.join(self.base, "projects", "%s.json" % name)
+
+    def worktree_path(self, root: str) -> str:
+        """The registry entry of the worktree at ``root``, the same however its path is written."""
+        key = os.path.normcase(os.path.realpath(root))
+        name = hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
+        return os.path.join(self.base, "worktrees", "%s.json" % name)
 
 
 def _safe(name: str) -> str:
@@ -332,6 +360,134 @@ def gate_problem(store: Store, workflow: str, name: str, value: Any) -> str:
     if digest_of(value) != recorded:
         return "gate record edited: %s in state.json differs from the digest in the 2.0 home" % name
     return ""
+
+
+# --------------------------------------------------------------------------- projects
+
+
+def home_id(store: Store) -> str:
+    """A short name of this home for a record in the repository, without its path."""
+    key = os.path.normcase(os.path.realpath(store.home))
+    return hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:12]
+
+
+class ProjectRecord(NamedTuple):
+    """What this home holds of one Project."""
+
+    #: The digest of each decision recorded under this home, in order.
+    decisions: Tuple[str, ...] = ()
+    #: sha256 of ``project.json`` as the CLI last wrote it; "" when this home wrote none.
+    sha256: str = ""
+    #: sha256 of the definition last saved under this home; "" when none was.
+    definition: str = ""
+
+
+def project_record(store: Store, project: str) -> ProjectRecord:
+    """The record of ``project``; an empty one when this home has none.
+
+    ``HomeStateError`` for one that is there but cannot be read: taking it as
+    empty would turn an edited decision into one this home never saw.
+    """
+    path = store.project_path(project)
+    if not os.path.lexists(path):
+        return ProjectRecord()
+    data = _read(path)
+    decisions = data.get("decisions") if data else None
+    sha = data.get("sha256") if data else None
+    definition = data.get("definition") if data else None
+    if not isinstance(decisions, list) or not isinstance(sha, str) or not isinstance(definition, str):
+        raise HomeStateError("%s, the 2.0 home's record of project %s, cannot be read" % (path, project))
+    return ProjectRecord(tuple(str(digest) for digest in decisions), sha, definition)
+
+
+def write_project_record(store: Store, project: str, record: ProjectRecord) -> None:
+    """Replace the record of ``project``; the caller holds the Project's lock."""
+    path = store.project_path(project)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = {
+        "schema": SCHEMA,
+        "project": project,
+        "decisions": list(record.decisions),
+        "sha256": record.sha256,
+        "definition": record.definition,
+    }
+    ws.write_json(path, data)
+
+
+#: What a registry entry says of its worktree.
+WORKTREE_FIELDS = ("root", "project", "task", "workflow", "branch")
+
+
+def add_worktree(store: Store, root: str, project: str, task: str, workflow: str, branch: str) -> None:
+    """Register the worktree at ``root`` as running ``task``; an entry it already has is replaced."""
+    path = store.worktree_path(root)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    entry = {
+        "schema": SCHEMA,
+        "root": os.path.realpath(root),
+        "project": project,
+        "task": task,
+        "workflow": workflow,
+        "branch": branch,
+    }
+    with ws.file_lock(path):
+        ws.write_json(path, entry)
+
+
+def _worktree_entry(store: Store, path: str) -> Optional[Dict[str, str]]:
+    """The entry at ``path``, or None when a field is missing or the root is not the one it is named for."""
+    data = _read(path) or {}
+    entry = {name: data.get(name) for name in WORKTREE_FIELDS}
+    if not all(isinstance(value, str) for value in entry.values()) or not entry["root"]:
+        return None
+    if os.path.normcase(store.worktree_path(str(entry["root"]))) != os.path.normcase(path):
+        return None
+    return {name: str(value) for name, value in entry.items()}
+
+
+def worktree(store: Store, root: str) -> Optional[Dict[str, str]]:
+    """The registry entry of the worktree at ``root``, or None."""
+    return _worktree_entry(store, store.worktree_path(root))
+
+
+def worktrees(store: Store) -> List[Dict[str, str]]:
+    """Every registry entry, by file name; one that cannot be read is left out."""
+    directory = os.path.join(store.base, "worktrees")
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return []
+    paths = [os.path.join(directory, name) for name in names if name.endswith(".json")]
+    found = [_worktree_entry(store, path) for path in paths]
+    return [entry for entry in found if entry is not None]
+
+
+def set_worktree_branch(store: Store, root: str, branch: str) -> bool:
+    """Change the branch of an existing entry; False when the worktree has none (none is added)."""
+    path = store.worktree_path(root)
+    if not os.path.lexists(path):
+        return False
+    with ws.file_lock(path):
+        data = _read(path)
+        if data is None:
+            return False
+        if data.get("branch") != branch:
+            data["branch"] = branch
+            ws.write_json(path, data)
+    return True
+
+
+def remove_worktree(store: Store, root: str) -> bool:
+    """Remove the entry of the worktree at ``root``; whether there was one."""
+    path = store.worktree_path(root)
+    if not os.path.lexists(path):
+        return False
+    with ws.file_lock(path):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            return False
+    return True
 
 
 # --------------------------------------------------------------------------- scope stops
@@ -535,8 +691,14 @@ def _marker_path(store: Store, pid: int) -> str:
 
 
 @contextlib.contextmanager
-def holding_live(store: Store, stage: str, workflow: str) -> Iterator[Dict[str, Any]]:
+def holding_live(
+    store: Store, stage: str, workflow: str, root: str, container: str
+) -> Iterator[Dict[str, Any]]:
     """Hold this process's live marker for ``stage`` while the block runs.
+
+    ``root`` is the worktree the run is in and ``container`` its workspace
+    container, both recorded resolved. Only a marker an older version wrote
+    lacks one of them, and nothing tells what that run watches.
 
     Written before the block and removed after it, however it ends. One
     marker per process: a nested hold keeps the outer one, so the marker is
@@ -555,6 +717,8 @@ def holding_live(store: Store, stage: str, workflow: str) -> Iterator[Dict[str, 
         "stage": stage,
         "workflow": workflow,
         "at": ws.utcnow(),
+        "root": os.path.realpath(root),
+        "container": os.path.realpath(container),
     }
     # A file a dead process left under this pid is overwritten: it was not ours.
     ws.write_json(path, marker)

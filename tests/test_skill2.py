@@ -24,8 +24,8 @@ from orchestra.review_common import TRIAGE_STATUSES
 
 SKILL = os.path.join(REPO_ROOT, "skills", "dev-orchestra2", "SKILL.md")
 
-#: Under the plan's 200 lines.
-MAX_LINES = 200
+#: T2's plan had 200 lines; the Projects (T7) take the rest.
+MAX_LINES = 230
 
 #: Parser commands a host does not run as a stage, so the stage table leaves
 #: them out on purpose: the reply-language hooks are the human's setup, and
@@ -105,6 +105,10 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "release check": {0, 2, 9, 10},
     "release fix-check": {0, 1, 2, 3, 10},
     "release defer": {0, 2, 10},
+    # T7: the Projects.
+    "project save": {0, 2, 10},
+    "project show": {0, 2, 10},
+    "task confirm": {0, 2, 10},
 }
 
 #: Options a command's row may leave out on purpose: the ones that only tune

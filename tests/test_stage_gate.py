@@ -589,7 +589,13 @@ class TestDesignReview(GateCase):
                 self.assertIsNone(self.check("design_review"))
                 self.start_a_retry()
                 # Running in the foreground: its reviewers hold the live marker.
-                with home_state.holding_live(self.store, "design_review", self.workspace.workflow):
+                with home_state.holding_live(
+                    self.store,
+                    "design_review",
+                    self.workspace.workflow,
+                    self.project,
+                    self.workspace.container,
+                ):
                     self.assertRefused(self.check("design_review"), stage_gate.EXIT_REFUSED, "no report yet")
                     planned = self.planned()
                 self.assertEqual((planned.retry, planned.reported, planned.running), (False, False, True))
@@ -861,7 +867,9 @@ class TestDesignApprove(GateCase):
         return ws.read_json(self.workspace.design_review().consolidated_json_path, {})
 
     def test_a_live_marker_of_this_process_refuses(self):
-        with home_state.holding_live(self.store, "architect", self.workspace.workflow):
+        with home_state.holding_live(
+            self.store, "architect", self.workspace.workflow, self.project, self.workspace.container
+        ):
             self.assertRefused(
                 self.approve_check(), stage_gate.EXIT_REFUSED, "a role run is live", "architect"
             )

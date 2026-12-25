@@ -267,40 +267,20 @@ class TestGlobalOnly(_Case):
         self.assertIn("so .ai is used", line)
 
 
-class TestProjectsDir(_Case):
-    """``projects.dir`` (#434), where a Project's definition is kept: trusted as ``workspace.dir`` is."""
+class TestWorkspaceDir(_Case):
+    """Which file ``workspace.dir`` came from, and what is said of one that is ignored."""
 
-    def layers(self, global_value, project_value, block="projects"):
-        """``(data, global layer, project layer)`` with ``<block>.dir`` set in each layer given a value.
+    def layers(self, global_value, project_value):
+        """``(data, global layer, project layer)`` with ``workspace.dir`` set in each layer given a value.
 
         ``data`` merges the project layer over the global one less what the
         text alone drops, as ``compose`` does.
         """
-        global_layer = {block: {"dir": global_value}} if global_value is not None else {}
-        project_layer = {block: {"dir": project_value}} if project_value is not None else {}
-        merged = dict(global_layer.get(block, {}))
-        merged.update(config_trust.without_ignored(project_layer).get(block, {}))
-        return ({block: merged} if merged else {}), global_layer, project_layer
-
-    def test_projects_dir_in(self):
-        absolute = os.path.join(self.tmp, "abs")
-        cases = (
-            (None, None, False, (None, "")),
-            ("g", None, False, ("g", "global")),
-            (None, "p", False, ("p", "project")),
-            ("g", "p", False, ("p", "project")),
-            (absolute, "../x", False, (absolute, "global")),
-            (None, absolute, False, (None, "")),
-            (None, "inner", True, (None, "")),
-            (absolute, None, False, (absolute, "global")),
-            ("../shared", None, False, ("../shared", "global")),
-        )
-        for global_value, project_value, linked, expected in cases:
-            with self.subTest(global_value=global_value, project_value=project_value, linked=linked):
-                data, global_layer, project_layer = self.layers(global_value, project_value)
-                with mock.patch.object(config_trust, "linked_outside", return_value=linked):
-                    got = config_mod.projects_dir_in(self.project, data, global_layer, project_layer)
-                self.assertEqual(got, expected)
+        global_layer = {"workspace": {"dir": global_value}} if global_value is not None else {}
+        project_layer = {"workspace": {"dir": project_value}} if project_value is not None else {}
+        merged = dict(global_layer.get("workspace", {}))
+        merged.update(config_trust.without_ignored(project_layer).get("workspace", {}))
+        return ({"workspace": merged} if merged else {}), global_layer, project_layer
 
     def test_workspace_dir_origin(self):
         absolute = os.path.join(self.tmp, "abs")
@@ -316,78 +296,15 @@ class TestProjectsDir(_Case):
         )
         for global_value, project_value, linked, expected in cases:
             with self.subTest(global_value=global_value, project_value=project_value, linked=linked):
-                data, global_layer, project_layer = self.layers(global_value, project_value, "workspace")
+                data, global_layer, project_layer = self.layers(global_value, project_value)
                 with mock.patch.object(config_trust, "linked_outside", return_value=linked):
                     got = config_mod.workspace_dir_origin(self.project, data, global_layer, project_layer)
                 self.assertEqual(got, expected)
 
-    def test_loaded_config_resolves_against_the_repository(self):
-        self.write_global("workspace:\n  dir: work\n")
-        self.write_project("projects:\n  dir: docs/p\n")
-        loaded = self.loaded()
-        self.assertEqual(
-            loaded.projects_dir(self.project), (os.path.join(self.project, "docs", "p"), "project")
-        )
-        self.assertEqual(loaded.workspace_origin(self.project), "global")
-
-    def test_unset_is_none(self):
-        self.assertIsNone(self.loaded().projects_dir(self.project))
+    def test_the_loaded_config_says_where_it_came_from(self):
         self.assertEqual(self.loaded().workspace_origin(self.project), "default")
-
-    def test_a_project_value_outside_is_reported(self):
-        self.write_project("projects:\n  dir: ../x\n")
-        self.assertIsNone(self.loaded().projects_dir(self.project))
-        [line] = self.ignored()
-        self.assertEqual(
-            line,
-            "projects.dir: ../x is set in the project config (.dev-orchestra.yaml) and is ignored; a "
-            "projects.dir outside the repository is taken only from the global config, so the definitions "
-            "stay in the workspace -- if this is intended, run `dev-orchestra2 config set --scope global "
-            "projects.dir ../x` and remove it from .dev-orchestra.yaml",
-        )
-
-    def test_a_project_value_a_link_takes_outside_is_reported(self):
-        """A real link at ``docs/p``: the text stays inside, the folder does not."""
-        self.link_outside("docs/p")
-        self.write_project("projects:\n  dir: docs/p\n")
-        self.assertIsNone(self.loaded().projects_dir(self.project))
-        self.assertEqual(
-            self.ignored(),
-            [
-                "projects.dir: docs/p is set in the project config (.dev-orchestra.yaml), where a link takes "
-                "it outside the repository, and is ignored; a projects.dir outside the repository is taken "
-                "only from the global config, so the definitions stay in the workspace -- if this is "
-                "intended, run `dev-orchestra2 config set --scope global projects.dir docs/p` and remove it "
-                "from .dev-orchestra.yaml"
-            ],
-        )
-
-    def test_a_linked_project_value_the_global_file_names_too_is_not_reported(self):
-        """The same text in the global file is the user's own: it is used, and nothing moved."""
-        self.link_outside("docs/p")
-        self.write_global("projects:\n  dir: docs/p\n")
-        self.write_project("projects:\n  dir: docs/p\n")
-        loaded = self.loaded()
-        self.assertEqual(
-            loaded.projects_dir(self.project), (os.path.join(self.project, "docs", "p"), "global")
-        )
-        self.assertEqual(self.ignored(), [])
-
-    def test_a_global_value_is_used_and_not_reported(self):
-        self.write_global("projects:\n  dir: ../shared\n")
-        self.assertEqual(self.loaded().data["projects"], {"dir": "../shared"})
-        self.assertEqual(self.ignored(), [])
-
-    def test_validate_refuses_a_value_of_the_wrong_type(self):
-        from orchestra import config_validation
-
-        self.assertEqual(config_validation._validate_projects({"dir": None}), [])
-        self.assertEqual(config_validation._validate_projects({"dir": "p"}), [])
-        self.assertEqual(config_validation._validate_projects([]), ["projects: must be a mapping"])
-        self.assertEqual(
-            config_validation._validate_projects({"dir": 5}),
-            ["projects.dir: must be a non-empty string or null (got 5)"],
-        )
+        self.write_global("workspace:\n  dir: work\n")
+        self.assertEqual(self.loaded().workspace_origin(self.project), "global")
 
     def test_the_workspace_wording_is_unchanged(self):
         self.write_project("workspace:\n  dir: ../elsewhere\n")

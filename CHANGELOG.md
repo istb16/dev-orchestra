@@ -131,6 +131,14 @@ authors can find it.
   sweep, with a note. Only your own `review.exclude` keeps a file from these
   reviews, not the project's, and the sweep and its check name what it kept
   out.
+- **2.0 keeps several tasks as one Project** (#467). `project save --file F`
+  creates a Project from one file (its goal, its scope and its tasks with what
+  each depends on) or replaces the definition, `task confirm --note` records
+  the human's yes to the tasks as defined with their budgets, and `project
+  show` gives each task's state from any worktree. A Project is kept in
+  `projects/<id>/` in the main checkout's workspace; 1.x's Projects there are
+  neither shown nor changed. 2.0 no longer reads `projects.dir`. Starting a
+  task from a Project, and its cost, come later.
 
 ## [1.6.0] - 2026-12-08
 

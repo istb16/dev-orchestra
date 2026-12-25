@@ -835,7 +835,9 @@ def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, re
     for warning in checked.warnings:
         err("warning: %s" % warning)
     run = _UnitsRun(ctx, seat, provider, plan_text, plan_sha, checked.units, approved)
-    with home_state.holding_live(_store(ctx), _IMPLEMENT.job, workspace.workflow):
+    with home_state.holding_live(
+        _store(ctx), _IMPLEMENT.job, workspace.workflow, workspace.root, workspace.container
+    ):
         return run.run(unit or None, bool(resume))
 
 

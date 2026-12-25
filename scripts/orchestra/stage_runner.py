@@ -62,6 +62,7 @@ from . import (
     home_state,
     interventions,
     pipeline,
+    project_store,
     prompts,
     push_guard,
     records,
@@ -128,7 +129,7 @@ def run_seat(
     row = _reading_role(stage, cast)
     provider = get_provider(str(seat.get("provider")))
     text = prompts.with_preamble(row.name, prompt)
-    with home_state.holding_live(store, stage, workspace.workflow):
+    with home_state.holding_live(store, stage, workspace.workflow, workspace.root, workspace.container):
         return provider.run(
             text,
             row.mode,
@@ -248,7 +249,7 @@ def run_reviewers(
     options = (options or review_fanout.FanoutOptions())._replace(
         preamble_for=lambda reviewer: prompts.preamble(str(reviewer.get("seat_role")))
     )
-    with home_state.holding_live(store, stage, workspace.workflow):
+    with home_state.holding_live(store, stage, workspace.workflow, workspace.root, workspace.container):
         return review_fanout.run_reviews(list(reviewers), workspace, options)
 
 
@@ -592,10 +593,13 @@ def protected_baseline(
     directory), its lock and its temporary files are never walked: the
     foreground writes them while a run runs, and the chain check after the
     run is what finds a role's edit to the head. Other workflows' heads
-    beside it are walked like any other protected file.
+    beside it are walked like any other protected file. Nor is a Project's
+    ``project.json`` walked (``project_store.is_record_file``): commands in
+    other worktrees write it while a run runs, and it is checked against the
+    home each time it is read. Its ``project.md`` is walked.
     """
     found: Dict[str, str] = {}
-    heads = _head_skip(workspace)
+    left_out = _left_out(workspace)
     tops: List[str] = []
     for top in (os.path.abspath(cwd), os.path.abspath(workspace.root)):
         if os.path.normcase(top) not in [os.path.normcase(t) for t in tops]:
@@ -619,29 +623,35 @@ def protected_baseline(
             if name.casefold() == ".git" and _entry(path) is None:
                 continue
             if paths.top_name(name):
-                found.update(_walk(path, "%s:%s" % (label, name), skip=skip, leave_out=heads))
+                found.update(_walk(path, "%s:%s" % (label, name), skip=skip, leave_out=left_out))
         for relative in paths.walk_roots():
             found.update(
                 _walk(
                     os.path.join(top, *relative.split("/")),
                     "%s:%s" % (label, relative),
                     skip=skip,
-                    leave_out=heads,
+                    leave_out=left_out,
                 )
             )
     for index, directory in enumerate(hooks):
-        found.update(_walk(directory, "hooks%d" % index, leave_out=heads))
-    found.update(_walk(workspace.container, "container", skip=[workspace.dir], leave_out=heads))
+        found.update(_walk(directory, "hooks%d" % index, leave_out=left_out))
+    found.update(_walk(workspace.container, "container", skip=[workspace.dir], leave_out=left_out))
     return found
 
 
-def _head_skip(workspace: ws.Workspace) -> Optional[Callable[[str], bool]]:
-    """Which files are this workflow's head and what is written beside it for it, when it has one."""
+def _left_out(workspace: ws.Workspace) -> Callable[[str], bool]:
+    """Which files a walk leaves out: this workflow's head, when it has one, and the Projects' records.
+
+    Each with what is written beside it for it.
+    """
     try:
         head = records.head_path(workspace)
     except records.RecordsError:
-        return None
-    return lambda path: records.is_head_file(head, path)
+        head = ""
+    return lambda path: (
+        (bool(head) and records.is_head_file(head, path))
+        or project_store.is_record_file(workspace.container, path)
+    )
 
 
 def _own_job_files(
@@ -976,7 +986,7 @@ def guarded(
         problems = launch_problems(provider, role, MODE_IMPLEMENT, cwd, options)
         if problems:
             raise GuardError("; ".join(problems))
-    with home_state.holding_live(store, stage, workspace.workflow):
+    with home_state.holding_live(store, stage, workspace.workflow, workspace.root, workspace.container):
         own = [*_own_job_files(workspace, batch, store, job), *skip]
         existed = set(_job_dir_names(workspace))
         before = _capture(workspace, cwd, links, own, loaded)

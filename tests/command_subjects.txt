@@ -2,7 +2,8 @@
 # behaviour a test of the command checks lives (#461, section 2a). A command
 # whose subject is a cli_* module does its own work in the command module.
 # Read by tests/port_accounting.py; a removed test passes rule a only when
-# this subject is not on main.
+# this subject is not on main. project_store and project_view are 1.x's: 2.0's
+# modules of those names are new (REUSED in port_accounting.py).
 #
 # <command words>	<module>
 agent list	agent_registry

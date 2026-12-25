@@ -29,8 +29,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 APPROVAL = "design.require_approval"
 WORKSPACE_DIR = "workspace.dir"
-#: Where a Project's definition is kept (experimental); trusted as ``workspace.dir`` is.
-PROJECTS_DIR = "projects.dir"
 #: What the ``test`` stage runs, and whether inside the guard's environment.
 TESTS_COMMANDS = "tests.commands"
 TESTS_GUARD = "tests.guard"
@@ -133,8 +131,7 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
     cannot loosen the gate. A ``workspace.dir`` inside the repository
     stays the project's to choose. With ``root``, the repository a command
     runs in, a ``workspace.dir`` a link takes out of it is one too
-    (``linked_outside``); without, only the text is read. ``projects.dir``,
-    where a Project's definition is kept, follows the same rules. Every
+    (``linked_outside``); without, only the text is read. Every
     ``tests.*`` value is one, whatever it says; a null means the default
     and is not. A non-null ``tests`` that is not a mapping is one as a whole
     (:data:`TESTS`): merged, it would replace the global block. So is every
@@ -166,12 +163,10 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
             owner, _, name = key.rpartition(".")
             if owner == block_name and block.get(name) is not None:
                 found.append((key, block[name]))
-    for key in (WORKSPACE_DIR, PROJECTS_DIR):
-        block_name, _, name = key.partition(".")
-        block = project_layer.get(block_name)
-        directory = block.get(name) if isinstance(block, dict) else None
-        if outside_repository(directory) or (root is not None and linked_outside(root, directory)):
-            found.append((key, directory))
+    block = project_layer.get("workspace")
+    directory = block.get("dir") if isinstance(block, dict) else None
+    if outside_repository(directory) or (root is not None and linked_outside(root, directory)):
+        found.append((WORKSPACE_DIR, directory))
     return found
 
 
