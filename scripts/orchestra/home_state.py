@@ -650,17 +650,15 @@ def range_markers(store: Store) -> List["tuple[Dict[str, Any], bool]"]:
         names = sorted(os.listdir(directory))
     except OSError:
         return []
-    found: List["tuple[Dict[str, Any], bool]"] = []
-    for name in names:
-        stem, ext = os.path.splitext(name)
-        if ext != ".json":
-            continue
-        marker = _read(os.path.join(directory, name)) or {}
-        head, path, pid = marker.get("head"), marker.get("path"), marker.get("pid")
-        known = ws.is_tree_id(head) and isinstance(path, str) and str(head)[:12] == stem
-        if not known or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-            found.append(({"file": name, "path": "", "head": ""}, False))
-            continue
-        live = marker_live({"started": marker.get("pid_started")}, pid)
-        found.append((marker, live))
-    return found
+    return [read_range_marker(os.path.join(directory, name)) for name in names if name.endswith(".json")]
+
+
+def read_range_marker(file: str) -> "tuple[Dict[str, Any], bool]":
+    """The range marker at ``file`` as :func:`range_markers` gives it; one that is gone is not readable."""
+    name = os.path.basename(file)
+    marker = _read(file) or {}
+    head, path, pid = marker.get("head"), marker.get("path"), marker.get("pid")
+    known = ws.is_tree_id(head) and isinstance(path, str) and str(head)[:12] == os.path.splitext(name)[0]
+    if not known or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return {"file": name, "path": "", "head": ""}, False
+    return marker, marker_live({"started": marker.get("pid_started")}, pid)

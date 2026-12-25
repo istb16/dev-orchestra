@@ -248,6 +248,53 @@ class Trust(RangeCase):
         for prompt in prompts:
             self.assertIn("+    return []", prompt)
 
+    def test_a_commit_cannot_hide_its_change_or_a_caller_as_binary(self):
+        """Its ``.gitattributes`` calls both ``-diff``; a file that is binary is shown as one still."""
+        self.save(
+            {".gitattributes": "lib.py -diff\napp.py -diff\n", "data.raw": "load() \0 one\n"},
+            "hide the change",
+        )
+
+        def assert_caller_alone(made: ws.Workspace) -> None:
+            scope = ws.read_json(made.scope_path, {}) or {}
+            sites = [str(entry.get("site")) for entry in [*scope["entries"], *scope["cut"]]]
+            self.assertTrue([site for site in sites if site.startswith("app.py:")], sites)
+            self.assertEqual([site for site in sites if site.startswith("data.raw")], [])
+
+        with self.subTest(git="leaves the attributes aside"):
+            prompts: List[str] = []
+            searched: List[bool] = []
+            real = ws.git_bytes
+
+            def git_bytes(args: Sequence[str], *rest: Any, **kwargs: Any) -> Any:
+                if "grep" in args:
+                    searched.append("GIT_ATTR_SOURCE" in (kwargs.get("env") or {}))
+                return real(args, *rest, **kwargs)
+
+            with (
+                mock.patch.object(ws, "git_bytes", git_bytes),
+                self.looking(lambda _cwd, prompt: prompts.append(prompt)),
+            ):
+                (chunk,) = self.range()["chunks"]
+            self.assertTrue(prompts)
+            for prompt in prompts:
+                self.assertIn("+    return []", prompt)
+            made = self.made(chunk["workflow"])
+            self.assertIn("b/data.raw differ", ws.read_text(made.snapshot_path))
+            assert_caller_alone(made)
+            self.assertTrue(searched)
+            self.assertNotIn(False, searched)
+        with (
+            self.subTest(git="reads them all the same, as before 2.41"),
+            mock.patch.object(ws, "no_attributes", return_value={}),
+        ):
+            (chunk,) = self.range()["chunks"]
+            made = self.made(chunk["workflow"])
+            diff = ws.read_text(made.snapshot_path)
+            self.assertEqual(diff.count("+    return []"), 1)
+            self.assertEqual(diff.count("Binary files"), 1)
+            assert_caller_alone(made)
+
 
 class Inert(RangeCase):
     """Criterion 4, and what is taken out of the worktree."""
@@ -493,6 +540,74 @@ class Cleanup(RangeCase):
                 self.assert_removed(head)
         self.assertNotIn("range review", run_cli("doctor")[1])
 
+    def test_a_marker_claimed_since_it_was_listed_is_kept(self):
+        """Another run cleaned the dead one and holds the commit by the time its lock is taken."""
+        left = worktrees.create_inert(self.project, self.head)
+        marker = self.leave_marker(left.path, self.head)
+        listed = home_state.range_markers(self.store())
+        self.assertEqual([live for _, live in listed], [False])
+        home_state.write_range_marker(self.store(), left.path, self.head)
+        with mock.patch.object(home_state, "range_markers", return_value=listed):
+            range_review.clean_dead(self.project, self.store())
+        self.assertTrue(os.path.isfile(os.path.join(left.path, "lib.py")))
+        self.assertTrue(os.path.isfile(marker))
+        with self.subTest(marker="gone since"):
+            os.remove(marker)
+            with mock.patch.object(home_state, "range_markers", return_value=listed):
+                range_review.clean_dead(self.project, self.store())
+            self.assertTrue(os.path.isfile(os.path.join(left.path, "lib.py")))
+
+    def test_a_dead_marker_is_claimed_before_its_worktree_is_removed(self):
+        """Another reader sees it live while it is removed, and no lock is held for that."""
+        left = worktrees.create_inert(self.project, self.head)
+        marker = self.leave_marker(left.path, self.head)
+        seen: List[Any] = []
+        real = worktrees.remove_inert
+
+        def remove(*args: Any) -> Any:
+            seen.append((home_state.read_range_marker(marker)[1], os.path.exists(marker + ".lock")))
+            return real(*args)
+
+        with mock.patch.object(worktrees, "remove_inert", remove):
+            range_review.clean_dead(self.project, self.store())
+        self.assertEqual(seen, [(True, False)])
+        self.assert_removed(self.head)
+
+    def test_a_dead_marker_is_left_when_its_lock_is_not_acquired(self):
+        left = worktrees.create_inert(self.project, self.head)
+        marker = self.leave_marker(left.path, self.head)
+        before = ws.read_text(marker)
+
+        class Busy(ws.file_lock):
+            def __enter__(self) -> "Busy":
+                return self
+
+        with mock.patch.object(ws, "file_lock", Busy):
+            range_review.clean_dead(self.project, self.store())
+            with self.subTest(claim="of a commit"), self.assertRaises(range_review.RangeError):
+                range_review.inert_worktree(self.project, self.store(), self.base).__enter__()
+        self.assertTrue(os.path.isfile(os.path.join(left.path, "lib.py")))
+        self.assertEqual(ws.read_text(marker), before)
+        self.assertFalse(os.path.lexists(home_state.range_marker_path(self.store(), self.base)))
+
+    def test_a_worktree_whose_marker_was_lost(self):
+        with self.subTest(worktree="the commit's own"):
+            left = worktrees.create_inert(self.project, self.head)
+            with range_review.inert_worktree(self.project, self.store(), self.head) as inert:
+                self.assertEqual(inert.path, left.path)
+                self.assertTrue(os.path.isfile(os.path.join(inert.path, "lib.py")))
+            self.assert_removed(self.head)
+        with self.subTest(worktree="something else in its place"):
+            path = worktrees.inert_location(self.project, self.head)
+            os.makedirs(path)
+            kept = os.path.join(path, "kept.txt")
+            with open(kept, "w", encoding="utf-8") as handle:
+                handle.write("mine\n")
+            with self.assertRaisesRegex(range_review.RangeError, "left behind"):
+                range_review.inert_worktree(self.project, self.store(), self.head).__enter__()
+            self.assertTrue(os.path.isfile(kept))
+            self.assertFalse(os.path.lexists(home_state.range_marker_path(self.store(), self.head)))
+
     def test_marker_with_foreign_path_not_removed(self):
         outside = os.path.join(self.tmp, "outside")
         os.makedirs(outside)
@@ -565,6 +680,14 @@ class Chunks(RangeCase):
         # The same range again: new workflows, under one suffix.
         again = [c["workflow"] for c in self.range("HEAD~1..HEAD")["chunks"]]
         self.assertEqual(again, [stem + "-c01-2", stem + "-c02-2"])
+
+    def test_a_module_name_with_a_control_character_is_not_echoed(self):
+        chunks = [range_review.Chunk("sub\x1b[2J", ["lib.py"], 1, False)]
+        with mock.patch.object(range_review, "chunks_of", return_value=chunks):
+            code, out, err = run_cli("review", "range", "v1..HEAD")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("\x1b", out + err)
+        self.assertIn("sub\\x1b[2J, 1 file(s)", err)
 
     def test_a_scope_stop_during_a_review_ends_the_range(self):
         self.head = self.save({"a/x.py": self.LINES, "b/y.py": self.LINES}, "two modules")

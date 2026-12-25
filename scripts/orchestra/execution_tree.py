@@ -68,23 +68,31 @@ def end_children_on_sigterm(note_path: Optional[str] = None) -> None:
     signal.signal(signal.SIGTERM, _on_sigterm)
 
 
+#: What :func:`interrupt_on_stop` handles; SIGBREAK is Windows' alone.
+_INTERRUPTING = ("SIGINT", "SIGTERM", "SIGBREAK")
+
+
 @contextlib.contextmanager
 def interrupt_on_stop() -> Iterator[None]:
-    """SIGTERM, and SIGBREAK on Windows, as ``KeyboardInterrupt`` while the block runs.
+    """SIGINT (Ctrl-C), SIGTERM, and SIGBREAK on Windows, as ``KeyboardInterrupt`` while the block runs.
 
-    For a block whose ``finally`` has something to remove: the default action,
-    and a worker's own handler, exit without unwinding. The CLIs running are
-    ended first, so no thread is left waiting for one. Signal handlers belong
-    to the main thread; anywhere else this changes nothing.
+    For a block whose ``finally`` has something to remove: SIGTERM's default
+    action, and a worker's own handler, exit without unwinding. The CLIs
+    running are ended first, so no thread is left waiting for one: they run in
+    groups of their own, which Ctrl-C does not reach. Signal handlers belong
+    to the main thread; anywhere else this changes nothing. A SIGINT that is
+    ignored already stays ignored: a shell starts a background job that way,
+    and Ctrl-C is then meant for another process.
     """
     if threading.current_thread() is not threading.main_thread():
         yield
         return
     previous = {}
-    for name in ("SIGTERM", "SIGBREAK"):
+    for name in _INTERRUPTING:
         number = getattr(signal, name, None)
-        if number is not None:
-            previous[number] = signal.signal(number, _interrupt)
+        if number is None or (name == "SIGINT" and signal.getsignal(number) == signal.SIG_IGN):
+            continue
+        previous[number] = signal.signal(number, _interrupt)
     try:
         yield
     finally:
@@ -99,8 +107,11 @@ def interrupted() -> bool:
 
 
 def _interrupt(signum: int, frame: Any) -> None:
-    # Once: a second signal must not break the clean-up the first one started.
-    signal.signal(signum, signal.SIG_IGN)
+    # Once: a second signal, of either kind, must not break the clean-up the first one started.
+    for name in _INTERRUPTING:
+        number = getattr(signal, name, None)
+        if number is not None:
+            signal.signal(number, signal.SIG_IGN)
     # First: a run ended below is followed by no other.
     _stop.interrupted = True
     for proc in _stop.active[:]:

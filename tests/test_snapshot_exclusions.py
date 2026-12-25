@@ -13,6 +13,7 @@ reviewer, with how many lines changed, and one flag brings it back in full.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -489,6 +490,89 @@ class TestUntrackedFileNames(IsolatedCase):
         return review_snapshot._tracked_diff(
             self.workspace, self.project, revisions, "tree diff", head, [], True, revisions[0], previous_head
         )
+
+    def test_an_attribute_hides_no_text_between_two_trees(self):
+        """The working tree's own diff keeps the user's attributes; a binary file is binary in both."""
+        self.write("plain.py", "X = 1\n")
+        before = ws.write_tree(self.project)
+        self.write(".gitattributes", "hidden.py -diff\n")
+        self.write("hidden.py", "HIDDEN = 1\n")
+        self.write("plain.py", "X = 2\n")
+        self.write("data.raw", "raw \0 one\n")
+        after = ws.write_tree(self.project)
+        for name, patched in (("left aside", None), ("read, as git before 2.41 does", {})):
+            with self.subTest(attributes=name), contextlib.ExitStack() as stack:
+                if patched is not None:
+                    stack.enter_context(mock.patch.object(ws, "no_attributes", return_value=patched))
+                result = self.tracked_diff([before, after])
+                for line in ("+HIDDEN = 1", "+X = 2"):
+                    self.assertEqual(result.diff.count(line), 1, line)
+                self.assertEqual(result.diff.count("Binary files"), 1)
+                self.assertEqual(result.withheld, [])
+        self.git("add", "-A")
+        _, diff, _ = review_snapshot._diff(self.project, ["HEAD"], ["hidden.py"])
+        self.assertIn("Binary files", diff)
+
+    def test_attributes_are_left_aside_between_two_trees_only(self):
+        before = ws.write_tree(self.project)
+        self.write("plain.py", "X = 1\n")
+        after = ws.write_tree(self.project)
+        seen = []
+
+        def recording(real):
+            def git(args, *rest, **keywords):
+                if "diff" in args:
+                    seen.append("GIT_ATTR_SOURCE" in (keywords.get("env") or {}))
+                return real(args, *rest, **keywords)
+
+            return git
+
+        for revisions, aside in (([before, after], True), (["HEAD"], False)):
+            with (
+                self.subTest(revisions=len(revisions)),
+                mock.patch.object(ws, "git", recording(ws.git)),
+                mock.patch.object(ws, "git_bytes", recording(ws.git_bytes)),
+            ):
+                seen.clear()
+                review_snapshot._diff(self.project, revisions, ["plain.py"])
+                review_snapshot._numstat(self.project, revisions, [])
+                self.assertEqual(seen, [aside, aside])
+
+    def test_a_blob_that_cannot_be_read_is_not_shown_as_text(self):
+        before = ws.write_tree(self.project)
+        self.write(".gitattributes", "hidden.py -diff\n")
+        self.write("hidden.py", "HIDDEN = 1\n")
+        after = ws.write_tree(self.project)
+        real = ws.git_bytes
+
+        def unreadable(args, *rest, **keywords):
+            if args[0] == "cat-file":
+                return 127, b"", "timed out"
+            return real(args, *rest, **keywords)
+
+        for name, git_bytes, marked in (("read", real, True), ("unreadable", unreadable, None)):
+            with (
+                self.subTest(blob=name),
+                mock.patch.object(ws, "no_attributes", return_value={}),
+                mock.patch.object(ws, "git_bytes", git_bytes),
+            ):
+                entries = review_snapshot.range_entries(self.project, before, after, ())
+                (entry,) = [e for e in entries if e["path"] == "hidden.py"]
+                self.assertEqual(entry.get("text"), marked)
+
+    def test_a_file_in_the_place_of_a_directory_is_shown_as_text(self):
+        self.write("place/a.py", "X = 1\n")
+        before = ws.write_tree(self.project)
+        remove_tree(os.path.join(self.project, "place"))
+        self.write(".gitattributes", "place -diff\n")
+        self.write("place", "HIDDEN = 1\n")
+        after = ws.write_tree(self.project)
+        self.assertFalse(ws.holds_nul(self.project, before, "place"))
+        with mock.patch.object(ws, "no_attributes", return_value={}):
+            for old, new, line in ((before, after, "+HIDDEN = 1"), (after, before, "-HIDDEN = 1")):
+                with self.subTest(line=line):
+                    entries = review_snapshot.range_entries(self.project, old, new, ())
+                    self.assertIn(line, review_snapshot.range_diff(self.project, old, new, entries))
 
     def test_a_previous_head_that_is_not_recorded_leaves_nothing_out(self):
         """No head, or one that is no string, reaches ``_tracked_diff`` as None (#454)."""

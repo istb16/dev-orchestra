@@ -220,6 +220,21 @@ class TestPathSet(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(found.covers(path), covered)
 
+    def test_a_file_is_literal_whatever_it_holds(self):
+        """``files`` match themselves and nothing else; the same text as an entry is a glob."""
+        names = ["app/[id]/page.tsx", "src/a*.py", "what?.md"]
+        found = changeset.PathSet.of(["docs/*.md"], files=[*names, ""])
+        self.assertEqual((found.literal, found.globs), (tuple(names), ("docs/*.md",)))
+        for path, covered in (
+            *((name, True) for name in names),
+            ("app/i/page.tsx", False),
+            ("src/ab.py", False),
+            ("docs/x.md", True),
+            ("", False),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(found.covers(path), covered)
+
     def test_a_literal_folds_case_only_where_the_filesystem_does(self):
         self.assertEqual(changeset.PathSet.of(["Lib.py"]).covers("lib.py"), changeset.case_folding())
 

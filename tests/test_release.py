@@ -25,6 +25,7 @@ from orchestra import (
     fix_states,
     home_state,
     interventions,
+    range_review,
     release,
     stage_context,
     stop_kinds,
@@ -297,6 +298,35 @@ class Sweep(ReleaseCase):
         self.assertIn("Used from another chunk: b/y.py:3\n", text)
         self.assertEqual(cut["contracts"], ["load"])
 
+    def test_a_use_the_scope_cut_for_size_is_a_use(self):
+        """It is named and ranks its contract first; a cut that only counts more sites names none."""
+
+        def item(symbol: str) -> Dict[str, Any]:
+            return {"symbol": symbol, "kind": "function", "change": "body", "path": "a/x.py"}
+
+        scope = {
+            "status": "ok",
+            "changed": [item("load"), item("save")],
+            "entries": [],
+            "cut": [
+                {"symbol": "save", "site": "b/y.py:3", "why": "caller", "chars": 9, "reason": "budget"},
+                {"symbol": "load", "term": "load", "more_sites": 4, "reason": "per-term cap 50"},
+            ],
+        }
+        chunks = [("c01", ["a/x.py"], scope), ("c02", ["b/y.py"], {"status": "ok"})]
+        text, _ = release.inventory([], chunks, 0)
+        self.assertEqual(text.count("Used from another chunk: "), 1)
+        self.assertIn("Used from another chunk: b/y.py:3\n", text)
+        self.assertLess(text.index("`save`"), text.index("`load`"))
+
+    def test_a_module_name_with_a_control_character_is_not_echoed(self):
+        chunks = [range_review.Chunk("sub\x1b[2J", ["lib.py"], 1, False)]
+        with mock.patch.object(range_review, "chunks_of", return_value=chunks):
+            code, out, err = run_cli("release", "sweep", "--since", "v1")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("\x1b", out + err)
+        self.assertIn("(sub\\x1b[2J)", out)
+
     def test_the_inventory_names_what_it_cut(self):
         def item(symbol: str, change: str) -> Dict[str, Any]:
             return {
@@ -394,6 +424,10 @@ class RealBugs(ReleaseCase):
             (dict(low, triage="duplicate"), "rejected"),
             (dict(low, triage="accepted", category="docs-style", forced="no failing input"), "low"),
             ({"triage": "accepted", "category": "docs-style"}, "docs_style"),
+            ({"triage": "accepted", "category": "Pre-Existing "}, "pre_existing"),
+            ({"triage": "accepted", "category": "pre_existing", "severity": "medium"}, "pre_existing"),
+            (dict(low, triage="accepted", category="pre-existing"), "low"),
+            ({"triage": "needs-triage", "category": "pre-existing"}, "untriaged"),
         ):
             with self.subTest(fields=fields):
                 self.assertEqual(self.counted([fields]), ({**ZERO, klass: 1}, 0))
@@ -744,6 +778,27 @@ class Check(ReleaseCase):
         self.defer("c01/F1")
         self.assert_ready()
 
+    def test_a_fix_of_a_file_whose_name_reads_as_a_glob_clears_its_finding(self):
+        """``app/[id]/page.py`` is itself, cited and changed; ``app/i/page.py`` is another file."""
+        path = "app/[id]/page.py"
+        self.head = self.save({path: "PAGE = 1\n", "app/i/page.py": "PAGE = 1\n"}, "bracketed route")
+        self.sweep(finding(file=path))
+        self.triage("accepted", "F1")
+        with self.subTest(fix="of the other file"):
+            commit = self.fix_on("other", {"app/i/page.py": "PAGE = 2\n"})
+            self.fix_check(commit, "c01/F1")
+            self.assertIn("outside its findings' scope", self.assert_fails("stale")[0])
+        with self.subTest(fix="of the cited file"):
+            commit = self.fix_on("cited", {path: "PAGE = 2\n"})
+            self.fix_check(commit, "c01/F1")
+            self.assert_ready()
+
+    def test_a_category_of_pre_existing_blocks_as_its_triage_says(self):
+        self.sweep(finding(category="pre-existing"))
+        self.triage("accepted", "F1")
+        self.assertEqual(self.written()["real_bugs"], 0)
+        self.assertEqual(self.assert_fails("open-blocking"), ["c01/F1 (accepted)"])
+
     def test_pre_existing_or_rejected_high_blocks_until_defer(self):
         for status in ("pre-existing", "rejected"):
             with self.subTest(status=status):
@@ -1028,6 +1083,16 @@ class FixCheck(ReleaseCase):
         self.assertEqual(record["seat"]["provider"], seat["provider"])
         self.assertNotIn("fix_stop", workspace.read_state())
         self.assertFalse(os.path.exists(self.workspace().state_path))
+
+    def test_a_scope_stop_during_the_check_ends_it(self):
+        self.sweep(finding())
+        self.triage("accepted", "F1")
+        self.head = self.fix_on("fix", FIXED_LIB)  # the commit whose worktree is left
+        before = self.written()
+        self.reply("fix_checker", answer())
+        calls = self.stopped_in_first_run("release", "fix-check", self.head, "--finding", "c01/F1")
+        self.assertEqual(calls, [])
+        self.assertEqual(self.written(), before)
 
     def test_fix_check_refusals(self):
         self.sweep(finding())

@@ -191,9 +191,10 @@ It needs no hand-made worktree and no `--base`, and the user's tree is never tou
 | 1 | A `sweep.json` exists whose `base_sha` is the last tag's commit and whose `head_sha` is the candidate. The one exception: every commit after `head_sha` is a fix whose fix check (4.4) answered `fixed` for a sweep finding | `missing` / `stale` |
 | 2 | Coverage is complete. Every chunk has at least one successful reviewer per required perspective, the two-vendor minimum holds, and no chunk is `partial`, `failed` or `unverified` (ported `review_coverage.coverage_state`) | `partial` / `failed` |
 | 3 | Every finding is triaged: none untriaged, none `needs-investigation` | `untriaged` |
-| 4 | No accepted critical or high finding is open. Each is either fixed (fix check `fixed`) or deferred | `open-blocking` |
+| 4 | No critical or high finding is open. An `accepted` one is fixed (fix check `fixed`, by a commit that touched the file it cites) or deferred; a `pre-existing` or `rejected` one is deferred; a `duplicate` goes by its primary, which must be a critical or high finding held to this step itself | `open-blocking` |
+| 5 | No workflow that may be in the candidate is stopped at its fix check (`fix-check` or `unreviewed-fix`, 4.4) | `open-fix-check` |
 
-A deferral is a human gate (6): `release defer F3 --note "<the human's words>"`.
+A finding is named by its chunk and its id there: `c01/F3`, or `x/F1` for the cross-change pass. A deferral is a human gate (6): `release defer c01/F3 --note "<the human's words>"`.
 
 ### 4.4 Triage reaching the fixer verbatim (lessons 2 and 6)
 

@@ -73,8 +73,8 @@ from .console import emit_json, err, out
 
 SCHEMA = 1
 
-#: The exits ``drive`` gives (T4 plan, "``drive`` stops and exit codes"), each its owner's; 8 and 9 stay
-#: reserved.
+#: The exits ``drive`` gives (T4 plan, "``drive`` stops and exit codes"), each its owner's; 9 is
+#: ``release check``'s, and 8 stays reserved.
 EXIT_END = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
