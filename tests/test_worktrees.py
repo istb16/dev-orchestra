@@ -254,6 +254,22 @@ class TestCreate(WorktreeCase):
         self.assertNotIn("Run your checks", header)
         self.assertIn("Run your checks", units_mod.header(unit, "", False))
 
+    def test_worktrees_links_only_an_environment_git_ignores(self):
+        # An empty line that ends in CRLF ignores nothing, whatever `check-ignore` says of `.venv/`.
+        self.write(".venv/lib/kept.txt", "x\n")
+        path = os.path.join(self.project, ".gitignore")
+        for text, ignored in (
+            (b"\r\n", False),
+            (b"\r\n!.venv/\r\n", False),
+            (b".venv/\r\n!.venv/\r\n", False),
+            (b".venv/\r\n\r\n", True),
+            (b"\r\n.venv\r\n", True),
+        ):
+            with self.subTest(text=text):
+                with open(path, "wb") as handle:
+                    handle.write(text)
+                self.assertIs(worktrees._ignored(self.project, ".venv"), ignored)
+
     def test_worktrees_copies_settings_local_and_config(self):
         self.write(".claude/settings.local.json", '{"permissions": {}}\n')
         self.write(".dev-orchestra.yaml", "version: 1\n")

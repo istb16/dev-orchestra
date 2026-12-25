@@ -178,6 +178,13 @@ authors can find it.
   such as `.claude`, or elsewhere inside the main checkout where git does not
   ignore it.
 
+### Fixed
+
+- **A unit's worktree no longer treats an environment directory git does not
+  ignore as ignored.** With an empty CRLF line in an ignore file, `.venv`,
+  `venv` and `node_modules` were always taken for ignored: they were left out
+  of the unit's tree and linked into its worktree.
+
 ## [1.6.0] - 2026-12-08
 
 ### Added

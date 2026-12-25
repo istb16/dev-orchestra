@@ -97,11 +97,13 @@ def linked_roots(common: str) -> List[str]:
 
 
 def _ignored(root: str, name: str) -> bool:
-    for path in (name, name + "/"):
-        code, _, _ = ws.git(["check-ignore", "-q", "--", path], root)
-        if code == 0:
-            return True
-    return False
+    """Whether git ignores the directory ``name`` of ``root``.
+
+    Asked without a trailing slash: with one, an empty line that ends in CRLF
+    in an ignore file matches every path, though ``git add`` ignores none.
+    """
+    code, _, _ = ws.git(["check-ignore", "-q", "--", name], root)
+    return code == 0
 
 
 def _link(target: str, link: str) -> None:
