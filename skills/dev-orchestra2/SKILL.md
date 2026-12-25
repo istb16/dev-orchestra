@@ -59,7 +59,7 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 
 | Command | Exits | Your next step |
 | --- | --- | --- |
-| `start --request FILE [--task ID]` | 0, 2, 10 | Write the human's task to a file (or `-` for stdin); `--task` is the issue it is for (`#463` or `463`). 0: `questions ask`. It warns when only one vendor is available, and says where code may be sent on a failure: tell the human. |
+| `start --request FILE [--task ID]` | 0, 2, 10 | Write the human's task to a file (or `-` for stdin); `--task` is the issue it is for (`#463` or `463`), or a Project's confirmed task to run in this worktree (`PROJECT.TASK`; its request comes from the Project, so `--request` only adds to it). An accepted task starts again as a follow-up: `--request` is needed, and every later command takes the `--workflow` it prints. 0: `questions ask`. It warns when only one vendor is available, and says where code may be sent on a failure: tell the human. |
 | `status` | 0, 2 | Read-only, any time. Its `next` is what to run next: rule (k). |
 | `questions ask [--detach]` | 0, 1, 2, 3, 6, 10 | 6: show the human every open question, with its options. 0: `design`. 1: the reply is kept; report. |
 | `questions record --file F` | 0, 2, 6, 10 | Questions of your own, in the same blocks; all or none is recorded. 6 as above. |
@@ -74,7 +74,7 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. 3 at the round cap: read `status`; `retest` -> `test`; `pending` -> `fix`; `done` -> ask the human whether to accept; anything else -> report to the human. Never run `review` again there. |
 | `triage ID… --status S [--note T \| --note-file F] [--scope P]… [--not T]…` | 0, 2, 10 | Rule (h). Then `fix` when anything was accepted, else ask the human whether to accept. |
 | `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`, unless the round cap is reached (then as `review` on 3). It ends with a check of the fix by another seat. 10 with `fix-check` or `unreviewed-fix`: rule (d); files outside the allowed set, which are not applied, always end so. 7: rule (e). |
-| `accept --note 'WORDS'` | 0, 2, 10 | Rule (b). 0: the workflow is done; report the result. 2 naming `review.whole_change_recheck`: the last round saw the fix only; run `review` once more (the whole change, a round of its own) and triage it. |
+| `accept --note 'WORDS'` | 0, 2, 10 | Rule (b). A Project task's own workflow ends with `task accept` instead; its follow-ups end with this. 0: the workflow is done; report the result. 2 naming `review.whole_change_recheck`: the last round saw the fix only; run `review` once more (the whole change, a round of its own) and triage it. |
 | `stop clear --note 'WORDS'` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
 | `review range A..B` | 0, 1, 2, 3, 10 | One review of commits already made; needs no `start`. 0: `triage` each finding in the workflow it prints; nothing follows triage there. 1: every reviewer of a part failed; report. |
 | `release sweep --since TAG [--name NAME]` | 0, 1, 2, 3, 10 | Rule (m). It prints how many runs it makes first, and has no cost cap: ask the human before you start it. 0: `triage` every finding, then `release check`. 2 with one vendor available: it needs two; report. |
@@ -91,8 +91,11 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `intervene --kind K --reason 'WORDS'` | 0, 2 | Rule (j). `K` is `hand-git`, `hand-worktree`, `hand-edit-code` or `other`. 2: no reason, more than one line, or a secret in it; restate it. |
 | `report metrics [--task ID] [--main REF]` | 0, 2, 10 | Writes only the home's merged cache (and says so when it cannot): per task, merged or not, its cost through the merge, the interventions, the reviewer scorecard. Show it when the human asks. 2: an unknown task or a ref that names no commit. |
 | `project save --file F` | 0, 2, 10 | Several tasks as one Project; it changes no workflow. `F` (`-` for stdin) is the definition: front matter with `id`, `title`, `max_parallel` and `tasks` (`id`, `title`, `depends_on`, `issue`, `budget_usd`), then `## Goal`, `## Scope`, `## Out of scope` and one `## Task: ID` each, with a `Done when`. 0: show the human the drafts it lists, each with its proposed budget, and any `warning`, then `task confirm`. |
-| `project show [ID]` | 0, 2, 10 | Read-only: each task's state, what is ready, what waits for what. A draft's budget is the one `task confirm` would fix. Its costs are not measured yet; never give one from it. |
+| `project show [ID]` | 0, 2, 10 | Read-only: each task's state, what is ready, what waits for what. A draft's budget is the one `task confirm` would fix. An accepted task reads `merged` once its change is on main. Give a cost as it is worded: "at least" is a floor, and no figure means not measured. Show the human any `warning`; one about a budget stops nothing. |
 | `task confirm [PROJECT.TASK…] [--project P] --note 'WORDS'` | 0, 2, 10 | A human gate: rule (b). Every draft, or the tasks named. It fixes each budget and how many may run at once: show the human both first. Show any `warning`. 2 for a `project.md` that is not the one last saved: `project save` first. |
+| `task accept --note 'WORDS' [--summary-file F] [--pr URL]… [--left TEXT]…` | 0, 2, 10 | A human gate: rule (b). Ends a Project task's own workflow in place of `accept`, in its worktree. `F` (`-` for stdin) says what was done, for the tasks that build on it; `--left` is work left for later. 0: report the state, the cost and what is left. 2 saying the task's half is not recorded: run it again with the same words. After it was accepted, and while not merged, changed content is tested, reviewed and accepted again with `--workflow`. |
+| `task update [PROJECT.TASK] [--pr URL]… [--left TEXT]… [--done L1]…` | 0, 2, 10 | Adds pull requests and leftover work, or marks leftover work done. No ID: the task this worktree runs. |
+| `task reject [PROJECT.TASK] --note 'WORDS'` | 0, 2, 10 | A human gate: rule (b). Ends a task that is not accepted and frees its place; it starts again only after `task confirm`. |
 | `doctor` | 0, 1 | Writes only the home's merged cache, any time, a stop included. 1: show the human each `problem` line; never fix the records yourself (rule (a)). |
 
 `S` is `accepted`, `rejected`, `duplicate` or `needs-investigation`.
@@ -106,9 +109,10 @@ move or delete anything under `.ai/` (the workflow directory, `state.json`,
 `cast.json`, `plan.md`, `execution/`) or the 2.0 home, not even to "fix" a
 refusal.
 
-**(b)** Run `design approve`, `accept`, `task confirm` and `stop clear` only after the human
-says so explicitly in this conversation, and pass their words verbatim, on
-one line, as `--note`: never words of your own, a summary or a translation.
+**(b)** Run `design approve`, `accept`, `task confirm`, `task accept`,
+`task reject` and `stop clear` only after the human says so explicitly in this
+conversation, and pass their words verbatim, on one line, as `--note`: never
+words of your own, a summary or a translation.
 Pass the words as ONE single-quoted shell argument (`WORDS` in the table),
 never inside double quotes, so that `$(…)` and backticks reach the CLI as
 text. In POSIX sh write each `'` in them as `'\''`; in PowerShell write each

@@ -41,6 +41,7 @@ from . import (
     interventions,
     next_steps,
     pipeline,
+    project_store,
     records,
     stage_gate,
     stop_kinds,
@@ -421,10 +422,10 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     :func:`report`, plus what only the proposal reads (so ``status --json``
     keeps its keys): ``design_review.accepted`` (the accepted findings of a
     round over the current plan, which a revision still owes),
-    ``whole_change_owed`` (``stage_gate.whole_change_owed``) and
-    ``interrupted``. ``stop clear`` reads only ``interrupted`` and what it
-    just cleared, so it asks git nothing; an exit whose row reads no state
-    gets an empty view.
+    ``whole_change_owed`` (``stage_gate.whole_change_owed``),
+    ``project_task`` (``project_store.own_task``) and ``interrupted``.
+    ``stop clear`` reads only ``interrupted`` and what it just cleared, so it
+    asks git nothing; an exit whose row reads no state gets an empty view.
     """
     if command == "stop clear":
         return {
@@ -454,6 +455,7 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
         and stage_gate.whole_change_owed(ctx.workspace, ctx.loaded)
     )
     view["interrupted"] = interrupted(ctx.workspace)
+    view["project_task"] = project_store.own_task(ctx.workspace, ctx.store) is not None
     return view
 
 

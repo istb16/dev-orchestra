@@ -46,7 +46,8 @@ import os
 import re
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
 
-from . import approval, atomic_file, home_state, project_file
+from . import acceptance as acceptance_mod
+from . import approval, atomic_file, home_state, pipeline, project_file, protected
 from . import config as config_mod
 from . import records as records_mod
 from . import workflow as workflow_mod
@@ -247,6 +248,52 @@ def is_record_file(container: str, path: str) -> bool:
     return name == RECORD_FILE or (name.startswith(".%s." % RECORD_FILE) and name.endswith(".part"))
 
 
+# --------------------------------------------------------------------------- what a guarded run watches
+
+
+def live_run(place: Place, store: home_state.Store) -> str:
+    """The live run whose guard watches the main checkout or its workspace, in words; "" for none.
+
+    A guarded run watches its checkout and its workspace container
+    (``stage_runner.protected_baseline``), and its live marker names both. A
+    marker that lacks either, as an older version wrote it, may be such a run.
+    """
+    main, ours = os.path.realpath(place.root), os.path.realpath(place.container)
+    for marker in home_state.live_markers(store):
+        root, container = marker.get("root"), marker.get("container")
+        if not (isinstance(root, str) and root and isinstance(container, str) and container):
+            where = "in a checkout it does not name"
+        elif os.path.normcase(root) == os.path.normcase(main):
+            where = "in the main checkout"
+        elif _overlap(container, ours):
+            where = "in a checkout that shares this workspace"
+        else:
+            continue
+        return "a run is live %s (%s, pid %s)" % (where, marker.get("stage"), marker.get("pid"))
+    return ""
+
+
+def _overlap(one: str, other: str) -> bool:
+    """Whether two resolved directories are the same, or one lies in the other."""
+    same = os.path.normcase(one) == os.path.normcase(other)
+    return same or bool(ws.inside_root(one, other) or ws.inside_root(other, one))
+
+
+def protecting_dir(place: Place, path: str) -> str:
+    """The protected directory of the main checkout that holds ``path`` (``.claude``); "" when none does.
+
+    A guarded run in the main checkout walks it, so whatever changes at
+    ``path`` meanwhile is taken for the role's.
+    """
+    relative = ws.inside_root(os.path.realpath(path), os.path.realpath(place.root))
+    if not relative:
+        return ""
+    guarded = protected.ProtectedSet.build(ws.Workspace(place.root, place.container), place.loaded)
+    parts = relative.split("/")
+    heads = ("/".join(parts[:depth]) for depth in range(1, len(parts) + 1))
+    return next((head for head in heads if guarded.reason(head)), "")
+
+
 # --------------------------------------------------------------------------- the records
 
 
@@ -278,6 +325,13 @@ def items(record: Dict[str, Any], task: str, name: str) -> List[Dict[str, Any]]:
 
 def new_entry() -> Dict[str, Any]:
     return {"decisions": [], "runs": [], "prs": [], "left": [], "warned": {"over": False, "double": False}}
+
+
+def ensure_entry(project: Project, task: str) -> Dict[str, Any]:
+    """``task``'s part of the record, to be changed in place; a new one is added when it has none."""
+    found = entry(project.record, task) or new_entry()
+    project.record["tasks"][task] = found
+    return found
 
 
 def decision_digest(project: str, task: str, decision: Dict[str, Any]) -> str:
@@ -434,10 +488,9 @@ def add_decision(
         "home_id": home_state.home_id(store),
         **fields,
     }
-    found = entry(project.record, task) or new_entry()
+    found = ensure_entry(project, task)
     decisions = found.get("decisions")
     found["decisions"] = [*(decisions if isinstance(decisions, list) else []), decision]
-    project.record["tasks"][task] = found
     project.digests.append(decision_digest(project.id, task, decision))
     return decision
 
@@ -474,10 +527,17 @@ def update(
     Nothing is written when ``change`` raises.
     """
     with locked(place, project):
-        found = load(place, store, project)
-        result = change(found)
-        write(found, store)
-        return result
+        return update_held(place, store, project, change)
+
+
+def update_held(
+    place: Place, store: home_state.Store, project: str, change: Callable[[Project], _Result]
+) -> _Result:
+    """:func:`update` for a caller that holds the lock already: it cannot be taken twice."""
+    found = load(place, store, project)
+    result = change(found)
+    write(found, store)
+    return result
 
 
 def create(place: Place, store: home_state.Store, project: str) -> Project:
@@ -554,6 +614,12 @@ def last_confirm(project: Project, task: str) -> Optional[Dict[str, Any]]:
     return found[-1] if found else None
 
 
+def last_accept(project: Project, task: str) -> Optional[Dict[str, Any]]:
+    """The last ``accept`` this home recorded of ``task``; None while it is not accepted."""
+    found = [item for item in decisions(project, task) if item.get("kind") == ACCEPT]
+    return found[-1] if found else None
+
+
 def _unverified(project: Project, store: Optional[home_state.Store], task: str) -> str:
     """What to say of ``task``'s last decision when this home did not record it."""
     found = items(project.record, task, "decisions")
@@ -569,10 +635,16 @@ def _unverified(project: Project, store: Optional[home_state.Store], task: str) 
 
 
 def _open_run(project: Project, task: str, ended: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """``task``'s latest run, unless it began before the reject decision ``ended``."""
+    """``task``'s latest run, unless the reject decision ``ended`` ended it.
+
+    The decision names the workflow it ended; one that names none is told by
+    the time, which has whole seconds only.
+    """
     runs = items(project.record, task, "runs")
     if not runs:
         return None
+    if ended is not None and "workflow" in ended:
+        return None if runs[-1].get("workflow") == ended["workflow"] else runs[-1]
     if ended is not None:
         began, closed = ws.epoch_of(runs[-1].get("started_at")), ws.epoch_of(ended.get("at"))
         if began is None or closed is None or began <= closed:
@@ -627,6 +699,66 @@ def run_workspace(place: Place, run: Dict[str, Any]) -> Optional[ws.Workspace]:
     except (workflow_mod.WorkflowError, home_state.HomeStateError, ValueError):
         return None
     return found
+
+
+def own_task(workspace: ws.Workspace, store: Optional[home_state.Store]) -> Optional[Tuple[str, str]]:
+    """The Project and the task ``workspace``'s workflow is the own one of; None for any other workflow.
+
+    The registry says so while the task runs, and ``task.json`` once the
+    entry is gone. A follow-up is none: it ends with plain ``accept``. Cheap
+    for a workflow of no Project: two small files are read, and no git runs.
+    """
+    entry = home_state.worktree(store, workspace.root) if store is not None else None
+    if entry is not None and entry["workflow"] == workspace.workflow:
+        return entry["project"], entry["task"]
+    name, link, _problem = workflow_mod.read_task(workspace.dir, workspace.workflow)
+    if link.get("kind") != workflow_mod.TASK_INITIAL:
+        return None
+    if not project_file.is_workflow_of(name, workspace.workflow):
+        return None
+    try:
+        project, task = project_file.split_task_name(name)
+        return (project, task) if is_project(locate(workspace.root), project) else None
+    except (project_file.ProjectFileError, ProjectError):
+        return None
+
+
+#: What ``metrics.runs_of`` reads of a run-end event, and of each reviewer in it.
+_EVENT_FIELDS = ("stage", "at", "invoked")
+
+
+def _priced(item: Dict[str, Any]) -> Dict[str, Any]:
+    usage = item.get("usage")
+    cost = usage.get("cost_usd") if isinstance(usage, dict) else None
+    return {"invoked": item.get("invoked"), "usage": {"cost_usd": cost}}
+
+
+def costs_of(state: Any) -> Dict[str, Any]:
+    """What a workflow's cost is read from in its ``state.json``: the events that ended a run, the ledger.
+
+    Also what makes a ``runs[].snapshot``, which a hand can edit, safe to
+    read: whatever has another shape is left out.
+    """
+    state = state if isinstance(state, dict) else {}
+    events = state.get("events")
+    kept = []
+    for event in events if isinstance(events, list) else []:
+        if not isinstance(event, dict) or event.get("stage") not in pipeline.CAST_EVENTS.values():
+            continue
+        found = {**{name: event.get(name) for name in _EVENT_FIELDS}, "usage": _priced(event)["usage"]}
+        reviewers = event.get("reviewers")
+        if isinstance(reviewers, list):
+            found["reviewers"] = [_priced(run) for run in reviewers if isinstance(run, dict)]
+        kept.append(found)
+    ledger = state.get("ledger")
+    return {"events": kept, "ledger": ledger if isinstance(ledger, dict) else {}}
+
+
+def snapshot(workspace: ws.Workspace) -> Dict[str, Any]:
+    """What ``runs[]`` keeps of a workflow, for when its worktree is gone."""
+    state = workspace.read_state()
+    _task, link, _problem = workflow_mod.read_task(workspace.dir, workspace.workflow)
+    return {**costs_of(state), "acceptance": state.get(acceptance_mod.STAGE), "link": link}
 
 
 def _proposes_accept(place: Place, run: Dict[str, Any]) -> bool:

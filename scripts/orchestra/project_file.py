@@ -136,6 +136,20 @@ def split_task_name(name: str) -> Tuple[str, str]:
     return project, task
 
 
+def workflow_name(project: str, task: str, number: int) -> str:
+    """The id of a task's ``number``-th workflow: ``<project>.<task>-<n>``."""
+    return "%s-%d" % (task_name(project, task), number)
+
+
+def is_workflow_of(name: str, workflow: str) -> bool:
+    """Whether ``workflow`` is one of the task ``name``'s, a follow-up included (:func:`workflow_name`).
+
+    False for a ``name`` that is no Project's task's, such as an issue number. Asks no file.
+    """
+    head, _dash, number = workflow.rpartition("-")
+    return "." in name and head == name and re.fullmatch("[1-9][0-9]*", number) is not None
+
+
 def _shown(value: Any) -> str:
     return plain(repr(value))
 

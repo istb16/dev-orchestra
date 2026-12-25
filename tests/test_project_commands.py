@@ -527,8 +527,8 @@ class TestShow(ProjectCase):
         found = self.ok("project", "show")
         self.assertIsNone(found["cost"])
         self.assertEqual([task["cost"] for task in found["tasks"]], [None, None])
-        self.assertNotIn("merged", found["counts"])
-        self.assertIn("cost: not measured here yet", run_cli("project", "show")[1])
+        self.assertEqual(found["counts"]["merged"], 0)
+        self.assertIn("cost: nothing measured yet", run_cli("project", "show")[1])
 
     @unittest.skipUnless(has_git(), "git is required")
     def test_show_from_any_worktree(self):
@@ -592,9 +592,13 @@ class TestBesideAWorkflow(ProjectCase):
         self.ok("task", "confirm", "--note", NOTE)
         self.save(changed("The billing.", "Nothing."))
         self.refused("task", "confirm", "orders.gone", "--note", NOTE)
+        self.ok("task", "update", "orders.schema", "--left", "later")
+        self.refused("task", "update", "orders.schema")
+        self.ok("task", "reject", "orders.schema", "--note", NOTE)
+        self.refused("task", "reject", "orders.schema", "--note", NOTE)
         self.assertEqual(snapshot(directory), before)
 
-    def test_a_scope_stop_refuses_all_three(self):
+    def test_a_scope_stop_refuses_them_all(self):
         self.save()
         home_state.record_stop(self.store, "ref", "w", ["refs/heads/main"])
         before = snapshot(self.projects)
@@ -603,6 +607,9 @@ class TestBesideAWorkflow(ProjectCase):
             ["project", "save", "--file", path],
             ["project", "show"],
             ["task", "confirm", "--note", NOTE],
+            ["task", "accept", "--note", NOTE],
+            ["task", "update", "orders.schema", "--left", "later"],
+            ["task", "reject", "orders.schema", "--note", NOTE],
         ):
             with self.subTest(argv=argv):
                 self.assertEqual(run_cli(*argv)[0], 10)

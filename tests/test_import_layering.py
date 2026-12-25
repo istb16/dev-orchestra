@@ -141,6 +141,11 @@ _ALLOWED = {
     ("cast_judge.py", "_stats", ".perspective_stats"),
     # Only ``project`` and ``task`` load their handlers (T7); the guard loads ``project_store`` too.
     ("commands.py", "_handle", ".project_commands"),
+    ("commands.py", "_end_task", ".project_accept"),
+    # Cycle: project_cost reaches status, which imports interventions.
+    ("interventions.py", "_refresh_project", ".project_cost"),
+    # Only ``start`` asks which Project's task a worktree has.
+    ("commands.py", "dispatch", ".project_start"),
     # The stage table stays free of the package but for one read of the configuration.
     ("pipeline.py", "run_seconds", ".config"),
     # Cycle: stages_build imports stages_design.

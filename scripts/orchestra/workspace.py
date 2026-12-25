@@ -201,6 +201,12 @@ def git(
     return completed.returncode, completed.stdout or "", completed.stderr or ""
 
 
+def current_branch(root: str) -> str:
+    """The branch checked out at ``root``; "" on a detached HEAD, or when git cannot say."""
+    _code, out, _err = git(["symbolic-ref", "-q", "--short", "HEAD"], root)
+    return out.strip()
+
+
 def git_bytes(
     args: Sequence[str],
     cwd: str,

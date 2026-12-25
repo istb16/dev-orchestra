@@ -132,6 +132,14 @@ class TestTheTable(unittest.TestCase):
     def test_accept(self):
         self.assertEqual(propose(view(), issued("accept", 0)), [])
 
+    def test_a_projects_task_ends_with_task_accept(self):
+        gate = entry("task accept", gate=True)
+        self.assertEqual(propose(view(project_task=True), issued("review", 0)), [gate])
+        done = view(project_task=True, code_review={"final_pass": "done"})
+        self.assertEqual(propose(done, issued("test", 0)), [entry("review"), gate])
+        self.assertEqual(propose(done, issued("review", 3)), [gate])
+        self.assertEqual(propose(done, issued("task accept", 0)), [])
+
     def test_failure_budget_and_crash_propose_nothing(self):
         for command in ("design", "implement", "test", "review", "fix"):
             self.assertEqual(propose(view(), issued(command, 1)), [])

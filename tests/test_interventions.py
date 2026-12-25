@@ -132,6 +132,8 @@ class TestTheClassTable(IsolatedCase):
             ("project save", interventions.OUTSIDE),
             ("project show", interventions.READ_ONLY),
             ("task confirm", interventions.OUTSIDE),
+            ("task update", interventions.OUTSIDE),
+            ("task reject", interventions.OUTSIDE),
         ):
             self.assertEqual(interventions.command_class(command), klass, command)
             self.assertNotIn(klass, interventions.WRITES_NEXT)
