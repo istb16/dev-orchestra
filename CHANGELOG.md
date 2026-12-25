@@ -164,7 +164,8 @@ authors can find it.
   the other tasks' runs. Any other change of a ref still stops, and the other
   human gates still wait for every run. `implement`, `fix` and `test` in the
   main checkout exit 2 while a task's worktree is under a directory they watch,
-  such as `.claude`.
+  such as `.claude`, or elsewhere inside the main checkout where git does not
+  ignore it.
 
 ## [1.6.0] - 2026-12-08
 

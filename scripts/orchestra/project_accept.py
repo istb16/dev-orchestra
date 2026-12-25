@@ -88,7 +88,7 @@ def _checked_note(store: home_state.Store, note: Any, asking: Optional[ws.Worksp
 
     With ``asking``, the runs of other tasks are passed over; ``accept`` asks once more, and names them.
     """
-    refusal = stage_gate.human_gate_refusal(store, note, asking=asking, say=False)
+    refusal = stage_gate.human_gate_refusal(store, note, asking=asking)
     if refusal:
         return refuse(refusal)
     refused = redaction_refused(note)

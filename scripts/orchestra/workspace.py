@@ -1361,6 +1361,11 @@ def inside_root(path: str, root: str) -> str:
     return relative.replace(os.sep, "/")
 
 
+def same_path(one: str, other: str) -> bool:
+    """Whether two paths are one place: links resolved, and case folded where the OS folds it."""
+    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
+
+
 def is_link(path: str) -> bool:
     """A symlink, or on Windows any reparse point, which a junction is.
 

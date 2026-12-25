@@ -76,6 +76,26 @@ def location(root: str, base_commit: str, name: str) -> str:
     return os.path.join(units_dir(root), "%s-%s" % (base_commit[:8], name))
 
 
+def linked_roots(common: str) -> List[str]:
+    """The tops of the linked worktrees of the git directory ``common``, as its own files name them.
+
+    Runs no git. A role can write those files, so each path is normalised as
+    text only: a caller vouches for it before anything there is opened.
+    """
+    directory = os.path.join(common, "worktrees")
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        own = os.path.join(directory, name)
+        marker = ws.read_text(os.path.join(own, "gitdir")).strip()
+        if marker:
+            found.append(os.path.dirname(os.path.normpath(os.path.join(own, marker))))
+    return found
+
+
 def _ignored(root: str, name: str) -> bool:
     for path in (name, name + "/"):
         code, _, _ = ws.git(["check-ignore", "-q", "--", path], root)

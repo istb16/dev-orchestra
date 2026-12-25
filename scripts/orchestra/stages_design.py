@@ -50,6 +50,7 @@ from . import (
     host,
     instructions,
     interventions,
+    peers,
     pipeline,
     project_start,
     review,
@@ -1085,6 +1086,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
     if isinstance(cast, int):
         return cast
+    peers.note_passed_over(_store(ctx), ctx.workspace)
     refused = redaction_refused(note)
     if refused is not None:
         return refused

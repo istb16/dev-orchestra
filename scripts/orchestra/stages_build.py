@@ -1194,6 +1194,7 @@ class _UnitsRun:
         )
         stopped = self.stopped(batch, claims)
         if stopped is not None:
+            self.report_moves(batch, claims)
             return _say_stop(stopped)
         late = [str(job.get("id")) for job in ended if job.get("waited_out")]
         if late:
@@ -1202,15 +1203,16 @@ class _UnitsRun:
                 "units did not end in time (jobs %s): they were cancelled, and nothing was merged"
                 % ", ".join(late)
             )
+            self.report_moves(batch, claims)
             return EXIT_FAILED
         stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
         if stop is not None:
+            self.report_moves(batch, claims)
             return _say_stop(stop)
         diffcheck.after_pass(workspace, sorted({path for changed, _ in results.values() for path in changed}))
         failed = False
         outcomes = {c.name: home_state.read_unit_outcome(store, batch, c.name) or {} for c in claims}
-        moves = [each.get(peers.PEER_REFS) or [] for each in outcomes.values()]
-        peers.report(workspace, [move for found in moves for move in found])
+        self.report_moves(batch, claims)
         self.held = any(outcome.get("conflicts_missing") for outcome in outcomes.values())
         for claimed in claims:
             outcome = outcomes[claimed.name]
@@ -1230,6 +1232,15 @@ class _UnitsRun:
             finished = units_run.finish(workspace, claimed.name, ok)
             self.charge(claimed, batch, outcome, finished.status, changed, result_tree)
         return EXIT_FAILED if failed else EXIT_OK
+
+    def report_moves(self, batch: str, claims: Sequence[units_run.Claimed]) -> None:
+        """Say and keep what other tasks moved while the units that finished ran (``peers.report``)."""
+        outcomes = [home_state.read_unit_outcome(self.store, batch, c.name) or {} for c in claims]
+        moves = [move for each in outcomes for move in each.get(peers.PEER_REFS) or []]
+        try:
+            peers.report(self.workspace, moves)
+        except OSError as exc:  # a note: it must not replace how the batch ended
+            err("warning: the branches other tasks moved could not be recorded: %s" % exc)
 
     def start(
         self, batch: str, claims: Sequence[units_run.Claimed], job_ids: Mapping[str, str]

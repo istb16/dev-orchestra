@@ -672,7 +672,7 @@ class TestRefused(StartCase):
         with home_state.holding_live(self.store, "implement", "w", self.project, container) as marker:
             err = self.refused_start(root, "--task", "orders.schema")
             self.assertIn("a run is live in the main checkout", err)
-            self.assertIn("may watch .claude", err)
+            self.assertIn("below .claude of the main checkout", err)
             path = os.path.join(self.store.live_dir, "%d.json" % os.getpid())
             ws.write_json(path, {name: value for name, value in marker.items() if name != "root"})
             err = self.refused_start(root, "--task", "orders.schema")
@@ -683,6 +683,32 @@ class TestRefused(StartCase):
             ws.write_json(path, marker)
             self.begin(self.worktree("two"), "orders.report")
         self.begin(root, "orders.schema")
+
+    def test_an_unignored_worktree_in_the_checkout_of_a_live_run(self):
+        """That run's trees hold the worktree as a gitlink, which the task's commit would change."""
+        self.confirmed(APART)
+        root = self.worktree("one", under=os.path.join(self.project, "worktrees"))
+        container = os.path.join(self.project, ".ai")
+        with home_state.holding_live(self.store, "implement", "w", self.project, container):
+            err = self.refused_start(root, "--task", "orders.schema")
+            self.assertIn("a run is live in the main checkout", err)
+            self.assertIn("git does not ignore worktrees/one", err)
+            exclude = os.path.join(self.project, ".git", "info", "exclude")
+            ws.write_text(exclude, "worktrees/\n")
+            self.begin(root, "orders.schema")
+
+    def test_a_run_that_takes_its_marker_between_the_checks_and_the_claim(self):
+        self.confirmed()
+        root = self.worktree("one", under=os.path.join(self.project, ".claude", "worktrees"))
+        os.chdir(root)
+        found = project_start.prepare(root, "orders.schema")
+        assert found is not None
+        container = os.path.join(self.project, ".ai")
+        with home_state.holding_live(self.store, "implement", "w", self.project, container):
+            with self.assertRaisesRegex(project_store.ProjectError, "below .claude of the main checkout"):
+                project_start.claim(found)
+        project_start.release(found)
+        self.assertEqual((self.registered(), self.runs("schema")), ({}, []))
 
     def test_a_dotted_id_that_names_a_project_but_no_task(self):
         self.confirmed()

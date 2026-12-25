@@ -673,8 +673,8 @@ def started(project: Project, task: str) -> bool:
     return _open_run(project, task, rejects[-1] if rejects else None) is not None
 
 
-def _may_look_at(place: Place, path: str) -> bool:
-    """Whether ``path``, out of ``project.json`` or a run's ``.git``, may be looked at, by its text alone.
+def may_look_at(place: Place, path: str) -> bool:
+    """Whether ``path``, out of a file a role or a hand can write, may be looked at, by its text alone.
 
     Absolute, and on Windows on a drive or on the main checkout's own share
     (a checkout under ``\\\\wsl.localhost\\...``): asking whether a file is
@@ -700,12 +700,12 @@ def run_workspace(place: Place, run: Dict[str, Any]) -> Optional[ws.Workspace]:
     root, container, workflow = run.get("root"), run.get("container"), run.get("workflow")
     if not isinstance(root, str) or not isinstance(container, str) or not isinstance(workflow, str):
         return None
-    if not _may_look_at(place, root) or not _may_look_at(place, container):
+    if not may_look_at(place, root) or not may_look_at(place, container):
         return None
     try:
         found = ws.Workspace(root, container, workflow_mod.normalise(workflow))
         # What the ``.git`` file in ``root`` names is no more to be believed than ``root``.
-        own = home_state.repo_id(root, lambda path: _may_look_at(place, path))
+        own = home_state.repo_id(root, lambda path: may_look_at(place, path))
         if own != home_state.repo_id_of(place.common) or not os.path.isdir(found.dir):
             return None
     except (workflow_mod.WorkflowError, home_state.HomeStateError, ValueError):

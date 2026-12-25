@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 
 from . import acceptance as acceptance_mod
 from . import config as config_mod
-from . import config_paths, containment, home_state, host, project_file, project_store, worktrees
+from . import config_paths, containment, home_state, host, peers, project_file, project_store, worktrees
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .config_common import is_valid_id
@@ -223,13 +223,15 @@ def check(found: TaskStart, request: Optional[str]) -> None:
             "%s is accepted: starting it again opens a follow-up workflow, which needs --request with what "
             "is asked now" % found.name
         )
-    where = project_store.protecting_dir(found.place, found.root)
-    live = project_store.live_run(found.place, found.store) if where else ""
+    _refuse_watched(found)
+
+
+def _refuse_watched(found: TaskStart) -> None:
+    """Refuse a worktree in the way of a live run of the main checkout (``peers.in_the_way``)."""
+    why, _remedy = peers.in_the_way(found.place, found.root)
+    live = project_store.live_run(found.place, found.store) if why else ""
     if live:
-        raise ProjectError(
-            "%s, and may watch %s in the main checkout, where this worktree is: wait for it, then start again"
-            % (live, where)
-        )
+        raise ProjectError("%s, and this worktree is %s: wait for it, then start again" % (live, why))
 
 
 def _refuse_unsaved(found: TaskStart, project: project_store.Project) -> None:
@@ -268,7 +270,7 @@ def _startable(found: TaskStart, project: project_store.Project) -> None:
         )
     running = []
     for entry in home_state.worktrees(found.store):
-        if entry["project"] != project.id or _same_path(entry["root"], found.root):
+        if entry["project"] != project.id or ws.same_path(entry["root"], found.root):
             continue
         if project_store.ended(project, entry):
             continue  # left by a command cut short
@@ -283,10 +285,6 @@ def _startable(found: TaskStart, project: project_store.Project) -> None:
             "with `task reject`"
             % (project.id, ws.plural(definition.max_parallel, "task"), ", ".join(running))
         )
-
-
-def _same_path(one: str, other: str) -> bool:
-    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
 
 
 def _dependencies(found: TaskStart) -> None:
@@ -340,7 +338,7 @@ def copy_files(found: TaskStart) -> None:
     copied. Refused when the config that came in moves the workspace: the
     workflow was named for the one before.
     """
-    if _same_path(found.root, found.place.root):
+    if ws.same_path(found.root, found.place.root):
         return
     loaded = found.place.loaded
     files: List[str] = []
@@ -402,6 +400,9 @@ def claim(found: TaskStart) -> None:
             for old in found.previous:
                 home_state.remove_worktree(store, old["root"])
             home_state.add_worktree(store, found.root, project.id, found.task.id, found.workflow, branch)
+        # Again, now that the task is registered: a run that took its marker since ``check`` read no
+        # entry, and one that takes it from here on reads this one.
+        _refuse_watched(found)
 
 
 def release(found: TaskStart) -> None:

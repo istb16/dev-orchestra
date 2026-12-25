@@ -7,8 +7,12 @@ stage worker asks it again before it runs -- so the order is written once.
 It reads only what the 1.x stages already record (the event stages, the
 approval, the questions, the design review's report), the final-pass rules
 of ``round_state``, ``home_state`` (gate digests, the scope stop, the
-live markers) and the design review's job records. It writes nothing, launches nothing and runs no git: a
-refused stage leaves ``state.json`` byte-identical.
+live markers) and the design review's job records. While a run is live,
+``design approve``, ``accept`` and ``task accept`` also read what says whose
+it is (``peers.split_live``): the home's worktree registry, the registered
+Projects' records and the main checkout's configuration. It writes nothing,
+launches nothing and runs no git: a refused stage leaves ``state.json``
+byte-identical.
 
 Every gated stage is refused first, with exit 10, while a scope stop is
 recorded -- in ``state.json`` or in the home, so deleting one of the two by
@@ -66,7 +70,6 @@ from . import workspace as ws
 from .config import LoadedConfig
 from .config_policy import project_ignored_warnings
 from .config_trust import TESTS, TESTS_COMMANDS
-from .console import err, plain
 from .review_common import OUTSIDE_RANGE, TRIAGE_STATUSES, accepted_findings
 from .review_consolidation import next_iteration, review_lineage, unresolved_blocking
 from .review_loop import LoopDecision
@@ -240,7 +243,6 @@ def human_gate_refusal(
     note: Any,
     env: Optional[Mapping[str, str]] = None,
     asking: Optional[ws.Workspace] = None,
-    say: bool = True,
 ) -> Optional[Refusal]:
     """The checks every human gate makes (T2 plan, 4c), in order.
 
@@ -251,8 +253,9 @@ def human_gate_refusal(
 
     ``design approve``, ``accept`` and ``task accept`` give the workspace
     ``asking``: they concern one worktree, so a Project's task does not wait
-    for the runs of its other tasks (``peers.split_live``). Those are named on
-    stderr, unless ``say`` is False. Every other gate waits for every run.
+    for the runs of its other tasks (``peers.split_live``). The handler names
+    those once its gate passed (``peers.note_passed_over``). Every other gate
+    waits for every run.
     """
     problem = approval_mod.note_problem(note)
     if problem:
@@ -264,20 +267,14 @@ def human_gate_refusal(
             "a human gate cannot be recorded from a launched role's environment (%s)" % ", ".join(marks),
         )
     live = home_state.live_markers(store)
-    passed: List[Dict[str, Any]] = []
     if live and asking is not None:
         # lazy: `hooks` and `--version` load this module, and no records
         from . import peers
 
-        live, passed = peers.split_live(store, live, asking)
+        live = peers.split_live(store, live, asking)[0]
     if live:
         shown = ", ".join("%s (pid %s)" % (m.get("stage"), m.get("pid")) for m in live)
         return Refusal(EXIT_REFUSED, "a role run is live (%s): wait for it, then ask the human again" % shown)
-    for marker in passed if say else []:
-        err(
-            "note: not waiting for the run of another task: %s (pid %s) in %s"
-            % (marker.get("stage"), marker.get("pid"), plain(str(marker.get("root"))))
-        )
     return None
 
 

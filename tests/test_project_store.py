@@ -525,9 +525,9 @@ class TestStates(StoreCase):
     def test_the_main_checkouts_own_share_is_looked_at(self):
         """A checkout reached through ``\\\\wsl.localhost`` keeps working."""
         place = self.place._replace(root=r"\\wsl.localhost\Ubuntu\srv\repo")
-        self.assertTrue(project_store._may_look_at(place, r"\\WSL.localhost\Ubuntu\srv\linked"))
-        self.assertTrue(project_store._may_look_at(place, "//wsl.localhost/Ubuntu/srv/linked"))
-        self.assertFalse(project_store._may_look_at(place, r"\\wsl.localhost\Debian\srv\linked"))
+        self.assertTrue(project_store.may_look_at(place, r"\\WSL.localhost\Ubuntu\srv\linked"))
+        self.assertTrue(project_store.may_look_at(place, "//wsl.localhost/Ubuntu/srv/linked"))
+        self.assertFalse(project_store.may_look_at(place, r"\\wsl.localhost\Debian\srv\linked"))
 
     def test_a_run_after_a_reject_is_open(self):
         self.confirm("schema")

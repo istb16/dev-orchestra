@@ -980,16 +980,20 @@ def guarded(
     exits :data:`EXIT_SCOPE_STOP`.
 
     A ``unit`` (T2 plan, section 5) names its ``batch``, and after its run
-    makes one git call at most: its own ref compare, under the batch's lock
-    and only while no other unit has set the batch's stop flag. A unit that
+    uses git for one thing at most: its own ref compare, under the batch's lock
+    and only while no other unit has set the batch's stop flag. When nothing but
+    other tasks' branches changed, the compare also asks git once per branch
+    that moved (``peers.compare``), and captures the refs once more when a
+    reflog of one grew with its ref unmoved. A unit that
     finds the flag set makes none, and returns it as ``elsewhere``; one whose
     refs moved sets the flag before it lets the lock go. Its result tree, the
     deny-list and the links are its coordinator's to check, once every unit
     has ended.
 
     Beside a Project's other tasks (``peers``): a run in the main checkout is
-    refused while one works below a directory it watches, and a commit of
-    theirs on their own branch is reported, not a stop.
+    refused while one works below a directory it watches, or elsewhere inside
+    the checkout where git does not ignore it, and a commit of theirs on their
+    own branch is reported, not a stop.
     """
     if kind not in GUARDED_KINDS:
         raise ValueError("unknown guarded kind %r" % kind)
@@ -1002,7 +1006,8 @@ def guarded(
         if problems:
             raise GuardError("; ".join(problems))
     with home_state.holding_live(store, stage, workspace.workflow, workspace.root, workspace.container):
-        # Asked with the marker held: a task that starts after this sees the run.
+        # Asked with the marker held: a task registered after this sees the run
+        # (``project_start.claim`` asks once its registration is written).
         problem = peers.main_run_problem(store, workspace)
         if problem:
             raise GuardError(problem)

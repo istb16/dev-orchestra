@@ -13,9 +13,11 @@ nothing: the run stops and the gate waits, as they do without a Project.
   another task, registered before the run, is no stop. It is said, and kept as
   a ``peer_refs`` event (:func:`report`).
 * :func:`split_live`: a gate of a task's own workflow passes over the runs live
-  in the worktrees of other tasks.
+  in the worktrees of other tasks (:func:`note_passed_over` names them).
 * :func:`main_run_problem`: a guarded run in the main checkout walks its
-  protected directories, so it is refused while a task works below one.
+  protected directories and records its working tree, so it is refused while a
+  task works below one of those directories, or anywhere else inside the
+  checkout that git does not ignore.
 """
 
 from __future__ import annotations
@@ -52,10 +54,6 @@ class Peer(NamedTuple):
 Move = Dict[str, str]
 
 
-def _same_path(one: str, other: str) -> bool:
-    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
-
-
 def _running(place: project_store.Place, store: home_state.Store, entry: Dict[str, str]) -> bool:
     """Whether the registry's ``entry`` is of a task that has not ended; raises when that cannot be told."""
     if not project_store.exists(place, entry["project"]):
@@ -63,9 +61,20 @@ def _running(place: project_store.Place, store: home_state.Store, entry: Dict[st
     return not project_store.ended(project_store.load(place, store, entry["project"]), entry)
 
 
-def _checkout_here(store: home_state.Store, root: str) -> bool:
-    """Whether the top of a worktree of this repository is at ``root``. Runs no git."""
-    return os.path.lexists(os.path.join(root, ".git")) and home_state.repo_id(root) == store.repo_id
+def _checkout_here(place: project_store.Place, store: home_state.Store, root: str) -> bool:
+    """Whether the top of a worktree of this repository is at ``root``. Runs no git.
+
+    A role can write the ``.git`` in ``root``, so nothing it names is opened
+    unless ``project_store.may_look_at`` allows it.
+    """
+
+    def may_open(path: str) -> bool:
+        return project_store.may_look_at(place, path)
+
+    marker = os.path.join(root, ".git")
+    if not may_open(root) or not os.path.lexists(marker) or os.path.islink(marker):
+        return False
+    return home_state.repo_id(root, may_open) == store.repo_id
 
 
 # --------------------------------------------------------------------------- the refs
@@ -113,11 +122,12 @@ def eligible(store: home_state.Store, root: str, before: push_guard.RefState) ->
     found: List[Peer] = []
     for entry in entries:
         ref = _HEADS + entry["branch"]
-        if ref not in before.refs or ref.casefold() in never or _same_path(entry["root"], root):
+        if ref not in before.refs or ref.casefold() in never or ws.same_path(entry["root"], root):
             continue
         try:
-            linked = os.path.isfile(os.path.join(entry["root"], ".git"))
-            if not (linked and _checkout_here(store, entry["root"]) and _running(place, store, entry)):
+            here = _checkout_here(place, store, entry["root"])
+            linked = here and os.path.isfile(os.path.join(entry["root"], ".git"))
+            if not (linked and _running(place, store, entry)):
                 continue
         except _UNREADABLE:
             continue
@@ -146,8 +156,23 @@ def compare(
     Each is judged by the ids the two baselines hold, and git is asked only
     once nothing but the peers' branches changed. A branch that was rewound,
     rewritten or deleted is reported as any other is.
+
+    A baseline lists the refs before it reads the reflogs, so a peer's commit
+    in between shows as a grown reflog of a ref that looks unmoved. When that
+    is all that is left, the state is captured once more and judged in place
+    of ``after``; a ref still unmoved there stops.
     """
     allowed = list(ignore)
+    moved, moves = _judged(before, after, allowed, peers)
+    if moved and peers and _only_unmoved_reflogs(before, after, allowed, peers, moves):
+        return _judged(before, push_guard.RefState.capture(after.cwd), allowed, peers)[:2]
+    return moved, () if moved else moves
+
+
+def _judged(
+    before: push_guard.RefState, after: push_guard.RefState, allowed: List[str], peers: Sequence[Peer]
+) -> Tuple[Tuple[str, ...], Tuple[Move, ...]]:
+    """What stops between the two states, and the peers' branches that moved forward."""
     moved = before.compare(after, [*allowed, *(_pattern(peer.ref) for peer in peers)])
     if moved or not peers:
         return moved, ()
@@ -165,7 +190,20 @@ def compare(
                 }
             )
     moved = before.compare(after, [*allowed, *(_pattern(move["ref"]) for move in moves)])
-    return moved, () if moved else tuple(moves)
+    return moved, tuple(moves)
+
+
+def _only_unmoved_reflogs(
+    before: push_guard.RefState,
+    after: push_guard.RefState,
+    allowed: List[str],
+    peers: Sequence[Peer],
+    moves: Sequence[Move],
+) -> bool:
+    """Whether all that stops is the reflog of a peer whose ref looks unmoved."""
+    unmoved = [peer.ref for peer in peers if before.refs.get(peer.ref) == after.refs.get(peer.ref)]
+    passed = [*(move["ref"] for move in moves), *unmoved]
+    return bool(unmoved) and not before.compare(after, [*allowed, *map(_pattern, passed)])
 
 
 def report(workspace: ws.Workspace, moves: Iterable[Move]) -> None:
@@ -205,7 +243,7 @@ def split_live(
     def registered(root: str) -> Optional[Dict[str, str]]:
         try:
             entry = home_state.worktree(store, root)
-            if entry is None or not _checkout_here(store, root) or not _running(place, store, entry):
+            if entry is None or not _checkout_here(place, store, root) or not _running(place, store, entry):
                 return None
         except _UNREADABLE:
             return None
@@ -218,47 +256,67 @@ def split_live(
     passed: List[Dict[str, Any]] = []
     for marker in markers:
         root = marker.get("root")
-        named = isinstance(root, str) and os.path.isabs(root) and not _same_path(root, asking.root)
+        named = isinstance(root, str) and os.path.isabs(root) and not ws.same_path(root, asking.root)
         (passed if named and registered(str(root)) is not None else waiting).append(marker)
     return waiting, passed
+
+
+def note_passed_over(store: home_state.Store, asking: ws.Workspace) -> None:
+    """Name on stderr each live run a gate of ``asking`` did not wait for; asked once the gate passed."""
+    live = home_state.live_markers(store)
+    if not live:
+        return
+    for marker in split_live(store, live, asking)[1]:
+        err(
+            "note: not waiting for the run of another task: %s (pid %s) in %s"
+            % (marker.get("stage"), marker.get("pid"), plain(str(marker.get("root"))))
+        )
 
 
 # --------------------------------------------------------------------------- the main checkout
 
 
-def _registry_files(store: home_state.Store) -> Optional[bool]:
-    """Whether the registry has any entry, readable or not; None when its directory cannot be listed."""
-    try:
-        return any(name.endswith(".json") for name in os.listdir(os.path.join(store.base, "worktrees")))
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return None
+def _ignored(top: str, inside: str) -> Optional[bool]:
+    """Whether git ignores the directory ``inside`` of ``top``, there or not; None when git cannot say.
+
+    Asked without a trailing slash: with one, an empty line that ends in CRLF
+    in an ignore file matches every path, though ``git add`` ignores none. A
+    directory that is not there is asked about by a name in it, as only its
+    parents are then taken for directories.
+    """
+    asked = inside if os.path.isdir(os.path.join(top, inside)) else inside + "/unit"
+    code, _out, _err = ws.git(["check-ignore", "-q", "--", asked], top)
+    return code == 0 if code in (0, 1) else None
 
 
-def _linked_roots(common: str) -> List[str]:
-    """The tops of the repository's linked worktrees, as git's own files name them. Runs no git."""
-    directory = os.path.join(common, "worktrees")
-    try:
-        names = sorted(os.listdir(directory))
-    except OSError:
-        return []
-    found = []
-    for name in names:
-        own = os.path.join(directory, name)
-        marker = ws.read_text(os.path.join(own, "gitdir")).strip()
-        if marker:
-            found.append(os.path.dirname(os.path.normpath(os.path.join(own, marker))))
-    return found
+def in_the_way(place: project_store.Place, root: str) -> Tuple[str, str]:
+    """Why the worktree at ``root`` is in the way of a run in the main checkout, and what to do instead.
 
-
-def _protecting(place: project_store.Place, root: str) -> str:
-    """The protected directory of the main checkout that holds the worktree at ``root`` or its units'."""
+    ``("", "")`` when it is not. A protected directory of the checkout that
+    holds it or its units' is walked by the guard. Anywhere else inside the
+    checkout, a worktree git does not ignore goes into the run's trees as a
+    gitlink, which its commit changes.
+    """
     if not os.path.lexists(root):
-        return ""  # gone: nothing writes there
-    return project_store.protecting_dir(place, root) or project_store.protecting_dir(
-        place, worktrees.units_dir(root)
-    )
+        return "", ""  # gone: nothing writes there
+    both = (root, worktrees.units_dir(root))
+    for path in both:
+        where = project_store.protecting_dir(place, path)
+        if where:
+            return "below %s of the main checkout, which a guarded run there watches" % where, (
+                "use a worktree outside %s" % where
+            )
+    top = os.path.realpath(place.root)
+    for path in both:
+        inside = ws.inside_root(os.path.realpath(path), top)
+        ignored = _ignored(top, inside) if inside else True
+        if ignored:
+            continue
+        what = "and git cannot say whether it ignores %s" if ignored is None else "and git does not ignore %s"
+        return "inside the main checkout, %s" % (what % plain(inside)), (
+            "have git ignore %s, or move that worktree out of the main checkout" % plain(inside)
+        )
+    return "", ""
 
 
 def main_run_problem(store: home_state.Store, workspace: ws.Workspace) -> str:
@@ -266,24 +324,24 @@ def main_run_problem(store: home_state.Store, workspace: ws.Workspace) -> str:
 
     The run watches every protected directory of the main checkout
     (``.claude``), so what a task writes in a worktree below one would be taken
-    for the role's. Said before the run, since a stop after it would hold the
-    whole repository. A run in any other worktree has no such problem.
+    for the role's; so would a task's commit in a worktree inside the checkout
+    that git does not ignore. Said before the run, since a stop after it would
+    hold the whole repository. A run in any other worktree has no such problem.
 
     What cannot be read refuses only when a worktree does lie there.
     """
-    listed = _registry_files(store)
-    if listed is False:
+    if home_state.has_worktree_files(store) is False:
         return ""
     common = home_state.common_dir(workspace.root)
-    if os.path.basename(common) != ".git" or not _same_path(os.path.dirname(common), workspace.root):
+    if os.path.basename(common) != ".git" or not ws.same_path(os.path.dirname(common), workspace.root):
         return ""
     try:
         place = project_store.locate(workspace.root)
     except project_store.ProjectError as exc:
         return "whether a Project's task runs below this checkout cannot be told: %s" % exc
     for entry in home_state.worktrees(store):
-        where = _protecting(place, entry["root"])
-        if not where:
+        why, remedy = in_the_way(place, entry["root"])
+        if not why:
             continue
         doubt = ""
         try:
@@ -291,19 +349,18 @@ def main_run_problem(store: home_state.Store, workspace: ws.Workspace) -> str:
                 continue  # left by a command cut short
         except _UNREADABLE as exc:
             doubt = " (whether it still does cannot be told: %s)" % exc
-        return _beside(task_name(entry["project"], entry["task"]), entry["root"], where) + doubt
-    for root in _linked_roots(common):
-        unreadable = listed is None or os.path.lexists(store.worktree_path(root))
-        if unreadable and home_state.worktree(store, root) is None:
-            where = _protecting(place, root)
-            if where:
-                return _beside("a task whose registration cannot be read", root, where)
+        return _beside(task_name(entry["project"], entry["task"]), entry["root"], why, remedy) + doubt
+    for root in worktrees.linked_roots(common):
+        # git's own files name it, and a role can write those: looked at by its text first.
+        if project_store.may_look_at(place, root) and home_state.unreadable_worktree(store, root):
+            why, remedy = in_the_way(place, root)
+            if why:
+                return _beside("a task whose registration cannot be read", root, why, remedy)
     return ""
 
 
-def _beside(task: str, root: str, where: str) -> str:
+def _beside(task: str, root: str, why: str, remedy: str) -> str:
     return (
-        "%s runs in %s, below %s of this checkout, which a guarded run here watches: what the task writes "
-        "would be taken for this run's. Wait until it is accepted, end it with `task reject`, or run this in "
-        "a worktree outside %s" % (plain(task), plain(root), where, where)
+        "%s runs in %s, %s: what the task writes would be taken for this run's. Wait until it is accepted, "
+        "end it with `task reject`, or %s" % (plain(task), plain(root), why, remedy)
     )

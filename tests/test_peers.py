@@ -26,6 +26,7 @@ from orchestra import cast as cast_mod
 from orchestra import config as config_mod
 from orchestra import (
     home_state,
+    jobs,
     peers,
     pipeline,
     project_store,
@@ -33,6 +34,7 @@ from orchestra import (
     stage_context,
     stage_gate,
     stage_runner,
+    stages_build,
 )
 from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
@@ -132,7 +134,7 @@ class PeerCase(StartCase):
     def asked(self, root: str, workflow: str = "") -> str:
         """The refusal of a gate that concerns the worktree ``root`` alone; "" for none."""
         workspace = ws.Workspace(root, workflow=workflow or self.here(root))
-        refusal = stage_gate.human_gate_refusal(self.store, NOTE, asking=workspace, say=False)
+        refusal = stage_gate.human_gate_refusal(self.store, NOTE, asking=workspace)
         return "" if refusal is None else str(refusal)
 
     def gated(self, root: str, command: str) -> str:
@@ -333,6 +335,9 @@ class TestPeerBranches(PeerCase):
         self.git("worktree", "remove", "--force", self.two)
         self.git("update-ref", "refs/heads/two", "two~1")
         self.assert_stops(lambda: self.git("update-ref", "refs/heads/two", tip), "refs/heads/two moved")
+        # A gate does not pass over a run at the stale registry entry either.
+        with self.running(self.two):
+            self.assertIn(LIVE, self.asked(self.one, "orders.schema-1"))
         other = os.path.join(self.tmp, "other")
         os.makedirs(other)
         self.at(other, "init", "-q")
@@ -341,6 +346,89 @@ class TestPeerBranches(PeerCase):
         self.at(other, "worktree", "add", "-q", "-b", "two", self.two)
         self.git("update-ref", "refs/heads/two", "two~1")
         self.assert_stops(lambda: self.git("update-ref", "refs/heads/two", tip), "refs/heads/two moved")
+        with self.running(self.two):
+            self.assertIn(LIVE, self.asked(self.one, "orders.schema-1"))
+
+    def commits_between_the_listing_and_the_reflogs(self) -> Any:
+        """While the block runs, the peer commits once: after the refs were listed, before the reflogs."""
+        real = push_guard._reflog_sizes
+        done: List[bool] = []
+
+        def sizes(git_dir: str, label: str) -> Dict[str, int]:
+            if not done:
+                done.append(True)
+                self.grow(self.two)
+            return real(git_dir, label)
+
+        return mock.patch.object(push_guard, "_reflog_sizes", sizes)
+
+    def test_a_commit_that_lands_while_the_state_is_captured_passes(self):
+        before = push_guard.RefState.capture(self.one)
+        found = peers.eligible(self.store, self.one, before)
+        with self.commits_between_the_listing_and_the_reflogs():
+            after = push_guard.RefState.capture(self.one)
+        self.assertEqual(after.refs, before.refs)
+        self.assertNotEqual(after.reflogs, before.reflogs)
+        moved, passed = peers.compare(before, after, (), found)
+        self.assertEqual((moved, [move["ref"] for move in passed]), ((), ["refs/heads/two"]))
+
+    def test_a_reflog_that_grew_with_its_ref_unmoved_stops_after_one_more_look(self):
+        before = push_guard.RefState.capture(self.one)
+        found = peers.eligible(self.store, self.one, before)
+        self.grow(self.two)
+        self.at(self.two, "reset", "-q", "--soft", "HEAD~1")
+        after = push_guard.RefState.capture(self.one)
+        with mock.patch.object(push_guard.RefState, "capture", wraps=push_guard.RefState.capture) as again:
+            moved, passed = peers.compare(before, after, (), found)
+        self.assertEqual((again.call_count, passed), (1, ()))
+        self.assertTrue(any("logs/refs/heads/two changed" in line for line in moved), moved)
+
+    def test_the_second_look_judges_every_ref(self):
+        before = push_guard.RefState.capture(self.one)
+        found = peers.eligible(self.store, self.one, before)
+        with self.commits_between_the_listing_and_the_reflogs():
+            after = push_guard.RefState.capture(self.one)
+        self.git("tag", "v1")
+        moved, passed = peers.compare(before, after, (), found)
+        self.assertEqual(passed, ())
+        self.assertTrue(any("refs/tags/v1 created" in line for line in moved), moved)
+
+    def test_a_checkout_whose_branch_git_cannot_tell_gives_no_peer(self):
+        before = push_guard.RefState.capture(self.one)
+        real = peers._head_ref
+        for unreadable in (self.project, self.one):
+
+            def head_ref(root: str, unreadable: str = unreadable) -> Any:
+                return None if ws.same_path(root, unreadable) else real(root)
+
+            with self.subTest(root=os.path.basename(unreadable)):
+                with mock.patch.object(peers, "_head_ref", head_ref):
+                    self.assertEqual(peers.eligible(self.store, self.one, before), ())
+        self.assertEqual(len(peers.eligible(self.store, self.one, before)), 1)
+
+    def test_a_path_that_may_not_be_looked_at_is_not_opened(self):
+        """A role can write a worktree's ``.git`` file, so what it names is asked about first."""
+        before = push_guard.RefState.capture(self.one)
+        real = project_store.may_look_at
+        admin = os.path.join(self.project, ".git", "worktrees", "two")
+
+        def refuses(place: project_store.Place, path: str) -> bool:
+            return not ws.same_path(path, admin) and real(place, path)
+
+        with mock.patch.object(project_store, "may_look_at", refuses):
+            self.assertEqual(peers.eligible(self.store, self.one, before), ())
+            with self.running(self.two):
+                self.assertIn(LIVE, self.asked(self.one))
+
+    def test_two_units_that_saw_one_move_report_it_once(self):
+        move = {"ref": "refs/heads/two", "from": "a" * 40, "to": "b" * 40, "task": "t", "root": self.two}
+        workspace = ws.Workspace(self.one, workflow="orders.schema-1")
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            peers.report(workspace, [move, dict(move)])
+        events = workspace.read_state()["events"]
+        self.assertEqual([e["refs"] for e in events if e["stage"] == peers.PEER_REFS], [[move]])
+        self.assertEqual(said.getvalue().count("refs/heads/two moved"), 1)
 
     def test_a_project_that_is_gone_or_unreadable_gives_no_peer(self):
         path = os.path.join(self.projects, "orders", "project.json")
@@ -526,6 +614,37 @@ class TestMainCheckout(PeerCase):
         loose = self.worktree("loose", under=self.inside)
         self.assert_run_stops(self.project, lambda: self.write_in(loose), "protected", ".claude")
 
+    def test_a_worktree_inside_the_checkout_that_git_does_not_ignore_refuses(self):
+        nested = self.worktree("nested", under=os.path.join(self.project, "worktrees"))
+        home_state.add_worktree(self.store, nested, "orders", "report", "orders.report-1", "nested")
+        said = self.refused_run()
+        self.assertIn("orders.report runs in ", said)
+        self.assertIn("inside the main checkout, and git does not ignore worktrees/nested", said)
+        self.assertIn("have git ignore worktrees/nested, or move that worktree", said)
+        exclude = os.path.join(self.project, ".git", "info", "exclude")
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        # An empty line that ends in CRLF ignores nothing, whatever `check-ignore` says of `name/`.
+        for text in ("\r\n", "worktrees/nested/\r\n"):
+            with open(exclude, "wb") as raw:
+                raw.write(text.encode())
+            missing = "worktrees/nested" if text == "\r\n" else "worktrees/nested.units"
+            self.assertIn("git does not ignore %s:" % missing, self.refused_run())
+        real = ws.git
+
+        def cannot_say(args: Any, *rest: Any, **kwargs: Any) -> Any:
+            return (128, "", "fatal") if args[0] == "check-ignore" else real(args, *rest, **kwargs)
+
+        ws.write_text(exclude, "worktrees/\n")
+        with mock.patch.object(ws, "git", cannot_say):
+            self.assertIn("git cannot say whether it ignores worktrees/nested", self.refused_run())
+
+        def commits() -> None:
+            self.grow(nested)
+
+        found, _said = self.guarded(self.project, commits)
+        self.assertIsNone(found.stop)
+        self.assertEqual([move["ref"] for move in found.peer_refs], ["refs/heads/nested"])
+
     def refused_run(self) -> str:
         """The refusal of a guarded run in the main checkout, which launched nothing."""
         ran: List[bool] = []
@@ -544,7 +663,7 @@ class TestMainCheckout(PeerCase):
         ws.write_text(self.store.worktree_path(loose), "{")
         said = self.refused_run()
         self.assertIn("a task whose registration cannot be read runs in ", said)
-        self.assertIn("below .claude of this checkout", said)
+        self.assertIn("below .claude of the main checkout", said)
 
     def test_a_task_that_cannot_be_read_refuses_and_one_that_ended_does_not(self):
         loose = self.worktree("loose", under=self.inside)
@@ -601,7 +720,7 @@ class TestImplementBesideATask(BesideCase):
                 code, _out, err, inline = self.implement()
                 self.assertEqual(code, 2, err)
                 self.assertIn("orders.schema runs in ", err)
-                self.assertIn("below .claude of this checkout", err)
+                self.assertIn("below .claude of the main checkout", err)
                 self.assertIn("`task reject`", err)
                 self.assertEqual((inline.codes, self.worktree_dirs(), self.statuses()), ([], [], {}))
         self.assertEqual(len(self.traced()), ran)
@@ -612,7 +731,18 @@ class TestImplementBesideATask(BesideCase):
         code, out, err, _inline = self.implement()
         self.assertEqual(code, 0, out + err)
 
-    def test_units_report_a_peers_commits_once(self):
+    def test_main_run_refused_beside_an_unignored_peer_inside_the_checkout(self):
+        self.task_at(os.path.join(self.project, "worktrees", "one"))
+        self.edits("implementer", files={"src/app.py": "print('changed')\n"})
+        self.approve(PLAN)
+        code, _out, err, _inline = self.implement()
+        self.assertEqual(code, 2, err)
+        self.assertIn("orders.schema runs in ", err)
+        self.assertIn("git does not ignore worktrees/one", err)
+        self.assertIsNone(home_state.read_stop(self.store))
+
+    def units_beside_a_commit(self) -> Tuple[int, str]:
+        """Run the two units beside ``orders.schema``, which commits while each runs: the exit and stderr."""
         root = os.path.join(self.tmp, "one")
         self.task_at(root)
         self.approve(self.UNITS)
@@ -625,13 +755,50 @@ class TestImplementBesideATask(BesideCase):
 
         edits = {name: {"files": {"src/%s.py" % name: "x = 1\n"}} for name in ("alpha", "beta")}
         with mock.patch.object(mock_provider, "_apply_edits", apply), self.by_place("implementer", edits):
-            code, out, err, _inline = self.implement()
-        self.assertEqual(code, 0, out + err)
-        self.assertIsNone(home_state.read_stop(self.store))
+            code, _out, err, _inline = self.implement()
+        return code, err
+
+    def assert_both_reported(self, err: str) -> None:
         (event,) = self.events(peers.PEER_REFS)
         self.assertEqual([move["ref"] for move in event["refs"]], ["refs/heads/one"] * 2)
         self.assertEqual({move["task"] for move in event["refs"]}, {"orders.schema"})
         self.assertEqual(err.count("refs/heads/one moved"), 2)
+
+    def test_units_report_a_peers_commits(self):
+        code, err = self.units_beside_a_commit()
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(home_state.read_stop(self.store))
+        self.assert_both_reported(err)
+
+    def test_a_batch_with_a_late_unit_still_reports(self):
+        real = jobs.wait_many
+
+        def waited_out(*args: Any, **kwargs: Any) -> Any:
+            return [dict(job, waited_out=True) for job in real(*args, **kwargs)]
+
+        with mock.patch.object(jobs, "wait_many", waited_out):
+            code, err = self.units_beside_a_commit()
+        self.assertEqual(code, 1, err)
+        self.assertIn("units did not end in time", err)
+        self.assert_both_reported(err)
+
+    def test_a_batch_stopped_by_the_coordinators_check_still_reports(self):
+        stop = ({"kind": "protected", "detail": "x"}, {})
+        with mock.patch.object(stage_runner, "check_units", return_value=stop):
+            code, err = self.units_beside_a_commit()
+        self.assertEqual(code, 10, err)
+        self.assert_both_reported(err)
+
+    def test_a_stopped_batch_still_reports(self):
+        real = stages_build._UnitsRun.stopped
+
+        def stopped(run: Any, batch: str, claims: Any) -> Any:
+            return real(run, batch, claims) or {"kind": "protected", "detail": "x"}
+
+        with mock.patch.object(stages_build._UnitsRun, "stopped", stopped):
+            code, err = self.units_beside_a_commit()
+        self.assertEqual(code, 10, err)
+        self.assert_both_reported(err)
 
 
 @unittest.skipUnless(has_git(), "needs git")
