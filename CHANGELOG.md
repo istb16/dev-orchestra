@@ -131,6 +131,20 @@ authors can find it.
   sweep, with a note. Only your own `review.exclude` keeps a file from these
   reviews, not the project's, and the sweep and its check name what it kept
   out.
+- **2.0 fits a task's seats to its plan and to what it may cost** (#466). A
+  request, plan or change that names a high-risk path gets a `security`
+  reviewer no cut removes; a plan may also bring in an optional `security` or
+  `architecture` one. `start` estimates the task from your own past runs, or a
+  built-in table until there are three, and holds it to 70% of the new
+  `budget.issue_usd` (USD, default 20, global only): over that, optional
+  reviewers go first, then some seats move to the light model. With the default
+  architect family that cuts an ordinary task: raise the key, or seat the
+  architect on `opus`, to keep every seat. A task still over, or one that has
+  spent the whole budget, is shown and never stopped. `start`, `status` and
+  `accept` print the estimate and each cut, and a security review that was due
+  and did not happen is named at both approvals. `cast.json` now changes after
+  `start`, by the CLI only; an edit by hand is refused as before. A workflow
+  started before this keeps its cast.
 - **2.0 keeps several tasks as one Project** (#467). `project save --file F`
   creates a Project from one file (its goal, its scope and its tasks with what
   each depends on) or replaces the definition, `task confirm --note` records

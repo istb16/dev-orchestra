@@ -46,7 +46,6 @@ from datetime import timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
-from . import cast as cast_mod
 from . import (
     home_state,
     interventions,
@@ -63,6 +62,7 @@ from . import status as status_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out, plain
+from .run_log import perspective_of, runs_of
 from .tasks import Member, by_task, is_accepted, is_task, members
 
 SCHEMA = 1
@@ -106,9 +106,6 @@ CARRIER_LIMIT_NO_PATHS = 50
 #: ``cost_label`` of a task with no design run recorded: left out of the comparison.
 NO_DESIGN_RUN = "no-design-run"
 
-#: The run-log stages a run of a seat ends with; the reviewing ones hold a round.
-RUN_STAGES: Tuple[str, ...] = tuple(pipeline.CAST_EVENTS.values())
-REVIEW_STAGES = (pipeline.CAST_EVENTS["design_review"], pipeline.CAST_EVENTS["review"])
 DESIGN_STAGE = pipeline.CAST_EVENTS["design"]
 
 #: The stamp every event's ``at`` is written in.
@@ -552,36 +549,6 @@ def merged_of(
 # --------------------------------------------------------------------------- cost
 
 
-def _cost(usage: Any) -> Optional[float]:
-    found = usage.get("cost_usd") if isinstance(usage, dict) else None
-    return float(found) if ws.is_number(found) else None
-
-
-def runs_of(member: Member) -> List[Dict[str, Any]]:
-    """Each run of a seat the workflow's run log ended: ``{workflow, stage, at, cost_usd}``.
-
-    A reviewing stage's event holds a round: each reviewer that was
-    ``invoked`` is a run. Any other run-end event is one run when a CLI was
-    invoked.
-    """
-    found: List[Dict[str, Any]] = []
-    for event in member.state.get("events") or []:
-        if not isinstance(event, dict) or event.get("stage") not in RUN_STAGES:
-            continue
-        stage, at = str(event["stage"]), event.get("at")
-        if stage in REVIEW_STAGES:
-            usages = [run.get("usage") for run in event.get("reviewers") or [] if _invoked(run)]
-        else:
-            usages = [event.get("usage")] if event.get("invoked") else []
-        for usage in usages:
-            found.append({"workflow": member.workflow, "stage": stage, "at": at, "cost_usd": _cost(usage)})
-    return found
-
-
-def _invoked(run: Any) -> bool:
-    return isinstance(run, dict) and bool(run.get("invoked"))
-
-
 def _ledger_cost(member: Member) -> float:
     try:
         return float(ledger.token_report_of(member.state.get("ledger") or {})["totals"]["cost_usd"] or 0.0)
@@ -704,20 +671,6 @@ def chain_section(group: Sequence[Member], found: Dict[str, Dict[str, Any]]) -> 
 
 
 # --------------------------------------------------------------------------- the scorecard, by perspective
-
-
-def _every_perspective() -> List[str]:
-    names = {name for stage in cast_mod.PERSPECTIVES.values() for name in stage}
-    return sorted(names, key=len, reverse=True)
-
-
-def perspective_of(reviewer_id: Any) -> str:
-    """``<provider>-<perspective>`` read as its perspective; any other id as it is."""
-    text = str(reviewer_id or "?")
-    for name in _every_perspective():
-        if text.endswith("-" + name):
-            return name
-    return text
 
 
 def rekeyed(item: Dict[str, Any]) -> Dict[str, Any]:

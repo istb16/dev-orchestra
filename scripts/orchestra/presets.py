@@ -363,6 +363,12 @@ def cheap_family(provider: str) -> str:
     return _named_fit(provider).family or config_mod.default_reviewer_family(provider)
 
 
+def light_family(provider: str) -> Optional[str]:
+    """The named light family of ``provider``, or None where there is none (:func:`cheap_family` answers
+    for every provider, so it cannot tell)."""
+    return _CHEAP_FAMILY.get(provider)
+
+
 def describe_installed(installed: Sequence[str]) -> str:
     """``claude, codex``, or what to say when neither is there."""
     return ", ".join(installed) if installed else "no installed CLI"

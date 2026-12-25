@@ -33,6 +33,7 @@ from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import (
+    casting,
     fix_check,
     handoffs,
     home_state,
@@ -145,6 +146,8 @@ def report(ctx: Context) -> Dict[str, Any]:
             for stage in cast_mod.stages_of(cast)
         },
         "cast_problem": cast_problem or None,
+        # The estimate against the ceiling, the cuts and the review gaps (T6); None for a cast without them.
+        "casting": casting.cost_section(cast) if cast is not None else None,
         "diversity_notes": cast_mod.diversity_notes(cast, workspace) if cast is not None else [],
         "fallback_allow": cast_mod.fallback_allow(
             loaded, cast_mod.kind_of(cast) if cast is not None else pipeline.TASK
@@ -485,6 +488,8 @@ def render(data: Dict[str, Any]) -> List[str]:
         lines.append("cast:")
         for stage, seats in data["cast"].items():
             lines.append("  %-13s %s" % (stage, ", ".join(seats)))
+    found = data.get("casting")
+    lines.extend("  %s" % plain(line) for line in casting.cost_lines(found) + casting.gap_lines(found))
     for note in data["diversity_notes"]:
         lines.append("  note: %s" % note)
     lines.append(cast_mod.allowlist_text(data["fallback_allow"]))

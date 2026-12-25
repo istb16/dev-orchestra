@@ -13,7 +13,7 @@ from helpers import has_git, remove_tree, run_cli
 from test_drive import wait_until
 from test_project_accept import AcceptCase
 from test_project_commands import NOTE
-from test_project_file import DEFINITION
+from test_project_file import DEFINITION, changed
 from test_project_start import APART
 from test_stages_build import BuildCase
 
@@ -39,7 +39,7 @@ def spend(workspace: ws.Workspace, usd: Optional[float], hours: int = 0) -> None
 
 
 class CostCase(AcceptCase):
-    """``orders.report`` has a budget of $5, ``orders.schema`` the target."""
+    """``orders.report`` has a budget of $5, ``orders.schema`` the default."""
 
     def started(self, task: str = "report") -> ws.Workspace:
         """``task`` started in a worktree of its name, with an implementer's run on record."""
@@ -149,7 +149,7 @@ class TestFigures(CostCase):
 
     def test_follow_up_fix_linked(self):
         """After the merge a follow-up raises the total and the warning, not the figure through merge."""
-        self.confirmed(APART)
+        self.confirmed(changed("    issue: 463\n", "    issue: 463\n    budget_usd: 6\n", APART))
         workspace = self.started("schema")
         spend(workspace, 5.0)
         self.accepted(workspace.root, {"new.txt": "new\n"})

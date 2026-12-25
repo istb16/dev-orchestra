@@ -92,6 +92,7 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Seq
 from . import (
     WORKER_COMMAND,
     atomic_file,
+    cast_points,
     changeset,
     diffcheck,
     execution,
@@ -818,6 +819,11 @@ def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, re
         return _refuse_lines(["refusing to implement: %s" % p for p in problems])
     if detach:
         return detach_stage(ctx, "implement", args)
+    try:
+        cast = cast_points.check_spend(ctx, cast, "implement")
+    except cast_points.ERRORS as exc:
+        return _refuse_lines([str(exc)])
+    seat, provider = _seat(cast, "implement")  # the check may have changed its model
     workspace = ctx.workspace
     plan_text, plan_sha = approval_mod.read_plan(workspace)
     settings = ctx.loaded.implementation_settings()
@@ -838,7 +844,7 @@ def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, re
         return _refuse_lines(["refusing to implement: %s" % problem])
     for warning in checked.warnings:
         err("warning: %s" % warning)
-    run = _UnitsRun(ctx, seat, provider, plan_text, plan_sha, checked.units, approved)
+    run = _UnitsRun(ctx, cast, seat, provider, plan_text, plan_sha, checked.units, approved)
     with home_state.holding_live(
         _store(ctx), _IMPLEMENT.job, workspace.workflow, workspace.root, workspace.container
     ):
@@ -942,6 +948,7 @@ def _implement_in_place(
             **ran.fields(),
             **writing.chain.fields(),
         },
+        cast=cast,
     )
     if ctx.as_json:
         emit_json(dict(event, workflow=workspace.workflow))
@@ -965,6 +972,7 @@ class _UnitsRun:
     def __init__(
         self,
         ctx: Context,
+        cast: Dict[str, Any],
         seat: Dict[str, Any],
         provider: Provider,
         plan_text: str,
@@ -973,6 +981,8 @@ class _UnitsRun:
         approved: Optional[changeset.PathSet] = None,
     ) -> None:
         self.ctx = ctx
+        #: The cast ``implement`` loaded, which every unit's worker must find.
+        self.cast = cast
         #: The approval's set, every unit's change set is checked against.
         self.approved = approved
         #: Set by :meth:`batch` when a unit's report had no ``## Conflicts``: no unit of it is merged.
@@ -1237,7 +1247,8 @@ class _UnitsRun:
         started: Dict[str, str] = {}
         for claimed in claims:
             args = {"unit": claimed.name, "batch": batch}
-            record = {"stage_run": dict(stage_run_record(self.ctx, _UNIT.command, args), batch=batch)}
+            stage_run = stage_run_record(self.ctx, _UNIT.command, args, self.cast)
+            record = {"stage_run": dict(stage_run, batch=batch)}
             prompt = json.dumps({"stage": _UNIT.command, "args": args}, sort_keys=True)
             try:
                 job = jobs_mod.start(
@@ -1320,6 +1331,7 @@ class _UnitsRun:
                 "changed": list(changed),
                 **report_fields,
             },
+            cast=self.cast,
         )
         self.events.append(event)
         if not ok:
@@ -1502,6 +1514,11 @@ def fix(ctx: Context, detach: bool = False) -> int:
         return _refuse_lines(["refusing to fix: %s" % p for p in problems])
     if detach:
         return detach_stage(ctx, "fix", {})
+    try:
+        cast = cast_points.check_spend(ctx, cast, "fix")
+    except cast_points.ERRORS as exc:
+        return _refuse_lines([str(exc)])
+    seat, provider = _seat(cast, "fix")  # the check may have changed its model
     workspace, store = ctx.workspace, _store(ctx)
     data = stage_gate.code_report(workspace)
     iteration = int(data.get("iteration") or 0) or 1
@@ -1603,7 +1620,9 @@ def fix(ctx: Context, detach: bool = False) -> int:
             fields["worktree_kept"] = tree
         elif made is not None:
             worktrees.remove(workspace.root, made, name)
-        stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "failed", fields)
+        stage_runner.charge_writing(
+            workspace, ctx.loaded, "review_fixer", summary, "failed", fields, cast=cast
+        )
         err("the fixer failed: %s" % _run_text(summary))
         if kept:
             err("nothing was applied; the fixer's worktree is kept: %s" % tree)
@@ -1647,7 +1666,9 @@ def fix(ctx: Context, detach: bool = False) -> int:
         # Every file written was put back (``units_merge.apply``): there is nothing to check.
         fix_check.clear_owed(workspace)
         fields.update(answered=False, worktree_kept=tree)
-        stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "failed", fields)
+        stage_runner.charge_writing(
+            workspace, ctx.loaded, "review_fixer", summary, "failed", fields, cast=cast
+        )
         err("the fixer's worktree is kept: %s" % tree)
         return EXIT_FAILED
     if conflicts:
@@ -1655,7 +1676,9 @@ def fix(ctx: Context, detach: bool = False) -> int:
     else:
         worktrees.remove(workspace.root, made, name)
     fields[fix_states.CHECK_OWED] = True
-    event = stage_runner.charge_writing(workspace, ctx.loaded, "review_fixer", summary, "ok", fields)
+    event = stage_runner.charge_writing(
+        workspace, ctx.loaded, "review_fixer", summary, "ok", fields, cast=cast
+    )
     # The check before any output: what is printed below only depends on how it is asked for.
     if conflicts:
         checked = fix_check.note(ctx, checking, fix_check.CONFLICTS)

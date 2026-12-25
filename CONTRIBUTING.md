@@ -77,9 +77,10 @@ than in this one:
   edit outside that set is not applied; `execution/fix/r<N>/scope-exceeded.json`
   lists it by blob. `fix.keep_rejected_content: true`, global only, also keeps
   a redacted copy.
-- A code review runs three seats, `correctness`, `callers` and `tests`, and
-  gives each the callers scope: the sites that name what the change edited,
-  found with `git grep` and frozen in `reviews/review-scope.json`.
+- A code review runs three seats, `correctness`, `callers` and `tests`, unless
+  casting adds or cuts one (below), and gives each the callers scope: the sites
+  that name what the change edited, found with `git grep` and frozen in
+  `reviews/review-scope.json`.
   `review.scope.max_chars` caps it (what is left out is named as cut) and
   `review.scope.exclude` leaves paths out; both are global only. A path only
   the project's `review.exclude` names is searched, and named to the reviewers.
@@ -122,6 +123,16 @@ than in this one:
   `start` prints the allowlist in force, and refuses when an unavailable
   provider (a refused login, a missing CLI, a failed check) would move a seat
   to a vendor the allowlist leaves out and no configured seat already uses.
+- `cast.json` changes after `start`, by the CLI alone: `design` and `design
+  approve` add the seats the plan's paths ask for, and `review` a `security`
+  seat when the real diff touches a high-risk path. Before a stage runs, seats
+  are cut until the estimate is within 70% of `budget.issue_usd` (USD, 20 by
+  default, global only; a project's value, or a project `budget` block that is
+  not a mapping, is ignored with a warning), and a task that has spent all of it
+  takes every cut allowed in each later stage. Nothing is stopped for its cost:
+  read the `estimate`, `cut`, `INFEASIBLE` and `OVER THE CEILING` lines of
+  `status`, and the `review gap` lines before you approve or accept. A project
+  file may add to `optimization.high_risk_paths` for these rules, not empty it.
 - `drive`, in a background shell, runs each step `next.json` proposes as a
   `--detach` job and waits for it itself, until a step needs you (exits 11 to
   14 besides the stages' own). Its lock, heartbeat, status and log are in the
@@ -358,6 +369,8 @@ keeps where is under "1.x only" below.
 | The release sweep, its real-bug count, `release check`, deferrals and the check of a merged fix | `release.py`; where `sweep.json` is, the latest sweep and a finding's key, in `sweep_file.py` |
 | Projects: the definition and its checks, the records and task states, the commands, what `project show` says, starting a task, accepting or rejecting one and whether it is merged, what it cost against its budget, whether an accepted change is in a commit, what a guarded run and a gate let pass for the tasks beside them | `project_file.py`, `project_store.py`, `project_commands.py`, `project_view.py`, `project_start.py`, `project_accept.py`, `project_merged.py`, `project_cost.py`, `containment.py`, `peers.py`; the decision digests and the worktree registry in `home_state.py` |
 | The stages and review perspectives of each kind of workflow | `pipeline.py` (`KIND_STAGES`), read by `cast.py` |
+| What a task's cast becomes after `start`: the rules, the order of the cuts, the ceiling | `casting.py` (pure); when it is asked and re-pinned, in `cast_points.py`; the one way to replace `cast.json`, `cast.replace` |
+| What a run is expected to cost, and what a task has spent | `cost_estimate.py` (the built-in table, the medians); each seat's past runs, in `run_log.py` |
 
 `review.py` re-exports the public names of the `review_*` modules, so
 `review.name` keeps working for those; a test imports an underscore helper

@@ -134,6 +134,7 @@ STATUS_KEYS = [
     "workflow",
     "cast",
     "cast_problem",
+    "casting",
     "diversity_notes",
     "fallback_allow",
     "done",

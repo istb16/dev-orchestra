@@ -1,18 +1,20 @@
-"""``cast.json``: the seats every stage of a workflow runs, decided once at ``start``.
+"""``cast.json``: the seats every stage of a workflow runs, read from the configuration once, at ``start``.
 
 1.x read its reviewers and roles from the configuration at every command, so
 a configuration edited mid-workflow -- or a project file arriving with a
 branch -- changed who reviewed what between two rounds of one workflow. 2.0
-decides the cast once: ``start`` resolves it from the configuration here,
-writes it with its digest in the 2.0 home (``home_state``), and every stage
-reads its seats from it through :func:`load` and nowhere else. A test
-(T2-N8) fails if any other module reads the seat configuration.
+reads it once: ``start`` resolves the default cast from it here, writes it
+with its digest in the 2.0 home (``home_state``), and every stage reads its
+seats from it through :func:`load` and nowhere else. A test (T2-N8) fails if
+any other module reads the seat configuration.
 
-The shape is a subset of design 3.1 with every 3.1 key present, empty or
-null, so the later tasks fill keys without a migration. T2 writes only the
-default cast: every seat is ``source: default``, and :func:`load` refuses any
-other source (``ACCEPTED_SOURCES``), so a cast edited to name a ``judge:pre``
-or ``host`` seat runs nothing.
+A task's cast changes after ``start`` only through :func:`replace`, which
+re-pins it (T6): the casting points (``cast_points``) add seats from its
+``bench`` -- a seat for every perspective not seated, resolved at ``start``
+too (:func:`_bench`) -- and cut what the ceiling does not allow. A cast with
+no ``bench`` (a range's, a sweep's, or one started before T6) is never
+changed. :func:`load` refuses a seat whose source is not one the kind may
+hold (:func:`accepted_sources`).
 
 Resolution (T2 plan, "cast.json: shape and resolution"):
 
@@ -73,14 +75,39 @@ from .providers.base import (
     AuthProbe,
     Detection,
 )
+from .review_common import PERSPECTIVES as CATALOG
 
 SCHEMA = 1
 FILE = "cast.json"
 #: Where ``start`` freezes the global ``tests.commands``, beside the run's other inputs.
 TEST_COMMANDS_FILE = "test-commands.json"
 
-#: The seat sources :func:`load` runs; T2 writes nothing else.
+#: The ids of the rules that seat a perspective (``casting``).
+HIGH_RISK_RULE = "high-risk-path"
+SECURITY_RULE = "security-path"
+ARCHITECTURE_RULE = "architecture-path"
+SEATING_RULES: Tuple[str, ...] = (HIGH_RISK_RULE, SECURITY_RULE, ARCHITECTURE_RULE)
+
+
+def rule_source(rule: str) -> str:
+    """A rule as a seat's ``source`` and a recorded reason name it."""
+    return "rule:%s" % rule
+
+
+#: The seating rules, as a seat's ``source`` names them.
+RULE_SOURCES: Tuple[str, ...] = tuple(rule_source(rule) for rule in SEATING_RULES)
+#: The ``source`` of a seat the host added.
+HOST_SOURCE = "host"
+
+#: The seat sources :func:`load` runs in a ``task`` cast; any other kind's holds the default seats alone.
+TASK_SOURCES: Tuple[str, ...] = ("default", *RULE_SOURCES, "judge:pre", "judge:post", HOST_SOURCE)
 ACCEPTED_SOURCES: Tuple[str, ...] = ("default",)
+
+
+def accepted_sources(kind: str) -> Tuple[str, ...]:
+    """The seat sources a cast of ``kind`` may hold."""
+    return TASK_SOURCES if kind == pipeline.TASK else ACCEPTED_SOURCES
+
 
 #: Each stage of a **task** and the role that sits in it, in pipeline order (``pipeline.TABLE``).
 #: Whoever holds a cast asks :func:`stages_of` or :func:`role_of` instead: another kind has others.
@@ -94,27 +121,43 @@ DIFFERS_FROM: Mapping[str, str] = MappingProxyType({"design_review": "design", "
 
 #: The prompt guidance (``review_common`` role key) each perspective is given.
 PERSPECTIVE_GUIDANCE: Mapping[str, str] = MappingProxyType(
-    {
-        "correctness": "general",
-        "architecture": "architecture",
-        "callers": "callers",
-        "tests": "test",
-        "security": "security",
-        "docs": "docs",
-        "cross-change": "cross-change",
-    }
+    {name: row.guidance for name, row in CATALOG.items()}
 )
 
 #: The reviewer ``role`` a perspective prefers before falling back to ``general``.
 _PREFERRED: Mapping[str, str] = MappingProxyType(
+    {name: row.prefers for name, row in CATALOG.items() if row.prefers}
+)
+
+#: What each reviewing stage of a **task** may seat (design 2.2); the bench holds what is not seated.
+CASTABLE: Mapping[str, Tuple[str, ...]] = MappingProxyType(
     {
-        "architecture": "architecture",
-        "callers": "callers",
-        "tests": "test",
-        "security": "security",
-        "docs": "docs",
+        "design_review": (
+            "correctness",
+            "architecture",
+            "security",
+            "tests",
+            "data",
+            "performance",
+            "docs",
+        ),
+        # The run order of a task's seats, the default ones first.
+        "review": (
+            "correctness",
+            "callers",
+            "tests",
+            "architecture",
+            "security",
+            "docs",
+            "data",
+            "performance",
+            "refactoring",
+        ),
     }
 )
+
+#: The default perspectives of a **task** no cut removes.
+REQUIRED_PERSPECTIVES: Tuple[str, ...] = ("correctness", "callers")
 
 #: Why a cast from another home is refused.
 ANOTHER_HOME = (
@@ -123,8 +166,20 @@ ANOTHER_HOME = (
 )
 
 
+#: Why a cast is not written or replaced: its lock was held past the wait.
+CAST_LOCKED = "the cast is being changed by another command; nothing was written: run this again"
+
+#: How long a write waits for the cast lock: per holder, and in all.
+LOCK_TIMEOUT = 5.0
+LOCK_MAX_WAIT = 60.0
+
+
 class CastError(Exception):
     """A cast that cannot be resolved, written or loaded; the CLI exits 2 with its text."""
+
+
+class CastMoved(CastError):
+    """:func:`replace` found another cast than the one the caller loaded; nothing was written."""
 
 
 # --------------------------------------------------------------------------- availability
@@ -286,7 +341,8 @@ def _seat_entry(seat: config_v2.Seat, name: Optional[str]) -> Dict[str, Any]:
 
 
 def _stage(role: str, perspectives: List[Dict[str, Any]]) -> Dict[str, Any]:
-    return {"role": role, "redundancy": {"n": 1, "reason": None, "pick": None}, "perspectives": perspectives}
+    redundancy: Dict[str, Any] = {"n": 1, "wanted": 1, "reason": None, "pick": None, "units": []}
+    return {"role": role, "redundancy": redundancy, "perspectives": perspectives}
 
 
 #: A seat's identity in the configuration: its role and where it was written.
@@ -423,6 +479,8 @@ def _reviewing_stage(
     entries: List[Dict[str, Any]] = []
     for name, seat in chosen.seats:
         entry = _seat_entry(seat, name)
+        # A kind that writes nothing is never recast: its seats need no mark.
+        entry["required"] = against is not None and name in REQUIRED_PERSPECTIVES
         if name == "correctness" and against is not None:
             vendor: Dict[str, Any] = {
                 "differs_from": against,
@@ -593,7 +651,7 @@ def resolve(
     for stage in stages:
         for entry in stages[stage]["perspectives"]:
             entry["fallback"] = _fallbacks(view, probe, table.stages[stage], str(entry["provider"]), allow)
-    cast = {
+    cast: Dict[str, Any] = {
         "schema": SCHEMA,
         "kind": kind,
         "workflow": workflow,
@@ -607,7 +665,91 @@ def resolve(
         "cuts": [],
         "stages": {stage: stages[stage] for stage in table.stages if stage in stages},
     }
+    if kind == pipeline.TASK:
+        cast.update(mandatory_est=None, infeasible_ack=None, over_ceiling=None, gaps=[], host=[])
+        bench: Dict[str, Any] = {"judge": {}}
+        for stage in table.perspectives:
+            if stage in stages:
+                bench[stage] = _bench(view, probe, why, stage, stages[stage], allow, configured_vendors)
+        cast["bench"] = bench
     return Resolution(cast, warnings, problems, tuple(replaced))
+
+
+def _bench(
+    view: config_v2.SeatView,
+    probe: Probe,
+    why: Dict[SeatKey, str],
+    stage: str,
+    seated: Dict[str, Any],
+    allow: Sequence[str],
+    configured_vendors: Set[str],
+) -> Dict[str, Any]:
+    """A seat for every perspective of :data:`CASTABLE` that ``stage`` does not seat, by perspective.
+
+    The only seats a later point may add (T6): nothing is probed after
+    ``start``. Chosen as ``_choose_reviewers`` chooses one, but from the whole
+    panel -- the matching role, a general seat, the correctness seat -- and held
+    to the allowlist as the cast's own seats are. One that would move to a
+    vendor not allowed is ``{"refused": why}``, which refuses no ``start``.
+    """
+    role = str(seated["role"])
+    correctness = seated["perspectives"][0]
+
+    def pick(name: str, given: Optional[Probe]) -> Optional[config_v2.Seat]:
+        picker = _Picker(view.of(role), given, [])
+        for wanted in (_PREFERRED.get(name), config_v2.GENERAL_PERSPECTIVE):
+            index = picker.first(lambda seat, p=wanted: seat.perspective == p) if wanted else None
+            if index is not None:
+                return picker.take(index)
+        return None
+
+    bench: Dict[str, Any] = {}
+    names = {seat["name"] for seat in seated["perspectives"]}
+    for name in CASTABLE[stage]:
+        if name in names:
+            continue
+        seat, asked = pick(name, probe), pick(name, None)
+        provider = seat.provider if seat is not None else str(correctness["provider"])
+        moved = asked is not None and asked.provider != provider
+        if asked is not None and moved and provider not in allow and provider not in configured_vendors:
+            bench[name] = {
+                "refused": "%s is unavailable (%s); the seat would move to %s, which "
+                "providers.fallback_allow does not allow"
+                % (asked.provider, why.get((asked.role, asked.source)) or "no seat", provider)
+            }
+            continue
+        if seat is not None:
+            entry = _seat_entry(seat, name)
+        else:
+            kept = ("provider", "model", "from", "options")
+            entry = dict(_seat_entry(view.of(role)[0], name), **{key: correctness[key] for key in kept})
+        entry["fallback"] = _fallbacks(view, probe, role, provider, allow)
+        bench[name] = entry
+    return bench
+
+
+def has_bench(cast: Mapping[str, Any]) -> bool:
+    """Whether casting may change ``cast``: a task's, started since T6. Any other finishes as it is."""
+    return kind_of(cast) == pipeline.TASK and isinstance(cast.get("bench"), dict)
+
+
+def bench_seat(cast: Mapping[str, Any], stage: str, name: str) -> Dict[str, Any]:
+    """The bench's entry for perspective ``name`` of ``stage``: a seat, ``{"refused": why}``, or ``{}``."""
+    bench = cast.get("bench")
+    found = bench.get(stage) if isinstance(bench, dict) else None
+    entry = found.get(name) if isinstance(found, dict) else None
+    return entry if isinstance(entry, dict) else {}
+
+
+def bench_refusals(cast: Mapping[str, Any]) -> List[str]:
+    """One line per perspective the bench could not seat, for ``start``."""
+    return [
+        "%s %s cannot be added: %s" % (stage, name, entry["refused"])
+        for stage in CASTABLE
+        for name in CASTABLE[stage]
+        for entry in [bench_seat(cast, stage, name)]
+        if entry.get("refused")
+    ]
 
 
 def fallback_allow(loaded: LoadedConfig, kind: str = pipeline.TASK) -> List[str]:
@@ -750,14 +892,17 @@ def write(
 ) -> Dict[str, str]:
     """Write ``cast.json`` and the frozen test commands once, and record both digests in the home.
 
-    ``CastError`` when the workflow already has a cast. If the home refuses
-    the record, both files are removed again, so no cast is left without its
-    digest. Returns the digests recorded (file name -> sha256).
+    ``CastError`` when the workflow already has a cast, or the cast lock is
+    not acquired (nothing is written then). If the home refuses the record,
+    both files are removed again, so no cast is left without its digest.
+    Returns the digests recorded (file name -> sha256).
     """
     path = cast_path(workspace)
     commands_path = test_commands_path(workspace)
     workspace.ensure()
-    with ws.file_lock(path):
+    with _cast_lock(workspace, store) as lock:
+        if not lock.acquired:
+            raise CastError(CAST_LOCKED)
         if os.path.lexists(path):
             raise CastError("the workflow already has %s" % workspace.relative(path))
         written = dict(cast, written_at=ws.utcnow())
@@ -779,31 +924,108 @@ def write(
     return digests
 
 
-def _verified_json(workspace: ws.Workspace, store: home_state.Store, name: str, path: str) -> Any:
-    """The JSON of ``path``, parsed from the very bytes checked against ``start``'s digest.
+def sha_of(cast: Mapping[str, Any]) -> str:
+    """The sha256 of the file ``ws.write_json`` writes for ``cast``: which cast a stage loaded."""
+    return hashlib.sha256(ws.json_text(cast).encode("utf-8")).hexdigest()
 
-    Read once: hashing one read and parsing another would let a process that
-    can write the repository swap the file between the two. ``CastError``
-    when this home has no digest for it (:data:`ANOTHER_HOME`), or when the
-    bytes are not the ones recorded. None when they are, but do not parse.
+
+def _cast_lock(workspace: ws.Workspace, store: home_state.Store) -> ws.owned_lock:
+    return ws.owned_lock(store.cast_lock_path(workspace.workflow), LOCK_TIMEOUT, LOCK_MAX_WAIT)
+
+
+def _changed_after_start(workspace: ws.Workspace, path: str) -> str:
+    return "%s was changed after start: its digest differs from the one in the 2.0 home" % (
+        workspace.relative(path)
+    )
+
+
+def replace(
+    workspace: ws.Workspace,
+    store: home_state.Store,
+    cast: Dict[str, Any],
+    expected_sha: str,
+    before: Optional[Callable[[str], None]] = None,
+) -> str:
+    """Replace ``cast.json`` with ``cast`` and re-pin it in the home; the new sha.
+
+    The one way a cast changes after ``start`` (T6). Under the cast lock:
+    the file must still be ``expected_sha`` (:class:`CastMoved`); a replace
+    that was cut short is finished; ``before(new_sha)`` may refuse by
+    raising; the new sha is recorded as pending, the file replaced through
+    ``ws.write_json`` (so the journal has it), and the pending sha promoted.
+    ``load`` accepts the recorded and the pending sha, and the recorded one
+    is always the file's once the first check has passed, so a crash at any
+    point leaves a cast that loads.
+
+    The lock order is cast, then records: nothing takes the cast lock while
+    it holds the records lock. ``CastError`` with nothing written when the
+    lock is not acquired, or when ``load`` would refuse ``cast``'s shape.
     """
+    path = cast_path(workspace)
+    workflow = workspace.workflow
+    with _cast_lock(workspace, store) as lock:
+        if not lock.acquired:
+            raise CastError(CAST_LOCKED)
+        current = home_state.file_sha256(path)
+        if current is None or current != expected_sha:
+            raise CastMoved("the cast was changed while this command ran: run it again")
+        accepted = home_state.cast_digests(store, workflow, FILE)
+        if accepted is None:
+            raise CastError(ANOTHER_HOME)
+        if current not in accepted:
+            raise CastError(_changed_after_start(workspace, path))
+        if current != accepted[0]:
+            home_state.promote_cast(store, workflow, FILE, current)
+        problems = shape_problems(cast)
+        if problems:
+            raise CastError("; ".join(problems))
+        new_sha = sha_of(cast)
+        if before is not None:
+            before(new_sha)
+        if new_sha == current:
+            return current
+        home_state.begin_cast_change(store, workflow, new_sha)
+        ws.write_json(path, cast)
+        home_state.promote_cast(store, workflow, FILE, new_sha)
+    return new_sha
+
+
+def _accepted_digests(workspace: ws.Workspace, store: home_state.Store, name: str) -> Tuple[str, ...]:
+    if name == FILE:
+        accepted = home_state.cast_digests(store, workspace.workflow, name)
+        if accepted is None:
+            raise CastError(ANOTHER_HOME)
+        return accepted
     recorded = home_state.workflow_digests(store, workspace.workflow)
     if recorded is None or name not in recorded:
         raise CastError(ANOTHER_HOME)
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read()
-    except OSError:
-        data = None
-    if data is None or hashlib.sha256(data).hexdigest() != recorded[name]:
-        raise CastError(
-            "%s was changed after start: its digest differs from the one in the 2.0 home"
-            % workspace.relative(path)
-        )
-    try:
-        return json.loads(data.decode("utf-8-sig"))
-    except ValueError:
-        return None
+    return (recorded[name],)
+
+
+def _verified_json(workspace: ws.Workspace, store: home_state.Store, name: str, path: str) -> Any:
+    """The JSON of ``path``, parsed from the very bytes checked against the home's digest.
+
+    Read once: hashing one read and parsing another would let a process that
+    can write the repository swap the file between the two. The cast may
+    also be the pending one of a :func:`replace`; one that finished between
+    the read of the digests and the file's is no mismatch, so both are read
+    once more before refusing. ``CastError`` when this home has no digest
+    for it (:data:`ANOTHER_HOME`), or when the bytes are not the ones
+    recorded. None when they are, but do not parse.
+    """
+    for _attempt in range(2 if name == FILE else 1):
+        accepted = _accepted_digests(workspace, store, name)
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError:
+            continue
+        if hashlib.sha256(data).hexdigest() in accepted:
+            try:
+                return json.loads(data.decode("utf-8-sig"))
+            except ValueError:
+                return None
+    raise CastError(_changed_after_start(workspace, path))
 
 
 def _perspectives(cast: Dict[str, Any], stage: str) -> List[Dict[str, Any]]:
@@ -832,7 +1054,7 @@ def stages_of(cast: Mapping[str, Any]) -> Mapping[str, str]:
 
 
 def perspectives_of(cast: Mapping[str, Any]) -> Mapping[str, Tuple[str, ...]]:
-    """The reviewing stages of the cast's kind and the perspectives of each, in run order."""
+    """The reviewing stages of the cast's kind and the default perspectives of each, in run order."""
     return _table_of(cast).perspectives
 
 
@@ -890,11 +1112,15 @@ def shape_problems(cast: Any) -> List[str]:
         seats = _perspectives(cast, stage)
         if not seats:
             problems.append("cast.json: stage %s has no seat" % stage)
+        redundancy = entry.get("redundancy")
+        count = redundancy.get("n", 1) if isinstance(redundancy, dict) else 1
+        if not ws.is_int(count) or count != 1:
+            problems.append("cast.json: stage %s has redundancy n %r; only 1 is run" % (stage, count))
         for seat in seats:
-            if seat.get("source") not in ACCEPTED_SOURCES:
+            if seat.get("source") not in accepted_sources(kind):
                 problems.append(
-                    "cast.json: a %s seat has source %r; T2 runs only %s seats"
-                    % (stage, seat.get("source"), ", ".join(ACCEPTED_SOURCES))
+                    "cast.json: a %s seat has source %r; a %s cast runs only %s seats"
+                    % (stage, seat.get("source"), kind, ", ".join(accepted_sources(kind)))
                 )
             if not isinstance(seat.get("provider"), str) or not seat.get("provider"):
                 problems.append("cast.json: a %s seat names no provider" % stage)
@@ -906,8 +1132,8 @@ def load(workspace: ws.Workspace, store: home_state.Store) -> Dict[str, Any]:
 
     Refused: no cast; no digest in this home (:data:`ANOTHER_HOME`); a digest
     that differs; a wrong schema; an unknown kind; a missing stage; a stage role that is not
-    the launched ``ROLES`` row of that stage's mode; a seat whose source is
-    not in :data:`ACCEPTED_SOURCES`.
+    the launched ``ROLES`` row of that stage's mode; a redundancy ``n`` other
+    than 1; a seat whose source is not in :func:`accepted_sources`.
     """
     path = cast_path(workspace)
     if not os.path.lexists(path):
