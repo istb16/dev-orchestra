@@ -114,12 +114,13 @@ class Issue451Case(HandoffCase):
 
 class ApplyBackFilter(HandoffCase):
     def test_out_of_scope_edit_rejected_and_recorded(self):
-        """Criterion 2: an edit outside the allowed set is not applied; ``scope-exceeded.json`` says so."""
+        """Criterion 2, T-A4: an edit outside the allowed set is not applied, the one inside it is;
+        ``scope-exceeded.json`` says so."""
         self.accepted()
         self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "app.py": "print('changed')\n"})
         err = self.fix_leaving_out()
         self.assertIn("outside the allowed set, not applied: app.py", err)
-        self.assertEqual(self.text("app.py"), "print('app')\n")
+        self.assertEqual((self.text("lib.py"), self.text("app.py")), ("RETRIES = 5\n", "print('app')\n"))
         found = self.exceeded()
         finding = found["finding"]
         self.assertEqual((finding["category"], finding["files"]), ("scope-exceeded", ["app.py"]))
@@ -137,25 +138,10 @@ class ApplyBackFilter(HandoffCase):
             [n for n in notes if "the last fix changed 1 file(s) outside its allowed set" in n], notes
         )
 
-    def test_mixed_applies_allowed_rejects_rest(self):
-        """T-A4: ``lib.py`` applied and ``app.py`` rejected in one fix."""
-        self.accepted()
-        self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "app.py": "print('changed')\n"})
-        self.fix_leaving_out()
-        self.assertEqual((self.text("lib.py"), self.text("app.py")), ("RETRIES = 5\n", "print('app')\n"))
-
-    def test_new_out_of_scope_file_rejected(self):
-        """T-A6: a new file outside the set is ``kind: add``, and absent from the tree."""
-        self.accepted()
-        self.edits("fixer", files={"lib.py": "RETRIES = 5\n", "extra.py": "x = 1\n"})
-        self.fix_leaving_out()
-        self.assertFalse(os.path.exists(os.path.join(self.project, "extra.py")))
-        (entry,) = self.exceeded()["rejected"]
-        self.assertEqual((entry["path"], entry["kind"], entry["base_blob"]), ("extra.py", "add", None))
-
     def test_a_rejected_name_with_glob_characters_leaves_out_only_itself(self):
-        """F4: ``[x].py`` rejected, ``x.py`` and ``lib.py`` allowed: read as a pattern, the rejected name
-        would leave ``x.py`` unapplied. Recorded, its diffstat read and its content kept, by its own name."""
+        """F4, T-A6: a new ``[x].py`` rejected, ``x.py`` and ``lib.py`` allowed: read as a pattern, the
+        rejected name would leave ``x.py`` unapplied. Recorded, its diffstat read and its content kept, by
+        its own name."""
         commands = [list(c) for c in self.COMMANDS]
         self.configure(tests={"commands": commands}, fix={"keep_rejected_content": True})
         self.accepted(triage_scope=["lib.py", "x.py"])
@@ -168,6 +154,7 @@ class ApplyBackFilter(HandoffCase):
         self.assertEqual(event["scope_exceeded"]["paths"], ["[x].py"])
         (entry,) = self.exceeded()["rejected"]
         self.assertEqual((entry["path"], entry["kind"], entry["diffstat"]), ("[x].py", "add", "+1 -0"))
+        self.assertIsNone(entry["base_blob"])
         saved = ws.read_text(os.path.join(self.project, *entry["saved"].split("/")))
         self.assertEqual(saved, "rejected = 1\n")
         diff = ws.read_text(os.path.join(self.project, *entry["saved"].split("/")) + ".diff")

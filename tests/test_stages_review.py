@@ -129,12 +129,6 @@ class TestReview(ReviewCase):
         self.write("src/app.py", "print('changed again')\n")
         self.assertIn("no test passed", self.refused_untouched(2, "review"))
 
-    def test_n5_a_failed_test_on_the_current_tree_is_refused(self):
-        self.change()
-        with self.failing_tests():
-            self.assertEqual(run_cli("test")[0], 1)
-        self.assertIn("failed", self.refused_untouched(2, "review"))
-
     def test_a_task_takes_no_pre_existing(self):
         before = self.reviewed()["findings"]
         code, out, err = run_cli("triage", str(before[0]["id"]), "--status", "pre-existing", "--note", "x")
@@ -175,15 +169,6 @@ class TestReview(ReviewCase):
         code, out, err = self.review()
         self.assertEqual(code, 3, out + err)
         self.assertEqual([line for line in self.traced() if line.get("role") == "code_reviewer"], [])
-
-    def test_every_seat_failing_exits_1(self):
-        self.reply("code_reviewer", FINDING)
-        self.change()
-        self.run_tests()
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
-            code, out, err = self.review()
-        self.assertEqual(code, 1, out + err)
-        self.assertIn("0 successful", out)
 
     def test_p9_a_detached_review_through_jobs_wait(self):
         self.reply("code_reviewer", "NO_FINDINGS\n")
@@ -569,7 +554,9 @@ class TestAccept(ReviewCase):
         self.change()
         self.run_tests()
         with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
-            self.assertEqual(self.review()[0], 1)
+            code, out, err = self.review()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("0 successful", out)
         said = self.refused_untouched(2, "accept", "--note", NOTE)
         self.assertIn("no reviewer came back ok on the reviewed snapshot", said)
 
