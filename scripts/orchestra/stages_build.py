@@ -1253,8 +1253,20 @@ class _UnitsRun:
         return started
 
     def stopped(self, batch: str, claims: Sequence[units_run.Claimed]) -> Optional[Dict[str, Any]]:
-        """The stop the batch ended in, read without git: its flag, the recorded stop, or a unit's outcome."""
+        """The stop the batch ended in, read without git: its flag, the recorded stop, or a unit's outcome.
+
+        A unit sets the flag before it records the stop, and is among the jobs
+        cancelled here: so the stop is recorded here first, or the unit could
+        be ended with the stop in neither the home nor ``state.json``.
+        """
         flag = home_state.batch_stopped(self.store, batch)
+        if flag is not None:
+            try:
+                stage_runner.record_scope_stop(
+                    self.workspace, self.store, str(flag.get("kind")), flag.get("detail"), stage=_UNIT.job
+                )
+            except (OSError, ValueError) as exc:
+                err("the stop of batch %s could not be recorded: %s" % (batch, exc))
         recorded = home_state.read_stop(self.store) or self.workspace.read_state().get("scope_stop")
         outcomes = [home_state.read_unit_outcome(self.store, batch, c.name) or {} for c in claims]
         if flag is None and recorded is None and not any(o.get("status") == "stopped" for o in outcomes):

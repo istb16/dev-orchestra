@@ -189,6 +189,12 @@ class TestTheRecords(HomeCase):
         stop = home_state.read_stop(self.store) or {}
         self.assertEqual(stop["kind"], "ref")
         self.assertEqual([later["kind"] for later in stop["later"]], ["protected"])
+        # The same stop again, the first or a later one, adds nothing; another workflow's does.
+        home_state.record_stop(self.store, "ref", "w1", {"ref": "refs/heads/main"})
+        home_state.record_stop(self.store, "protected", "w1", {"path": ".claude/settings.json"})
+        home_state.record_stop(self.store, "ref", "w2", {"ref": "refs/heads/main"})
+        stop = home_state.read_stop(self.store) or {}
+        self.assertEqual([later["workflow"] for later in stop["later"]], ["w1", "w2"])
         self.assertTrue(home_state.clear_stop(self.store))
         self.assertIsNone(home_state.read_stop(self.store))
         self.assertFalse(home_state.clear_stop(self.store))

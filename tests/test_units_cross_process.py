@@ -35,11 +35,12 @@ import sys
 import time
 import unittest
 from typing import Any, Dict, List, Optional
+from unittest import mock
 
 from helpers import FAKEWRITER, fakewriter_cleared, git_shim, run_cli
 from test_stages_build import PLAN, ImplementCase, real, units_plan
 
-from orchestra import execution_launch, execution_tree, home_state, stage_runner, verified
+from orchestra import execution_launch, execution_tree, home_state, stage_runner, stages_build, verified
 from orchestra import jobs as jobs_mod
 from orchestra import units as units_mod
 from orchestra import workspace as ws
@@ -352,6 +353,44 @@ class TestTheBatchStopCancelsTheOtherJobs(FakeWriterCase):
         self.assertEqual((jobs_mod.read_job(self.workspace(), elsewhere) or {}).get("status"), "running")
         self.assertEqual((home_state.batch_stopped(self.store, "batch-1") or {}).get("kind"), "ref")
         self.assertIsNone(home_state.batch_stopped(self.store, "batch-2"))
+
+    def coordinator_stopped(self, batch: str) -> Optional[Dict[str, Any]]:
+        """``_UnitsRun.stopped`` for ``batch``, as the coordinator calls it once the flag is up."""
+        run = mock.Mock(store=self.store, workspace=self.workspace())
+        return stages_build._UnitsRun.stopped(run, batch, [])
+
+    def test_a_flag_alone_is_recorded_before_its_worker_is_signalled(self):
+        """The unit may not have recorded the stop yet: the coordinator does, then cancels."""
+        worker = self.sleeper()
+        job = self.job(worker, "batch-1", "beta")
+        home_state.record_batch(self.store, "batch-1", self.workspace().workflow, ["beta"], [job])
+        home_state.set_batch_stop(self.store, "batch-1", "ref", ["HEAD moved"])
+        seen: List[Any] = []
+        cancel = jobs_mod.cancel
+
+        def signalled(workspace: Any, job_id: str) -> Any:
+            stop, state = home_state.read_stop(self.store), self.state().get("scope_stop")
+            seen.append([(found or {}).get("kind") for found in (stop, state)])
+            return cancel(workspace, job_id)
+
+        with mock.patch.object(jobs_mod, "cancel", signalled):
+            found = self.coordinator_stopped("batch-1")
+        self.assertEqual((found or {}).get("kind"), "ref")
+        self.assertEqual(seen[:1], [["ref", "ref"]], "the worker was signalled before the stop was recorded")
+        self.assertEqual((jobs_mod.read_job(self.workspace(), job) or {}).get("status"), "cancelled")
+
+    def test_the_unit_and_the_coordinator_record_one_stop(self):
+        home_state.record_batch(self.store, "batch-1", self.workspace().workflow, ["beta"], [])
+        stage_runner.record_scope_stop(self.workspace(), self.store, "ref", ["HEAD moved"], batch="batch-1")
+        self.coordinator_stopped("batch-1")
+        stop = home_state.read_stop(self.store) or {}
+        self.assertEqual((stop.get("kind"), stop.get("later")), ("ref", None), stop)
+
+    def test_a_batch_with_no_stop_records_none(self):
+        home_state.record_batch(self.store, "batch-1", self.workspace().workflow, ["beta"], [])
+        self.assertIsNone(self.coordinator_stopped("batch-1"))
+        self.assertIsNone(home_state.read_stop(self.store))
+        self.assertNotIn("scope_stop", self.state())
 
 
 if __name__ == "__main__":

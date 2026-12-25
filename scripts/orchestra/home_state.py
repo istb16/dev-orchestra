@@ -340,6 +340,9 @@ def gate_problem(store: Store, workflow: str, name: str, value: Any) -> str:
 def record_stop(store: Store, kind: str, workflow: str, detail: Any) -> Dict[str, Any]:
     """Write the scope stop; the first one stays, a later one is added to it.
 
+    The same stop (workflow, kind and detail) again adds nothing: a batch's is
+    recorded by the unit that found it and by the coordinator.
+
     ``ValueError`` for a kind not in :data:`STOP_KINDS`, a legacy kind
     (:data:`LEGACY_STOP_KINDS`) included: one recorded earlier is still read.
     """
@@ -354,12 +357,22 @@ def record_stop(store: Store, kind: str, workflow: str, detail: Any) -> Dict[str
         if existing is not None:
             found = existing.get("later")
             later: List[Any] = found if isinstance(found, list) else []
+            if any(_same_stop(entry, known) for known in [existing, *later]):
+                return existing
             existing["later"] = [*later, entry]
             entry = existing
         else:
             entry = dict(entry, schema=SCHEMA)
         ws.write_json(store.stop_path, entry)
     return entry
+
+
+def _same_stop(entry: Dict[str, Any], known: Any) -> bool:
+    """Whether ``known``, read back from JSON, is the stop ``entry`` is about to add."""
+    if not isinstance(known, dict):
+        return False
+    fields = ("workflow", "kind", "detail")
+    return digest_of([entry.get(f) for f in fields]) == digest_of([known.get(f) for f in fields])
 
 
 def read_stop(store: Store) -> Optional[Dict[str, Any]]:
