@@ -6,6 +6,7 @@ The lowest of the ``config_*`` modules; ``config`` re-exports its public names.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, TypeGuard
@@ -389,6 +390,22 @@ def implementation_settings_of(data: Dict[str, Any]) -> Implementation:
     return Implementation(cap, list(hubs), unit_tests, kept)
 
 
+#: ``budget.issue_usd`` when the global file sets none.
+DEFAULT_ISSUE_USD = 20.0
+
+
+def is_usd(value: Any) -> TypeGuard[float]:
+    """A usable ``budget.issue_usd``: a finite number above zero, not a bool."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < math.inf
+
+
+def issue_usd_of(data: Dict[str, Any]) -> float:
+    """``budget.issue_usd`` of ``data``, or the default where it is absent or unusable."""
+    block = data.get("budget")
+    value = block.get("issue_usd") if isinstance(block, dict) else None
+    return float(value) if is_usd(value) else DEFAULT_ISSUE_USD
+
+
 class TestsSettings(NamedTuple):
     """The ``tests`` block as ``tests_settings_of`` reads it."""
 
@@ -764,6 +781,10 @@ def default_config() -> Dict[str, Any]:
             # It never changes the round; `rules` does not run it.
             "risk_judge": "rules",
         },
+        # What one issue may cost, in USD, over all its workflows (2.0's
+        # casting): the cast is fitted to 70% of it, and spending is checked
+        # against the whole. Taken from the global config only (config_trust).
+        "budget": {"issue_usd": DEFAULT_ISSUE_USD},
         "budgets": {
             "architect": 3,
             "architect_questions": 3,

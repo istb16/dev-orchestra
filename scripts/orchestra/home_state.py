@@ -9,7 +9,8 @@ stop, and the markers of the runs still live. They live here, under
 is the one owner of that state (T2 plan, section 4a):
 
 ==========================  ============================================
-``workflows/<wf>.json``     the cast and test-command digests
+``workflows/<wf>.json``     the cast and test-command digests; ``<wf>.cast.lock``
+                            beside it is held while a cast is written or replaced (T6)
 ``gates/<wf>.json``         the digests of the gate records in ``state.json``
 ``stop.json``               the recorded scope stop
 ``live/<pid>.json``         live-run markers
@@ -67,6 +68,9 @@ LEGACY_STOP_KINDS: Tuple[str, ...] = ("denied",)
 
 #: The workflow record's key for the digest of ``execution/instructions.json`` (T4 plan, 1.7).
 INSTRUCTIONS_KEY = "instructions"
+
+#: The workflow record's key for the digest of a cast being replaced (T6; :func:`begin_cast_change`).
+CAST_PENDING_KEY = "cast_pending"
 
 #: Why a home inside the repository is refused.
 HOME_INSIDE = (
@@ -141,6 +145,10 @@ class Store(NamedTuple):
 
     def workflow_path(self, workflow: str) -> str:
         return os.path.join(self.base, "workflows", "%s.json" % _safe(workflow))
+
+    def cast_lock_path(self, workflow: str) -> str:
+        """What ``cast.write`` and ``cast.replace`` lock (``ws.owned_lock`` adds ``.lock``)."""
+        return os.path.join(self.base, "workflows", "%s.cast" % _safe(workflow))
 
     def gate_path(self, workflow: str) -> str:
         return os.path.join(self.base, "gates", "%s.json" % _safe(workflow))
@@ -248,6 +256,54 @@ def workflow_digests(store: Store, workflow: str) -> Optional[Dict[str, str]]:
     if not isinstance(files, dict):
         return None
     return {str(name): str(digest) for name, digest in files.items()}
+
+
+def cast_digests(store: Store, workflow: str, name: str) -> Optional[Tuple[str, ...]]:
+    """The digests the cast file ``name`` may have: the recorded one, then a pending one when there is one.
+
+    A pending digest is a ``cast.replace`` under way, or one cut short: the
+    file is then the old content or the new, never anything else. None when
+    this home has no digest for the file.
+    """
+    data = _read(store.workflow_path(workflow))
+    files = data.get("files") if data else None
+    if data is None or not isinstance(files, dict) or name not in files:
+        return None
+    pending = data.get(CAST_PENDING_KEY)
+    recorded = str(files[name])
+    return (recorded, pending) if isinstance(pending, str) and pending else (recorded,)
+
+
+def begin_cast_change(store: Store, workflow: str, digest: str) -> None:
+    """Record ``digest`` as the cast's pending one, before the file is replaced (``cast.replace``).
+
+    Called with the cast lock held. ``HomeStateError`` when the workflow has
+    no record here.
+    """
+    path = store.workflow_path(workflow)
+    with ws.file_lock(path):
+        data = _read(path)
+        if data is None:
+            raise HomeStateError("workflow %s has no record in the 2.0 home" % workflow)
+        data[CAST_PENDING_KEY] = digest
+        ws.write_json(path, data)
+
+
+def promote_cast(store: Store, workflow: str, name: str, digest: str) -> None:
+    """Make the pending ``digest`` the recorded one of the cast file ``name``: the file now holds it.
+
+    Called with the cast lock held. ``HomeStateError`` when ``digest`` is not
+    the pending one.
+    """
+    path = store.workflow_path(workflow)
+    with ws.file_lock(path):
+        data = _read(path)
+        files = data.get("files") if data else None
+        if data is None or not isinstance(files, dict) or data.get(CAST_PENDING_KEY) != digest:
+            raise HomeStateError("workflow %s has no such pending cast in the 2.0 home" % workflow)
+        files[name] = digest
+        del data[CAST_PENDING_KEY]
+        ws.write_json(path, data)
 
 
 def record_instructions(store: Store, workflow: str, digest: str) -> None:

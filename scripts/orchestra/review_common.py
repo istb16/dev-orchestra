@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import fnmatch
 import posixpath
-from typing import Any, Dict, List, Sequence
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, NamedTuple, Sequence
 
 from .optimization import DEFAULT_LEVEL, MAX_FINDINGS_BY_LEVEL
 
@@ -133,7 +134,38 @@ ROLE_GUIDANCE: Dict[str, str] = {
         "From the PR list and the contract inventory, find a later PR that broke a premise an "
         "earlier PR relied on. Name both PRs."
     ),
+    "refactoring": (
+        "Focus: duplication the change adds or leaves behind, dead code, a helper that already "
+        "exists, names that mislead, functions doing two jobs. Behaviour must stay the same: name "
+        "the code that would go and what replaces it. Medium severity at most."
+    ),
 }
+
+
+class Perspective(NamedTuple):
+    """How a cast perspective is asked for and seated."""
+
+    #: Its key in ``ROLE_GUIDANCE`` and ``DESIGN_ROLE_GUIDANCE``.
+    guidance: str
+    #: The reviewer ``role`` it prefers before a general one; "" for none.
+    prefers: str
+
+
+#: Every perspective a cast may seat: the one catalog the seats, the prompts and the metrics read.
+PERSPECTIVES: Mapping[str, Perspective] = MappingProxyType(
+    {
+        "correctness": Perspective("general", ""),
+        "architecture": Perspective("architecture", "architecture"),
+        "callers": Perspective("callers", "callers"),
+        "tests": Perspective("test", "test"),
+        "security": Perspective("security", "security"),
+        "docs": Perspective("docs", "docs"),
+        "cross-change": Perspective("cross-change", ""),
+        "data": Perspective("database", "database"),
+        "performance": Perspective("performance", "performance"),
+        "refactoring": Perspective("refactoring", "refactoring"),
+    }
+)
 
 #: The same roles, pointed at a plan instead of a diff.
 #:
@@ -186,6 +218,11 @@ DESIGN_ROLE_GUIDANCE: Dict[str, str] = {
         "Focus: the proposed API contracts and their compatibility, validation and error "
         "responses, idempotency, transaction boundaries, background job semantics, and whether "
         "the changed paths would be observable when they misbehave."
+    ),
+    "docs": (
+        "Focus: the documents the plan makes false -- references, examples, help texts, changelog "
+        "and upgrade notes for behaviour it changes -- and whether it says which are updated. Cite "
+        "the document that would be left wrong."
     ),
 }
 

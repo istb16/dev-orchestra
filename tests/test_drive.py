@@ -694,9 +694,10 @@ class JobBound(DriveCase):
         runs = pipeline.RUNS_PER_SEAT
         review = config_mod.review_timeout(ctx.loaded).seconds
         # The tests' configuration runs the reviewers one after another (helpers.CliCase.configure):
-        # the three seats of the round, each with no fallback on one vendor, are in series.
+        # the three seats of the round and the security seat it may add (T6), each with no fallback
+        # on one vendor, are in series.
         self.assertIs(ctx.loaded.review_settings().get("parallel"), False)
-        self.assertEqual(stages_design.job_seconds(ctx, "review", {}), review * runs * 3 + slack)
+        self.assertEqual(stages_design.job_seconds(ctx, "review", {}), review * runs * 4 + slack)
         with mock.patch.object(ctx.loaded, "review_settings", return_value={"parallel": True}):
             self.assertEqual(stages_design.job_seconds(ctx, "review", {}), review * runs + slack)
         architect = config_mod.run_timeout(ctx.loaded, "architect").seconds

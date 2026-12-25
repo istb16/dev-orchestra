@@ -772,6 +772,8 @@ class CliCase(IsolatedCase):
             "design": {"max_question_rounds": 2},
             "review": {"design": {"max_iterations": 2}},
             "tests": {"commands": [CLI_TEST_COMMAND]},
+            # High enough that no cast is cut: only the casting tests are about the ceiling.
+            "budget": {"issue_usd": 1000},
         }
         data.update(blocks)
         # One reviewer after another: two threads appending to the mock's trace

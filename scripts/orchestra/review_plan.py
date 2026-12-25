@@ -153,6 +153,11 @@ def _plain_words(text: str) -> List[str]:
     return words
 
 
+def path_words(text: str) -> List[str]:
+    """The path-shaped words of prose that is no plan, in backticks or not (``_plain_words``)."""
+    return _plain_words(text)
+
+
 def plan_tokens(plan_text: str) -> PlanScan:
     """Every backticked token in the plan, with the heading it sits under.
 

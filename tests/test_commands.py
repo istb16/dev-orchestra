@@ -837,7 +837,18 @@ class TestStart(CliCase):
         data = json.loads(out)
         self.assertEqual(
             set(data),
-            {"workflow", "cast", "digests", "warnings", "seats", "task", "fallback_allow", "replaced"},
+            {
+                "workflow",
+                "cast",
+                "casting",
+                "bench_refused",
+                "digests",
+                "warnings",
+                "seats",
+                "task",
+                "fallback_allow",
+                "replaced",
+            },
         )
         # T4: every seat is on mock, so mock is the only vendor and no seat was replaced.
         self.assertEqual((data["fallback_allow"], data["replaced"]), (["mock"], []))

@@ -14,8 +14,7 @@ nothing moved under it (T2 plan, 4b):
    ``--stage``, ``--prompt-file`` and ``--job-file``;
 2. the job carries a ``stage_run`` for the stage its argv names, and the
    prompt file holds that stage and its arguments;
-3. the cast's digest in the 2.0 home is the one the foreground saw, and the
-   cast loads;
+3. the cast loads, and is the one the foreground saw (``cast.sha_of``);
 4. ``stage_gate.check`` lets the stage run now;
 5. the plan is the one the foreground saw (its sha256, or no plan).
 
@@ -49,7 +48,6 @@ from . import (
     activity,
     approval,
     execution_tree,
-    home_state,
     interventions,
     pipeline,
     records,
@@ -160,9 +158,6 @@ def _checked(
     store = ctx.store
     if store is None:  # open_context(need_store=True) never leaves it so
         raise StageRefusal("the 2.0 home cannot be opened")
-    digests = home_state.workflow_digests(store, workspace.workflow) or {}
-    if not stage_run.get("cast_sha256") or digests.get(cast_mod.FILE) != stage_run.get("cast_sha256"):
-        raise StageRefusal("the cast is not the one the stage was started with")
     stopped = stage_gate.scope_stop_refusal(ctx.workspace, store)
     if stopped:
         raise StageRefusal(stopped.message, stopped.exit)
@@ -170,6 +165,8 @@ def _checked(
         cast = cast_mod.load(ctx.workspace, store)
     except cast_mod.CastError as exc:
         raise StageRefusal(str(exc)) from None
+    if cast_mod.sha_of(cast) != stage_run.get("cast_sha256"):
+        raise StageRefusal("the cast is not the one the stage was started with")
     gate, _handler = stages[args.stage]
     refusal = stage_gate.check(gate, ctx.workspace, cast, ctx.loaded, store, stage_run.get("args") or {})
     if refusal:

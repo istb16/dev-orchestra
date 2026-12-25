@@ -293,6 +293,21 @@ class TestFinish(RunnerCase):
         by_stage = self.workspace.read_state()["ledger"]["tokens"]["by_stage"]
         self.assertIn("architect", by_stage)
 
+    def test_the_event_names_the_cast_the_stage_loaded(self):
+        """T6: a cast replaced after the stage loaded its own is not the one its event names."""
+        cast_mod.write(self.workspace, self.cast, [["x"]], self.store)
+        loaded = cast_mod.load(self.workspace, self.store)
+        old = cast_mod.sha_of(loaded)
+        new = cast_mod.replace(self.workspace, self.store, dict(loaded, tier="another"), old)
+        self.assertEqual(home_state.file_sha256(cast_mod.cast_path(self.workspace)), new)
+        self.assertNotEqual(new, old)
+        seat = cast_mod.seats(loaded, "design")[0]
+        result = stage_runner.run_seat(self.workspace, self.store, "design", seat, "x", cast=loaded)
+        event = stage_runner.finish(self.workspace, self.loaded, "design", seat, result, cast=loaded)
+        self.assertEqual(event["cast_sha256"], old)
+        event = stage_runner.finish_reviews(self.workspace, self.loaded, "review", [], cast=loaded)
+        self.assertEqual(event["cast_sha256"], old)
+
     def test_a_failed_run_is_recorded_with_its_error(self):
         seat = self.seat("questions")
         with mock.patch.object(MockProvider, "fail", True):

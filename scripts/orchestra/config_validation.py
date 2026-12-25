@@ -33,6 +33,7 @@ from .config_common import (
     UNIT_TESTS_MODES,
     UNITS_JUDGE_ROLE,
     default_config,
+    is_usd,
     is_valid_reviewer_id,
     normalise_language_tag,
     progress_seconds,
@@ -263,6 +264,7 @@ def validate(
         ("review", _validate_review),
         ("design", _validate_design),
         ("optimization", _validate_optimization),
+        ("budget", _validate_budget),
         ("budgets", _validate_budgets),
         ("workspace", _validate_workspace),
         ("projects", _validate_projects),
@@ -748,6 +750,15 @@ def _validate_design(design: Any) -> List[str]:
         else:
             problems.extend(_check(resume, _RESUME_RULES))
     return problems
+
+
+def _validate_budget(budget: Any) -> List[str]:
+    if not isinstance(budget, dict):
+        return ["budget: must be a mapping"]
+    value = budget.get("issue_usd")
+    if value is None or is_usd(value):
+        return []
+    return ["budget.issue_usd: must be a number of USD above 0, or null"]
 
 
 def _validate_budgets(budgets: Any) -> List[str]:

@@ -9,6 +9,7 @@ that ran records its own exit, and ``jobs wait`` exits with it (P9).
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import os
 import sys
@@ -20,7 +21,7 @@ from unittest import mock
 from helpers import CliCase, run_cli
 
 from orchestra import cast as cast_mod
-from orchestra import home_state, stages_design, worker
+from orchestra import casting, home_state, pipeline, stage_context, stages_design, worker
 from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
 
@@ -135,6 +136,31 @@ class TestItRunsTheStage(StageWorkerCase):
         code, out, err = run_cli("jobs", "wait", str(job["id"]))
         self.assertEqual(code, 0, out + err)
         self.assertEqual([line.get("role") for line in self.traced()][-2:], ["design_reviewer"] * 2, out)
+
+    def test_review_deadline_counts_the_bench_security_seat(self):
+        """T6, with ``review.parallel: false``: the round may add the seat, so the job has time for it."""
+        ctx = stage_context.open_context(self.project, self.workspace().workflow)
+        store = home_state.open_store(self.project)
+        self.assertIs(ctx.loaded.review_settings()["parallel"], False)
+
+        def seats_timed() -> float:
+            bound = stages_design.job_seconds(ctx, "review", {})
+            one = pipeline.run_seconds(ctx.loaded, "review")
+            assert bound is not None and one is not None
+            return (bound - jobs_mod.DEADLINE_SLACK_SECONDS) / (one * pipeline.RUNS_PER_SEAT)
+
+        cast = cast_mod.load(ctx.workspace, store)
+        self.assertEqual(len(cast_mod.seats(cast, "review")), 3)
+        self.assertEqual(seats_timed(), 4)
+        # Seated, it is counted once; with none to add, not at all.
+        seated = copy.deepcopy(cast)
+        self.assertTrue(casting.add_seat(seated, "review", "security", "rule:high-risk-path", True))
+        sha = cast_mod.replace(ctx.workspace, store, seated, cast_mod.sha_of(cast))
+        self.assertEqual(seats_timed(), 4)
+        refused = copy.deepcopy(cast)
+        refused["bench"]["review"]["security"] = {"refused": "no vendor for it"}
+        cast_mod.replace(ctx.workspace, store, refused, sha)
+        self.assertEqual(seats_timed(), 3)
 
 
 class TestRefusals(StageWorkerCase):

@@ -42,6 +42,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import (
     WORKER_COMMAND,
+    cast_points,
+    casting,
     diffcheck,
     fix_check,
     home_state,
@@ -69,7 +71,7 @@ from . import workflow as workflow_mod
 from . import workspace as ws
 from .config_policy import project_ignored
 from .config_trust import GLOBAL_ONLY_BLOCKS, GLOBAL_ONLY_KEYS, PARENT_BLOCKS
-from .console import emit_json, err, out
+from .console import emit_json, err, out, plain
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
 from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, redaction_refused
@@ -252,8 +254,9 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
     if refusal:
         return _refuse(refusal)
     commands = loaded.tests_settings().commands
+    cast = cast_points.propose(ctx, resolution.cast)
     try:
-        digests = cast_mod.write(workspace, resolution.cast, commands, store)
+        digests = cast_mod.write(workspace, cast, commands, store)
         # The writing roles' instructions, read once now (T4 plan, 1.7); the
         # tree is kept for audit only.
         start_tree = ws.write_tree_or_error(workspace.root, worktrees.excludes(workspace, [])).tree
@@ -273,13 +276,15 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
         "ok",
         {"digests": digests, "warnings": list(resolution.warnings), "task": task},
     )
-    cast = resolution.cast
     replaced = fallback_mod.record_preflight(workspace, cast, resolution.replaced)
     for warning in resolution.warnings:
         err("warning: %s" % warning)
     for entry in project_ignored(loaded):
         if entry.key in GLOBAL_ONLY_KEYS + GLOBAL_ONLY_BLOCKS + PARENT_BLOCKS:
             err("warning: %s" % entry.line)
+    refusals = cast_mod.bench_refusals(cast)
+    for line in refusals:
+        err("note: %s" % line)
     allowlist = cast_mod.allowlist_line(loaded)
     if ctx.as_json:
         emit_json(
@@ -292,6 +297,8 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
                 "task": link,
                 "fallback_allow": cast_mod.fallback_allow(loaded),
                 "replaced": replaced,
+                "casting": casting.cost_section(cast),
+                "bench_refused": refusals,
             }
         )
         return EXIT_OK
@@ -312,6 +319,8 @@ def start(ctx: Context, request_arg: str, task_arg: Optional[str] = None) -> int
                 entry["error"],
             )
         )
+    for line in casting.cost_lines(casting.cost_section(cast)):
+        out("  %s" % line)
     out("  tests: %d frozen command(s)" % len(commands))
     out("  %s" % allowlist)
     out("next: questions ask")
@@ -695,6 +704,11 @@ def design(ctx: Context, detach: bool = False) -> int:
         return cast
     if detach:
         return detach_stage(ctx, "design", {})
+    try:
+        cast = cast_points.apply_point(ctx, cast, casting.PRE)
+    except cast_points.ERRORS as exc:
+        err(str(exc))
+        return EXIT_REFUSED
     spent = _spend(ctx, "architect")
     if spent is not None:
         return spent
@@ -747,6 +761,11 @@ def design(ctx: Context, detach: bool = False) -> int:
         what = "printed nothing" if not plan.strip() else "printed no plan (no Markdown heading)"
         err("the architect %s; %s was left as it was" % (what, workspace.relative(workspace.plan_path)))
         return EXIT_FAILED
+    try:
+        cast = cast_points.apply_point(ctx, cast, casting.POST)
+    except cast_points.ERRORS as exc:
+        # The plan is written and paid for: ``design approve`` applies the point it finds missing.
+        err("warning: the cast was not changed to fit the plan: %s" % exc)
     plan_text, digest = approval_mod.read_plan(workspace)
     state = workspace.read_state()
     final = stage_gate.design_final_pass(workspace, loaded, state, stage_gate.design_view(workspace, state))
@@ -851,6 +870,11 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     scope = workspace.design_review().ensure()
     plan_text, request_text, digest = planned.plan_text, planned.request_text, planned.digest
     request_path, decisions, iteration = planned.request_path, planned.decisions, planned.iteration
+    try:
+        cast = cast_points.check_spend(ctx, cast, "design_review")
+    except cast_points.ERRORS as exc:
+        err(str(exc))
+        return EXIT_REFUSED
     book = _book(ctx)
     book.clear_stalls()
     cap = loaded.design_max_iterations()
@@ -927,6 +951,8 @@ def design_review(ctx: Context, detach: bool = False) -> int:
             "round_id": round_id or "",
             "findings": (counts or {}).get("findings_total"),
             "identical_rounds": repeats,
+            # The plan's high-risk matches this round saw (``cast_points``' design gap).
+            "high_risk": cast_points.high_risk(ctx, cast, casting.plan_paths(plan_text)),
             **fallbacks.fields(),
         },
         token=token,
@@ -1025,6 +1051,11 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     if refused is not None:
         return refused
     workspace, loaded, store = ctx.workspace, ctx.loaded, _store(ctx)
+    try:
+        cast = cast_points.approve_point(ctx, cast)
+    except cast_points.ERRORS as exc:
+        err(str(exc))
+        return EXIT_REFUSED
     plan_text, digest = approval_mod.read_plan(workspace)
     data = _design_data(workspace)
     bound = stage_gate.approval_round(workspace, data)
@@ -1081,13 +1112,15 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     )
     plan_relative = workspace.relative(workspace.plan_path)
     if ctx.as_json:
-        emit_json(dict(entry, workflow=workspace.workflow))
+        emit_json(dict(entry, workflow=workspace.workflow, casting=casting.cost_section(cast)))
     else:
         out("approved %s (sha256 %s) for workflow %s" % (plan_relative, digest[:12], workspace.workflow))
     for line in approval_notes(reviewed_this, unreviewed, open_findings, of_current_plan):
         err(line)
     for line in check_lines(approved, marks):
         err(line)
+    for line in casting.gap_lines(casting.cost_section(cast)):
+        err("note: %s" % plain(line))
     return EXIT_OK
 
 
@@ -1142,14 +1175,24 @@ DETACHABLE: Dict[str, "tuple[str, Callable[[Context, bool], int]]"] = {
 }
 
 
-def stage_run_record(ctx: Context, stage: str, args: Dict[str, Any]) -> Dict[str, Any]:
-    """The ``stage_run`` a detached stage's job carries (T2 plan, 4b)."""
-    digests = home_state.workflow_digests(_store(ctx), ctx.workspace.workflow) or {}
+def stage_run_record(
+    ctx: Context, stage: str, args: Dict[str, Any], cast: Optional[Mapping[str, Any]] = None
+) -> Dict[str, Any]:
+    """The ``stage_run`` a detached stage's job carries (T2 plan, 4b).
+
+    ``cast`` is the one the command loaded; read now when it is not given.
+    One that no longer loads is recorded as None, which the worker refuses.
+    """
+    if cast is None:
+        try:
+            cast = cast_mod.load(ctx.workspace, _store(ctx))
+        except cast_mod.CastError:
+            pass
     _, plan_sha = approval_mod.read_plan(ctx.workspace)
     return {
         "stage": stage,
         "args": dict(args),
-        "cast_sha256": digests.get(cast_mod.FILE),
+        "cast_sha256": cast_mod.sha_of(cast) if cast is not None else None,
         "plan_sha256": plan_sha or None,
         "round": None,
         "batch": None,
@@ -1175,7 +1218,8 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
     chain (the seat and each allowed ``fallback[]`` entry) times
     ``pipeline.RUNS_PER_SEAT`` times one run's deadline
     (``pipeline.run_seconds``); times the reviewer
-    seats of a review that is not parallel (``review.parallel: false``), or
+    seats of a review that is not parallel (``review.parallel: false``; the
+    code review's counts the security seat it may still add), or
     the unit batches of an ``implement``; plus ``jobs.DEADLINE_SLACK_SECONDS``.
     ``test`` is every frozen command's deadline. ``fix`` adds the fix check it
     ends with (``fix_check.chain_seconds``), and so does a ``test`` that has a
@@ -1197,9 +1241,12 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
             return None
         cast = cast_mod.load(ctx.workspace, _store(ctx))
         allow = cast_mod.fallback_allow(ctx.loaded, cast_mod.kind_of(cast))
-        chains = [
-            1 + len(fallback_mod.candidates(seat, allow)) for seat in cast_mod.seats(cast, row.cast)
-        ] or [1]
+        seats = cast_mod.seats(cast, row.cast)
+        if stage == "review" and casting.seat_of(cast, stage, casting.SECURITY_SEAT) is None:
+            # The round may add it once it has read the real diff (``cast_points.add_required``).
+            bench = cast_mod.bench_seat(cast, stage, casting.SECURITY_SEAT)
+            seats = [*seats, bench] if bench.get("provider") else seats
+        chains = [1 + len(fallback_mod.candidates(seat, allow)) for seat in seats] or [1]
         reviewing = row.cast in cast_mod.perspectives_of(cast)
         if reviewing and not ctx.loaded.review_settings().get("parallel", True):
             runs = sum(chains)
