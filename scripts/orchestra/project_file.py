@@ -65,7 +65,7 @@ _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 #: ``Done when: ...``, also as a list item, in bold, or as a heading over the lines below it.
 _DONE_WHEN = re.compile(r"^[ \t]*(?:[-*][ \t]+)?(?:#{3,6}[ \t]+)?(?:\*\*|__)?done when\b(.*)$", re.I)
 #: What no text of a definition may hold: controls (but tab and line feed) and lone surrogates.
-_UNUSABLE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
+_UNUSABLE = re.compile("(?![\t\n])[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
 class ProjectFileError(ValueError):
