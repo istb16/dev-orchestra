@@ -43,7 +43,8 @@ cast, as a failed run may not be handed there either. When no seat of
 another vendor is available the correctness seat records ``diversity:
 lost`` with ``only <vendor> is available``, and ``start`` warns. Panel
 trimming (``optimization``) and seats chosen by rule or judge are left out on
-purpose. A cast's ``kind`` (absent: ``task``) says which stages and review
+purpose; ``bench.judge`` holds the seat the casting judge itself runs on
+(:func:`_judge_seat`). A cast's ``kind`` (absent: ``task``) says which stages and review
 perspectives it has (``pipeline.KIND_STAGES``).
 
 Each seat's ``fallback[]`` (T4) lists where a failed run of it may be handed
@@ -60,7 +61,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import config_v2, home_state, pipeline
+from . import config_v2, home_state, pipeline, presets
 from . import roles as roles_mod
 from . import workspace as ws
 from .config import LoadedConfig
@@ -667,7 +668,9 @@ def resolve(
     }
     if kind == pipeline.TASK:
         cast.update(mandatory_est=None, infeasible_ack=None, over_ceiling=None, gaps=[], host=[])
-        bench: Dict[str, Any] = {"judge": {}}
+        seated_vendors = {seat.provider for _, _, _, seat in pairs}
+        judge = _judge_seat(loaded, view, probe, chosen.get("design"), seated_vendors, warnings)
+        bench: Dict[str, Any] = {"judge": judge}
         for stage in table.perspectives:
             if stage in stages:
                 bench[stage] = _bench(view, probe, why, stage, stages[stage], allow, configured_vendors)
@@ -728,6 +731,61 @@ def _bench(
     return bench
 
 
+#: The role the casting judge is launched as, and where a configuration seats it.
+JUDGE_ROLE = "judge_cast"
+JUDGE_SOURCE = "roles.%s" % JUDGE_ROLE
+
+
+def _judge_seat(
+    loaded: LoadedConfig,
+    view: config_v2.SeatView,
+    probe: Probe,
+    architect: Optional[config_v2.Seat],
+    vendors: Set[str],
+    warnings: List[str],
+) -> Dict[str, Any]:
+    """The seat of the casting judge (``cast_judge``), or ``{"refused": why}``, which refuses no ``start``.
+
+    ``roles.judge_cast``, else the architect's seat on its provider's light
+    model. The 1.x block the role derives from is not read: a configuration
+    that never named a judge must not send the plan to another vendor. Nor
+    may a project file, which is read without asking: its seat on a vendor
+    outside ``vendors``, the ones the cast already uses, is ignored, and the
+    global file's own ``roles.judge_cast`` stays in force.
+    """
+    seat = next((s for s in view.of(JUDGE_ROLE) if s.source == JUDGE_SOURCE), None)
+    if seat is not None and seat.layer == "project" and seat.provider not in vendors:
+        warnings.append(
+            "%s names %s in the project file, a vendor the cast does not use: ignored"
+            % (JUDGE_SOURCE, seat.provider or "no provider")
+        )
+        seat = None
+        own = loaded.without_project()
+        if own is not None:
+            alone = config_v2.seats(own)
+            seat = next((s for s in alone.of(JUDGE_ROLE) if s.source == JUDGE_SOURCE), None)
+            if seat is not None:
+                view = alone  # its refusals are the ones about this seat
+    if seat is None:
+        if architect is None:
+            return {"refused": "there is no architect seat to run it on"}
+        family = presets.light_family(architect.provider)
+        seat = architect._replace(model={"family": family}) if family else architect
+    if view.is_refused(seat):
+        label = "%s (%s): " % (seat.role, seat.source)
+        found = next((text[len(label) :] for text in view.problems if text.startswith(label)), "")
+        return {"refused": found or "the configuration refuses it"}
+    why = unavailable_reason(seat._replace(role=JUDGE_ROLE), probe)
+    return {"refused": why} if why else _seat_entry(seat, None)
+
+
+def judge_seat(cast: Mapping[str, Any]) -> Dict[str, Any]:
+    """The bench's judge: a seat, ``{"refused": why}``, or ``{}`` for a cast written before there was one."""
+    bench = cast.get("bench")
+    found = bench.get("judge") if isinstance(bench, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
 def has_bench(cast: Mapping[str, Any]) -> bool:
     """Whether casting may change ``cast``: a task's, started since T6. Any other finishes as it is."""
     return kind_of(cast) == pipeline.TASK and isinstance(cast.get("bench"), dict)
@@ -742,8 +800,9 @@ def bench_seat(cast: Mapping[str, Any], stage: str, name: str) -> Dict[str, Any]
 
 
 def bench_refusals(cast: Mapping[str, Any]) -> List[str]:
-    """One line per perspective the bench could not seat, for ``start``."""
-    return [
+    """One line per perspective the bench could not seat, and for a judge it could not, for ``start``."""
+    judge = judge_seat(cast).get("refused")
+    return (["the casting judge does not run: %s" % judge] if judge else []) + [
         "%s %s cannot be added: %s" % (stage, name, entry["refused"])
         for stage in CASTABLE
         for name in CASTABLE[stage]
@@ -931,6 +990,14 @@ def sha_of(cast: Mapping[str, Any]) -> str:
 
 def _cast_lock(workspace: ws.Workspace, store: home_state.Store) -> ws.owned_lock:
     return ws.owned_lock(store.cast_lock_path(workspace.workflow), LOCK_TIMEOUT, LOCK_MAX_WAIT)
+
+
+def check_lock(workspace: ws.Workspace, store: home_state.Store) -> None:
+    """``CastError`` when the cast lock cannot be had: asked before a paid run whose answer
+    :func:`replace` could not store."""
+    with _cast_lock(workspace, store) as lock:
+        if not lock.acquired:
+            raise CastError(CAST_LOCKED)
 
 
 def _changed_after_start(workspace: ws.Workspace, path: str) -> str:

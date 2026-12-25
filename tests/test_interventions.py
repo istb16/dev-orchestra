@@ -112,6 +112,9 @@ class TestTheClassTable(IsolatedCase):
         self.assertEqual(interventions.command_class("drive"), interventions.DRIVER)
         self.assertEqual(interventions.command_class("drive status"), interventions.READ_ONLY)
         self.assertNotIn(interventions.DRIVER, interventions.WRITES_NEXT)
+        # T6: a change of the cast is recorded, and leaves the proposed step as it is.
+        self.assertEqual(interventions.command_class("cast set"), interventions.OVERRIDE)
+        self.assertNotIn(interventions.OVERRIDE, interventions.WRITES_NEXT)
         self.assertEqual(interventions.command_class("task accept"), interventions.GATE)
         # T5: a range and a sweep make workflows of their own; a deferral is the human's.
         for command, klass in (

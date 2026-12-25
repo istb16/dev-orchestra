@@ -25,6 +25,8 @@ from unittest import mock
 
 from helpers import FAKEWRITER, TEST_WORKFLOW, CliCase, fakewriter_cleared, run_cli
 
+from orchestra import acceptance as acceptance_mod
+from orchestra import cast as cast_mod
 from orchestra import commands, drive, execution_tree, home_state, interventions, pipeline, stage_context
 from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
@@ -145,13 +147,83 @@ class DriverTable(DriveCase):
 
     def test_exits_match_the_cli(self):
         """``drive``'s exits are the CLI's (``commands.EXIT_*``)."""
-        for name in ("TRIAGE", "ACCEPT_GATE", "HOST_STEP", "TEST_INFRA"):
+        for name in ("TRIAGE", "ACCEPT_GATE", "HOST_STEP", "TEST_INFRA", "CAST_INFEASIBLE"):
             with self.subTest(name=name):
                 self.assertEqual(getattr(drive, "EXIT_" + name), getattr(commands, "EXIT_" + name))
         self.assertEqual(
             (drive.EXIT_TRIAGE, drive.EXIT_ACCEPT_GATE, drive.EXIT_HOST_STEP, drive.EXIT_TEST_INFRA),
             (11, 12, 13, 14),
         )
+        self.assertEqual(drive.EXIT_CAST_INFEASIBLE, 15)
+
+    def cast_set(self, *argv: str) -> None:
+        code, out, err = run_cli("cast", "set", *argv, "--reason", "The human said so.")
+        self.assertEqual(code, 0, out + err)
+
+    def driven_once(self) -> Tuple[int, str, int]:
+        """``drive`` with one ``test`` to run, which fails: its exit, what it said, and how many steps ran."""
+        self.offer({"command": "test"})
+        fake = FakeSteps(self, [(1, None)])
+        code, said = self.driven(fake)
+        return code, said, len(fake.calls)
+
+    def test_level_a_stops_on_an_infeasible_cast(self):
+        self.cast_set("--ceiling", "1")
+        for level in ("B", "C"):
+            with self.subTest(level=level):
+                self.configure(gates={"level": level})
+                code, said, steps = self.driven_once()
+                self.assertEqual((code, steps), (1, 1), said)
+        self.configure(gates={"level": "A"})
+        code, said, steps = self.driven_once()
+        self.assertEqual((code, steps), (15, 0), said)
+        for shown in ("cast-infeasible", "over the $0.70 limit", "cast set --ceiling", "cast set --proceed"):
+            self.assertIn(shown, said)
+        stopped = ws.read_json(self.paths.status, {})["stop"]
+        self.assertEqual((stopped["name"], stopped["exit"]), ("cast-infeasible", 15))
+        self.assertEqual(allowed_commands(self.next_json()), ["test"], "the ordinary step stays proposed")
+        for ceiling, answer in (("2", ("--ceiling", "1000")), ("3", ("--proceed",))):
+            with self.subTest(answer=answer):
+                self.cast_set("--ceiling", ceiling)
+                self.assertEqual(self.driven_once()[0], 15)
+                self.cast_set(*answer)
+                code, said, steps = self.driven_once()
+                self.assertEqual((code, steps), (1, 1), said)
+
+    def test_a_higher_mandatory_est_voids_the_ack(self):
+        self.configure(gates={"level": "A"})
+        self.cast_set("--ceiling", "1")
+        self.cast_set("--proceed")
+        self.assertEqual(self.driven_once()[0], 1)
+        # A plan on a high-risk path: two required seats more than the host said yes to.
+        self.reply("architect", "# Plan\n\n## Files to Modify\n- `src/auth.py`\n")
+        code, out, err = run_cli("design")
+        self.assertEqual(code, 0, out + err)
+        code, said, steps = self.driven_once()
+        self.assertEqual((code, steps), (15, 0), said)
+        self.cast_set("--proceed")
+        self.assertEqual(self.driven_once()[0], 1)
+
+    def test_a_cast_that_fitted_again_takes_its_ack_with_it(self):
+        self.configure(gates={"level": "A"})
+        self.cast_set("--ceiling", "1")
+        self.cast_set("--proceed")
+        self.cast_set("--ceiling", "1000")
+        self.cast_set("--ceiling", "1")
+        self.assertIsNone(cast_mod.load(self.workspace(), self.store)["infeasible_ack"])
+        self.assertEqual(self.driven_once()[0], 15)
+
+    def test_an_accepted_workflow_is_not_held_for_its_cast(self):
+        self.configure(gates={"level": "A"})
+        self.cast_set("--ceiling", "1")
+        self.assertEqual(self.driven_once()[0], 15)
+        state = self.workspace().read_state()
+        state[acceptance_mod.STAGE] = {"tree": "a" * 40}
+        ws.write_json(self.workspace().state_path, state)
+        self.offer(command="accept")
+        code, said = self.driven(FakeSteps(self, []))
+        self.assertEqual(code, 0, said)
+        self.assertIn("the workflow is accepted", said)
 
     def test_exit_rows(self):
         """T-D1: a stage's exit 1, 2, 3 (not review), 7, 10 and an unknown one."""
@@ -701,7 +773,10 @@ class JobBound(DriveCase):
         with mock.patch.object(ctx.loaded, "review_settings", return_value={"parallel": True}):
             self.assertEqual(stages_design.job_seconds(ctx, "review", {}), review * runs + slack)
         architect = config_mod.run_timeout(ctx.loaded, "architect").seconds
-        self.assertEqual(stages_design.job_seconds(ctx, "design", {}), architect * runs + slack)
+        # The casting judge's two runs, 300 s each, are inside ``design`` too (T6).
+        self.assertEqual(stages_design.job_seconds(ctx, "design", {}), architect * runs + 600 + slack)
+        with mock.patch.object(stages_design.cast_mod, "judge_seat", return_value={}):
+            self.assertEqual(stages_design.job_seconds(ctx, "design", {}), architect * runs + slack)
         implementer = config_mod.run_timeout(ctx.loaded, "implementer").seconds
         with mock.patch.object(stages_design, "_waves", return_value=3):
             self.assertEqual(stages_design.job_seconds(ctx, "implement", {}), implementer * runs * 3 + slack)
@@ -756,8 +831,9 @@ class JobBound(DriveCase):
         ):
             two = stages_design.job_seconds(ctx, "design", {})
         assert three is not None and two is not None
-        slack = jobs_mod.DEADLINE_SLACK_SECONDS
-        self.assertEqual((three - slack) / (two - slack), 1.5)
+        # What is the same for both: the slack, and the casting judge's two runs (T6).
+        fixed = jobs_mod.DEADLINE_SLACK_SECONDS + 600
+        self.assertEqual((three - fixed) / (two - fixed), 1.5)
 
     def test_the_detached_job_records_it_and_the_deadline_reads_it(self):
         from orchestra import stages_design

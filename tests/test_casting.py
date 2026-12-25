@@ -98,7 +98,7 @@ class TestCuts(CastingCase):
             cast["stages"][stage]["redundancy"]["n"] = 2
         self.small(cast)
         before = casting.price(cast, 1, {})
-        self.fit(cast, issue_usd=9.52)
+        self.fit(cast, issue_usd=9.80)
         self.assertEqual(
             [cut[:4] for cut in self.cuts(cast)],
             [
@@ -122,7 +122,7 @@ class TestCuts(CastingCase):
                 (4, "light", "fix", None),
             ],
         )
-        self.assertEqual((cast["status"], cast["est_total"]), ("ok", 6.66))
+        self.assertEqual((cast["status"], cast["est_total"]), ("ok", 6.86))
         self.assertLessEqual(cast["est_total"], cast["ceiling"]["limit_usd"])
         saved = sum(cut["saved_usd"] for cut in cast["cuts"])
         self.assertEqual(cost_estimate.cents(before - saved), cast["est_total"])
@@ -130,16 +130,16 @@ class TestCuts(CastingCase):
 
     def test_cutting_stops_once_it_fits(self):
         cast = self.default(None)
-        cast["ceiling"] = {"issue_usd": 20.0, "limit_usd": 16.05, "source": "default"}
+        cast["ceiling"] = {"issue_usd": 20.0, "limit_usd": 16.25, "source": "default"}
         casting.fit(cast, 1, {})
         self.assertEqual(self.cuts(cast), ORDINARY_CUTS[:1])
-        self.assertEqual((cast["status"], cast["est_total"]), ("ok", 16.05))
+        self.assertEqual((cast["status"], cast["est_total"]), ("ok", 16.25))
 
     def test_mandatory_over_the_limit_is_infeasible(self):
         cast = self.default(None)
         stages = list(cast["stages"])
         self.fit(cast, issue_usd=5.0)
-        self.assertEqual((cast["status"], cast["mandatory_est"]), ("infeasible", 13.50))
+        self.assertEqual((cast["status"], cast["mandatory_est"]), ("infeasible", 13.70))
         self.assertEqual(cast["est_total"], cast["mandatory_est"])
         self.assertEqual([stage for stage in stages if cast["stages"][stage]["perspectives"]], stages)
         for stage, name in (
@@ -149,12 +149,12 @@ class TestCuts(CastingCase):
         ):
             self.assertTrue(self.seat(cast, stage, name)["required"])
         lines = casting.cost_lines(casting.cost_section(cast))
-        self.assertTrue(any(line.startswith("INFEASIBLE") and "$13.50" in line for line in lines), lines)
+        self.assertTrue(any(line.startswith("INFEASIBLE") and "$13.70" in line for line in lines), lines)
 
     def test_one_stage_alone_still_gets_the_whole_casts_verdict(self):
         for case, issue_usd, status, mandatory in (
             ("the other cuts would fit it", 20.0, "ok", None),
-            ("nothing would", 5.0, "infeasible", 13.50),
+            ("nothing would", 5.0, "infeasible", 13.70),
         ):
             with self.subTest(case=case):
                 cast = self.default(None)
@@ -185,21 +185,27 @@ class TestCuts(CastingCase):
 
     def test_the_ordinary_default_cast(self):
         cast = self.default(None)
-        self.assertEqual(casting.price(cast, 1, {}), 16.45)
+        # The casting judge is priced at both points, $0.10 each.
+        self.assertEqual(casting.price(cast, 1, {}), 16.65)
+        judge = cast_mod.judge_seat(cast)
+        self.assertEqual((judge["est_cost"], judge["model"]["family"]), (0.10, "sonnet"))
+        without = copy.deepcopy(cast)
+        without["bench"]["judge"] = {}
+        self.assertEqual(casting.price(without, 1, {}), 16.45)
         self.fit(cast)
         self.assertEqual(cast["ceiling"]["limit_usd"], 14.0)
         self.assertEqual(self.cuts(cast), ORDINARY_CUTS)
-        self.assertEqual((cast["status"], cast["est_total"], cast["mandatory_est"]), ("ok", 13.50, None))
+        self.assertEqual((cast["status"], cast["est_total"], cast["mandatory_est"]), ("ok", 13.70, None))
         self.assertEqual(self.family(cast, "review", "callers"), "sonnet")
         cast = self.default()
         self.fit(cast)
-        self.assertEqual((cast["cuts"], cast["est_total"], cast["status"]), ([], 12.70, "ok"))
+        self.assertEqual((cast["cuts"], cast["est_total"], cast["status"]), ([], 12.90, "ok"))
 
     def test_each_unit_adds_an_implement_run(self):
         for units, priced, est_total, mandatory in (
-            (1, 12.70, 12.70, None),
-            (3, 16.36, 13.41, None),
-            (4, 18.19, 15.24, 15.24),
+            (1, 12.90, 12.90, None),
+            (3, 16.56, 13.61, None),
+            (4, 18.39, 15.44, 15.44),
         ):
             with self.subTest(units=units):
                 cast = self.default()
@@ -251,6 +257,14 @@ class TestCuts(CastingCase):
         self.assertEqual(self.seat(cast, "review", "data")["source"], casting.HOST)
         self.assertEqual(self.family(cast, "review", "data"), "opus")
         self.assertNotIn("data", [cut["perspective"] for cut in cast["cuts"]])
+
+    def test_the_last_seat_of_a_stage_is_not_cut(self):
+        """The host may have removed the required ones: the stage must still have someone to run."""
+        cast = self.default()
+        seats = cast["stages"]["design_review"]["perspectives"]
+        seats[:] = [seat for seat in seats if seat["name"] == "architecture"]
+        self.fit(cast, issue_usd=0.01)
+        self.assertEqual([seat["name"] for seat in seats], ["architecture"])
 
     def test_a_seat_with_no_lighter_model_is_not_cut(self):
         for case, seat in (
@@ -420,6 +434,18 @@ class TestRules(CastingCase):
                 self.assertNotIn("security", [cut["perspective"] for cut in cast["cuts"]])
                 self.fit(cast, issue_usd=0.01)
                 self.assertTrue(self.seat(cast, "review", "security")["required"])
+
+    def test_a_seat_parked_on_the_bench_records_no_source_of_its_own(self):
+        cast = copy.deepcopy(self.cast)
+        for source in ("judge:pre", "judge:post"):
+            self.assertTrue(casting.add_seat(cast, "review", "docs", source, False))
+        self.assertEqual(self.seat(cast, "review", "docs")["sources"], ["judge:pre", "judge:post"])
+        del cast["bench"]["review"]["docs"]
+        cast["host"] = [{"action": "remove", "stage": "review", "perspective": "docs", "forced": False}]
+        casting.apply_host(cast, ())
+        parked = cast["bench"]["review"]["docs"]
+        self.assertEqual(parked["source"], "default")
+        self.assertNotIn("sources", parked)
 
     def test_a_forced_removal_stands(self):
         """The seam for the host's own changes: no rule seats again what the host removed with force."""

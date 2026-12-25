@@ -114,7 +114,9 @@ class TestTheDesignHalf(CliCase):
         self.assertEqual(home_state.gate_problem(store, workspace.workflow, approval_mod.STAGE, entry), "")
 
         roles = [line.get("role") for line in self.traced()]
-        self.assertEqual(roles, ["questioner", "architect", "design_reviewer", "design_reviewer"])
+        # T6: ``design`` asks the casting judge before the architect and again on its plan.
+        designed = ["judge_cast", "architect", "judge_cast"]
+        self.assertEqual(roles, ["questioner", *designed, "design_reviewer", "design_reviewer"])
 
         code, out, err = run_cli("status")
         self.assertEqual(code, 0, err)

@@ -42,6 +42,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import (
     WORKER_COMMAND,
+    cast_judge,
     cast_points,
     casting,
     diffcheck,
@@ -706,6 +707,9 @@ def design(ctx: Context, detach: bool = False) -> int:
         return detach_stage(ctx, "design", {})
     try:
         cast = cast_points.apply_point(ctx, cast, casting.PRE)
+    except cast_judge.Interrupted as exc:
+        err(str(exc))
+        return EXIT_FAILED
     except cast_points.ERRORS as exc:
         err(str(exc))
         return EXIT_REFUSED
@@ -763,6 +767,9 @@ def design(ctx: Context, detach: bool = False) -> int:
         return EXIT_FAILED
     try:
         cast = cast_points.apply_point(ctx, cast, casting.POST)
+    except cast_judge.Interrupted as exc:
+        err(str(exc))
+        return EXIT_FAILED
     except cast_points.ERRORS as exc:
         # The plan is written and paid for: ``design approve`` applies the point it finds missing.
         err("warning: the cast was not changed to fit the plan: %s" % exc)
@@ -1221,7 +1228,8 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
     seats of a review that is not parallel (``review.parallel: false``; the
     code review's counts the security seat it may still add), or
     the unit batches of an ``implement``; plus ``jobs.DEADLINE_SLACK_SECONDS``.
-    ``test`` is every frozen command's deadline. ``fix`` adds the fix check it
+    ``test`` is every frozen command's deadline. ``design`` adds the casting
+    judge's two runs (``cast_judge.seconds``), and ``fix`` the fix check it
     ends with (``fix_check.chain_seconds``), and so does a ``test`` that has a
     pending one to run first. None when it cannot be told: the job then takes
     ``jobs.job_deadline``'s bound from its stage.
@@ -1258,6 +1266,8 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
         if one is None:
             return None
         checking = fix_check.chain_seconds(ctx.loaded, cast) if stage == "fix" else 0.0
+        if stage == "design":
+            checking = cast_judge.seconds(cast)
         return one * pipeline.RUNS_PER_SEAT * runs + checking + slack
     except Exception:  # the bound is advice: a job without one takes jobs.job_deadline's
         return None

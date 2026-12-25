@@ -3,7 +3,8 @@
 The design half: ``start``, ``status``, ``questions ask|record|answer|show``,
 ``design``, ``design review``, ``design approve`` and ``triage --design``.
 The code half: ``implement``, ``test``, ``review``, ``triage``, ``fix``,
-``accept`` and ``stop clear``. What is merged already: ``review range``
+``accept`` and ``stop clear``; ``cast set`` (``cast_cmd``) changes who runs
+them. What is merged already: ``review range``
 (``range_review``) and ``release sweep|check|defer|fix-check`` (``release``),
 which make and conclude workflows of their own. The Projects: ``project save|show``
 and ``task confirm`` (``project_commands``), which touch no workflow.
@@ -42,9 +43,10 @@ The exit codes:
 - 7: merge conflicts, for the human to resolve (``units.EXIT_CONFLICTS``);
 - 9, ``release check`` only: a step of it fails, named on stderr and in ``--json``;
 - 10: a scope stop is recorded (``stage_gate.EXIT_SCOPE_STOP``): touch nothing;
-- 11-14, ``drive`` only: triage the findings (11), the accept gate (12), a
+- 11-15, ``drive`` only: triage the findings (11), the accept gate (12), a
   step for the host (13), a test-infrastructure file changed since the last
-  test (14). 8 is reserved.
+  test (14), a cast whose required seats do not fit the budget (15, under
+  ``gates.level: A``). 8 is reserved.
 
 ``jobs wait`` exits with a detached stage's own exit when it recorded one
 (``stage_exit``): 3, 5, 6, 7 and 10 as the foreground command would.
@@ -83,6 +85,7 @@ EXIT_TRIAGE = pipeline.EXIT_TRIAGE
 EXIT_ACCEPT_GATE = pipeline.EXIT_ACCEPT_GATE
 EXIT_HOST_STEP = pipeline.EXIT_HOST_STEP
 EXIT_TEST_INFRA = pipeline.EXIT_TEST_INFRA
+EXIT_CAST_INFEASIBLE = pipeline.EXIT_CAST_INFEASIBLE
 
 #: The commands a recorded scope stop does not refuse: they read, record a
 #: hand action, or lift it. ``doctor`` skips its merged check under one.
@@ -273,6 +276,19 @@ def build_parser() -> argparse.ArgumentParser:
     accept = _sub(commands, "accept", "record the human's acceptance of the working tree, with their words")
     accept.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
 
+    cast = _sub(commands, "cast", "the task's cast")
+    c_sub = cast.add_subparsers(dest="cast_command", metavar="ACTION", required=True)
+    c_set = _sub(c_sub, "set", "change one thing in the cast, for the stages still to run")
+    c_set.add_argument("--stage", default=None, metavar="STAGE", help="as cast.json names it (design_review)")
+    c_set.add_argument("--add", default=None, metavar="PERSPECTIVE", help="a reviewer from the bench")
+    c_set.add_argument("--remove", default=None, metavar="PERSPECTIVE", help="a reviewer to leave out")
+    c_set.add_argument("--force-required", action="store_true", help="remove one that is required; recorded")
+    c_set.add_argument("--perspective", default=None, metavar="P", help="whose model, in a reviewing stage")
+    c_set.add_argument("--model", default=None, metavar="FAMILY", help="on the provider the seat has")
+    c_set.add_argument("--ceiling", type=float, default=None, metavar="USD", help="what the task may cost")
+    c_set.add_argument("--proceed", action="store_true", help="go on with a cast that does not fit")
+    c_set.add_argument("--reason", default=None, metavar="TEXT", help="why, on one line; required")
+
     project = _sub(commands, "project", "several tasks as one Project")
     p_sub = project.add_subparsers(dest="project_command", metavar="ACTION", required=True)
     p_save = _sub(p_sub, "save", "create a Project, or replace its definition")
@@ -408,6 +424,7 @@ def command_name(args: argparse.Namespace) -> str:
         "drive": "drive_command",
         "review": "review_command",
         "release": "release_command",
+        "cast": "cast_command",
         "project": "project_command",
         "task": "task_command",
     }.get(command)
@@ -587,6 +604,24 @@ def _handle(ctx: Any, args: argparse.Namespace, stopped: bool = False) -> int:
         if args.drive_command == "status":
             return drive_mod.drive_status(ctx, args.log)
         return drive_mod.drive(ctx)
+    if command == "cast":
+        # lazy: only ``cast set`` changes a cast by hand
+        from . import cast_cmd
+
+        return cast_cmd.cast_set(
+            ctx,
+            cast_cmd.Change(
+                stage=args.stage,
+                add=args.add,
+                remove=args.remove,
+                force_required=args.force_required,
+                perspective=args.perspective,
+                model=args.model,
+                ceiling=args.ceiling,
+                proceed=args.proceed,
+                reason=args.reason,
+            ),
+        )
     if command in ("project", "task"):
         # lazy: only these commands load their handlers (the guard loads ``project_store`` too)
         from . import project_commands

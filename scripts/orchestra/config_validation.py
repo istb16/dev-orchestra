@@ -16,6 +16,7 @@ from .clocks import MAX_SECONDS
 from .config_common import (
     ACCEPTED_VERSIONS,
     ASK_QUESTIONS_STRINGS,
+    GATE_LEVELS,
     INSTRUCTION_ROLES,
     KNOWN_ROLES,
     MAX_PARALLEL_UNITS,
@@ -265,6 +266,7 @@ def validate(
         ("design", _validate_design),
         ("optimization", _validate_optimization),
         ("budget", _validate_budget),
+        ("gates", _validate_gates),
         ("budgets", _validate_budgets),
         ("workspace", _validate_workspace),
         ("language", _validate_language),
@@ -756,6 +758,15 @@ def _validate_budget(budget: Any) -> List[str]:
     if value is None or is_usd(value):
         return []
     return ["budget.issue_usd: must be a number of USD above 0, or null"]
+
+
+def _validate_gates(gates: Any) -> List[str]:
+    if not isinstance(gates, dict):
+        return ["gates: must be a mapping"]
+    value = gates.get("level")
+    if value is None or (isinstance(value, str) and value in GATE_LEVELS):
+        return []
+    return ["gates.level: must be one of %s, or null" % ", ".join(GATE_LEVELS)]
 
 
 def _validate_budgets(budgets: Any) -> List[str]:

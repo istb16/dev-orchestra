@@ -406,6 +406,18 @@ def issue_usd_of(data: Dict[str, Any]) -> float:
     return float(value) if is_usd(value) else DEFAULT_ISSUE_USD
 
 
+#: ``gates.level``: ``A`` stops ``drive`` on an infeasible cast; ``B`` and ``C`` go on.
+GATE_LEVELS = ("A", "B", "C")
+DEFAULT_GATE_LEVEL = "C"
+
+
+def gate_level_of(data: Dict[str, Any]) -> str:
+    """``gates.level`` of ``data``, or the default where it is absent or unusable."""
+    block = data.get("gates")
+    value = block.get("level") if isinstance(block, dict) else None
+    return value if isinstance(value, str) and value in GATE_LEVELS else DEFAULT_GATE_LEVEL
+
+
 class TestsSettings(NamedTuple):
     """The ``tests`` block as ``tests_settings_of`` reads it."""
 
@@ -751,12 +763,18 @@ def default_config() -> Dict[str, Any]:
         # casting): the cast is fitted to 70% of it, and spending is checked
         # against the whole. Taken from the global config only (config_trust).
         "budget": {"issue_usd": DEFAULT_ISSUE_USD},
+        # How much a human is asked (2.0): `A` stops `drive` on a cast whose
+        # required seats do not fit the budget; `B` and `C` go on and show it.
+        # Taken from the global config only (config_trust).
+        "gates": {"level": DEFAULT_GATE_LEVEL},
         "budgets": {
             "architect": 3,
             "architect_questions": 3,
             "implementer": 5,
             "review_fixer": 4,
             "fix_check": 3,
+            # The casting judge's runs, two per plan. Global config only.
+            "cast_judge": 8,
             "test": 8,
             "total_delegated_runs": 40,
             "max_runtime_seconds": 14400,

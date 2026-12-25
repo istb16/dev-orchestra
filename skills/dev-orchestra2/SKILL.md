@@ -50,6 +50,7 @@ The exit codes, as `orchestra/commands.py` names them:
 | 12 | `EXIT_ACCEPT_GATE` | `drive` only: the accept gate, for the human |
 | 13 | `EXIT_HOST_STEP` | `drive` only: a host step; it prints which |
 | 14 | `EXIT_TEST_INFRA` | `drive` only: test infrastructure changed since the last test |
+| 15 | `EXIT_CAST_INFEASIBLE` | `drive` only, under `gates.level: A`: the required seats do not fit the budget |
 
 On every exit: 2, read the reason it prints and fix the order or the argument,
 never retry blindly; 3, report what is still open to the human and do not
@@ -80,7 +81,8 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `release check [COMMIT] [--since TAG]` | 0, 2, 9, 10 | Read-only. 9 as `missing`: sweep; `stale`: `release fix-check` for a fix it names as unchecked, otherwise sweep again; `partial` or `failed`: report; `untriaged`: triage; `open-blocking`: rule (m); `open-fix-check`: rule (d) for the workflow it names. Show the human its notes: what the cross-change round did not see, and what was withheld. |
 | `release fix-check COMMIT --finding CHUNK/ID… [--since TAG]` | 0, 1, 2, 3, 10 | Once the fix of an accepted finding is merged: another seat checks that commit. A finding of the cross-change round (`x/F1`) has no checker: sweep again. 0: read its answers, then `release check`. 1: every run failed; report. |
 | `release defer CHUNK/ID… --note 'WORDS' [--since TAG]` | 0, 2, 10 | Rule (m). |
-| `drive` | 0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14 | Rule (i). 0: accepted; report. 1, 3, 5, 6, 7, 10: as that stage's exit. 2: another driver, or its job, still runs; read the reason. 11: triage, then `drive`. 12: ask the human whether to accept. 13: run the step it names yourself, then `drive`. 14: rule (g). |
+| `cast set --reason 'WORDS'` with one of `--stage STAGE --add P`, `--stage STAGE --remove P [--force-required]`, `--stage STAGE [--perspective P] --model FAMILY`, `--ceiling USD`, `--proceed` | 0, 2, 10 | Changes who runs the stages still to run, or what the task may cost; `next` stays as it was. `STAGE` is as `cast.json` names it (`design_review`). Ask the human before `--force-required`, `--ceiling` or `--proceed`. 2: read the reason; not while a stage runs. |
+| `drive` | 0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14, 15 | Rule (i). 0: accepted; report. 1, 3, 5, 6, 7, 10: as that stage's exit. 2: another driver, or its job, still runs; read the reason. 11: triage, then `drive`. 12: ask the human whether to accept. 13: run the step it names yourself, then `drive`. 14: rule (g). 15 (`cast-infeasible`): show the human the estimate and the limit; on their word raise the ceiling or go on with `cast set`, then `drive`. |
 | `drive status [--log N]` | 0, 2 | Read-only, a stop included: the step, its job, the last stop. |
 | `jobs wait ID… [--timeout S]` | the stage's own; 0, 1, 2, 4 | Rule (i). 4: wait again. Any other exit means what it means for the stage. |
 | `jobs list` | 0, 2 | Read-only. |

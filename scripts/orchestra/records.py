@@ -2,7 +2,7 @@
 
 Why a journal. The Epic's measurements are read from files a role, or the
 host, can write: ``next.json``, ``interventions.jsonl``, ``approvals.jsonl``,
-``fallbacks.jsonl``, and the tracked artifacts (``state.json``, the plan).
+``fallbacks.jsonl``, ``cast-log.jsonl``, and the tracked artifacts (``state.json``, the plan).
 Each write the CLI makes is appended as a node to ``chain.jsonl``, each node
 linking to the one before it by hash, and the last node is held in a head
 file outside ``.ai/``, in git's common directory, where a role run is not
@@ -74,7 +74,12 @@ SCHEMA = 1
 RECORD_FILES: Tuple[str, ...] = ws.RECORD_FILES
 
 #: The record files that grow by appended lines.
-JSONL_RECORDS: Tuple[str, ...] = (ws.INTERVENTIONS_FILE, ws.APPROVALS_FILE, ws.FALLBACKS_FILE)
+JSONL_RECORDS: Tuple[str, ...] = (
+    ws.INTERVENTIONS_FILE,
+    ws.APPROVALS_FILE,
+    ws.FALLBACKS_FILE,
+    ws.CAST_LOG_FILE,
+)
 
 #: A rotated segment, kept as evidence of a break.
 _BROKEN = re.compile(r"^chain\.broken-(\d+)\.jsonl$")

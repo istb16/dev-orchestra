@@ -155,6 +155,10 @@ ADDED: Tuple[str, ...] = (
     "cost_estimate",
     "cast_points",
     "run_log",
+    # T6 PR 2: the casting judge, the counts it is told, and the host's own changes.
+    "cast_judge",
+    "perspective_stats",
+    "cast_cmd",
     # T7 PR 1: a Project's definition, its records and states, and its commands.
     "project_file",
     "project_store",
