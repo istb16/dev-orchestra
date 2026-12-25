@@ -1000,7 +1000,8 @@ def render(job: Dict[str, Any], act: Optional[Dict[str, Any]] = None, several: b
     # A refused ``--output`` write is otherwise invisible for a detached run:
     # the worker's stderr went nowhere, and the target looks merely unchanged.
     if job.get("output_written") is False:
-        lines.append("  note:     %s was not updated (nothing usable to write)" % job.get("output_target"))
+        why = "writing it failed" if job.get("write_failed") else "nothing usable to write"
+        lines.append("  note:     %s was not updated (%s)" % (job.get("output_target"), why))
         if job.get("rejected_file"):
             lines.append("  rejected: %s" % job["rejected_file"])
     if job.get("waited_out"):
