@@ -254,6 +254,44 @@ class TestCreate(WorktreeCase):
         self.assertNotIn("Run your checks", header)
         self.assertIn("Run your checks", units_mod.header(unit, "", False))
 
+    def test_worktrees_links_only_an_environment_git_ignores(self):
+        # An empty line that ends in CRLF ignores nothing, whatever `check-ignore` says of `.venv/`.
+        self.write(".venv/lib/kept.txt", "x\n")
+        path = os.path.join(self.project, ".gitignore")
+        for text, ignored in (
+            (b"\r\n", False),
+            (b"\r\n!.venv/\r\n", False),
+            (b".venv/\r\n!.venv/\r\n", False),
+            (b".venv/\r\n\r\n", True),
+            (b"\r\n.venv\r\n", True),
+            (b".venv/*\n", True),
+            (b".venv/*\r\n\r\n", True),
+        ):
+            with self.subTest(text=text):
+                with open(path, "wb") as handle:
+                    handle.write(text)
+                self.assertIs(worktrees._ignored(self.project, ".venv"), ignored)
+
+    def test_worktrees_links_an_environment_that_ignores_itself(self):
+        # What `python -m venv`, virtualenv and uv write into the environment they make.
+        self.write(".venv/lib/kept.txt", "x\n")
+        self.write(".venv/.gitignore", "*\n")
+        for text in ("", "\r\n"):
+            with self.subTest(text=text):
+                with open(os.path.join(self.project, ".gitignore"), "wb") as handle:
+                    handle.write(text.encode())
+                record = self.create("a%d" % len(text))
+                self.assertEqual(record["links"], [".venv"])
+
+    def test_worktrees_an_environment_with_a_tracked_file_is_not_linked(self):
+        self.write(".venv/lib/kept.txt", "x\n")
+        self.git("add", "-f", ".venv/lib/kept.txt")
+        for text in (b".venv/\n", b".venv/\r\n\r\n"):
+            with self.subTest(text=text):
+                with open(os.path.join(self.project, ".gitignore"), "wb") as handle:
+                    handle.write(text)
+                self.assertFalse(worktrees._ignored(self.project, ".venv"))
+
     def test_worktrees_copies_settings_local_and_config(self):
         self.write(".claude/settings.local.json", '{"permissions": {}}\n')
         self.write(".dev-orchestra.yaml", "version: 1\n")
