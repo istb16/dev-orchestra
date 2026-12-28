@@ -34,9 +34,9 @@ tests as that CI job.
 
 ``--skip-portable`` leaves out the classes in ``PORTABLE_CLASSES``, whose
 result does not depend on the OS, and says how many. It is for a shorter run
-on your own machine; CI does not pass it. A class not listed there always
-runs, so a new test does until someone decides otherwise. It cannot be
-combined with ``--write-timings``.
+on your own machine, and for CI's Windows jobs after a merge, beside Ubuntu's
+that run them all. A class not listed there always runs, so a new test does
+until someone decides otherwise. It cannot be combined with ``--write-timings``.
 
 ``--timeout`` is per task, counted from when a worker starts it; the first
 task to run past it stops the whole run.
@@ -126,6 +126,7 @@ PORTABLE_CLASSES: Tuple[str, ...] = (
     "test_fix_handoff.Carry",
     "test_fix_handoff.Issue451Case",
     "test_instruction_precedence.TaskStartInstructions",
+    "test_level_a.TestTheOtherLevels",
     "test_metrics.TestMerged",
     "test_metrics.TestPerspectiveStats",
     "test_metrics.TestTheCommand",
@@ -135,6 +136,7 @@ PORTABLE_CLASSES: Tuple[str, ...] = (
     "test_pipeline_stages.FixDeadline",
     "test_port_accounting.TestAgainstTheRelease",
     "test_port_accounting.TestTheCommittedFiles",
+    "test_recheck.TestTheHold",
     "test_records_wiring.TestTheDesignHalf",
     "test_records_wiring.TestWhatIsCounted",
     "test_release.Check",

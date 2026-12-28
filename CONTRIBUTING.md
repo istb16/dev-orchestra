@@ -190,14 +190,16 @@ runs `python tests/run_parallel.py -v --shard I/N`, and the `Tests` job is green
 only when every part passed. The parts are split by the seconds each class
 (or split method) took, recorded in `tests/timings.json`; a class with no
 recorded time is estimated from its number of tests. The split is the same on
-every machine, so `--shard 2/3` run locally runs the tests of that CI job, and
+every machine, so `--shard 2/3` run locally (with `--skip-portable` for a Windows job after a
+merge) runs the tests of that CI job, and
 every run checks that the parts together hold every test exactly once. A
 stale file can only make the parts uneven, never leave a test out.
 
 For a shorter run on your own machine, `--skip-portable` leaves out the classes
 in `PORTABLE_CLASSES` in `tests/run_parallel.py`: slow ones that test what the
-pipeline decides or records, not anything the OS decides. CI does not use it:
-between them, the jobs of each OS run every class. A new test needs nothing;
+pipeline decides or records, not anything the OS decides. CI uses it on Windows
+after a merge, where Ubuntu runs them in the same run; a pull request and the
+run before a release leave out nothing. A new test needs nothing;
 list a class only if it takes long on Windows and is not about processes,
 locks, paths, links, line endings, file modes, the push guard, an acceptance
 or keeping the user's files.
@@ -408,13 +410,13 @@ CI runs in three steps, on GitHub-hosted runners:
 | When | Tests | Required |
 |---|---|---|
 | Pull request | Ubuntu, Python 3.14 | to merge |
-| Push to `main` (a merge) | also Python 3.11 and Windows | no: fix what fails |
-| Started by hand, before a release | also macOS, Python 3.11 | to release |
+| Push to `main` (a merge) | also Windows, Python 3.14, without `PORTABLE_CLASSES` | no: fix what fails |
+| Started by hand, before a release | everything: Ubuntu and Windows on Python 3.11 and 3.14, macOS on 3.11 | to release |
 
 Lint, Pyright and the checks below run at every step. After each merge, look
-at the run of `main`: a failure on Windows or Python 3.11 shows only there. Before a
-release, run everything on the commit to be tagged, and tag it only once the
-run is green:
+at the run of `main`: a failure on Windows shows only there. One on Python 3.11
+or macOS shows only in the run before a release. Before a release,
+run everything on the commit to be tagged, and tag it only once the run is green:
 
 ```sh
 gh workflow run ci.yml --ref main
