@@ -68,11 +68,20 @@ def location(root: str, base_commit: str, name: str) -> str:
 
 
 def _ignored(root: str, name: str) -> bool:
-    for path in (name, name + "/"):
+    """Whether git ignores the directory ``name`` of ``root``, or everything in it.
+
+    The second is an environment that holds a ``.gitignore`` of ``*``, as
+    ``python -m venv`` makes one, or a pattern like ``.venv/*``. Git tells it
+    when asked with a trailing slash, but says the same of any path when an
+    ignore file has an empty line that ends in CRLF, though ``git add``
+    ignores none: a name inside must be ignored too.
+    """
+
+    def ignores(path: str) -> bool:
         code, _, _ = ws.git(["check-ignore", "-q", "--", path], root)
-        if code == 0:
-            return True
-    return False
+        return code == 0
+
+    return ignores(name) or (ignores(name + "/") and ignores(name + "/unit"))
 
 
 def _link(target: str, link: str) -> None:
