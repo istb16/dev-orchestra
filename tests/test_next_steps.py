@@ -78,6 +78,12 @@ class TestTheTable(unittest.TestCase):
     def test_after_design_approve(self):
         self.assertEqual(propose(view(), issued("design approve", 0)), [entry("implement")])
         self.assertEqual(propose(view(written=True), issued("design approve", 0)), [entry("test")])
+        # ``gates.level: A``: the fix that was waiting, or the human's yes it still wants.
+        due = view(written=True, fix_due=True)
+        self.assertEqual(propose(due, issued("design approve", 0)), [entry("fix")])
+        unconfirmed = view(written=True, fix_due=True, triage_unconfirmed=True)
+        gate = [entry("triage --confirm", gate=True)]
+        self.assertEqual(propose(unconfirmed, issued("design approve", 0)), gate)
 
     def test_any_exit_5(self):
         for command in ("implement", "test", "review"):
@@ -113,6 +119,20 @@ class TestTheTable(unittest.TestCase):
         ):
             found = propose(view(code_review={"final_pass": final}), issued("review", 3))
             self.assertEqual(found, expected, final)
+
+    def test_a_fix_waits_for_the_triage_to_be_confirmed(self):
+        """``gates.level: A``: the human's yes stands where the ``fix`` would."""
+        gate = [entry("triage --confirm", gate=True)]
+        wanted = view(triage_unconfirmed=True, code_review={"accepted": ["F3"], "final_pass": "pending"})
+        for command, code in (("review", 0), ("triage", 0), ("review", 3), ("fix", 5)):
+            with self.subTest(command=command, code=code):
+                self.assertEqual(propose(wanted, issued(command, code)), gate)
+        unsettled = view(triage_unconfirmed=True, code_review={"accepted": ["F3"], "unsettled": ["F4"]})
+        self.assertEqual(propose(unsettled, issued("triage", 0)), [entry("triage", ids=["F4"])])
+        self.assertEqual(propose(view(), issued("triage --confirm", 0)), [entry("fix")])
+        # An exit 5 for another reason asks for the approval, as it did.
+        self.assertEqual(propose({}, issued("fix", 5)), [entry("design approve", gate=True)])
+        self.assertEqual(propose(wanted, issued("implement", 5)), [entry("design approve", gate=True)])
 
     def test_review_at_its_round_cap_with_no_known_final_pass(self):
         for final in (None, "unheard-of"):
@@ -166,6 +186,7 @@ class TestTheTable(unittest.TestCase):
             view(questions={"open": ["Q1"]}),
             view(design_review={"final_pass": "done"}),
             view(code_review={"final_pass": "done"}),
+            view(code_review={"accepted": ["F1"], "final_pass": "pending"}, triage_unconfirmed=True),
         ]
         for command in interventions.CLASSES:
             for code in (0, 1, 2, 3, 5, 6, 7, 10, None):

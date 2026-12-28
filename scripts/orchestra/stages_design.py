@@ -1235,6 +1235,52 @@ def _recheck_lines(value: Mapping[str, Any]) -> List[str]:
     return lines or ["note: the working tree has no change to a file only a human may approve"]
 
 
+def _cast_meaning(cast: Dict[str, Any]) -> Dict[str, Any]:
+    """What a yes to ``cast`` is a yes to. Left out: prices, spending, and the design review's gap for a
+    round that will not come, which the approval itself writes."""
+    unreviewed = (cast_points.NO_ROUND_LEFT, cast_points.APPROVED_UNREVIEWED)
+    stages = cast.get("stages") or {}
+    return {
+        "shown": stage_gate.cast_shown(cast),
+        "stages": {
+            stage: (
+                [
+                    [seat.get(key) for key in ("name", "provider", "model", "options")]
+                    for seat in cast_mod.seats(cast, stage)
+                ],
+                (stages.get(stage) or {}).get("redundancy"),
+            )
+            for stage in cast_mod.stages_of(cast)
+        },
+        "status": cast.get("status"),
+        "mandatory_est": cast.get("mandatory_est"),
+        "cuts": [
+            [cut.get(key) for key in ("step", "action", "stage", "perspective")]
+            for cut in cast.get("cuts") or []
+        ],
+        "gaps": [
+            gap
+            for gap in cast.get("gaps") or []
+            if not (gap.get("stage") == "design_review" and gap.get("why") in unreviewed)
+        ],
+    }
+
+
+def _another_cast(before: Dict[str, Any], after: Dict[str, Any]) -> bool:
+    """Whether ``after`` is not the cast a yes to ``before`` covers."""
+    return _cast_meaning(before) != _cast_meaning(after)
+
+
+def _new_cast_text(cast: Dict[str, Any]) -> str:
+    """What ``design approve`` says instead of recording a yes given over another cast."""
+    lines = [
+        "not recording an approval: the cast was fitted to this plan only now, and it is not the one the "
+        "human was shown. Show them the plan and this cast, and run `design approve` again with their "
+        "answer:"
+    ]
+    return "\n".join([*lines, *("  %s" % plain(line) for line in casting.shown_lines(cast))])
+
+
 def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
     """``design approve --note "<human's words>"``: record the human's yes to the plan as it is.
 
@@ -1257,6 +1303,12 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     Over a delegated approval's re-check that was never settled, what the
     working tree holds now is checked, printed and recorded; the approval
     goes ahead whatever it finds, since the human decides.
+
+    Under ``gates.level: A`` the yes covers the cast too: it is printed, and
+    the record keeps its digest (``stage_gate.cast_shown``). When fitting the
+    cast to a plan ``design`` did not write changes what the human was shown,
+    nothing is recorded: the new cast is printed, exit 5, and the next
+    ``design approve``, with nothing left to change, records their yes to it.
     """
     cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
     if isinstance(cast, int):
@@ -1266,11 +1318,15 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     if refused is not None:
         return refused
     workspace, loaded, store = ctx.workspace, ctx.loaded, _store(ctx)
+    with_cast = loaded.gate_level() == approval_mod.CAST_LEVEL
+    asked_about = cast
     try:
         cast = cast_points.approve_point(ctx, cast)
     except cast_points.ERRORS as exc:
         err(str(exc))
         return EXIT_REFUSED
+    if with_cast and _another_cast(asked_about, cast):
+        return _refuse(stage_gate.Refusal(approval_mod.EXIT_APPROVAL_REQUIRED, _new_cast_text(cast)))
     plan_text, digest = approval_mod.read_plan(workspace)
     data = _design_data(workspace)
     bound = stage_gate.approval_round(workspace, data)
@@ -1309,6 +1365,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
             extra={
                 "approved_set": approved.to_dict(),
                 "overrides_instruction": [mark.to_dict() for mark in marks],
+                **({approval_mod.CAST_SHOWN: stage_gate.cast_shown(cast)} if with_cast else {}),
             },
             pin_holds=pin_holds,
         )
@@ -1350,6 +1407,10 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
         emit_json(dict(entry, workflow=workspace.workflow, casting=casting.cost_section(cast)))
     else:
         out("approved %s (sha256 %s) for workflow %s" % (plan_relative, digest[:12], workspace.workflow))
+        if with_cast:
+            out("approved with it, the cast:")
+            for line in casting.shown_lines(cast):
+                out("  %s" % plain(line))
     for line in approval_notes(reviewed_this, unreviewed, open_findings, of_current_plan):
         err(line)
     for line in check_lines(approved, marks):

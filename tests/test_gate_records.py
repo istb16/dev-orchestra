@@ -15,7 +15,7 @@ from test_stages_review import ReviewCase
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import approval as approval_mod
-from orchestra import home_state, interventions, stages_build
+from orchestra import home_state, interventions, stage_gate, stages_build
 from orchestra import questions as questions_mod
 from orchestra import workspace as ws
 
@@ -25,7 +25,7 @@ PLAN = "# Plan\n\n## Proposed Change\nPrint something else.\n\n## Files to Modif
 WORDS = 'Yes -- "go ahead", 進めて;  but tell me first.'
 
 #: The gates of ``approvals.jsonl`` each test below goes through.
-OF_A_WORKFLOW = {"questions_answer", "design_approve", "stop_clear", "accept"}
+OF_A_WORKFLOW = {"questions_answer", "design_approve", "triage_confirm", "stop_clear", "accept"}
 OF_A_SWEEP = {"release_defer"}
 
 
@@ -84,7 +84,8 @@ class TestWorkflowGates(ReviewCase):
         self.assertEqual(code, 0, "%s: %s%s" % (argv, out, err))
 
     def test_every_gate_record_has_words(self):
-        """The workflow's own gates, each asked once; :data:`OF_A_WORKFLOW`."""
+        """The workflow's own gates, each asked once; :data:`OF_A_WORKFLOW`. Level A has them all."""
+        self.configure(tests={"commands": [list(c) for c in self.COMMANDS]}, gates={"level": "A"})
         path = os.path.join(self.tmp, "blocks.md")
         ws.write_text(path, QUESTION)
         self.assertEqual(run_cli("questions", "record", "--file", path)[0], 6)
@@ -96,13 +97,17 @@ class TestWorkflowGates(ReviewCase):
         self.ok("design", "approve", "--note", WORDS)
         home_state.record_stop(self.store, "ref", self.workspace().workflow, "x")
         self.ok("stop", "clear", "--note", WORDS)
-        self.reviewed("NO_FINDINGS\n")
+        ids = [str(found["id"]) for found in self.reviewed()["findings"]]
+        self.ok("triage", *ids, "--status", "accepted", "--note", "Print the right word.")
+        self.ok("triage", "--confirm", "--note", WORDS)
+        self.ok("triage", *ids, "--status", "rejected")
         self.ok("accept", "--note", WORDS)
         state = self.state()
         cleared = [e for e in state["events"] if e.get("stage") == "stop_clear"][-1]
         recorded = {
             "questions_answer": questions_mod.read(state)["questions"][0]["answer"]["text"],
             "design_approve": state[approval_mod.STAGE]["note"],
+            "triage_confirm": state[stage_gate.TRIAGE_CONFIRMATION]["note"],
             "stop_clear": cleared["note"],
             "accept": state[acceptance_mod.STAGE]["note"],
         }

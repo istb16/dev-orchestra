@@ -103,6 +103,7 @@ CLASSES: Dict[str, str] = {
     "jobs cancel": MUTATING,
     "questions answer": GATE,
     "design approve": GATE,
+    "triage --confirm": GATE,
     "accept": GATE,
     "stop clear": GATE,
     "intervene": SELF_REPORT,
@@ -159,6 +160,7 @@ SUB_KINDS = ("hand-git", "hand-worktree", "hand-edit-code", "other")
 #: The human gates ``approvals.jsonl`` mirrors, and the ``state.json`` record each one's pin is of.
 GATE_RECORDS: Dict[str, Optional[str]] = {
     "design_approve": "design_approval",
+    "triage_confirm": "triage_confirmation",
     "accept": "workflow_acceptance",
     "stop_clear": None,
     "questions_answer": None,
@@ -731,7 +733,7 @@ def approval_record(
     ``recheck`` is what a ``design approve`` found over a re-check.
 
     ``pin`` is the home digest of the gate's record in ``state.json`` for
-    ``design_approve`` and ``accept``; null, with ``gate_basis`` saying so,
+    ``design_approve``, ``triage_confirm`` and ``accept``; null, with ``gate_basis`` saying so,
     for ``stop_clear`` and ``questions_answer``. ``text`` (the note, or the
     answer's text) is stored verbatim: the caller has refused one holding a
     secret (``records.redaction_refusal``).

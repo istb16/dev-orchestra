@@ -45,7 +45,9 @@ human look first (decision 7); otherwise the first entry by
 :data:`PRECEDENCE`. Arguments are held to :data:`ARGS`. Under ``gates.level:
 A`` a cast whose required seats do not fit the ceiling stops with 15 before
 any step, until the host answers with ``cast set``; ``next.json`` still
-proposes the ordinary step. After ``design delegate`` approved the plan the
+proposes the ordinary step. There too the stop for ``design approve`` prints
+the cast the yes covers, and the human's ``triage --confirm`` before a ``fix``
+stops with 11. After ``design delegate`` approved the plan the
 driver stops with 13 and the approver's reason and scores, so the human is
 told before ``implement``, which the next ``drive`` starts. An approval in
 force that no driver told of (it was killed during the step, or the step was
@@ -144,9 +146,16 @@ PRECEDENCE: Tuple[str, ...] = (
 #: The arguments each drivable command may carry; every other takes none.
 ARGS: Mapping[str, Tuple[str, ...]] = {"implement": ("unit", "continue")}
 
+#: The human's yes to the triage before a ``fix``, under ``gates.level: A``.
+CONFIRM = "triage --confirm"
+
+#: What the host is told where the human's yes to the plan covers the cast too; the cast follows.
+CAST_NOTE = "the yes covers this cast too, so show the human the plan and the cast:"
+
 #: The human gates, and the stop each one is.
 GATES: Mapping[str, int] = {
     "design approve": EXIT_APPROVAL,
+    CONFIRM: EXIT_TRIAGE,
     "questions answer": EXIT_QUESTIONS,
     "accept": EXIT_ACCEPT_GATE,
     "task accept": EXIT_ACCEPT_GATE,
@@ -821,6 +830,8 @@ class Driver:
                     ended = fix_stop(self.workspace.read_state()) or ended
                 if picked.command == DELEGATE:
                     ended = self._delegated(result.exit) or ended
+                if picked.command == "fix" and result.exit == EXIT_APPROVAL:
+                    ended = self._unconfirmed() or ended
                 if ended is not None:
                     return self._end(ended, seq)
         finally:
@@ -877,24 +888,50 @@ class Driver:
             return stop(EXIT_HOST_STEP, "the drive lock no longer names this driver (%s)" % self.driver)
         return self._infeasible() if self.ctx.loaded.gate_level() == "A" else None
 
+    def _cast(self) -> Optional[Dict[str, Any]]:
+        """The cast in force; None when it does not load, which the step itself says."""
+        from . import cast as cast_mod  # lazy: only level A reads the cast here
+
+        try:
+            return cast_mod.load(self.workspace, self.store)
+        except (cast_mod.CastError, home_state.HomeStateError):
+            return None
+
+    def _unconfirmed(self) -> Optional[Stop]:
+        """The stop of a ``fix`` that exited 5 because the human has not confirmed the triage: the gate
+        ``next.json`` may not name, since a step refused in the foreground leaves it as it was."""
+        state = self.workspace.read_state()
+        if not stage_gate.confirmation_refused(self.workspace, self.ctx.loaded, state, self._cast()):
+            return None
+        return stop(GATES[CONFIRM], "a human gate: %s" % CONFIRM)
+
+    def _with_cast(self, ended: Stop) -> Stop:
+        """``ended`` with the cast in its detail, where under ``gates.level: A`` it asks for the approval."""
+        if ended.exit != EXIT_APPROVAL or self.ctx.loaded.gate_level() != approval.CAST_LEVEL:
+            return ended
+        cast = self._cast()
+        if cast is None:
+            return ended
+        from . import casting  # lazy: only level A shows the cast
+
+        shown = ["  %s" % plain(line) for line in casting.shown_lines(cast)]
+        return ended._replace(detail="\n".join(["%s; %s" % (ended.detail, CAST_NOTE), *shown]))
+
     def _infeasible(self) -> Optional[Stop]:
-        from . import cast as cast_mod  # lazy: only level A reads the cast before a step
-        from . import casting  # lazy: as above
+        from . import casting  # lazy: only level A reads the cast before a step
 
         # Nothing is left to spend on an accepted workflow, and ``cast set`` refuses it.
         if self.workspace.read_state().get(acceptance_mod.STAGE) is not None:
             return None
-        try:
-            cast = cast_mod.load(self.workspace, self.store)
-        except (cast_mod.CastError, home_state.HomeStateError):  # the step itself says what is wrong with it
-            return None
-        if not casting.awaits_host(cast):
+        cast = self._cast()
+        if cast is None or not casting.awaits_host(cast):
             return None
         limit = float(cast["ceiling"]["limit_usd"])
         return stop(EXIT_CAST_INFEASIBLE, INFEASIBLE_NOTE % (float(cast["mandatory_est"] or 0.0), limit))
 
     def _end(self, ended: Stop, seq: Optional[int]) -> int:
         self.command, self.job = "", ""
+        ended = self._with_cast(ended)
         self.write_status(STOPPED, ended, seq)
         self.log("stop: %s (exit %d) -- %s" % (ended.name, ended.exit, ended.detail))
         say = out if ended.exit in (EXIT_END,) else err

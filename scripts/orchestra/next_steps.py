@@ -23,6 +23,11 @@ reads as empty):
   adds;
 * ``written``: whether the plan's code is in the working tree already
   (``stage_gate.written``), for the proposal after ``design approve``;
+* ``fix_due``: whether, with that code written, the triaged round still has a
+  ``fix`` to take (``stage_gate.fix_due``). Absent when not, and under any
+  ``gates.level`` but ``A``;
+* ``triage_due``: with that code written, the ids of the current code round's findings still to
+  triage (``stage_gate.triage_due``). Absent as ``fix_due`` is;
 * ``interrupted``: the ``{command, args}`` a scope stop interrupted, for the
   proposal after ``stop clear`` (the ``issued_by`` of the ``next.json`` that
   carried exit 10);
@@ -30,6 +35,9 @@ reads as empty):
   is applied already, so the step is ``test``, not the ``fix`` again;
 * ``fix_check_owed``: whether a fix still owes its check then (one a scope
   stop left part applied): ``test`` as well, which makes it;
+* ``triage_unconfirmed``: whether ``gates.level: A`` wants the human's yes to the
+  triage before the ``fix`` (``stage_gate.triage_unconfirmed``); after a ``fix``
+  that exited 5, whether that is why. Absent under any other level;
 * ``project_task``: whether the workflow is the own one of a Project's task
   (``project_store.own_task``), which ``task accept`` ends instead of ``accept``.
 
@@ -104,6 +112,8 @@ def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[
     if code == EXIT_SCOPE_STOP:
         return [entry("stop clear", gate=True)]
     if code == EXIT_NOT_APPROVED:
+        if command == "fix" and view.get("triage_unconfirmed"):
+            return [_fix(view)]
         gate = entry("design approve", gate=True)
         failed = _section(view, "delegation").get("failed")
         if isinstance(failed, list) and failed:
@@ -127,7 +137,7 @@ def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[
         if final == "retest":
             return [entry("test")]
         if final == "pending":
-            return [entry("fix")]
+            return [_fix(view)]
         if final == "done":
             return [_accept(view)]
         return []
@@ -139,6 +149,11 @@ def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[
 def _accept(view: Mapping[str, Any]) -> Dict[str, Any]:
     """The gate that ends the workflow: ``task accept`` on the own workflow of a Project's task."""
     return entry("task accept" if view.get("project_task") else "accept", gate=True)
+
+
+def _fix(view: Mapping[str, Any]) -> Dict[str, Any]:
+    """The fix, or the human's yes to the triage it carries out when that is still wanted."""
+    return entry("triage --confirm", gate=True) if view.get("triage_unconfirmed") else entry("fix")
 
 
 def _approval(view: Mapping[str, Any]) -> Dict[str, Any]:
@@ -188,7 +203,16 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
         return [entry("implement")]
     if command == "design approve":
         # Approved again over code already written: ``implement`` would run the writer a second time.
-        return [entry("test" if view.get("written") else "implement")]
+        if not view.get("written"):
+            return [entry("implement")]
+        # A triage or a fix still to take goes first: after ``test`` comes another round, which
+        # would skip the fix, and refuses the findings not triaged.
+        due = _ids(view, "triage_due")
+        if due:
+            return [entry("triage", ids=due)]
+        return [_fix(view) if view.get("fix_due") else entry("test")]
+    if command == "triage --confirm":
+        return [entry("fix")]
     if command in ("implement", "fix"):
         return [entry("test")]
     if command == "test":
@@ -201,7 +225,7 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
         if unsettled:
             return [entry("triage", ids=unsettled)]
         if _ids(code, "accepted"):
-            return [entry("fix")]
+            return [_fix(view)]
         if view.get("whole_change_owed"):
             return [entry("review")]
         return [_accept(view)]

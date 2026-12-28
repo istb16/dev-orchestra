@@ -199,6 +199,13 @@ authors can find it.
   words you left the question in. `design` is refused once `implement` has
   run in the workflow, even if the plan was approved again since, and `design
   approve` proposes `test` when the code is already written.
+  `gates.level: A` asks you more. `design approve` covers the cast as well as
+  the plan: `drive` and `status` show both, and a `cast set` afterwards needs a
+  new `design approve` before `implement`, `review` or `fix` (exit 5), which
+  leads back to a `fix` that was waiting. An
+  approval given before this, or at another level, needs one too. Before each
+  `fix` you confirm the accepted findings with the new `triage --confirm
+  --note`; without it `fix` exits 5 and `drive` stops with 11.
 - **2.0 records the model version and the effort each run ran on** (#506). An
   alias such as `opus` does not say which version answered, so a run's record
   now keeps `ran`, `{model, effort}`, as Claude or Codex reported it, beside

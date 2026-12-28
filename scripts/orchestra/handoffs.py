@@ -149,6 +149,19 @@ _REVIEW_FIELDS = (
     ("Fix", "recommended_fix"),
 )
 
+#: Every field of a finding that reaches the fixer's prompt or decides the files it may change: what
+#: the human's yes to a triage is to (``stage_gate.confirmed_triage``).
+TOLD_FIELDS: Tuple[str, ...] = (
+    "id",
+    "severity",
+    "file",
+    "line",
+    *(key for _, key in _REVIEW_FIELDS),
+    "triage_note",
+    "triage_scope",
+    "triage_not",
+)
+
 
 def _finding_id(finding: Dict[str, Any]) -> str:
     return plain(str(finding.get("id") or "?"))

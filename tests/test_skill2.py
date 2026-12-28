@@ -71,9 +71,10 @@ _ALLOW_RULE = re.compile(r"Bash\(")
 #: is derived from the code, so a handler that gains or loses an exit must be
 #: changed here and in the skill together. The pattern: 10 for every command a
 #: scope stop refuses, 3 where a budget or round cap can refuse, 5 for
-#: ``implement`` and ``design delegate`` alone (the human must approve), 6 where questions can be open, 7
-#: where merging can conflict. ``jobs wait`` returns the stage's own exit; the
-#: table lists the ones it can add itself.
+#: ``implement``, ``design delegate``, ``review`` and ``fix`` (the human must approve, or under
+#: ``gates.level: A`` confirm) and for ``design approve`` (a cast they were not shown), 6 where
+#: questions can be open, 7 where merging can conflict. ``jobs wait`` returns the stage's own exit;
+#: the table lists the ones it can add itself.
 EXPECTED_EXITS: Dict[str, Set[int]] = {
     "start": {0, 2, 10},
     "status": {0, 2},
@@ -86,11 +87,11 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "triage": {0, 2, 10},
     # T8: never 1, whatever becomes of the approver's run.
     "design delegate": {0, 2, 5, 6, 10},
-    "design approve": {0, 2, 6, 10},
+    "design approve": {0, 2, 5, 6, 10},
     "implement": {0, 1, 2, 3, 5, 7, 10},
     "test": {0, 1, 2, 10},
-    "review": {0, 1, 2, 3, 10},
-    "fix": {0, 1, 2, 3, 7, 10},
+    "review": {0, 1, 2, 3, 5, 10},
+    "fix": {0, 1, 2, 3, 5, 7, 10},
     "accept": {0, 2, 10},
     "stop clear": {0, 2},
     "jobs wait": {0, 1, 2, 4},
@@ -130,7 +131,11 @@ UNLISTED: Dict[str, Set[str]] = {
 
 #: Options a row's "next step" names that belong to another command, by the
 #: row that may name them.
-CROSS_REFERENCES: Dict[str, Set[str]] = {"design review": {"--design"}}
+CROSS_REFERENCES: Dict[str, Set[str]] = {
+    "design review": {"--design"},
+    "fix": {"--confirm"},
+    "drive": {"--confirm"},
+}
 
 
 def read_skill() -> str:
@@ -273,8 +278,8 @@ class TestStageTable(unittest.TestCase):
     def test_every_command_a_host_runs_is_in_the_table(self):
         listed = [command_of(cells[0], self.known)[0] for cells in self.rows]
         twice = {command: listed.count(command) for command in listed if listed.count(command) > 1}
-        # `triage --design` and `triage` are one parser command and two steps.
-        self.assertEqual(twice, {"triage": 2})
+        # `triage --design`, `triage` and `triage --confirm` are one parser command and three steps.
+        self.assertEqual(twice, {"triage": 3})
         self.assertEqual(set(listed), set(self.known) - LEFT_OUT)
         self.assertTrue(LEFT_OUT <= set(self.known), "LEFT_OUT names a command the parser lost")
 
@@ -380,7 +385,7 @@ class TestRules(unittest.TestCase):
     def test_the_gate_rule_states_the_residual_risk(self):
         rule = next(block for block in paragraphs(self.text) if block.startswith("**(b)**"))
         tasks = ("`task confirm`", "`task accept`", "`task reject`")
-        for gate in ("`design approve`", "`accept`", "`stop clear`", *tasks):
+        for gate in ("`design approve`", "`triage --confirm`", "`accept`", "`stop clear`", *tasks):
             self.assertIn(gate, rule)
         self.assertIn("verbatim", rule)
         risk = self.text[self.text.index("**(b)**") : self.text.index("**(c)**")]
@@ -415,7 +420,13 @@ class TestRules(unittest.TestCase):
                 "`drive` stops with 14 before `test` for the listed files only",
                 "`tests/*.py`, `sitecustomize.py`, helper scripts",
             ),
-            "h": ("needs-investigation", "`accepted` needs `--note`", "never\naccept or reject in bulk"),
+            "h": (
+                "needs-investigation",
+                "`accepted` needs `--note`",
+                "never\naccept or reject in bulk",
+                # T8: under level A the human confirms what the fix will be told.
+                "Before `triage --confirm`, show the human every accepted finding with its note",
+            ),
             "i": (
                 "Run `drive` in background Bash",
                 "Never loop on `jobs wait`",

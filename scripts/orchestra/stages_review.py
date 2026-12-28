@@ -22,6 +22,9 @@ one command whose order is ``stage_gate``'s:
   report's lock (``review.set_triage``), as 1.x ``review triage`` did:
   ``accepted`` needs a note, a pre-existing ``P`` note is no finding, and
   there is no ``deferred``.
+- ``triage --confirm --note`` records the human's yes to that triage, which
+  ``gates.level: A`` wants before each ``fix``: a human gate, pinned as the
+  acceptance is.
 - ``accept --note`` records the human's acceptance of the working tree
   (``acceptance.record``, with ``confirmed_by: human``, the note verbatim and
   the host session), its digest pinned in the 2.0 home under the state lock
@@ -37,6 +40,7 @@ import os
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
+from . import approval as approval_mod
 from . import cast as cast_mod
 from . import (
     cast_points,
@@ -67,7 +71,14 @@ from .console import emit_json, err, out, plain
 from .providers import MODE_REVIEW
 from .review_decisions import render_code_decisions
 from .review_snapshot import CROSS_CHANGE
-from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, redaction_refused
+from .stage_context import (
+    Context,
+    cast_and_checked,
+    cast_and_gate,
+    mirror_approval,
+    recast_refused,
+    redaction_refused,
+)
 from .stage_context import store_of as _store
 from .stages_design import detach_stage
 
@@ -237,13 +248,44 @@ def _callers_scope(
     return text, review_scope.summary(adopted)
 
 
+def _kept_snapshot(workspace: ws.Workspace) -> Callable[[], None]:
+    """What puts the snapshot's files back as they are now: the next round narrows from the last one
+    reviewed (``review_snapshot``), which an unreviewed one would hide."""
+    kept: Dict[str, Optional[str]] = {}
+    for path in (
+        workspace.snapshot_path,
+        workspace.full_snapshot_path,
+        workspace.surrounding_path,
+        workspace.scope_path,
+        workspace.snapshot_meta_path,
+    ):
+        try:
+            with open(path, "rb") as handle:
+                kept[path] = handle.read().decode("utf-8")
+        except FileNotFoundError:
+            kept[path] = None
+
+    def restore() -> None:
+        for path, text in kept.items():
+            try:
+                if text is None:
+                    ws.remove_file(path)
+                else:
+                    ws.write_text(path, text)
+            except OSError as exc:
+                err("warning: %s was not put back: %s" % (workspace.relative(path), exc))
+
+    return restore
+
+
 def review_round(ctx: Context, detach: bool = False) -> int:
     """``review [--detach]``: one code round over the tested tree, by the cast's review seats.
 
     Exit 0 when at least one seat came back with a review; 1 when every seat
     failed or was partial; 2 refused; 3 at the round cap, with the runtime
     budget spent (both ``stage_gate``'s) or over ``max_chars`` (measured on
-    the snapshot, so after it is taken).
+    the snapshot, so after it is taken); 5 under ``gates.level: A`` when the
+    cast, or what this command changed in it, is not the one approved.
     """
     checked = cast_and_checked(ctx, "review")
     if isinstance(checked, int):
@@ -259,6 +301,18 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     context_settings = dict(loaded.context_settings())
     scope_settings = loaded.scope_settings()
     _book(ctx).clear_stalls()
+    restore: Optional[Callable[[], None]] = None
+    if loaded.gate_level() == approval_mod.CAST_LEVEL:
+        # Asked before the snapshot too: a refusal must not leave one that no round reviewed.
+        try:
+            cast = cast_points.check_spend(ctx, cast, "review")
+        except cast_points.ERRORS as exc:
+            err(str(exc))
+            return EXIT_REFUSED
+        refused = recast_refused(ctx, cast, "refusing to review")
+        if refused is not None:
+            return refused
+        restore = _kept_snapshot(workspace)
     try:
         meta = review.create_snapshot(
             workspace,
@@ -287,6 +341,12 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     except cast_points.ERRORS as exc:
         err(str(exc))
         return EXIT_REFUSED
+    refused = recast_refused(ctx, cast, "refusing to review")
+    if refused is not None:
+        # The seat the change needs is known only from the snapshot, so the one before it goes back.
+        if restore:
+            restore()
+        return refused
     result = run_round(ctx, cast, meta, RoundInfo(planned.iteration, planned.lineage), high_risk=risky)
     if result.refused is not None:
         return result.refused
@@ -562,6 +622,50 @@ def triage(
         emit_json({"workflow": ctx.workspace.workflow, "ids": list(ids), "status": status, "note": note})
     else:
         out("%s: %s%s" % (", ".join(ids), status, " (%s)" % note if note else ""))
+    return EXIT_OK
+
+
+def triage_confirm(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
+    """``triage --confirm --note "<human's words>"``: record the human's yes to the triage before a fix.
+
+    A human gate of ``gates.level: A``, every refusal of it ``stage_gate``'s.
+    The record is of this round and its accepted findings, with what the fix
+    is told of each (``stage_gate.confirmed_triage``), so a triage changed
+    afterwards needs another. Its digest is pinned in the 2.0 home under the
+    state lock, before ``state.json`` is written, as ``design approve`` pins
+    the approval: a write cut short is repaired by running this again.
+    """
+    checked = cast_and_checked(ctx, "triage_confirm", {"note": note}, env)
+    if isinstance(checked, int):
+        return checked
+    refused = redaction_refused(note)
+    if refused is not None:
+        return refused
+    workspace, store = ctx.workspace, _store(ctx)
+    confirmed = stage_gate.confirmed_triage(stage_gate.code_report(workspace))
+    said = {**confirmed, "confirmed_by": approval_mod.CONFIRMED_BY, "note": note}
+    entry = {
+        **said,
+        "confirmed_at": ws.utcnow(),
+        "session_id": host.session_id(),
+        "gate_basis": approval_mod.GATE_BASIS,
+    }
+    try:
+        with ws.file_lock(workspace.state_path):
+            state = workspace.read_state()
+            home_state.record_gate(store, workspace.workflow, stage_gate.TRIAGE_CONFIRMATION, entry)
+            state[stage_gate.TRIAGE_CONFIRMATION] = entry
+            ws.append_event(state, ws.new_event(stage_gate.TRIAGE_CONFIRMATION, "confirmed", said))
+            workspace.write_state(state)
+    except OSError as exc:
+        err("not recording the confirmation: it could not be written and pinned in the 2.0 home (%s)" % exc)
+        return EXIT_REFUSED
+    mirror_approval(ctx, "triage_confirm", note)
+    if ctx.as_json:
+        emit_json(dict(entry, workflow=workspace.workflow))
+    else:
+        out("confirmed the triage of %s for workflow %s" % (", ".join(entry["findings"]), workspace.workflow))
+        out("next: fix")
     return EXIT_OK
 
 

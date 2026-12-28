@@ -50,7 +50,7 @@ class Stage(NamedTuple):
 #: so the worker asks ``stage_gate`` again before it runs. ``fix check`` is no
 #: command either: ``fix`` runs it on what it applied, and ``test`` when the fix
 #: left conflicts (``fix_check``), so it has no gate row. ``accept``, ``stop
-#: clear`` and ``design approve`` are human gates.
+#: clear``, ``design approve`` and ``triage --confirm`` are human gates.
 TABLE: Tuple[Stage, ...] = (
     Stage("start", "start", None, None, "start"),
     Stage("questions ask", "questions_ask", "questions", "questioner", "architect_questions", True),
@@ -69,6 +69,7 @@ TABLE: Tuple[Stage, ...] = (
     # Its seats are the range cast's own, under ``review``: a second row naming that key would replace it.
     Stage("review range", "review_range", None, None, None),
     Stage("triage", "triage", None, None, None),
+    Stage("triage --confirm", "triage_confirm", None, None, "triage_confirmation"),
     Stage("fix", "fix", "fix", "fixer", "review_fixer", True),
     Stage("fix check", None, "fix_check", "fix_checker", "fix_check"),
     Stage("accept", "accept", None, None, "workflow_acceptance"),

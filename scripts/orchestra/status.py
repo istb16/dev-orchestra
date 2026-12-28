@@ -125,7 +125,7 @@ def report(ctx: Context) -> Dict[str, Any]:
     workspace, loaded = ctx.workspace, ctx.loaded
     state = workspace.read_state()
     cast, cast_problem = _cast_section(ctx)
-    design = stage_gate.design_view(workspace, state, level=loaded.gate_level())
+    design = stage_gate.design_view(workspace, state, level=loaded.gate_level(), cast=cast)
     final = stage_gate.design_final_pass(workspace, loaded, state, design)
     findings = [f for f in design.data.get("findings") or [] if isinstance(f, dict)]
     unsettled = [
@@ -171,6 +171,12 @@ def report(ctx: Context) -> Dict[str, Any]:
             "state": design.approval.get("state"),
             "plan_sha256": design.digest or None,
             "overrides_instruction": [marker.to_dict() for marker in _markers(ctx)],
+            # Under ``gates.level: A`` alone, where the yes to the plan covers the cast too (T8).
+            **(
+                {"covers_cast": True, "stale_reason": design.approval.get("stale_reason")}
+                if loaded.gate_level() == approval_mod.CAST_LEVEL
+                else {}
+            ),
         },
         # The code half, as ``review``, ``fix`` and ``accept`` read it: the same
         # final pass ``accept`` is refused or allowed by.
@@ -429,7 +435,10 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     ``whole_change_owed`` (``stage_gate.whole_change_owed``), ``delegation``
     (``stage_gate.delegation_open``; after ``design delegate``'s exit 5, the
     conditions that failed, alone), ``project_task`` (``project_store.own_task``), ``written``
-    (``stage_gate.written``, after ``design approve`` only) and ``interrupted``.
+    (``stage_gate.written``, after ``design approve`` only), ``interrupted`` and, under
+    ``gates.level: A`` alone, ``fix_due`` (``stage_gate.fix_due``) and ``triage_due``
+    (``stage_gate.triage_due``), both beside a true ``written``, and
+    ``triage_unconfirmed`` (``stage_gate.triage_unconfirmed``; after ``fix``'s exit 5, whether that is why).
     ``stop clear`` reads only ``interrupted`` and what it just cleared, so it
     asks git nothing; an exit whose row reads no state gets an empty view.
     """
@@ -446,6 +455,10 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
         return {"range": ranged}
     state = ctx.workspace.read_state()
     if code == approval_mod.EXIT_APPROVAL_REQUIRED:
+        if command == "fix":
+            cast = _cast_section(ctx)[0]
+            unconfirmed = stage_gate.confirmation_refused(ctx.workspace, ctx.loaded, state, cast)
+            return {"triage_unconfirmed": True} if unconfirmed else {}
         if command != "design delegate":
             return {}
         digest = approval_mod.read_plan(ctx.workspace)[1]
@@ -467,7 +480,14 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     )
     view["delegation"] = {"offer": stage_gate.delegation_open(ctx.loaded, state, design.digest)}
     view["written"] = command == "design approve" and stage_gate.written(ctx.workspace, state)
+    if view["written"] and stage_gate.fix_due(ctx.workspace, ctx.loaded, state):
+        view["fix_due"] = True
+    due = stage_gate.triage_due(ctx.workspace, ctx.loaded, state) if view["written"] else []
+    if due:
+        view["triage_due"] = due
     view["interrupted"] = interrupted(ctx.workspace)
+    if stage_gate.triage_unconfirmed(ctx.workspace, ctx.loaded, state):
+        view["triage_unconfirmed"] = True
     view["project_task"] = project_store.own_task(ctx.workspace, ctx.store) is not None
     return view
 
@@ -531,7 +551,12 @@ def render(data: Dict[str, Any]) -> List[str]:
     lines.append(line)
     lines.append(_coverage_line("design review", data["coverage"]["design"]))
     a = data["approval"]
-    lines.append("plan approval: %s" % a["state"])
+    line = "plan approval: %s" % a["state"]
+    if a.get("covers_cast"):
+        line += " (%s)" % a["stale_reason"] if a.get("stale_reason") else ""
+        if a["state"] in ("pending", "stale"):
+            line += "; the human's yes covers the cast above too: show them both"
+    lines.append(line)
     for marker in a.get("overrides_instruction") or []:
         counts = marker.get("in_decisions") and marker.get("matched")
         lines.append(
