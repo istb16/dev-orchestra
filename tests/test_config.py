@@ -2735,7 +2735,9 @@ class TestPresetLayering(IsolatedCase):
         self.write_global({"version": 1, "preset": "quality"})
         loaded = config_mod.load(self.project)
         self.assertEqual((loaded.preset, loaded.preset_source), ("quality", "global"))
-        self.assertEqual(loaded.role("implementer")["model"]["family"], "fable")
+        self.assertEqual(
+            loaded.role("implementer")["model"], {"family": "opus", "version": "latest", "effort": "high"}
+        )
         self.assertEqual(
             self.ids(loaded),
             [

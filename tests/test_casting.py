@@ -64,19 +64,19 @@ PRESET_CASTS: Dict[str, Dict[str, List[Tuple[str, float]]]] = {
         "fix_check": [("claude/sonnet", 0.26)],
     },
     "quality": {
-        "questions": [("claude/fable", 1.90)],
-        "design": [("claude/fable", 2.55)],
+        "questions": [("claude/opus high", 0.83)],
+        "design": [("claude/opus high", 1.11)],
         "design_review": [
             ("codex/sol high (correctness)", 0.35),
             ("claude/opus (architecture)", 1.00),
         ],
-        "implement": [("claude/fable", 4.21)],
+        "implement": [("claude/opus high", 1.83)],
         "review": [
             ("codex/sol high (correctness)", 0.36),
             ("claude/opus (callers)", 3.14),
             ("claude/opus (tests)", 0.64),
         ],
-        "fix": [("claude/fable", 5.57)],
+        "fix": [("claude/opus high", 2.42)],
         "fix_check": [("claude/opus", 0.64)],
     },
 }
@@ -264,10 +264,10 @@ class TestCuts(CastingCase):
                     for stage, found in cast["stages"].items()
                 }
                 self.assertEqual(shown, expected)
-        for preset, total, status in (
-            ("fast", 5.28, "ok"),
-            ("standard", 11.67, "ok"),
-            ("quality", 20.66, "infeasible"),
+        for preset, total in (
+            ("fast", 5.28),
+            ("standard", 11.67),
+            ("quality", 12.62),
         ):
             with self.subTest(preset=preset, total=total):
                 cast = self.default(None, level="C", preset=preset)
@@ -275,9 +275,7 @@ class TestCuts(CastingCase):
                 casting.set_ceiling(cast, *self.loaded.issue_budget())
                 self.assertEqual(cast["ceiling"], {"issue_usd": 21.0, "limit_usd": 14.7, "source": "default"})
                 casting.fit(cast, 1, {})
-                self.assertEqual(cast["status"], status)
-                if status == "ok":
-                    self.assertEqual((cast["cuts"], cast["est_total"]), ([], total))
+                self.assertEqual((cast["status"], cast["cuts"], cast["est_total"]), ("ok", [], total))
 
     def test_each_unit_adds_an_implement_run(self):
         for units, priced, est_total, mandatory, cuts in (

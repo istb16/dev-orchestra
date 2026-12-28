@@ -146,7 +146,7 @@ MATRIX_ENVIRONMENTS = {**ENVIRONMENTS, "agy": ["agy"]}
 #: Claude family per role as the preset is written: orchestrator, architect,
 #: implementer, review_fixer.
 ROLE_FAMILIES = {
-    "quality": ("opus", "fable", "fable", "fable"),
+    "quality": ("opus", "opus", "opus", "opus"),
     "standard": ("sonnet", "opus", "opus", "opus"),
     "fast": ("sonnet", "opus", "sonnet", "sonnet"),
 }
@@ -213,9 +213,11 @@ class TestExpansion(unittest.TestCase):
                         if provider == "codex":
                             effort = EFFORTS[name][role == "orchestrator"]
                             model = {"family": SOL, "version": "latest", "effort": effort}
+                        elif name == "quality" and role != "orchestrator":
+                            model["effort"] = "high"
                         self.assertEqual(values[role], {"provider": provider, "model": model})
 
-    def test_only_codex_entries_carry_an_effort_by_the_weight_of_the_work(self):
+    def test_only_codex_reviewers_carry_an_effort_by_the_weight_of_the_work(self):
         for name in presets.NAMES:
             for env, installed in MATRIX_ENVIRONMENTS.items():
                 values = presets.expand(name, installed).values
