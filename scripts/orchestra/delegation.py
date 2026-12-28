@@ -197,8 +197,8 @@ _FILE_EXTENSIONS = frozenset(
     "bash bat c cc cfg cjs clj cmd conf cpp cs csproj css csv cts cxx dart db diff env erb ex exs fish fs "
     "gemspec go gql gradle graphql groovy h hcl hpp hs htm html ini ipynb java jinja jinja2 js json json5 "
     "jsonc jsonl jsx kt kts less lock log lua m markdown md mdx mjs mk ml mm mts patch php pl plist pm png "
-    "prisma properties proto ps1 psm1 py pyi pyx r rake rb rs rst sass scala scss sh sln sol sql sqlite svelte "
-    "svg swift tcl tex tf tfvars tmpl toml ts tsv tsx txt vb vim vue xml xsd yaml yml zig zsh".split()
+    "prisma properties proto ps1 psm1 py pyi pyx r rake rb rs rst sass scala scss sh sln sol sql sqlite "
+    "svelte svg swift tcl tex tf tfvars tmpl toml ts tsv tsx txt vb vim vue xml xsd yaml yml zig zsh".split()
 )
 _FILES_HEADING = "## Files to Modify"
 
@@ -209,20 +209,20 @@ def prose_words(
     found_patterns: Sequence[str],
     protected_set: changeset.Protected,
 ) -> FrozenSet[str]:
-    """The backticked words under Files to Modify that are explanation, such as a function's name.
+    """The words under Files to Modify that are explanation: a function's name in backticks, or the
+    first word of a sentence.
 
     One is a word with no ``/`` and no file extension that names nothing in
     the repository; ``module.function`` is one too, unless the list matches
     it. A name that could be a new file still counts as one:
-    ``Dockerfile`` and its like, a dot file, a name the never-delegable list
-    or a unit names, and an entry of the list written without backticks. For
-    the bar alone; the approved set keeps them all (``diffcheck``).
+    ``Dockerfile`` and its like, a dot file, and a name the never-delegable
+    list or a unit names. For the bar alone; the approved set keeps them all (``diffcheck``).
     """
     if known is None:
         return frozenset()
     exact = {pattern.rstrip("*") for pattern in found_patterns if "/" not in pattern}
     named = {units_mod.normalise(entry) for unit in casting.units_of(plan) for entry in unit.files}
-    named.update(review_plan.files_entries(review_plan.BACKTICK_RE.sub(" ", plan)))
+    plain = review_plan.files_entries(review_plan.BACKTICK_RE.sub(" ", plan))
     paths = ["/" + path for path in known]
     extensions = _FILE_EXTENSIONS | {posixpath.splitext(path)[1][1:].casefold() for path in known}
 
@@ -241,7 +241,7 @@ def prose_words(
             return False
         return not any(path.endswith("/" + word) or "/" + word + "/" in path for path in paths)
 
-    return frozenset(word for word in units_mod.listed_files(plan) if is_prose(word))
+    return frozenset(word for word in (*units_mod.listed_files(plan), *plain) if is_prose(word))
 
 
 def plan_files(

@@ -248,6 +248,12 @@ class TestProseWords(DelegationCase):
                 plan = plan_with("src/app.py", tail="  - `%s` returns early" % word)
                 self.assertEqual(self.judged(plan), ([], ""))
 
+    def test_the_first_word_of_a_sentence_is_skipped(self) -> None:
+        plan = plan_with("src/app.py", tail="  - the limits stay\n- Tests: `src/upload.py`")
+        self.assertEqual(self.judged(plan), ([], ""))
+        plan = plan_with("src/app.py", tail="- Dockerfile\n- config.py: the limit")
+        self.assertCountEqual(self.judged(plan)[0], ["Dockerfile", "config.py"])
+
     def test_what_could_be_a_file_still_counts(self) -> None:
         for word, matched, said in (
             ("Dockerfile", ["Dockerfile"], ""),
