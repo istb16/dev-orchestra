@@ -16,6 +16,8 @@ from orchestra.providers import get_provider
 BOTH = ["claude", "codex"]
 ENVIRONMENTS = {"both": BOTH, "claude": ["claude"], "codex": ["codex"], "neither": []}
 CODEX = "recommended-coding"
+#: What a Codex code reviewer seat gets instead.
+SOL = "sol"
 
 #: (id, provider, family, role, when, high-risk family) for every preset in
 #: every environment. Neither CLI installed expands as written, which is the
@@ -23,24 +25,24 @@ CODEX = "recommended-coding"
 #: take, and a high-risk family is kept on Claude only.
 PANELS = {
     ("quality", "both"): [
-        ("claude-general", "claude", "fable", "general", None, None),
-        ("codex-general", "codex", CODEX, "general", None, None),
+        ("claude-general", "claude", "opus", "general", None, None),
+        ("codex-general", "codex", SOL, "general", None, None),
         ("claude-security", "claude", "opus", "security", None, None),
-        ("codex-security", "codex", CODEX, "security", None, None),
+        ("codex-security", "codex", SOL, "security", None, None),
         ("claude-architecture", "claude", "opus", "architecture", None, None),
         ("claude-test", "claude", "opus", "test", None, None),
     ],
     ("quality", "claude"): [
-        ("claude-general", "claude", "fable", "general", None, None),
+        ("claude-general", "claude", "opus", "general", None, None),
         ("claude-security", "claude", "opus", "security", None, None),
         ("claude-architecture", "claude", "opus", "architecture", None, None),
         ("claude-test", "claude", "opus", "test", None, None),
     ],
     ("quality", "codex"): [
-        ("codex-general", "codex", CODEX, "general", None, None),
-        ("codex-security", "codex", CODEX, "security", None, None),
-        ("codex-architecture", "codex", CODEX, "architecture", None, None),
-        ("codex-test", "codex", CODEX, "test", None, None),
+        ("codex-general", "codex", SOL, "general", None, None),
+        ("codex-security", "codex", SOL, "security", None, None),
+        ("codex-architecture", "codex", SOL, "architecture", None, None),
+        ("codex-test", "codex", SOL, "test", None, None),
     ],
     ("quality", "agy"): [
         ("agy-general", "agy", "default", "general", None, None),
@@ -49,7 +51,7 @@ PANELS = {
     ],
     ("standard", "both"): [
         ("claude-general", "claude", "opus", "general", None, None),
-        ("codex-general", "codex", CODEX, "general", None, None),
+        ("codex-general", "codex", SOL, "general", None, None),
         ("claude-security", "claude", "sonnet", "security", None, "opus"),
         ("claude-test", "claude", "sonnet", "test", None, None),
     ],
@@ -60,14 +62,14 @@ PANELS = {
         ("claude-test", "claude", "sonnet", "test", None, None),
     ],
     ("standard", "codex"): [
-        ("codex-general", "codex", CODEX, "general", None, None),
-        ("codex-security", "codex", CODEX, "security", None, None),
+        ("codex-general", "codex", SOL, "general", None, None),
+        ("codex-security", "codex", SOL, "security", None, None),
     ],
     ("standard", "agy"): [
         ("agy-general", "agy", "default", "general", None, None),
     ],
     ("fast", "both"): [
-        ("codex-general", "codex", CODEX, "general", None, None),
+        ("codex-general", "codex", SOL, "general", None, None),
         ("claude-security", "claude", "sonnet", "security", "high-risk", None),
     ],
     ("fast", "claude"): [
@@ -75,8 +77,8 @@ PANELS = {
         ("claude-security", "claude", "sonnet", "security", "high-risk", None),
     ],
     ("fast", "codex"): [
-        ("codex-general", "codex", CODEX, "general", None, None),
-        ("codex-security", "codex", CODEX, "security", "high-risk", None),
+        ("codex-general", "codex", SOL, "general", None, None),
+        ("codex-security", "codex", SOL, "security", "high-risk", None),
     ],
     ("fast", "agy"): [
         ("agy-general", "agy", "default", "general", None, None),
@@ -296,8 +298,7 @@ class TestNotes(unittest.TestCase):
         for role in config_mod.KNOWN_ROLES:
             self.assertIn("claude not found on PATH: %s went to codex (%s)" % (role, CODEX), fit.notes)
         self.assertIn(
-            "claude not found on PATH: reviewer seat 1 (general) went to codex as codex-general "
-            "(recommended-coding)",
+            "claude not found on PATH: reviewer seat 1 (general) went to codex as codex-general (sol)",
             fit.notes,
         )
         self.assertIn(
@@ -327,7 +328,7 @@ class TestNotes(unittest.TestCase):
         fit = presets.expand("standard", ["codex"])
         self.assertIn(
             "claude not found on PATH: reviewer seat 3 (security) went to codex as codex-security "
-            "(recommended-coding); no high-risk model on codex",
+            "(sol); no high-risk model on codex",
             fit.notes,
         )
         self.assertIn(
@@ -984,7 +985,7 @@ class TestTheImplementersVendor(unittest.TestCase):
         implementer = {"implementer": {"provider": "codex", "model": {"family": CODEX, "version": "latest"}}}
         expected = {
             "standard": [
-                ("codex-general", "codex", CODEX, "general", None, None),
+                ("codex-general", "codex", SOL, "general", None, None),
                 ("claude-general", "claude", "sonnet", "general", None, None),
                 ("claude-security", "claude", "sonnet", "security", None, "opus"),
                 ("claude-test", "claude", "sonnet", "test", None, None),
