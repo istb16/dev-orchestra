@@ -185,8 +185,8 @@ class belongs there only if it has no `setUpClass` or `setUpModule` and every
 test makes its own temporary directory.
 
 CI splits the suite further, into parts that run as separate jobs: three on
-Windows, two on macOS and Ubuntu, for each Python version. Each job runs
-`python tests/run_parallel.py -v --shard I/N`, and the `Tests` job is green
+Windows, two on macOS and Ubuntu, for each Python version it tests. Each job
+runs `python tests/run_parallel.py -v --shard I/N`, and the `Tests` job is green
 only when every part passed. The parts are split by the seconds each class
 (or split method) took, recorded in `tests/timings.json`; a class with no
 recorded time is estimated from its number of tests. The split is the same on
@@ -194,14 +194,13 @@ every machine, so `--shard 2/3` run locally runs the tests of that CI job, and
 every run checks that the parts together hold every test exactly once. A
 stale file can only make the parts uneven, never leave a test out.
 
-On a pull request the Windows and macOS jobs add `--skip-portable`, which
-leaves out the classes in `PORTABLE_CLASSES` in `tests/run_parallel.py`: slow
-ones that test what the pipeline decides or records, not anything the OS
-decides. Ubuntu runs every class, and a push to `main` runs every class on
-every OS. A class that is not listed runs everywhere, so a new test needs
-nothing; list a class only if it takes long on Windows and is not about
-processes, locks, paths, links, line endings, file modes, the push guard, an
-acceptance or keeping the user's files.
+For a shorter run on your own machine, `--skip-portable` leaves out the classes
+in `PORTABLE_CLASSES` in `tests/run_parallel.py`: slow ones that test what the
+pipeline decides or records, not anything the OS decides. CI does not use it:
+between them, the jobs of each OS run every class. A new test needs nothing;
+list a class only if it takes long on Windows and is not about processes,
+locks, paths, links, line endings, file modes, the push guard, an acceptance
+or keeping the user's files.
 
 Each job prints a line such as
 `run_parallel: shard 2/3: 219 of 657 tasks, 1452 of 4353 tests, 3 without a recorded time`.
@@ -403,10 +402,28 @@ a module both can import.
 - Say which platform you tested on, and which CLI versions if you touched an
   adapter.
 
-CI runs lint, Pyright and the test suite on Linux, macOS and Windows, with the
-tests on Python 3.11 and 3.14. It also checks that every test removed from
-`main` is accounted for against the 1.x release (`tests/port_accounting.py`),
-and runs the entry from a clean checkout, directly and as `bin/dev-orchestra2`.
+CI runs in three steps, on GitHub-hosted runners:
+
+| When | Tests | Required |
+|---|---|---|
+| Pull request | Ubuntu, Python 3.14 | to merge |
+| Push to `main` (a merge) | also Python 3.11 and Windows | no: fix what fails |
+| Started by hand, before a release | also macOS, Python 3.11 | to release |
+
+Lint, Pyright and the checks below run at every step. After each merge, look
+at the run of `main`: a failure on Windows or Python 3.11 shows only there. Before a
+release, run everything on the commit to be tagged, and tag it only once the
+run is green:
+
+```sh
+gh workflow run ci.yml --ref main
+```
+
+A macOS job cancelled after 15 minutes with no step run got no runner, which
+says nothing about the code: `gh run rerun <run id> --failed` tries again.
+
+CI also checks that every test removed from `main` is accounted for against
+the 1.x release (`tests/port_accounting.py`), and runs the entry from a clean checkout, directly and as `bin/dev-orchestra2`.
 
 ## 1.x only
 
@@ -509,9 +526,9 @@ checks the Claude manifests against the host's own schema.
 
 ### CI on 1.x
 
-CI runs lint, the test suite, and skill validation on Linux, macOS and Windows.
-The tests run on Python 3.11 through 3.14. On Windows, a separate job runs
-each installer by hand in Git Bash, PowerShell 7 and Windows PowerShell 5.1,
+CI on `1.x` runs in the same three steps, with a push to `1.x` and
+`--ref 1.x`, and adds skill validation. On Windows, a separate job, left out on
+a pull request, runs each installer by hand in Git Bash, PowerShell 7 and Windows PowerShell 5.1,
 over an `AGENTS.md` with Japanese text in it; the test suite itself runs the
 `.ps1` installers under both PowerShells but leaves Git Bash's `sh` out. If
 you change an installer on Windows, `sh install/install.sh` in Git Bash is
