@@ -32,7 +32,6 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
 from . import changeset
 from . import units as units_mod
-from . import workspace as ws
 
 #: A glob or directory matching more of the repository's files than this is a problem.
 BROAD_LIMIT = 50
@@ -146,12 +145,3 @@ def approved_set(plan: str, known: Optional[Sequence[str]]) -> ApprovedSet:
                     "`%s` names no file of the repository; a new file is listed by its path" % entry
                 )
     return ApprovedSet(changeset.PathSet.of(entries, files=resolved), problems)
-
-
-def after_pass(workspace: ws.Workspace, changed: Sequence[str]) -> None:
-    """The hook T8 fills in after an implement's guarded change set passes; nothing in T4.
-
-    Called by both implement paths: in place once its run passed, and for
-    each batch of units once ``check_units`` passed, before the merge.
-    """
-    del workspace, changed

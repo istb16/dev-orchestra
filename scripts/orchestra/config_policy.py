@@ -22,8 +22,6 @@ from .config import (
     WRITE_ROLES,
     LoadedConfig,
     ReviewerOrigin,
-    approval_mode,
-    approval_mode_shown,
     ask_questions_mode,
     design_review_mode,
     get_path,
@@ -532,28 +530,26 @@ def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
         if key in config_trust.GLOBAL_ONLY_KEYS or key in config_trust.GLOBAL_ONLY_BLOCKS:
             entries.append(_global_only_ignored(loaded, key, value, name))
             continue
+        if key == config_trust.APPROVAL:
+            line = "%s is set in the project config (%s) and is ignored: %s" % (
+                key,
+                name,
+                config_trust.APPROVAL_REMOVED,
+            )
+            entries.append(Ignored(line, False, key))
+            continue
         how = ""
-        if key != config_trust.APPROVAL and not config_trust.outside_repository(value):
+        if not config_trust.outside_repository(value):
             if value == used:
                 continue  # the global file names the same directory, so nothing moved
             how = ", where a link takes it outside the repository,"
-        if key == config_trust.APPROVAL:
-            in_force = approval_mode(loaded.design_settings().get("require_approval"))
-            why = "plan approval is taken only from the global config, so it stays %s" % (
-                approval_mode_shown(in_force)
-            )
-            loosens = _approval_looser(value, in_force)
-        else:
-            why = "a workspace outside the repository is taken only from the global config, so %s is used" % (
-                used
-            )
-            loosens = value != used
+        why = "a workspace outside the repository is taken only from the global config, so %s is used" % used
         entries.append(
             Ignored(
                 "%s: %s is set in the project config (%s)%s and is ignored; %s -- if this is intended, run "
                 "`%s config set --scope global %s %s` and remove it from %s"
                 % (key, _shown(value), name, how, why, PROGRAM, key, _shown(value), name),
-                loosens,
+                value != used,
                 key,
             )
         )
@@ -656,13 +652,15 @@ def global_only_write(dotted: str, value: Any, file_name: str = "the project fil
     if not found:
         return ""
     key, ignored_value = found[0]
+    if key == config_trust.APPROVAL:
+        return config_trust.APPROVAL_REMOVED
     if key in config_trust.PARENT_BLOCKS:
         return (
             "%s must be a mapping: in the project config (%s) this value would replace %s, which is "
             "taken only from the global config" % (key, file_name, _held_blocks(key))
         )
     plain = (
-        key in (config_trust.APPROVAL, config_trust.TESTS)
+        key == config_trust.TESTS
         or key in config_trust.TESTS_KEYS
         or key in config_trust.GLOBAL_ONLY_KEYS
         or key in config_trust.GLOBAL_ONLY_BLOCKS
@@ -673,28 +671,6 @@ def global_only_write(dotted: str, value: Any, file_name: str = "the project fil
         "under review -- run `%s config set --scope global %s %s` instead"
         % (what, file_name, PROGRAM, key, _shown(ignored_value))
     )
-
-
-#: ``design.require_approval`` from the least to the most careful.
-_APPROVAL_MODES = ("off", "auto", "on")
-
-
-def _approval_looser(value: Any, in_force: str) -> bool:
-    """Whether a project ``design.require_approval`` would ask less often than ``in_force``."""
-    return _APPROVAL_MODES.index(approval_mode(value)) < _APPROVAL_MODES.index(in_force)
-
-
-def approval_ignored_note(loaded: LoadedConfig) -> str:
-    """The ``note:`` a refused ``run implementer`` adds when the project file tried to loosen approval."""
-    in_force = approval_mode(loaded.design_settings().get("require_approval"))
-    for key, value in config_trust.ignored(loaded.project_layer):
-        if key == config_trust.APPROVAL and _approval_looser(value, in_force):
-            name = os.path.basename(loaded.project_path or "") or "the project file"
-            return (
-                "note: design.require_approval: %s in the project config (%s) is ignored; only the "
-                "global config can loosen plan approval" % (_shown(value), name)
-            )
-    return ""
 
 
 # --------------------------------------------------------------------------- loosened gates

@@ -23,6 +23,7 @@ from orchestra import cast as cast_mod
 from orchestra import config as config_mod
 from orchestra import (
     config_paths,
+    config_policy,
     drive,
     execution,
     execution_tree,
@@ -151,6 +152,10 @@ class GateCase(IsolatedCase):
         state = self.workspace.read_state()
         state.setdefault("events", []).append(event)
         self.workspace.write_state(state)
+
+    def design_view(self) -> Any:
+        state = self.workspace.read_state()
+        return stage_gate.design_view(self.workspace, state, level=self.loaded.gate_level())
 
     # -- asking the gate ---------------------------------------------------
 
@@ -559,7 +564,8 @@ class TestDesignReview(GateCase):
         self.assertRefused(self.check("design_review"), stage_gate.EXIT_REFUSED, "already ran on this plan")
 
     def planned(self) -> stage_gate.DesignRound:
-        return stage_gate.design_round(self.workspace, self.workspace.read_state(), self.store)
+        state = self.workspace.read_state()
+        return stage_gate.design_round(self.workspace, state, self.store, self.design_view())
 
     def start_a_retry(self) -> None:
         """The retry has started: the meta names its round, the report is still the failed one."""
@@ -768,7 +774,7 @@ class TestDesignApprove(GateCase):
         self.design_round(findings=[finding("F1", severity="low")], iteration=2)
         self.plan(REVISED_PLAN)
         self.assertIsNone(self.approve_check())
-        design = stage_gate.design_view(self.workspace, self.workspace.read_state())
+        design = self.design_view()
         final = stage_gate.design_final_pass(self.workspace, self.loaded, self.workspace.read_state(), design)
         self.assertEqual(final, {"state": "done", "pending": False, "plan_changed": True})
         # And with no finding at all.
@@ -782,13 +788,13 @@ class TestDesignApprove(GateCase):
         # A plan the capped round reviewed itself keeps no final pass: it is approved as reviewed.
         self.plan()
         self.design_round(findings=[finding("F1", severity="low")], iteration=2)
-        design = stage_gate.design_view(self.workspace, self.workspace.read_state())
+        design = self.design_view()
         final = stage_gate.design_final_pass(self.workspace, self.loaded, self.workspace.read_state(), design)
         self.assertIsNone(final["state"])
 
     def final_pass(self) -> Dict[str, Any]:
         state = self.workspace.read_state()
-        design = stage_gate.design_view(self.workspace, state)
+        design = self.design_view()
         return stage_gate.design_final_pass(self.workspace, self.loaded, state, design)
 
     def drop_approval(self) -> None:
@@ -811,7 +817,7 @@ class TestDesignApprove(GateCase):
         self.assertIsNone(self.final_pass()["state"])
         # F10: but for design approve rewriting that approval, which skips that exit alone.
         state = self.workspace.read_state()
-        design = stage_gate.design_view(self.workspace, state)
+        design = self.design_view()
         rewriting = stage_gate.design_final_pass(self.workspace, self.loaded, state, design, rewriting=True)
         self.assertEqual(rewriting["state"], "done")
         self.drop_approval()
@@ -838,7 +844,7 @@ class TestDesignApprove(GateCase):
                 # F10: the exception is design approve's own argument, not a blanked record:
                 # every other reader still sees the plan as approved.
                 state = self.workspace.read_state()
-                design = stage_gate.design_view(self.workspace, state)
+                design = self.design_view()
                 self.assertTrue(design.approval["matches_current_plan"])
                 self.assertNotEqual(self.final_pass()["state"], "done")
                 self.assertEqual(
@@ -1001,13 +1007,41 @@ class TestStart(GateCase):
             self.start(), stage_gate.EXIT_REFUSED, "tests.commands: ", '[["make", "test"]]', "is ignored"
         )
 
-    def test_approval_turned_off_refuses(self):
-        self.loaded = self.configure(design={"require_approval": False})
-        self.assertRefused(self.start(), stage_gate.EXIT_REFUSED, approval_mod.APPROVAL_OFF_REFUSAL)
-        for value in (True, "auto"):
+    def test_require_approval_refused(self):
+        """T8: the removed key is refused in the global file, and only warned about in a project's."""
+        text = (
+            "design.require_approval was removed: set gates.level to B (you approve every design) "
+            "or C (an approver may, when the bar clears)"
+        )
+        for value in (True, False, "auto"):
             with self.subTest(value=value):
                 self.loaded = self.configure(design={"require_approval": value})
+                self.assertRefused(self.start(), stage_gate.EXIT_REFUSED, text)
+                self.assertIn(text, config_mod.validate_loaded(self.loaded))
+        self.loaded = self.configure(design={"require_approval": None})
+        self.assertIsNone(self.start())
+        project = config_paths.project_config_path(self.project)
+        for value in (True, False, "auto"):
+            with self.subTest(project=value):
+                config_mod.write_config_file(project, {"design": {"require_approval": value}}, "project")
+                self.loaded = config_mod.load(self.project, validate_result=False)
+                self.assertNotIn("require_approval", self.loaded.design_settings())
+                self.assertNotIn(text, config_mod.validate_loaded(self.loaded))
+                [line] = config_policy.project_ignored_warnings(self.loaded)
+                self.assertIn(text, line)
+                self.assertIn("ignored", line)
                 self.assertIsNone(self.start())
+
+    def test_default_config_starts(self):
+        """T8: the default configuration holds no removed key: it validates, and ``start`` runs with it."""
+        self.assertEqual(config_mod.validate(config_mod.default_config()), [])
+        self.assertNotIn("require_approval", config_mod.default_config()["design"])
+        # Only what `start` cannot do without: the test commands.
+        data = {"version": 2, "tests": {"commands": [TEST_COMMAND]}}
+        config_mod.write_config_file(config_mod.global_config_path(), data, "global")
+        self.loaded = config_mod.load(self.project)
+        self.assertEqual(config_mod.validate_loaded(self.loaded), [])
+        self.assertIsNone(self.start())
 
     def test_a_resolution_problem_refuses(self):
         found = cast_mod.Resolution({}, [], ["review: no available seat"])

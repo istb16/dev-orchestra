@@ -63,12 +63,12 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `status` | 0, 2 | Read-only, any time. Its `next` is what to run next: rule (k). |
 | `questions ask [--detach]` | 0, 1, 2, 3, 6, 10 | 6: show the human every open question, with its options. 0: `design`. 1: the reply is kept; report. |
 | `questions record --file F` | 0, 2, 6, 10 | Questions of your own, in the same blocks; all or none is recorded. 6 as above. |
-| `questions answer ID… --option KEY \| --text T \| --delegate [--revise]` | 0, 2, 6, 10 | The human's answer as they gave it (`--text` as in rule (b)), one kind only; `--revise` changes an answer. 6: more are open. 0: `design`. |
+| `questions answer ID… --option KEY \| --text T \| --delegate --text T [--revise]` | 0, 2, 6, 10 | The human's answer as they gave it (`--text` as in rule (b)), one kind only; `--delegate` leaves it to the architect, with the words they said so in; `--revise` changes an answer. 6: more are open. 0: `design`. |
 | `questions show [--open]` | 0, 2, 10 | Read-only. |
 | `design [--detach]` | 0, 1, 2, 3, 6, 10 | Runs the architect; the plan is what it prints. 0: `design review`, or after the final revision ask the human for approval. |
 | `design review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage --design`, then `design` to revise or ask the human for approval. 1: every reviewer failed or was partial; it may run again on the same plan; if it fails again, report. |
 | `triage --design ID… --status S [--note T]` | 0, 2, 10 | Rule (h). |
-| `design approve --note 'WORDS'` | 0, 2, 6, 10 | Rule (b). 0: `implement`. |
+| `design approve --note 'WORDS'` | 0, 2, 6, 10 | Rule (b). 0: `implement`, or `test` when `next` says so: the plan's code is written already. |
 | `implement [--unit NAME] [--continue] [--detach]` | 0, 1, 2, 3, 5, 7, 10 | Rule (f). 0: rule (g), then `test`. 5: ask the human to approve the plan as it is now. 7: rule (e); `implement --continue` once they resolved it. `--unit NAME` runs one unit of `## Units` again. |
 | `test [--detach]` | 0, 1, 2, 10 | Runs the frozen test commands, guarded; after a fix that left conflicts, the check of that fix first (10 as in `fix`). 0: after a `fix`, as in `fix`; otherwise `review`. 1: show the human the log it names and stop there. |
 | `review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. 3 at the round cap: read `status`; `retest` -> `test`; `pending` -> `fix`; `done` -> ask the human whether to accept; anything else -> report to the human. Never run `review` again there. |

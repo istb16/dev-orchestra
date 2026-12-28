@@ -49,13 +49,13 @@ OPTION_KEYS = "ABCDE"
 DELEGATED = "left to the architect"
 
 #: What the plan run records for a question still open when nobody is there
-#: to answer it (``design.require_approval`` false, or ``auto`` in CI). For
-#: display only: the answer's ``unattended`` key is what marks it.
-UNATTENDED = "left to the architect: nobody was there to answer (design.require_approval)"
+#: to answer it. For display only: the answer's ``unattended`` key is what
+#: marks it.
+UNATTENDED = "left to the architect: nobody was there to answer"
 
 #: How every wording of ``UNATTENDED`` has begun, for an answer recorded
 #: before the ``unattended`` key existed.
-_UNATTENDED_PREFIX = "left to the architect: nobody was there to answer"
+_UNATTENDED_PREFIX = UNATTENDED
 
 _HEADER_RE = re.compile(r"^\s{0,3}#{1,6}\s*question\s*$", re.IGNORECASE)
 #: Any option letter is read as an option, so a sixth one is refused by name
@@ -556,8 +556,8 @@ def refusal_lines(info: Dict[str, Any]) -> List[str]:
         )
         how = (
             "Ask the user; record their words with `%s design questions answer <ID> "
-            '--option <key>` or `--text "..."`, or `--delegate` when they leave it to the architect.'
-            % PROGRAM
+            '--option <key>` or `--text "..."`, or `--delegate --text "..."` when they leave it to the '
+            "architect." % PROGRAM
         )
     else:
         first = (

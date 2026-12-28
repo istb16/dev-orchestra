@@ -55,8 +55,6 @@ from .config_common import (  # noqa: F401 - re-exported
     Implementation,
     Progress,
     TestsSettings,
-    approval_mode,
-    approval_mode_shown,
     ask_questions_mode,
     ask_questions_mode_shown,
     default_config,
@@ -723,8 +721,7 @@ class LoadedConfig:
         configured = self.data.get("design")
         if isinstance(configured, dict):
             # An explicit ``null`` means "use the default", as it does in
-            # ``context_settings``. Copied over as it is, it would read as
-            # false and turn the approval gate off without anyone choosing to.
+            # ``context_settings``.
             settings.update(
                 {key: value for key, value in configured.items() if value is not None and key != "resume"}
             )

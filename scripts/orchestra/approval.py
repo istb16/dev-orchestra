@@ -2,11 +2,10 @@
 
 ``implement`` refuses a plan nobody approved. SKILL.md tells the orchestrator
 to ask before implementing, but prose can be skipped; this is the part that
-cannot. In 2.0 (T2) the approval is always the human's: ``design
-.require_approval`` ``true`` and ``auto`` both read as required -- 1.x's
-``approval_auto``, the one branch that approved without a human, is gone --
-and ``false`` makes ``start`` refuse until delegated approval exists (T8);
-see :func:`requirement`.
+cannot. An approval is always required; ``gates.level`` alone says who may
+give it. A delegated entry (``by: delegated``) says so in its own fields and
+has no ``note``, so an approver's text is never quoted as the human's words;
+it holds only while the level is C (``level-changed`` below).
 
 A record is attribution, not proof. It keeps the human's note verbatim, the
 host session it was given in, and ``gate_basis``: what the CLI could check
@@ -27,11 +26,10 @@ from __future__ import annotations
 
 import hashlib
 import os
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from . import questions as questions_mod
 from . import workspace as ws
-from .config_common import approval_mode
 
 #: The state key the approval is kept under, and the stage of its run-log event.
 STAGE = "design_approval"
@@ -44,34 +42,36 @@ EXIT_APPROVAL_REQUIRED = 5
 #: States in which ``run implementer`` is refused.
 REFUSED = ("pending", "stale", "implemented-unapproved")
 
-#: Who a 2.0 record says confirmed it; nothing else confirms one before T8.
+#: Who a human gate's record says confirmed it.
 CONFIRMED_BY = "human"
 
 #: What the CLI checked before a human gate was recorded (T2 plan, 4c).
 GATE_BASIS = "attribution; live-run marker"
 
-#: Why ``start`` refuses ``design.require_approval: false``.
-APPROVAL_OFF_REFUSAL = (
-    "design.require_approval is false in the global config: approval cannot be turned off before T8 "
-    "(delegated approval); set it to true or auto, which both mean the human approves the plan"
-)
+#: Who approved a plan, in an entry's ``by`` (T8). An entry without one is the human's.
+BY_HUMAN = "human"
+BY_DELEGATED = "delegated"
+
+#: The ``confirmed_by`` and ``gate_basis`` of a delegated entry.
+DELEGATED_CONFIRMED_BY = "approver"
+DELEGATED_GATE_BASIS = "rules and approver"
+
+#: The ``gates.level`` a delegated approval holds under.
+DELEGATING_LEVEL = "C"
 
 
-def requirement(value: Any) -> str:
-    """``required`` or ``refused`` for a ``design.require_approval`` value.
-
-    ``true``, ``auto`` and null (the default, ``auto``) are ``required``:
-    nothing but the human approves a plan in T2. ``false`` is ``refused``:
-    ``start`` exits 2 with :data:`APPROVAL_OFF_REFUSAL`. The value read is
-    the global one; a project file cannot set it (``config_trust``).
-    """
-    return "refused" if approval_mode(value) == "off" else "required"
+def delegated(entry: Any) -> bool:
+    """Whether an approval entry was given by the approver, not by the human."""
+    return isinstance(entry, dict) and entry.get("by") == BY_DELEGATED
 
 
-def requirement_shown(value: Any) -> str:
-    """How ``status`` shows the setting: ``true``, ``auto (read as true)`` or ``false (refused)``."""
-    mode = approval_mode(value)
-    return {"on": "true", "auto": "auto (read as true)"}.get(mode, "false (refused)")
+def ever_delegated(entry: Any) -> bool:
+    """Whether ``entry``, or one it replaced, was delegated."""
+    while isinstance(entry, dict):
+        if delegated(entry):
+            return True
+        entry = entry.get("replaces")
+    return False
 
 
 def note_problem(note: Any) -> str:
@@ -205,6 +205,8 @@ def current(
     required: bool,
     asking: bool = True,
     state: Optional[Dict[str, Any]] = None,
+    *,
+    level: str,
 ) -> Dict[str, Any]:
     """The approval state `status` prints and `run implementer` gates on.
 
@@ -214,7 +216,9 @@ def current(
     ``questions.asking``: with ``design.ask_questions`` off the recorded
     answers are not enforced, so a revised one does not stale the approval.
     ``state`` is ``state.json`` as the caller read it (``None``: read it
-    here). ``approval_auto.current`` adds the keys of the requirement in force.
+    here). ``level`` is the ``gates.level`` in force, which every caller has
+    to say: a delegated approval holds under :data:`DELEGATING_LEVEL` only,
+    and is stale (``level-changed``) under any other. A human's holds at every level.
     """
     _, digest = read_plan(workspace)
     if state is None:
@@ -253,6 +257,8 @@ def current(
         name, stale_reason = "stale", "reviewed-since"
     elif decisions_changed:
         name, stale_reason = "stale", "decisions-changed"
+    elif delegated(approved) and level != DELEGATING_LEVEL:
+        name, stale_reason = "stale", "level-changed"
     else:
         name = "approved"
 
@@ -277,12 +283,14 @@ def record(
     round_id: Optional[str],
     asking: bool,
     *,
-    note: str,
+    note: Optional[str],
     session: str = "",
     last_revision_reviewed: bool = True,
     unreviewed_round: Optional[str] = None,
     pin: Optional[Callable[[Dict[str, Any]], Any]] = None,
     extra: Optional[Dict[str, Any]] = None,
+    delegation: Optional[Mapping[str, Any]] = None,
+    pin_holds: Optional[Callable[[Any], bool]] = None,
 ) -> Dict[str, Any]:
     """Write state["design_approval"] and append the run-log event under one lock.
 
@@ -314,8 +322,33 @@ def record(
     ``questions.QuestionsOpen`` and nothing is written. Both are read under
     the lock the entry is written under, so a question recorded meanwhile can
     neither slip past the check nor into the digest of an approval.
+
+    ``delegation`` makes the entry the approver's instead of the human's: its
+    ``answer`` (the whole parsed one), ``conditions`` and ``approver`` are kept
+    beside ``by``, ``confirmed_by`` and ``gate_basis``, which the event says
+    too. Such an entry has no ``note`` key, and a ``note`` that is
+    not None raises ``ValueError``: no words in it may be read as the human's.
+
+    ``pin_holds`` is asked, under the lock, whether the entry about to be
+    replaced is the one its handler pinned. When it is, and it or one it
+    replaced was delegated, the new entry keeps it under ``replaces``.
     """
-    problem = note_problem(note)
+    if delegation is None:
+        problem = note_problem(note)
+        attribution: Dict[str, Any] = {
+            "confirmed_by": CONFIRMED_BY,
+            "note": note,
+            "gate_basis": GATE_BASIS,
+        }
+        said: Dict[str, Any] = {"confirmed_by": CONFIRMED_BY, "note": note}
+    else:
+        problem = "a delegated approval has no note of the human's" if note is not None else ""
+        said = {
+            "by": BY_DELEGATED,
+            "confirmed_by": DELEGATED_CONFIRMED_BY,
+            "gate_basis": DELEGATED_GATE_BASIS,
+        }
+        attribution = {**said, **{key: delegation.get(key) for key in ("answer", "conditions", "approver")}}
     if problem:
         raise ValueError(problem)
     entry = {
@@ -325,10 +358,8 @@ def record(
         "open_findings": list(open_findings),
         "open_findings_of_current_plan": of_current_plan,
         "design_round": round_id,
-        "confirmed_by": CONFIRMED_BY,
-        "note": note,
+        **attribution,
         "session_id": session,
-        "gate_basis": GATE_BASIS,
         "last_revision_reviewed": bool(last_revision_reviewed),
         "unreviewed_round": str(unreviewed_round) if unreviewed_round else None,
     }
@@ -339,8 +370,7 @@ def record(
             "sha256": digest,
             "open_findings": list(open_findings),
             "design_round": round_id,
-            "confirmed_by": CONFIRMED_BY,
-            "note": note,
+            **said,
             "last_revision_reviewed": bool(last_revision_reviewed),
             "unreviewed_round": entry["unreviewed_round"],
             **(extra or {}),
@@ -353,6 +383,9 @@ def record(
         if asking and still_open:
             raise questions_mod.QuestionsOpen(still_open)
         entry["decisions_sha256"] = questions_mod.decisions_digest(state)
+        replaced = state.get(STAGE)
+        if ever_delegated(replaced) and pin_holds is not None and pin_holds(replaced):
+            entry["replaces"] = replaced
         if pin is not None:
             pin(entry)
         state[STAGE] = entry

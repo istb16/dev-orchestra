@@ -45,6 +45,7 @@ from . import (
     cast_judge,
     cast_points,
     casting,
+    delegation,
     diffcheck,
     fix_check,
     home_state,
@@ -54,9 +55,13 @@ from . import (
     peers,
     pipeline,
     project_start,
+    protected,
+    records,
     review,
     stage_gate,
     stage_runner,
+    stop_kinds,
+    units_merge,
     worktrees,
 )
 from . import acceptance as acceptance_mod
@@ -559,17 +564,23 @@ def questions_answer(
     delegate: bool = False,
     revise: bool = False,
 ) -> int:
-    """``questions answer ID… (--option K | --text T | --delegate)``: the human's answer, as given.
+    """``questions answer ID… (--option K | --text T | --delegate --text T)``: the human's answer, as given.
 
     The gate first, as every stage: a stopped workflow exits 10 whatever
-    its arguments, then the arguments are checked.
+    its arguments, then the arguments are checked. With ``--delegate`` the
+    words are the human's leave to decide, not an answer: they go to the
+    ``approvals.jsonl`` line alone.
     """
     cast = cast_and_gate(ctx, "questions_answer")
     if isinstance(cast, int):
         return cast
-    given = [option is not None, text is not None, bool(delegate)]
+    kind = "delegated" if delegate else ("option" if option is not None else "text")
+    given = [option is not None, text is not None and not delegate, bool(delegate)]
     if given.count(True) != 1:
         err("give exactly one of --option, --text or --delegate")
+        return EXIT_REFUSED
+    if delegate and text is None:
+        err("--delegate needs --text: record the words the human left it to the architect with")
         return EXIT_REFUSED
     if len(ids) > 1 and not delegate:
         err("several ids take --delegate only: answer the others one at a time")
@@ -577,24 +588,25 @@ def questions_answer(
     if text is not None and not text.strip():
         err("--text is empty: record the human's own words")
         return EXIT_REFUSED
+    if delegate and text is not None and ("\n" in text or "\r" in text):
+        err("--text must be one line: join the human's words with spaces")
+        return EXIT_REFUSED
     refused = redaction_refused(text)
     if refused is not None:
         return refused
     workspace = ctx.workspace
-    kind = "option" if option is not None else ("text" if text is not None else "delegated")
+    words = text if kind == "text" else None
     try:
         answered = questions_mod.answer(
-            workspace, list(ids), kind, text=text or "", option=option or "", revise=revise
+            workspace, list(ids), kind, text=words or "", option=option or "", revise=revise
         )
     except questions_mod.QuestionError as exc:
         err(str(exc))
         return EXIT_REFUSED
-    mirror_approval(
-        ctx,
-        "questions_answer",
-        text if text is not None else option,
-        answer={"ids": [str(i) for i in ids], "kind": kind, "revise": bool(revise)},
-    )
+    mirrored: Dict[str, Any] = {"ids": [str(i) for i in ids], "kind": kind, "revise": bool(revise)}
+    if kind == "option":  # what the key stood for, apart from the human's word, which is the key
+        mirrored["option_text"] = str(answered[0]["answer"]["text"])
+    mirror_approval(ctx, "questions_answer", option if kind == "option" else text, answer=mirrored)
     for question in answered:
         out("%s: %s" % (question["id"], question["answer"]["text"]))
     still_open = questions_mod.open_ids(questions_mod.read(workspace.read_state()))
@@ -814,7 +826,8 @@ def design(ctx: Context, detach: bool = False) -> int:
         err("warning: the cast was not changed to fit the plan: %s" % exc)
     plan_text, digest = approval_mod.read_plan(workspace)
     state = workspace.read_state()
-    final = stage_gate.design_final_pass(workspace, loaded, state, stage_gate.design_view(workspace, state))
+    view = stage_gate.design_view(workspace, state, level=loaded.gate_level())
+    final = stage_gate.design_final_pass(workspace, loaded, state, view)
     approved, marks = plan_checks(ctx, plan_text)
     if ctx.as_json:
         emit_json(
@@ -1071,6 +1084,153 @@ def triage_design(ctx: Context, ids: Sequence[str], status: str, note: Optional[
     return EXIT_OK
 
 
+def recheck_value(
+    approval: Optional[str],
+    status: str,
+    matched: Sequence[Tuple[str, str]] = (),
+    trees: Sequence[Sequence[str]] = (),
+    unchecked: str = "",
+    head: Optional[str] = None,
+) -> Dict[str, Any]:
+    """A ``design_recheck`` record: the digest of the delegated ``approval`` it checks, and what it found.
+
+    ``matched`` are ``delegation.match``'s pairs, ``trees`` the (base, result)
+    git trees of each run checked, ``unchecked`` why what was changed could
+    not all be read, ``head`` the commit ``HEAD`` was at when the record was
+    set pending (None when git could not say).
+    """
+    return {
+        "approval": approval,
+        "status": status,
+        "matched": [{"path": path, "why": why} for path, why in matched],
+        "trees": [list(pair) for pair in trees],
+        "unchecked": unchecked or None,
+        "head": head,
+        "at": ws.utcnow(),
+    }
+
+
+def write_recheck(ctx: Context, value: Optional[Dict[str, Any]], settled: bool = False) -> None:
+    """Write ``state["design_recheck"]`` (None removes it), pinned first under the state lock.
+
+    A write cut short is a pin that does not match, which every stage but
+    ``design approve`` refuses. ``settled`` appends the record's
+    ``approvals.jsonl`` line as well. ``HomeStateError`` when the home cannot
+    be written: the record is then as it was.
+    """
+    workspace, store = ctx.workspace, _store(ctx)
+    with ws.file_lock(workspace.state_path):
+        state = workspace.read_state()
+        try:
+            if value is None:
+                home_state.clear_gate(store, workspace.workflow, stop_kinds.RECHECK)
+            else:
+                home_state.record_gate(store, workspace.workflow, stop_kinds.RECHECK, value)
+        except OSError as exc:
+            raise home_state.HomeStateError(str(exc)) from exc
+        if value is None:
+            state.pop(stop_kinds.RECHECK, None)
+        else:
+            state[stop_kinds.RECHECK] = value
+        workspace.write_state(state)
+    if settled and value is not None:
+        try:
+            interventions.record_recheck(ctx, value)
+        except records.RecordsError as exc:
+            err("warning: the re-check's line of approvals.jsonl was not written: %s" % exc)
+
+
+def _recheck_over_approval(ctx: Context) -> Optional[Dict[str, Any]]:
+    """The re-check ``design approve`` writes again, read off the working tree now; None for none to write.
+
+    For one still pending, and for one whose record is not the one the home
+    pinned. A settled one stays as it is. What the run committed is read from
+    the commit the pinned record holds; without one, the check is not whole.
+    What a unit not merged yet changed is not in the working tree: it is read
+    off the unit's trees (:func:`_unmerged_changes`).
+    """
+    workspace, store = ctx.workspace, _store(ctx)
+    state = workspace.read_state()
+    recorded = state.get(stop_kinds.RECHECK)
+    found = stop_kinds.read_recheck(state)
+    trusted = not home_state.gate_problem(store, workspace.workflow, stop_kinds.RECHECK, recorded)
+    if trusted and (found is None or found.status != stop_kinds.RECHECK_PENDING):
+        return None
+    approved = state.get(approval_mod.STAGE)
+    if trusted and isinstance(recorded, dict):
+        approval = recorded.get("approval")
+    else:
+        approval = home_state.digest_of(approved) if approval_mod.delegated(approved) else None
+    changed = delegation.changed_since_head(workspace)
+    # A record the home did not pin could name any commit, so its own is not used.
+    head = recorded.get("head") if trusted and isinstance(recorded, dict) else None
+    committed = delegation.changed_since_head(workspace, str(head)) if ws.is_tree_id(head) else None
+    unmerged, trees, unread = _unmerged_changes(workspace)
+    problems = [] if changed is not None else ["git could not list the working tree's changes"]
+    if committed is None:
+        problems.append("what was committed since the run started could not be read")
+    if unread:
+        problems.append("the edits of %s are not merged and could not all be read" % ", ".join(unread))
+    unchecked = "; ".join(problems)
+    protected_set = protected.ProtectedSet.build(
+        workspace, ctx.loaded, stage_runner.repository_hooks(workspace.root)
+    )
+    paths = [*(changed or []), *(committed or []), *unmerged]
+    matched = delegation.match(paths, delegation.patterns(ctx.loaded), protected_set)
+    status = stop_kinds.recheck_status(matched, unchecked)
+    return recheck_value(approval, status, matched, trees, unchecked, head=head)
+
+
+def _unmerged_changes(workspace: ws.Workspace) -> Tuple[List[str], List[Tuple[str, str]], List[str]]:
+    """What the plan's units not merged yet changed: the paths, the trees read, and the units not read.
+
+    A finished unit's worktree is gone, and its edits are only in its result
+    tree, which ``implement`` merges later. A unit whose trees are missing or
+    unreadable, or whose worktree is still there, is not read; one that ran in
+    place with no result tree is, as its edits are in the working tree. One
+    that failed or was cancelled, with no result tree and no worktree, left
+    nothing to read.
+    """
+    paths: List[str] = []
+    trees: List[Tuple[str, str]] = []
+    unread: List[str] = []
+    entries = units_mod.records(units_mod.load_state(workspace), approval_mod.read_plan(workspace)[1])
+    for name, unit in sorted(entries.items()):
+        if unit.get("status") == units_mod.MERGED:
+            continue
+        base, result = unit.get("base_tree"), unit.get("result_tree")
+        if unit.get("in_place") and not result:
+            continue
+        kept = os.path.isdir(str(unit.get("worktree") or ""))
+        if not result and not kept and unit.get("status") in (units_mod.FAILED, units_mod.CANCELLED):
+            continue
+        read = False
+        if ws.is_tree_id(base) and ws.is_tree_id(result):
+            excludes = worktrees.excludes(workspace, [str(link) for link in (unit.get("links") or [])])
+            try:
+                paths += units_merge.changed_paths(workspace.root, str(base), str(result), excludes)
+                trees.append((str(base), str(result)))
+                read = True
+            except units_merge.MergeError:
+                pass
+        if not read or kept:
+            unread.append(name)
+    return paths, trees, unread
+
+
+def _recheck_lines(value: Mapping[str, Any]) -> List[str]:
+    """What ``design approve`` says it found over a re-check that was not settled."""
+    lines: List[str] = []
+    if value["matched"]:
+        lines.append("note: the delegated run left changes to files only a human may approve:")
+        lines += ["  %s" % plain("%s (%s)" % (item["path"], item["why"])) for item in value["matched"]]
+    if value["unchecked"]:
+        lines.append(
+            "note: what the delegated run changed could not be checked: %s" % plain(value["unchecked"])
+        )
+    return lines or ["note: the working tree has no change to a file only a human may approve"]
+
+
 def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
     """``design approve --note "<human's words>"``: record the human's yes to the plan as it is.
 
@@ -1089,6 +1249,10 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     record was never written: the later stages refuse, and this command run
     again writes both) or, with a pin that could not be written, nothing at
     all (exit 2, nothing recorded).
+
+    Over a delegated approval's re-check that was never settled, what the
+    working tree holds now is checked, printed and recorded; the approval
+    goes ahead whatever it finds, since the human decides.
     """
     cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
     if isinstance(cast, int):
@@ -1115,6 +1279,10 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
         except OSError as exc:
             raise home_state.HomeStateError(str(exc)) from exc
 
+    def pin_holds(entry: Any) -> bool:
+        return not home_state.gate_problem(store, workspace.workflow, approval_mod.STAGE, entry)
+
+    recheck = _recheck_over_approval(ctx)
     of_plan = approval_mod.findings_of_current_plan(workspace, plan_text)
     reviewed_this = of_plan is True
     of_current_plan = of_plan if open_findings else None
@@ -1138,6 +1306,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
                 "approved_set": approved.to_dict(),
                 "overrides_instruction": [mark.to_dict() for mark in marks],
             },
+            pin_holds=pin_holds,
         )
     except questions_mod.QuestionsOpen as exc:
         for line in questions_mod.approval_refusal_lines(exc.ids):
@@ -1156,7 +1325,17 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
         note,
         plan_sha256=digest or None,
         decisions_sha256=home_state.file_sha256(workspace.decisions_path) if has_decisions else None,
+        recheck=recheck,
     )
+    if recheck is not None:
+        for line in _recheck_lines(recheck):
+            err(line)
+        try:
+            write_recheck(ctx, recheck, settled=True)
+        except home_state.HomeStateError as exc:
+            err("the approval is recorded, but its re-check could not be pinned in the 2.0 home (%s)" % exc)
+            err("run `design approve` again")
+            return EXIT_FAILED
     plan_relative = workspace.relative(workspace.plan_path)
     if ctx.as_json:
         emit_json(dict(entry, workflow=workspace.workflow, casting=casting.cost_section(cast)))

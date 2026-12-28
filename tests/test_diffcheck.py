@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
-from typing import Any, Dict, cast
+from typing import Any, Dict
 from unittest import mock
 
 from helpers import mock_writing, run_cli
@@ -82,9 +82,6 @@ class TestApprovedSet(unittest.TestCase):
         again = diffcheck.from_dict(found.to_dict())
         self.assertEqual(again, found)
         self.assertIsNone(diffcheck.from_dict(None))
-
-    def test_after_pass_is_noop(self):
-        self.assertIsNone(diffcheck.after_pass(cast(Any, None), ["src/a.py"]))
 
     def test_one_token_reader_for_both(self):
         """F2: ``units.listed_files`` and the approved set read the same tokens; fenced ones are neither's."""
@@ -236,30 +233,6 @@ class ImplementChecks(ImplementCase):
             code, out, err, _ = self.implement()
         self.assertEqual(code, 0, out + err)
         self.assertEqual(captured.call_count, 2)
-
-    def test_after_pass_is_noop(self):
-        """T-I8: called once after a passing run; it changes nothing."""
-        self.approve_with_set(PLAN)
-        self.edits("implementer", files={"src/app.py": "x\n"})
-        with mock.patch.object(stages_build.diffcheck, "after_pass", wraps=diffcheck.after_pass) as hook:
-            code, out, err, _ = self.implement()
-        self.assertEqual(code, 0, out + err)
-        self.assertEqual(hook.call_count, 1)
-        self.assertEqual(list(hook.call_args[0][1]), ["src/app.py"])
-
-    def test_after_pass_runs_for_a_batch_too(self):
-        """F29: the units path calls the hook once its batch's check passed, with the batch's changes."""
-        self.approve_with_set(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
-        edits = {"alpha": {"files": {"src/app.py": "a\n"}}, "beta": {"files": {"src/b.py": "b = 2\n"}}}
-        with (
-            self.by_place("implementer", edits),
-            mock.patch.object(stages_build.diffcheck, "after_pass", wraps=diffcheck.after_pass) as hook,
-        ):
-            code, out, err, _ = self.implement()
-        self.assertEqual(code, 0, out + err)
-        self.assertGreaterEqual(hook.call_count, 1)
-        called = sorted({path for call in hook.call_args_list for path in call[0][1]})
-        self.assertEqual(called, ["src/app.py", "src/b.py"])
 
     def test_new_file_by_suffix_not_approved(self):
         """T-I9: ``config.py`` names no file at approval; ``x/config.py`` is ``outside-plan``."""

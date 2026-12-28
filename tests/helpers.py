@@ -70,8 +70,8 @@ ENV_KEYS = (
     "DEV_ORCHESTRA2_MOCK_NO_CONFLICTS",
     "DEV_ORCHESTRA2_NO_USER_PROVIDERS",
     "DEV_ORCHESTRA2_DELEGATED",
-    # `design.require_approval: auto` reads these; a suite run in CI would
-    # otherwise skip the approval every test that does not set them expects.
+    # What says nobody is watching: a suite run in CI would otherwise differ
+    # from one run by hand.
     "DEV_ORCHESTRA2_UNATTENDED",
     "DEV_ORCHESTRA_UNATTENDED",
     "CI",

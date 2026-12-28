@@ -28,7 +28,6 @@ from orchestra import ledger as ledger_mod
 from orchestra import presets as presets_mod
 
 DESIGN_DEFAULTS = {
-    "require_approval": "auto",
     "ask_questions": False,
     "max_question_rounds": 2,
     "resume": {"max_age_seconds": 3600, "max_context_tokens": None},
@@ -103,25 +102,26 @@ class TestDefaults(IsolatedCase):
             with self.subTest(value=value):
                 self.assertEqual(config_mod.design_review_mode(value), mode)
 
-    def test_the_approval_setting_is_filled_in_for_a_config_that_omits_it(self):
+    def test_the_design_settings_are_filled_in_for_a_config_that_omits_them(self):
         self.write(".dev-orchestra.yaml", "version: 1\n")
         self.assertEqual(config_mod.load(self.project).design_settings(), DESIGN_DEFAULTS)
 
-    def test_an_empty_approval_setting_means_the_default(self):
-        """`require_approval:` with no value parses as null; it must not turn the gate off."""
+    def test_an_empty_removed_approval_setting_is_no_problem(self):
+        """`require_approval:` with no value parses as null, which sets nothing."""
         self.write(".dev-orchestra.yaml", "version: 1\ndesign:\n  require_approval:\n")
         loaded = config_mod.load(self.project)
         self.assertEqual(config_mod.validate(loaded.data), [])
         self.assertEqual(loaded.design_settings(), DESIGN_DEFAULTS)
 
-    def test_the_approval_setting_must_be_a_boolean(self):
+    def test_the_removed_approval_setting_is_refused(self):
         data = config_mod.default_config()
-        data["design"]["require_approval"] = "yes"
-        self.assertIn(
-            "design.require_approval: must be true, false or auto, or null", config_mod.validate(data)
-        )
-        data["design"] = {"require_approval": "AUTO"}
-        self.assertEqual(config_mod.validate(data), [])
+        for value in (True, False, "auto"):
+            data["design"] = {"require_approval": value}
+            with self.subTest(value=value):
+                self.assertEqual(config_mod.validate(data), [config_trust.APPROVAL_REMOVED])
+        # Said once, not as an unknown key too.
+        layer = {"design": {"require_approval": True}}
+        self.assertEqual(config_mod.unknown_key_warnings(layer, layer), [])
         data["design"] = 3
         self.assertIn("design: must be a mapping", config_mod.validate(data))
 
@@ -148,13 +148,12 @@ class TestDefaults(IsolatedCase):
             loaded.design_settings()["resume"], {"max_age_seconds": 3600, "max_context_tokens": 50000}
         )
 
-    def test_the_approval_setting_alone_keeps_the_resume_defaults(self):
-        # The global file: approval is not taken from a project file.
+    def test_one_design_setting_alone_keeps_the_resume_defaults(self):
         config_mod.write_config_file(
-            config_mod.global_config_path(), {"version": 1, "design": {"require_approval": False}}
+            config_mod.global_config_path(), {"version": 1, "design": {"ask_questions": True}}
         )
         settings = config_mod.load(self.project).design_settings()
-        self.assertIs(settings["require_approval"], False)
+        self.assertIs(settings["ask_questions"], True)
         self.assertEqual(settings["resume"], DESIGN_DEFAULTS["resume"])
 
     def test_the_stale_notice_threshold_must_be_a_non_negative_integer(self):
@@ -1288,7 +1287,7 @@ class TestValidateOrder(IsolatedCase):
                 "review.context.surrounding: must be one of enclosing, none, or null",
                 "review.exclude[0]: must be a non-empty string (got '')",
                 "review.exclude[1]: must be a non-empty string (got 3)",
-                "design.require_approval: must be true, false or auto, or null",
+                config_trust.APPROVAL_REMOVED,
                 "design.ask_questions: must be true, false, auto or grill, or null",
                 "design.max_question_rounds: must be a positive integer or null",
                 "design.resume.max_age_seconds: must be a non-negative integer or null",

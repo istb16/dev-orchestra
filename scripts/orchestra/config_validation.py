@@ -9,6 +9,7 @@ import difflib
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
+from . import config_trust
 from . import optimization as opt_mod
 from . import roles as roles_mod
 from . import workspace as ws
@@ -172,7 +173,6 @@ _REVIEW_SCOPE_RULES = (
     _Rule("review.scope.exclude", _GLOB_LIST),
 )
 _DESIGN_RULES = (
-    _Rule("design.require_approval", _TRUE_FALSE_OR_AUTO),
     _Rule("design.ask_questions", _TRUE_FALSE_AUTO_OR_GRILL),
     _Rule("design.max_question_rounds", _POSITIVE),
 )
@@ -347,6 +347,8 @@ def _key_schema() -> Dict[str, Any]:
     # Old names are still read, so not unknown; rename_notes reports them.
     for old, _new in RENAMED_KEYS:
         set_path(schema, old, None)
+    # Removed (T8): ``validate`` and ``config_policy`` say so, not the unknown-key warning.
+    set_path(schema, config_trust.APPROVAL, None)
     schema["instructions"] = dict.fromkeys(INSTRUCTION_ROLES)
     # T4: read from the global file only (``stages_build``); a project file's is ignored.
     schema["fix"] = {"keep_rejected_content": None}
@@ -741,7 +743,8 @@ def _validate_review_context(context: Any) -> List[str]:
 def _validate_design(design: Any) -> List[str]:
     if not isinstance(design, dict):
         return ["design: must be a mapping"]
-    problems = _check(design, _DESIGN_RULES)
+    problems = [config_trust.APPROVAL_REMOVED] if design.get("require_approval") is not None else []
+    problems.extend(_check(design, _DESIGN_RULES))
     resume = design.get("resume")
     if resume is not None:
         if not isinstance(resume, dict):

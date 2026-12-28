@@ -17,6 +17,8 @@ reads as empty):
 * ``code_review.final_pass``, ``.unsettled``, ``.accepted``;
 * ``whole_change_owed``: ``stage_gate.whole_change_owed``, which the caller
   adds;
+* ``written``: whether the plan's code is in the working tree already
+  (``stage_gate.written``), for the proposal after ``design approve``;
 * ``interrupted``: the ``{command, args}`` a scope stop interrupted, for the
   proposal after ``stop clear`` (the ``issued_by`` of the ``next.json`` that
   carried exit 10);
@@ -167,7 +169,8 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
             return [entry("design")]
         return [entry("design approve", gate=True), entry("design")]
     if command == "design approve":
-        return [entry("implement")]
+        # Approved again over code already written: ``implement`` would run the writer a second time.
+        return [entry("test" if view.get("written") else "implement")]
     if command in ("implement", "fix"):
         return [entry("test")]
     if command == "test":

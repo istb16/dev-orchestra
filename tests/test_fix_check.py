@@ -667,7 +667,7 @@ class Unpinned(CheckCase):
         self.assertIn("the fix check needs the human (fix-check)", self.refused_untouched(10, "test"))
         # ``design`` is no stage the stop holds: it is refused for its own reason alone.
         said = self.refused_untouched(2, "design")
-        self.assertIn("since the plan was approved", said)
+        self.assertIn("implement is recorded for this workflow", said)
         self.assertNotIn("gate record edited", said)
         self.lift()
 

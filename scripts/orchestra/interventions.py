@@ -56,7 +56,7 @@ import json
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
-from . import home_state, next_steps, project_file, records
+from . import home_state, next_steps, project_file, records, stop_kinds
 from . import jobs as jobs_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
@@ -711,10 +711,23 @@ def approval_record(
     stop: Any = None,
     answer: Optional[Mapping[str, Any]] = None,
     deferral: Optional[Deferral] = None,
+    by: str = "human",
+    confirmed_by: str = "human",
+    gate_basis: Optional[str] = None,
+    approver: Optional[Mapping[str, Any]] = None,
+    approver_answer: Optional[Mapping[str, Any]] = None,
+    conditions: Optional[Sequence[Any]] = None,
+    fallback_reason: Optional[str] = None,
+    recheck: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """The ``approvals.jsonl`` line for ``gate`` (section 5), before its link.
 
     ``deferral`` is ``release_defer``'s alone; its fields are keys of the line.
+
+    ``by``, ``confirmed_by`` and ``gate_basis`` are the record's own: a
+    delegated approval's line says so in all three, with the ``approver``,
+    its whole answer and the ``conditions`` beside them and ``text`` None.
+    ``recheck`` is what a ``design approve`` found over a re-check.
 
     ``pin`` is the home digest of the gate's record in ``state.json`` for
     ``design_approve`` and ``accept``; null, with ``gate_basis`` saying so,
@@ -733,13 +746,13 @@ def approval_record(
         "ts": ws.utcnow(),
         "workflow": workspace.workflow,
         "gate": gate,
-        "by": "human",
-        "confirmed_by": "human",
+        "by": by,
+        "confirmed_by": confirmed_by,
         "note": text,
         "session_id": _session(),
         "turn": None,
         "turn_source": "not exposed",
-        "gate_basis": PINNED_BASIS if record_name is not None else UNPINNED_BASIS,
+        "gate_basis": gate_basis or (PINNED_BASIS if record_name is not None else UNPINNED_BASIS),
         "pin": pin,
         "plan_sha256": plan_sha256,
         "decisions_sha256": decisions_sha256,
@@ -747,12 +760,51 @@ def approval_record(
         "stop": records.redact_value(stop),
         "answer": dict(answer) if answer is not None else None,
         "approved_files": None,
-        "approver": None,
-        "conditions": None,
-        "fallback_reason": None,
-        "recheck": None,
+        "approver": dict(approver) if approver is not None else None,
+        "approver_answer": dict(approver_answer) if approver_answer is not None else None,
+        "conditions": list(conditions) if conditions is not None else None,
+        "fallback_reason": fallback_reason,
+        "recheck": dict(recheck) if recheck is not None else None,
         **(deferral._asdict() if deferral is not None else {}),
     }
+
+
+#: The ``gate_basis`` of a re-check's lines. Their ``gate`` is the record's own name
+#: (``stop_kinds.RECHECK``): not a human gate, so not one of :data:`GATE_RECORDS`.
+RECHECK_BASIS = "computed by the CLI"
+
+
+def recheck_record(
+    workspace: ws.Workspace, recheck: Mapping[str, Any], store: Optional[home_state.Store] = None
+) -> Dict[str, Any]:
+    """The ``approvals.jsonl`` line of a settled re-check of a delegated approval, before its link.
+
+    ``recheck`` is the ``state.json`` record as written, whose digest is the
+    ``pin``. Nobody confirmed it: the CLI computed it.
+    """
+    pin = None
+    if store is not None:
+        pin = home_state.gate_digests(store, workspace.workflow).get(stop_kinds.RECHECK)
+    return {
+        "schema": SCHEMA,
+        "ts": ws.utcnow(),
+        "workflow": workspace.workflow,
+        "gate": stop_kinds.RECHECK,
+        "by": "cli",
+        "confirmed_by": None,
+        "note": None,
+        "session_id": _session(),
+        "gate_basis": RECHECK_BASIS,
+        "pin": pin,
+        "recheck": records.redact_value(dict(recheck)),
+    }
+
+
+def record_recheck(ctx: Any, recheck: Mapping[str, Any]) -> Dict[str, Any]:
+    """Append the line of a settled re-check (:func:`recheck_record`), after its record was written."""
+    workspace = _workspace(ctx)
+    line = recheck_record(workspace, recheck, getattr(ctx, "store", None))
+    return _append(workspace, ws.APPROVALS_FILE, line)
 
 
 def record_approval(ctx: Any, gate: str, text: Optional[str], **fields: Any) -> Dict[str, Any]:

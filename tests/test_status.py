@@ -62,7 +62,7 @@ class TestStatus(CliCase):
         data = json.loads(out)
         self.assertEqual(data["design_review"]["iteration"], 1)
         self.assertIs(data["design_review"]["reviewed_current_plan"], True)
-        self.assertEqual(data["approval"]["require_approval"], "auto (read as true)")
+        self.assertNotIn("require_approval", data["approval"])
 
     def test_a_cast_that_does_not_load_is_said(self):
         self.start()

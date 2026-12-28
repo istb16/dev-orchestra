@@ -250,26 +250,6 @@ def design_review_mode(value: Any) -> str:
     return "on" if value else "off"
 
 
-def approval_mode(value: Any) -> str:
-    """``on``, ``off`` or ``auto`` for a ``design.require_approval`` value.
-
-    Null means the default, ``auto``. Anything else keeps the truth test the
-    readers applied before ``auto`` existed, as ``design_review_mode`` does.
-    """
-    if value is None:
-        return "auto"
-    if isinstance(value, str) and value.strip().lower() == "auto":
-        return "auto"
-    return "on" if value else "off"
-
-
-def approval_mode_shown(mode: str) -> str:
-    """How an ``approval_mode`` reads to the user, in ``config show`` and every note."""
-    return {"on": "required", "off": "not required"}.get(
-        mode, "auto (asks unless nobody is watching and the plan is low-risk)"
-    )
-
-
 #: The ``design.ask_questions`` modes, from the least to the most careful.
 ASK_QUESTIONS_MODES = ("off", "auto", "on", "grill")
 
@@ -698,14 +678,7 @@ def default_config() -> Dict[str, Any]:
             # or the code panel with `when` ignored where a file lists one.
             "design": {"enabled": "auto", "max_iterations": 2},
         },
-        # Implementation waits for the user's explicit approval of the plan.
-        # `auto` by default: it waits unless nobody is watching, the plan
-        # touches nothing high-risk and
-        # the design review left nothing above Low -- see approval_auto.py.
-        # `true` always waits, to catch a plan the user never saw; `false`
-        # never does, for pipelines where nobody could answer the question
-        # anyway. Top-level rather than under review.design: approval matters
-        # whether or not the panel reviewed the plan.
+        # Who approves a plan is `gates.level`'s to say, not this block's.
         #
         # ``resume`` bounds `run architect --resume`, which continues the
         # architect's last session to revise the plan. An hour is how long the
@@ -720,7 +693,6 @@ def default_config() -> Dict[str, Any]:
         # did before; `auto` asks when the orchestrator finds something worth
         # asking, `true` always runs one architect round first.
         "design": {
-            "require_approval": "auto",
             "ask_questions": False,
             "max_question_rounds": 2,
             "resume": {"max_age_seconds": 3600, "max_context_tokens": None},

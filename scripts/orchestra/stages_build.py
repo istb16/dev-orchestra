@@ -34,7 +34,9 @@ Every writing run's prompt is ``prompts.writing_prompt``'s, with the
 instructions ``start`` froze; a report without ``## Conflicts`` as its last
 heading is given one reminder run, then failed. ``implement``'s change set
 is checked against the approval's set (``diffcheck``): a change outside it
-is the scope stop ``outside-plan``.
+is the scope stop ``outside-plan``. Under a delegated approval, what
+``implement`` and ``fix`` changed is then held against the never-delegable
+paths (``delegation``, :class:`_Recheck`); a match exits 5 for the human.
 
 An in-place ``implement`` run, or a fixer run, that failed for want of a
 credential, a CLI or quota is handed to the seat's next allowed fallback
@@ -95,6 +97,7 @@ from . import (
     atomic_file,
     cast_points,
     changeset,
+    delegation,
     diffcheck,
     execution,
     fix_check,
@@ -137,7 +140,7 @@ from .stage_context import (
 )
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
-from .stages_design import detach_stage, stage_run_record
+from .stages_design import detach_stage, recheck_value, stage_run_record, write_recheck
 from .worker import STAGE_FLAG
 
 EXIT_OK = 0
@@ -519,7 +522,7 @@ def _decisions_text(ctx: Context, extra: str = "") -> str:
             parts.append(answers)
     approved = workspace.read_state().get(approval_mod.STAGE)
     note = approved.get("note") if isinstance(approved, dict) else None
-    if isinstance(note, str) and note.strip():
+    if isinstance(note, str) and note.strip() and not approval_mod.delegated(approved):
         parts.append("The human's note when approving the plan:\n\n%s" % note.strip())
     if extra.strip():
         parts.append(extra.strip("\n"))
@@ -801,6 +804,86 @@ def _summary_with_earlier(ctx: Context, event_stage: str, writing: _Writing) -> 
     return summary
 
 
+# --------------------------------------------------------------------------- the re-check
+
+
+class _Recheck:
+    """The re-check of a delegated approval on what one writing run really changed (T8 plan, 6).
+
+    :meth:`begin` before the run may touch the tree, then :meth:`restore`
+    when nothing ran, or :meth:`settle` on what it changed. Whatever ends the
+    process in between leaves the record pending, which holds the later
+    stages (``stage_gate.recheck_refusal``). Under a human's approval every
+    method does nothing.
+
+    What changed is read from git trees, so a file git ignores (an ignored
+    ``.env``, say) is not checked: it is in no diff and no commit, and
+    matching ignored files would stop nearly every run on its build output.
+    """
+
+    def __init__(self, ctx: Context, paths: Optional[protected_mod.ProtectedSet] = None) -> None:
+        state = ctx.workspace.read_state()
+        approved = state.get(approval_mod.STAGE)
+        self.ctx = ctx
+        self.needed = approval_mod.delegated(approved)
+        self.approval = home_state.digest_of(approved) if self.needed else None
+        self.before = state.get(stop_kinds.RECHECK)
+        #: The protected paths as they were before the run; built by :meth:`begin` when not given.
+        self.paths = paths
+
+    def begin(self) -> bool:
+        """Set the record pending; False, said, when it could not be: nothing may be written then."""
+        if not self.needed:
+            return True
+        root = self.ctx.workspace.root
+        if self.paths is None:
+            hooks = stage_runner.repository_hooks(root)
+            self.paths = protected_mod.ProtectedSet.build(self.ctx.workspace, self.ctx.loaded, hooks)
+        # What the run commits is read from here if it never comes back to be checked.
+        code, found, _ = ws.git(["rev-parse", "--verify", "-q", "HEAD"], root)
+        head = found.strip() if code == 0 else None
+        try:
+            write_recheck(self.ctx, recheck_value(self.approval, stop_kinds.RECHECK_PENDING, head=head))
+        except home_state.HomeStateError as exc:
+            err("the re-check of the delegated approval could not be pinned in the 2.0 home: %s" % exc)
+            return False
+        return True
+
+    def restore(self) -> None:
+        """Put the record back to what it was: no writer changed anything."""
+        if not self.needed:
+            return
+        try:
+            write_recheck(self.ctx, self.before)
+        except home_state.HomeStateError as exc:
+            err("warning: the re-check of the delegated approval stays pending: %s" % exc)
+
+    def settle(self, runs: Sequence[Tuple[Sequence[str], str, str]]) -> str:
+        """Settle on ``runs``, each (changed paths, base tree, result tree); what to show the human, or ""."""
+        if not self.needed or self.paths is None:
+            return ""
+        patterns = delegation.patterns(self.ctx.loaded)
+        found = [
+            (delegation.match(changed, patterns, self.paths), base, tree) for changed, base, tree in runs
+        ]
+        matched = list(dict.fromkeys(pair for pairs, _, _ in found for pair in pairs))
+        status = stop_kinds.recheck_status(matched)
+        trees = [(base, tree) for pairs, base, tree in found if base and tree and (pairs or not matched)]
+        value = recheck_value(self.approval, status, matched, trees)
+        try:
+            write_recheck(self.ctx, value, settled=True)
+        except home_state.HomeStateError as exc:
+            err("the re-check of the delegated approval could not be recorded and stays pending: %s" % exc)
+            value = dict(value, status=stop_kinds.RECHECK_PENDING)
+        shown = stop_kinds.read_recheck({stop_kinds.RECHECK: value})
+        return stage_gate.recheck_text(self.ctx.workspace, shown) if shown and shown.holds else ""
+
+
+def _say_recheck(text: str) -> int:
+    """Show the human what the re-check found; exit 5."""
+    return _refuse(stage_gate.Refusal(approval_mod.EXIT_APPROVAL_REQUIRED, text))
+
+
 # --------------------------------------------------------------------------- implement
 
 
@@ -808,7 +891,8 @@ def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, re
     """``implement [--unit NAME] [--continue] [--detach]``: run the implementer on the approved plan.
 
     Exit 0; 1 when a run failed; 2 refused; 3 a budget spent; 5 the plan not
-    approved; 7 merge conflicts; 10 a scope stop. See the module docstring.
+    approved, or the re-check of a delegated approval not passed; 7 merge
+    conflicts; 10 a scope stop. See the module docstring.
     """
     args = {"unit": unit or None, "continue": bool(resume)}
     cast = cast_and_gate(ctx, "implement", args)
@@ -898,6 +982,7 @@ def _implement_in_place(
         prompt = implementer_prompt(ctx, plan_text)
     except instructions.InstructionsError as exc:
         return _refuse_lines(["refusing to implement: %s" % exc])
+    carried_out = stage_gate.written_for(approval_mod.plan_digest(plan_text), workspace.read_state())
     spending = _Spending(ctx, "implementer")
     spent = spending.spend()
     if spent is not None:
@@ -922,15 +1007,19 @@ def _implement_in_place(
     def prepare(current: Dict[str, Any], runner: Provider) -> List[str]:
         return launch_problems(runner, "implementer", MODE_IMPLEMENT, workspace.root, _options(current))
 
+    recheck = _Recheck(ctx)
+    if not recheck.begin():
+        spending.give_back()
+        return EXIT_REFUSED
     try:
         writing = _run_writing(ctx, cast, "implement", "implementer", seat, provider, prompt, guard, prepare)
     except stage_runner.GuardError as exc:
         spending.give_back()
+        recheck.restore()
         return _refuse_lines(["not running the implementer: %s" % exc])
     found = writing.found
     if found.stop is not None:
         return _say_stop(found.stop)
-    diffcheck.after_pass(workspace, found.changed)
     ran = writing.ran
     summary = _summary_with_earlier(ctx, "implementer", writing)
     event = stage_runner.charge_writing(
@@ -943,6 +1032,7 @@ def _implement_in_place(
             "role": "implementer",
             "answered": bool(ran.ok),
             "in_place": True,
+            **carried_out,
             "base_tree": found.base_tree,
             "result_tree": found.result_tree or None,
             "changed": list(found.changed),
@@ -951,6 +1041,7 @@ def _implement_in_place(
         },
         cast=cast,
     )
+    held = recheck.settle([(found.changed, found.base_tree, found.result_tree)])
     if ctx.as_json:
         emit_json(dict(event, workflow=workspace.workflow))
     else:
@@ -961,6 +1052,9 @@ def _implement_in_place(
         err("the implementer failed: %s" % _run_text(summary))
         if ran.missing or writing.chain.blocked:
             err("the working tree is left as the implementer left it")
+    if held:
+        return _say_recheck(held)
+    if not ran.ok:
         return EXIT_FAILED
     if not ctx.as_json:
         out("next: test")
@@ -994,6 +1088,8 @@ class _UnitsRun:
         self.provider = provider
         self.plan_text = plan_text
         self.plan_sha = plan_sha
+        #: What each unit's event says it carried out (``stage_gate.written`` reads it).
+        self.carried_out = stage_gate.written_for(plan_sha, ctx.workspace.read_state())
         self.found = list(found)
         self.by_name = {u.name: u for u in found}
         self.settings = ctx.loaded.implementation_settings()
@@ -1033,6 +1129,9 @@ class _UnitsRun:
                 ]
             )
             code = self.batch(names) if names else EXIT_OK
+            if code == approval_mod.EXIT_APPROVAL_REQUIRED:
+                err("no unit of this batch is merged: `implement` merges the finished ones once approved")
+                return self.report(code)
             if code not in (EXIT_OK, EXIT_FAILED):
                 return code
             if self.held:
@@ -1141,7 +1240,11 @@ class _UnitsRun:
         return None, claims
 
     def batch(self, names: Sequence[str]) -> int:
-        """Run ``names`` as one batch of unit workers, check it, finish it; 0, 1, 2, 3 or 10."""
+        """Run ``names`` as one batch of unit workers, check it, finish it; 0, 1, 2, 3, 5 or 10.
+
+        5 when a delegated approval's re-check does not pass: every unit is
+        finished and charged, and none is merged.
+        """
         workspace, store = self.workspace, self.store
         code, claims = self.claim(names)
         if code is not None:
@@ -1165,6 +1268,12 @@ class _UnitsRun:
                     workspace, claimed.name, claimed.cwd, str(record["base_tree"]), links, hooks, paths
                 )
             )
+        recheck = _Recheck(self.ctx, paths)
+        if not recheck.begin():
+            self.spending.give_back()
+            for each in claims:
+                units_run.release(workspace, each.name, each.previous)
+            return EXIT_REFUSED
         batch = jobs_mod.new_job_id("batch")
         # Each unit's job id is made, and recorded in the home, before its job's files
         # exist: what every unit's guard leaves out of its workflow digest.
@@ -1202,6 +1311,8 @@ class _UnitsRun:
         late = [str(job.get("id")) for job in ended if job.get("waited_out")]
         if late:
             stage_runner.cancel_batch(workspace, store, batch)
+            if not any(claimed.in_place for claimed in claims):
+                recheck.restore()  # nothing of a worktree reaches the user's tree unmerged
             err(
                 "units did not end in time (jobs %s): they were cancelled, and nothing was merged"
                 % ", ".join(late)
@@ -1212,7 +1323,6 @@ class _UnitsRun:
         if stop is not None:
             self.ended_after_moves(moved, batch, "stopped")
             return _say_stop(stop)
-        diffcheck.after_pass(workspace, sorted({path for changed, _ in results.values() for path in changed}))
         failed = False
         outcomes = {c.name: home_state.read_unit_outcome(store, batch, c.name) or {} for c in claims}
         self.held = any(outcome.get("conflicts_missing") for outcome in outcomes.values())
@@ -1233,6 +1343,13 @@ class _UnitsRun:
                 continue
             finished = units_run.finish(workspace, claimed.name, ok)
             self.charge(claimed, batch, outcome, finished.status, changed, result_tree)
+        # Only now: approved again, the finished units are merged with no second run or charge.
+        if all(outcome.get("status") == "refused" for outcome in outcomes.values()):
+            recheck.restore()
+        else:
+            held = recheck.settle([(results[p.name][0], p.base_tree, results[p.name][1]) for p in places])
+            if held:
+                return _say_recheck(held)
         return EXIT_FAILED if failed else EXIT_OK
 
     def report_moves(self, batch: str, claims: Sequence[units_run.Claimed]) -> bool:
@@ -1343,6 +1460,7 @@ class _UnitsRun:
                 "unit": claimed.name,
                 "batch": batch,
                 "in_place": claimed.in_place,
+                **self.carried_out,
                 "unit_status": status,
                 "checks_skipped": bool(claimed.checks_skipped or self.settings.unit_tests == "after_merge"),
                 "result_tree": result_tree or None,
@@ -1519,9 +1637,10 @@ def fix(ctx: Context, detach: bool = False) -> int:
     """``fix [--detach]``: run the fixer on the accepted findings in ``fix-r<N>``, then bring the change back.
 
     Exit 0; 1 when the run or the apply failed; 2 refused; 3 the fixer's
-    budget spent; 7 the change conflicts with the main tree (the worktree is
-    kept, the brief written); 10 a scope stop (the worktree is kept), or a
-    fix check that needs the human (the fix stays applied).
+    budget spent; 5 the re-check of a delegated approval not passed (the fix
+    stays applied, its check owed); 7 the change conflicts with the main tree
+    (the worktree is kept, the brief written); 10 a scope stop (the worktree
+    is kept), or a fix check that needs the human (the fix stays applied).
     """
     cast = cast_and_gate(ctx, "fix")
     if isinstance(cast, int):
@@ -1669,11 +1788,23 @@ def fix(ctx: Context, detach: bool = False) -> int:
         found.base_tree,
         exceeded if found.rejected else "",
     )
+    recheck = _Recheck(ctx)
+    if not recheck.begin():
+        fields.update(answered=False, worktree_kept=tree)
+        stage_runner.charge_writing(
+            workspace, ctx.loaded, "review_fixer", summary, "failed", fields, cast=cast
+        )
+        err("nothing was applied; the fixer's worktree is kept: %s" % tree)
+        return EXIT_FAILED
+    applying = [(applied, found.base_tree, found.result_tree)]
     # Owed from here until a check settles it, whatever ends this process first.
     fix_check.owe(workspace, checking)
     try:
         code, conflicts = _apply_fix(ctx, name, found, links, rejected)
     except units_merge.NotPutBack as exc:
+        unapproved = recheck.settle(applying)
+        if unapproved:
+            _say_recheck(unapproved)
         fix_check.note(ctx, checking, fix_check.PARTIAL_APPLY)
         err("the fixer's worktree is kept as it is: %s" % tree)
         stop = stage_runner.record_scope_stop(
@@ -1682,6 +1813,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
         return _say_stop(stop)
     if code == EXIT_FAILED:
         # Every file written was put back (``units_merge.apply``): there is nothing to check.
+        recheck.restore()
         fix_check.clear_owed(workspace)
         fields.update(answered=False, worktree_kept=tree)
         stage_runner.charge_writing(
@@ -1697,8 +1829,11 @@ def fix(ctx: Context, detach: bool = False) -> int:
     event = stage_runner.charge_writing(
         workspace, ctx.loaded, "review_fixer", summary, "ok", fields, cast=cast
     )
+    unapproved = recheck.settle(applying)
     # The check before any output: what is printed below only depends on how it is asked for.
-    if conflicts:
+    if unapproved:
+        checked = None  # it stays owed: ``test`` makes it once the human approved
+    elif conflicts:
         checked = fix_check.note(ctx, checking, fix_check.CONFLICTS)
     else:
         checked = fix_check.run(ctx, cast, checking)
@@ -1717,6 +1852,9 @@ def fix(ctx: Context, detach: bool = False) -> int:
         err("resolve them with the brief %s, then run: test" % fields["brief"])
         err("the fixer's worktree is kept until then: %s" % tree)
         err("the fix check waits for them: that test runs it first")
+    if checked is None:
+        return _say_recheck(unapproved)
+    if conflicts:
         return EXIT_CONFLICTS
     code = _say_check(checked, quiet=ctx.as_json)
     if code == EXIT_OK and not ctx.as_json:

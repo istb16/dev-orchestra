@@ -177,6 +177,20 @@ authors can find it.
   main checkout exit 2 while a task's worktree is under a directory they watch,
   such as `.claude`, or elsewhere inside the main checkout where git does not
   ignore it.
+- **2.0 lets `gates.level` alone say who may approve a design, and prepares
+  delegated approval** (#468). `design.require_approval` is gone: in the global
+  config, any value but null is refused, at `start` too, and in a project's it
+  is ignored with a warning. Remove the line, and where it was `true` or
+  `auto` set `gates.level: B` (you approve every design); where it was
+  `false`, `gates.level: C` (the default), at which an approver may approve
+  once that exists. Nothing approves in your place yet: C still asks you, as B
+  does. What will keep such an approval safe is in: a list of files only you
+  may approve (logins, secrets, configuration, dependencies, CI and the
+  like), held against what `implement` and `fix` really changed, with exit 5
+  until you approve. `questions answer --delegate` now needs `--text`, the
+  words you left the question in. `design` is refused once `implement` has
+  run in the workflow, even if the plan was approved again since, and `design
+  approve` proposes `test` when the code is already written.
 - **2.0 records the model version and the effort each run ran on** (#506). An
   alias such as `opus` does not say which version answered, so a run's record
   now keeps `ran`, `{model, effort}`, as Claude or Codex reported it, beside

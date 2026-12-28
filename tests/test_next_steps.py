@@ -77,6 +77,7 @@ class TestTheTable(unittest.TestCase):
 
     def test_after_design_approve(self):
         self.assertEqual(propose(view(), issued("design approve", 0)), [entry("implement")])
+        self.assertEqual(propose(view(written=True), issued("design approve", 0)), [entry("test")])
 
     def test_any_exit_5(self):
         for command in ("implement", "test", "review"):
