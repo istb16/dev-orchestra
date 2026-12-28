@@ -201,7 +201,8 @@ def run_seat_falling_back(
         if execution_tree.interrupted():
             # It was ended, it did not fail: no run follows it.
             return SeatRun(current, result, found, chain, tuple(earlier))
-        action = chain.ran(found, fallback_mod.error_of(result.stderr, result.stdout, result.exit_code))
+        error = fallback_mod.error_of(result.stderr, result.stdout, result.exit_code)
+        action = chain.ran(found, error, ran_on=result.ran)
         if action in (fallback_mod.DONE, fallback_mod.FAIL, fallback_mod.BLOCKED_DIRTY):
             return SeatRun(current, result, found, chain, tuple(earlier))
         earlier.append((current, result))
@@ -344,6 +345,8 @@ def finish(
         "usage": usage,
         "cast_sha256": cast_mod.sha_of(cast),
     }
+    if result.ran is not None:
+        fields["ran"] = result.ran
     if not result.ok:
         lines = (result.stderr or result.stdout or "").strip().splitlines()
         fields["error"] = lines[-1] if lines else "exit code %s" % result.exit_code
@@ -432,6 +435,8 @@ def run_judge(
         **detail,
         **(answer._asdict() if answer is not None else {"error": error}),
     }
+    if result.ran is not None:
+        fields["ran"] = result.ran
     suspended = float(result.suspended or 0.0)
     charged = max(float(result.duration) - suspended, 0.0)
     status = "ok" if answer is not None else "failed"
@@ -1312,6 +1317,8 @@ def run_summary(seat: Dict[str, Any], result: Optional[RunResult]) -> Dict[str, 
         "invoked": bool(result.invoked) if result is not None else False,
         "usage": usage,
     }
+    if result is not None and result.ran is not None:
+        summary["ran"] = result.ran
     if result is not None and not result.ok:
         lines = (result.stderr or result.stdout or "").strip().splitlines()
         summary["error"] = lines[-1] if lines else "exit code %s" % result.exit_code

@@ -207,14 +207,20 @@ class Chain:
     def switched(self) -> bool:
         return self.index > 0
 
-    def ran(self, failure_class: str, error: str = "", clean: bool = False) -> str:
+    def ran(
+        self,
+        failure_class: str,
+        error: str = "",
+        clean: bool = False,
+        ran_on: Optional[Mapping[str, Any]] = None,
+    ) -> str:
         """Note a run on :attr:`seat` that failed as ``failure_class`` ("" when it did not); the next step.
 
         :data:`DONE`; :data:`RETRY` or :data:`REMIND` (the same seat again,
         the second with :func:`reminder`); :data:`SWITCH` (:attr:`seat` is
         the next fallback now, and :attr:`switches` ends with the hand-over);
         :data:`FAIL`, with :attr:`exhausted` set when a switch was due; or
-        :data:`BLOCKED_DIRTY`.
+        :data:`BLOCKED_DIRTY`. ``ran_on`` is the run's ``RunResult.ran``, kept with the attempt.
         """
         current = self.seat
         self.attempts.append(
@@ -224,6 +230,8 @@ class Chain:
                 "class": failure_class or "ok",
             }
         )
+        if ran_on is not None:
+            self.attempts[-1]["ran"] = dict(ran_on)
         if not failure_class:
             return DONE
         self.classes.append(failure_class)
@@ -405,7 +413,7 @@ class ReviewerFallbacks:
         chain = Chain(reviewer, self.allow)
 
         def step(run: Any) -> Optional[Tuple[Dict[str, Any], str]]:
-            action = chain.ran(str(run.failure_class or ""), str(run.error or ""))
+            action = chain.ran(str(run.failure_class or ""), str(run.error or ""), ran_on=run.ran_on)
             if action == SWITCH:
                 name = seat_name(self.cast, self.stage, reviewer)
                 with self._lock:

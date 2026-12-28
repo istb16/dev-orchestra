@@ -53,6 +53,7 @@ from . import (
     pipeline,
     records,
     review_tests,
+    run_models,
     scorecard_render,
     sweep_file,
 )
@@ -891,6 +892,7 @@ def build(
         "real_bugs": real_bugs(container, root),
         "perspectives": perspectives(every),
         "kept_rates": kept_rates(every, ctx.store),
+        "ran_on": run_models.build([run for member in every for run in runs_of(member)]),
         "overrides": {"cast_set": cast_overrides(every)},
         "chain": chain_section(every, found),
     }
@@ -1025,6 +1027,7 @@ def render(report: Dict[str, Any]) -> List[str]:
     if rates:
         lines.append("Findings kept, by perspective")
         lines.extend("  %s" % line for line in perspective_stats.table({"perspectives": rates}))
+    lines.extend(run_models.table(report["ran_on"]))
     changed = report["overrides"]["cast_set"]
     if changed["total"]:
         shown = ", ".join("%s %d" % (action, count) for action, count in changed["by_action"].items())

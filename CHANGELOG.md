@@ -177,9 +177,19 @@ authors can find it.
   main checkout exit 2 while a task's worktree is under a directory they watch,
   such as `.claude`, or elsewhere inside the main checkout where git does not
   ignore it.
+- **2.0 records the model version and the effort each run ran on** (#506). An
+  alias such as `opus` does not say which version answered, so a run's record
+  now keeps `ran`, `{model, effort}`, as Claude or Codex reported it, beside
+  the configured `model`. `report metrics` lists the runs, median cost and
+  median time per stage, model and effort (`ran_on` in `--json`).
 
 ### Fixed
 
+- **2.0's Codex implementer and fixer run on the model they are shown as**
+  (#506). With `recommended-coding` they dropped `config.toml`, its `model`
+  included, so the CLI picked its own while the records named the configured
+  one. That model is now passed with `-m`; with none configured, the CLI still
+  chooses.
 - **A unit's worktree no longer treats an environment directory git does not
   ignore as ignored.** With an empty CRLF line in an ignore file, `.venv`,
   `venv` and `node_modules` were always taken for ignored: they were left out

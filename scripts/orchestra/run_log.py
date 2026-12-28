@@ -30,11 +30,13 @@ def _cost(usage: Any) -> Optional[float]:
 def runs_of(member: Member) -> List[Dict[str, Any]]:
     """Each run of a seat the workflow's run log ended.
 
-    ``{workflow, stage, at, cost_usd, provider, model, perspective, status}``:
-    ``model`` is the display string the run recorded, ``perspective`` None
+    ``{workflow, stage, at, cost_usd, duration_seconds, provider, model, ran, perspective, status}``:
+    ``model`` is the display string the run recorded, ``ran`` the
+    model and effort its CLI reported (None when it did not), ``perspective`` None
     outside a reviewing stage. A reviewing stage's event holds a round: each
     reviewer that was ``invoked`` is a run. Any other run-end event is one run
-    when a CLI was invoked.
+    when a CLI was invoked. ``duration_seconds`` is None for a run made again
+    (``attempts``): what was recorded is every attempt's time, not this one's.
     """
     found: List[Dict[str, Any]] = []
     for event in member.state.get("events") or []:
@@ -54,6 +56,8 @@ def runs_of(member: Member) -> List[Dict[str, Any]]:
                     "cost_usd": _cost(run.get("usage")),
                     "provider": run.get("provider"),
                     "model": run.get("model"),
+                    "ran": run.get("ran") if isinstance(run.get("ran"), dict) else None,
+                    "duration_seconds": None if run.get("attempts") else run.get("duration_seconds"),
                     "perspective": perspective_of(run.get("id")) if stage in REVIEW_STAGES else None,
                     "status": run.get("status"),
                 }
