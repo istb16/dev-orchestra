@@ -388,7 +388,8 @@ def _design_gaps(
         return missing
     if approving:
         return [_gap("design_review", match, APPROVED_UNREVIEWED)]
-    iteration = int(stage_gate.design_view(ctx.workspace, state).data.get("iteration", 0) or 0)
+    view = stage_gate.design_view(ctx.workspace, state, level=ctx.loaded.gate_level())
+    iteration = int(view.data.get("iteration", 0) or 0)
     if iteration >= ctx.loaded.design_max_iterations():
         return [_gap("design_review", match, NO_ROUND_LEFT)]
     return []

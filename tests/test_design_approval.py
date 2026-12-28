@@ -56,7 +56,7 @@ class TestTheModule(IsolatedCase):
     def test_a_blank_plan_is_no_plan(self):
         ws.write_text(self.workspace.plan_path, "  \n")
         self.assertEqual(approval.read_plan(self.workspace), ("", ""))
-        self.assertEqual(approval.current(self.workspace, True)["state"], "no-plan")
+        self.assertEqual(approval.current(self.workspace, True, level="C")["state"], "no-plan")
 
     def test_the_record_and_its_event_are_written_together(self):
         ws.write_text(self.workspace.plan_path, PLAN)
@@ -71,7 +71,7 @@ class TestTheModule(IsolatedCase):
         ws.write_text(self.workspace.plan_path, PLAN)
         approval.record(self.workspace, approval.plan_digest(PLAN), [], None, None, True, note=NOTE)
         ws.write_text(self.workspace.plan_path, REVISED_PLAN)
-        info = approval.current(self.workspace, False)
+        info = approval.current(self.workspace, False, level="C")
         self.assertEqual(info["state"], "not-required")
         self.assertIs(info["matches_current_plan"], False)
         self.assertIs(info["reviewed_since_approval"], False)
@@ -79,14 +79,14 @@ class TestTheModule(IsolatedCase):
     def test_pending_then_approved_then_stale_when_the_plan_changes(self):
         """What 1.x's TestTheGate checked through `design approve` and `run implementer`."""
         ws.write_text(self.workspace.plan_path, PLAN)
-        info = approval.current(self.workspace, True)
+        info = approval.current(self.workspace, True, level="C")
         self.assertEqual((info["state"], info["pending"]), ("pending", True))
         self.approve()
-        info = approval.current(self.workspace, True)
+        info = approval.current(self.workspace, True, level="C")
         self.assertEqual((info["state"], info["pending"]), ("approved", False))
         self.assertIs(info["matches_current_plan"], True)
         ws.write_text(self.workspace.plan_path, REVISED_PLAN)
-        info = approval.current(self.workspace, True)
+        info = approval.current(self.workspace, True, level="C")
         self.assertEqual((info["state"], info["stale_reason"]), ("stale", "plan-changed"))
         self.assertTrue(info["pending"])
 
@@ -100,7 +100,8 @@ class TestTheModule(IsolatedCase):
         self.assertEqual(self.workspace.read_state(), before)
         # With the questions off, an open one is not enforced.
         self.approve(asking=False)
-        self.assertEqual(approval.current(self.workspace, True, asking=False)["state"], "approved")
+        info = approval.current(self.workspace, True, asking=False, level="C")
+        self.assertEqual(info["state"], "approved")
 
     def test_a_revised_answer_makes_it_stale_only_while_asking(self):
         ws.write_text(self.workspace.plan_path, PLAN)
@@ -108,11 +109,12 @@ class TestTheModule(IsolatedCase):
         questions_mod.record(self.workspace, questions, "architect")
         questions_mod.answer(self.workspace, ["Q1"], "option", option="A")
         self.approve()
-        self.assertEqual(approval.current(self.workspace, True)["state"], "approved")
+        self.assertEqual(approval.current(self.workspace, True, level="C")["state"], "approved")
         questions_mod.answer(self.workspace, ["Q1"], "option", option="B", revise=True)
-        info = approval.current(self.workspace, True)
+        info = approval.current(self.workspace, True, level="C")
         self.assertEqual((info["state"], info["stale_reason"]), ("stale", "decisions-changed"))
-        self.assertEqual(approval.current(self.workspace, True, asking=False)["state"], "approved")
+        info = approval.current(self.workspace, True, asking=False, level="C")
+        self.assertEqual(info["state"], "approved")
 
 
 class TestTheHumanRecord(IsolatedCase):

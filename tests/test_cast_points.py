@@ -816,7 +816,7 @@ class TestALockedCast(BuildPointsCase):
 
         def iteration() -> Any:
             state = self.workspace().read_state()
-            return stage_gate.design_view(self.workspace(), state).data.get("iteration")
+            return stage_gate.design_view(self.workspace(), state, level="C").data.get("iteration")
 
         before = iteration()
         self.refused_locked("design", "review")

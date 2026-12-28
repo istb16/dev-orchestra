@@ -61,6 +61,7 @@ from . import (
     stage_gate,
     stage_runner,
     stop_kinds,
+    units_merge,
     worktrees,
 )
 from . import acceptance as acceptance_mod
@@ -825,7 +826,7 @@ def design(ctx: Context, detach: bool = False) -> int:
         err("warning: the cast was not changed to fit the plan: %s" % exc)
     plan_text, digest = approval_mod.read_plan(workspace)
     state = workspace.read_state()
-    view = stage_gate.design_view(workspace, state, loaded.gate_level())
+    view = stage_gate.design_view(workspace, state, level=loaded.gate_level())
     final = stage_gate.design_final_pass(workspace, loaded, state, view)
     approved, marks = plan_checks(ctx, plan_text)
     if ctx.as_json:
@@ -1140,8 +1141,9 @@ def _recheck_over_approval(ctx: Context) -> Optional[Dict[str, Any]]:
     """The re-check ``design approve`` writes again, read off the working tree now; None for none to write.
 
     For one still pending, and for one whose record is not the one the home
-    pinned. A settled one stays as it is. Edits in unit worktrees are not in
-    the working tree, so they count as not checked.
+    pinned. A settled one stays as it is. What a unit not merged yet changed
+    is not in the working tree: it is read off the unit's trees
+    (:func:`_unmerged_changes`).
     """
     workspace, store = ctx.workspace, _store(ctx)
     state = workspace.read_state()
@@ -1156,27 +1158,49 @@ def _recheck_over_approval(ctx: Context) -> Optional[Dict[str, Any]]:
     else:
         approval = home_state.digest_of(approved) if approval_mod.delegated(approved) else None
     changed = delegation.changed_since_head(workspace)
-    units = units_mod.records(units_mod.load_state(workspace), approval_mod.read_plan(workspace)[1])
-    unmerged = [
-        name
-        for name, unit in units.items()
-        if unit.get("status") != units_mod.MERGED and os.path.isdir(str(unit.get("worktree") or ""))
-    ]
-    unchecked = ""
-    if changed is None:
-        unchecked = "git could not list the working tree's changes"
-    elif unmerged:
-        unchecked = "the edits of %s are still in unit worktrees" % ", ".join(sorted(unmerged))
+    unmerged, trees, unread = _unmerged_changes(workspace)
+    problems = [] if changed is not None else ["git could not list the working tree's changes"]
+    if unread:
+        problems.append("the edits of %s are not merged and could not all be read" % ", ".join(unread))
+    unchecked = "; ".join(problems)
     protected_set = protected.ProtectedSet.build(
         workspace, ctx.loaded, stage_runner.repository_hooks(workspace.root)
     )
-    matched = delegation.match(changed or [], delegation.patterns(ctx.loaded), protected_set)
-    status = stop_kinds.RECHECK_PASSED
-    if matched:
-        status = stop_kinds.RECHECK_FAILED
-    elif unchecked:
-        status = stop_kinds.RECHECK_PENDING
-    return recheck_value(approval, status, matched, unchecked=unchecked)
+    matched = delegation.match([*(changed or []), *unmerged], delegation.patterns(ctx.loaded), protected_set)
+    status = stop_kinds.recheck_status(matched, unchecked)
+    return recheck_value(approval, status, matched, trees, unchecked)
+
+
+def _unmerged_changes(workspace: ws.Workspace) -> Tuple[List[str], List[Tuple[str, str]], List[str]]:
+    """What the plan's units not merged yet changed: the paths, the trees read, and the units not read.
+
+    A finished unit's worktree is gone, and its edits are only in its result
+    tree, which ``implement`` merges later. A unit whose trees are missing or
+    unreadable, or whose worktree is still there, is not read; one that ran in
+    place with no result tree is, as its edits are in the working tree.
+    """
+    paths: List[str] = []
+    trees: List[Tuple[str, str]] = []
+    unread: List[str] = []
+    entries = units_mod.records(units_mod.load_state(workspace), approval_mod.read_plan(workspace)[1])
+    for name, unit in sorted(entries.items()):
+        if unit.get("status") == units_mod.MERGED:
+            continue
+        base, result = unit.get("base_tree"), unit.get("result_tree")
+        if unit.get("in_place") and not result:
+            continue
+        read = False
+        if ws.is_tree_id(base) and ws.is_tree_id(result):
+            excludes = worktrees.excludes(workspace, [str(link) for link in (unit.get("links") or [])])
+            try:
+                paths += units_merge.changed_paths(workspace.root, str(base), str(result), excludes)
+                trees.append((str(base), str(result)))
+                read = True
+            except units_merge.MergeError:
+                pass
+        if not read or os.path.isdir(str(unit.get("worktree") or "")):
+            unread.append(name)
+    return paths, trees, unread
 
 
 def _recheck_lines(value: Mapping[str, Any]) -> List[str]:
@@ -1184,7 +1208,7 @@ def _recheck_lines(value: Mapping[str, Any]) -> List[str]:
     lines: List[str] = []
     if value["matched"]:
         lines.append("note: the delegated run left changes to files only a human may approve:")
-        lines += ["  %s (%s)" % (plain(item["path"]), item["why"]) for item in value["matched"]]
+        lines += ["  %s" % plain("%s (%s)" % (item["path"], item["why"])) for item in value["matched"]]
     if value["unchecked"]:
         lines.append(
             "note: what the delegated run changed could not be checked: %s" % plain(value["unchecked"])

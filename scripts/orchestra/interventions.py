@@ -56,7 +56,7 @@ import json
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
-from . import home_state, next_steps, project_file, records
+from . import home_state, next_steps, project_file, records, stop_kinds
 from . import jobs as jobs_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
@@ -769,8 +769,8 @@ def approval_record(
     }
 
 
-#: The ``gate`` of a re-check's lines. Not a human gate, so not one of :data:`GATE_RECORDS`.
-RECHECK_LINE = "design_recheck"
+#: The ``gate_basis`` of a re-check's lines. Their ``gate`` is the record's own name
+#: (``stop_kinds.RECHECK``): not a human gate, so not one of :data:`GATE_RECORDS`.
 RECHECK_BASIS = "computed by the CLI"
 
 
@@ -782,12 +782,14 @@ def recheck_record(
     ``recheck`` is the ``state.json`` record as written, whose digest is the
     ``pin``. Nobody confirmed it: the CLI computed it.
     """
-    pin = home_state.gate_digests(store, workspace.workflow).get(RECHECK_LINE) if store is not None else None
+    pin = None
+    if store is not None:
+        pin = home_state.gate_digests(store, workspace.workflow).get(stop_kinds.RECHECK)
     return {
         "schema": SCHEMA,
         "ts": ws.utcnow(),
         "workflow": workspace.workflow,
-        "gate": RECHECK_LINE,
+        "gate": stop_kinds.RECHECK,
         "by": "cli",
         "confirmed_by": None,
         "note": None,

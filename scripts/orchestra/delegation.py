@@ -36,15 +36,22 @@ RISK_PATTERNS: Tuple[str, ...] = ("*role*", "*rbac*", "alembic/*", "*/alembic/*"
 #: Beside ``protected.is_secret``.
 SECRET_PATTERNS: Tuple[str, ...] = ("*.env", "*.env.*")
 
-#: The approval gate, the push guard and the adapters' flags.
+#: The approval gate (the modules that hold or enforce its pinned records included), the push guard
+#: and the adapters' flags.
 GATE_PATTERNS: Tuple[str, ...] = (
     "*approv*",
     "*delegat*",
+    "*recheck*",
     "*protected*",
     "*_gate*",
     "*gates*",
     "*diffcheck*",
+    "*changeset*",
     "*stage_runner*",
+    "*stages_design*",
+    "*stages_build*",
+    "*stop_kinds*",
+    "*home_state*",
     "*guard*",
     "*sandbox*",
     "*trust*",

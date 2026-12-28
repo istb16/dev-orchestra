@@ -6,13 +6,16 @@ writes one through ``approval.record``, as that command will.
 
 from __future__ import annotations
 
+import contextlib
+import inspect
 import json
 import os
 import unittest
-from typing import Any, Callable, ContextManager, Dict, List, Optional, Tuple
+from typing import Any, Callable, ContextManager, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
 from helpers import mock_writing, run_cli
+from test_commands import QUESTION
 from test_stages_build import NOTE, PLAN, ImplementCase, units_plan
 
 from orchestra import approval as approval_mod
@@ -23,6 +26,7 @@ from orchestra import (
     home_state,
     instructions,
     stage_context,
+    stage_gate,
     stage_runner,
     stages_build,
     stages_design,
@@ -30,6 +34,7 @@ from orchestra import (
     units_merge,
     units_run,
 )
+from orchestra import ledger as ledger_mod
 from orchestra import units as units_mod
 from orchestra import workspace as ws
 
@@ -130,6 +135,27 @@ class RecheckCase(ImplementCase):
         stages_design.write_recheck(self.context(), value)
         return value
 
+    @contextlib.contextmanager
+    def unpinnable(self, after: int = 0) -> Iterator[None]:
+        """The home refuses to pin the re-check, once it has pinned it ``after`` times."""
+        real = home_state.record_gate
+        pinned: List[str] = []
+
+        def record_gate(store: Any, workflow: str, name: str, value: Any) -> str:
+            if name == stop_kinds.RECHECK:
+                if len(pinned) >= after:
+                    raise OSError("read-only home")
+                pinned.append(name)
+            return real(store, workflow, name, value)
+
+        with mock.patch.object(home_state, "record_gate", record_gate):
+            yield
+
+    def spent(self) -> Tuple[Any, int]:
+        """The implementer attempts left, and the runs charged."""
+        book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
+        return book.remaining("implementer"), int(book.load().get("total_delegated_runs") or 0)
+
     def mirrored(self, gate: str) -> List[Dict[str, Any]]:
         lines = ws.read_jsonl(self.workspace().approvals_path)
         return [line for line in lines if line.get("gate") == gate]
@@ -228,8 +254,41 @@ class TestInPlace(RecheckCase):
         self.assertEqual(self.events("implementer")[-1]["status"], "failed")
         self.assert_recheck("failed", CONFIG)
 
+    def test_a_result_the_home_cannot_pin_stays_pending(self):
+        self.delegate()
+        self.edits("implementer", files={"src/app.py": "print('changed')\n"})
+        with self.unpinnable(after=1):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 5, out + err)
+        self.assertIn("stays pending", err)
+        self.assert_recheck("pending")
+        self.refused_untouched(5, "test")
+
 
 class TestBatch(RecheckCase):
+    def test_a_refused_unit_beside_one_that_ran(self):
+        """Only a batch with every unit refused changed nothing: the other unit's edits are still judged."""
+        self.delegate(TWO_UNITS)
+        real_guarded = stage_runner.guarded
+
+        def guarded(workspace: Any, store: Any, kind: str, cwd: str, *args: Any, **kwargs: Any) -> Any:
+            if kind == "unit" and "alpha" in os.path.basename(cwd):
+                raise stage_runner.GuardError("cannot guard")
+            return real_guarded(workspace, store, kind, cwd, *args, **kwargs)
+
+        with (
+            mock.patch.object(stage_runner, "guarded", guarded),
+            self.by_place("implementer", UNIT_EDITS),
+        ):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 5, out + err)
+        self.assert_recheck("failed", CONFIG)
+        self.assertEqual(self.statuses(), {"alpha": "failed", "beta": "succeeded"})
+        with mock_writing():
+            self.refused_untouched(5, "implement")
+        self.assertEqual(self.statuses(), {"alpha": "failed", "beta": "succeeded"})
+        self.assertEqual(self.text_of(CONFIG), "LIMIT = 1\n")
+
     def test_recheck_batch_not_merged(self):
         self.delegate(TWO_UNITS, designed=True)
         with self.by_place("implementer", UNIT_EDITS):
@@ -424,20 +483,18 @@ class TestEarlyExits(RecheckCase):
         self.assert_recheck("pending")
 
     def test_a_record_the_home_cannot_pin_runs_nothing(self):
-        self.delegate()
-        real = home_state.record_gate
-
-        def record_gate(store: Any, workflow: str, name: str, value: Any) -> str:
-            if name == stop_kinds.RECHECK:
-                raise OSError("read-only home")
-            return real(store, workflow, name, value)
-
-        with mock.patch.object(home_state, "record_gate", record_gate):
-            code, out, err, _ = self.implement()
-        self.assertEqual(code, 2, out + err)
-        self.assertIn("read-only home", err)
-        self.assertEqual(self.traced(), [])
-        self.assertIsNone(self.recheck())
+        for name, text in (("in place", PLAN), ("a batch", TWO_UNITS)):
+            with self.subTest(run=name):
+                self.delegate(text)
+                before = self.spent()
+                with self.unpinnable():
+                    code, out, err, _ = self.implement()
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("read-only home", err)
+                self.assertEqual(self.traced(), [])
+                self.assertIsNone(self.recheck())
+                self.assertEqual(self.spent(), before)
+                self.assertEqual((self.units(), self.worktree_dirs()), ({}, []))
 
 
 class TestFixes(RecheckCase):
@@ -482,6 +539,30 @@ class TestFixes(RecheckCase):
         self.assertEqual(code, 0, out + err)
         self.assert_recheck("passed")
         self.assertEqual(len(self.events("fix_check")), 1)
+
+    def test_a_result_the_home_cannot_pin_stays_pending(self):
+        self.code_report([dict(self.report_finding(), file="src/app.py")])
+        self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
+        with self.unpinnable(after=1):
+            code, out, err = self.fix()
+        self.assertEqual(code, 5, out + err)
+        self.assertIn("stays pending", err)
+        self.assert_recheck("pending")
+        self.assertEqual(self.events("fix_check"), [])
+        self.assertIsNotNone(fix_states.owed_check(self.state()))
+        self.refused_untouched(5, "test")
+
+    def test_a_record_the_home_cannot_pin_applies_nothing(self):
+        with self.unpinnable():
+            code, out, err = self.fix()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("nothing was applied", err)
+        self.assertEqual(self.text_of(CONFIG), "LIMIT = 1\n")
+        self.assertIsNone(self.recheck())
+        self.assertIsNone(fix_states.owed_check(self.state()))
+        event = self.events("review_fixer")[-1]
+        self.assertEqual(event["status"], "failed")
+        self.assertTrue(os.path.isdir(event["worktree_kept"]))
 
     def test_a_conflicting_fix_is_checked_too(self):
         edits = {"fix-r1": {"files": {CONFIG: "LIMIT = 2\n"}}}
@@ -577,12 +658,54 @@ class TestApproveOverARecheck(RecheckCase):
         self.assertIn("alpha", said)
         self.assert_recheck("pending")
 
+    def test_finished_units_not_merged_are_checked(self):
+        """Killed once the units are finished: their worktrees are gone, their edits only in their trees."""
+        self.delegate(TWO_UNITS, designed=True)
+        with (
+            self.by_place("implementer", UNIT_EDITS),
+            mock.patch.object(stages_build._Recheck, "settle", side_effect=RuntimeError("killed")),
+            self.assertRaises(RuntimeError),
+        ):
+            self.implement()
+        self.assertEqual(self.statuses(), {"alpha": "succeeded", "beta": "succeeded"})
+        self.assertEqual(self.worktree_dirs(), [])
+        self.assert_recheck("pending")
+        self.assertIn("%s (matches" % CONFIG, self.approved())
+        self.assert_recheck("failed", CONFIG)
+        for name, tree in (("missing", None), ("unreadable", "0" * 40)):
+            with self.subTest(result_tree=name):
+                units_mod.update(self.workspace(), "beta", {"result_tree": tree})
+                self.set_recheck("pending")
+                said = self.approved()
+                self.assertIn("could not be checked", said)
+                self.assertIn("beta", said)
+                self.assert_recheck("pending")
+
+    def test_a_recheck_the_home_cannot_pin_is_settled_by_approving_again(self):
+        self.delegate(designed=True)
+        self.set_recheck("pending")
+        with self.unpinnable():
+            code, out, err = run_cli("design", "approve", "--note", APPROVE_NOTE)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("run `design approve` again", err)
+        self.assertEqual(self.state()[approval_mod.STAGE]["note"], APPROVE_NOTE)
+        self.assert_recheck("pending")
+        self.approved()
+        self.assert_recheck("passed")
+
+    def test_a_pattern_cannot_write_to_the_terminal(self):
+        value = stages_design.recheck_value("a" * 64, "failed", [("src/app.py", "matches src/[a\x1b]pp.py")])
+        lines = stages_design._recheck_lines(value)
+        self.assertIn("  src/app.py (matches src/[a\\x1b]pp.py)", lines)
+
     def test_a_settled_recheck_is_left_as_it_is(self):
         self.failed_in_place(designed=True)
         before = self.recheck()
         self.approved()
         self.assertEqual(self.recheck(), before)
         self.assertEqual(len(self.mirrored("design_recheck")), 1)
+        counted = json.loads(self.ok("status", "--json")[0])["records"]["approvals"]
+        self.assertEqual(counted, 1, "the re-check's line is no approval")
         self.assertEqual(self.proposed(), ["test"])
         self.ok("test")
 
@@ -641,9 +764,49 @@ class TestApproveOverARecheck(RecheckCase):
             self.edits("implementer", files={"src/app.py": "print('changed')\n"})
             self.assertEqual(self.implement()[0], 0)
             after("test")
+        with self.subTest(after="a finished run, then a level change"):
+            self.delegate()
+            self.configure(gates={"level": "B"})
+            after("test")
+
+    def test_next_after_the_plan_changed_since_implement(self):
+        """The human's own approvals: code of an earlier plan is not this plan's."""
+        self.designed(PLAN)
+        self.approved()
+        self.assertEqual(self.implement()[0], 0)
+        self.approved()
+        self.assertEqual(self.proposed(), ["test"])
+        ws.write_text(self.workspace().plan_path, PLAN + "\nOne more step.\n")
+        self.ok("design", "review")
+        self.approved()
+        self.assertEqual(self.proposed(), ["implement"])
+        self.assertEqual(self.implement()[0], 0)
+        self.approved()
+        self.assertEqual(self.proposed(), ["test"])
+
+    def test_next_after_an_answer_changed_since_implement(self):
+        path = os.path.join(self.tmp, "blocks.md")
+        ws.write_text(path, QUESTION)
+        self.assertEqual(run_cli("questions", "record", "--file", path)[0], 6)
+        self.ok("questions", "answer", "Q1", "--option", "A")
+        self.designed(PLAN)
+        self.approved()
+        self.assertEqual(self.implement()[0], 0)
+        self.approved()
+        self.assertEqual(self.proposed(), ["test"])
+        self.ok("questions", "answer", "Q1", "--option", "B", "--revise")
+        self.ok("design", "review")
+        self.approved()
+        self.assertEqual(self.proposed(), ["implement"])
 
 
 class TestTheEntry(RecheckCase):
+    def test_every_reader_says_the_level(self):
+        """One left out would read a delegated approval in force as stale."""
+        for reader in (approval_mod.current, stage_gate.design_view):
+            with self.subTest(reader=reader.__name__):
+                self.assertIs(inspect.signature(reader).parameters["level"].default, inspect.Parameter.empty)
+
     def test_level_lowered_after_delegation(self):
         self.delegate()
         for level in ("A", "B"):

@@ -815,6 +815,10 @@ class _Recheck:
     process in between leaves the record pending, which holds the later
     stages (``stage_gate.recheck_refusal``). Under a human's approval every
     method does nothing.
+
+    What changed is read from git trees, so a file git ignores (an ignored
+    ``.env``, say) is not checked: it is in no diff and no commit, and
+    matching ignored files would stop nearly every run on its build output.
     """
 
     def __init__(self, ctx: Context, paths: Optional[protected_mod.ProtectedSet] = None) -> None:
@@ -860,7 +864,7 @@ class _Recheck:
             (delegation.match(changed, patterns, self.paths), base, tree) for changed, base, tree in runs
         ]
         matched = list(dict.fromkeys(pair for pairs, _, _ in found for pair in pairs))
-        status = stop_kinds.RECHECK_FAILED if matched else stop_kinds.RECHECK_PASSED
+        status = stop_kinds.recheck_status(matched)
         trees = [(base, tree) for pairs, base, tree in found if base and tree and (pairs or not matched)]
         value = recheck_value(self.approval, status, matched, trees)
         try:
@@ -975,6 +979,7 @@ def _implement_in_place(
         prompt = implementer_prompt(ctx, plan_text)
     except instructions.InstructionsError as exc:
         return _refuse_lines(["refusing to implement: %s" % exc])
+    carried_out = stage_gate.written_for(approval_mod.plan_digest(plan_text), workspace.read_state())
     spending = _Spending(ctx, "implementer")
     spent = spending.spend()
     if spent is not None:
@@ -1024,6 +1029,7 @@ def _implement_in_place(
             "role": "implementer",
             "answered": bool(ran.ok),
             "in_place": True,
+            **carried_out,
             "base_tree": found.base_tree,
             "result_tree": found.result_tree or None,
             "changed": list(found.changed),
@@ -1079,6 +1085,8 @@ class _UnitsRun:
         self.provider = provider
         self.plan_text = plan_text
         self.plan_sha = plan_sha
+        #: What each unit's event says it carried out (``stage_gate.written`` reads it).
+        self.carried_out = stage_gate.written_for(plan_sha, ctx.workspace.read_state())
         self.found = list(found)
         self.by_name = {u.name: u for u in found}
         self.settings = ctx.loaded.implementation_settings()
@@ -1449,6 +1457,7 @@ class _UnitsRun:
                 "unit": claimed.name,
                 "batch": batch,
                 "in_place": claimed.in_place,
+                **self.carried_out,
                 "unit_status": status,
                 "checks_skipped": bool(claimed.checks_skipped or self.settings.unit_tests == "after_merge"),
                 "result_tree": result_tree or None,

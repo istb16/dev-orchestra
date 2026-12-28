@@ -6,7 +6,7 @@ records a stop) both import these, so neither imports the other for them.
 
 from __future__ import annotations
 
-from typing import Any, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 #: The kinds ``changeset.classify`` finds in a change set, in the order it looks for them.
 CHANGESET_KINDS: Tuple[str, ...] = (
@@ -62,6 +62,16 @@ RECHECK = "design_recheck"
 RECHECK_PENDING = "pending"
 RECHECK_PASSED = "passed"
 RECHECK_FAILED = "failed"
+
+
+def recheck_status(matched: Sequence[Any], unchecked: str = "") -> str:
+    """The status of a re-check that found ``matched``, with ``unchecked`` saying what could not be read.
+
+    What could not be read is never a pass.
+    """
+    if matched:
+        return RECHECK_FAILED
+    return RECHECK_PENDING if unchecked else RECHECK_PASSED
 
 
 class Recheck(NamedTuple):

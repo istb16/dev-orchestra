@@ -205,7 +205,8 @@ def current(
     required: bool,
     asking: bool = True,
     state: Optional[Dict[str, Any]] = None,
-    level: Optional[str] = None,
+    *,
+    level: str,
 ) -> Dict[str, Any]:
     """The approval state `status` prints and `run implementer` gates on.
 
@@ -215,9 +216,9 @@ def current(
     ``questions.asking``: with ``design.ask_questions`` off the recorded
     answers are not enforced, so a revised one does not stale the approval.
     ``state`` is ``state.json`` as the caller read it (``None``: read it
-    here). ``level`` is the ``gates.level`` in force: a delegated approval
-    holds under :data:`DELEGATING_LEVEL` only, so a caller that does not say
-    the level finds one stale (``level-changed``). A human's holds at every level.
+    here). ``level`` is the ``gates.level`` in force, which every caller has
+    to say: a delegated approval holds under :data:`DELEGATING_LEVEL` only,
+    and is stale (``level-changed``) under any other. A human's holds at every level.
     """
     _, digest = read_plan(workspace)
     if state is None:

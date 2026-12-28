@@ -347,8 +347,8 @@ class _Design(NamedTuple):
     approval: Dict[str, Any]
 
 
-def _design(workspace: ws.Workspace, state: Dict[str, Any], level: Optional[str] = None) -> _Design:
-    """``level`` is the ``gates.level`` in force, for a caller that reads the approval's state."""
+def _design(workspace: ws.Workspace, state: Dict[str, Any], *, level: str) -> _Design:
+    """``level`` is the ``gates.level`` in force, which the approval's state depends on."""
     data = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
     if not isinstance(data, dict):
         data = {}
@@ -539,7 +539,7 @@ def design_round(
     workspace: ws.Workspace,
     state: Dict[str, Any],
     store: home_state.Store,
-    design: Optional[_Design] = None,
+    design: _Design,
 ) -> DesignRound:
     """The round ``design review`` would run, and the iteration its report is written with.
 
@@ -561,8 +561,7 @@ def design_round(
     it would have had, whatever the earlier report says. A provider outage
     must not cost a revision, and neither must a killed worker.
 
-    ``design`` is :func:`_design`'s view when the caller has read it (read
-    here otherwise). ``ReviewError`` with no plan.
+    ``design`` is :func:`_design`'s view. ``ReviewError`` with no plan.
     """
     scope = workspace.design_review()
     request = request_path(workspace)
@@ -570,8 +569,6 @@ def design_round(
         request = ""
     decisions = questions_mod.decisions_text(state)
     plan_text, request_text, digest = design_digest(scope, scope.plan_path, request, decisions)
-    if design is None:
-        design = _design(workspace, state)
     reported = approval_round(workspace, design.data).reported
     running = not reported and design_round_running(workspace, store)
     died = not reported and not running
@@ -638,7 +635,7 @@ def _design_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, 
     refusal = _questions_refusal(state, "refusing to run the architect")
     if refusal:
         return refusal
-    design = _design(workspace, state)
+    design = _design(workspace, state, level=loaded.gate_level())
     unsettled = _unsettled(design.data)
     if unsettled:
         return Refusal(
@@ -667,7 +664,7 @@ def _design_review(
     workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], store: home_state.Store
 ) -> Union[Refusal, DesignRound]:
     """The refusal, or the round the row let run -- which the handler then runs (:func:`evaluate`)."""
-    design = _design(workspace, state)
+    design = _design(workspace, state, level=loaded.gate_level())
     if not design.plan_text:
         return Refusal(EXIT_REFUSED, "no plan to review: run `design` first")
     try:
@@ -715,7 +712,7 @@ def _design_approve(
     refusal = human_gate_refusal(store, args.get("note"), env, asking=workspace)
     if refusal:
         return refusal
-    design = _design(workspace, state)
+    design = _design(workspace, state, level=loaded.gate_level())
     if not design.plan_text:
         return Refusal(EXIT_REFUSED, "no plan to approve: run `design` first")
     bound = approval_round(workspace, design.data)
@@ -781,11 +778,32 @@ def last_writer(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def written_for(plan_sha256: str, state: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields of an ``implementer`` event that say what it carried out: the plan, and the answers."""
+    return {
+        "plan_sha256": plan_sha256 or None,
+        "decisions_sha256": questions_mod.decisions_digest(state),
+    }
+
+
 def written(workspace: ws.Workspace, state: Dict[str, Any]) -> bool:
-    """Whether the plan's code is in the working tree: a writer ended ``ok``, and no unit is left to merge."""
-    if last_writer(state) is None:
-        return False
+    """Whether the code of this plan, under these answers, is in the working tree.
+
+    The latest ``ok`` implementer run carried out both (:func:`written_for`;
+    an event that does not say is of another plan), and no unit is left to merge.
+    """
     digest, found, problem = _plan_units(workspace)
+    ran = next(
+        (
+            event
+            for event in reversed(state.get("events") or [])
+            if isinstance(event, dict) and event.get("stage") == "implementer" and event.get("status") == "ok"
+        ),
+        None,
+    )
+    wanted = written_for(digest, state)
+    if ran is None or any(key not in ran or ran[key] != value for key, value in wanted.items()):
+        return False
     entries = units_mod.records(units_mod.load_state(workspace), digest)
     return not problem and all(units_mod.status_of(entries, u.name) == units_mod.MERGED for u in found)
 

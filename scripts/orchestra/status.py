@@ -124,7 +124,7 @@ def report(ctx: Context) -> Dict[str, Any]:
     workspace, loaded = ctx.workspace, ctx.loaded
     state = workspace.read_state()
     cast, cast_problem = _cast_section(ctx)
-    design = stage_gate.design_view(workspace, state, loaded.gate_level())
+    design = stage_gate.design_view(workspace, state, level=loaded.gate_level())
     final = stage_gate.design_final_pass(workspace, loaded, state, design)
     findings = [f for f in design.data.get("findings") or [] if isinstance(f, dict)]
     unsettled = [
@@ -332,9 +332,15 @@ def records_section(workspace: ws.Workspace) -> Dict[str, Any]:
         kind = line.get("kind")
         if isinstance(kind, str):
             counts[kind] = counts.get(kind, 0) + 1
+    # The human gates' lines only: a re-check's line is the CLI's own, and approves nothing.
+    approvals = [
+        line
+        for line in ws.read_jsonl(workspace.approvals_path)
+        if str(line.get("gate")) in interventions.GATE_RECORDS
+    ]
     section: Dict[str, Any] = {
         "interventions": {"total": sum(counts.values()), "by_kind": counts},
-        "approvals": len(ws.read_jsonl(workspace.approvals_path)),
+        "approvals": len(approvals),
         "verified": None,
         "broken": None,
         "unrecorded_edits": [],
@@ -438,7 +444,7 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
         return {"range": ranged}
     view = report(ctx)
     state = ctx.workspace.read_state()
-    design = stage_gate.design_view(ctx.workspace, state)
+    design = stage_gate.design_view(ctx.workspace, state, level=ctx.loaded.gate_level())
     accepted: List[str] = []
     if design.of_current_plan:
         accepted = [

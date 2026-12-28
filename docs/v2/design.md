@@ -377,8 +377,9 @@ When a condition fails, the failed conditions are named in the request to the hu
 
 - **Status.** It is `pending` from just before a writer may change the user's tree, or a batch of units starts, and `passed` or `failed` once what was changed has been matched. A run that never started puts it back as it was; a scope stop, a kill or a crash leaves it `pending`.
 - **What it holds.** While it is `pending` or `failed`, `implement`, `test`, `review`, `fix` and `accept` exit 5. In place, the edits stay; a batch of units is finished and charged, and none is merged; after a `fix`, its check stays owed.
-- **What ends it.** Only the human's `design approve`. The human sees the plan, the paths and the command that shows the diff, and either approves and goes on, or leaves it unapproved and starts a new run. Nothing is removed. Over a `pending` one, `design approve` matches what the working tree holds now, and says and records what it found, or that it could not be checked.
-- **Afterwards.** The human's entry keeps the delegated one under `replaces`. The next step is `test` when the plan's code is already in the tree, else `implement`, which merges finished units without a second run.
+- **What ends it.** Only the human's `design approve`. The human sees the plan, the paths and the command that shows the diff, and either approves and goes on, or leaves it unapproved and starts a new run. Nothing is removed. Over a `pending` one, `design approve` matches what the working tree holds now and what finished units not merged yet changed, and says and records what it found, or that it could not be checked.
+- **What it does not see.** Files git ignores. What was changed is read from git trees, so a writer that creates or edits an ignored `.env` or local settings file is not held. Such a file is in no diff and no commit, and matching ignored files would flag build output on nearly every run.
+- **Afterwards.** The human's entry keeps the delegated one under `replaces`. The next step is `test` when the code of this plan, under these answers, is already in the tree, else `implement`, which merges finished units without a second run.
 
 A delegated approval holds at level C only: with another `gates.level` it is stale (`level-changed`). At every level, `design` is refused once the workflow has run an implementer.
 
