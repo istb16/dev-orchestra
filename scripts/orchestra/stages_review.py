@@ -41,6 +41,7 @@ from . import cast as cast_mod
 from . import (
     cast_points,
     casting,
+    delegated_history,
     diffcheck,
     fix_check,
     handoffs,
@@ -642,12 +643,14 @@ def accept(
     replaced = (
         {"tree": previous.get("tree"), "accepted_at": previous.get("accepted_at")} if previous else None
     )
+    delegated = delegated_history.of_task(workspace, store)
     if ctx.as_json:
         emit_json(
             dict(
                 entry,
                 workflow=workspace.workflow,
                 replaced=replaced,
+                delegated_approvals=delegated,
                 casting=casting.cost_section(cast),
                 **extra,
             )
@@ -671,6 +674,8 @@ def accept(
                 view.tested, acceptance_mod.TESTED_SUBJECT, acceptance_mod.TESTED_UNKNOWN
             )
         )
+        for line in delegated_history.lines_of(delegated):
+            out(line)
         for line in casting.cost_lines(casting.cost_section(cast)):
             out(line)
         for line in lines:

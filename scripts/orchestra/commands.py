@@ -1,7 +1,8 @@
 """The 2.0 command line: the parser, the dispatch, and the exit codes every command shares.
 
 The design half: ``start``, ``status``, ``questions ask|record|answer|show``,
-``design``, ``design review``, ``design approve`` and ``triage --design``.
+``design``, ``design review``, ``design delegate``, ``design approve`` and
+``triage --design``.
 The code half: ``implement``, ``test``, ``review``, ``triage``, ``fix``,
 ``accept`` and ``stop clear``; ``cast set`` (``cast_cmd``) changes who runs
 them. What is merged already: ``review range``
@@ -41,7 +42,8 @@ The exit codes:
 - 2: refused -- the order, a gate, the cast, an argument; nothing was run;
 - 3: a budget or a round cap is spent: report to the human instead of retrying;
 - 4: ``jobs wait`` returned with a job still running past its deadline (``jobs.EXIT_STILL_RUNNING``);
-- 5: the plan is not approved (``approval.EXIT_APPROVAL_REQUIRED``);
+- 5: the plan is not approved, or ``design delegate`` leaves it to the human
+  (``approval.EXIT_APPROVAL_REQUIRED``);
 - 6: questions are waiting for the human's answers;
 - 7: merge conflicts, for the human to resolve (``units.EXIT_CONFLICTS``);
 - 9, ``release check`` only: a step of it fails, named on stderr and in ``--json``;
@@ -214,6 +216,8 @@ def build_parser() -> argparse.ArgumentParser:
     d_sub = design.add_subparsers(dest="design_command", metavar="ACTION")
     review = _sub(d_sub, "review", "one design round over the plan, by the cast's design-review seats")
     review.add_argument("--detach", action="store_true", help="run as a job")
+    delegate = _sub(d_sub, "delegate", "let the rules and the approver approve it; 5 when the human must")
+    delegate.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
     approve = _sub(d_sub, "approve", "record the human's yes to the plan, with their words")
     approve.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
 
@@ -716,6 +720,8 @@ def _handle(
             return EXIT_REFUSED
         if action == "review":
             return stages.design_review(ctx, args.detach)
+        if action == "delegate":
+            return stages.design_delegate(ctx, args.detach)
         return stages.design_approve(ctx, args.note)
     if args.scope or args.not_:
         err("--scope and --not are for code findings: not with triage --design")

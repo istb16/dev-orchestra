@@ -154,6 +154,7 @@ STATUS_KEYS = [
     "kept_fix_worktrees",
     "next",
     "records",
+    "delegated_approvals",
 ]
 
 NO_COVERAGE = {

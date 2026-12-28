@@ -47,10 +47,13 @@ def plan(files: Sequence[str], units: Sequence[Tuple[str, Sequence[str]]] = ()) 
 
 
 class CastingCase(CastCase):
-    def default(self, architect: Optional[Dict[str, str]] = OPUS) -> Dict[str, Any]:
-        """The default configuration's cast, its architect on ``architect`` (None: the default, fable)."""
+    def default(self, architect: Optional[Dict[str, str]] = OPUS, level: str = "B") -> Dict[str, Any]:
+        """The default configuration's cast, its architect on ``architect`` (None: the default, fable).
+
+        Under ``gates.level: B`` unless ``level`` says otherwise: C adds the approver's run to the price.
+        """
         self.fake_clis(claude=True, codex=True)  # what the default panels are fitted to
-        data: Dict[str, Any] = {"version": 2}
+        data: Dict[str, Any] = {"version": 2, "gates": {"level": level}}
         if architect is not None:
             data["architect"] = {"provider": "claude", "model": architect}
         config_mod.write_config_file(config_mod.global_config_path(), data, "global")
@@ -213,6 +216,12 @@ class TestCuts(CastingCase):
                 self.fit(cast, units=units)
                 self.assertEqual((cast["est_total"], cast["mandatory_est"]), (est_total, mandatory))
                 self.assertEqual(self.cuts(cast), ORDINARY_CUTS if units > 1 else [])
+
+    def test_the_approver_is_priced_at_the_level_that_has_one(self):
+        self.assertEqual(casting.price(self.default(), 1, {}), 12.90)
+        cast = self.default(level="C")
+        self.assertEqual(casting.price(cast, 1, {}), 13.00)
+        self.assertEqual(cast_mod.approver_seat(cast)["est_cost"], cost_estimate.OTHER_RUN_USD)
 
     def test_protected_seats_are_never_downgraded(self):
         reviewers = (("design_review", "correctness"), ("review", "correctness"), ("fix_check", None))

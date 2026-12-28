@@ -177,17 +177,25 @@ authors can find it.
   main checkout exit 2 while a task's worktree is under a directory they watch,
   such as `.claude`, or elsewhere inside the main checkout where git does not
   ignore it.
-- **2.0 lets `gates.level` alone say who may approve a design, and prepares
-  delegated approval** (#468). `design.require_approval` is gone: in the global
-  config, any value but null is refused, at `start` too, and in a project's it
-  is ignored with a warning. Remove the line, and where it was `true` or
-  `auto` set `gates.level: B` (you approve every design); where it was
-  `false`, `gates.level: C` (the default), at which an approver may approve
-  once that exists. Nothing approves in your place yet: C still asks you, as B
-  does. What will keep such an approval safe is in: a list of files only you
-  may approve (logins, secrets, configuration, dependencies, CI and the
-  like), held against what `implement` and `fix` really changed, with exit 5
-  until you approve. `questions answer --delegate` now needs `--text`, the
+- **2.0 can approve a small design in your place, and `gates.level` alone says
+  whether it may** (#468). At `gates.level: C`, the default, `design delegate`
+  approves a plan when every rule passes (a finished review with nothing above
+  Low open, no high-risk path, no overridden instruction) and one run of an
+  approver, a model that sees only the request, the decisions, the plan and
+  the findings, agrees. It can only say no: when a rule fails, or the approver
+  fails or doubts, `design approve` asks you as before and says why. `drive`
+  runs it, and stops with 13 after such an approval so that you hear its
+  reason and scores; `status` and `accept` show them too. Set `gates.level: B`
+  to approve every design yourself. A list of files only you may approve
+  (logins, secrets, configuration, dependencies, CI and the like) is held
+  against the plan, and again against what `implement` and `fix` really
+  changed, with exit 5 until you approve. `roles.approver` names the
+  approver's seat and `budgets.approver` (default 3) limits its runs, both
+  global only; a workflow started before this has no approver and asks you.
+  `design.require_approval` is gone: in the global config, any value but null
+  is refused, at `start` too, and in a project's it is ignored with a warning.
+  Remove the line, and where it was `true` or `auto` set `gates.level: B`;
+  where it was `false`, C. `questions answer --delegate` now needs `--text`, the
   words you left the question in. `design` is refused once `implement` has
   run in the workflow, even if the plan was approved again since, and `design
   approve` proposes `test` when the code is already written.

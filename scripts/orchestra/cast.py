@@ -61,7 +61,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import config_v2, home_state, pipeline, presets
+from . import approval, config_v2, home_state, pipeline, presets
 from . import roles as roles_mod
 from . import workspace as ws
 from .config import LoadedConfig
@@ -670,7 +670,8 @@ def resolve(
         cast.update(mandatory_est=None, infeasible_ack=None, over_ceiling=None, gaps=[], host=[])
         seated_vendors = {seat.provider for _, _, _, seat in pairs}
         judge = _judge_seat(loaded, view, probe, chosen.get("design"), seated_vendors, warnings)
-        bench: Dict[str, Any] = {"judge": judge}
+        approver = _approver_seat(loaded, view, probe, chosen.get("design"), seated_vendors, warnings)
+        bench: Dict[str, Any] = {"judge": judge, "approver": approver}
         for stage in table.perspectives:
             if stage in stages:
                 bench[stage] = _bench(view, probe, why, stage, stages[stage], allow, configured_vendors)
@@ -786,6 +787,95 @@ def judge_seat(cast: Mapping[str, Any]) -> Dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
+#: The role the approver of a delegated approval is launched as, and where a configuration seats it.
+APPROVER_ROLE = "approver"
+APPROVER_SOURCE = "roles.%s" % APPROVER_ROLE
+
+
+def _approver_seat(
+    loaded: LoadedConfig,
+    view: config_v2.SeatView,
+    probe: Probe,
+    architect: Optional[config_v2.Seat],
+    vendors: Set[str],
+    warnings: List[str],
+) -> Dict[str, Any]:
+    """The seat of the approver (``approver``), or ``{"refused": why}``, which refuses no ``start``.
+
+    The global configuration's ``roles.approver``; else its first seat on a
+    model other than the architect's, a design reviewer's before any other,
+    on a vendor of ``vendors``, the ones the cast already uses; else the
+    architect's own seat, marked ``same_as_architect``. A project file has no
+    say: it comes with the branch whose plan is approved. The 1.x block the
+    role derives from is not read, as the casting judge's is not.
+    """
+    if any(s.source == APPROVER_SOURCE and s.layer == "project" for s in view.of(APPROVER_ROLE)):
+        warnings.append("%s in the project file is ignored: set it in the global config" % APPROVER_SOURCE)
+    own = loaded.without_project()
+    if own is None:
+        return {"refused": "the global configuration cannot be read without the project's"}
+    alone = config_v2.seats(own)
+
+    def is_architects(seat: config_v2.Seat) -> bool:
+        return architect is not None and (seat.provider, dict(seat.model or {})) == (
+            architect.provider,
+            dict(architect.model or {}),
+        )
+
+    def entry(seat: config_v2.Seat) -> Dict[str, Any]:
+        # ``counted``: whether the estimate holds its run, which only this level makes.
+        counted = loaded.gate_level() == approval.DELEGATING_LEVEL
+        return dict(_seat_entry(seat, None), same_as_architect=is_architects(seat), counted=counted)
+
+    named = next((s for s in alone.of(APPROVER_ROLE) if s.source == APPROVER_SOURCE), None)
+    if named is not None:
+        if alone.is_refused(named):
+            label = "%s (%s): " % (named.role, named.source)
+            found = next((text[len(label) :] for text in alone.problems if text.startswith(label)), "")
+            return {"refused": found or "the configuration refuses it"}
+        why = unavailable_reason(named._replace(role=APPROVER_ROLE), probe)
+        return {"refused": why} if why else entry(named)
+    reviewers = alone.of("design_reviewer")
+    for seat in [*reviewers, *(s for s in alone.seats if s not in reviewers)]:
+        if seat.source.split(".", 1)[0] == "orchestrator" or seat.provider not in vendors:
+            continue
+        if is_architects(seat) or alone.is_refused(seat):
+            continue
+        if not unavailable_reason(seat._replace(role=APPROVER_ROLE), probe):
+            return entry(seat)
+    if architect is None:
+        return {"refused": "there is no architect seat to run it on"}
+    why = unavailable_reason(architect._replace(role=APPROVER_ROLE), probe)
+    return {"refused": why} if why else entry(architect)
+
+
+def lost_design_reviewers(own: LoadedConfig, loaded: LoadedConfig) -> List[str]:
+    """Where ``own``, the global configuration alone, seats each design reviewer ``loaded`` no longer has.
+
+    One moved to another provider, model, options or perspective is lost too;
+    one ``loaded`` only adds is not looked at. For ``delegation.bar``.
+    """
+
+    def key(seat: config_v2.Seat) -> Tuple[Any, ...]:
+        return (seat.provider, seat.model or {}, seat.options, seat.perspective)
+
+    left = [key(seat) for seat in config_v2.seats(loaded).of("design_reviewer")]
+    lost: List[str] = []
+    for seat in config_v2.seats(own).of("design_reviewer"):
+        if key(seat) in left:
+            left.remove(key(seat))
+        else:
+            lost.append(seat.source)
+    return lost
+
+
+def approver_seat(cast: Mapping[str, Any]) -> Dict[str, Any]:
+    """The bench's approver: a seat, ``{"refused": why}``, or ``{}`` for a cast older than it."""
+    bench = cast.get("bench")
+    found = bench.get(APPROVER_ROLE) if isinstance(bench, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
 def has_bench(cast: Mapping[str, Any]) -> bool:
     """Whether casting may change ``cast``: a task's, started since T6. Any other finishes as it is."""
     return kind_of(cast) == pipeline.TASK and isinstance(cast.get("bench"), dict)
@@ -800,9 +890,13 @@ def bench_seat(cast: Mapping[str, Any], stage: str, name: str) -> Dict[str, Any]
 
 
 def bench_refusals(cast: Mapping[str, Any]) -> List[str]:
-    """One line per perspective the bench could not seat, and for a judge it could not, for ``start``."""
-    judge = judge_seat(cast).get("refused")
-    return (["the casting judge does not run: %s" % judge] if judge else []) + [
+    """One line per perspective the bench could not seat, and for a judge or an approver it could not,
+    for ``start``."""
+    judge, approver = judge_seat(cast).get("refused"), approver_seat(cast).get("refused")
+    lines = ["the casting judge does not run: %s" % judge] if judge else []
+    if approver:
+        lines.append("the approver does not run, so every design is yours to approve: %s" % approver)
+    return lines + [
         "%s %s cannot be added: %s" % (stage, name, entry["refused"])
         for stage in CASTABLE
         for name in CASTABLE[stage]

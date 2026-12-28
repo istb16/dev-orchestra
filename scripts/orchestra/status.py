@@ -34,6 +34,7 @@ from . import approval as approval_mod
 from . import cast as cast_mod
 from . import (
     casting,
+    delegated_history,
     fix_check,
     handoffs,
     home_state,
@@ -382,7 +383,7 @@ def _fix_stop_cleared(state: Dict[str, Any]) -> bool:
 
 
 #: The exits whose proposal reads the workflow's state (``next_steps.propose``).
-_VIEW_EXITS = (0, 3, 6)
+_VIEW_EXITS = (0, 3, approval_mod.EXIT_APPROVAL_REQUIRED, 6)
 
 
 def _range_view(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
@@ -425,8 +426,9 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     :func:`report`, plus what only the proposal reads (so ``status --json``
     keeps its keys): ``design_review.accepted`` (the accepted findings of a
     round over the current plan, which a revision still owes),
-    ``whole_change_owed`` (``stage_gate.whole_change_owed``),
-    ``project_task`` (``project_store.own_task``), ``written``
+    ``whole_change_owed`` (``stage_gate.whole_change_owed``), ``delegation``
+    (``stage_gate.delegation_open``; after ``design delegate``'s exit 5, the
+    conditions that failed, alone), ``project_task`` (``project_store.own_task``), ``written``
     (``stage_gate.written``, after ``design approve`` only) and ``interrupted``.
     ``stop clear`` reads only ``interrupted`` and what it just cleared, so it
     asks git nothing; an exit whose row reads no state gets an empty view.
@@ -442,8 +444,13 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     ranged = _range_view(ctx.workspace)
     if ranged is not None:
         return {"range": ranged}
-    view = report(ctx)
     state = ctx.workspace.read_state()
+    if code == approval_mod.EXIT_APPROVAL_REQUIRED:
+        if command != "design delegate":
+            return {}
+        digest = approval_mod.read_plan(ctx.workspace)[1]
+        return {"delegation": {"offer": False, "failed": approval_mod.failed_conditions(state, digest)}}
+    view = report(ctx)
     design = stage_gate.design_view(ctx.workspace, state, level=ctx.loaded.gate_level())
     accepted: List[str] = []
     if design.of_current_plan:
@@ -458,6 +465,7 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
         and command in ("review", "triage")
         and stage_gate.whole_change_owed(ctx.workspace, ctx.loaded)
     )
+    view["delegation"] = {"offer": stage_gate.delegation_open(ctx.loaded, state, design.digest)}
     view["written"] = command == "design approve" and stage_gate.written(ctx.workspace, state)
     view["interrupted"] = interrupted(ctx.workspace)
     view["project_task"] = project_store.own_task(ctx.workspace, ctx.store) is not None
@@ -476,6 +484,8 @@ def status(ctx: Context) -> int:
         err("no workflow here to report on: run `start --request FILE` first")
         return EXIT_REFUSED
     data = report(ctx)
+    # Not in ``report``: every command's proposal builds that, and this reads every workflow of the task.
+    data["delegated_approvals"] = delegated_history.of_task(workspace, ctx.store)
     if ctx.as_json:
         emit_json(data)
         return EXIT_OK
@@ -534,6 +544,7 @@ def render(data: Dict[str, Any]) -> List[str]:
                 "" if counts else " (warning: it overrides nothing)",
             )
         )
+    lines.extend("  %s" % line for line in delegated_history.lines_of(data.get("delegated_approvals") or []))
     c = data["code_review"]
     if c["iteration"]:
         line = "code review: round %d of %d" % (c["iteration"], c["max_iterations"])

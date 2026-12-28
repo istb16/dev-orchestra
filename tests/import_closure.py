@@ -179,6 +179,9 @@ ADDED: Tuple[str, ...] = (
     "peers",
     # T8 PR 1: the paths no approver may approve, matched against a plan and a diff.
     "delegation",
+    # T8 PR 2: the approver's run, and every delegated approval of a task.
+    "approver",
+    "delegated_history",
     # #506: the runs by the model version and effort their CLI reported.
     "run_models",
 )

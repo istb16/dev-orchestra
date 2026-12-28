@@ -392,8 +392,8 @@ class TestResolution(CastCase):
         for stage, castable in cast_mod.CASTABLE.items():
             seated = {seat["name"] for seat in cast["stages"][stage]["perspectives"]}
             self.assertEqual(set(cast["bench"][stage]), set(castable) - seated)
-        # Beside them the casting judge's seat, on the architect's provider.
-        self.assertEqual(set(cast["bench"]), {"judge", *cast_mod.CASTABLE})
+        # Beside them the casting judge's seat, on the architect's provider, and the approver's.
+        self.assertEqual(set(cast["bench"]), {"judge", "approver", *cast_mod.CASTABLE})
         architect = cast["stages"]["design"]["perspectives"][0]
         self.assertEqual(cast_mod.judge_seat(cast)["provider"], architect["provider"])
 

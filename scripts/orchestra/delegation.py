@@ -1,4 +1,5 @@
-"""The never-delegable paths: what no approver may approve, and no delegated run may change (T8 plan, 1).
+"""What decides whether a design may be approved without the human: the never-delegable paths, and the
+bar (T8 plan, 1 and 2).
 
 :func:`match` is the one check: the plan's files before an approval is
 delegated, and the diff after a delegated one (``stages_build``), are both
@@ -15,6 +16,12 @@ What cannot be told is the human's to decide: :func:`plan_paths_problem`
 says why a file list is not one to judge, and :func:`changed_since_head` is
 None, never empty, when git cannot list the tree.
 
+:func:`bar` is the rules' part of the decision, conditions 1 to 6, computed
+from the records and the files as they are when it is called; ``design
+delegate`` calls it before the approver runs and again before it records.
+:func:`approver_condition` is the seventh: the approver's answer can only
+take an approval away.
+
 Nothing here writes.
 """
 
@@ -22,13 +29,42 @@ from __future__ import annotations
 
 import os
 import posixpath
-from typing import Iterable, List, Optional, Sequence, Tuple
+import re
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
-from . import casting, changeset, diffcheck, protected
+from . import approval as approval_mod
+from . import (
+    approver,
+    casting,
+    changeset,
+    diffcheck,
+    instructions,
+    protected,
+    review_plan,
+    stage_gate,
+    stage_runner,
+)
+from . import cast as cast_mod
 from . import optimization as opt_mod
+from . import questions as questions_mod
 from . import units as units_mod
 from . import workspace as ws
-from .config import LoadedConfig
+from .config import CODE_PANEL, DESIGN_PANEL, LoadedConfig, get_path
+from .review_common import SEVERITY_RANK, TRIAGE_STATUSES
+from .stage_context import Context
 
 #: Logins, permissions, the database and deployment, beside ``optimization.DEFAULT_HIGH_RISK_PATHS``.
 RISK_PATTERNS: Tuple[str, ...] = ("*role*", "*rbac*", "alembic/*", "*/alembic/*", "*deploy*")
@@ -151,31 +187,101 @@ def match(
     return matched
 
 
-def plan_files(plan: str, approved_set: Optional[diffcheck.ApprovedSet]) -> List[str]:
+#: The names of files that have no extension: a new one is a file, not a word of the explanation.
+_BARE_FILE_RE = re.compile(
+    r"(?:[A-Z][A-Za-z]*file|makefile|dockerfile|justfile|procfile|BUILD|WORKSPACE|CODEOWNERS|LICENSE)\Z"
+)
+#: Extensions a new file may bring in, beside those the repository's files have. ``drift_mod.check``
+#: has none of them: it is a name in the code or a setting.
+_FILE_EXTENSIONS = frozenset(
+    "bash bat c cc cfg cjs clj cmd conf cpp cs csproj css csv cts cxx dart db diff env erb ex exs fish fs "
+    "gemspec go gql gradle graphql groovy h hcl hpp hs htm html ini ipynb java jinja jinja2 js json json5 "
+    "jsonc jsonl jsx kt kts less lock log lua m markdown md mdx mjs mk ml mm mts patch php pl plist pm png "
+    "prisma properties proto ps1 psm1 py pyi pyx r rake rb rs rst sass scala scss sh sln sol sql sqlite svelte "
+    "svg swift tcl tex tf tfvars tmpl toml ts tsv tsx txt vb vim vue xml xsd yaml yml zig zsh".split()
+)
+_FILES_HEADING = "## Files to Modify"
+
+
+def prose_words(
+    plan: str,
+    known: Optional[Sequence[str]],
+    found_patterns: Sequence[str],
+    protected_set: changeset.Protected,
+) -> FrozenSet[str]:
+    """The backticked words under Files to Modify that are explanation, such as a function's name.
+
+    One is a word with no ``/`` and no file extension that names nothing in
+    the repository; ``module.function`` is one too, unless the list matches
+    it. A name that could be a new file still counts as one:
+    ``Dockerfile`` and its like, a dot file, a name the never-delegable list
+    or a unit names, and an entry of the list written without backticks. For
+    the bar alone; the approved set keeps them all (``diffcheck``).
+    """
+    if known is None:
+        return frozenset()
+    exact = {pattern.rstrip("*") for pattern in found_patterns if "/" not in pattern}
+    named = {units_mod.normalise(entry) for unit in casting.units_of(plan) for entry in unit.files}
+    named.update(review_plan.files_entries(review_plan.BACKTICK_RE.sub(" ", plan)))
+    paths = ["/" + path for path in known]
+    extensions = _FILE_EXTENSIONS | {posixpath.splitext(path)[1][1:].casefold() for path in known}
+
+    def is_prose(word: str) -> bool:
+        if "/" in word or word.startswith("."):
+            return False
+        # What follows the last dot, a call's brackets aside: ``cli.load(`` is no extension either.
+        _, dot, suffix = word.rstrip("()").rpartition(".")
+        if dot and (suffix.casefold() in extensions or match([word], found_patterns, protected_set)):
+            return False
+        if units_mod.is_glob(word) or not units_mod.safe_path(word):
+            return False
+        if word in named or word.casefold() in exact or _BARE_FILE_RE.match(word):
+            return False
+        if protected_set.reason(word):
+            return False
+        return not any(path.endswith("/" + word) or "/" + word + "/" in path for path in paths)
+
+    return frozenset(word for word in units_mod.listed_files(plan) if is_prose(word))
+
+
+def plan_files(
+    plan: str, approved_set: Optional[diffcheck.ApprovedSet], prose: Collection[str] = ()
+) -> List[str]:
     """Every file a plan says it changes: Files to Modify (fenced lines included), its units' files and
-    the resolved approved set. A path the plan only cites elsewhere is not one."""
+    the resolved approved set. A path the plan only cites elsewhere is not one, nor is a ``prose``
+    word (:func:`prose_words`)."""
     units = [entry for unit in casting.units_of(plan) for entry in unit.files]
     resolved = approved_set.paths.entries() if approved_set is not None else []
-    return list(dict.fromkeys(units_mod.normalise(p) for p in [*casting.plan_paths(plan), *units, *resolved]))
+    found = dict.fromkeys(units_mod.normalise(p) for p in [*casting.plan_paths(plan), *units, *resolved])
+    ignored = set(prose)
+    for word in prose:
+        # A list entry's name comes without its edge punctuation: ``parse(`` for `parse()`.
+        ignored.update(review_plan.files_entries("%s\n- `%s`" % (_FILES_HEADING, word)))
+    return [path for path in found if path not in ignored]
 
 
 def plan_paths_problem(
-    plan: str, approved_set: Optional[diffcheck.ApprovedSet], known: Optional[Sequence[str]]
+    plan: str,
+    approved_set: Optional[diffcheck.ApprovedSet],
+    known: Optional[Sequence[str]],
+    prose: Collection[str] = (),
 ) -> str:
     """Why the plan's file list cannot be judged by :func:`match`; "" when it can.
 
     ``known`` are the repository's files (``units.known_files``), None when
     git could not list them. A directory, a glob, an unresolved name or an
-    empty list could stand for any file.
+    empty list could stand for any file. ``prose`` words are no names.
     """
     if known is None:
         return "git could not list the repository's files"
-    if approved_set is None or approved_set.paths.empty():
+    if approved_set is None or not [path for path in approved_set.paths.entries() if path not in prose]:
         return "the plan lists no file"
-    if approved_set.problems:
-        return approved_set.problems[0]
+    ignored = {diffcheck.unresolved_problem(word) for word in prose}
+    problems = [problem for problem in approved_set.problems if problem not in ignored]
+    if problems:
+        return problems[0]
     files = set(known)
-    for entry in plan_files(plan, approved_set):
+    for entry in plan_files(plan, approved_set, prose):
         if entry in files:
             continue
         if units_mod.is_glob(entry):
@@ -210,3 +316,252 @@ def changed_since_head(workspace: ws.Workspace, base: str = "HEAD") -> Optional[
     own = container.rstrip("/") + "/" if container else ""
     kept = [path for path in dict.fromkeys(found) if not (own and path.startswith(own))]
     return None if any(path.endswith("/") for path in kept) else sorted(kept)
+
+
+# --------------------------------------------------------------------------- the bar
+
+
+class Condition(NamedTuple):
+    """One row of the bar: its name, whether it holds, and why not ("" when it does)."""
+
+    name: str
+    ok: bool
+    why: str = ""
+
+
+class Inputs(NamedTuple):
+    """What the rules judge, read once for all of them."""
+
+    ctx: Context
+    cast: Mapping[str, Any]
+    plan: str
+    plan_sha256: str
+    #: The consolidated design report.
+    data: Dict[str, Any]
+    state: Dict[str, Any]
+
+
+def request_text(workspace: ws.Workspace) -> str:
+    """The recorded request; ``ValueError`` when it is missing, blank or unreadable."""
+    text = ws.read_text_strict(stage_gate.request_path(workspace))
+    if not text or not text.strip():
+        raise ValueError("the recorded request cannot be read")
+    return text
+
+
+def design_report(workspace: ws.Workspace) -> Dict[str, Any]:
+    """The consolidated design report; ``ValueError`` when there is none to read."""
+    data = ws.read_json(workspace.design_review().consolidated_json_path, None)
+    if not isinstance(data, dict):
+        raise ValueError("the design review's report cannot be read")
+    return data
+
+
+def _panel_problem(loaded: LoadedConfig) -> str:
+    """How the project's configuration weakens the design review; "" when it does not.
+
+    A project file can come with the branch whose plan is under review. It
+    may add reviewers, and nothing else.
+    """
+    own = loaded.without_project()
+    if own is None:
+        return "the global configuration cannot be read without the project's"
+    lost = cast_mod.lost_design_reviewers(own, loaded)
+    if lost:
+        return "the project's configuration replaces or removes a design reviewer (%s)" % lost[0]
+    panel = [name.rsplit(".", 1)[1] for name in DESIGN_PANEL]
+    settings = [
+        {name: value for name, value in config.design_review_settings().items() if name not in panel}
+        for config in (own, loaded)
+    ]
+    if settings[0] != settings[1]:
+        return "the project's configuration changes review.design"
+    project = loaded.project_layer
+    told = [get_path(project, "instructions.%s" % role) for role in ("reviewers", "design_reviewers")]
+    for name in (*CODE_PANEL, *DESIGN_PANEL):
+        entries = get_path(project, name)
+        if isinstance(entries, list):
+            told += [entry.get("instructions") for entry in entries if isinstance(entry, dict)]
+    if any(value is not None for value in told):
+        return "the project's configuration gives the reviewers instructions"
+    return ""
+
+
+def _reviewed(given: Inputs) -> str:
+    workspace = given.ctx.workspace
+    bound = stage_gate.approval_round(workspace, given.data)
+    if not bound.round_id or bound.unreviewed or not bound.reported:
+        return "no finished design round reviewed this plan"
+    if approval_mod.findings_of_current_plan(workspace, given.plan, given.state) is not True:
+        return "the latest design round reviewed another plan"
+    statuses = stage_gate.round_statuses(given.data)
+    if not statuses:
+        return "the design report names no reviewer"
+    short = [str(status) for status in statuses if status != "ok"]
+    if short:
+        return "%d of %d reviewers did not finish (%s)" % (len(short), len(statuses), ", ".join(short))
+    return _panel_problem(given.ctx.loaded)
+
+
+def _findings(given: Inputs) -> str:
+    listed = given.data.get("findings")
+    if not isinstance(listed, list) or not all(isinstance(finding, dict) for finding in listed):
+        return "the design report's findings cannot be read"
+    for finding in listed:
+        name, status = finding.get("id") or "a finding", finding.get("triage")
+        if status not in TRIAGE_STATUSES:
+            return "%s has an unknown status" % name
+        if status in ("rejected", "duplicate"):
+            continue
+        severity = str(finding.get("severity") or "").strip().lower()
+        if severity not in SEVERITY_RANK:
+            return "%s has an unknown severity" % name
+        if SEVERITY_RANK[severity] < SEVERITY_RANK["low"]:
+            return "%s (%s) is open" % (name, severity)
+        reports = finding.get("merged_reports")
+        for report in (finding, *(reports if isinstance(reports, list) else ())):
+            if str(report.get("category") or "").strip().lower() == "decision":
+                return "%s asks for a decision" % name
+    return ""
+
+
+def _risk(given: Inputs) -> str:
+    loaded, cast = given.ctx.loaded, given.cast
+    texts = (
+        ("the request", casting.text_paths(request_text(given.ctx.workspace))),
+        ("the decisions", casting.text_paths(questions_mod.decisions_text(given.state))),
+        ("the plan", casting.plan_paths(given.plan)),
+    )
+    for what, paths in texts:
+        risky = casting.high_risk_matches(paths, loaded.casting_patterns())
+        if risky:
+            return "%s names a high-risk path: %s" % (what, risky[0])
+    post = casting.point_of(cast, casting.POST)
+    if post.get("plan_sha256") != given.plan_sha256:
+        return "the casting rules were not applied to this plan"
+    # A judge that failed, or said low, is no help: the rules decide without it.
+    if post.get("risk") not in (None, "low", "medium"):
+        return "the casting judge calls the plan's risk %s" % post.get("risk")
+    if casting.rule_matches(cast, casting.POST, casting.HIGH_RISK):
+        return "a high-risk rule fired on the plan"
+    return ""
+
+
+def _paths(given: Inputs) -> str:
+    workspace, loaded = given.ctx.workspace, given.ctx.loaded
+    protected_set = protected.ProtectedSet.build(
+        workspace, loaded, stage_runner.repository_hooks(workspace.root)
+    )
+    found_patterns = patterns(loaded)
+    known = units_mod.known_files(workspace.root)
+    approved_set = diffcheck.approved_set(given.plan, known)
+    prose = prose_words(given.plan, known, found_patterns, protected_set)
+    planned = match(plan_files(given.plan, approved_set, prose), found_patterns, protected_set)
+    if planned:
+        return "the plan changes %s, which only a human may approve (%s)" % planned[0]
+    problem = plan_paths_problem(given.plan, approved_set, known, prose)
+    if problem:
+        return problem
+    changed = changed_since_head(workspace)
+    if changed is None:
+        return "git could not list what is changed in the working tree"
+    touched = match(changed, found_patterns, protected_set)
+    if touched:
+        return "the working tree already changes %s, which only a human may approve (%s)" % touched[0]
+    return ""
+
+
+_OVERRIDE_RE = re.compile(r"overrides-instruction\s*:", re.IGNORECASE)
+_INSTRUCTION_KEY_RE = re.compile(r"(?<![\w/])instructions\.\w")
+
+
+def _decision_lines(plan: str) -> List[str]:
+    """The lines of every ``## Decisions`` section of the plan, fenced ones included."""
+    lines = plan.splitlines()
+    found: List[str] = []
+    while True:
+        span = units_mod.heading_span("\n".join(lines), 2, "Decisions")
+        if span is None:
+            return found
+        found += lines[span[0] + 1 : span[1]]
+        lines = lines[span[1] :]
+
+
+def _instructions(given: Inputs) -> str:
+    if _OVERRIDE_RE.search(given.plan):
+        return "the plan declares that it overrides an instruction"
+    frozen = ws.read_json(instructions.frozen_path(given.ctx.workspace), None)
+    if not isinstance(frozen, dict) or not isinstance(frozen.get("roles"), dict):
+        return "the instructions frozen at `start` cannot be read"
+    sources = [
+        *protected.PROTECTED_FILES,
+        *protected.frozen_sources(given.ctx.workspace),
+        *instructions.watched_paths(given.ctx.loaded),
+    ]
+    # A path ends in its base name, so the base name alone finds both.
+    names = dict.fromkeys(posixpath.basename(path).casefold() for path in sources)
+    for line in _decision_lines(given.plan):
+        folded = line.replace("\\", "/").casefold()
+        if _INSTRUCTION_KEY_RE.search(folded):
+            return "a decision of the plan names an `instructions.` setting"
+        for name in names:
+            if name and re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(name), folded):
+                return "a decision of the plan names the instruction file %s" % name
+    return ""
+
+
+def _redundancy(given: Inputs) -> str:
+    stages = given.cast.get("stages")
+    design = stages.get("design") if isinstance(stages, dict) else None
+    found = design.get("redundancy") if isinstance(design, dict) else None
+    count = found.get("n") if isinstance(found, dict) else None
+    if type(count) is not int or count < 1:
+        return "the cast does not say how many designs were made"
+    if count > 1 and not (found or {}).get("pick"):
+        return "the comparator chose none of the %d designs" % count
+    return ""
+
+
+#: Conditions 1 to 6, in the order they are shown.
+_RULES: Tuple[Tuple[str, Callable[[Inputs], str]], ...] = (
+    ("reviewed", _reviewed),
+    ("findings", _findings),
+    ("risk", _risk),
+    ("paths", _paths),
+    ("instructions", _instructions),
+    ("redundancy", _redundancy),
+)
+
+#: Condition 7.
+APPROVER = approval_mod.APPROVER_CONDITION
+
+
+def bar(ctx: Context, cast: Mapping[str, Any]) -> List[Condition]:
+    """Conditions 1 to 6 as the records and the files say now; every one of them, failed or not.
+
+    A condition that cannot be told fails: whatever a rule raises is its reason.
+    """
+    try:
+        plan, digest = approval_mod.read_plan(ctx.workspace)
+        if not plan:
+            raise ValueError("there is no plan")
+        given = Inputs(ctx, cast, plan, digest, design_report(ctx.workspace), ctx.workspace.read_state())
+    except Exception as exc:
+        return [Condition(name, False, "cannot be told: %s" % exc) for name, _ in _RULES]
+    rows: List[Condition] = []
+    for name, rule in _RULES:
+        try:
+            why = rule(given)
+        except Exception as exc:
+            why = "cannot be told: %s" % (str(exc) or type(exc).__name__)
+        rows.append(Condition(name, not why, why))
+    return rows
+
+
+def approver_condition(run: stage_runner.JudgeRun) -> Condition:
+    """Condition 7: the approver ran, answered as it must, and leaves nothing to the human."""
+    if run.answer is None:
+        error = run.error or "no reason given"
+        return Condition(APPROVER, False, "the approver gave no answer: %s" % error)
+    why = approver.refusal(run.answer)
+    return Condition(APPROVER, not why, why)

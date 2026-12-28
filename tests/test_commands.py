@@ -301,7 +301,8 @@ class TestTheHumanGate(DesignCase):
 
 
 class TestOnlyTheHandlerRecordsAnApproval(unittest.TestCase):
-    """T2-N1, statically: ``approval.record`` is called from ``stages_design.design_approve`` alone."""
+    """T2-N1, statically: ``approval.record`` is called from ``stages_design``'s two approvals alone: the
+    human's ``design_approve``, and ``design_delegate`` (T8)."""
 
     def callers(self) -> Set[Tuple[str, str]]:
         found: Set[Tuple[str, str]] = set()
@@ -338,8 +339,10 @@ class TestOnlyTheHandlerRecordsAnApproval(unittest.TestCase):
                         found.add((name[:-3], function.name))
         return found
 
-    def test_approval_record_has_one_caller(self):
-        self.assertEqual(self.callers(), {("stages_design", "design_approve")})
+    def test_approval_record_has_two_callers(self):
+        self.assertEqual(
+            self.callers(), {("stages_design", "design_approve"), ("stages_design", "design_delegate")}
+        )
 
 
 class TestDesignRefusals(DesignCase):

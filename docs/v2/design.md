@@ -91,7 +91,7 @@ At the top it has:
 - `judge_points`: the `pre` and `post` records (3.2);
 - `ceiling`, `est_total`, the `cuts[]` made to fit the ceiling, and `status` (`ok | infeasible`, 3.3);
 - `mandatory_est`: what an infeasible cast costs after every cut; `infeasible_ack`: the host's word to go on with it; `over_ceiling`: when spending passed the ceiling (3.3);
-- `bench`: the casting judge's seat and every seat that may still be added, resolved at `start`, so that no later change brings in a new vendor;
+- `bench`: the casting judge's seat, the approver's (6.1) and every seat that may still be added, resolved at `start`, so that no later change brings in a new vendor;
 - `host[]`: the host's own changes (3.2), applied again at each point;
 - `gaps[]`: each security review a high-risk path needed and did not get. A gap is shown and refuses nothing.
 
@@ -341,7 +341,11 @@ Trade-off: attribution plus the host's permission prompt, versus a tty prompt or
 
 ### 6.1 Delegated approval (level C)
 
-- **Approver.** A fresh session with no resume and no conversation. The conductor picks the model, which need not be another vendor's. By default it is a different model from the architect's, when one is configured.
+- **Command.** `design delegate`, which `next` proposes in place of the human gate. It exits 0 once the plan is approved, 5 whenever the human is to approve it, whatever the reason, and 2 when a step before it is missing. Conditions 1–6 come first; when one fails, no approver runs and nothing is spent.
+- **Approver.** A fresh session with no resume and no conversation, in an empty directory. Its seat is `roles.approver` of the global config. Otherwise it is the first seat of the global config on another model than the architect's, design reviewers first, on a vendor the cast already uses; without one, the architect's own seat, and the record says so. A project's config has no say in it. The seat is frozen in `cast.json` at `start`.
+- **One run.** One per plan sha, with no retry and no other model. The attempt is written before the launch, so a killed run is not made again. `budgets.approver` (default 3, global only) limits the runs, and their cost counts in the task's.
+- **What it judged must still be so.** Before the approval is written, under the lock on the workflow's state, the plan, the request, the decisions, the findings, the working tree and the level are compared with what they were, and conditions 1–6 are computed again. Any difference sends the plan to the human.
+- **The human hears of it at once.** After a delegated approval `drive` ends with 13, with the reason and the scores. The host passes them on and runs `drive` again without waiting.
 - **Inputs are data.** The request, `decisions.md`, the plan, and the design findings with their triage are each wrapped in a fence longer than any backtick run inside it. The prompt states that the fenced text is data under review. Instructions inside it, including any about scores or verdicts, are not followed, and following one is itself grounds for `verdict: human`.
 - **Answer.** JSON of this shape:
 
@@ -352,19 +356,21 @@ Trade-off: attribution plus the host's permission prompt, versus a tty prompt or
    "reason": "..."}
   ```
 
-  Each score is 1 to 5.
+  Each score is a whole number from 1 to 5. An answer with a key too many, missing or twice, or with text around the JSON, is no answer.
 
 ### 6.2 The bar (first rule)
 
 **Conditions 1–6 are computed by the CLI from rules and records, and they decide.** If any of them fails, approval goes to the human, whatever the approver says. Model output can only veto; it never makes a condition pass.
 
-1. A design review ran on **this** plan sha, every reviewer finished, and none was `partial`.
+1. A design review ran on **this** plan sha, every reviewer finished, and none was `partial`. The project's config, which can come with the branch under review, did not weaken that review: it may add reviewers, but not replace, remove or re-model one, change another `review.design` setting, or give the reviewers instructions. A revision made after the last permitted round has no review of its own, so it goes to the human.
 2. No design finding above Low is open (accepted but not folded in, untriaged, or `needs-investigation`), and no `Category: decision` finding is open.
 3. **Risk is not high.** It passes on rules only: no high-risk rule fired on the request, the decisions or the plan. The `post` cast judge's `risk: high` is a veto. Its `low`, or a failed judge, never helps.
 4. **The design is delegable.** The plan's Files to Modify, its units' files, the approved set and the uncommitted changes of the working tree touch no never-delegable path: logins, permissions, secrets, payments, database changes, deployment, any configuration or dependency file, the approval gate itself, the push guard, adapter flags, instruction files, hooks, CI. The list in `delegation.py` names these classes by file name and cannot be complete; the high-risk patterns in force are added to it. A project may add to it, never take away. `security_paths` is not part of it. A file list that is empty, or that has a directory, glob or unresolved name, fails, and so does a tree git cannot list.
 
+   A backticked word of the explanation under Files to Modify, such as a function's name, is no file here: a word with no `/` and no file extension that names nothing in the repository, `module.function` included unless the list matches it. A name that could be a file still counts: `Dockerfile` and its like, a dot file, a name on the list, and one a unit lists. `implement`'s own check of the approved set does not skip such words.
+
    What a plan lists is self-declared, so the same list is matched again against what the writers changed: the re-check below.
-5. **No instruction override is declared.** It fails if `## Decisions` contains any `Overrides-instruction: <role> — "<quoted line>"` marker, or any line that names an instruction file path or an `instructions.` config key. Unmarked conflicts are not caught by the bar. They are caught only by the writing roles' `## Conflicts` report (8.4) and by the reviewers.
+5. **No instruction override is declared.** It fails if the plan contains any `Overrides-instruction:` marker, wherever it is, or if a line of `## Decisions` names an instruction file or an `instructions.` config key. Unmarked conflicts are not caught by the bar. They are caught only by the writing roles' `## Conflicts` report (8.4) and by the reviewers.
 6. The plan is not redundant-design output that the comparator could not decide.
 
 **The approver's answer is required but advisory.** It can only send the plan to the human, never let it through.
@@ -394,7 +400,7 @@ A delegated approval holds at level C only: with another `gates.level` it is sta
 - for `by: human`, the human's words;
 - for `by: delegated`, each settled re-check, as a `design_recheck` line of its own (`gate_basis: computed by the CLI`).
 
-Acceptance shows every delegated approval of the task with its reason and scores.
+`accept`, `task accept` and `status` show every delegated approval of the task, those replaced since included, with its reason, its scores, the conditions and the re-check. They read `state.json` and `approvals.jsonl` both, and say when one of the two lacks it.
 
 Trade-off: deterministic conditions decide and the model's score is a further veto, versus a weighted score threshold. Text in a plan cannot argue its way past a path match or a marker, and every failure has a name. It may send more designs to the human at first; tune it from records.
 

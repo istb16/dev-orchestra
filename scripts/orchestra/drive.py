@@ -44,7 +44,9 @@ human look first (decision 7); otherwise the first entry by
 :data:`PRECEDENCE`. Arguments are held to :data:`ARGS`. Under ``gates.level:
 A`` a cast whose required seats do not fit the ceiling stops with 15 before
 any step, until the host answers with ``cast set``; ``next.json`` still
-proposes the ordinary step.
+proposes the ordinary step. After ``design delegate`` approved the plan the
+driver stops with 13 and the approver's reason and scores, so the human is
+told before ``implement``, which the next ``drive`` starts.
 
 **Lock and takeover.** A lock is live while its pid is alive and started
 when the lock says; where the start cannot be read (macOS), a live pid also
@@ -73,7 +75,7 @@ from . import protected as protected_mod
 from . import questions as questions_mod
 from . import units as units_mod
 from . import workspace as ws
-from .console import emit_json, err, out
+from .console import emit_json, err, out, plain
 
 SCHEMA = 1
 
@@ -116,9 +118,18 @@ INFEASIBLE_NOTE = (
     "`cast set --ceiling USD --reason TEXT`, or go on with `cast set --proceed --reason TEXT`; then `drive`"
 )
 
-#: The drivable commands, first wins.
+#: The step that approves in the human's place, and what the host is told once it did.
+DELEGATE = "design delegate"
+DELEGATED_NOTE = (
+    "the approver approved the design, not the human; %s -- pass this on to the human, then run drive "
+    "again at once"
+)
+
+#: The drivable commands, first wins. ``design delegate`` is before ``design review``: after the last
+#: permitted revision both are proposed, and another round would be over the cap.
 PRECEDENCE: Tuple[str, ...] = (
     "questions ask",
+    DELEGATE,
     "design review",
     "implement",
     "test",
@@ -314,7 +325,9 @@ def choose(
     for entry in allowed:
         command = str(entry.get("command") or "")
         if entry.get("gate") or command in GATES:
-            return stop(GATES.get(command, EXIT_HOST_STEP), "a human gate: %s" % command)
+            why = approval.failed_text(entry.get("failed"))
+            detail = "a human gate: %s%s" % (command, " (%s)" % why if why else "")
+            return stop(GATES.get(command, EXIT_HOST_STEP), plain(detail))
     for name in PRECEDENCE:
         if name not in commands:
             continue
@@ -792,10 +805,27 @@ class Driver:
                 if ended is not None and ended.exit == EXIT_SCOPE_STOP:
                     # A fix stop is said with its kind and its report; a scope stop as it was.
                     ended = fix_stop(self.workspace.read_state()) or ended
+                if picked.command == DELEGATE:
+                    ended = self._delegated(result.exit) or ended
                 if ended is not None:
                     return self._end(ended, seq)
         finally:
             self._beat.set()
+
+    def _delegated(self, code: Optional[int]) -> Optional[Stop]:
+        """The stop after ``design delegate``: an approval the human is told of before code is written
+        (13), or what sent the plan to them (5); None for any other exit."""
+        state = self.workspace.read_state()
+        if code == 0:
+            entry = state.get(approval.STAGE)
+            answer = entry.get("answer") if isinstance(entry, dict) and approval.delegated(entry) else None
+            return stop(EXIT_HOST_STEP, plain(DELEGATED_NOTE % approval.answer_line(answer)))
+        if code != EXIT_APPROVAL:
+            return None
+        why = approval.failed_text(approval.failed_conditions(state, approval.read_plan(self.workspace)[1]))
+        return stop(
+            EXIT_APPROVAL, plain("the human must approve the design (%s)" % (why or "no reason kept"))
+        )
 
     def _check(self) -> Optional[Stop]:
         """Before each step: a recorded stop (10), a lock that is no longer this driver's (13), and

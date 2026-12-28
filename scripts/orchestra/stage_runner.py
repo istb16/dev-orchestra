@@ -53,6 +53,7 @@ import hashlib
 import os
 import stat
 import sys
+from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import cast as cast_mod
@@ -367,12 +368,18 @@ def finish(
 
 
 class JudgeRun(NamedTuple):
-    """What :func:`run_judge` made of the casting judge's run: one of the two is set."""
+    """What :func:`run_judge` made of the run: one of ``answer`` and ``error`` is set."""
 
     #: What ``read`` returned, or None.
     answer: Any
     #: Why there is no answer, or "".
     error: str
+    #: The session the CLI reported, or "".
+    session_id: str = ""
+    #: The model as the CLI resolved it, or "".
+    model: str = ""
+    #: The usage the run reported; empty when it reported none.
+    usage: Mapping[str, Any] = MappingProxyType({})
 
 
 def run_judge(
@@ -387,18 +394,20 @@ def run_judge(
     read: Callable[[str], Any],
     *,
     cast: Mapping[str, Any],
+    role: str = cast_mod.JUDGE_ROLE,
+    event: str = pipeline.JUDGE_EVENT,
 ) -> JudgeRun:
-    """Run the casting judge once in ``cwd`` and record it: no retry, no other vendor.
+    """Run a judge once in ``cwd`` and record it: no retry, no other vendor.
 
-    ``read`` turns its reply into a NamedTuple, whose fields the event keeps,
-    or raises ``ValueError``: a reply nobody can read is a failed run. The
-    run is charged as a stage's is (:func:`finish`), under the
-    ``pipeline.JUDGE_EVENT`` account.
+    The casting judge, or the ``role`` named (the approver). ``read`` turns
+    its reply into a NamedTuple, whose fields the event keeps, or raises
+    ``ValueError``: a reply nobody can read is a failed run. The run is
+    charged as a stage's is (:func:`finish`), under the ``event`` account.
     """
-    row = roles_mod.role(cast_mod.JUDGE_ROLE)
+    row = roles_mod.role(role)
     name = str(seat.get("provider") or "")
-    token = _book(workspace, loaded).begin(pipeline.JUDGE_EVENT, dict(detail, provider=name), timeout)
-    marker = (pipeline.JUDGE_EVENT, workspace.workflow, workspace.root, workspace.container)
+    token = _book(workspace, loaded).begin(event, dict(detail, provider=name), timeout)
+    marker = (event, workspace.workflow, workspace.root, workspace.container)
     try:
         with home_state.holding_live(store, *marker):
             result = get_provider(name).run(
@@ -423,10 +432,11 @@ def run_judge(
         error = plain(fallback_mod.error_of(result.stderr, result.stdout, result.exit_code))
     usage = result.usage.to_dict() if result.usage is not None else {}
     if result.invoked:
-        _charge(workspace, loaded, pipeline.JUDGE_EVENT, usage, name)
+        _charge(workspace, loaded, event, usage, name)
+    model = result.resolved.display if result.resolved else ""
     fields: Dict[str, Any] = {
         "provider": name,
-        "model": result.resolved.display if result.resolved else "",
+        "model": model,
         "role": row.name,
         "duration_seconds": round(result.duration, 2),
         "invoked": result.invoked,
@@ -440,8 +450,8 @@ def run_judge(
     suspended = float(result.suspended or 0.0)
     charged = max(float(result.duration) - suspended, 0.0)
     status = "ok" if answer is not None else "failed"
-    _record(workspace, loaded, pipeline.JUDGE_EVENT, status, fields, token, charged, suspended)
-    return JudgeRun(answer, error)
+    _record(workspace, loaded, event, status, fields, token, charged, suspended)
+    return JudgeRun(answer, error, str(result.session_id or ""), model, usage)
 
 
 def finish_reviews(
