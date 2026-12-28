@@ -39,6 +39,10 @@ authors can find it.
 - **A revised plan takes the units judge's new step numbers** (#493). When
   only the numbers differed from the previous split, the previous section
   was written back with the old ones.
+- **A unit's worktree no longer treats an environment directory git does not
+  ignore as ignored** (#504). With an empty CRLF line in an ignore file,
+  `.venv`, `venv` and `node_modules` were always taken for ignored: they were
+  left out of the unit's tree and linked into its worktree.
 
 ## [1.6.0] - 2026-12-08
 
