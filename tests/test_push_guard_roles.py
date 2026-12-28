@@ -10,6 +10,7 @@ one; without it the clearance record is asked for (``test_clearance``).
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import unittest
 from typing import Any, Dict, List, Optional
@@ -644,6 +645,36 @@ class TestRunGuards(RoleCase):
         result = claude().run("prompt", base.MODE_IMPLEMENT, self.project, role="implementer")
         self.assert_refused(result, "no role clearance record for claude")
         self.assertEqual(executed.calls, [])
+
+    def test_a_clearance_recorded_without_effort_covers_a_run_with_one(self):
+        executed = _Execute(self, stdout="done")
+        for provider, model, passed in (
+            (claude(), "claude-opus-5-6", ["--effort", "max"]),
+            (codex(), "gpt-6-sol", ["-c", 'model_reasoning_effort="max"']),
+        ):
+            with self.subTest(provider=provider.name):
+                setattr(provider, "which", lambda: sys.executable)
+                entry = {
+                    "verdict": verified.VERDICT_PASS,
+                    "launch_spec": provider.role_launch("implementer", self.project).sha256(),
+                    "push_succeeded": False,
+                }
+                with verified.probing():
+                    verified.record_roles_clearance(
+                        provider.name,
+                        str(provider.version()[0]),
+                        sys.executable,
+                        {"implementer": entry},
+                        self.project,
+                    )
+                spec = {"version": "pinned", "id": model, "effort": "max"}
+                result = provider.run(
+                    "prompt", base.MODE_IMPLEMENT, self.project, model_spec=spec, role="implementer"
+                )
+                self.assertTrue(result.invoked, result.stderr)
+                command = executed.calls[-1]["command"]
+                at = command.index(model) + 1
+                self.assertEqual(command[at : at + 2], passed)
 
 
 # -- N17: the auth probe -----------------------------------------------------

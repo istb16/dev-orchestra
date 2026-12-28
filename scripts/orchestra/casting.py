@@ -406,7 +406,9 @@ def apply_host(cast: Dict[str, Any], ran: Collection[str]) -> None:
             seat["source"] = HOST
         elif entry.get("action") == MODEL:
             if host_model(cast, stage, seat) is not None:
-                seat["model"] = {"family": entry.get("family")}
+                # The host chose a family: the seat's effort stays, as its provider does.
+                effort = (seat.get("model") or {}).get("effort")
+                seat["model"] = {"family": entry.get("family"), **({"effort": effort} if effort else {})}
         elif entry.get("forced") or not seat.get("required"):
             seats = _seats(cast, stage)
             seats[:] = [other for other in seats if other is not seat]

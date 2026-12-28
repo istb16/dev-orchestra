@@ -156,6 +156,70 @@ class TestTheRolesBlock(V2Case):
         message = self.problems_of({"architect": {"provider": "claude", "model": {"version": "newest"}}})
         self.assertIn("roles.architect: model.version must be 'latest' or 'pinned'", message)
 
+    def test_effort_is_checked_and_reaches_the_seat(self):
+        for provider, said in (
+            ("claude", "roles.architect: model.effort 'huge' is not a level the claude provider takes"),
+            ("agy", "roles.architect: model.effort 'huge' cannot be set: the agy provider takes none"),
+        ):
+            with self.subTest(provider=provider):
+                entry = {"provider": provider, "model": {"family": "default", "effort": "huge"}}
+                self.assertIn(said, self.problems_of({"architect": entry}))
+        model = {"family": "opus", "effort": "high"}
+        self.write_global(
+            {
+                "version": 2,
+                "roles": {"architect": {"provider": "claude", "model": model}},
+                "reviewers": [{"id": "c1", "provider": "claude", "model": model}],
+            }
+        )
+        view = config_v2.seats(self.load())
+        self.assertEqual(view.of("architect")[0].model, model)
+        self.assertEqual(view.of("code_reviewer")[0].model, model)
+
+    def test_a_project_can_leave_the_global_effort_behind(self):
+        """In a 1.x block and in ``roles.<name>``: by moving the role to another provider."""
+        high = {"family": "opus", "effort": "high"}
+        for layered in (lambda entry: {"architect": entry}, lambda entry: {"roles": {"architect": entry}}):
+            self.write_global({"version": 2, **layered({"provider": "claude", "model": high})})
+            for entry, effort in (
+                ({"provider": "agy", "model": {"family": "default"}}, None),
+                ({"provider": "agy"}, None),
+                ({"provider": "codex", "model": {"family": "sol"}}, None),
+                ({"provider": "codex", "model": {"family": "sol", "effort": "low"}}, "low"),
+                ({"model": {"effort": None}}, "high"),
+                ({"provider": "claude", "model": {"family": "fable"}}, "high"),
+                ({"model": {"family": "fable"}}, "high"),
+                ({"provider": None, "model": None}, "high"),
+            ):
+                with self.subTest(source=list(layered(entry)), **entry):
+                    self.write_project({"version": 2, **layered(entry)})
+                    loaded = self.load(validate=False)
+                    found = [p for p in config_mod.validate_loaded(loaded) if "effort" in p]
+                    self.assertEqual(found, [])
+                    (seat,) = config_v2.seats(loaded).of("architect")
+                    self.assertEqual((seat.model or {}).get("effort"), effort)
+                    self.assertEqual(
+                        loaded.global_layer, {"version": 2, **layered({"provider": "claude", "model": high})}
+                    )
+
+    def test_a_tier_moved_to_another_provider_leaves_the_effort_behind(self):
+        """Whether the tier or its role is moved, and whether or not the global tier names a provider."""
+        high = {"model": {"family": "opus", "effort": "high"}}
+        to_codex = {"provider": "codex", "model": {"family": "sol"}}
+        for tier in (high, {"provider": "claude", **high}):
+            self.write_global({"architect": {"provider": "claude", "model_tiers": {"deep": tier}}})
+            for project, effort in (
+                ({"model_tiers": {"deep": to_codex}}, None),
+                ({"model_tiers": {"deep": {**to_codex, "model": {"effort": "low"}}}}, "low"),
+                ({"model_tiers": {"deep": {"model": {"family": "fable"}}}}, "high"),
+                (to_codex, "high" if "provider" in tier else None),
+                ({**to_codex, "model_tiers": {"deep": to_codex}}, None),
+            ):
+                with self.subTest(tier=tier, project=project):
+                    self.write_project({"architect": project})
+                    model = self.load(validate=False).role("architect", "deep")["model"]
+                    self.assertEqual(model.get("effort"), effort)
+
     def test_a_block_that_is_not_a_mapping(self):
         self.assertIn(
             "roles: must be a mapping of role to {provider, model}", self.problems_of(["architect"])

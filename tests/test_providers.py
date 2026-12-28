@@ -14,7 +14,7 @@ import textwrap
 import threading
 import time
 import unittest
-from typing import Any, ClassVar, Dict, NoReturn, Optional
+from typing import Any, ClassVar, Dict, NoReturn, Optional, Tuple
 from unittest import mock
 
 from helpers import (
@@ -1119,6 +1119,28 @@ class TestClaudeResume(IsolatedCase):
         for flag in ("--permission-mode", "--tools", "--strict-mcp-config", "--restricted"):
             self.assertEqual(resumed.index(flag), fresh.index(flag))
 
+    def test_an_effort_follows_the_model_in_every_run(self):
+        plain = self.provider.resolve_model({"family": "opus", "effort": None})
+        set_ = self.provider.resolve_model({"family": "opus", "effort": "high"})
+        self.assertNotIn("effort", plain.to_dict())
+        self.assertEqual(set_.to_dict(), dict(plain.to_dict(), effort="high"))
+        cases: Tuple[Tuple[str, Dict[str, Any]], ...] = (
+            (base.MODE_REVIEW, {}),
+            (base.MODE_PLAN, {}),
+            (base.MODE_PLAN, {"resume_session": PARENT}),
+            (base.MODE_IMPLEMENT, {"role": "implementer", "settings_file": "s.json"}),
+        )
+        for mode, kwargs in cases:
+            with self.subTest(mode=mode, **kwargs):
+                without = self.provider.command_line(mode, plain, self.project, **kwargs)
+                command = self.provider.command_line(mode, set_, self.project, **kwargs)
+                self.assertNotIn("--effort", without)
+                at = without.index("--model") + 2
+                self.assertEqual(command, [*without[:at], "--effort", "high", *without[at:]])
+
+    def test_the_launch_spec_holds_no_effort(self):
+        self.assertNotIn("--effort", self.provider.role_launch("implementer", self.project).argv)
+
     def test_only_a_uuid_is_resumed(self):
         for value in ("not-a-uuid", "--permission-mode", PARENT + " --tools default"):
             with self.subTest(value=value), self.assertRaises(ValueError):
@@ -1646,6 +1668,50 @@ class TestCodexResume(_CodexHome):
         self.assertEqual(command[command.index("-m") + 1], "gpt-6-sol")
         for flag in ("-s", "-C", "--color"):
             self.assertNotIn(flag, command)
+
+    def test_an_effort_follows_the_model_in_every_run(self):
+        """``--effort`` only where the fork help was read and lists it, else ``-c``."""
+        plain = self.provider.resolve_model({"family": "gpt-6-sol"})
+        set_ = self.provider.resolve_model({"family": "gpt-6-sol", "effort": "high"})
+        override = ["-c", 'model_reasoning_effort="high"']
+        cases: Tuple[Tuple[str, Dict[str, Any]], ...] = (
+            (base.MODE_REVIEW, {}),
+            (base.MODE_PLAN, {}),
+            (base.MODE_PLAN, {"resume_session": CODEX_PARENT}),
+            (base.MODE_IMPLEMENT, {"role": "implementer"}),
+        )
+        for case, text, expected in (
+            ("listed", CODEX_FORK_HELP + "\n      --effort <LEVEL>\n", ["--effort", "high"]),
+            ("an older CLI", CODEX_FORK_HELP, override),
+            ("unread", None, override),
+        ):
+            self.fork_help(text)
+            for mode, kwargs in cases:
+                with self.subTest(case=case, mode=mode, **kwargs):
+                    without = self.provider.command_line(mode, plain, self.project, **kwargs)
+                    command = self.provider.command_line(mode, set_, self.project, **kwargs)
+                    at = without.index("-m") + 2
+                    self.assertEqual(command, [*without[:at], *expected, *without[at:]])
+
+    def test_the_fork_help_is_read_only_for_an_effort(self):
+        self.provider.fork_help_text = lambda: self.fail("the fork help was read")
+        for mode, role in ((base.MODE_REVIEW, None), (base.MODE_IMPLEMENT, "implementer")):
+            command = self.provider.command_line(mode, self.resolved(), self.project, role=role)
+            self.assertFalse([token for token in command if "effort" in token], command)
+
+    def test_a_run_passes_the_effort_of_its_model_spec(self):
+        executed = _CodexExecute(self)
+        spec = {"family": "gpt-6-sol", "version": "pinned", "id": "gpt-6-sol", "effort": "xhigh"}
+        self.fork_help(CODEX_FORK_HELP + "\n      --effort <LEVEL>\n")
+        result = self.provider.run("prompt", base.MODE_REVIEW, self.project, model_spec=spec)
+        self.assertTrue(result.ok, result.stderr)
+        command = executed.commands[0]
+        at = command.index("-m")
+        self.assertEqual(command[at : at + 4], ["-m", "gpt-6-sol", "--effort", "xhigh"])
+
+    def test_the_launch_spec_holds_no_effort(self):
+        argv = self.provider.role_launch("implementer", self.project).argv
+        self.assertFalse([token for token in argv if "effort" in token], argv)
 
     def test_only_a_uuid_is_forked(self):
         for value in ("not-a-uuid", "--last", CODEX_PARENT + " -s danger-full-access"):
@@ -3827,6 +3893,39 @@ class BrokenReaderProvider(base.Provider):
         if self.raise_in == "parse_usage":
             raise ValueError("boom")
         return None
+
+
+class TestEffort(IsolatedCase):
+    """``resolve_model`` and a model block's ``effort``."""
+
+    def test_an_effort_the_provider_does_not_take_is_refused(self):
+        levels = "low, medium, high, xhigh, max"
+        for provider, effort, said in (
+            (CodexProvider(), "ultra", "codex: model.effort 'ultra' is not a level .*%s" % levels),
+            (ClaudeProvider(), "", "claude: model.effort '' is not a level .*%s" % levels),
+            (ClaudeProvider(), 3, "claude: model.effort 3 is not a level .*%s" % levels),
+            (AgyProvider(), "low", "agy: model.effort 'low' cannot be set: the agy provider takes none"),
+        ):
+            for spec in ({"version": "pinned", "id": "m-1"}, {"family": "default"}):
+                with (
+                    self.subTest(provider=provider.name, effort=effort, **spec),
+                    self.assertRaisesRegex(base.ModelResolutionError, said),
+                ):
+                    provider.resolve_model(dict(spec, effort=effort))
+
+    def test_an_object_the_adapter_shares_is_not_changed(self):
+        shared = base.ResolvedModel("shared", "x", "latest", None, "x", "test")
+
+        class Shared(BrokenReaderProvider):
+            efforts = ("low",)
+
+            def resolve_latest(self, family):
+                return shared
+
+        provider = Shared()
+        self.assertEqual(provider.resolve_model({"effort": "low"}).effort, "low")
+        self.assertIsNone(shared.effort)
+        self.assertIs(provider.resolve_model({"effort": None}), shared)
 
 
 class TestMeasurementSurvivesABrokenAdapter(IsolatedCase):

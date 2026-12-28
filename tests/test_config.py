@@ -26,6 +26,7 @@ from orchestra import (
 from orchestra import config_policy as policy_mod
 from orchestra import ledger as ledger_mod
 from orchestra import presets as presets_mod
+from orchestra.providers.base import Provider
 
 DESIGN_DEFAULTS = {
     "ask_questions": False,
@@ -2923,6 +2924,39 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
             "(did you mean reviewers_extra[0].high_risk_model.family?)",
             config_mod.unknown_key_warnings({}, project),
         )
+
+    def test_effort_is_a_level_the_provider_takes(self):
+        """In a role, a reviewer and its ``high_risk_model``, read off the adapter with no CLI started."""
+        known = "(known: low, medium, high, xhigh, max)"
+        with mock.patch.object(Provider, "_capture", side_effect=AssertionError("a CLI was started")):
+            for provider, effort, said in (
+                ("codex", "low", None),
+                ("claude", "max", None),
+                ("claude", None, None),
+                ("agy", None, None),
+                ("codex", "ultra", "model.effort 'ultra' is not a level the codex provider takes " + known),
+                ("claude", 3, "model.effort 3 is not a level the claude provider takes " + known),
+                ("claude", ["low"], "model.effort ['low'] is not a level the claude provider takes " + known),
+                ("agy", "low", "model.effort 'low' cannot be set: the agy provider takes none"),
+                ("nope", 3, "model.effort must be a string (got 3)"),
+            ):
+                model = {"family": "default", "effort": effort}
+                seat = {"id": "a", "provider": provider, "model": model, "high_risk_model": model}
+                data = dict(
+                    config_mod.default_config(),
+                    architect={"provider": provider, "model": model},
+                    reviewers=[seat],
+                )
+                with self.subTest(provider=provider, effort=effort):
+                    self.assertEqual(config_mod.unknown_keys(data), [])
+                    found = [p for p in config_mod.validate(data) if "effort" in p]
+                    if said is None:
+                        self.assertEqual(found, [])
+                        continue
+                    self.assertEqual(len(found), 3, found)
+                    self.assertEqual(found[0], "architect: " + said)
+                    self.assertTrue(found[1].endswith(": " + said), found)
+                    self.assertTrue(found[2].endswith(": high_risk_" + said), found)
 
     def test_a_block_that_cannot_be_read_names_the_key(self):
         """An alias or a tab in the indentation: an error naming the key, not a traceback."""

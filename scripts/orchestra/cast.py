@@ -817,11 +817,12 @@ def _approver_seat(
         return {"refused": "the global configuration cannot be read without the project's"}
     alone = config_v2.seats(own)
 
+    def runs_on(seat: config_v2.Seat) -> Tuple[str, Dict[str, Any]]:
+        # Without the effort: the same model at another one is still the same model.
+        return seat.provider, {key: value for key, value in (seat.model or {}).items() if key != "effort"}
+
     def is_architects(seat: config_v2.Seat) -> bool:
-        return architect is not None and (seat.provider, dict(seat.model or {})) == (
-            architect.provider,
-            dict(architect.model or {}),
-        )
+        return architect is not None and runs_on(seat) == runs_on(architect)
 
     def entry(seat: config_v2.Seat) -> Dict[str, Any]:
         # ``counted``: whether the estimate holds its run, which only this level makes.
@@ -1330,11 +1331,13 @@ def seats(cast: Dict[str, Any], stage: str) -> List[Dict[str, Any]]:
 
 
 def seat_label(seat: Dict[str, Any]) -> str:
-    """One seat as ``start`` and ``status`` print it: provider/model family, and its name when it has one."""
+    """One seat as ``start`` and ``status`` print it: provider/model family, then its effort and its name
+    when it has them."""
     model = seat.get("model") if isinstance(seat.get("model"), dict) else {}
     family = (model or {}).get("family") or (model or {}).get("id") or "default"
+    effort = " %s" % (model or {})["effort"] if (model or {}).get("effort") else ""
     name = " (%s)" % seat["name"] if seat.get("name") else ""
-    return "%s/%s%s" % (seat.get("provider"), family, name)
+    return "%s/%s%s%s" % (seat.get("provider"), family, effort, name)
 
 
 def reviewer_of(stage: str, seat: Dict[str, Any], kind: str = pipeline.TASK) -> Dict[str, Any]:

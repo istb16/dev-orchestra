@@ -172,6 +172,27 @@ class TestPolicy(unittest.TestCase):
         self.assertIs(fields["fallbacks_exhausted"], True)
         self.assertEqual([a["class"] for a in fields["attempts"]], ["timeout", "quota", "quota"])
 
+    def test_the_replacement_seat_carries_the_entrys_effort(self):
+        # No help can be read here, so Codex gets the form every version takes.
+        for provider, version, passed in (
+            ("codex", "gpt-6-sol", ["-c", 'model_reasoning_effort="high"']),
+            ("claude", "claude-opus-5-6", ["--effort", "high"]),
+        ):
+            with self.subTest(provider=provider):
+                provider_base.clear_discovery_cache()
+                self.addCleanup(provider_base.clear_discovery_cache)
+                model = {"version": "pinned", "id": version, "effort": "high"}
+                seat = {"provider": "mock", "fallback": [{"provider": provider, "model": model}]}
+                chain = fallback_mod.Chain(seat, ["mock", provider])
+                self.assertEqual(chain.ran("quota"), fallback_mod.SWITCH)
+                self.assertEqual(chain.seat["model"], model)
+                adapter = get_provider(provider)
+                with mock.patch.object(adapter, "_capture", return_value=None):
+                    resolved = adapter.resolve_model(chain.seat["model"])
+                    command = adapter.command_line(provider_base.MODE_REVIEW, resolved, ".")
+                at = command.index(version)
+                self.assertEqual(command[at : at + 3], [version, *passed])
+
     def test_a_vendor_left_out_of_the_allowlist_is_no_fallback(self):
         seat = {"provider": "mock", "fallback": [{"provider": OTHER, "model": None}]}
         chain = fallback_mod.Chain(seat, ["mock"])

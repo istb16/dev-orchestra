@@ -73,6 +73,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from .. import PROGRAM, activity
 from ..execution import ExecOutcome
 from .base import (
+    EFFORTS,
     MODE_IMPLEMENT,
     MODE_PLAN,
     READ_ONLY_MODES,
@@ -371,6 +372,7 @@ class CodexProvider(Provider):
     )
     fallback_updated = "2026-09-10"
     option_keys = ("args", "sandbox", "approve")
+    efforts = EFFORTS
     #: ``sandbox: danger-full-access`` runs with no sandbox at all, and the
     #: project file can come with the branch under review, so a write role
     #: takes ``sandbox``, ``approve`` and raw arguments only from the global
@@ -598,6 +600,17 @@ class CodexProvider(Provider):
             "with an explicit model.id." % (family, PROGRAM)
         )
 
+    def _effort_args(self, resolved: ResolvedModel) -> List[str]:
+        """``--effort`` on a CLI whose fork help was read and lists it, else the
+        ``-c`` override, which older CLIs take too. The help is read only when
+        an effort is set."""
+        if resolved.effort is None:
+            return []
+        text = self.fork_help_text()
+        if text is not None and _advertises(text, "--effort"):
+            return ["--effort", resolved.effort]
+        return ["-c", 'model_reasoning_effort="%s"' % resolved.effort]
+
     def build_command(
         self,
         mode: str,
@@ -629,6 +642,7 @@ class CodexProvider(Provider):
             model = resolved.argument or self.configured_model()
             if model:
                 command += ["-m", model]
+            command += self._effort_args(resolved)
             command.append("--ignore-user-config")
             for override in _WRITING_CONFIG:
                 command += ["-c", override]
@@ -652,6 +666,7 @@ class CodexProvider(Provider):
         ]
         if resolved.argument:
             command += ["-m", resolved.argument]
+        command += self._effort_args(resolved)
         if mode == MODE_PLAN:
             # The session id is printed only in the JSONL events; the answer
             # still comes from ``-o``.
@@ -784,6 +799,7 @@ class CodexProvider(Provider):
         model = resolved.argument or self.configured_model()
         if model:
             command += ["-m", model]
+        command += self._effort_args(resolved)
         command += ["--json"]
         command += self.option_args(options)
         command += list(extra_args)

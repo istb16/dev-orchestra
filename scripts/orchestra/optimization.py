@@ -586,12 +586,13 @@ def risk_model(reviewer: Dict[str, Any], high_risk: bool) -> Tuple[Dict[str, Any
 
 
 def model_label(model: Any) -> str:
-    """A model block the way a note names it: its pinned id, else its family."""
+    """A model block the way a note names it: its pinned id, else its family, then its effort if set."""
     if not isinstance(model, dict):
         return "default"
+    effort = " %s" % model["effort"] if model.get("effort") else ""
     if model.get("version") == "pinned" and model.get("id"):
-        return str(model["id"])
-    return str(model.get("family") or "default")
+        return str(model["id"]) + effort
+    return str(model.get("family") or "default") + effort
 
 
 def risk_model_note(reviewer: Dict[str, Any], switched: Dict[str, Any], why: str) -> str:

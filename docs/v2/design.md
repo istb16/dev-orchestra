@@ -82,7 +82,7 @@ The smoke check runs one probe per (provider, role) and checks each capability. 
 ### 3.1 The proposal (`cast.json`, one per task workflow)
 
 Per stage it lists:
-- `perspectives[]`, each with `provider`, `model`, `count`, `required` (bool) and `source` (`rule:<id>`, `judge:pre`, `judge:post`, `default` or `host`; `sources` lists them all when more than one asked for the seat);
+- `perspectives[]`, each with `provider`, `model`, `count`, `required` (bool) and `source` (`rule:<id>`, `judge:pre`, `judge:post`, `default` or `host`; `sources` lists them all when more than one asked for the seat). `model` is the configured model block; its optional `effort` (`low`, `medium`, `high`, `xhigh` or `max`, on Claude and Codex only) is passed to the CLI, and without it the CLI picks. `cast set --model` keeps a seat's effort, and a cut to the light model drops it;
 - `fallback[]` per seat, drawn from the allowlist (8.1);
 - `est_cost`, and `est_basis`: whether it comes from past runs or from the built-in table.
 

@@ -261,12 +261,49 @@ def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:
 _NULL_REPLACES = frozenset({("language", "reply")})
 
 
+def _is_role_entry(path: Tuple[Any, ...]) -> bool:
+    """Whether ``path`` is a 1.x role block or a ``roles.<name>`` entry."""
+    return (len(path) == 1 and path[0] in ROLE_BLOCKS) or (len(path) == 2 and path[0] == ROLES_KEY)
+
+
+def _without_stale_efforts(
+    merged: Dict[str, Any], base: Dict[str, Any], override: Dict[str, Any]
+) -> Dict[str, Any]:
+    """``merged``, a role entry, without the efforts of ``base`` whose provider ``override`` changed.
+
+    The levels are the provider's own, and it may take none. An effort
+    ``override`` sets itself stays. A tier that names no provider runs on its
+    role's.
+    """
+
+    def kept(entry: Any, old: Any, new: Any, own: Any) -> Any:
+        model = entry.get("model") if isinstance(entry, dict) else None
+        if not old or old == new or not isinstance(model, dict):
+            return entry
+        if get_parts(own, ("model", "effort"), None) is not None:
+            return entry
+        return dict(entry, model={key: value for key, value in model.items() if key != "effort"})
+
+    old, new = base.get("provider"), merged.get("provider")
+    found = kept(merged, old, new, override)
+    tiers = merged.get("model_tiers")
+    if isinstance(tiers, dict):
+        found = dict(found, model_tiers=dict(tiers))
+        for name, tier in tiers.items():
+            before = get_parts(base, ("model_tiers", name, "provider"), None) or old
+            after = get_parts(tier, ("provider",), None) or new
+            own = get_parts(override, ("model_tiers", name), None)
+            found["model_tiers"][name] = kept(tier, before, after, own)
+    return found
+
+
 def deep_merge(base: Any, override: Any, _path: Tuple[str, ...] = ()) -> Any:
     """Merge ``override`` onto ``base``.
 
     Mappings merge key-by-key. Lists (notably ``reviewers``) replace wholesale,
     so a project override can define a completely different review panel. A
-    null keeps ``base``, except at a key in ``_NULL_REPLACES``.
+    null keeps ``base``, except at a key in ``_NULL_REPLACES``. A role moved to
+    another provider does not keep the ``model.effort`` set for the old one.
     """
     if isinstance(base, dict) and isinstance(override, dict):
         merged = dict(base)
@@ -275,7 +312,7 @@ def deep_merge(base: Any, override: Any, _path: Tuple[str, ...] = ()) -> Any:
                 merged[key] = deep_merge(base.get(key), value, (*_path, key))
             else:
                 merged[key] = copy.deepcopy(value)
-        return merged
+        return _without_stale_efforts(merged, base, override) if _is_role_entry(_path) else merged
     if override is None:
         return None if _path in _NULL_REPLACES else copy.deepcopy(base)
     return copy.deepcopy(override)
