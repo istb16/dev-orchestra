@@ -5,11 +5,13 @@ recorded pid is still the process it was.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
 import time
-from typing import Any, Callable, List, Optional
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from typing import Any, Callable, Iterator, List, Optional, Sequence
 
 from .execution_common import _POLL_SECONDS, IS_WINDOWS
 
@@ -33,6 +35,9 @@ class _StopState:
         #: Set while a CLI is being started and not yet in ``active``.
         self.spawning = False
         self.requested = False
+        #: Set by :func:`interruptible_pool` on Ctrl-C, before it ends the CLIs, until the pool is
+        #: left: its threads start no CLI meanwhile.
+        self.interrupted = False
         #: Where the handler says which CLI group it could not end: a file beside the
         #: job record, which ``jobs cancel`` reads once the worker has gone. None
         #: outside a worker.
@@ -61,6 +66,48 @@ def end_children_on_sigterm(note_path: Optional[str] = None) -> None:
         return
     _stop.note_path = note_path
     signal.signal(signal.SIGTERM, _on_sigterm)
+
+
+#: How often :func:`wait_all` looks up from its wait, so a signal is handled soon.
+_SIGNAL_CHECK_SECONDS = 0.5
+
+
+@contextlib.contextmanager
+def interruptible_pool(workers: int) -> Iterator[ThreadPoolExecutor]:
+    """A pool of threads that each run a CLI, which Ctrl-C ends.
+
+    Leaving a pool waits for its threads, and Ctrl-C does not reach the CLIs
+    they wait for, which run in groups of their own. So those are ended first,
+    and no other is started until the pool is left.
+    """
+    ended = False
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            try:
+                yield pool
+            except KeyboardInterrupt:
+                # First: a run ended below is followed by no other.
+                ended, _stop.interrupted = not _stop.interrupted, True
+                pool.shutdown(wait=False, cancel_futures=True)
+                for proc in _stop.active[:]:
+                    if proc.returncode is None:
+                        terminate_tree(proc, _STOP_GRACE_SECONDS)
+                raise
+    finally:
+        if ended:
+            _stop.interrupted = False
+
+
+def wait_all(futures: "Sequence[Future[Any]]") -> None:
+    """Wait for ``futures`` in short waits: a signal another thread takes, or one that comes just
+    before the wait, wakes nothing, and its handler runs only once the main thread does."""
+    while wait(futures, timeout=_SIGNAL_CHECK_SECONDS).not_done:
+        pass
+
+
+def interrupted() -> bool:
+    """Whether Ctrl-C ended a pool of CLIs that is still being left."""
+    return _stop.interrupted
 
 
 def _on_sigterm(signum: int, frame: Any) -> None:
