@@ -221,6 +221,9 @@ authors can find it.
 
 ### Fixed
 
+- **On Windows a file being rewritten is no longer read as absent.** Where
+  Windows removes the name for an instant while a file is replaced, a reader
+  took the state or a job record for missing. No recorded change was lost.
 - **Ctrl-C during a parallel review round of 2.0 ends it at once.** The reviewers'
   CLIs do not receive it, and the round waited for all of them to end. They
   are now ended, and no other is started. `review range`, which already
