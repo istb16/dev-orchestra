@@ -176,6 +176,8 @@ ADDED: Tuple[str, ...] = (
     "project_cost",
     # T7 PR 3: what the guard and the gates let pass for a Project's other tasks.
     "peers",
+    # #506: the runs by the model version and effort their CLI reported.
+    "run_models",
 )
 
 
