@@ -5,7 +5,8 @@ Verified against ``codex`` 0.156.x (``codex exec`` for non-interactive runs).
 Model handling: this adapter never enumerates OpenAI model ids from memory. The
 ``recommended-coding`` family resolves by *omitting* ``-m`` entirely, which
 makes the CLI use whatever model it currently recommends (its ``config.toml``
-default). A named family is accepted only when the *installed* CLI vouches for
+default). A writing role and a fork drop that file, so they are given its
+model with ``-m``. A named family is accepted only when the *installed* CLI vouches for
 it -- either it is the model the CLI is configured with, or it appears in the
 catalogue ``codex debug models`` prints (0.154+). Older CLIs print nothing
 there, and then a named family must be pinned by the user with
@@ -80,6 +81,7 @@ from .base import (
     Usage,
     event_of_type,
     json_lines,
+    ran_on,
     redact,
     stdout_events,
     token_count,
@@ -110,6 +112,13 @@ _USAGE_TOTAL_RES = (
     re.compile(r"^[ \t]*tokens?[ \t]+used[ \t]*:?[ \t]*\n?[ \t]*(\d[\d,_]*)", re.IGNORECASE | re.MULTILINE),
     re.compile(r"^[ \t]*total[ \t]+tokens?[ \t]*:?[ \t]*\n?[ \t]*(\d[\d,_]*)", re.IGNORECASE | re.MULTILINE),
 )
+
+#: The block ``codex exec`` opens its stderr with, between two rules of dashes:
+#: ``model: gpt-6.1-sol``, ``reasoning effort: medium``. Only the first is
+#: read, which the CLI prints before the prompt and anything the agent wrote.
+_HEADER_RE = re.compile(r"^OpenAI Codex v[^\n]*\n-{4,}[ \t]*\n(.*?)^-{4,}[ \t]*$", re.MULTILINE | re.DOTALL)
+_HEADER_MODEL_RE = re.compile(r"^model:[ \t]*(\S+)[ \t]*$", re.MULTILINE)
+_HEADER_EFFORT_RE = re.compile(r"^reasoning effort:[ \t]*(\S+)[ \t]*$", re.MULTILINE)
 
 #: Sandbox policies `codex exec -s` accepts, per its own --help.
 SANDBOX_POLICIES = ("read-only", "workspace-write", "danger-full-access")
@@ -578,8 +587,12 @@ class CodexProvider(Provider):
                 "-s",
                 _WRITING_SANDBOX,
             ]
-            if resolved.argument:
-                command += ["-m", resolved.argument]
+            # The model in config.toml goes with the rest of it under
+            # --ignore-user-config, and the CLI would pick its own: pass it,
+            # as a fork does, so the run is on the model it is shown as.
+            model = resolved.argument or self.configured_model()
+            if model:
+                command += ["-m", model]
             command.append("--ignore-user-config")
             for override in _WRITING_CONFIG:
                 command += ["-c", override]
@@ -650,6 +663,29 @@ class CodexProvider(Provider):
                 return {"session_id": thread_id}
             return {}
         return {}
+
+    def parse_ran(self, outcome: ExecOutcome, session_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """The header's model and effort; for a run that printed none, its rollout's.
+
+        A ``--json`` run names its session, and the rollout's ``turn_context``
+        says what each turn ran on.
+        """
+        header = _HEADER_RE.search((outcome.stderr or "").replace("\r\n", "\n"))
+        if header is not None:
+            model = _HEADER_MODEL_RE.search(header.group(1))
+            effort = _HEADER_EFFORT_RE.search(header.group(1))
+            found = ran_on([model.group(1)] if model else [], effort.group(1) if effort else None)
+            if found is not None:
+                return found
+        path = _find_rollout(session_id, walk=False) if session_id else None
+        payloads = [
+            record.get("payload")
+            for record in (_rollout_records(path) if path else [])
+            if record.get("type") == "turn_context"
+        ]
+        contexts = [payload for payload in payloads if isinstance(payload, dict)]
+        # The last turn alone: a fork's rollout may open with its parent's.
+        return ran_on([contexts[-1].get("model")], contexts[-1].get("effort")) if contexts else None
 
     # -- resuming a session ------------------------------------------------
 

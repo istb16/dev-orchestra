@@ -450,6 +450,7 @@ class ReviewerRun:
         warnings: Optional[Sequence[str]] = None,
         suspended: float = 0.0,
         failure_class: str = "",
+        ran_on: Optional[Dict[str, Any]] = None,
     ) -> None:
         if stamp is None:
             stamp = RoundStamp.empty()
@@ -462,6 +463,9 @@ class ReviewerRun:
         self.report_path = report_path
         self.error = error
         self.model_display = model_display
+        #: The model and effort the CLI said it ran on (``RunResult.ran``); the
+        #: entry's ``ran``. ``ran`` below is another thing: whether it started.
+        self.ran_on = ran_on
         self.duration = duration
         #: How much of ``duration`` the machine spent asleep, as
         #: ``RunResult.suspended`` carries it. Not charged to the runtime budget.
@@ -548,6 +552,8 @@ class ReviewerRun:
             "usage": self.usage.to_dict(),
         }
         # Absent rather than null when off, so an entry is what it always was.
+        if self.ran_on is not None:
+            entry["ran"] = dict(self.ran_on)
         if self.surrounding is not None:
             entry["surrounding"] = self.surrounding
         if self.warnings:
@@ -740,6 +746,7 @@ def run_reviews(
                     "provider": run.reviewer.get("provider"),
                     "model": run.model_display or run.reviewer.get("model"),
                     "class": run.failure_class or "ok",
+                    **({"ran": dict(run.ran_on)} if run.ran_on is not None else {}),
                 }
                 for run in runs
             ]
@@ -932,6 +939,7 @@ def _finished(
         # falling over still has to appear in the account.
         usage=result.usage,
         invoked=result.invoked,
+        ran_on=result.ran,
         warnings=result.warnings,
         **fields,
     )

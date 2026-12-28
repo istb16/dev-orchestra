@@ -746,7 +746,7 @@ def _run_writing(
         # run's own failure, not its provider's, so an answered run is "" here.
         found_class = fallback_mod.classify(provider, ran.result)
         error = fallback_mod.error_of(result.stderr, result.stdout, result.exit_code)
-        action = chain.ran(found_class, error, found.clean)
+        action = chain.ran(found_class, error, found.clean, ran_on=result.ran)
         if action == fallback_mod.BLOCKED_DIRTY:
             err(
                 "the %s failed (%s) after changing the tree; it is not handed to another provider "

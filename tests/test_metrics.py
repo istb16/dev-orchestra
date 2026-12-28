@@ -1055,6 +1055,7 @@ TOP_KEYS = [
     "real_bugs",
     "perspectives",
     "kept_rates",
+    "ran_on",
     "overrides",
     "chain",
 ]
@@ -1112,6 +1113,37 @@ class TestTheCommand(CliCase):
         self.assertEqual(data["real_bugs"]["status"], "not-measured")
         self.assertEqual(data["tasks"][0]["interventions"]["total"], 0)
         self.assertIs(data["tasks"][0]["interventions_verified"], True)
+
+    def test_the_model_and_effort_each_run_ran_on(self):
+        self.start()
+        workspace = self.workspace()
+        state = workspace.read_state()
+        ran = {"model": "claude-opus-5-6", "effort": "medium"}
+        event = dict(run_event("review", stamp(1), None), reviewers=[])
+        event["reviewers"] = [
+            {
+                "id": "claude-correctness",
+                "provider": "claude",
+                "model": "opus",
+                "ran": ran,
+                "status": "ok",
+                "invoked": True,
+                "duration_seconds": 42.0,
+                "usage": {"cost_usd": 1.25},
+            }
+        ]
+        state.setdefault("events", []).append(event)
+        workspace.write_state(state)
+        code, out, err = run_cli("report", "metrics")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(
+            out,
+            r"Runs by model and effort \(medians\)\n  review +claude-opus-5-6 +medium +1 run, \$1.25, 42s",
+        )
+        row = self.metrics_json()["ran_on"]["rows"][0]
+        self.assertEqual(
+            (row["model"], row["effort"], row["median_usd"]), ("claude-opus-5-6", "medium", 1.25)
+        )
 
     def test_the_hosts_cast_changes_are_counted(self):
         self.start()
