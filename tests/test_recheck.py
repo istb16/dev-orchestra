@@ -131,9 +131,12 @@ class RecheckCase(ImplementCase):
 
     def set_recheck(self, status: Optional[str]) -> Any:
         """Put the record there as a run before this one would have left it; the record."""
-        value = stages_design.recheck_value("a" * 64, status) if status else None
+        value = stages_design.recheck_value("a" * 64, status, head=self.head()) if status else None
         stages_design.write_recheck(self.context(), value)
         return value
+
+    def head(self) -> str:
+        return ws.git(["rev-parse", "HEAD"], self.project)[1].strip()
 
     @contextlib.contextmanager
     def unpinnable(self, after: int = 0) -> Iterator[None]:
@@ -312,6 +315,8 @@ class TestBatch(RecheckCase):
         self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "merged"})
         self.assertEqual(self.text_of(CONFIG), "LIMIT = 2\n")
         self.assertEqual(self.proposed(), ["test"])
+        self.ok("design", "approve", "--note", APPROVE_NOTE)
+        self.assertEqual(self.proposed(), ["test"], "the units' code is this plan's")
 
     def test_two_waves_that_pass_are_merged(self):
         self.delegate(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], ["alpha"])))
@@ -680,6 +685,53 @@ class TestApproveOverARecheck(RecheckCase):
                 self.assertIn("could not be checked", said)
                 self.assertIn("beta", said)
                 self.assert_recheck("pending")
+        with self.subTest(unit="still recorded running"):
+            units_mod.update(self.workspace(), "beta", {"status": "running", "result_tree": None})
+            self.set_recheck("pending")
+            self.assertIn("beta", self.approved())
+            self.assert_recheck("pending")
+        for status in ("failed", "cancelled"):
+            with self.subTest(ended=status):
+                units_mod.update(self.workspace(), "beta", {"status": status, "result_tree": None})
+                self.set_recheck("pending")
+                lines = len(self.mirrored("design_recheck"))
+                self.assertNotIn("could not", self.approved())
+                self.assert_recheck("passed")
+                self.assertEqual(len(self.mirrored("design_recheck")), lines + 1)
+
+    def test_a_unit_in_place_with_no_result_tree_is_in_the_working_tree(self):
+        self.delegate(TWO_UNITS, designed=True)
+        _, digest = approval_mod.read_plan(self.workspace())
+        units = {"beta": {"status": "running", "in_place": True, "result_tree": None}}
+        units_mod.save_state(self.workspace(), {"plan_sha256": digest, "units": units})
+        self.set_recheck("pending")
+        self.write(CONFIG, "LIMIT = 2\n")
+        self.approved()
+        self.assert_recheck("failed", CONFIG)
+        self.assertIsNone(self.recheck()["unchecked"])
+
+    def test_what_the_run_committed_is_checked(self):
+        self.delegate(designed=True)
+        start = self.head()
+        self.writes_config()
+        self.killed()
+        self.assertEqual(self.recheck()["head"], start)
+        self.commit_all("by the run")
+        # The commit is a scope stop, which the human clears, keeping the commit.
+        self.assertEqual(run_cli("design", "approve", "--note", APPROVE_NOTE)[0], 10)
+        self.ok("stop", "clear", "--note", NOTE)
+        self.assertIn("%s (matches" % CONFIG, self.approved())
+        self.assert_recheck("failed", CONFIG)
+
+    def test_no_starting_commit_is_never_passed(self):
+        self.delegate(designed=True)
+        for name, head in (("missing", None), ("unreadable", "0" * 40)):
+            with self.subTest(head=name):
+                value = stages_design.recheck_value("a" * 64, "pending", head=head)
+                stages_design.write_recheck(self.context(), value)
+                self.assertIn("committed since the run started", self.approved())
+                self.assert_recheck("pending")
+                self.assertEqual(self.recheck()["head"], head)
 
     def test_a_recheck_the_home_cannot_pin_is_settled_by_approving_again(self):
         self.delegate(designed=True)
@@ -720,7 +772,8 @@ class TestApproveOverARecheck(RecheckCase):
                 self.assertIn("design_recheck", said)
                 self.assertIn("design approve", said)
         self.approved()
-        self.assert_recheck("passed")
+        # The state never got the record, so no starting commit is known.
+        self.assert_recheck("pending")
         code, out, err, _ = self.implement()
         self.assertEqual(code, 0, out + err)
         with self.subTest(record="edited by hand"):

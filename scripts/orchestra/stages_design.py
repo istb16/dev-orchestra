@@ -1090,12 +1090,14 @@ def recheck_value(
     matched: Sequence[Tuple[str, str]] = (),
     trees: Sequence[Sequence[str]] = (),
     unchecked: str = "",
+    head: Optional[str] = None,
 ) -> Dict[str, Any]:
     """A ``design_recheck`` record: the digest of the delegated ``approval`` it checks, and what it found.
 
     ``matched`` are ``delegation.match``'s pairs, ``trees`` the (base, result)
     git trees of each run checked, ``unchecked`` why what was changed could
-    not all be read.
+    not all be read, ``head`` the commit ``HEAD`` was at when the record was
+    set pending (None when git could not say).
     """
     return {
         "approval": approval,
@@ -1103,6 +1105,7 @@ def recheck_value(
         "matched": [{"path": path, "why": why} for path, why in matched],
         "trees": [list(pair) for pair in trees],
         "unchecked": unchecked or None,
+        "head": head,
         "at": ws.utcnow(),
     }
 
@@ -1141,9 +1144,10 @@ def _recheck_over_approval(ctx: Context) -> Optional[Dict[str, Any]]:
     """The re-check ``design approve`` writes again, read off the working tree now; None for none to write.
 
     For one still pending, and for one whose record is not the one the home
-    pinned. A settled one stays as it is. What a unit not merged yet changed
-    is not in the working tree: it is read off the unit's trees
-    (:func:`_unmerged_changes`).
+    pinned. A settled one stays as it is. What the run committed is read from
+    the commit the pinned record holds; without one, the check is not whole.
+    What a unit not merged yet changed is not in the working tree: it is read
+    off the unit's trees (:func:`_unmerged_changes`).
     """
     workspace, store = ctx.workspace, _store(ctx)
     state = workspace.read_state()
@@ -1158,17 +1162,23 @@ def _recheck_over_approval(ctx: Context) -> Optional[Dict[str, Any]]:
     else:
         approval = home_state.digest_of(approved) if approval_mod.delegated(approved) else None
     changed = delegation.changed_since_head(workspace)
+    # A record the home did not pin could name any commit, so its own is not used.
+    head = recorded.get("head") if trusted and isinstance(recorded, dict) else None
+    committed = delegation.changed_since_head(workspace, str(head)) if ws.is_tree_id(head) else None
     unmerged, trees, unread = _unmerged_changes(workspace)
     problems = [] if changed is not None else ["git could not list the working tree's changes"]
+    if committed is None:
+        problems.append("what was committed since the run started could not be read")
     if unread:
         problems.append("the edits of %s are not merged and could not all be read" % ", ".join(unread))
     unchecked = "; ".join(problems)
     protected_set = protected.ProtectedSet.build(
         workspace, ctx.loaded, stage_runner.repository_hooks(workspace.root)
     )
-    matched = delegation.match([*(changed or []), *unmerged], delegation.patterns(ctx.loaded), protected_set)
+    paths = [*(changed or []), *(committed or []), *unmerged]
+    matched = delegation.match(paths, delegation.patterns(ctx.loaded), protected_set)
     status = stop_kinds.recheck_status(matched, unchecked)
-    return recheck_value(approval, status, matched, trees, unchecked)
+    return recheck_value(approval, status, matched, trees, unchecked, head=head)
 
 
 def _unmerged_changes(workspace: ws.Workspace) -> Tuple[List[str], List[Tuple[str, str]], List[str]]:
@@ -1177,7 +1187,9 @@ def _unmerged_changes(workspace: ws.Workspace) -> Tuple[List[str], List[Tuple[st
     A finished unit's worktree is gone, and its edits are only in its result
     tree, which ``implement`` merges later. A unit whose trees are missing or
     unreadable, or whose worktree is still there, is not read; one that ran in
-    place with no result tree is, as its edits are in the working tree.
+    place with no result tree is, as its edits are in the working tree. One
+    that failed or was cancelled, with no result tree and no worktree, left
+    nothing to read.
     """
     paths: List[str] = []
     trees: List[Tuple[str, str]] = []
@@ -1189,6 +1201,9 @@ def _unmerged_changes(workspace: ws.Workspace) -> Tuple[List[str], List[Tuple[st
         base, result = unit.get("base_tree"), unit.get("result_tree")
         if unit.get("in_place") and not result:
             continue
+        kept = os.path.isdir(str(unit.get("worktree") or ""))
+        if not result and not kept and unit.get("status") in (units_mod.FAILED, units_mod.CANCELLED):
+            continue
         read = False
         if ws.is_tree_id(base) and ws.is_tree_id(result):
             excludes = worktrees.excludes(workspace, [str(link) for link in (unit.get("links") or [])])
@@ -1198,7 +1213,7 @@ def _unmerged_changes(workspace: ws.Workspace) -> Tuple[List[str], List[Tuple[st
                 read = True
             except units_merge.MergeError:
                 pass
-        if not read or os.path.isdir(str(unit.get("worktree") or "")):
+        if not read or kept:
             unread.append(name)
     return paths, trees, unread
 

@@ -47,6 +47,9 @@ GATE_PATTERNS: Tuple[str, ...] = (
     "*gates*",
     "*diffcheck*",
     "*changeset*",
+    "*optimization*",
+    "*units_merge*",
+    "*worktrees*",
     "*stage_runner*",
     "*stages_design*",
     "*stages_build*",
@@ -185,17 +188,18 @@ def plan_paths_problem(
     return ""
 
 
-def changed_since_head(workspace: ws.Workspace) -> Optional[List[str]]:
+def changed_since_head(workspace: ws.Workspace, base: str = "HEAD") -> Optional[List[str]]:
     """The uncommitted changes of the working tree, untracked files included, without the workspace's own.
 
-    Both names of a rename. None when git cannot list them all: no
-    repository, no ``HEAD``, or a nested repository git lists as one entry.
-    Files git ignores are not in the list.
+    With ``base``, a commit, what changed from it to the working tree, so
+    what was committed since is listed too. Both names of a rename. None
+    when git cannot list them all: no repository, no ``base``, or a nested
+    repository git lists as one entry. Files git ignores are not in the list.
     """
     root = workspace.root
     found: List[str] = []
     for args in (
-        ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"],
+        ["diff", "--name-only", "--no-renames", "-z", base, "--"],
         ["ls-files", "--others", "--exclude-standard", "-z"],
     ):
         code, raw, _ = ws.git_bytes(args, root)
