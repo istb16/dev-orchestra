@@ -65,14 +65,14 @@ jobs:
       fail-fast: false
       matrix:
         # In three steps (CONTRIBUTING.md): a pull request runs the newest Python on
-        # Ubuntu, a push to main adds the oldest Python and Windows, and a run started by
-        # hand, as before a release, adds macOS, whose runners are the scarcest.
+        # Ubuntu, a push to main adds Windows, and a run started by hand, as before a
+        # release, adds the oldest Python and macOS, whose runners are the scarcest.
         os: >-
           ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]'
           || github.event_name == 'push' && '["ubuntu-latest", "windows-latest"]'
           || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
         # The oldest and the newest supported; the ones between seldom break alone.
-        python-version: ${{ fromJSON(github.event_name == 'pull_request' && '["3.14"]' || '["3.11", "3.14"]') }}
+        python-version: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["3.11", "3.14"]' || '["3.14"]') }}
         # Each (OS, Python) runs the whole suite split into parts, one job per
         # part: Windows, the slowest, in 3, macOS and Ubuntu in 2. The split
         # comes from tests/timings.json and is the same on every OS.
@@ -103,7 +103,12 @@ jobs:
         # `orchestrator`, so that holds whatever the runner image has installed.
         # The runner is the same discover, one test class per worker process,
         # and checks that the parts together cover every test once.
-        run: python tests/run_parallel.py -v --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-latest' && 3 || 2 }}
+        # On a push, Windows leaves out the slow classes no OS changes (PORTABLE_CLASSES):
+        # Ubuntu runs them in the same run, and the run before a release leaves out none.
+        run: >-
+          python tests/run_parallel.py -v
+          --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-latest' && 3 || 2 }}
+          ${{ github.event_name == 'push' && runner.os == 'Windows' && '--skip-portable' || '' }}
 
   tests:
     # One check name for branch protection, green only when every part of
