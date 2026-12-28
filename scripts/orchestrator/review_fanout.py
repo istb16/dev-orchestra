@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import activity
+from . import activity, execution_tree
 from . import config as config_mod
 from . import context as context_mod
 from . import workspace as ws
@@ -667,8 +666,10 @@ def run_reviews(
             sink.end("done: %s" % status)
 
     if options.parallel and len(reviewers) > 1:
-        with ThreadPoolExecutor(max_workers=min(len(reviewers), 8)) as pool:
-            return list(pool.map(run_one, reviewers))
+        with execution_tree.interruptible_pool(min(len(reviewers), 8)) as pool:
+            futures = [pool.submit(run_one, reviewer) for reviewer in reviewers]
+            execution_tree.wait_all(futures)
+            return [future.result() for future in futures]
     return [run_one(reviewer) for reviewer in reviewers]
 
 

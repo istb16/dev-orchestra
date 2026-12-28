@@ -28,6 +28,12 @@ authors can find it.
 - **`config setup` offers the model in force when the CLI lists it only by
   id** (#506). Enter used to pick the first model listed instead.
 
+### Fixed
+
+- **Ctrl-C during a parallel review round ends it at once.** The reviewers'
+  CLIs do not receive it, and the round waited for all of them to end. They
+  are now ended, and no other is started.
+
 ## [1.6.1] - 2026-12-28
 
 ### Fixed
