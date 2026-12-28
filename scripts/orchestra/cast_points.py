@@ -150,7 +150,8 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
     passes through). A point already applied to the same input is left as it
     is, and nobody is asked again. ``stale`` marks a ``post`` applied by
     ``design approve`` to a plan ``design`` did not write: the rules are
-    asked, and nothing else is.
+    asked, and nothing else is. A ``risk: high`` the judge answered on the
+    earlier plan stays.
     """
     if not cast_mod.has_bench(cast):
         return cast
@@ -179,6 +180,7 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
 
     def change(changed: Dict[str, Any]) -> None:
         casting.restore(changed, ran)
+        casting.undo_raises(changed)
         dropped = casting.drop_rule_seats(changed, ran, point)
         added = casting.compose(changed, rules, ran)
         ignored: List[str] = []
@@ -199,6 +201,8 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
             entry.update(plan_sha256=plan_sha or None, risky_units=risky)
         if verdict is not None and verdict.error:
             entry["error"] = verdict.error
+        if stale and casting.point_of(changed, point).get("risk") == "high":
+            entry["risk"] = "high"
         # Recorded first: the host's choices are made under this point's matches, not the last one's.
         changed["judge_points"] = dict(changed.get("judge_points") or {}, **{point: entry})
         casting.apply_host(changed, ran)
@@ -206,6 +210,7 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
         entry["added"] = [
             label for label in added if casting.seat_of(changed, *label.split(":", 1)) is not None
         ]
+        casting.raise_seats(changed)
         casting.fit(changed, units, known.medians, ran)
         _set_gaps(changed, "design_review", _design_gaps(ctx, changed, state, approving=False))
         _set_gaps(changed, "review", _bench_gaps(changed, "review", _design_match(changed)))
@@ -241,8 +246,10 @@ def host_change(
     ran = stages_run(state)
     changed = copy.deepcopy(cast)
     casting.restore(changed, ran)
+    casting.undo_raises(changed)
     choose(changed)
     casting.apply_host(changed, ran)
+    casting.raise_seats(changed)
     known = _Known(ctx.workspace, store_of(ctx))
     casting.fit(changed, _units(ctx.workspace), known.medians, ran)
     if stage == "design_review":
@@ -261,7 +268,12 @@ def high_risk(ctx: Context, cast: Dict[str, Any], paths: Sequence[str]) -> List[
 
 
 def add_required(ctx: Context, cast: Dict[str, Any], risky: Sequence[str]) -> Dict[str, Any]:
-    """The cast with the security seat the round's ``risky`` paths need. Adds only: nothing is cut."""
+    """The cast with the security seat the round's ``risky`` paths need, raised to opus.
+
+    The first such path is recorded in ``judge_points["diff"]`` and stays for
+    the task: a later plan does not take back what a real diff showed.
+    Nothing is cut.
+    """
     if not cast_mod.has_bench(cast) or not risky:
         return cast
     known = _Known(ctx.workspace, store_of(ctx))
@@ -270,7 +282,14 @@ def add_required(ctx: Context, cast: Dict[str, Any], risky: Sequence[str]) -> Di
     rules = casting.Rules((casting.Add("review", casting.SECURITY_SEAT, casting.HIGH_RISK, True),), ())
 
     def change(changed: Dict[str, Any]) -> None:
-        if casting.compose(changed, rules, ()):
+        before = copy.deepcopy(changed["stages"])
+        if not casting.rule_matches(changed, casting.DIFF, casting.HIGH_RISK):
+            matched = {"rules": [{"id": casting.HIGH_RISK, "match": risky[0]}]}
+            changed["judge_points"] = dict(changed.get("judge_points") or {}, **{casting.DIFF: matched})
+        casting.compose(changed, rules, ())
+        casting.undo_raises(changed)
+        casting.raise_seats(changed)
+        if changed["stages"] != before:
             casting.price(changed, units, known.medians)
             casting.verdict(changed, units, known.medians, ran)
         _set_gaps(changed, "review", _bench_gaps(changed, "review", risky[0]))

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import unittest
+from types import SimpleNamespace
 from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
 
@@ -22,9 +23,8 @@ from test_stages_build import ImplementCase
 from test_stages_review import NOTE, ReviewCase
 
 from orchestra import cast as cast_mod
-from orchestra import config as config_mod
-from orchestra import fallback as fallback_mod
 from orchestra import (
+    casting,
     home_state,
     review,
     stage_runner,
@@ -33,6 +33,8 @@ from orchestra import (
     stages_review,
     worktrees,
 )
+from orchestra import config as config_mod
+from orchestra import fallback as fallback_mod
 from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
 from orchestra import optimization as opt_mod
@@ -615,6 +617,42 @@ class SeveralSeats(FallbackReviewCase):
             self.assertNotIn("attempts", entries[kept])
             self.assertEqual(entries[kept]["provider"], "mock")
         self.assertTrue(os.path.isfile(self.workspace().reviewer_report_path("mock-%s" % seat)))
+
+
+class DangerousSeat(CliCase):
+    """A dangerous change: the run after a failed Codex one is on opus. No CLI is started."""
+
+    def test_a_dangerous_seat_falls_back_to_opus(self):
+        self.start()
+        self.fake_clis(claude=True, codex=True)
+        cast = cast_mod.load(self.workspace(), home_state.open_store(self.project))
+        for stage, name in casting.RAISED_SEATS:
+            with self.subTest(stage=stage, name=name):
+                casting.add_seat(cast, stage, name, "judge:post", False)
+                seat = casting.seat_of(cast, stage, name)
+                assert seat is not None
+                fallback = {"provider": "claude", "model": {"family": "sonnet", "effort": "high"}}
+                seat.update(provider="codex", model={"family": "sol"}, fallback=[fallback])
+                cast["judge_points"]["post"] = {"risk": "high"}
+                casting.raise_seats(cast)
+                fallbacks = fallback_mod.ReviewerFallbacks(
+                    self.workspace(), cast, stage, ["codex", "claude"], "RULE"
+                )
+                step = fallbacks(cast_mod.reviewer_of(stage, seat))
+                run = SimpleNamespace(
+                    failure_class="quota", error="limit", ran_on=None, snapshot="", change_chars=0
+                )
+                following = step(run)
+                assert following is not None
+                reviewer, _reminder = following
+                self.assertEqual(reviewer["provider"], "claude")
+                adapter = get_provider("claude")
+                resolved = adapter.resolve_model(reviewer["model"])
+                command = adapter.command_line(provider_base.MODE_REVIEW, resolved, ".")
+                self.assertIn("opus", command)
+                self.assertNotIn("sonnet", command)
+                self.assertEqual(command[command.index("--effort") + 1], "high")
+                self.assertEqual(lines(self)[-1]["to"]["model"], {"family": "opus", "effort": "high"})
 
 
 class DiversityLost(FallbackReviewCase):

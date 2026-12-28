@@ -449,6 +449,166 @@ class TestDesignPoints(PointsCase):
                 self.assertEqual(self.cast()["judge_points"]["post"]["rules"][0]["match"], path)
 
 
+class TestDangerRaises(PointsCase):
+    """A dangerous change puts its judging seats on opus. The Claude seats are written into the cast;
+    no stage here runs one."""
+
+    SONNET: ClassVar[Dict[str, Any]] = {"family": "sonnet", "version": "latest", "effort": "high"}
+    RAISED: ClassVar[Dict[str, Any]] = {"family": "opus", "effort": "high"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.start()
+
+    def on_claude(self, model: Dict[str, Any]) -> None:
+        """The design review's seats, and the bench's security seats, on Claude's ``model``."""
+
+        def change(cast: Dict[str, Any]) -> None:
+            seats = list(cast["stages"]["design_review"]["perspectives"])
+            seats += [cast["bench"][stage]["security"] for stage in casting.REVIEWING]
+            for seat in seats:
+                seat.update(provider="claude", model=dict(model))
+
+        self.recast(change)
+
+    def model(self, stage: str, name: str) -> Any:
+        found = casting.seat_of(self.cast(), stage, name)
+        assert found is not None, "%s %s is not seated" % (stage, name)
+        return found["model"]
+
+    def test_danger_at_post_raises_design_review_and_review(self):
+        self.on_claude(self.SONNET)
+        callers = self.model("review", "callers")
+        self.apply_post("src/auth.py")
+        self.assertEqual(
+            cast_points.stages_run(self.workspace().read_state()) & set(casting.REVIEWING), set()
+        )
+        for stage, name in casting.RAISED_SEATS:
+            self.assertEqual(self.model(stage, name), self.RAISED, (stage, name))
+        self.assertEqual(self.model("review", "callers"), callers)
+        shown = "raised: review security to opus, high-risk-path (post): src/auth.py"
+        self.assertIn(shown, self.step("status")[0])
+
+    def test_judge_high_adds_no_security_seat(self):
+        self.on_claude(self.SONNET)
+        self.reply("judge_cast", '{"risk": "high"}')
+        self.apply_post("src/app.py")
+        self.assertEqual(self.names("design_review"), ["correctness", "architecture"])
+        self.assertNotIn("security", self.names("review"))
+        for name in self.names("design_review"):
+            self.assertEqual(self.model("design_review", name), self.RAISED, name)
+
+    def test_a_redesign_undoes_the_raise(self):
+        self.on_claude(self.SONNET)
+        self.apply_post("src/auth.py")
+        self.apply_post("src/app.py")
+        for stage, name in casting.RAISED_SEATS:
+            seat = casting.seat_of(self.cast(), stage, name) or {}
+            self.assertEqual(seat["model"], self.SONNET, (stage, name))
+            self.assertNotIn("raised", seat)
+
+    def test_a_redesign_raises_a_stage_that_ran(self):
+        self.plan("src/app.py")
+        self.design_round()
+        self.on_claude(self.SONNET)
+        self.apply_post("src/auth.py")
+        self.assertIn("design_review", cast_points.stages_run(self.workspace().read_state()))
+        for name in ("correctness", "architecture", "security"):
+            self.assertEqual(self.model("design_review", name), self.RAISED, name)
+
+    def test_diff_danger_raises_a_lightened_seat(self):
+        """Required by an earlier plan and lightened under the present one, which is not dangerous."""
+        self.on_claude({"family": "opus", "effort": "high"})
+        self.apply_post("src/auth.py")
+        self.hold_to(0.01)
+        self.apply_post("src/app.py")
+        self.assertEqual(self.model("review", "security"), {"family": "sonnet"})
+        self.assertIn(("review", "security"), self.cuts())
+        cast = cast_points.add_required(self.context(), self.cast(), ["src/auth.py"])
+        self.assertEqual(self.model("review", "security"), self.RAISED)
+        self.assertNotIn(("review", "security"), self.cuts())
+        casting.restore(cast, ())
+        self.assertEqual((casting.seat_of(cast, "review", "security") or {})["model"], self.RAISED)
+        self.apply_post("src/app.py", change="Print another thing.")
+        self.assertEqual(self.model("review", "security"), self.RAISED)
+
+    def test_diff_danger_reprices_a_seat_it_only_raised(self):
+        self.on_claude(self.SONNET)
+        self.apply_post("src/auth.py")
+        self.apply_post("src/app.py")
+        before = self.cast()["est_total"]
+        cast_points.add_required(self.context(), self.cast(), ["src/auth.py"])
+        # The review's security seat: $0.29 on sonnet, $0.64 on opus.
+        self.assertEqual(self.cast()["est_total"], round(before + 0.35, 2))
+
+    def test_diff_danger_survives_a_redesign(self):
+        self.on_claude(self.SONNET)
+        self.apply_post("src/auth.py")
+        cast_points.add_required(self.context(), self.cast(), ["src/auth.py"])
+        self.apply_post("src/app.py")
+        self.assertEqual(self.model("review", "security"), self.RAISED)
+        for name in self.names("design_review"):
+            self.assertEqual(self.model("design_review", name), self.SONNET, name)
+
+    def test_over_the_ceiling_keeps_required_seats_on_opus(self):
+        self.on_claude({"family": "opus"})
+        self.spend(2000.0)
+        for path, family in (("src/auth.py", "opus"), ("src/app.py", "sonnet")):
+            with self.subTest(path=path):
+                self.apply_post(path)
+                for stage in casting.REVIEWING:
+                    cast_points.check_spend(self.context(), self.cast(), stage)
+                self.assertIsNotNone(self.cast()["over_ceiling"])
+                self.assertNotIn("architecture", self.names("design_review"))
+                for stage, name in casting.RAISED_SEATS:
+                    if name != "architecture":
+                        self.assertEqual(self.model(stage, name)["family"], family, (stage, name))
+
+    def test_a_bench_seat_brings_a_raised_fallback(self):
+        def fall_back_to_claude(cast: Dict[str, Any]) -> None:
+            for stage in casting.REVIEWING:
+                entry = {"provider": "claude", "model": dict(self.SONNET), "from": "reviewers"}
+                cast["bench"][stage]["security"]["fallback"] = [entry]
+
+        self.recast(fall_back_to_claude)
+        cast_points.add_required(self.context(), self.cast(), ["src/auth.py"])
+        self.assertEqual(self.security("review")["fallback"][0]["model"], self.RAISED)
+        self.assertNotIn("security", self.names("design_review"))
+        self.apply_post("src/auth.py")
+        self.assertEqual(self.security("design_review")["fallback"][0]["model"], self.RAISED)
+        for stage in casting.REVIEWING:
+            benched = cast_mod.bench_seat(self.cast(), stage, "security")
+            self.assertEqual(benched["fallback"][0]["model"], self.SONNET, stage)
+
+    def test_a_stale_post_keeps_a_judged_high(self):
+        self.on_claude(self.SONNET)
+        self.reply("judge_cast", '{"risk": "high"}')
+        self.apply_post("src/app.py")
+        ws.write_text(self.workspace().plan_path, plan_of("src/app.py", change="Print another thing."))
+        cast_points.approve_point(self.context(), self.cast())
+        post = self.cast()["judge_points"]["post"]
+        self.assertEqual((post["status"], post["risk"]), ("stale", "high"))
+        self.assertEqual(self.model("design_review", "correctness"), self.RAISED)
+
+    def test_a_host_change_raises_again(self):
+        self.on_claude(self.SONNET)
+        self.apply_post("src/auth.py")
+        chosen = {
+            "action": casting.MODEL,
+            "stage": "design_review",
+            "perspective": "correctness",
+            "provider": "claude",
+            "family": "sonnet",
+        }
+        changed = cast_points.host_change(
+            self.context(), self.cast(), "design_review", lambda cast: casting.choose(cast, chosen)
+        )
+        for stage, name in casting.RAISED_SEATS:
+            family = "sonnet" if name == "correctness" else "opus"
+            seat = casting.seat_of(changed, stage, name) or {}
+            self.assertEqual(seat["model"], {"family": family, "effort": "high"}, (stage, name))
+
+
 class TestThePrePoint(PointsCase):
     def assert_security_for_the_request(self) -> None:
         for stage in casting.REVIEWING:

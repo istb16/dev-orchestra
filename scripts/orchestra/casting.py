@@ -6,15 +6,18 @@ result. Every function that changes a cast changes the one it is given, so
 the caller hands in a copy: the cast a stage loaded is never changed under it.
 
 The order at a point: the cuts of the stages still to run are undone
-(:func:`restore`), the rules add and promote (:func:`compose`), the casting
+(:func:`restore`), and so is every raise (:func:`undo_raises`), the rules add
+and promote (:func:`compose`), the casting
 judge adds (:func:`add_judged`), what the host chose is made again
 (:func:`apply_host`), a stage left with no seat gets an old one back
-(:func:`refill`), and the cast is priced and cut afresh (:func:`fit`). A
+(:func:`refill`), a dangerous change raises its judging seats to opus
+(:func:`raise_seats`), and the cast is priced and cut afresh (:func:`fit`). A
 cut takes what costs least to lose first and stops once the cast fits. What
 no cut removes: a required seat, a seat the host added, the last seat of a
 stage, the fix check. What no cut downgrades: the
 architect, the review's correctness seat, the fix check, a seat the host added
-or chose the model of.
+or chose the model of, a required seat of :data:`RAISED_SEATS` on a dangerous
+change.
 """
 
 from __future__ import annotations
@@ -74,6 +77,19 @@ LIGHT_REVIEWERS: Tuple[Tuple[str, str], ...] = (
 
 #: The writers that may take it after them, on a small plan only.
 LIGHT_WRITERS: Tuple[str, ...] = ("implement", "fix")
+
+#: The judging seats a dangerous change (:func:`danger`) runs on :data:`RAISED_FAMILY`, their Claude
+#: fallbacks included.
+RAISED_SEATS: Tuple[Tuple[str, str], ...] = (
+    ("design_review", "correctness"),
+    ("design_review", "architecture"),
+    ("design_review", SECURITY_SEAT),
+    ("review", SECURITY_SEAT),
+)
+RAISED_FAMILY = "opus"
+
+#: The Claude families below it, which are the ones raised.
+RAISED_FROM: Tuple[str, ...] = ("sonnet", "haiku")
 
 _PATH_SHAPED = re.compile(r"/|\.[A-Za-z0-9_]+$")
 
@@ -173,7 +189,7 @@ def rules_at(point: str, patterns: Dict[str, Any], *, text: str = "", paths: Seq
 
 
 def point_of(cast: Mapping[str, Any], point: str) -> Dict[str, Any]:
-    """What the cast records of ``pre`` or ``post``; {} before it was applied."""
+    """What the cast records of ``pre``, ``post`` or ``diff``; {} before it was applied."""
     points = cast.get("judge_points")
     found = points.get(point) if isinstance(points, dict) else None
     return found if isinstance(found, dict) else {}
@@ -186,6 +202,22 @@ def rule_matches(cast: Mapping[str, Any], point: str, rule: str) -> List[Dict[st
         for entry in point_of(cast, point).get("rules") or []
         if isinstance(entry, dict) and entry.get("id") == rule
     ]
+
+
+def danger(cast: Mapping[str, Any], stage: str) -> Optional[str]:
+    """Why the change is dangerous to ``stage``, as text; None when it is not.
+
+    It is when :data:`HIGH_RISK` matched, or the casting judge answered
+    ``risk: high``, at :data:`PRE` or :data:`POST`. A match on a real diff
+    (:data:`DIFF`) counts for the code review alone. A judge that failed or
+    was not asked says nothing.
+    """
+    for point in (*JUDGED, DIFF) if stage == "review" else JUDGED:
+        for entry in rule_matches(cast, point, HIGH_RISK):
+            return "%s (%s): %s" % (HIGH_RISK, point, entry.get("match"))
+        if point_of(cast, point).get("risk") == "high":
+            return "judge (%s): risk high" % point
+    return None
 
 
 def small_plan(cast: Mapping[str, Any]) -> bool:
@@ -459,6 +491,63 @@ def refill(cast: Dict[str, Any], dropped: Mapping[str, Dict[str, Any]]) -> None:
             seats.append(seat)
 
 
+# --------------------------------------------------------------------------- the raise
+
+
+def _fallbacks(seat: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The seat's own ``fallback[]`` entries, which the functions here change."""
+    return [entry for entry in seat.get("fallback") or [] if isinstance(entry, dict)]
+
+
+def _undo_raise(seat: Dict[str, Any]) -> None:
+    """Put back the model of ``seat``, and of each of its fallbacks, that a raise replaced."""
+    for item in (seat, *_fallbacks(seat)):
+        raised = item.pop("raised", None)
+        if isinstance(raised, dict):
+            item["model"] = raised.get("from")
+
+
+def undo_raises(cast: Dict[str, Any]) -> None:
+    """Put back every model a raise replaced, in every stage."""
+    for stage in cast.get("stages") or {}:
+        for seat in _seats(cast, stage):
+            _undo_raise(seat)
+
+
+def raise_seats(cast: Dict[str, Any]) -> None:
+    """Put the :data:`RAISED_SEATS` of a dangerous change on opus, each keeping its effort.
+
+    Only a Claude seat on a family of :data:`RAISED_FROM` is raised, and each
+    such entry of a listed seat's ``fallback[]``, whatever the seat's own
+    provider. What was replaced and why is recorded in ``raised``. A model the
+    host chose stays: it is for the seat's own provider, so the fallbacks are
+    raised all the same. A seat a cut had put on the light model leaves
+    ``cuts``, and is raised from the model it had before.
+    """
+    for stage, name in RAISED_SEATS:
+        why = danger(cast, stage)
+        seat = seat_of(cast, stage, name)
+        if why is None or seat is None:
+            continue
+        cuts = cast.get("cuts") or []
+        for entry in cuts:
+            if (entry.get("action"), entry.get("stage"), entry.get("perspective")) == ("light", stage, name):
+                _undo_light(seat, entry["before"])
+                cast["cuts"] = [other for other in cuts if other is not entry]
+                break
+        _undo_raise(seat)
+        chosen = host_model(cast, stage, seat) is not None
+        for item in _fallbacks(seat) if chosen else (seat, *_fallbacks(seat)):
+            model = item.get("model")
+            if item.get("provider") != cost_estimate.CLAUDE or not isinstance(model, dict):
+                continue
+            if cost_estimate.family_of(cost_estimate.CLAUDE, model) not in RAISED_FROM:
+                continue
+            effort = model.get("effort")
+            item["model"] = {"family": RAISED_FAMILY, **({"effort": effort} if effort else {})}
+            item["raised"] = {"from": model, "why": why}
+
+
 # --------------------------------------------------------------------------- the estimate
 
 
@@ -525,6 +614,16 @@ def light_seat(stage: str, seat: Mapping[str, Any], known: Medians) -> Optional[
     return light
 
 
+def _undo_light(seat: Dict[str, Any], before: Mapping[str, Any]) -> None:
+    """Put back the model ``seat`` had ``before`` a cut to the light one, with the record of its raise.
+
+    What a rule or the host made of the seat since stays.
+    """
+    seat["model"] = copy.deepcopy(before.get("model"))
+    if "raised" in before:
+        seat["raised"] = copy.deepcopy(before["raised"])
+
+
 def restore(cast: Dict[str, Any], ran: Collection[str]) -> None:
     """Undo the cuts of every stage still to run; those of a stage that ran stay."""
     kept: List[Dict[str, Any]] = []
@@ -539,8 +638,7 @@ def restore(cast: Dict[str, Any], ran: Collection[str]) -> None:
         else:
             seat = seat_of(cast, stage, before.get("name"))
             if seat is not None:
-                # What a rule or the host made of the seat since stays; only its model comes back.
-                seat["model"] = copy.deepcopy(before.get("model"))
+                _undo_light(seat, before)
     cast["cuts"] = kept
 
 
@@ -583,10 +681,13 @@ def cut(
             return
         if host_model(cast, stage, seat) is not None:
             return
+        if (stage, name) in RAISED_SEATS and is_required(seat) and danger(cast, stage) is not None:
+            return
         light = light_seat(stage, seat, known)
         if light is not None:
             before = copy.deepcopy(seat)
             seat.update(light)
+            seat.pop("raised", None)  # ``before`` keeps it: the seat is not on opus now
             record(2, "light", stage, name, before)
 
     for name in OPTIONAL_CUTS:
@@ -672,7 +773,8 @@ def awaits_host(cast: Mapping[str, Any]) -> bool:
 
 
 def cost_section(cast: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """The estimate, the cuts and the gaps as ``--json`` carries them; None for a cast with no bench."""
+    """The estimate, the raises, the cuts and the gaps as ``--json`` carries them; None for a cast with
+    no bench."""
     if not cast_mod.has_bench(cast) or not isinstance(cast.get("ceiling"), dict):
         return None
     kept = ("step", "action", "stage", "perspective", "saved_usd")
@@ -682,12 +784,31 @@ def cost_section(cast: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         "est_total": cast.get("est_total"),
         "mandatory_est": cast.get("mandatory_est"),
         "over_ceiling": cast.get("over_ceiling"),
+        "raised": _raised(cast),
         "cuts": [{key: entry.get(key) for key in kept} for entry in cast.get("cuts") or []],
         "gaps": [dict(gap) for gap in cast.get("gaps") or [] if isinstance(gap, dict)],
         "infeasible_ack": cast.get("infeasible_ack"),
         "judge": {point: _judged(cast, point) for point in JUDGED},
         "host": [dict(entry) for entry in cast.get("host") or [] if isinstance(entry, dict)],
     }
+
+
+def _raised(cast: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """Each seat, and each fallback of one (``fallback``: whether it is one), on opus for a danger."""
+    return [
+        {
+            "stage": stage,
+            "perspective": name,
+            "fallback": item is not seat,
+            "from": item["raised"].get("from"),
+            "why": item["raised"].get("why"),
+        }
+        for stage, name in RAISED_SEATS
+        for seat in [seat_of(cast, stage, name)]
+        if seat is not None
+        for item in (seat, *_fallbacks(seat))
+        if isinstance(item.get("raised"), dict)
+    ]
 
 
 def _judged(cast: Mapping[str, Any], point: str) -> Optional[Dict[str, Any]]:
@@ -735,8 +856,8 @@ def _usd(value: Any) -> str:
 
 
 def cost_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
-    """:func:`cost_section`'s estimate against the limit, what the judge and the host said, each cut, and
-    an infeasible or overspent cast."""
+    """:func:`cost_section`'s estimate against the limit, what the judge and the host said, each raise,
+    each cut, and an infeasible or overspent cast."""
     if found is None:
         return []
     ceiling = found["ceiling"]
@@ -748,6 +869,12 @@ def cost_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
         _CEILING_FROM.get(str(ceiling.get("source")), "the default budget.issue_usd"),
     )
     lines = [line, *_judge_lines(found["judge"]), *_host_lines(found["host"])]
+    for entry in found["raised"]:
+        what = "the Claude fallback of " if entry["fallback"] else ""
+        lines.append(
+            "raised: %s%s %s to %s, %s"
+            % (what, entry["stage"], entry["perspective"], RAISED_FAMILY, entry["why"])
+        )
     for entry in found["cuts"]:
         seat = "%s %s" % (entry["stage"], entry["perspective"] or "")
         if entry["action"] == "remove":

@@ -87,7 +87,7 @@ Per stage it lists:
 - `est_cost`, and `est_basis`: whether it comes from past runs or from the built-in table.
 
 At the top it has:
-- `judge_points`: the `pre` and `post` records (3.2);
+- `judge_points`: the `pre` and `post` records (3.2), and `diff`, the first high-risk path a review round's real diff held;
 - `ceiling`, `est_total`, the `cuts[]` made to fit the ceiling, and `status` (`ok | infeasible`, 3.3);
 - `mandatory_est`: what an infeasible cast costs after every cut; `infeasible_ack`: the host's word to go on with it; `over_ceiling`: when spending passed the ceiling (3.3);
 - `bench`: the casting judge's seat, the approver's (6.1) and every seat that may still be added, resolved at `start`, so that no later change brings in a new vendor;
@@ -111,6 +111,13 @@ At the top it has:
    - Every override is appended to `cast-log.jsonl` with the before and after state.
    - Removing a `required` perspective also needs `--force-required` and counts as an intervention (7.3).
 
+**A dangerous change is judged on Opus.** A change is dangerous when the high-risk rule matched, or the cast judge answered `risk: high`, at `pre` or `post`. For the code review, a high-risk path in a round's real diff counts too, and keeps counting for the rest of the task. A judge that failed says nothing: the rule still decides. When `design approve` applies the rules again to a changed plan, an earlier `risk: high` at `post` stays.
+- **Raised seats:** `correctness`, `architecture` and `security` of the design review, and `security` of the code review. Only seats already in the cast are raised; none is added for it. A Claude seat on sonnet or haiku moves to opus and keeps its effort. A seat on another family or another vendor keeps its model.
+- **Fallbacks** of those seats are raised by the same test, those of a Codex seat included, so the run that judges is on Opus whichever seat failed first.
+- **The host wins.** A model chosen with `cast set --model` stays. The choice is for the seat's own vendor, so its Claude fallbacks are raised all the same. There is no setting for the raise.
+- **Worked out again** at each point, at each `cast set`, and when a real diff adds the rule, also for the next round of a stage that ran. A raise whose cause is gone after a redesign is undone.
+- `cast.json` records `raised` (`from`, `why`) on each raised seat and fallback. `status` and the approval screen show it.
+
 Trade-off: the judge acts but can only add, versus 1.x's record-only judge. A record-only judge never changed a cast, so its value could not be measured. Add-only limits the harm to cost, and the ceiling caps cost.
 
 ### 3.3 Cost ceiling
@@ -122,6 +129,7 @@ Trade-off: the judge acts but can only add, versus 1.x's record-only judge. A re
   1. perspectives that are not `required`, lowest priority first (performance, refactoring, docs, architecture, data, tests, security);
   2. downgrading seats to the light model, except the `correctness` seat named below: reviewers first, then the implementer and the fixer, but only on a small plan the judge did not mark risky. Never the architect.
 - **Never cut:** one `correctness` seat from a different vendor than the implementer's, `callers` on code review, the fix check, and any `required` perspective.
+- **Never downgraded on a dangerous change (3.2):** a `required` seat among the raised ones, whatever family it is on, also once spending has passed the ceiling. An optional one may still be cut. A large task that runs on Claude alone can end `infeasible` for it.
 - **Infeasible.** If every allowed cut is made and the never-cut set still exceeds 70%, the CLI writes `status: infeasible` with `mandatory_est` and keeps the mandatory cast. Coverage is never traded away. The proposal is not silently trimmed.
   - At level A, `drive` stops (`cast-infeasible`) for the host to raise the ceiling with `cast set --ceiling --reason`, or to proceed with a recorded reason.
   - At levels B and C, the run proceeds.
@@ -421,7 +429,7 @@ Nothing here applies at levels B and C.
 | `plan.md`, `decisions.md`, `history.md` | design history (1.x kept), plus the attached git history | none |
 | `reviews/…`, `reviews/design/…`, `rounds/` | review history (1.x shape) | snapshot sha, findings, triage, notes |
 | `reviews/review-scope.json` | the callers and connected set | symbol, terms, site, why, cut[] |
-| `cast.json` | the proposal | judge_points{pre, post}, stage → perspectives{provider, model, count, required, source}, fallback, est_cost, ceiling, cuts, status, mandatory_est |
+| `cast.json` | the proposal | judge_points{pre, post, diff}, stage → perspectives{provider, model, count, required, source}, fallback, est_cost, ceiling, cuts, status, mandatory_est |
 | `cast-log.jsonl` | overrides | ts, stage, before, after, reason, by |
 | `approvals.jsonl` | design approvals and other human gate records, and the re-checks of delegated approvals | 6.0, 6.2; `by`, `confirmed_by`, `gate_basis`, note, `approver`, `approver_answer`, `conditions`, `fallback_reason`, `recheck` |
 | `handoffs/<stage>.md` | every generated brief (fix, revise, implement) | the triage notes verbatim, the precedence block |
@@ -486,6 +494,7 @@ The 1.6.0 baseline list is fixed in T3 under this definition, in `docs/v2/baseli
 ### 8.1 Fallback model (lesson 4)
 
 - **Where fallbacks come from.** Every seat in `cast.json` has an ordered `fallback[]`, drawn **only** from `providers.fallback_allow`, an explicit config allowlist. By default it holds the core vendors the user has enabled, meaning those configured for some role. A vendor the user has not enabled is never a fallback target.
+- **On a dangerous change** the Claude fallbacks of the judging seats are raised to opus with them (3.2). The estimate prices no fallback, a raised one included; what it costs counts once it is spent.
 - **Recorded.** Each switch is recorded in `fallbacks.jsonl` with what was sent: the snapshot sha, whether the scope and history were included, and the byte count.
 - **Failure classes** come from the adapters: `auth`, `missing`, `quota`, `timeout/stall`, `unparsed`, `crash`.
   - `auth`, `missing` and `quota` switch to the fallback at once.
