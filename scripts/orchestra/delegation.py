@@ -211,16 +211,31 @@ def _called(word: str) -> str:
     return word[:-2] if word.endswith("()") else word
 
 
+#: Where :func:`_defined` looks, and the line it looks for (POSIX, for ``git grep -E`` on every system).
+_CODE_FILES = tuple(
+    "*." + suffix for suffix in "cjs cts go js jsx kt mjs mts php py rb rs swift ts tsx".split()
+)
+_DEFINITION = (
+    "^[[:space:]]*((async|export|default|public|private|protected|static|pub)[[:space:]]+)*"
+    "(def|class|func|function|fn|fun)[[:space:]]+%s[[:space:]]*([(:<{]|$)"
+)
+
+#: A call's name with its brackets, as :func:`prose_words` masks it.
+_CALL_RE = re.compile(r"[A-Za-z_][\w.]*\(\)")
+
+
 def _defined(root: str, name: str) -> bool:
     """Whether the repository's code defines a function or class ``name``; False when git cannot say.
 
-    Only for a name with an underscore inside: ``credentials`` alone is too
-    likely a file.
+    A line of a source file (:data:`_CODE_FILES`) that opens with the
+    definition, so a sentence or a comment that says "the function
+    ``api_token``" is none. Only for a name with an underscore inside:
+    ``credentials`` alone is too likely a file.
     """
     if "_" not in name.strip("_") or "." in name:
         return False
-    pattern = "(def|class|func|function|fn)[[:space:]]+%s" % name
-    return ws.git(["grep", "-qwE", "-e", pattern], root)[0] == 0
+    pattern = _DEFINITION % name
+    return ws.git(["grep", "-qE", "-e", pattern, "--", *_CODE_FILES], root)[0] == 0
 
 
 def prose_words(
@@ -241,7 +256,8 @@ def prose_words(
     exists at ``root`` (ignored files included), and a name a unit lists. So
     does one that opens a list item at column 0, is no call, and
     has a dot or is on the never-delegable list. A call is judged by its
-    name, without the brackets. For the bar alone; the approved set keeps
+    name, without the brackets, and hides no file listed beside it under
+    that name. For the bar alone; the approved set keeps
     them all (``diffcheck``).
     """
     if known is None:
@@ -250,7 +266,10 @@ def prose_words(
     named = {units_mod.normalise(entry) for unit in casting.units_of(plan) for entry in unit.files}
     plain = review_plan.files_entries(review_plan.BACKTICK_RE.sub(" ", plan))
     paths = ["/" + path for path in known]
-    openers = frozenset(review_plan.files_entries(plan, top=True))
+    # The plan without its calls: a name still listed there stands for itself, not for a call.
+    uncalled = _CALL_RE.sub("call", plan)
+    openers = frozenset(review_plan.files_entries(uncalled, top=True))
+    listed = {*units_mod.listed_files(uncalled), *casting.plan_paths(uncalled)}
     extensions = _FILE_EXTENSIONS | {posixpath.splitext(path)[1][1:].casefold() for path in known}
 
     def is_prose(word: str) -> bool:
@@ -272,8 +291,9 @@ def prose_words(
             return False
         if os.path.lexists(os.path.join(root, name)):
             return False
-        opens = word in openers and not word.endswith("()")
-        if opens and (dot or match([name], found_patterns, protected_set)):
+        if word != name and name in listed and not is_prose(name):
+            return False  # left out with the call (:func:`plan_files`), a file would be hidden
+        if word == name and word in openers and (dot or match([name], found_patterns, protected_set)):
             return False
         return not any(path.endswith("/" + name) or "/" + name + "/" in path for path in paths)
 

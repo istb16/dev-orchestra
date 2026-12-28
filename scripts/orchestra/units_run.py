@@ -12,7 +12,7 @@ modules, never imported by name, so a test can stand in for either.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import execution_tree, units_merge
 from . import jobs as jobs_mod
@@ -53,6 +53,9 @@ class Claimed(NamedTuple):
 
 #: The key of a unit's record that says which answers it carried out (``questions.decisions_digest``).
 DECISIONS = "decisions_sha256"
+
+#: The key of a unit's record that keeps :func:`review_files` of its merged runs under other answers.
+EARLIER = "earlier"
 
 
 class Cancelled(NamedTuple):
@@ -225,6 +228,8 @@ def claim(
             "started_at": ws.utcnow(),
             DECISIONS: decisions,
         }
+        if previous is not None and previous.get(EARLIER):
+            state["units"][name][EARLIER] = previous[EARLIER]
         units_mod.save_state(workspace, state)
     if in_place:
         # An earlier in-place run that was cancelled or failed left its edits in
@@ -259,27 +264,48 @@ def claim(
 
 
 def forget_other_answers(workspace: ws.Workspace, plan_sha256: str, decisions: Optional[str]) -> List[str]:
-    """Forget each finished unit that carried out other answers than ``decisions``; their names.
+    """Make each finished unit that carried out other answers than ``decisions`` pending; their names.
 
     It runs again: the plan is the same, so its record alone would say there
-    is nothing left to run. What it merged stays in the tree, where the new run starts;
-    a result not merged yet is left out. A record that does not say what it
-    carried out is kept.
+    is nothing left to run. What it merged stays in the tree, where the new
+    run starts, so the files it changed outside the plan and those a person
+    resolved stay named (:data:`EARLIER`); a result not merged yet is left
+    out. A record that does not say what it carried out is kept as it is. A
+    worktree that could not be removed when the unit ended is tried again,
+    or ``claim`` would refuse the unit.
     """
+    names: List[str] = []
+    left: Dict[str, Dict[str, Any]] = {}
     with units_mod.locked(workspace):
         state = units_mod.load_state(workspace)
-        names = sorted(
-            name
-            for name, record in units_mod.records(state, plan_sha256).items()
-            if record.get("status") in (units_mod.MERGED, units_mod.SUCCEEDED)
-            and DECISIONS in record
-            and record[DECISIONS] != decisions
-        )
-        for name in names:
-            del state["units"][name]
+        for name, record in sorted(units_mod.records(state, plan_sha256).items()):
+            status = record.get("status")
+            if (
+                status in (units_mod.MERGED, units_mod.SUCCEEDED)
+                and DECISIONS in record
+                and record[DECISIONS] != decisions
+            ):
+                record.update({"status": units_mod.PENDING, EARLIER: review_files(record)})
+                names.append(name)
+            if record.get("status") == units_mod.PENDING and record.get("worktree"):
+                left[name] = record
         if names:
             units_mod.save_state(workspace, state)
+    for name, record in left.items():
+        if worktrees_mod.remove(workspace.root, record, name):
+            units_mod.update(workspace, name, {"worktree": None})
     return names
+
+
+def review_files(record: Mapping[str, Any]) -> Dict[str, List[str]]:
+    """The files a reviewer is told of from a unit's record, those of its :data:`EARLIER` runs included."""
+    earlier = record.get(EARLIER)
+    earlier = earlier if isinstance(earlier, dict) else {}
+    found = {
+        key: list(dict.fromkeys(str(path) for path in [*(earlier.get(key) or []), *(record.get(key) or [])]))
+        for key in ("resolved_files", "outside_files")
+    }
+    return {key: paths for key, paths in found.items() if paths}
 
 
 def restore(workspace: ws.Workspace, name: str, previous: Optional[Dict[str, Any]]) -> None:

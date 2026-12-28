@@ -914,9 +914,43 @@ class TestApproveOverARecheck(RecheckCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn("alpha, beta ran", err)
         self.assertEqual(len(self.events("implementer")), runs + 2)
+        self.assertEqual(self.state()["ledger"]["attempts"]["implementer"], 2, "one attempt per pass")
         self.assertEqual(self.text_of("src/b.py"), "b = 3\n")
         self.approved()
         self.assertEqual(self.proposed(), ["test"])
+
+    def test_a_unit_forgotten_keeps_what_its_record_alone_names(self):
+        """The files a reviewer is told of stay named, and a worktree left behind is not lost."""
+        self.designed(PLAN)
+        digest = approval_mod.read_plan(self.workspace())[1]
+        record = {"status": "merged", units_run.DECISIONS: "old", "outside_files": ["src/x.py"]}
+        gone = os.path.join(self.tmp, "gone")
+        units = {
+            "alpha": dict(record, worktree=gone),
+            "beta": dict(record, resolved_files=["src/b.py"]),
+            "gamma": dict(record, **{units_run.DECISIONS: "new"}),
+            "delta": {"status": "merged"},
+        }
+        workspace = self.workspace()
+        units_mod.save_state(workspace, {"plan_sha256": digest, "units": units})
+        with mock.patch.object(units_run.worktrees_mod, "remove", return_value=False):
+            self.assertEqual(units_run.forget_other_answers(workspace, digest, "new"), ["alpha", "beta"])
+        self.assertEqual(self.units()["alpha"]["worktree"], gone, "nothing would name it")
+        self.assertEqual(stages_design._unmerged_changes(workspace), ([], [], []), "nothing is to merge")
+        self.assertEqual(units_run.forget_other_answers(workspace, digest, "new"), [])
+        self.assertIsNone(self.units()["alpha"]["worktree"], "removed on the next try")
+        self.assertEqual(
+            self.statuses(), {"alpha": "pending", "beta": "pending", "gamma": "merged", "delta": "merged"}
+        )
+        again = {
+            "status": "merged",
+            "outside_files": ["src/y.py"],
+            "earlier": self.units()["beta"]["earlier"],
+        }
+        self.assertEqual(
+            units_run.review_files(again),
+            {"resolved_files": ["src/b.py"], "outside_files": ["src/x.py", "src/y.py"]},
+        )
 
 
 class TestTheEntry(RecheckCase):

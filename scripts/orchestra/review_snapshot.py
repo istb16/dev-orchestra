@@ -10,7 +10,7 @@ from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Seq
 from . import approval as approval_mod
 from . import context as context_mod
 from . import questions as questions_mod
-from . import review_scope
+from . import review_scope, units_run
 from . import units as units_mod
 from . import workspace as ws
 from .config import PROJECT_CONFIG_NAMES
@@ -328,10 +328,7 @@ def _units_meta(workspace: ws.Workspace) -> Dict[str, Dict[str, List[str]]]:
     digest = approval_mod.read_plan(workspace)[1]
     found: Dict[str, Dict[str, List[str]]] = {}
     for name, entry in units_mod.records(units_mod.load_state(workspace), digest).items():
-        kept = {
-            key: [str(path) for path in entry.get(key) or []] for key in ("resolved_files", "outside_files")
-        }
-        kept = {key: paths for key, paths in kept.items() if paths}
+        kept = units_run.review_files(entry)
         if kept:
             found[name] = kept
     return found
