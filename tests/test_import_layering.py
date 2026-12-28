@@ -134,9 +134,10 @@ _ALLOWED = {
     # Only ``drive`` loads the driver; it reads the frozen test commands only for a pick of ``test``.
     ("commands.py", "_handle", ".drive"),
     ("drive.py", "infra", ".cast"),
-    # Only ``gates.level: A`` reads the cast before each step (T6).
-    ("drive.py", "_infeasible", ".cast"),
+    # Only ``gates.level: A`` reads the cast before each step (T6), and shows it at the approval (T8).
+    ("drive.py", "_cast", ".cast"),
     ("drive.py", "_infeasible", ".casting"),
+    ("drive.py", "_with_cast", ".casting"),
     # Only ``cast set`` changes a cast by hand, and only a judge run loads the scorecard (T6).
     ("commands.py", "_handle", ".cast_cmd"),
     ("cast_judge.py", "_stats", ".perspective_stats"),

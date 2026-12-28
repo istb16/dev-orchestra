@@ -3,8 +3,8 @@
 The design half: ``start``, ``status``, ``questions ask|record|answer|show``,
 ``design``, ``design review``, ``design delegate``, ``design approve`` and
 ``triage --design``.
-The code half: ``implement``, ``test``, ``review``, ``triage``, ``fix``,
-``accept`` and ``stop clear``; ``cast set`` (``cast_cmd``) changes who runs
+The code half: ``implement``, ``test``, ``review``, ``triage``, ``triage
+--confirm``, ``fix``, ``accept`` and ``stop clear``; ``cast set`` (``cast_cmd``) changes who runs
 them. What is merged already: ``review range``
 (``range_review``) and ``release sweep|check|defer|fix-check`` (``release``),
 which make and conclude workflows of their own. The Projects: ``project save|show``
@@ -43,7 +43,8 @@ The exit codes:
 - 3: a budget or a round cap is spent: report to the human instead of retrying;
 - 4: ``jobs wait`` returned with a job still running past its deadline (``jobs.EXIT_STILL_RUNNING``);
 - 5: the plan is not approved, or ``design delegate`` leaves it to the human
-  (``approval.EXIT_APPROVAL_REQUIRED``);
+  (``approval.EXIT_APPROVAL_REQUIRED``); under ``gates.level: A`` also the
+  cast changed since the approval, or the triage a ``fix`` needs confirmed;
 - 6: questions are waiting for the human's answers;
 - 7: merge conflicts, for the human to resolve (``units.EXIT_CONFLICTS``);
 - 9, ``release check`` only: a step of it fails, named on stderr and in ``--json``;
@@ -224,6 +225,12 @@ def build_parser() -> argparse.ArgumentParser:
     triage = _sub(commands, "triage", "the conductor's decision on review findings")
     triage.add_argument("ids", nargs="*", metavar="ID")
     triage.add_argument("--design", action="store_true", help="findings of the design review")
+    triage.add_argument(
+        "--confirm",
+        action="store_true",
+        help="record the human's yes to the triage before a fix (gates.level: A), with their words as "
+        "--note; takes nothing else",
+    )
     triage.add_argument(
         "--status",
         default=None,
@@ -471,6 +478,8 @@ def command_name(args: argparse.Namespace) -> str:
         return "%s %s" % (command, getattr(args, action))
     if command == "triage" and getattr(args, "design", False):
         return "triage --design"
+    if command == "triage" and getattr(args, "confirm", False):
+        return "triage --confirm"
     return command
 
 
@@ -483,7 +492,7 @@ def command_names() -> List[str]:
             found.append(name)
         found.extend("%s %s" % (name, child) for child in nested)
         if name == "triage":
-            found.append("triage --design")
+            found.extend(("triage --design", "triage --confirm"))
     return found
 
 
@@ -694,7 +703,7 @@ def _handle(
         return _build(ctx, args)
     if command == "release" or command_name(args) == "review range":
         return _range_or_release(ctx, args)
-    if command in ("review", "accept") or (command == "triage" and not args.design):
+    if command in ("review", "accept") or (command == "triage" and (args.confirm or not args.design)):
         return _review(ctx, args)
 
     # lazy: ``status`` and ``jobs`` load no stage module
@@ -795,7 +804,7 @@ def _build(ctx: Any, args: argparse.Namespace) -> int:
 
 
 def _review(ctx: Any, args: argparse.Namespace) -> int:
-    """``review``, ``triage`` of code findings, and ``accept``."""
+    """``review``, ``triage`` of code findings and its ``--confirm``, and ``accept``."""
     # lazy: only these commands run the code review stages
     from . import stages_review
 
@@ -803,9 +812,15 @@ def _review(ctx: Any, args: argparse.Namespace) -> int:
         return stages_review.review_round(ctx, args.review_detach)
     if args.command == "accept":
         return stages_review.accept(ctx, args.note)
+    given = (args.status, args.scope, args.not_, args.note_file)
+    if args.confirm and (args.ids or args.design or any(value is not None for value in given)):
+        err("triage --confirm takes --note alone: it confirms the triage as it is recorded")
+        return EXIT_REFUSED
     note = _triage_note(args)
     if note is _NO_NOTE:
         return EXIT_REFUSED
+    if args.confirm:
+        return stages_review.triage_confirm(ctx, note)
     code = stages_review.triage(ctx, args.ids, args.status, note, args.scope or [], args.not_ or [])
     if code == EXIT_OK:
         # lazy: only a triage looks for a sweep that lists the workflow

@@ -236,7 +236,7 @@ A finding is named by its chunk and its id there: `c01/F3`, or `x/F1` for the cr
 
 ### 4.6 Triage itself
 
-Triage stays the conductor's judgement. The 1.x content-keyed decisions, the pre-existing split and dedupe are ported. At level A, the human confirms the accepted set before the fix.
+Triage stays the conductor's judgement. The 1.x content-keyed decisions, the pre-existing split and dedupe are ported. At level A, the human confirms the accepted set before each fix, with `triage --confirm` (6.3).
 
 ### 4.7 Implement diff check (new)
 
@@ -311,10 +311,10 @@ Every change is made under one lock per Project; a busy lock is refused (exit 2)
 | Gate | A | B | C (default) |
 | --- | --- | --- | --- |
 | Task split (Project): `task confirm` | human | human | human |
-| Cast proposal | human sees and confirms (until T8, only a cast that does not fit: `cast-infeasible`, 3.3) | recorded, not asked | recorded, not asked |
+| Cast proposal | human sees and confirms, in one answer with the design approval (6.3); a cast that does not fit is asked on its own first (`cast-infeasible`, 3.3) | recorded, not asked | recorded, not asked |
 | Design questions (grill) | human | human | human |
 | Design approval | human | human | **delegated if the bar clears**, else human |
-| Triage before fix | human confirms | conductor | conductor |
+| Triage before fix | human confirms: `triage --confirm` (6.3) | conductor | conductor |
 | Protected-path change, or a scope stop (4.4, 4.7) | human | human | human |
 | Unreviewed fix (4.4) | human | human | human |
 | Release defer of a critical/high finding | human | human | human |
@@ -326,14 +326,14 @@ Every change is made under one lock per Project; a busy lock is refused (exit 2)
 
 As with 1.x `design approve`, a CLI gate record is **attribution, not authentication**. The CLI cannot tell who ran the command, and the design does not pretend it can.
 
-- **What a record holds.** Every human gate command (`design approve`, `accept`, `task accept`, `release defer`, `task confirm`, `task reject`) records:
+- **What a record holds.** Every human gate command (`design approve`, `triage --confirm`, `accept`, `task accept`, `release defer`, `task confirm`, `task reject`) records:
   - `confirmed_by: human`;
   - the human's words **verbatim** in `--note` (required);
   - the host session id;
   - the conversation turn the words came from, where the host exposes it.
 - **Answers to design questions.** `questions answer` is mirrored in `approvals.jsonl` too. Its words are the `--text`, or the key of the `--option` chosen, whose text is kept apart from them. `--delegate`, which leaves the question to the architect, needs `--text` with the words the human said so in; they go to the mirror only, and `decisions.md` says that the answer is left to the architect.
 - **What is not the human's never says so.** A delegated approval has `by: delegated`, `confirmed_by: approver` and no note. A line the CLI computed has `confirmed_by: null`.
-- **It waits for live runs.** A gate is refused (exit 2) while a role run is live, because that run could have asked for it. `stop clear`, `release defer`, `task confirm` and `task reject` wait for every run in the repository. `design approve`, `accept` and `task accept` concern one worktree, so in a Project they pass over the runs of its other tasks (8.3).
+- **It waits for live runs.** A gate is refused (exit 2) while a role run is live, because that run could have asked for it. `triage --confirm`, `stop clear`, `release defer`, `task confirm` and `task reject` wait for every run in the repository. `design approve`, `accept` and `task accept` concern one worktree, so in a Project they pass over the runs of its other tasks (8.3).
 - **Self-recording is an intervention.** The skill's rule is that these commands run only on the human's explicit words in the conversation. Recording one without them counts as an intervention (7.3) once a human disputes it.
 - **Push and merge are outside the CLI entirely.** No CLI command and no role runs them. The host runs them, and Claude Code's own permission prompt asks the human each time. That prompt is the only authenticated gate, and it is the one the Epic requires. The skill keeps `git push` and `gh pr merge` out of any allow rules it suggests.
 
@@ -403,6 +403,22 @@ A delegated approval holds at level C only: with another `gates.level` it is sta
 `accept`, `task accept` and `status` show every delegated approval of the task, those replaced since included, with its reason, its scores, the conditions and the re-check. They read `state.json` and `approvals.jsonl` both, and say when one of the two lacks it.
 
 Trade-off: deterministic conditions decide and the model's score is a further veto, versus a weighted score threshold. Text in a plan cannot argue its way past a path match or a marker, and every failure has a name. It may send more designs to the human at first; tune it from records.
+
+### 6.3 What level A asks besides
+
+Nothing here applies at levels B and C.
+
+**The cast, with the plan.** The stop for `design approve` prints the cast, and so do `status` and `design approve` itself. One yes covers both.
+
+- **What it covers.** The entry keeps `cast_shown`, a digest of the host's choices (`host`), the `ceiling` and the word to go on over it (`infeasible_ack`).
+- **When it lapses.** A `cast set` that changes any of these makes the approval stale (`cast-changed`): `implement`, `review` and `fix` exit 5 until a new `design approve`. So does an approval given at another level, which has no `cast_shown`. After code was written, the new approval leads to `test`, as in 6.2.
+- **What does not.** The CLI's own cuts when the spending passes the ceiling. When they make it drop `infeasible_ack`, they do; `implement` therefore asks once more after them, before a writer starts.
+
+**The triage, before each fix.** `triage --confirm --note` records the human's yes in `triage_confirmation`, pinned in the 2.0 home.
+
+- **What it covers.** The round and its accepted findings, each with its note, `--scope` and `--not`. A changed triage or a new round needs another. A `fix` run again on the same findings does not.
+- **Without it** `fix` exits 5, and `next` proposes `triage --confirm` in its place. `drive` stops there with 11.
+- **Refused** (exit 2) with no accepted finding to fix, together with any other argument of `triage`, and at levels B and C. No `fix` runs on a range or a sweep, so there is nothing to confirm there.
 
 ## 7. Records
 

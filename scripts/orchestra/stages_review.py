@@ -22,6 +22,9 @@ one command whose order is ``stage_gate``'s:
   report's lock (``review.set_triage``), as 1.x ``review triage`` did:
   ``accepted`` needs a note, a pre-existing ``P`` note is no finding, and
   there is no ``deferred``.
+- ``triage --confirm --note`` records the human's yes to that triage, which
+  ``gates.level: A`` wants before each ``fix``: a human gate, pinned as the
+  acceptance is.
 - ``accept --note`` records the human's acceptance of the working tree
   (``acceptance.record``, with ``confirmed_by: human``, the note verbatim and
   the host session), its digest pinned in the 2.0 home under the state lock
@@ -37,6 +40,7 @@ import os
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
+from . import approval as approval_mod
 from . import cast as cast_mod
 from . import (
     cast_points,
@@ -562,6 +566,50 @@ def triage(
         emit_json({"workflow": ctx.workspace.workflow, "ids": list(ids), "status": status, "note": note})
     else:
         out("%s: %s%s" % (", ".join(ids), status, " (%s)" % note if note else ""))
+    return EXIT_OK
+
+
+def triage_confirm(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
+    """``triage --confirm --note "<human's words>"``: record the human's yes to the triage before a fix.
+
+    A human gate of ``gates.level: A``, every refusal of it ``stage_gate``'s.
+    The record is of this round and its accepted findings, with what the fix
+    is told of each (``stage_gate.confirmed_triage``), so a triage changed
+    afterwards needs another. Its digest is pinned in the 2.0 home under the
+    state lock, before ``state.json`` is written, as ``design approve`` pins
+    the approval: a write cut short is repaired by running this again.
+    """
+    checked = cast_and_checked(ctx, "triage_confirm", {"note": note}, env)
+    if isinstance(checked, int):
+        return checked
+    refused = redaction_refused(note)
+    if refused is not None:
+        return refused
+    workspace, store = ctx.workspace, _store(ctx)
+    confirmed = stage_gate.confirmed_triage(stage_gate.code_report(workspace))
+    said = {**confirmed, "confirmed_by": approval_mod.CONFIRMED_BY, "note": note}
+    entry = {
+        **said,
+        "confirmed_at": ws.utcnow(),
+        "session_id": host.session_id(),
+        "gate_basis": approval_mod.GATE_BASIS,
+    }
+    try:
+        with ws.file_lock(workspace.state_path):
+            state = workspace.read_state()
+            home_state.record_gate(store, workspace.workflow, stage_gate.TRIAGE_CONFIRMATION, entry)
+            state[stage_gate.TRIAGE_CONFIRMATION] = entry
+            ws.append_event(state, ws.new_event(stage_gate.TRIAGE_CONFIRMATION, "confirmed", said))
+            workspace.write_state(state)
+    except OSError as exc:
+        err("not recording the confirmation: it could not be written and pinned in the 2.0 home (%s)" % exc)
+        return EXIT_REFUSED
+    mirror_approval(ctx, "triage_confirm", note)
+    if ctx.as_json:
+        emit_json(dict(entry, workflow=workspace.workflow))
+    else:
+        out("confirmed the triage of %s for workflow %s" % (", ".join(entry["findings"]), workspace.workflow))
+        out("next: fix")
     return EXIT_OK
 
 

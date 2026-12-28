@@ -19,7 +19,8 @@ be an approval anyone could fake by accident.
 An approval is of one plan as it was reviewed: the sha256 of the plan text and
 the design review round it was given over -- the last one with a report, whose
 findings the user was shown. A revised plan, or a design review started
-afterwards, needs approving again.
+afterwards, needs approving again. Under ``gates.level: A`` it is of the cast
+shown with the plan too, and a cast changed afterwards needs it again.
 """
 
 from __future__ import annotations
@@ -58,6 +59,15 @@ DELEGATED_GATE_BASIS = "rules and approver"
 
 #: The ``gates.level`` a delegated approval holds under.
 DELEGATING_LEVEL = "C"
+
+#: The ``gates.level`` at which the human's yes to the plan covers the cast shown with it.
+CAST_LEVEL = "A"
+
+#: The entry's digest of that cast (``stage_gate.cast_shown``), recorded under :data:`CAST_LEVEL` only.
+CAST_SHOWN = "cast_shown"
+
+#: Why an approval is stale when the cast in force is not the one it was given with.
+CAST_CHANGED = "cast-changed"
 
 
 def delegated(entry: Any) -> bool:
@@ -255,6 +265,7 @@ def current(
     state: Optional[Dict[str, Any]] = None,
     *,
     level: str,
+    cast_shown: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The approval state `status` prints and `run implementer` gates on.
 
@@ -267,6 +278,9 @@ def current(
     here). ``level`` is the ``gates.level`` in force, which every caller has
     to say: a delegated approval holds under :data:`DELEGATING_LEVEL` only,
     and is stale (``level-changed``) under any other. A human's holds at every level.
+    ``cast_shown`` is the digest of the cast in force, given under
+    :data:`CAST_LEVEL` only: an approval that recorded another one, or none,
+    is stale (``cast-changed``).
     """
     _, digest = read_plan(workspace)
     if state is None:
@@ -307,6 +321,8 @@ def current(
         name, stale_reason = "stale", "decisions-changed"
     elif delegated(approved) and level != DELEGATING_LEVEL:
         name, stale_reason = "stale", "level-changed"
+    elif cast_shown is not None and approved.get(CAST_SHOWN) != cast_shown:
+        name, stale_reason = "stale", CAST_CHANGED
     else:
         name = "approved"
 
@@ -344,7 +360,8 @@ def record(
     """Write state["design_approval"] and append the run-log event under one lock.
 
     ``extra`` are keys added to both the entry and the event, as they are
-    (``design approve``'s ``approved_set`` and ``overrides_instruction``, T4).
+    (``design approve``'s ``approved_set`` and ``overrides_instruction``, T4,
+    and under level A its :data:`CAST_SHOWN`, T8).
 
     ``pin`` is given the finished entry under that lock, before
     ``state.json`` is written (``design approve`` pins its digest in the 2.0

@@ -843,3 +843,13 @@ def gap_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
         )
         for gap in (found or {}).get("gaps") or []
     ]
+
+
+def shown_lines(cast: Dict[str, Any]) -> List[str]:
+    """The whole cast as the human is asked about it: every stage's seats, the estimate and the gaps."""
+    seated = [
+        "%-13s %s" % (stage, ", ".join(cast_mod.seat_label(seat) for seat in cast_mod.seats(cast, stage)))
+        for stage in cast_mod.stages_of(cast)
+    ]
+    found = cost_section(cast)
+    return [*seated, *cost_lines(found), *gap_lines(found)]

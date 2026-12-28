@@ -36,15 +36,21 @@ The rows are the design half (T2 PR 1): ``start``, ``questions *``,
 ``design``, ``design review``, ``design delegate`` (no human gate: the rules
 and the approver give it, ``delegation``), ``design approve`` and ``triage --design``;
 and the code half (PR 2): ``implement`` and the ``unit`` a stage worker runs
-for it, ``test``, ``review``, ``triage``, ``fix``, ``accept`` and ``stop
-clear``. ``stop clear`` is the one row a scope stop does not refuse -- it is
-how a human lifts it -- and it shares the human-gate checks
-(:func:`human_gate_refusal`) with ``design approve`` and ``accept``, which
-alone do not wait for the runs of a Project's other tasks. The test
+for it, ``test``, ``review``, ``triage``, ``triage --confirm``, ``fix``,
+``accept`` and ``stop clear``. ``stop clear`` is the one row a scope stop
+does not refuse -- it is how a human lifts it -- and it shares the human-gate
+checks (:func:`human_gate_refusal`) with ``triage --confirm``, and with
+``design approve`` and ``accept``, which alone do not wait for the runs of a
+Project's other tasks. The test
 events are pinned in the home as the approval is (:data:`TEST_EVENTS`), and
 ``test`` is the command that rewrites them; ``accept`` rewrites the
 acceptance. ``cast set`` is refused once the workflow is accepted; the rest
 of its checks are its handler's (``cast_cmd``).
+
+Under ``gates.level: A`` alone the human answers for two things more, each
+missing one exit 5: the cast shown with the plan (:func:`cast_refusal`, in
+the ``implement``, ``review`` and ``fix`` rows), and the triage before each
+``fix`` (:func:`triage_unconfirmed`).
 
 "Runs no git" holds for everything read before a row's own checks: the scope
 stop, the gate records and the design half. The rows of ``review`` and
@@ -88,7 +94,7 @@ EXIT_SCOPE_STOP = 10
 STAGES = pipeline.GATES
 
 #: The human gates: refused while a role run is live, or from a role's environment.
-HUMAN_GATES = ("design_approve", "accept", "stop_clear")
+HUMAN_GATES = ("design_approve", "triage_confirm", "accept", "stop_clear")
 
 #: The only stages a range or sweep workflow has after its round: it ends with triage.
 RANGE_STAGES = ("triage",)
@@ -99,11 +105,17 @@ REQUEST_FILE = "request.md"
 #: The record of every ``test`` and ``re-test`` event, as the home pins it.
 TEST_EVENTS = "test_events"
 
+#: Where ``state.json`` keeps the human's yes to the triage before a fix (``triage --confirm``,
+#: ``gates.level: A``), and the stage of its run-log event.
+TRIAGE_CONFIRMATION = "triage_confirmation"
+
 #: The gate records of ``state.json`` the home pins (``home_state.record_gate``):
-#: the approval, the acceptance, the test events (:func:`gate_value`), and the
-#: fix stop and the re-check, whose removal by hand is refused as an edit is.
+#: the approval, the triage's confirmation, the acceptance, the test events
+#: (:func:`gate_value`), and the fix stop and the re-check, whose removal by
+#: hand is refused as an edit is.
 GATE_RECORDS = (
     approval_mod.STAGE,
+    TRIAGE_CONFIRMATION,
     "workflow_acceptance",
     TEST_EVENTS,
     stop_kinds.FIX_STOP,
@@ -211,6 +223,7 @@ def _owed_check_refusal(state: Mapping[str, Any]) -> Optional[Refusal]:
 #: The gate record each gate command rewrites, which its own check leaves out.
 REWRITES: Mapping[str, str] = {
     "design_approve": approval_mod.STAGE,
+    "triage_confirm": TRIAGE_CONFIRMATION,
     "test": TEST_EVENTS,
     "accept": acceptance_mod.STAGE,
 }
@@ -348,14 +361,39 @@ class _Design(NamedTuple):
     approval: Dict[str, Any]
 
 
-def _design(workspace: ws.Workspace, state: Dict[str, Any], *, level: str) -> _Design:
-    """``level`` is the ``gates.level`` in force, which the approval's state depends on."""
+def cast_shown(cast: Mapping[str, Any]) -> str:
+    """The digest of what the human's yes to the cast covers: the host's choices, the ceiling, and the
+    word to go on over it. A cut of the CLI's own is none of them, so it does not ask the human again."""
+    return home_state.digest_of(
+        {
+            "host": cast.get("host") or [],
+            "ceiling": cast.get("ceiling"),
+            "infeasible_ack": cast.get("infeasible_ack"),
+        }
+    )
+
+
+def _shown_under(level: str, cast: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """What ``approval.current`` compares: :func:`cast_shown` under level A, None under any other."""
+    return cast_shown(cast) if cast is not None and level == approval_mod.CAST_LEVEL else None
+
+
+def _design(
+    workspace: ws.Workspace,
+    state: Dict[str, Any],
+    *,
+    level: str,
+    cast: Optional[Mapping[str, Any]] = None,
+) -> _Design:
+    """``level`` is the ``gates.level`` in force, which the approval's state depends on; ``cast``, given
+    by a caller that asks whether the approval still covers it, matters under level A."""
     data = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
     if not isinstance(data, dict):
         data = {}
     plan_text, digest = approval_mod.read_plan(workspace)
     of_current = approval_mod.findings_of_current_plan(workspace, plan_text, state) if plan_text else None
-    info = approval_mod.current(workspace, True, asking=True, state=state, level=level)
+    shown = _shown_under(level, cast)
+    info = approval_mod.current(workspace, True, asking=True, state=state, level=level, cast_shown=shown)
     return _Design(data, plan_text, digest, of_current, info)
 
 
@@ -741,7 +779,12 @@ def _design_approve(
     # Approving the plan the record already approves is the repair of its pin
     # (REWRITES): that approval is no reason to refuse, the rest of the final pass is.
     final = design_final_pass(workspace, loaded, state, design, rewriting=True)
-    if not reviewed and final.get("state") != "done":
+    # Under level A the cast may be all that changed since: the human said yes to this very plan, after
+    # the last permitted round, and code written under it must not leave them no way to say it again.
+    again = loaded.gate_level() == approval_mod.CAST_LEVEL and round_state.approved_as_recorded(
+        design.approval
+    )
+    if not reviewed and not again and final.get("state") != "done":
         return Refusal(
             EXIT_REFUSED,
             "no finished, complete design round reviewed this plan: run `design review` (or, after the "
@@ -901,13 +944,39 @@ def code_report(workspace: ws.Workspace) -> Dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _approved_refusal(
-    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], what: str
+def cast_refusal(
+    loaded: LoadedConfig, state: Mapping[str, Any], cast: Mapping[str, Any], what: str
 ) -> Optional[Refusal]:
-    """Exit 5 unless the approval covers this plan, this design round and these answers."""
+    """Exit 5 under ``gates.level: A`` unless the approval was given with the cast as it is now.
+
+    The cast alone: ``implement`` asks for the rest of the approval beside
+    it (:func:`_approved_refusal`), ``review`` and ``fix`` do not.
+    """
+    shown = _shown_under(loaded.gate_level(), cast)
+    entry = state.get(approval_mod.STAGE)
+    recorded = entry.get(approval_mod.CAST_SHOWN) if isinstance(entry, dict) else None
+    if shown is None or recorded == shown:
+        return None
+    why = (
+        "the approval on record was given without the cast being shown, and gates.level A needs both"
+        if recorded is None
+        else "the cast was changed after it was approved with the plan"
+    )
+    return Refusal(
+        approval_mod.EXIT_APPROVAL_REQUIRED,
+        "%s: %s (%s): show the human the plan and the cast (`status` prints it) and record their yes to "
+        'both with `design approve --note "<their words>"`' % (what, why, approval_mod.CAST_CHANGED),
+    )
+
+
+def _approved_refusal(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], cast: Mapping[str, Any], what: str
+) -> Optional[Refusal]:
+    """Exit 5 unless the approval covers this plan, this design round, these answers and, under level A,
+    this cast."""
     info = approval_mod.current(workspace, True, asking=True, state=state, level=loaded.gate_level())
     if info["state"] == "approved":
-        return None
+        return cast_refusal(loaded, state, cast, what)
     reason = info.get("stale_reason")
     shown = "%s, %s" % (info["state"], reason) if reason else str(info["state"])
     return Refusal(
@@ -940,10 +1009,14 @@ def markers_left(workspace: ws.Workspace, name: str, record: Dict[str, Any]) -> 
 
 
 def _implement_run(
-    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], args: Mapping[str, Any]
+    workspace: ws.Workspace,
+    loaded: LoadedConfig,
+    state: Dict[str, Any],
+    cast: Mapping[str, Any],
+    args: Mapping[str, Any],
 ) -> Optional[Refusal]:
     """``implement``'s rows that read the workflow alone (the platform's are the handler's, 4d)."""
-    refusal = _approved_refusal(workspace, loaded, state, "refusing to implement")
+    refusal = _approved_refusal(workspace, loaded, state, cast, "refusing to implement")
     if refusal:
         return refusal
     unit = args.get("unit")
@@ -972,11 +1045,12 @@ def _unit_run(
     workspace: ws.Workspace,
     loaded: LoadedConfig,
     state: Dict[str, Any],
+    cast: Mapping[str, Any],
     store: home_state.Store,
     args: Mapping[str, Any],
 ) -> Optional[Refusal]:
     """A unit's worker, asked again before it runs: the approval, and no stop on its batch."""
-    refusal = _approved_refusal(workspace, loaded, state, "refusing to run the unit")
+    refusal = _approved_refusal(workspace, loaded, state, cast, "refusing to run the unit")
     if refusal:
         return refusal
     batch = str(args.get("batch") or "")
@@ -1066,8 +1140,11 @@ def _tests_on(workspace: ws.Workspace, tree: str, what: str) -> Optional[Refusal
 
 
 def _review_run(
-    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], cast: Mapping[str, Any]
 ) -> Union[Refusal, CodeRound]:
+    refusal = cast_refusal(loaded, state, cast, "refusing to review")
+    if refusal:
+        return refusal
     tree = ws.write_tree(workspace.root)
     if not tree:
         return Refusal(EXIT_REFUSED, "git could not record the working tree, so no test can vouch for it")
@@ -1135,9 +1212,8 @@ def _events(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [e for e in state.get("events") or [] if isinstance(e, dict)]
 
 
-def _fix_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> Optional[Refusal]:
-    """``fix``'s rows that read the workflow alone (the platform's are the handler's, 4d)."""
-    data = code_report(workspace)
+def _fixable_refusal(state: Dict[str, Any], data: Dict[str, Any]) -> Optional[Refusal]:
+    """Exit 2 unless the triaged round ``data`` has accepted findings a fix can take now."""
     if not data.get("snapshot"):
         return Refusal(EXIT_REFUSED, "no code round to fix: run `review` first")
     # A second fix would replace what the first one owes, and its base tree with it.
@@ -1163,10 +1239,104 @@ def _fix_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any
             "accepted with no triage note (%s): re-triage with --note, what the fix is to do"
             % ", ".join(noteless),
         )
+    return None
+
+
+def _fix_run(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], cast: Mapping[str, Any]
+) -> Optional[Refusal]:
+    """``fix``'s rows that read the workflow alone (the platform's are the handler's, 4d)."""
+    data = code_report(workspace)
+    refusal = cast_refusal(loaded, state, cast, "refusing to fix") or _fixable_refusal(state, data)
+    if refusal:
+        return refusal
     reasons = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data)).check("review_fixer")
     if reasons:
         return Refusal(ledger_mod.EXIT_BUDGET_EXHAUSTED, "budget spent: %s" % "; ".join(reasons))
+    if triage_unconfirmed(workspace, loaded, state):
+        return Refusal(
+            approval_mod.EXIT_APPROVAL_REQUIRED,
+            "refusing to fix: the human has not confirmed this triage (%s), and gates.level A asks them "
+            "before each fix: show them each accepted finding with its note, scope and --not, and record "
+            'their yes with `triage --confirm --note "<their words>"`'
+            % ", ".join(str(f.get("id")) for f in accepted_findings(data)),
+        )
     return None
+
+
+def confirmed_triage(data: Mapping[str, Any]) -> Dict[str, Any]:
+    """What ``triage --confirm`` is a yes to, as its record holds it: the round of the report ``data``,
+    its accepted findings, and the digest of both with what the fix is told of each finding."""
+    found = data.get("snapshot")
+    snapshot: Dict[str, Any] = found if isinstance(found, dict) else {}
+    accepted = accepted_findings(dict(data))
+    round_id = snapshot.get("round_id")
+    told = [
+        {
+            "id": f.get("id"),
+            "note": f.get("triage_note"),
+            "scope": f.get("triage_scope") or [],
+            "not": f.get("triage_not") or [],
+        }
+        for f in accepted
+    ]
+    return {
+        "round_id": round_id,
+        "findings": [str(f.get("id")) for f in accepted],
+        "triage_sha256": home_state.digest_of({"round": round_id, "findings": told}),
+    }
+
+
+def triage_unconfirmed(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> bool:
+    """Whether ``gates.level: A`` still wants the human's yes to the triage a ``fix`` would carry out.
+
+    False with nothing to fix. A triage changed since, or a new round, wants
+    another yes; a ``fix`` run again on the same findings does not.
+    """
+    if loaded.gate_level() != approval_mod.CAST_LEVEL:
+        return False
+    data = code_report(workspace)
+    if _fixable_refusal(state, data) is not None:
+        return False
+    record = state.get(TRIAGE_CONFIRMATION)
+    wanted = confirmed_triage(data)["triage_sha256"]
+    return not isinstance(record, dict) or record.get("triage_sha256") != wanted
+
+
+def confirmation_refused(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], cast: Optional[Mapping[str, Any]]
+) -> bool:
+    """Whether a ``fix`` that exited 5 wants ``triage --confirm``, and not ``design approve``: the re-check
+    and the cast, which its row asks first, are no reason."""
+    return (
+        cast is not None
+        and recheck_refusal(workspace, state) is None
+        and cast_refusal(loaded, state, cast, "") is None
+        and triage_unconfirmed(workspace, loaded, state)
+    )
+
+
+def _triage_confirm(
+    workspace: ws.Workspace,
+    loaded: LoadedConfig,
+    state: Dict[str, Any],
+    store: home_state.Store,
+    args: Mapping[str, Any],
+    env: Optional[Mapping[str, str]],
+) -> Optional[Refusal]:
+    """``triage --confirm``'s rows: the human-gate checks, the level that asks for it, and a triage to
+    confirm. It waits for every run, as ``stop clear`` does."""
+    refusal = human_gate_refusal(store, args.get("note"), env)
+    if refusal:
+        return refusal
+    level = loaded.gate_level()
+    if level != approval_mod.CAST_LEVEL:
+        return Refusal(
+            EXIT_REFUSED,
+            "gates.level is %s: only level %s confirms the triage before a fix; run `fix`"
+            % (level, approval_mod.CAST_LEVEL),
+        )
+    return _fixable_refusal(state, code_report(workspace))
 
 
 def code_loop(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, Any]) -> LoopDecision:
@@ -1389,15 +1559,17 @@ def evaluate(
     if stage == "test":
         return _test_run(state)
     if stage == "implement":
-        return _implement_run(workspace, loaded, state, args)
+        return _implement_run(workspace, loaded, state, cast, args)
     if stage == "unit":
-        return _unit_run(workspace, loaded, state, store, args)
+        return _unit_run(workspace, loaded, state, cast, store, args)
     if stage == "review":
-        return _review_run(workspace, loaded, state)
+        return _review_run(workspace, loaded, state, cast)
     if stage == "triage":
         return _triage_code(workspace, args, kind)
+    if stage == "triage_confirm":
+        return _triage_confirm(workspace, loaded, state, store, args, env)
     if stage == "fix":
-        return _fix_run(workspace, loaded, state)
+        return _fix_run(workspace, loaded, state, cast)
     if stage == "accept":
         return _accept(workspace, loaded, state, store, args, env)
     if stage == "cast_set" and state.get(acceptance_mod.STAGE) is not None:

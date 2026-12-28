@@ -247,6 +247,7 @@ class DriverTable(DriveCase):
             ([{"command": "task accept", "gate": True}], 12),
             ([{"command": "triage", "args": {"ids": ["F1"]}}], 11),
             ([{"command": "triage --design", "args": {"ids": ["F1"]}}], 11),
+            ([{"command": "triage --confirm", "gate": True}], 11),
             ([{"command": "stop clear", "gate": True}], 10),
         ):
             with self.subTest(allowed=allowed):

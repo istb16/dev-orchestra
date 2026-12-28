@@ -1257,6 +1257,9 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     Over a delegated approval's re-check that was never settled, what the
     working tree holds now is checked, printed and recorded; the approval
     goes ahead whatever it finds, since the human decides.
+
+    Under ``gates.level: A`` the yes covers the cast too: it is printed, and
+    the record keeps its digest (``stage_gate.cast_shown``).
     """
     cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
     if isinstance(cast, int):
@@ -1292,6 +1295,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     of_current_plan = of_plan if open_findings else None
     # Resolved once, now, against the files as they are: the run it checks never widens it (T4, 1.6).
     approved, marks = plan_checks(ctx, plan_text)
+    with_cast = loaded.gate_level() == approval_mod.CAST_LEVEL
     try:
         entry = approval_mod.record(
             workspace,
@@ -1309,6 +1313,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
             extra={
                 "approved_set": approved.to_dict(),
                 "overrides_instruction": [mark.to_dict() for mark in marks],
+                **({approval_mod.CAST_SHOWN: stage_gate.cast_shown(cast)} if with_cast else {}),
             },
             pin_holds=pin_holds,
         )
@@ -1350,6 +1355,10 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
         emit_json(dict(entry, workflow=workspace.workflow, casting=casting.cost_section(cast)))
     else:
         out("approved %s (sha256 %s) for workflow %s" % (plan_relative, digest[:12], workspace.workflow))
+        if with_cast:
+            out("approved with it, the cast:")
+            for line in casting.shown_lines(cast):
+                out("  %s" % plain(line))
     for line in approval_notes(reviewed_this, unreviewed, open_findings, of_current_plan):
         err(line)
     for line in check_lines(approved, marks):

@@ -41,7 +41,7 @@ The exit codes, as `orchestra/commands.py` names them:
 | 2 | `EXIT_REFUSED` | refused: the order, a gate, the cast or an argument; nothing ran |
 | 3 | `EXIT_BUDGET_EXHAUSTED` | a budget, a round cap or a size limit is spent |
 | 4 | `EXIT_STILL_RUNNING` | `jobs wait` returned with a job still running past its deadline |
-| 5 | `EXIT_APPROVAL_REQUIRED` | the plan is not approved: the human must |
+| 5 | `EXIT_APPROVAL_REQUIRED` | the plan is not approved: the human must; under `gates.level: A` also the cast shown with it, and the triage before a `fix` |
 | 6 | `EXIT_QUESTIONS_PENDING` | questions wait for the human's answers |
 | 7 | `EXIT_CONFLICTS` | merge conflicts, for the human |
 | 9 | `EXIT_NOT_READY` | `release check` only: a step of it fails; it prints which |
@@ -69,12 +69,13 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `design review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage --design`, then `design` to revise, or the approval `next` proposes: `design delegate`, or ask the human. 1: every reviewer failed or was partial; it may run again on the same plan; if it fails again, report. |
 | `triage --design ID… --status S [--note T]` | 0, 2, 10 | Rule (h). |
 | `design delegate [--detach]` | 0, 2, 5, 6, 10 | Under `gates.level: C` only: the rules decide, and one approver run can still leave it to the human. Run it when `next` proposes it. 0: tell the human that the approver, not they, approved it, with its reason and scores; then `implement`. 5: ask the human for approval, with each condition it names. 6: as in `questions ask`. |
-| `design approve --note 'WORDS'` | 0, 2, 6, 10 | Rule (b). 0: `implement`, or `test` when `next` says so: the plan's code is written already. |
+| `design approve --note 'WORDS'` | 0, 2, 6, 10 | Rule (b). Under `gates.level: A` show the human the plan and the cast `status` prints: one yes covers both, and a later `cast set` needs a new one. 0: `implement`, or `test` when `next` says so: the plan's code is written already. |
 | `implement [--unit NAME] [--continue] [--detach]` | 0, 1, 2, 3, 5, 7, 10 | Rule (f). 0: rule (g), then `test`. 5: ask the human to approve the plan as it is now. 7: rule (e); `implement --continue` once they resolved it. `--unit NAME` runs one unit of `## Units` again. |
 | `test [--detach]` | 0, 1, 2, 10 | Runs the frozen test commands, guarded; after a fix that left conflicts, the check of that fix first (10 as in `fix`). 0: after a `fix`, as in `fix`; otherwise `review`. 1: show the human the log it names and stop there. |
-| `review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. 3 at the round cap: read `status`; `retest` -> `test`; `pending` -> `fix`; `done` -> ask the human whether to accept; anything else -> report to the human. Never run `review` again there. |
-| `triage ID… --status S [--note T \| --note-file F] [--scope P]… [--not T]…` | 0, 2, 10 | Rule (h). Then `fix` when anything was accepted, else ask the human whether to accept. |
-| `fix [--detach]` | 0, 1, 2, 3, 7, 10 | Rule (f). 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`, unless the round cap is reached (then as `review` on 3). It ends with a check of the fix by another seat. 10 with `fix-check` or `unreviewed-fix`: rule (d); files outside the allowed set, which are not applied, always end so. 7: rule (e). |
+| `review [--detach]` | 0, 1, 2, 3, 5, 10 | 0: triage every finding with `triage`. No finding: ask the human whether to accept. 1 as in `design review`. 5: the cast changed since the approval; `design approve` again. 3 at the round cap: read `status`; `retest` -> `test`; `pending` -> `fix`; `done` -> ask the human whether to accept; anything else -> report to the human. Never run `review` again there. |
+| `triage ID… --status S [--note T \| --note-file F] [--scope P]… [--not T]…` | 0, 2, 10 | Rule (h). Then `fix` when anything was accepted (`triage --confirm` first when `next` says so), else ask the human whether to accept. |
+| `triage --confirm --note 'WORDS'` | 0, 2, 10 | A human gate, under `gates.level: A` only: rules (b) and (h). Run it when `next` proposes it. 0: `fix`. |
+| `fix [--detach]` | 0, 1, 2, 3, 5, 7, 10 | Rule (f). 5: the human must confirm the triage or approve the plan again; it names the command, `triage --confirm` or `design approve`. 0: rule (g), then `test`, then read `status`: when the code final pass is `done`, show the human the open findings and the unreviewed fix and ask whether to accept; else `review`, unless the round cap is reached (then as `review` on 3). It ends with a check of the fix by another seat. 10 with `fix-check` or `unreviewed-fix`: rule (d); files outside the allowed set, which are not applied, always end so. 7: rule (e). |
 | `accept --note 'WORDS'` | 0, 2, 10 | Rule (b). A Project task's own workflow ends with `task accept` instead; its follow-ups end with this. 0: the workflow is done; report the result. 2 naming `review.whole_change_recheck`: the last round saw the fix only; run `review` once more (the whole change, a round of its own) and triage it. |
 | `stop clear --note 'WORDS'` | 0, 2 | Rule (b), and only once the human has looked at what stopped. |
 | `review range A..B` | 0, 1, 2, 3, 10 | One review of commits already made; needs no `start`. 0: `triage` each finding in the workflow it prints; nothing follows triage there. 1: every reviewer of a part failed; report. |
@@ -82,8 +83,8 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `release check [COMMIT] [--since TAG]` | 0, 2, 9, 10 | Read-only. 9 as `missing`: sweep; `stale`: `release fix-check` for a fix it names as unchecked, otherwise sweep again; `partial` or `failed`: report; `untriaged`: triage; `open-blocking`: rule (m); `open-fix-check`: rule (d) for the workflow it names. Show the human its notes: what the cross-change round did not see, and what was withheld. |
 | `release fix-check COMMIT --finding CHUNK/ID… [--since TAG]` | 0, 1, 2, 3, 10 | Once the fix of an accepted finding is merged: another seat checks that commit. A finding of the cross-change round (`x/F1`) has no checker: sweep again. 0: read its answers, then `release check`. 1: every run failed; report. |
 | `release defer CHUNK/ID… --note 'WORDS' [--since TAG]` | 0, 2, 10 | Rule (m). |
-| `cast set --reason 'WORDS'` with one of `--stage STAGE --add P`, `--stage STAGE --remove P [--force-required]`, `--stage STAGE [--perspective P] --model FAMILY`, `--ceiling USD`, `--proceed` | 0, 2, 10 | Changes who runs the stages still to run, or what the task may cost; `next` stays as it was. `STAGE` is as `cast.json` names it (`design_review`). Ask the human before `--force-required`, `--ceiling` or `--proceed`. 2: read the reason; not while a stage runs. |
-| `drive` | 0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14, 15 | Rule (i). 0: accepted; report. 1, 3, 5, 6, 7, 10: as that stage's exit. 2: another driver, or its job, still runs; read the reason. 11: triage, then `drive`. 12: ask the human whether to accept. 13: run the step it names yourself, then `drive`; after a delegated approval, rule (i). 14: rule (g). 15 (`cast-infeasible`): show the human the estimate and the limit; on their word raise the ceiling or go on with `cast set`, then `drive`. |
+| `cast set --reason 'WORDS'` with one of `--stage STAGE --add P`, `--stage STAGE --remove P [--force-required]`, `--stage STAGE [--perspective P] --model FAMILY`, `--ceiling USD`, `--proceed` | 0, 2, 10 | Changes who runs the stages still to run, or what the task may cost; `next` stays as it was, but under `gates.level: A` a plan already approved needs `design approve` again. `STAGE` is as `cast.json` names it (`design_review`). Ask the human before `--force-required`, `--ceiling` or `--proceed`. 2: read the reason; not while a stage runs. |
+| `drive` | 0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14, 15 | Rule (i). 0: accepted; report. 1, 3, 5, 6, 7, 10: as that stage's exit. 2: another driver, or its job, still runs; read the reason. 11: triage, or the human's `triage --confirm` when it names that, then `drive`. 12: ask the human whether to accept. 13: run the step it names yourself, then `drive`; after a delegated approval, rule (i). 14: rule (g). 15 (`cast-infeasible`): show the human the estimate and the limit; on their word raise the ceiling or go on with `cast set`, then `drive`. |
 | `drive status [--log N]` | 0, 2 | Read-only, a stop included: the step, its job, the last stop. |
 | `jobs wait ID… [--timeout S]` | the stage's own; 0, 1, 2, 4 | Rule (i). 4: wait again. Any other exit means what it means for the stage. |
 | `jobs list` | 0, 2 | Read-only. |
@@ -110,10 +111,10 @@ move or delete anything under `.ai/` (the workflow directory, `state.json`,
 `cast.json`, `plan.md`, `execution/`) or the 2.0 home, not even to "fix" a
 refusal.
 
-**(b)** Run `design approve`, `accept`, `task confirm`, `task accept`,
-`task reject` and `stop clear` only after the human says so explicitly in this
-conversation, and pass their words verbatim, on one line, as `--note`: never
-words of your own or the approver's, a summary or a translation.
+**(b)** Run `design approve`, `triage --confirm`, `accept`, `task confirm`,
+`task accept`, `task reject` and `stop clear` only after the human says so
+explicitly in this conversation, and pass their words verbatim, on one line, as
+`--note`: never words of your own or the approver's, a summary or a translation.
 Pass the words as ONE single-quoted shell argument (`WORDS` in the table),
 never inside double quotes, so that `$(…)` and backticks reach the CLI as
 text. In POSIX sh write each `'` in them as `'\''`; in PowerShell write each
@@ -167,7 +168,8 @@ accept or reject in bulk to move on. `accepted` needs `--note` saying what
 the fix is to do (`--note-file` for text that is not one plain line); the fix
 may change only the file the finding cites unless `--scope` names others, and
 `--not` says what it must leave alone. Use `needs-investigation` when you
-cannot tell, and settle it before going on.
+cannot tell, and settle it before going on. Before `triage --confirm`, show the
+human every accepted finding with its note, scope and `--not`.
 
 **(i)** Run `drive` in background Bash: it runs each step `next` proposes as a
 job, waits for it itself, and exits only when a step needs you. Never loop on

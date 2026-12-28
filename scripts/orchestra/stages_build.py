@@ -908,8 +908,12 @@ def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, re
         cast = cast_points.check_spend(ctx, cast, "implement")
     except cast_points.ERRORS as exc:
         return _refuse_lines([str(exc)])
-    seat, provider = _seat(cast, "implement")  # the check may have changed its model
     workspace = ctx.workspace
+    # Its cuts leave the approval as it is, but it may have dropped the human's word to go on over the limit.
+    refusal = stage_gate.cast_refusal(ctx.loaded, workspace.read_state(), cast, "refusing to implement")
+    if refusal:
+        return _refuse(refusal)
+    seat, provider = _seat(cast, "implement")  # the check may have changed its model
     plan_text, plan_sha = approval_mod.read_plan(workspace)
     settings = ctx.loaded.implementation_settings()
     known = units_mod.known_files(workspace.root)
@@ -1638,9 +1642,11 @@ def fix(ctx: Context, detach: bool = False) -> int:
 
     Exit 0; 1 when the run or the apply failed; 2 refused; 3 the fixer's
     budget spent; 5 the re-check of a delegated approval not passed (the fix
-    stays applied, its check owed); 7 the change conflicts with the main tree
-    (the worktree is kept, the brief written); 10 a scope stop (the worktree
-    is kept), or a fix check that needs the human (the fix stays applied).
+    stays applied, its check owed), or under ``gates.level: A`` the cast or
+    the triage not confirmed by the human (nothing was run); 7 the change
+    conflicts with the main tree (the worktree is kept, the brief written);
+    10 a scope stop (the worktree is kept), or a fix check that needs the
+    human (the fix stays applied).
     """
     cast = cast_and_gate(ctx, "fix")
     if isinstance(cast, int):
