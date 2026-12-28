@@ -178,6 +178,20 @@ authors can find it.
   such as `.claude`, or elsewhere inside the main checkout where git does not
   ignore it.
 
+### Changed
+
+- **The presets' code reviewers follow a comparison of the current models**
+  (#506). A Codex code reviewer seat now takes the family `sol`, the newest
+  `gpt-<version>-sol` that `codex debug models` lists, instead of
+  `recommended-coding`; where none is listed it runs as `recommended-coding`,
+  as before. This seat therefore no longer follows the `model` in
+  `config.toml`: list `reviewers` with the family `recommended-coding` to keep
+  that. `quality`'s Claude general code reviewer is `opus` instead of `fable`.
+  The roles and the presets' design panels are unchanged, but under `fast` and
+  `standard` the design review's `correctness` seat is borrowed from the code
+  panel, so with both CLIs it runs on `sol` too. A Codex `family` may also be
+  another such word, as `astra`.
+
 ### Fixed
 
 - **A unit's worktree no longer treats an environment directory git does not

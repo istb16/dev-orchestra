@@ -587,7 +587,7 @@ def default_config() -> Dict[str, Any]:
             {
                 "id": "codex-general",
                 "provider": "codex",
-                "model": {"family": "recommended-coding", "version": "latest"},
+                "model": {"family": "sol", "version": "latest"},
                 "role": "general",
             },
             {
