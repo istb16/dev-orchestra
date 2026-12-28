@@ -1,7 +1,8 @@
 """The re-check of a delegated approval on what the writers really changed (T8 plan, section 6).
 
-No command records a delegated approval yet: :meth:`RecheckCase.delegate`
-writes one through ``approval.record``, as that command will.
+:meth:`RecheckCase.delegate` writes a delegated approval through
+``approval.record``, of plans the bar of ``design delegate`` would refuse too;
+the command itself is ``test_approver``'s.
 """
 
 from __future__ import annotations
@@ -366,6 +367,16 @@ class TestTheHold(RecheckCase):
         for argv in commands:
             with self.subTest(argv=argv, plan="edited by hand"):
                 self.assertIn(CONFIG, self.assert_nothing_runs(*argv))
+        for text in (TOUCHES_CONFIG, PLAN):
+            with self.subTest(argv="design delegate", plan=text):
+                ws.write_text(self.workspace().plan_path, text)
+                runs, ledger = len(self.traced()), self.state().get("ledger")
+                before = self.state()[approval_mod.STAGE]
+                code, out, err = run_cli("design", "delegate")
+                self.assertEqual(code, 5, out + err)
+                self.assertIn("only a human", err)
+                self.assertEqual((len(self.traced()), self.state().get("ledger")), (runs, ledger))
+                self.assertEqual(self.state()[approval_mod.STAGE], before)
         self.assert_recheck("failed", CONFIG)
 
     def test_recheck_refuses_each_later_stage(self):

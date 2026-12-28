@@ -41,7 +41,7 @@ The exit codes, as `orchestra/commands.py` names them:
 | 2 | `EXIT_REFUSED` | refused: the order, a gate, the cast or an argument; nothing ran |
 | 3 | `EXIT_BUDGET_EXHAUSTED` | a budget, a round cap or a size limit is spent |
 | 4 | `EXIT_STILL_RUNNING` | `jobs wait` returned with a job still running past its deadline |
-| 5 | `EXIT_APPROVAL_REQUIRED` | the plan is not approved |
+| 5 | `EXIT_APPROVAL_REQUIRED` | the plan is not approved: the human must |
 | 6 | `EXIT_QUESTIONS_PENDING` | questions wait for the human's answers |
 | 7 | `EXIT_CONFLICTS` | merge conflicts, for the human |
 | 9 | `EXIT_NOT_READY` | `release check` only: a step of it fails; it prints which |
@@ -65,9 +65,10 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `questions record --file F` | 0, 2, 6, 10 | Questions of your own, in the same blocks; all or none is recorded. 6 as above. |
 | `questions answer ID… --option KEY \| --text T \| --delegate --text T [--revise]` | 0, 2, 6, 10 | The human's answer as they gave it (`--text` as in rule (b)), one kind only; `--delegate` leaves it to the architect, with the words they said so in; `--revise` changes an answer. 6: more are open. 0: `design`. |
 | `questions show [--open]` | 0, 2, 10 | Read-only. |
-| `design [--detach]` | 0, 1, 2, 3, 6, 10 | Runs the architect; the plan is what it prints. 0: `design review`, or after the final revision ask the human for approval. |
-| `design review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage --design`, then `design` to revise or ask the human for approval. 1: every reviewer failed or was partial; it may run again on the same plan; if it fails again, report. |
+| `design [--detach]` | 0, 1, 2, 3, 6, 10 | Runs the architect; the plan is what it prints. 0: `design review`, or after the final revision the approval `next` proposes. |
+| `design review [--detach]` | 0, 1, 2, 3, 10 | 0: triage every finding with `triage --design`, then `design` to revise, or the approval `next` proposes: `design delegate`, or ask the human. 1: every reviewer failed or was partial; it may run again on the same plan; if it fails again, report. |
 | `triage --design ID… --status S [--note T]` | 0, 2, 10 | Rule (h). |
+| `design delegate [--detach]` | 0, 2, 5, 6, 10 | Under `gates.level: C` only: the rules decide, and one approver run can still leave it to the human. Run it when `next` proposes it. 0: tell the human that the approver, not they, approved it, with its reason and scores; then `implement`. 5: ask the human for approval, with each condition it names. 6: as in `questions ask`. |
 | `design approve --note 'WORDS'` | 0, 2, 6, 10 | Rule (b). 0: `implement`, or `test` when `next` says so: the plan's code is written already. |
 | `implement [--unit NAME] [--continue] [--detach]` | 0, 1, 2, 3, 5, 7, 10 | Rule (f). 0: rule (g), then `test`. 5: ask the human to approve the plan as it is now. 7: rule (e); `implement --continue` once they resolved it. `--unit NAME` runs one unit of `## Units` again. |
 | `test [--detach]` | 0, 1, 2, 10 | Runs the frozen test commands, guarded; after a fix that left conflicts, the check of that fix first (10 as in `fix`). 0: after a `fix`, as in `fix`; otherwise `review`. 1: show the human the log it names and stop there. |
@@ -82,7 +83,7 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `release fix-check COMMIT --finding CHUNK/ID… [--since TAG]` | 0, 1, 2, 3, 10 | Once the fix of an accepted finding is merged: another seat checks that commit. A finding of the cross-change round (`x/F1`) has no checker: sweep again. 0: read its answers, then `release check`. 1: every run failed; report. |
 | `release defer CHUNK/ID… --note 'WORDS' [--since TAG]` | 0, 2, 10 | Rule (m). |
 | `cast set --reason 'WORDS'` with one of `--stage STAGE --add P`, `--stage STAGE --remove P [--force-required]`, `--stage STAGE [--perspective P] --model FAMILY`, `--ceiling USD`, `--proceed` | 0, 2, 10 | Changes who runs the stages still to run, or what the task may cost; `next` stays as it was. `STAGE` is as `cast.json` names it (`design_review`). Ask the human before `--force-required`, `--ceiling` or `--proceed`. 2: read the reason; not while a stage runs. |
-| `drive` | 0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14, 15 | Rule (i). 0: accepted; report. 1, 3, 5, 6, 7, 10: as that stage's exit. 2: another driver, or its job, still runs; read the reason. 11: triage, then `drive`. 12: ask the human whether to accept. 13: run the step it names yourself, then `drive`. 14: rule (g). 15 (`cast-infeasible`): show the human the estimate and the limit; on their word raise the ceiling or go on with `cast set`, then `drive`. |
+| `drive` | 0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14, 15 | Rule (i). 0: accepted; report. 1, 3, 5, 6, 7, 10: as that stage's exit. 2: another driver, or its job, still runs; read the reason. 11: triage, then `drive`. 12: ask the human whether to accept. 13: run the step it names yourself, then `drive`; after a delegated approval, rule (i). 14: rule (g). 15 (`cast-infeasible`): show the human the estimate and the limit; on their word raise the ceiling or go on with `cast set`, then `drive`. |
 | `drive status [--log N]` | 0, 2 | Read-only, a stop included: the step, its job, the last stop. |
 | `jobs wait ID… [--timeout S]` | the stage's own; 0, 1, 2, 4 | Rule (i). 4: wait again. Any other exit means what it means for the stage. |
 | `jobs list` | 0, 2 | Read-only. |
@@ -112,7 +113,7 @@ refusal.
 **(b)** Run `design approve`, `accept`, `task confirm`, `task accept`,
 `task reject` and `stop clear` only after the human says so explicitly in this
 conversation, and pass their words verbatim, on one line, as `--note`: never
-words of your own, a summary or a translation.
+words of your own or the approver's, a summary or a translation.
 Pass the words as ONE single-quoted shell argument (`WORDS` in the table),
 never inside double quotes, so that `$(…)` and backticks reach the CLI as
 text. In POSIX sh write each `'` in them as `'\''`; in PowerShell write each
@@ -174,7 +175,9 @@ job, waits for it itself, and exits only when a step needs you. Never loop on
 names, on the human's say-so. Without `drive`, run a long stage in background
 Bash, or with `--detach` and then `jobs wait ID` in background Bash: it waits
 until the job ends or its deadline, and returns the stage's own exit code, so
-read it as the stage's.
+read it as the stage's. When `drive` ends with 13 after a delegated approval,
+pass the reason and the scores it prints on to the human and run `drive` again
+at once, without waiting for an answer. On 5, show them the conditions it names.
 
 **(j)** Record every hand action outside `dev-orchestra2` (a git command, a
 worktree, code edited by hand), yours or the human's, with `intervene` before
@@ -185,12 +188,12 @@ rest itself.
 **(k)** Follow `status`'s `next`. A command it does not propose is counted as
 off the path, the same command again after exit 1 as a manual re-run, and
 `jobs cancel` and a `jobs wait` that returns 4 are counted too; the human
-gates never are. When `next` proposes nothing, report to the human.
+gates never are. `design delegate` is no human gate. When `next` proposes nothing, report to the human.
 
 **(l)** A plan line `Overrides-instruction: <role> — "<instruction>"` under
 `## Decisions` is printed by `design`, `design approve` and `status`; it
-changes nothing in any prompt yet. Show each one to the human before
-`design approve`, and say so when one is outside `## Decisions` or its quote
+changes nothing in any prompt, and only the human may approve such a plan.
+Show each one to the human before `design approve`, and say so when one is outside `## Decisions` or its quote
 matches no instruction (the CLI marks both).
 
 **(m)** `release defer` is a human gate as rule (b) has it: it releases with a

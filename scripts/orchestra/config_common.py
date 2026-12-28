@@ -747,6 +747,8 @@ def default_config() -> Dict[str, Any]:
             "fix_check": 3,
             # The casting judge's runs, two per plan. Global config only.
             "cast_judge": 8,
+            # The approver's runs, one per plan (`design delegate`). Global config only.
+            "approver": 3,
             "test": 8,
             "total_delegated_runs": 40,
             "max_runtime_seconds": 14400,

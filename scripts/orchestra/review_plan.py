@@ -212,13 +212,18 @@ def plan_tokens(plan_text: str) -> PlanScan:
 _LIST_ENTRY_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(\S+)")
 
 
-def files_entries(plan_text: str) -> List[str]:
+#: ``_EDGE_PUNCTUATION`` without the brackets, which a call ends in, and with ``**``.
+_CALL_EDGES = "*`\"'<>,;:!?"
+
+
+def files_entries(plan_text: str, top: bool = False) -> List[str]:
     """The first word of each list item under ``Files to Modify``, outside fences.
 
     Backticks, ``**`` and edge punctuation are dropped, and a trailing
     ``:N`` line reference. Unlike ``plan_tokens`` a word with no ``/`` and no
     extension is kept, so a bare ``Makefile`` or ``Dockerfile`` entry, with
-    or without backticks, is still a name the list gives.
+    or without backticks, is still a name the list gives. With ``top`` only
+    the items at column 0, and a call keeps its brackets (``parse()``).
     """
     stack: List[Tuple[int, str]] = []
     entries: List[str] = []
@@ -235,9 +240,12 @@ def files_entries(plan_text: str) -> List[str]:
         if not any(FILES_HEADING_RE.match(name) for _, name in stack):
             continue
         entry = _LIST_ENTRY_RE.match(fenced.text)
-        if not entry:
+        if not entry or (top and fenced.text[:1].isspace()):
             continue
         word = entry.group(1).strip("*" + _EDGE_PUNCTUATION).rstrip(".")
+        called = entry.group(1).strip(_CALL_EDGES).rstrip(".")
+        if top and called.endswith("()"):
+            word = called
         word = _LINE_SUFFIX_RE.sub("", word) or word
         if word:
             entries.append(word)

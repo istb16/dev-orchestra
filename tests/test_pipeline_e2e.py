@@ -253,9 +253,10 @@ class TestPipelineEndToEnd(CliCase):
         self.step(
             "06-triage-design", "triage", "--design", "F1", "--status", "rejected", "--note", "No callers."
         )
-        self.assert_next("triage --design", 0, ["design approve", "design"])
+        self.assert_next("triage --design", 0, ["design delegate", "design"])
 
-        # 7. design approve: the 6.0 fields, the note verbatim, the pin in the home
+        # 7. design approve, which the human may give at level C too: the 6.0 fields,
+        # the note verbatim, the pin in the home
         self.step("07-design-approve", "design", "approve", "--note", APPROVE_NOTE)
         self.assert_next("design approve", 0, ["implement"])
         approval = self.state()[approval_mod.STAGE]

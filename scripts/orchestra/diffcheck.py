@@ -99,6 +99,11 @@ def broad_problem(pattern: str, known: Optional[Sequence[str]]) -> str:
     return ""
 
 
+def unresolved_problem(entry: str) -> str:
+    """The problem of a bare name no file of the repository has."""
+    return "`%s` names no file of the repository; a new file is listed by its path" % entry
+
+
 def approved_set(plan: str, known: Optional[Sequence[str]]) -> ApprovedSet:
     """The plan's approved set, resolved against ``known`` (``units.known_files``; None when git failed)."""
     files = list(known or [])
@@ -141,7 +146,5 @@ def approved_set(plan: str, known: Optional[Sequence[str]]) -> ApprovedSet:
         else:
             entries.append(entry)
             if "/" not in entry:
-                problems.append(
-                    "`%s` names no file of the repository; a new file is listed by its path" % entry
-                )
+                problems.append(unresolved_problem(entry))
     return ApprovedSet(changeset.PathSet.of(entries, files=resolved), problems)

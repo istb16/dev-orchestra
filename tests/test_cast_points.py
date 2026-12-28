@@ -45,7 +45,15 @@ def plan_of(*paths: str, change: str = "Print something else.") -> str:
 
 
 class PointsCase(CliCase):
-    """What both halves below share: the cast as it is on disk, and the commands."""
+    """What both halves below share: the cast as it is on disk, and the commands.
+
+    Under ``gates.level: B``, so no price here holds the approver's run (``test_casting`` prices it).
+    """
+
+    def configure(
+        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
+    ) -> None:
+        super().configure(roles, drop, **{"gates": {"level": "B"}, **blocks})
 
     def cast(self) -> Dict[str, Any]:
         return cast_mod.load(self.workspace(), home_state.open_store(self.project))

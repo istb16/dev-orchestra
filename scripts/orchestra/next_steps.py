@@ -15,6 +15,10 @@ reads as empty):
 * ``design_review.final_pass``, ``.unsettled``, ``.accepted`` (the accepted
   design findings still open; added to the view by T3 PR 1, part B);
 * ``code_review.final_pass``, ``.unsettled``, ``.accepted``;
+* ``delegation.offer``: whether ``design delegate`` may still approve the plan
+  (``stage_gate.delegation_open``), and ``.failed``: after its exit 5, the
+  ``{name, why}`` of each condition that sent the plan to the human, which
+  the ``design approve`` entry carries;
 * ``whole_change_owed``: ``stage_gate.whole_change_owed``, which the caller
   adds;
 * ``written``: whether the plan's code is in the working tree already
@@ -100,7 +104,12 @@ def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[
     if code == EXIT_SCOPE_STOP:
         return [entry("stop clear", gate=True)]
     if code == EXIT_NOT_APPROVED:
-        return [entry("design approve", gate=True)]
+        gate = entry("design approve", gate=True)
+        failed = _section(view, "delegation").get("failed")
+        if isinstance(failed, list) and failed:
+            # Beside the arguments, not among them: ``matches`` compares those.
+            gate["failed"] = [dict(row) for row in failed if isinstance(row, Mapping)]
+        return [gate]
     if code == EXIT_FAILED:
         return []
     if code == EXIT_REFUSED:
@@ -132,6 +141,13 @@ def _accept(view: Mapping[str, Any]) -> Dict[str, Any]:
     return entry("task accept" if view.get("project_task") else "accept", gate=True)
 
 
+def _approval(view: Mapping[str, Any]) -> Dict[str, Any]:
+    """What approves the plan: ``design delegate`` while an approver may still be asked, else the human."""
+    if _section(view, "delegation").get("offer"):
+        return entry("design delegate")
+    return entry("design approve", gate=True)
+
+
 def _after_range(found: Mapping[str, Any]) -> List[Dict[str, Any]]:
     """The steps left on a range or sweep workflow: triage, then a sweep's fix checks and deferrals."""
     unsettled = _ids(found, "unsettled")
@@ -159,7 +175,7 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
     if command == "design":
         found = [entry("design review")]
         if design.get("final_pass") == "done":
-            found.append(entry("design approve", gate=True))
+            found.append(_approval(view))
         return found
     if command in ("design review", "triage --design"):
         unsettled = _ids(design, "unsettled")
@@ -167,7 +183,9 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
             return [entry("triage --design", ids=unsettled)]
         if _ids(design, "accepted"):
             return [entry("design")]
-        return [entry("design approve", gate=True), entry("design")]
+        return [_approval(view), entry("design")]
+    if command == "design delegate":
+        return [entry("implement")]
     if command == "design approve":
         # Approved again over code already written: ``implement`` would run the writer a second time.
         return [entry("test" if view.get("written") else "implement")]

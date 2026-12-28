@@ -93,6 +93,7 @@ CLASSES: Dict[str, str] = {
     "questions record": MUTATING,
     "design": MUTATING,
     "design review": MUTATING,
+    "design delegate": MUTATING,
     "implement": MUTATING,
     "test": MUTATING,
     "review": MUTATING,

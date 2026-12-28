@@ -72,7 +72,7 @@ GENERAL: Mapping[str, float] = {_DESIGN_REVIEW: 1.00, _REVIEW: 0.64, _FIX_CHECK:
 #: A family's price as a share of the opus one, where the table has none (assumed).
 FACTORS: Mapping[str, float] = {"haiku": 0.2, "sonnet": 0.4, "fable": 2.94}
 
-#: A run of a stage that seats nobody in the cast: the casting judge's (assumed).
+#: A run of a stage that seats nobody in the cast: the casting judge's, the approver's (assumed).
 OTHER_RUN_USD = 0.10
 
 

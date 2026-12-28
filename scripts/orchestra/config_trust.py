@@ -60,7 +60,9 @@ BUDGET_ISSUE_USD = "budget.issue_usd"
 #: ``drive`` (T6): a branch could switch either off.
 BUDGET_CAST_JUDGE = "budgets.cast_judge"
 GATES_LEVEL = "gates.level"
-#: The T4, T5 and T6 keys, each taken from the global config alone.
+#: How often the approver may run (T8).
+BUDGET_APPROVER = "budgets.approver"
+#: The T4, T5, T6 and T8 keys, each taken from the global config alone.
 GLOBAL_ONLY_KEYS = (
     PROVIDERS_FALLBACK_ALLOW,
     PROVIDERS_PREFLIGHT,
@@ -69,6 +71,7 @@ GLOBAL_ONLY_KEYS = (
     SCOPE_EXCLUDE,
     BUDGET_ISSUE_USD,
     BUDGET_CAST_JUDGE,
+    BUDGET_APPROVER,
     GATES_LEVEL,
 )
 #: The blocks holding them: a project one that is not a mapping is left out whole, as :data:`TESTS` is.

@@ -74,6 +74,54 @@ def ever_delegated(entry: Any) -> bool:
     return False
 
 
+#: Where ``state.json`` keeps what ``design delegate`` came to, by plan sha: ``at``, ``launched``
+#: (whether an approver was started on it), ``conditions``, ``answer`` and ``approver``. Not pinned:
+#: deleting it buys another run, which ``budgets.approver`` bounds.
+ATTEMPTS = "delegation"
+
+#: The condition the approver's own answer is (``delegation.bar`` computes the others).
+APPROVER_CONDITION = "approver"
+
+
+def attempt_of(state: Mapping[str, Any], plan_sha256: str) -> Dict[str, Any]:
+    """What ``state`` keeps of ``design delegate`` on the plan; {} when it never ran."""
+    kept = state.get(ATTEMPTS)
+    found = kept.get(plan_sha256) if isinstance(kept, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def failed_conditions(state: Mapping[str, Any], plan_sha256: str) -> List[Dict[str, str]]:
+    """``{"name", "why"}`` for each condition that sent the plan to the human; [] when none did.
+
+    An approver that was started and left no answer is one: its run was killed.
+    """
+    attempt = attempt_of(state, plan_sha256)
+    listed = attempt.get("conditions")
+    failed = [
+        {"name": str(row.get("name")), "why": str(row.get("why") or "")}
+        for row in (listed if isinstance(listed, list) else [])
+        if isinstance(row, dict) and row.get("ok") is not True
+    ]
+    if not failed and attempt.get("launched") and not attempt.get("answer"):
+        why = "an approver already ran on this plan and left no answer"
+        return [{"name": APPROVER_CONDITION, "why": why}]
+    return failed
+
+
+def failed_text(rows: Any) -> str:
+    """Failed conditions on one line: ``name: why``, ``;`` between them; "" for none."""
+    listed = rows if isinstance(rows, list) else []
+    return "; ".join("%s: %s" % (row.get("name"), row.get("why")) for row in listed if isinstance(row, dict))
+
+
+def answer_line(answer: Any) -> str:
+    """The approver's reason and scores on one line, for the human."""
+    found = answer if isinstance(answer, Mapping) else {}
+    scores = found.get("scores")
+    shown = ", ".join("%s %s" % pair for pair in scores.items()) if isinstance(scores, Mapping) else ""
+    return "reason: %s (scores: %s)" % (found.get("reason") or "not recorded", shown or "not recorded")
+
+
 def note_problem(note: Any) -> str:
     """Why ``note`` cannot be a human gate's note; "" when it can.
 
@@ -291,6 +339,7 @@ def record(
     extra: Optional[Dict[str, Any]] = None,
     delegation: Optional[Mapping[str, Any]] = None,
     pin_holds: Optional[Callable[[Any], bool]] = None,
+    still_so: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     """Write state["design_approval"] and append the run-log event under one lock.
 
@@ -332,6 +381,9 @@ def record(
     ``pin_holds`` is asked, under the lock, whether the entry about to be
     replaced is the one its handler pinned. When it is, and it or one it
     replaced was delegated, the new entry keeps it under ``replaces``.
+
+    ``still_so`` is given the state read under the lock, as the last step
+    before ``pin``: what it raises leaves neither a pin nor a record.
     """
     if delegation is None:
         problem = note_problem(note)
@@ -386,6 +438,8 @@ def record(
         replaced = state.get(STAGE)
         if ever_delegated(replaced) and pin_holds is not None and pin_holds(replaced):
             entry["replaces"] = replaced
+        if still_so is not None:
+            still_so(state)
         if pin is not None:
             pin(entry)
         state[STAGE] = entry

@@ -510,7 +510,9 @@ def _runs(cast: Mapping[str, Any], stage: str, units: int) -> int:
 def price(cast: Dict[str, Any], units: int, known: Medians) -> float:
     """Set each seat's ``est_cost`` and ``est_basis`` (one run) and the cast's ``est_total``.
 
-    The total holds the casting judge's run at each point too, when the cast has a judge.
+    The total holds the casting judge's run at each point too, when the cast
+    has a judge, and the approver's one run, when the workflow started at the
+    level that has one.
     """
     total = 0.0
     judge = cast_mod.judge_seat(cast)
@@ -520,6 +522,13 @@ def price(cast: Dict[str, Any], units: int, known: Medians) -> float:
         )
         judge["est_cost"], judge["est_basis"] = usd, basis
         total += usd * len(JUDGED)
+    approver = cast_mod.approver_seat(cast)
+    if approver.get("provider") and approver.get("counted") is True:
+        usd, basis = cost_estimate.estimate(
+            pipeline.APPROVER_EVENT, None, approver["provider"], approver.get("model"), known
+        )
+        approver["est_cost"], approver["est_basis"] = usd, basis
+        total += usd
     for stage in cast.get("stages") or {}:
         for seat in _seats(cast, stage):
             usd, basis = cost_estimate.estimate(

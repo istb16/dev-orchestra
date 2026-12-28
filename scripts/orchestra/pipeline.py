@@ -59,6 +59,8 @@ TABLE: Tuple[Stage, ...] = (
     Stage("design", "design", "design", "architect", "architect", True),
     Stage("design review", "design_review", "design_review", "design_reviewer", "design_review", True),
     Stage("triage --design", "triage_design", None, None, None),
+    # Its one run is the approver's, in no cast seat (``APPROVER_EVENT``).
+    Stage("design delegate", "design_delegate", None, None, None, True),
     Stage("design approve", "design_approve", None, None, "design_approval"),
     Stage("implement", "implement", "implement", "implementer", "implementer", True),
     Stage("unit", "unit", None, None, None, True),
@@ -94,6 +96,10 @@ CAST_EVENTS: Mapping[str, str] = MappingProxyType(
 #: The run-log stage of a casting judge's run (``cast_judge``), which sits in no cast stage: it is made
 #: inside ``design``, and is the key of its budget and its live marker too.
 JUDGE_EVENT = "cast_judge"
+
+#: The run-log stage of the approver's run (``approver``), which sits in no cast stage either: the key of
+#: its budget and its live marker too.
+APPROVER_EVENT = "approver"
 
 #: The kind of a cast that names none: one task, from ``start`` to ``accept``.
 TASK = "task"

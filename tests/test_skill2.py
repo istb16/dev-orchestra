@@ -71,7 +71,7 @@ _ALLOW_RULE = re.compile(r"Bash\(")
 #: is derived from the code, so a handler that gains or loses an exit must be
 #: changed here and in the skill together. The pattern: 10 for every command a
 #: scope stop refuses, 3 where a budget or round cap can refuse, 5 for
-#: ``implement`` alone (the approval gate), 6 where questions can be open, 7
+#: ``implement`` and ``design delegate`` alone (the human must approve), 6 where questions can be open, 7
 #: where merging can conflict. ``jobs wait`` returns the stage's own exit; the
 #: table lists the ones it can add itself.
 EXPECTED_EXITS: Dict[str, Set[int]] = {
@@ -84,6 +84,8 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "design": {0, 1, 2, 3, 6, 10},
     "design review": {0, 1, 2, 3, 10},
     "triage": {0, 2, 10},
+    # T8: never 1, whatever becomes of the approver's run.
+    "design delegate": {0, 2, 5, 6, 10},
     "design approve": {0, 2, 6, 10},
     "implement": {0, 1, 2, 3, 5, 7, 10},
     "test": {0, 1, 2, 10},
@@ -419,12 +421,19 @@ class TestRules(unittest.TestCase):
                 "Never loop on `jobs wait`",
                 "`jobs cancel` the job `drive status` names",
                 "stage's own exit",
+                # T8: the human is told of a delegated approval before the code, and holds nothing up.
+                "ends with 13 after a delegated approval",
+                "run `drive` again at once, without waiting for an answer",
             ),
             # T3: what the CLI cannot see is reported; what it proposes is followed.
             "j": ("with `intervene` before the next stage", "caused a scope stop"),
             "k": ("Follow `status`'s `next`", "manual re-run", "`jobs cancel`", "human gates never are"),
-            # T4: the Overrides-instruction marker is shown, and changes no prompt until T8.
-            "l": ("Overrides-instruction:", "changes nothing in any prompt yet", "`design approve`"),
+            # T8: the Overrides-instruction marker changes no prompt, and keeps the plan the human's.
+            "l": (
+                "Overrides-instruction:",
+                "changes nothing in any prompt, and only the human may approve such a plan",
+                "`design approve`",
+            ),
             # T5: the deferral is the human's, and a pre-existing triage has a reason.
             "m": ("`release defer` is a human gate", "only on the human's words", "it needs `--note`"),
             # T7: the tasks of a Project run at once; what the guard does not let pass waits.

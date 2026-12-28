@@ -560,14 +560,16 @@ def cost_window(group: Sequence[Member], merged_at_stamp: Optional[str]) -> Dict
     """What the task's runs cost from its first design run to ``merged_at``, both ends counted.
 
     The casting judge ``design`` asks before the architect is part of that
-    run. Runs before the first design run are ``pre_design``; runs after
-    ``merged_at`` are listed in ``after_merge``. A task not merged counts
-    every run from its first design run on. A task with no design run to start
-    from (none invoked, or none with a readable ``at``) has no window: it is
-    labelled :data:`NO_DESIGN_RUN`, never ``complete`` at $0.
+    run, and the approver ``design delegate`` asks is one of design. Runs
+    before the first design run are ``pre_design``; runs after ``merged_at``
+    are listed in ``after_merge``. A task not merged counts every run from
+    its first design run on. A task with no design run to start from (none
+    invoked, or none with a readable ``at``) has no window: it is labelled
+    :data:`NO_DESIGN_RUN`, never ``complete`` at $0.
     """
     runs = [run for member in group for run in runs_of(member)]
-    designs = [ws.epoch_of(run["at"]) for run in runs if run["stage"] in (DESIGN_STAGE, pipeline.JUDGE_EVENT)]
+    stages = (DESIGN_STAGE, pipeline.JUDGE_EVENT, pipeline.APPROVER_EVENT)
+    designs = [ws.epoch_of(run["at"]) for run in runs if run["stage"] in stages]
     first = min((at for at in designs if at is not None), default=None)
     end = ws.epoch_of(merged_at_stamp) if merged_at_stamp else None
     counted: List[Dict[str, Any]] = []

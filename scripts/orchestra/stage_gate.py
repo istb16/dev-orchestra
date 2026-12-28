@@ -33,7 +33,8 @@ row checked, to freeze) and the round an approval is given over
 (:func:`approval_round`).
 
 The rows are the design half (T2 PR 1): ``start``, ``questions *``,
-``design``, ``design review``, ``design approve`` and ``triage --design``;
+``design``, ``design review``, ``design delegate`` (no human gate: the rules
+and the approver give it, ``delegation``), ``design approve`` and ``triage --design``;
 and the code half (PR 2): ``implement`` and the ``unit`` a stage worker runs
 for it, ``test``, ``review``, ``triage``, ``fix``, ``accept`` and ``stop
 clear``. ``stop clear`` is the one row a scope stop does not refuse -- it is
@@ -386,7 +387,7 @@ def _questions_refusal(state: Dict[str, Any], what: str) -> Optional[Refusal]:
     return None
 
 
-def _round_statuses(data: Dict[str, Any]) -> List[Any]:
+def round_statuses(data: Dict[str, Any]) -> List[Any]:
     """The statuses of the seats of the report's latest round, read by the snapshot they ran on."""
     found = data.get("snapshot")
     snapshot: Dict[str, Any] = found if isinstance(found, dict) else {}
@@ -401,7 +402,7 @@ def _round_reviewed(data: Dict[str, Any]) -> bool:
     snapshot: Dict[str, Any] = found if isinstance(found, dict) else {}
     if not snapshot.get("round_id") or snapshot.get("unreviewed_round"):
         return False
-    statuses = _round_statuses(data)
+    statuses = round_statuses(data)
     return bool(statuses) and "partial" not in statuses and "ok" in statuses
 
 
@@ -418,7 +419,7 @@ def _round_retryable(data: Dict[str, Any]) -> bool:
     snapshot: Dict[str, Any] = found if isinstance(found, dict) else {}
     if snapshot.get("unreviewed_round"):
         return True
-    statuses = _round_statuses(data)
+    statuses = round_statuses(data)
     return bool(statuses) and "ok" not in statuses
 
 
@@ -631,6 +632,15 @@ def _questions_ask(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[st
     return None
 
 
+def implement_recorded(state: Mapping[str, Any]) -> bool:
+    """Whether this workflow has run an implementer, or holds the re-check of a run under a delegated
+    approval."""
+    implemented = any(
+        isinstance(e, dict) and e.get("stage") == "implementer" for e in state.get("events") or []
+    )
+    return implemented or stop_kinds.read_recheck(state) is not None
+
+
 def _design_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> Optional[Refusal]:
     refusal = _questions_refusal(state, "refusing to run the architect")
     if refusal:
@@ -644,10 +654,7 @@ def _design_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, 
             "with `triage --design` first" % ", ".join(unsettled),
         )
     # Whatever was approved since: code written under this plan is never put under another one.
-    implemented = any(
-        isinstance(e, dict) and e.get("stage") == "implementer" for e in state.get("events") or []
-    )
-    if implemented or stop_kinds.read_recheck(state) is not None:
+    if implement_recorded(state):
         return Refusal(
             EXIT_REFUSED,
             "implement is recorded for this workflow: its plan is no longer revised; start a new run for "
@@ -747,6 +754,62 @@ def _design_approve(
             "untriaged or needs-investigation design findings (%s): triage them first" % ", ".join(unsettled),
         )
     return _questions_refusal(state, "not recording an approval")
+
+
+def delegation_open(loaded: LoadedConfig, state: Mapping[str, Any], plan_sha256: str) -> bool:
+    """Whether ``design delegate`` may still approve this plan, for the proposal: at the level that
+    delegates, with no approver started on the plan and no code written."""
+    return (
+        loaded.gate_level() == approval_mod.DELEGATING_LEVEL
+        and bool(plan_sha256)
+        and not approval_mod.attempt_of(state, plan_sha256).get("launched")
+        and not implement_recorded(state)
+    )
+
+
+def _design_delegate(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]
+) -> Optional[Refusal]:
+    """What must be done, or is done, before the bar is asked; what the bar itself decides is exit 5.
+
+    Over an implementer's run or its re-check the handler answers, with exit
+    5: the human alone approves a plan code was written under, and a refusal
+    here would leave ``next.json`` as it is. Over a delegated approval in
+    force with no code written it answers too, with exit 0 and no run: a
+    ``design delegate`` killed after it recorded left ``next.json`` behind.
+    """
+    level = loaded.gate_level()
+    if level != approval_mod.DELEGATING_LEVEL:
+        return Refusal(
+            EXIT_REFUSED,
+            "gates.level is %s: only level %s delegates a design approval; ask the human and run "
+            "`design approve`" % (level, approval_mod.DELEGATING_LEVEL),
+        )
+    design = _design(workspace, state, level=level)
+    if not design.plan_text:
+        return Refusal(EXIT_REFUSED, "no plan to approve: run `design` first")
+    recheck = stop_kinds.read_recheck(state)
+    if design.approval.get("state") == "approved" and not (recheck is not None and recheck.holds):
+        if approval_mod.delegated(state.get(approval_mod.STAGE)) and not implement_recorded(state):
+            return None
+        return Refusal(EXIT_REFUSED, "this plan is already approved")
+    if implement_recorded(state):
+        return None
+    if not approval_round(workspace, design.data).reported:
+        return Refusal(EXIT_REFUSED, "the latest design round has no report yet: run `design review`")
+    if not (design.of_current_plan is True and _round_reviewed(design.data)):
+        if design_final_pass(workspace, loaded, state, design).get("state") != "done":
+            return Refusal(
+                EXIT_REFUSED,
+                "no finished, complete design round reviewed this plan: run `design review`",
+            )
+    unsettled = _unsettled(design.data)
+    if unsettled:
+        return Refusal(
+            EXIT_REFUSED,
+            "untriaged or needs-investigation design findings (%s): triage them first" % ", ".join(unsettled),
+        )
+    return _questions_refusal(state, "not delegating the approval")
 
 
 def _triage_design(workspace: ws.Workspace, args: Mapping[str, Any]) -> Optional[Refusal]:
@@ -1317,6 +1380,8 @@ def evaluate(
         return _design_run(workspace, loaded, state)
     if stage == "design_review":
         return _design_review(workspace, loaded, state, store)
+    if stage == "design_delegate":
+        return _design_delegate(workspace, loaded, state)
     if stage == "design_approve":
         return _design_approve(workspace, loaded, state, store, args, env)
     if stage == "triage_design":

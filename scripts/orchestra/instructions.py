@@ -20,8 +20,9 @@ and the request (:func:`writing_block`). The reading roles keep the add-only
 block above, read from the current configuration.
 
 ``Overrides-instruction: <role> -- "<quoted line>"`` in the plan's
-``## Decisions`` is read by :func:`markers`, recorded and shown; until T8 it
-changes nothing in any prompt.
+``## Decisions`` is read by :func:`markers`, recorded and shown. It changes
+nothing in any prompt; a plan that has one is approved by the human alone
+(``delegation.bar``).
 """
 
 from __future__ import annotations
@@ -562,5 +563,7 @@ def marker_lines(found: Iterable[Marker]) -> List[str]:
             line += "; warning: no instruction of that role holds the quoted line"
         lines.append(line)
     if lines:
-        lines.append("note: until T8 a marker is recorded and shown only; it changes no prompt")
+        lines.append(
+            "note: a marker changes no prompt; a plan that has one is yours to approve, at every level"
+        )
     return lines

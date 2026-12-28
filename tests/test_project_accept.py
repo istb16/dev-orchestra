@@ -13,7 +13,7 @@ from test_project_commands import NOTE
 from test_project_file import changed
 from test_project_start import APART, SUMMARY, StartCase
 
-from orchestra import acceptance, containment, drive, home_state, metrics, project_store
+from orchestra import acceptance, approval, containment, drive, home_state, metrics, project_store
 from orchestra import workspace as ws
 
 URL = "https://example.com/orders/pull/7"
@@ -83,6 +83,22 @@ class TestAccept(AcceptCase):
         self.assertEqual(task["runs"][0]["snapshot"]["acceptance"]["tree"], entry["tree"])
         self.assertEqual(self.registered(), {})
         self.assertEqual(self.states(), {"orders.schema": "accepted", "orders.report": "ready"})
+
+    def test_task_accept_json_shows_delegation(self):
+        self.confirmed()
+        root = self.worktree("one")
+        self.reviewed(root, {"new.txt": "new\n"})
+        workspace = ws.Workspace(root, workflow="orders.schema-1")
+        answer = {"verdict": "approve", "scores": {"scope": 5}, "unresolved": [], "reason": "Small."}
+        entry = {"sha256": "a" * 64, "by": "delegated", "confirmed_by": "approver", "answer": answer}
+        state = workspace.read_state()
+        state[approval.STAGE] = entry
+        workspace.write_state(state)
+        home_state.record_gate(self.store, workspace.workflow, approval.STAGE, entry)
+        found = self.accept_task()
+        (row,) = found["delegated_approvals"]
+        self.assertEqual((row["workflow"], row["answer"]), ("orders.schema-1", answer))
+        self.assertEqual((found["task_id"], found["state"]), ("orders.schema", "accepted"))
 
     def test_no_summary_is_said(self):
         self.confirmed()

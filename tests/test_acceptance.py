@@ -702,7 +702,8 @@ class TestAcceptCommand(CommandCase):
     def test_the_json_is_the_entry_with_the_workflow_and_what_it_replaced(self):
         payload = self.accept_json("--note", "ok")
         entry = present(acceptance.entry_of(self.state()))
-        self.assertEqual(set(payload), set(entry) | {"workflow", "replaced", "casting"})
+        beside = {"workflow", "replaced", "casting", "delegated_approvals"}
+        self.assertEqual(set(payload), set(entry) | beside)
         self.assertEqual(payload["tree"], self.tree())
         self.assertEqual(payload["head"], acceptance.head_commit(self.project))
         self.assertEqual(payload["note"], "ok")

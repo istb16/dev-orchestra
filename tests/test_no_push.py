@@ -114,6 +114,14 @@ class TestNoPush(unittest.TestCase):
                 self.assertIn("orchestra/%s.py" % name, relative)
                 self.assertNotIn("orchestra/%s.py" % name, EXCEPTIONS)
 
+    def test_the_scan_covers_the_delegation_modules(self):
+        """T8: nothing of a delegated approval pushes or merges (``test_approver`` watches one run)."""
+        relative = {os.path.relpath(path, SCRIPTS_DIR).replace(os.sep, "/") for path in scripts()}
+        for name in ("approval", "approver", "delegation", "delegated_history"):
+            with self.subTest(module=name):
+                self.assertIn("orchestra/%s.py" % name, relative)
+                self.assertNotIn("orchestra/%s.py" % name, EXCEPTIONS)
+
     def test_the_exception_is_what_the_scan_would_catch(self):
         with open(os.path.join(SCRIPTS_DIR, EXCEPTIONS[0]), encoding="utf-8") as handle:
             self.assertTrue(scan(handle.read()), "the exception no longer pushes: drop it from EXCEPTIONS")
