@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import activity, execution_tree
@@ -31,9 +30,6 @@ from .review_snapshot import (
     partition_withheld,
     render_withheld,
 )
-
-#: How often a parallel round looks up from its wait, so a signal is handled soon.
-_SIGNAL_CHECK_SECONDS = 0.5
 
 # --------------------------------------------------------------------------- fan-out
 
@@ -774,12 +770,9 @@ def run_reviews(
             sink.end("done: %s" % status)
 
     if options.parallel and len(reviewers) > 1:
-        with ThreadPoolExecutor(max_workers=min(len(reviewers), 8)) as pool:
+        with execution_tree.interruptible_pool(min(len(reviewers), 8)) as pool:
             futures = [pool.submit(run_one, reviewer) for reviewer in reviewers]
-            # In short waits: a signal another thread takes, or one that comes just before
-            # the wait, wakes nothing, and its handler runs only once this thread does.
-            while wait(futures, timeout=_SIGNAL_CHECK_SECONDS).not_done:
-                pass
+            execution_tree.wait_all(futures)
             return [future.result() for future in futures]
     return [run_one(reviewer) for reviewer in reviewers]
 
