@@ -1319,6 +1319,20 @@ def fix_due(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]
     )
 
 
+def triage_due(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> List[str]:
+    """Under ``gates.level: A``, the findings of the current code round still to triage, which a
+    ``design approve`` given again goes back to. Empty once a fix ran since the round, and under any
+    other level."""
+    data = code_report(workspace)
+    if (
+        loaded.gate_level() != approval_mod.CAST_LEVEL
+        or not data.get("snapshot")
+        or round_state.fixed_since_last_round(_events(state))
+    ):
+        return []
+    return _unsettled(data)
+
+
 def triage_unconfirmed(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> bool:
     """Whether ``gates.level: A`` still wants the human's yes to the triage a ``fix`` would carry out.
 

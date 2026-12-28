@@ -105,14 +105,17 @@ class LevelCase(RecheckCase, ReviewCase):
         """``drive`` whose step, if it takes one, is refused with ``step`` in the foreground;
         ``command`` is the step expected, when the test says which."""
         said = io.StringIO()
+        ran: List[str] = []
 
         def run_step(taken: str, _args: Dict[str, Any]) -> drive.StepResult:
             self.assertIsNotNone(step, "drive ran %s" % taken)
-            self.assertIn(taken, (command or taken,))
+            ran.append(taken)
             return drive.StepResult("", step, 0.0)
 
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             code = drive.drive(self.context(), run_step=run_step)
+        if command:
+            self.assertEqual(ran, [command], said.getvalue())
         return code, said.getvalue()
 
     def stale(self, *commands: str) -> None:
@@ -226,6 +229,22 @@ class TestTheCast(LevelCase):
         self.yes()
         self.assertEqual(self.proposed(), ["test"], "the fix is applied already")
 
+    def test_an_approval_over_an_untriaged_round_goes_back_to_the_triage(self):
+        self.level("A")
+        self.designed(PLAN)
+        self.yes()
+        self.written()
+        self.ok("test")
+        ids = self.round_ids()
+        for ceiling, status in (("900", ""), ("800", "needs-investigation")):
+            with self.subTest(status=status or "untriaged"):
+                if status:
+                    self.ok("triage", *ids, "--status", status)
+                self.cast_set("--ceiling", ceiling)
+                self.yes()
+                allowed = ws.read_json(self.workspace().next_path, {})["allowed"]
+                self.assertEqual(allowed, [{"command": "triage", "args": {"ids": ids}}])
+
     def test_an_answer_revised_after_the_approval_needs_a_design_round(self):
         """Not the cast alone: no round saw the plan under the new answer, as at the other levels."""
         self.level("A")
@@ -273,6 +292,65 @@ class TestTheCast(LevelCase):
         self.assertEqual(self.proposed(), ["design approve"])
         self.yes()
         self.assertEqual(self.proposed(), ["implement"])
+
+    def shown_first_then_recorded(self) -> None:
+        """``design approve`` shows the cast it came to, and the next one records the yes to it."""
+        before = self.state().get(approval_mod.STAGE)
+        code, out, err = run_cli("design", "approve", "--note", YES)
+        self.assertEqual(code, 5, out + err)
+        self.assertIn("not recording an approval", err)
+        self.assertEqual(self.state().get(approval_mod.STAGE), before)
+        self.yes()
+
+    def test_units_that_make_the_cast_infeasible_are_shown_first(self):
+        """No seat changes: every cut was taken already."""
+        self.last_revision()
+        self.cast_set("--ceiling", "0.01")
+        floor = float(self.cast()["mandatory_est"])
+        self.cast_set("--ceiling", "%.2f" % (floor / casting.LIMIT_SHARE + 0.01))
+        before = self.cast()
+        self.assertEqual(before["status"], "ok")
+        self.write(OTHER, "print('other')\n")
+        self.commit_all("other")
+        plan = units_plan(("alpha", ["src/app.py"], []), ("beta", [OTHER], []))
+        ws.write_text(self.workspace().plan_path, plan)
+        self.shown_first_then_recorded()
+        self.assertEqual(self.cast()["status"], "infeasible")
+        self.assertEqual(casting.seated_lines(self.cast()), casting.seated_lines(before))
+
+    def test_a_gap_for_a_removed_security_seat_is_shown_first(self):
+        self.last_revision()
+        removed = {"action": "remove", "stage": "review", "perspective": "security", "forced": True}
+        self.recast(lambda cast: casting.choose(cast, removed))
+        # The design's security seat is another change: seated already, only the gap is new.
+        self.recast(
+            lambda cast: self.assertTrue(casting.add_seat(cast, "design_review", "security", "host", True))
+        )
+        ws.write_text(self.workspace().plan_path, plan_of("src/auth.py"))
+        seats = casting.seated_lines(self.cast())
+        self.shown_first_then_recorded()
+        self.assertEqual(casting.seated_lines(self.cast()), seats)
+        self.assertIn("removed by the host", str(self.cast()["gaps"]))
+
+    def test_changed_redundancy_or_options_are_shown_first(self):
+        def redundancy(cast: Dict[str, Any]) -> None:
+            cast["stages"]["implement"]["redundancy"]["wanted"] = 2
+
+        def options(cast: Dict[str, Any]) -> None:
+            cast["stages"]["review"]["perspectives"][0]["options"] = {"reasoning_effort": "high"}
+
+        self.last_revision()
+        real = cast_points.approve_point
+        for change in (redundancy, options):
+            with self.subTest(changed=change.__name__):
+
+                def approve_point(ctx: Any, cast: Dict[str, Any], change: Any = change) -> Dict[str, Any]:
+                    real(ctx, cast)
+                    self.recast(change)
+                    return self.cast()
+
+                with mock.patch.object(cast_points, "approve_point", approve_point):
+                    self.shown_first_then_recorded()
 
     def test_an_approval_of_another_level_does_not_cover_the_cast(self):
         self.level("B")
@@ -354,6 +432,28 @@ class TestTheCast(LevelCase):
         self.going_on()
         self.dropped_before("review", "code_reviewer")
         self.assertIsNotNone(casting.seat_of(self.cast(), "review", "security"))
+
+    def test_a_refused_second_round_leaves_the_first_to_narrow_from(self):
+        self.level("A")
+        self.to_triage()
+        self.ok("triage", "--confirm", "--note", FIX_THEM)
+        code, said = self.fix()
+        self.assertEqual(code, 0, said)
+        self.write("src/auth.py", "KEY = 1\n")
+        self.ok("test")
+        self.going_on()
+        workspace = self.workspace()
+        paths = (workspace.snapshot_path, workspace.snapshot_meta_path, workspace.scope_path)
+        before = [ws.read_text(path, None) for path in paths]
+        with mock_writing():
+            code, out, err = run_cli("review")
+        self.assertEqual(code, 5, out + err)
+        self.assertEqual([ws.read_text(path, None) for path in paths], before)
+        self.yes()
+        self.ok("test")
+        self.reply("code_reviewer", FINDING)
+        self.ok("review")
+        self.assertTrue(workspace.read_snapshot_meta()["incremental_from"])
 
     def test_a_word_to_go_on_dropped_by_fix_is_asked_again(self):
         self.level("A")
@@ -438,6 +538,41 @@ class TestTheTriage(LevelCase):
         ws.write_json(path, good)
         code, said = self.fix()
         self.assertEqual(code, 0, said)
+
+    def test_whatever_changes_the_fix_brief_changes_what_was_confirmed(self):
+        """Every key of a finding, and every key the brief asks for that this one lacks."""
+        self.level("A")
+        self.to_triage()
+        good = self.report()
+        asked: List[str] = []
+
+        class Asked(dict):
+            def get(self, key: Any, default: Any = None) -> Any:
+                asked.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key: Any) -> Any:
+                asked.append(key)
+                return super().__getitem__(key)
+
+        def told(data: Dict[str, Any]) -> Tuple[str, str]:
+            brief = handoffs.fix_brief(self.workspace(), data, ["src/app.py", OTHER])
+            return brief.text, repr(brief.allowed)
+
+        spied = copy.deepcopy(good)
+        spied["findings"] = [Asked(found) for found in spied["findings"]]
+        told(spied)
+        brief, digest = told(good), stage_gate.confirmed_triage(good)["triage_sha256"]
+        changing = set()
+        for key in sorted(set(asked) | set(good["findings"][0])):
+            for value in (OTHER, [OTHER], "7"):
+                edited = copy.deepcopy(good)
+                edited["findings"][0][key] = value
+                if told(edited) != brief:
+                    changing.add(key)
+                    with self.subTest(key=key, value=value):
+                        self.assertNotEqual(stage_gate.confirmed_triage(edited)["triage_sha256"], digest)
+        self.assertLessEqual({"file", "problem", "triage_note", "triage_scope"}, changing)
 
     def test_a_triage_that_lands_after_the_gate_is_not_carried_out(self):
         self.level("A")

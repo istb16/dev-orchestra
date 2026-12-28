@@ -248,6 +248,36 @@ def _callers_scope(
     return text, review_scope.summary(adopted)
 
 
+def _kept_snapshot(workspace: ws.Workspace) -> Callable[[], None]:
+    """What puts the snapshot's files back as they are now: the next round narrows from the last one
+    reviewed (``review_snapshot``), which an unreviewed one would hide."""
+    kept: Dict[str, Optional[str]] = {}
+    for path in (
+        workspace.snapshot_path,
+        workspace.full_snapshot_path,
+        workspace.surrounding_path,
+        workspace.scope_path,
+        workspace.snapshot_meta_path,
+    ):
+        try:
+            with open(path, "rb") as handle:
+                kept[path] = handle.read().decode("utf-8")
+        except FileNotFoundError:
+            kept[path] = None
+
+    def restore() -> None:
+        for path, text in kept.items():
+            try:
+                if text is None:
+                    ws.remove_file(path)
+                else:
+                    ws.write_text(path, text)
+            except OSError as exc:
+                err("warning: %s was not put back: %s" % (workspace.relative(path), exc))
+
+    return restore
+
+
 def review_round(ctx: Context, detach: bool = False) -> int:
     """``review [--detach]``: one code round over the tested tree, by the cast's review seats.
 
@@ -271,6 +301,18 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     context_settings = dict(loaded.context_settings())
     scope_settings = loaded.scope_settings()
     _book(ctx).clear_stalls()
+    restore: Optional[Callable[[], None]] = None
+    if loaded.gate_level() == approval_mod.CAST_LEVEL:
+        # Asked before the snapshot too: a refusal must not leave one that no round reviewed.
+        try:
+            cast = cast_points.check_spend(ctx, cast, "review")
+        except cast_points.ERRORS as exc:
+            err(str(exc))
+            return EXIT_REFUSED
+        refused = recast_refused(ctx, cast, "refusing to review")
+        if refused is not None:
+            return refused
+        restore = _kept_snapshot(workspace)
     try:
         meta = review.create_snapshot(
             workspace,
@@ -301,6 +343,9 @@ def review_round(ctx: Context, detach: bool = False) -> int:
         return EXIT_REFUSED
     refused = recast_refused(ctx, cast, "refusing to review")
     if refused is not None:
+        # The seat the change needs is known only from the snapshot, so the one before it goes back.
+        if restore:
+            restore()
         return refused
     result = run_round(ctx, cast, meta, RoundInfo(planned.iteration, planned.lineage), high_risk=risky)
     if result.refused is not None:

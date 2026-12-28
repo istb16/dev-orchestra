@@ -1235,11 +1235,40 @@ def _recheck_lines(value: Mapping[str, Any]) -> List[str]:
     return lines or ["note: the working tree has no change to a file only a human may approve"]
 
 
+def _cast_meaning(cast: Dict[str, Any]) -> Dict[str, Any]:
+    """What a yes to ``cast`` is a yes to. Left out: prices, spending, and the design review's gap for a
+    round that will not come, which the approval itself writes."""
+    unreviewed = (cast_points.NO_ROUND_LEFT, cast_points.APPROVED_UNREVIEWED)
+    stages = cast.get("stages") or {}
+    return {
+        "shown": stage_gate.cast_shown(cast),
+        "stages": {
+            stage: (
+                [
+                    [seat.get(key) for key in ("name", "provider", "model", "options")]
+                    for seat in cast_mod.seats(cast, stage)
+                ],
+                (stages.get(stage) or {}).get("redundancy"),
+            )
+            for stage in cast_mod.stages_of(cast)
+        },
+        "status": cast.get("status"),
+        "mandatory_est": cast.get("mandatory_est"),
+        "cuts": [
+            [cut.get(key) for key in ("step", "action", "stage", "perspective")]
+            for cut in cast.get("cuts") or []
+        ],
+        "gaps": [
+            gap
+            for gap in cast.get("gaps") or []
+            if not (gap.get("stage") == "design_review" and gap.get("why") in unreviewed)
+        ],
+    }
+
+
 def _another_cast(before: Dict[str, Any], after: Dict[str, Any]) -> bool:
-    """Whether ``after`` seats others than ``before``, or is not what a yes to ``before`` covers."""
-    return casting.seated_lines(before) != casting.seated_lines(after) or (
-        stage_gate.cast_shown(before) != stage_gate.cast_shown(after)
-    )
+    """Whether ``after`` is not the cast a yes to ``before`` covers."""
+    return _cast_meaning(before) != _cast_meaning(after)
 
 
 def _new_cast_text(cast: Dict[str, Any]) -> str:

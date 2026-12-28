@@ -26,6 +26,8 @@ reads as empty):
 * ``fix_due``: whether, with that code written, the triaged round still has a
   ``fix`` to take (``stage_gate.fix_due``). Absent when not, and under any
   ``gates.level`` but ``A``;
+* ``triage_due``: with that code written, the ids of the current code round's findings still to
+  triage (``stage_gate.triage_due``). Absent as ``fix_due`` is;
 * ``interrupted``: the ``{command, args}`` a scope stop interrupted, for the
   proposal after ``stop clear`` (the ``issued_by`` of the ``next.json`` that
   carried exit 10);
@@ -203,7 +205,11 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
         # Approved again over code already written: ``implement`` would run the writer a second time.
         if not view.get("written"):
             return [entry("implement")]
-        # A fix still to take goes first: after ``test`` comes another round, which would skip it.
+        # A triage or a fix still to take goes first: after ``test`` comes another round, which
+        # would skip the fix, and refuses the findings not triaged.
+        due = _ids(view, "triage_due")
+        if due:
+            return [entry("triage", ids=due)]
         return [_fix(view) if view.get("fix_due") else entry("test")]
     if command == "triage --confirm":
         return [entry("fix")]
