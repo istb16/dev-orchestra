@@ -183,8 +183,25 @@ authors can find it.
   the configured `model`. `report metrics` lists the runs, median cost and
   median time per stage, model and effort (`ran_on` in `--json`).
 
+### Changed
+
+- **The presets' code reviewers follow a comparison of the current models**
+  (#506). A Codex code reviewer seat now takes the family `sol`, the newest
+  `gpt-<version>-sol` that `codex debug models` lists, instead of
+  `recommended-coding`; where none is listed it runs as `recommended-coding`,
+  as before. This seat therefore no longer follows the `model` in
+  `config.toml`: list `reviewers` with the family `recommended-coding` to keep
+  that. `quality`'s Claude general code reviewer is `opus` instead of `fable`.
+  The roles and the presets' design panels are unchanged, but under `fast` and
+  `standard` the design review's `correctness` seat is borrowed from the code
+  panel, so with both CLIs it runs on `sol` too. A Codex `family` may also be
+  another such word, as `astra`.
+
 ### Fixed
 
+- **Ctrl-C or SIGTERM during a parallel review round of 2.0 takes effect at
+  once.** Depending on which thread took the signal, it could wait until every
+  reviewer had ended, retries included.
 - **2.0's Codex implementer and fixer run on the model they are shown as**
   (#506). With `recommended-coding` they dropped `config.toml`, its `model`
   included, so the CLI picked its own while the records named the configured

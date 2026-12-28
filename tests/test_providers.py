@@ -1390,6 +1390,37 @@ class TestCodexAdapter(IsolatedCase):
         command = self.provider.build_command(base.MODE_REVIEW, resolved, self.project)
         self.assertEqual(command[command.index("-m") + 1], "gpt-example-3")
 
+    def versions(self, *slugs):
+        entries = ", ".join('{"slug": "%s", "visibility": "list"}' % slug for slug in slugs)
+        self.catalogue('{"models": [%s]}' % entries)
+
+    def test_a_family_word_resolves_to_its_newest_version(self):
+        self.versions("gpt-7.9-sol", "gpt-7.10-sol", "gpt-8-astra", "gpt-9-sol-mini")
+        resolved = self.provider.resolve_model({"family": "sol", "version": "latest"})
+        self.assertEqual((resolved.argument, resolved.family), ("gpt-7.10-sol", "sol"))
+        self.assertEqual(self.provider.resolve_model({"family": "astra"}).argument, "gpt-8-astra")
+
+    def test_the_configured_model_counts_as_a_version_of_its_family(self):
+        self.provider.configured_model = lambda: "gpt-7.2-sol"
+        self.versions("gpt-7.1-sol", "gpt-7.2-sol")
+        self.assertEqual(self.provider.resolve_model({"family": "sol"}).argument, "gpt-7.2-sol")
+
+    def test_sol_is_left_to_the_cli_where_none_is_listed(self):
+        """The presets write it, so it has to run without the model or the catalogue."""
+        for slugs in ((), ("gpt-8-astra",)):
+            with self.subTest(slugs=slugs):
+                self.provider = CodexProvider()
+                self.provider.configured_model = lambda: "gpt-example-1"
+                self.provider.which = lambda: None
+                if slugs:
+                    self.versions(*slugs)
+                resolved = self.provider.resolve_model({"family": "sol", "version": "latest"})
+                self.assertIsNone(resolved.argument)
+                self.assertEqual((resolved.display, resolved.source), ("gpt-example-1", "cli-default"))
+                self.assertIn("lists no sol model", resolved.note)
+        with self.assertRaises(base.ModelResolutionError):
+            self.provider.resolve_model({"family": "luna"})
+
     def test_the_catalogue_is_fetched_once_per_process(self):
         """Resolution must reuse the memoised list, not re-spawn the CLI.
 

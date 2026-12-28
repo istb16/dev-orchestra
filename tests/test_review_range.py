@@ -474,6 +474,14 @@ class Cleanup(RangeCase):
 
     @unittest.skipUnless(os.name == "posix", "SIGTERM ends a Windows process with no handler run")
     def test_a_parallel_round_ended_by_a_signal_starts_nothing_more(self):
+        self.ended_by(lambda: os.kill(os.getpid(), signal.SIGTERM))
+
+    def test_a_signal_another_thread_takes_ends_the_round_too(self):
+        """It wakes no wait of the main thread, which alone runs the handler."""
+        self.ended_by(lambda: signal.raise_signal(signal.SIGTERM))
+
+    def ended_by(self, stop: Callable[[], None]) -> None:
+        """A parallel round that ``stop``, called on another thread while two CLIs run, ends at once."""
         started: List[str] = []
 
         def look(cwd: str, prompt: str) -> None:
@@ -487,7 +495,7 @@ class Cleanup(RangeCase):
             limit = time.monotonic() + DEADLINE / 2
             while len(execution_tree._stop.active) < 2 and time.monotonic() < limit:
                 time.sleep(0.05)
-            os.kill(os.getpid(), signal.SIGTERM)
+            stop()
 
         # Should the round end before the signal, it must not end the tests.
         previous = signal.signal(signal.SIGTERM, lambda *_args: None)

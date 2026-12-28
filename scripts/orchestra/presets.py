@@ -17,10 +17,12 @@ reviewer seats only when neither Claude nor Codex is and its static report
 says ``verified`` or ``partial``. ``which()`` is the whole of the detection:
 a PATH lookup, no subprocess, so it is cheap enough for every ``load()``.
 
-Codex gets ``recommended-coding`` in every slot, the one family its adapter
-vouches for without running the CLI, so an expansion never needs the network
-or a subprocess to be valid. agy gets ``default`` for the same reason, and a
-user adapter the family it declares.
+Codex gets ``recommended-coding`` in the roles and the design seats and
+``sol`` in the code reviewer seats, where it was measured (#506). Its adapter
+takes both on any machine -- ``sol`` runs as ``recommended-coding`` where the
+CLI lists no such model -- so an expansion never needs the network or a
+subprocess to be valid. agy gets ``default`` for the same reason, and a user
+adapter the family it declares.
 
 Write roles and read-only seats are fitted from different pools. agy cannot
 be held to reading, so it takes the orchestrator, the architect and the
@@ -62,6 +64,9 @@ SEAT_PROVIDERS = (CLAUDE, CODEX)
 
 #: The family each non-Claude provider gets, whatever the preset's tier.
 _OFFLINE_FAMILY = {CODEX: "recommended-coding", AGY: "default"}
+
+#: What a code reviewer seat gets instead, where that differs.
+_CODE_SEAT_FAMILY = {CODEX: "sol"}
 
 #: The family a cheap seat takes on each provider that has one named offline.
 _CHEAP_FAMILY = {CLAUDE: "sonnet"}
@@ -205,8 +210,8 @@ PRESETS: Dict[str, Preset] = {
     "quality": Preset(
         {"orchestrator": "opus", "architect": "fable", "implementer": "fable", "review_fixer": "fable"},
         (
-            Seat("general", "fable", _ALWAYS, vendor=CLAUDE),
-            Seat("general", "fable", _ALWAYS, vendor=CODEX),
+            Seat("general", "opus", _ALWAYS, vendor=CLAUDE),
+            Seat("general", "opus", _ALWAYS, vendor=CODEX),
             Seat("security", "opus", _ALWAYS, vendor=CLAUDE),
             Seat("security", "opus", _ALWAYS, vendor=CODEX),
             Seat("architecture", "opus", _ALWAYS, vendor=CLAUDE),
@@ -514,7 +519,13 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
             subjects.append(role)
 
     code_panel, code_notes = _fit_panel(
-        preset.seats, seat_pool, implementer, families, missing, "reviewer seat", "reviewers"
+        preset.seats,
+        seat_pool,
+        implementer,
+        {**families, **_CODE_SEAT_FAMILY},
+        missing,
+        "reviewer seat",
+        "reviewers",
     )
     notes.extend(code_notes)
     subjects.extend(["reviewers"] * len(code_notes))
