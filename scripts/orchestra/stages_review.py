@@ -71,7 +71,14 @@ from .console import emit_json, err, out, plain
 from .providers import MODE_REVIEW
 from .review_decisions import render_code_decisions
 from .review_snapshot import CROSS_CHANGE
-from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, redaction_refused
+from .stage_context import (
+    Context,
+    cast_and_checked,
+    cast_and_gate,
+    mirror_approval,
+    recast_refused,
+    redaction_refused,
+)
 from .stage_context import store_of as _store
 from .stages_design import detach_stage
 
@@ -247,7 +254,8 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     Exit 0 when at least one seat came back with a review; 1 when every seat
     failed or was partial; 2 refused; 3 at the round cap, with the runtime
     budget spent (both ``stage_gate``'s) or over ``max_chars`` (measured on
-    the snapshot, so after it is taken).
+    the snapshot, so after it is taken); 5 under ``gates.level: A`` when the
+    cast, or what this command changed in it, is not the one approved.
     """
     checked = cast_and_checked(ctx, "review")
     if isinstance(checked, int):
@@ -291,6 +299,9 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     except cast_points.ERRORS as exc:
         err(str(exc))
         return EXIT_REFUSED
+    refused = recast_refused(ctx, cast, "refusing to review")
+    if refused is not None:
+        return refused
     result = run_round(ctx, cast, meta, RoundInfo(planned.iteration, planned.lineage), high_risk=risky)
     if result.refused is not None:
         return result.refused

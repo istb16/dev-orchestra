@@ -23,6 +23,9 @@ reads as empty):
   adds;
 * ``written``: whether the plan's code is in the working tree already
   (``stage_gate.written``), for the proposal after ``design approve``;
+* ``fix_due``: whether, with that code written, the triaged round still has a
+  ``fix`` to take (``stage_gate.fix_due``). Absent when not, and under any
+  ``gates.level`` but ``A``;
 * ``interrupted``: the ``{command, args}`` a scope stop interrupted, for the
   proposal after ``stop clear`` (the ``issued_by`` of the ``next.json`` that
   carried exit 10);
@@ -198,7 +201,10 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
         return [entry("implement")]
     if command == "design approve":
         # Approved again over code already written: ``implement`` would run the writer a second time.
-        return [entry("test" if view.get("written") else "implement")]
+        if not view.get("written"):
+            return [entry("implement")]
+        # A fix still to take goes first: after ``test`` comes another round, which would skip it.
+        return [_fix(view) if view.get("fix_due") else entry("test")]
     if command == "triage --confirm":
         return [entry("fix")]
     if command in ("implement", "fix"):

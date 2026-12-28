@@ -15,13 +15,24 @@ from unittest import mock
 
 from helpers import mock_writing, run_cli, usage_dict
 from test_cast_points import DESIGN_FINDING
-from test_recheck import RecheckCase
+from test_commands import QUESTION
+from test_recheck import RecheckCase, plan_of
 from test_stages_build import PLAN, units_plan
 from test_stages_review import FINDING, ReviewCase
 
 from orchestra import approval as approval_mod
 from orchestra import cast as cast_mod
-from orchestra import casting, drive, execution_tree, home_state, push_guard, stage_gate
+from orchestra import (
+    cast_points,
+    casting,
+    drive,
+    execution_tree,
+    handoffs,
+    home_state,
+    push_guard,
+    review,
+    stage_gate,
+)
 from orchestra import ledger as ledger_mod
 from orchestra import status as status_mod
 from orchestra import workspace as ws
@@ -90,12 +101,14 @@ class LevelCase(RecheckCase, ReviewCase):
             code, out, err = run_cli("fix")
         return code, out + err
 
-    def driven(self, step: Optional[int] = None) -> Tuple[int, str]:
-        """``drive`` whose step, if it takes one, is refused with ``step`` in the foreground."""
+    def driven(self, step: Optional[int] = None, command: str = "") -> Tuple[int, str]:
+        """``drive`` whose step, if it takes one, is refused with ``step`` in the foreground;
+        ``command`` is the step expected, when the test says which."""
         said = io.StringIO()
 
-        def run_step(command: str, _args: Dict[str, Any]) -> drive.StepResult:
-            self.assertIsNotNone(step, "drive ran %s" % command)
+        def run_step(taken: str, _args: Dict[str, Any]) -> drive.StepResult:
+            self.assertIsNotNone(step, "drive ran %s" % taken)
+            self.assertIn(taken, (command or taken,))
             return drive.StepResult("", step, 0.0)
 
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
@@ -110,6 +123,42 @@ class LevelCase(RecheckCase, ReviewCase):
                 self.assertIn("cast-changed", said)
                 self.assertIn("design approve", said)
         self.assertIn("plan approval: stale (cast-changed)", self.ok("status")[0])
+
+    def going_on(self, shown_usd: Optional[float] = None) -> None:
+        """The human's word to go on over a $1 ceiling, approved; ``shown_usd``: the cost it was given at."""
+        self.cast_set("--ceiling", "1")
+        self.cast_set("--proceed")
+        if shown_usd is not None:
+            self.recast(lambda cast: cast["infeasible_ack"].update(mandatory_est=shown_usd))
+        self.yes()
+
+    def ran(self, role: str) -> int:
+        return len([run for run in self.traced() if run.get("role") == role])
+
+    def dropped_before(self, command: str, role: str) -> None:
+        """``command`` drops the word to go on, and exits 5 before it runs or charges anything."""
+        before = self.ran(role), self.spent()
+        with mock_writing():
+            code, out, err = run_cli(command)
+        self.assertEqual(code, 5, out + err)
+        self.assertIn("cast-changed", err)
+        self.assertIsNone(self.cast()["infeasible_ack"])
+        self.assertEqual((self.ran(role), self.spent()), before)
+        self.assertEqual(self.worktree_dirs(), [])
+        self.assertEqual(self.proposed(), ["design approve"])
+
+    def last_revision(self) -> None:
+        """The one revision after the last permitted design round, ready for its approval."""
+        self.level("A", review={"design": {"max_iterations": 1}})
+        self.reply("architect", PLAN)
+        self.reply("design_reviewer", DESIGN_FINDING)
+        self.ok("design")
+        self.ok("design", "review")
+        report = ws.read_json(self.workspace().design_review().consolidated_json_path, {}) or {}
+        ids = [str(found["id"]) for found in report["findings"]]
+        self.ok("triage", "--design", *ids, "--status", "accepted", "--note", "Do it.")
+        self.reply("architect", PLAN + "\nRevised once.\n")
+        self.ok("design")
 
 
 class TestTheCast(LevelCase):
@@ -150,7 +199,8 @@ class TestTheCast(LevelCase):
         self.yes()
         self.assertEqual(self.proposed(), ["test"], "the code is written")
         self.ok("test")
-        self.triaged(self.round_ids())
+        ids = self.round_ids()
+        self.triaged(ids)
         self.ok("triage", "--confirm", "--note", FIX_THEM)
 
         self.cast_set("--ceiling", "700")
@@ -159,8 +209,70 @@ class TestTheCast(LevelCase):
         code, said = self.driven(step=5)
         self.assertEqual(code, 5, said)
         self.assertIn(seats, said)
+
+        # Back to the fix that was waiting, with no other round and, on the same findings, no other yes.
         self.yes()
-        self.assertEqual(self.proposed(), ["test"])
+        self.assertEqual(self.proposed(), ["fix"])
+        self.driven(step=1, command="fix")
+        self.triaged(ids, note="Print another word.")
+        self.cast_set("--ceiling", "600")
+        self.yes()
+        self.assertEqual(self.proposed(), ["triage --confirm"])
+        self.ok("triage", "--confirm", "--note", FIX_THEM)
+        code, said = self.fix()
+        self.assertEqual(code, 0, said)
+        self.assertEqual(len(self.events("review")), 1)
+        self.cast_set("--ceiling", "500")
+        self.yes()
+        self.assertEqual(self.proposed(), ["test"], "the fix is applied already")
+
+    def test_an_answer_revised_after_the_approval_needs_a_design_round(self):
+        """Not the cast alone: no round saw the plan under the new answer, as at the other levels."""
+        self.level("A")
+        path = os.path.join(self.tmp, "blocks.md")
+        ws.write_text(path, QUESTION)
+        self.assertEqual(run_cli("questions", "record", "--file", path)[0], 6)
+        self.ok("questions", "answer", "Q1", "--option", "A")
+        self.designed(PLAN)
+        self.yes()
+        self.ok("questions", "answer", "Q1", "--option", "B", "--revise")
+        said = self.refused_untouched(2, "design", "approve", "--note", YES)
+        self.assertIn("run `design review`", said)
+        self.ok("design", "review")
+        self.yes()
+
+    def test_a_cast_fitted_to_the_plan_at_the_approval_is_shown_first(self):
+        """The plan was changed outside ``design``: the yes was to the cast before it was fitted."""
+        self.last_revision()
+        ws.write_text(self.workspace().plan_path, plan_of("src/auth.py"))
+        code, out, err = run_cli("design", "approve", "--note", YES)
+        self.assertEqual(code, 5, out + err)
+        self.assertIn("(security)", err)
+        self.assertIn("estimate: ", err)
+        self.assertNotIn(approval_mod.STAGE, self.state())
+        self.assertEqual(self.mirrored("design_approve"), [])
+        self.assertEqual(self.proposed(), ["design approve"])
+        shown = self.cast()
+        self.yes()
+        self.assertEqual(self.cast(), shown)
+        self.assertEqual(self.state()[approval_mod.STAGE]["cast_shown"], stage_gate.cast_shown(shown))
+        self.assertEqual(self.proposed(), ["implement"])
+
+    def test_a_word_to_go_on_dropped_at_the_approval_is_shown_first(self):
+        self.last_revision()
+        self.going_on(shown_usd=0.01)
+        before = self.state()[approval_mod.STAGE]
+        seats = casting.seated_lines(self.cast())
+        ws.write_text(self.workspace().plan_path, PLAN + "\nRevised by hand.\n")
+        code, out, err = run_cli("design", "approve", "--note", YES)
+        self.assertEqual(code, 5, out + err)
+        self.assertIn("INFEASIBLE", err)
+        self.assertIsNone(self.cast()["infeasible_ack"])
+        self.assertEqual(casting.seated_lines(self.cast()), seats)
+        self.assertEqual(self.state()[approval_mod.STAGE], before)
+        self.assertEqual(self.proposed(), ["design approve"])
+        self.yes()
+        self.assertEqual(self.proposed(), ["implement"])
 
     def test_an_approval_of_another_level_does_not_cover_the_cast(self):
         self.level("B")
@@ -220,18 +332,42 @@ class TestTheCast(LevelCase):
         self.assertEqual(self.events("implementer"), [])
         self.assertEqual(self.proposed(), ["design approve"])
 
+    def test_a_word_to_go_on_dropped_by_review_is_asked_again(self):
+        self.level("A")
+        self.designed(PLAN)
+        self.yes()
+        self.written()
+        self.ok("test")
+        self.going_on(shown_usd=0.01)
+        self.spend(2000.0)
+        self.dropped_before("review", "code_reviewer")
+        self.assertEqual(self.events("review"), [])
+
+    def test_a_word_to_go_on_dropped_by_an_added_seat_is_asked_again(self):
+        """The change has a high-risk file: the security seat ``review`` adds costs more than was shown."""
+        self.level("A")
+        self.designed(PLAN)
+        self.yes()
+        self.written()
+        self.write("src/auth.py", "KEY = 1\n")
+        self.ok("test")
+        self.going_on()
+        self.dropped_before("review", "code_reviewer")
+        self.assertIsNotNone(casting.seat_of(self.cast(), "review", "security"))
+
+    def test_a_word_to_go_on_dropped_by_fix_is_asked_again(self):
+        self.level("A")
+        self.to_triage()
+        self.ok("triage", "--confirm", "--note", FIX_THEM)
+        self.going_on(shown_usd=0.01)
+        self.spend(2000.0)
+        self.dropped_before("fix", "fixer")
+        self.assertEqual(self.events("review_fixer"), [])
+        self.assertFalse(os.path.exists(handoffs.fix_brief_path(self.workspace())))
+
     def test_the_last_revision_can_be_approved_again_over_its_code(self):
         """No design round will review it any more: the cast changed must not leave it unapprovable."""
-        self.level("A", review={"design": {"max_iterations": 1}})
-        self.reply("architect", PLAN)
-        self.reply("design_reviewer", DESIGN_FINDING)
-        self.ok("design")
-        self.ok("design", "review")
-        report = ws.read_json(self.workspace().design_review().consolidated_json_path, {}) or {}
-        ids = [str(found["id"]) for found in report["findings"]]
-        self.ok("triage", "--design", *ids, "--status", "accepted", "--note", "Do it.")
-        self.reply("architect", PLAN + "\nRevised once.\n")
-        self.ok("design")
+        self.last_revision()
         self.yes()
         self.written()
         self.cast_set("--ceiling", "900")
@@ -280,6 +416,58 @@ class TestTheTriage(LevelCase):
         self.ok("test")
         self.triaged(self.round_ids())
         self.unconfirmed()
+
+    def test_a_finding_edited_after_the_confirmation_is_refused(self):
+        """Each field the fixer is given, or its allowed files come from, is under the yes."""
+        self.level("A")
+        self.to_triage()
+        self.confirmed()
+        path = self.workspace().consolidated_json_path
+        good = self.report()
+        for field in (
+            *("severity", "file", "line", "category", "failing_input", "wrong_result"),
+            *("problem", "impact", "evidence", "recommended_fix", "triage_note"),
+            *("triage_scope", "triage_not"),
+        ):
+            with self.subTest(field=field):
+                edited = copy.deepcopy(good)
+                changed = [OTHER] if field in ("triage_scope", "triage_not") else OTHER
+                edited["findings"][0][field] = changed
+                ws.write_json(path, edited)
+                self.assertIn("triage --confirm", self.refused_untouched(5, "fix"))
+        ws.write_json(path, good)
+        code, said = self.fix()
+        self.assertEqual(code, 0, said)
+
+    def test_a_triage_that_lands_after_the_gate_is_not_carried_out(self):
+        self.level("A")
+        ids = self.to_triage()
+        self.confirmed()
+        real = cast_points.check_spend
+
+        for status, note, expected in (("accepted", "Print another word.", 5), ("rejected", "", 2)):
+
+            def land(data: Dict[str, Any], status: str = status, note: str = note) -> Dict[str, Any]:
+                for finding_id in ids:
+                    review.set_triage(data, finding_id, status, note, [OTHER], [])
+                return data
+
+            def check_spend(*args: Any, land: Any = land) -> Dict[str, Any]:
+                review.update_consolidation(self.workspace(), land)
+                return real(*args)
+
+            with self.subTest(status=status):
+                self.triaged(ids)
+                before = self.spent()
+                with mock.patch.object(cast_points, "check_spend", check_spend):
+                    code, said = self.fix()
+                self.assertEqual(code, expected, said)
+                self.assertEqual(self.ran("fixer"), 0)
+                self.assertEqual(self.spent(), before)
+                self.assertEqual(self.worktree_dirs(), [])
+                self.assertFalse(os.path.exists(handoffs.fix_brief_path(self.workspace())))
+                if expected == 5:
+                    self.assertEqual(self.proposed(), ["triage --confirm"])
 
     def test_a_fix_already_proposed_asks_for_the_confirmation(self):
         """The level was raised after the triage: ``next.json`` still says ``fix``."""

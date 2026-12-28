@@ -177,6 +177,18 @@ def refuse(refusal: stage_gate.Refusal) -> int:
     return refusal.exit
 
 
+def recast_refused(ctx: Context, cast: Mapping[str, Any], what: str) -> Optional[int]:
+    """Exit 5, said, when what the command itself changed in ``cast`` ended the approval; None otherwise.
+
+    ``implement``, ``review`` and ``fix`` ask it after their last change to
+    the cast and before anything runs. The CLI's own cuts leave the approval
+    as it is, but they may drop the human's word to go on over the limit
+    (``stage_gate.cast_refusal``, under ``gates.level: A`` only).
+    """
+    refusal = stage_gate.cast_refusal(ctx.loaded, ctx.workspace.read_state(), cast, what)
+    return refuse(refusal) if refusal else None
+
+
 def cast_and_gate(
     ctx: Context,
     gate: str,

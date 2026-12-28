@@ -78,6 +78,12 @@ class TestTheTable(unittest.TestCase):
     def test_after_design_approve(self):
         self.assertEqual(propose(view(), issued("design approve", 0)), [entry("implement")])
         self.assertEqual(propose(view(written=True), issued("design approve", 0)), [entry("test")])
+        # ``gates.level: A``: the fix that was waiting, or the human's yes it still wants.
+        due = view(written=True, fix_due=True)
+        self.assertEqual(propose(due, issued("design approve", 0)), [entry("fix")])
+        unconfirmed = view(written=True, fix_due=True, triage_unconfirmed=True)
+        gate = [entry("triage --confirm", gate=True)]
+        self.assertEqual(propose(unconfirmed, issued("design approve", 0)), gate)
 
     def test_any_exit_5(self):
         for command in ("implement", "test", "review"):

@@ -411,12 +411,13 @@ Nothing here applies at levels B and C.
 **The cast, with the plan.** The stop for `design approve` prints the cast, and so do `status` and `design approve` itself. One yes covers both.
 
 - **What it covers.** The entry keeps `cast_shown`, a digest of the host's choices (`host`), the `ceiling` and the word to go on over it (`infeasible_ack`).
-- **When it lapses.** A `cast set` that changes any of these makes the approval stale (`cast-changed`): `implement`, `review` and `fix` exit 5 until a new `design approve`. So does an approval given at another level, which has no `cast_shown`. After code was written, the new approval leads to `test`, as in 6.2.
-- **What does not.** The CLI's own cuts when the spending passes the ceiling. When they make it drop `infeasible_ack`, they do; `implement` therefore asks once more after them, before a writer starts.
+- **When it lapses.** A `cast set` that changes any of these makes the approval stale (`cast-changed`): `implement`, `review` and `fix` exit 5 until a new `design approve`. So does an approval given at another level, which has no `cast_shown`. After code was written, the new approval leads to `test`, as in 6.2, or back to the `fix` when the triaged round still has one to take (`triage --confirm` first, if that is still wanted).
+- **What does not.** The CLI's own cuts when the spending passes the ceiling. When a change the CLI makes to the cast drops `infeasible_ack`, it does; `implement`, `review` and `fix` therefore ask once more after their own changes, before a role starts.
+- **A cast the human was not shown.** `design approve` applies the rules again to a plan changed outside `design`. When that changes the seats or what `cast_shown` covers, it records nothing, prints the new cast and exits 5; the next `design approve` records the yes to it.
 
 **The triage, before each fix.** `triage --confirm --note` records the human's yes in `triage_confirmation`, pinned in the 2.0 home.
 
-- **What it covers.** The round and its accepted findings, each with its note, `--scope` and `--not`. A changed triage or a new round needs another. A `fix` run again on the same findings does not.
+- **What it covers.** The round and its accepted findings, each with its note, `--scope`, `--not` and every field the fixer is given or its allowed files come from (`handoffs.TOLD_FIELDS`). `fix` holds the report it builds the brief from against it. A changed triage or a new round needs another. A `fix` run again on the same findings does not.
 - **Without it** `fix` exits 5, and `next` proposes `triage --confirm` in its place. `drive` stops there with 11.
 - **Refused** (exit 2) with no accepted finding to fix, together with any other argument of `triage`, and at levels B and C. No `fix` runs on a range or a sweep, so there is nothing to confirm there.
 

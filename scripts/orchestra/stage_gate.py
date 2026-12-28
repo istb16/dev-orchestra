@@ -70,7 +70,17 @@ from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Tup
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
-from . import fix_states, home_state, host, pipeline, review_tests, round_state, stop_kinds, units_merge
+from . import (
+    fix_states,
+    handoffs,
+    home_state,
+    host,
+    pipeline,
+    review_tests,
+    round_state,
+    stop_kinds,
+    units_merge,
+)
 from . import jobs as jobs_mod
 from . import ledger as ledger_mod
 from . import questions as questions_mod
@@ -781,9 +791,8 @@ def _design_approve(
     final = design_final_pass(workspace, loaded, state, design, rewriting=True)
     # Under level A the cast may be all that changed since: the human said yes to this very plan, after
     # the last permitted round, and code written under it must not leave them no way to say it again.
-    again = loaded.gate_level() == approval_mod.CAST_LEVEL and round_state.approved_as_recorded(
-        design.approval
-    )
+    # ``design`` was read without the cast, so any other change since is what its state says.
+    again = loaded.gate_level() == approval_mod.CAST_LEVEL and design.approval.get("state") == "approved"
     if not reviewed and not again and final.get("state") != "done":
         return Refusal(
             EXIT_REFUSED,
@@ -1253,38 +1262,61 @@ def _fix_run(
     reasons = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data)).check("review_fixer")
     if reasons:
         return Refusal(ledger_mod.EXIT_BUDGET_EXHAUSTED, "budget spent: %s" % "; ".join(reasons))
-    if triage_unconfirmed(workspace, loaded, state):
-        return Refusal(
-            approval_mod.EXIT_APPROVAL_REQUIRED,
-            "refusing to fix: the human has not confirmed this triage (%s), and gates.level A asks them "
-            "before each fix: show them each accepted finding with its note, scope and --not, and record "
-            'their yes with `triage --confirm --note "<their words>"`'
-            % ", ".join(str(f.get("id")) for f in accepted_findings(data)),
-        )
-    return None
+    return unconfirmed_refusal(loaded, state, data)
+
+
+def unconfirmed_refusal(
+    loaded: LoadedConfig, state: Dict[str, Any], data: Dict[str, Any]
+) -> Optional[Refusal]:
+    """Under ``gates.level: A``, why a ``fix`` may not carry out the report ``data``; None otherwise.
+
+    Exit 5 without the human's yes to that very triage, exit 2 when it leaves
+    nothing to fix. The handler asks it again of the report it builds the
+    brief from: a ``triage`` may have landed after the row was checked.
+    """
+    if loaded.gate_level() != approval_mod.CAST_LEVEL:
+        return None
+    refusal = _fixable_refusal(state, data)
+    if refusal or _confirmed(state, data):
+        return refusal
+    return Refusal(
+        approval_mod.EXIT_APPROVAL_REQUIRED,
+        "refusing to fix: the human has not confirmed this triage (%s), and gates.level A asks them "
+        "before each fix: show them each accepted finding with its note, scope and --not, and record "
+        'their yes with `triage --confirm --note "<their words>"`'
+        % ", ".join(str(f.get("id")) for f in accepted_findings(data)),
+    )
 
 
 def confirmed_triage(data: Mapping[str, Any]) -> Dict[str, Any]:
     """What ``triage --confirm`` is a yes to, as its record holds it: the round of the report ``data``,
-    its accepted findings, and the digest of both with what the fix is told of each finding."""
+    its accepted findings, and the digest of both with what the fix is told of each finding
+    (``handoffs.TOLD_FIELDS``)."""
     found = data.get("snapshot")
     snapshot: Dict[str, Any] = found if isinstance(found, dict) else {}
     accepted = accepted_findings(dict(data))
     round_id = snapshot.get("round_id")
-    told = [
-        {
-            "id": f.get("id"),
-            "note": f.get("triage_note"),
-            "scope": f.get("triage_scope") or [],
-            "not": f.get("triage_not") or [],
-        }
-        for f in accepted
-    ]
+    told = [{key: f.get(key) for key in handoffs.TOLD_FIELDS} for f in accepted]
     return {
         "round_id": round_id,
         "findings": [str(f.get("id")) for f in accepted],
         "triage_sha256": home_state.digest_of({"round": round_id, "findings": told}),
     }
+
+
+def _confirmed(state: Mapping[str, Any], data: Mapping[str, Any]) -> bool:
+    """Whether the recorded ``triage --confirm`` is a yes to the report ``data`` as it is."""
+    record = state.get(TRIAGE_CONFIRMATION)
+    return isinstance(record, dict) and record.get("triage_sha256") == confirmed_triage(data)["triage_sha256"]
+
+
+def fix_due(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> bool:
+    """Whether, under ``gates.level: A``, the triaged round still has a ``fix`` to take: what a
+    ``design approve`` given again for a changed cast goes back to. False under any other level."""
+    return (
+        loaded.gate_level() == approval_mod.CAST_LEVEL
+        and _fixable_refusal(state, code_report(workspace)) is None
+    )
 
 
 def triage_unconfirmed(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> bool:
@@ -1293,14 +1325,7 @@ def triage_unconfirmed(workspace: ws.Workspace, loaded: LoadedConfig, state: Dic
     False with nothing to fix. A triage changed since, or a new round, wants
     another yes; a ``fix`` run again on the same findings does not.
     """
-    if loaded.gate_level() != approval_mod.CAST_LEVEL:
-        return False
-    data = code_report(workspace)
-    if _fixable_refusal(state, data) is not None:
-        return False
-    record = state.get(TRIAGE_CONFIRMATION)
-    wanted = confirmed_triage(data)["triage_sha256"]
-    return not isinstance(record, dict) or record.get("triage_sha256") != wanted
+    return fix_due(workspace, loaded, state) and not _confirmed(state, code_report(workspace))
 
 
 def confirmation_refused(

@@ -1235,6 +1235,23 @@ def _recheck_lines(value: Mapping[str, Any]) -> List[str]:
     return lines or ["note: the working tree has no change to a file only a human may approve"]
 
 
+def _another_cast(before: Dict[str, Any], after: Dict[str, Any]) -> bool:
+    """Whether ``after`` seats others than ``before``, or is not what a yes to ``before`` covers."""
+    return casting.seated_lines(before) != casting.seated_lines(after) or (
+        stage_gate.cast_shown(before) != stage_gate.cast_shown(after)
+    )
+
+
+def _new_cast_text(cast: Dict[str, Any]) -> str:
+    """What ``design approve`` says instead of recording a yes given over another cast."""
+    lines = [
+        "not recording an approval: the cast was fitted to this plan only now, and it is not the one the "
+        "human was shown. Show them the plan and this cast, and run `design approve` again with their "
+        "answer:"
+    ]
+    return "\n".join([*lines, *("  %s" % plain(line) for line in casting.shown_lines(cast))])
+
+
 def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
     """``design approve --note "<human's words>"``: record the human's yes to the plan as it is.
 
@@ -1259,7 +1276,10 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     goes ahead whatever it finds, since the human decides.
 
     Under ``gates.level: A`` the yes covers the cast too: it is printed, and
-    the record keeps its digest (``stage_gate.cast_shown``).
+    the record keeps its digest (``stage_gate.cast_shown``). When fitting the
+    cast to a plan ``design`` did not write changes what the human was shown,
+    nothing is recorded: the new cast is printed, exit 5, and the next
+    ``design approve``, with nothing left to change, records their yes to it.
     """
     cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
     if isinstance(cast, int):
@@ -1269,11 +1289,15 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     if refused is not None:
         return refused
     workspace, loaded, store = ctx.workspace, ctx.loaded, _store(ctx)
+    with_cast = loaded.gate_level() == approval_mod.CAST_LEVEL
+    asked_about = cast
     try:
         cast = cast_points.approve_point(ctx, cast)
     except cast_points.ERRORS as exc:
         err(str(exc))
         return EXIT_REFUSED
+    if with_cast and _another_cast(asked_about, cast):
+        return _refuse(stage_gate.Refusal(approval_mod.EXIT_APPROVAL_REQUIRED, _new_cast_text(cast)))
     plan_text, digest = approval_mod.read_plan(workspace)
     data = _design_data(workspace)
     bound = stage_gate.approval_round(workspace, data)
@@ -1295,7 +1319,6 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     of_current_plan = of_plan if open_findings else None
     # Resolved once, now, against the files as they are: the run it checks never widens it (T4, 1.6).
     approved, marks = plan_checks(ctx, plan_text)
-    with_cast = loaded.gate_level() == approval_mod.CAST_LEVEL
     try:
         entry = approval_mod.record(
             workspace,

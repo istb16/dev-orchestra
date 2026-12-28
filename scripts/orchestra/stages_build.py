@@ -135,6 +135,7 @@ from .stage_context import (
     cast_and_gate,
     mirror_approval,
     observe_records,
+    recast_refused,
     redaction_refused,
     refused_by_gate,
 )
@@ -909,10 +910,9 @@ def implement(ctx: Context, detach: bool = False, unit: Optional[str] = None, re
     except cast_points.ERRORS as exc:
         return _refuse_lines([str(exc)])
     workspace = ctx.workspace
-    # Its cuts leave the approval as it is, but it may have dropped the human's word to go on over the limit.
-    refusal = stage_gate.cast_refusal(ctx.loaded, workspace.read_state(), cast, "refusing to implement")
-    if refusal:
-        return _refuse(refusal)
+    refused = recast_refused(ctx, cast, "refusing to implement")
+    if refused is not None:
+        return refused
     seat, provider = _seat(cast, "implement")  # the check may have changed its model
     plan_text, plan_sha = approval_mod.read_plan(workspace)
     settings = ctx.loaded.implementation_settings()
@@ -1661,9 +1661,16 @@ def fix(ctx: Context, detach: bool = False) -> int:
         cast = cast_points.check_spend(ctx, cast, "fix")
     except cast_points.ERRORS as exc:
         return _refuse_lines([str(exc)])
+    refused = recast_refused(ctx, cast, "refusing to fix")
+    if refused is not None:
+        return refused
     seat, provider = _seat(cast, "fix")  # the check may have changed its model
     workspace, store = ctx.workspace, _store(ctx)
     data = stage_gate.code_report(workspace)
+    # The brief is built from this read, so this read is what the human's yes must be to.
+    refusal = stage_gate.unconfirmed_refusal(ctx.loaded, workspace.read_state(), data)
+    if refusal:
+        return _refuse(refusal)
     iteration = int(data.get("iteration") or 0) or 1
     name = "fix-r%d" % iteration
     brief = handoffs.fix_brief(workspace, data, units_mod.known_files(workspace.root))

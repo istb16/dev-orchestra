@@ -72,8 +72,9 @@ _ALLOW_RULE = re.compile(r"Bash\(")
 #: changed here and in the skill together. The pattern: 10 for every command a
 #: scope stop refuses, 3 where a budget or round cap can refuse, 5 for
 #: ``implement``, ``design delegate``, ``review`` and ``fix`` (the human must approve, or under
-#: ``gates.level: A`` confirm), 6 where questions can be open, 7 where merging can conflict. ``jobs
-#: wait`` returns the stage's own exit; the table lists the ones it can add itself.
+#: ``gates.level: A`` confirm) and for ``design approve`` (a cast they were not shown), 6 where
+#: questions can be open, 7 where merging can conflict. ``jobs wait`` returns the stage's own exit;
+#: the table lists the ones it can add itself.
 EXPECTED_EXITS: Dict[str, Set[int]] = {
     "start": {0, 2, 10},
     "status": {0, 2},
@@ -86,7 +87,7 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "triage": {0, 2, 10},
     # T8: never 1, whatever becomes of the approver's run.
     "design delegate": {0, 2, 5, 6, 10},
-    "design approve": {0, 2, 6, 10},
+    "design approve": {0, 2, 5, 6, 10},
     "implement": {0, 1, 2, 3, 5, 7, 10},
     "test": {0, 1, 2, 10},
     "review": {0, 1, 2, 3, 5, 10},

@@ -436,8 +436,8 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     (``stage_gate.delegation_open``; after ``design delegate``'s exit 5, the
     conditions that failed, alone), ``project_task`` (``project_store.own_task``), ``written``
     (``stage_gate.written``, after ``design approve`` only), ``interrupted`` and, under
-    ``gates.level: A`` alone, ``triage_unconfirmed`` (``stage_gate.triage_unconfirmed``; after
-    ``fix``'s exit 5, whether that is why).
+    ``gates.level: A`` alone, ``fix_due`` (``stage_gate.fix_due``, beside a true ``written``) and
+    ``triage_unconfirmed`` (``stage_gate.triage_unconfirmed``; after ``fix``'s exit 5, whether that is why).
     ``stop clear`` reads only ``interrupted`` and what it just cleared, so it
     asks git nothing; an exit whose row reads no state gets an empty view.
     """
@@ -479,6 +479,8 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     )
     view["delegation"] = {"offer": stage_gate.delegation_open(ctx.loaded, state, design.digest)}
     view["written"] = command == "design approve" and stage_gate.written(ctx.workspace, state)
+    if view["written"] and stage_gate.fix_due(ctx.workspace, ctx.loaded, state):
+        view["fix_due"] = True
     view["interrupted"] = interrupted(ctx.workspace)
     if stage_gate.triage_unconfirmed(ctx.workspace, ctx.loaded, state):
         view["triage_unconfirmed"] = True

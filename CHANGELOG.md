@@ -201,7 +201,8 @@ authors can find it.
   approve` proposes `test` when the code is already written.
   `gates.level: A` asks you more. `design approve` covers the cast as well as
   the plan: `drive` and `status` show both, and a `cast set` afterwards needs a
-  new `design approve` before `implement`, `review` or `fix` (exit 5). An
+  new `design approve` before `implement`, `review` or `fix` (exit 5), which
+  leads back to a `fix` that was waiting. An
   approval given before this, or at another level, needs one too. Before each
   `fix` you confirm the accepted findings with the new `triage --confirm
   --note`; without it `fix` exits 5 and `drive` stops with 11.
