@@ -371,7 +371,7 @@ def implementation_settings_of(data: Dict[str, Any]) -> Implementation:
 
 
 #: ``budget.issue_usd`` when the global file sets none.
-DEFAULT_ISSUE_USD = 20.0
+DEFAULT_ISSUE_USD = 21.0
 
 
 def is_usd(value: Any) -> TypeGuard[float]:
@@ -567,7 +567,7 @@ def default_config() -> Dict[str, Any]:
             {
                 "id": "codex-general",
                 "provider": "codex",
-                "model": {"family": "sol", "version": "latest"},
+                "model": {"family": "sol", "version": "latest", "effort": "high"},
                 "role": "general",
             },
             {

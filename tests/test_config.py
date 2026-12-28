@@ -69,6 +69,12 @@ class TestDefaults(IsolatedCase):
     def test_defaults_are_valid(self):
         self.assertEqual(config_mod.validate(config_mod.default_config()), [])
 
+    def test_only_the_default_codex_seat_sets_an_effort(self):
+        data = config_mod.default_config()
+        specs = [data[role] for role in config_mod.KNOWN_ROLES] + data["reviewers"]
+        efforts = [(spec["provider"], spec["model"]["effort"]) for spec in specs if "effort" in spec["model"]]
+        self.assertEqual(efforts, [("codex", "high")])
+
     def test_the_design_review_is_auto_by_default(self):
         """A round costs a reviewer run per panel member plus an architect
         re-run, so by default only a risky or large plan pays for one."""
@@ -1801,11 +1807,14 @@ class TestRoleOptions(IsolatedCase):
         self.assertTrue(any("options.sandbox" in p for p in config_mod.validate(data)))
 
     def test_absent_options_need_no_provider_lookup(self):
-        # The common case must not consult an adapter at all.
+        # The common case must not consult an adapter at all. An effort does, for its levels.
+        data = config_mod.default_config()
+        for reviewer in data["reviewers"]:
+            reviewer["model"].pop("effort", None)
         original = providers.get_provider
         providers.get_provider = lambda *a, **k: self.fail("provider was consulted")
         try:
-            self.assertEqual(config_mod.validate(config_mod.default_config()), [])
+            self.assertEqual(config_mod.validate(data), [])
         finally:
             providers.get_provider = original
 
@@ -2814,6 +2823,16 @@ class TestPresetLayering(IsolatedCase):
                 notes = loaded.preset_notes
                 self.assertIn("implementer is set by the global file and was not fitted", notes)
                 self.assertFalse(any("implementer went to" in note for note in notes))
+
+    def test_a_codex_role_a_file_sets_takes_no_preset_effort(self):
+        self.fake_clis(codex=True)
+        role = {"provider": "codex", "model": {"family": "recommended-coding"}}
+        for name in presets_mod.NAMES:
+            with self.subTest(preset=name):
+                self.write_global({"version": 1, "preset": name, "implementer": role})
+                loaded = config_mod.load(self.project)
+                self.assertNotIn("effort", loaded.role("implementer")["model"])
+                self.assertIn("effort", loaded.role("architect")["model"])
 
 
 class TestWhatValidateUsedToMiss(IsolatedCase):

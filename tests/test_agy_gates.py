@@ -438,7 +438,7 @@ class TestPresetsWithAgy(unittest.TestCase):
         expected = {
             "standard": [held % (3, "security"), cheap % (4, "test")],
             "quality": [held % (6, "test")],
-            "fast": [],
+            "fast": [held % (3, "test")],
         }
         for name, skipped in expected.items():
             with self.subTest(preset=name):

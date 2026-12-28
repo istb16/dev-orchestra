@@ -786,7 +786,7 @@ class TestGlobalOnlyKeys(CliCase):
         """T6: what a task may cost is the global file's, whether the project names the key or the block."""
         project_file = os.path.join(self.project, ".dev-orchestra.yaml")
         cases: Tuple[Tuple[Any, str], ...] = (({"issue_usd": 1}, "budget.issue_usd"), ([], "budget"))
-        for given, expected in (({"issue_usd": 30}, (30.0, "global")), ({}, (20.0, "default"))):
+        for given, expected in (({"issue_usd": 30}, (30.0, "global")), ({}, (21.0, "default"))):
             self.configure(budget=given)
             for block, key in cases:
                 with self.subTest(given=given, project=block):
@@ -924,7 +924,7 @@ class TestBudgetValidation(unittest.TestCase):
             with self.subTest(value=value):
                 data: Dict[str, Any] = {"version": 2, "budget": {"issue_usd": value}}
                 self.assertIn(self.REFUSED, config_mod.validate(data))
-                self.assertEqual(self.budget(data), (20.0, "default"))
+                self.assertEqual(self.budget(data), (21.0, "default"))
         for value in (0.01, 30, None):
             with self.subTest(value=value):
                 problems = config_mod.validate({"version": 2, "budget": {"issue_usd": value}})
@@ -933,7 +933,7 @@ class TestBudgetValidation(unittest.TestCase):
     def test_a_budget_that_is_no_mapping(self):
         data: Dict[str, Any] = {"version": 2, "budget": []}
         self.assertIn("budget: must be a mapping", config_mod.validate(data))
-        self.assertEqual(self.budget(data), (20.0, "default"))
+        self.assertEqual(self.budget(data), (21.0, "default"))
 
     def budget(self, data: Dict[str, Any]) -> Tuple[float, str]:
         loaded: Any = SimpleNamespace(global_layer=data)  # all ``issue_budget`` reads

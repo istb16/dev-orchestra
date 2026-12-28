@@ -15,9 +15,10 @@ from orchestra.providers import get_provider
 
 BOTH = ["claude", "codex"]
 ENVIRONMENTS = {"both": BOTH, "claude": ["claude"], "codex": ["codex"], "neither": []}
-CODEX = "recommended-coding"
-#: What a Codex code reviewer seat gets instead.
+#: What Codex gets, in every role and seat.
 SOL = "sol"
+#: At which effort, per preset: (heavy, light).
+EFFORTS = {"quality": ("high", "medium"), "standard": ("high", "medium"), "fast": ("medium", "low")}
 
 #: (id, provider, family, role, when, high-risk family) for every preset in
 #: every environment. Neither CLI installed expands as written, which is the
@@ -71,6 +72,7 @@ PANELS = {
     ("fast", "both"): [
         ("codex-general", "codex", SOL, "general", None, None),
         ("claude-security", "claude", "sonnet", "security", "high-risk", None),
+        ("codex-test", "codex", SOL, "test", None, None),
     ],
     ("fast", "claude"): [
         ("claude-general", "claude", "opus", "general", None, None),
@@ -79,6 +81,7 @@ PANELS = {
     ("fast", "codex"): [
         ("codex-general", "codex", SOL, "general", None, None),
         ("codex-security", "codex", SOL, "security", "high-risk", None),
+        ("codex-test", "codex", SOL, "test", None, None),
     ],
     ("fast", "agy"): [
         ("agy-general", "agy", "default", "general", None, None),
@@ -90,7 +93,7 @@ PANELS = {
 DESIGN_PANELS = {
     ("quality", "both"): [
         ("claude-general", "claude", "sonnet", "general", None, "opus"),
-        ("codex-general", "codex", CODEX, "general", None, None),
+        ("codex-general", "codex", SOL, "general", None, None),
         ("claude-security", "claude", "opus", "security", None, None),
         ("claude-test", "claude", "sonnet", "test", None, None),
         ("claude-architecture", "claude", "opus", "architecture", None, None),
@@ -102,9 +105,9 @@ DESIGN_PANELS = {
         ("claude-architecture", "claude", "opus", "architecture", None, None),
     ],
     ("quality", "codex"): [
-        ("codex-general", "codex", CODEX, "general", None, None),
-        ("codex-security", "codex", CODEX, "security", None, None),
-        ("codex-architecture", "codex", CODEX, "architecture", None, None),
+        ("codex-general", "codex", SOL, "general", None, None),
+        ("codex-security", "codex", SOL, "security", None, None),
+        ("codex-architecture", "codex", SOL, "architecture", None, None),
     ],
     ("quality", "agy"): [
         ("agy-general", "agy", "default", "general", None, None),
@@ -115,8 +118,8 @@ DESIGN_PANELS = {
         ("claude-test", "claude", "sonnet", "test", None, None),
     ],
     ("standard", "codex"): [
-        ("codex-general", "codex", CODEX, "general", None, None),
-        ("codex-security", "codex", CODEX, "security", None, None),
+        ("codex-general", "codex", SOL, "general", None, None),
+        ("codex-security", "codex", SOL, "security", None, None),
     ],
     ("standard", "agy"): [
         ("agy-general", "agy", "default", "general", None, None),
@@ -125,7 +128,7 @@ DESIGN_PANELS = {
         ("claude-general", "claude", "sonnet", "general", None, None),
     ],
     ("fast", "codex"): [
-        ("codex-general", "codex", CODEX, "general", None, None),
+        ("codex-general", "codex", SOL, "general", None, None),
     ],
     ("fast", "agy"): [
         ("agy-general", "agy", "default", "general", None, None),
@@ -206,10 +209,32 @@ class TestExpansion(unittest.TestCase):
                     families = zip(config_mod.KNOWN_ROLES, ROLE_FAMILIES[name], strict=True)
                     for role, family in families:
                         provider = "codex" if env == "codex" else "claude"
+                        model = {"family": family, "version": "latest"}
                         if provider == "codex":
-                            family = CODEX
-                        expected = {"provider": provider, "model": {"family": family, "version": "latest"}}
-                        self.assertEqual(values[role], expected)
+                            effort = EFFORTS[name][role == "orchestrator"]
+                            model = {"family": SOL, "version": "latest", "effort": effort}
+                        self.assertEqual(values[role], {"provider": provider, "model": model})
+
+    def test_only_codex_entries_carry_an_effort_by_the_weight_of_the_work(self):
+        for name in presets.NAMES:
+            for env, installed in MATRIX_ENVIRONMENTS.items():
+                values = presets.expand(name, installed).values
+                design = config_mod.get_path(values, config_mod.DESIGN_PANEL.reviewers)
+                for reviewer in [*values["reviewers"], *design]:
+                    with self.subTest(preset=name, environment=env, seat=reviewer["id"]):
+                        effort = None
+                        if reviewer["provider"] == "codex":
+                            effort = EFFORTS[name][reviewer["role"] == "test"]
+                        self.assertEqual(reviewer["model"].get("effort"), effort)
+                        self.assertNotIn("effort", reviewer.get("high_risk_model") or {})
+
+    def test_a_docs_reviewer_on_codex_is_light_work(self):
+        docs = presets.Seat("docs", "sonnet", "always", vendor=presets.CODEX)
+        efforts = presets.CodexEffort(heavy="high", light="medium")
+        reviewers, _ = presets._fit_panel(
+            (docs,), BOTH, None, {"codex": SOL}, efforts, "", "reviewer seat", "reviewers"
+        )
+        self.assertEqual(reviewers[0]["model"], {"family": SOL, "version": "latest", "effort": "medium"})
 
     def test_no_seat_is_duplicated(self):
         for name in presets.NAMES:
@@ -268,6 +293,8 @@ class TestExpansion(unittest.TestCase):
                 Seat("test", "sonnet", "always", cheap=True, held=True),
             ),
         )
+        codex = next(r for r in config_mod.default_config()["reviewers"] if r["id"] == "codex-general")
+        self.assertEqual(presets.PRESETS["standard"].codex_effort, (codex["model"]["effort"], "medium"))
         self.assertEqual(
             presets.PRESETS["quality"].seats[5], Seat("test", "opus", "always", held=True, vendor="claude")
         )
@@ -296,7 +323,7 @@ class TestNotes(unittest.TestCase):
     def test_codex_alone_moves_the_roles_and_drops_the_repeat(self):
         fit = presets.expand("standard", ["codex"])
         for role in config_mod.KNOWN_ROLES:
-            self.assertIn("claude not found on PATH: %s went to codex (%s)" % (role, CODEX), fit.notes)
+            self.assertIn("claude not found on PATH: %s went to codex (%s)" % (role, SOL), fit.notes)
         self.assertIn(
             "claude not found on PATH: reviewer seat 1 (general) went to codex as codex-general (sol)",
             fit.notes,
@@ -333,7 +360,7 @@ class TestNotes(unittest.TestCase):
         )
         self.assertIn(
             "claude not found on PATH: design reviewer seat 1 (general) went to codex as codex-general "
-            "(recommended-coding); no high-risk model on codex",
+            "(sol); no high-risk model on codex",
             fit.notes,
         )
         self.assertNotIn("high_risk_model", fit.values["reviewers"][1])
@@ -351,6 +378,13 @@ class TestNotes(unittest.TestCase):
                     "review.design.reviewers",
                 ),
             ],
+        )
+
+    def test_fast_adds_no_test_seat_without_codex(self):
+        self.assertIn(
+            "codex not found on PATH: reviewer seat 3 (test) was not added; it is a second vendor's "
+            "opinion and nothing installed stands in for one",
+            presets.expand("fast", ["claude"]).notes,
         )
 
     def test_agy_design_seat_names_the_design_list_to_keep_it_off_agy(self):
@@ -438,7 +472,7 @@ class TestPresetHelpers(IsolatedCase):
 
     def test_cheap_family(self):
         self.assertEqual(presets.cheap_family("claude"), "sonnet")
-        self.assertEqual(presets.cheap_family("codex"), "recommended-coding")
+        self.assertEqual(presets.cheap_family("codex"), "sol")
         self.assertEqual(presets.cheap_family("nobody"), config_mod.default_reviewer_family("nobody"))
 
 
@@ -950,8 +984,9 @@ class TestSeatTags(unittest.TestCase):
 
     def test_a_cheap_seat_with_a_vendor_is_refused(self):
         seat = presets.Seat("test", "sonnet", "always", cheap=True, vendor=presets.CODEX)
+        efforts = presets.CodexEffort(heavy="high", light="medium")
         with self.assertRaises(ValueError):
-            presets._fit_panel((seat,), ["claude"], None, {}, "", "reviewer seat", "reviewers")
+            presets._fit_panel((seat,), ["claude"], None, {}, efforts, "", "reviewer seat", "reviewers")
 
 
 class TestPopPath(unittest.TestCase):
@@ -975,14 +1010,15 @@ class TestTheImplementersVendor(unittest.TestCase):
     def test_the_panel_is_dealt_around_the_implementer_a_file_set(self):
         layer = {
             "preset": "fast",
-            "implementer": {"provider": "codex", "model": {"family": CODEX, "version": "latest"}},
+            "implementer": {"provider": "codex", "model": {"family": SOL, "version": "latest"}},
         }
         reviewers = config_mod.compose(layer, {}, BOTH)[0]["reviewers"]
         always = [(r["provider"], r["role"]) for r in reviewers if not r.get("when")]
-        self.assertEqual(always, [("claude", "general")])
+        # The test seat is a vendor one: it stays on Codex.
+        self.assertEqual(always, [("claude", "general"), ("codex", "test")])
 
     def test_the_cheap_seats_stay_on_claude_when_the_full_ones_rotate(self):
-        implementer = {"implementer": {"provider": "codex", "model": {"family": CODEX, "version": "latest"}}}
+        implementer = {"implementer": {"provider": "codex", "model": {"family": SOL, "version": "latest"}}}
         expected = {
             "standard": [
                 ("codex-general", "codex", SOL, "general", None, None),

@@ -17,9 +17,10 @@ reviewer seats only when neither Claude nor Codex is and its static report
 says ``verified`` or ``partial``. ``which()`` is the whole of the detection:
 a PATH lookup, no subprocess, so it is cheap enough for every ``load()``.
 
-Codex gets ``recommended-coding`` in the roles and the design seats and
-``sol`` in the code reviewer seats, where it was measured (#506). Its adapter
-takes both on any machine -- ``sol`` runs as ``recommended-coding`` where the
+Codex gets ``sol`` everywhere, at the effort the preset gives the work
+(#506): its light one for the test and docs reviewers and the orchestrator,
+its heavy one for the rest. No other provider gets an effort. Codex's adapter
+takes ``sol`` on any machine -- it runs as ``recommended-coding`` where the
 CLI lists no such model -- so an expansion never needs the network or a
 subprocess to be valid. agy gets ``default`` for the same reason, and a user
 adapter the family it declares.
@@ -63,10 +64,12 @@ FITTED_PROVIDERS = (CLAUDE, CODEX, AGY)
 SEAT_PROVIDERS = (CLAUDE, CODEX)
 
 #: The family each non-Claude provider gets, whatever the preset's tier.
-_OFFLINE_FAMILY = {CODEX: "recommended-coding", AGY: "default"}
+_OFFLINE_FAMILY = {CODEX: "sol", AGY: "default"}
 
-#: What a code reviewer seat gets instead, where that differs.
-_CODE_SEAT_FAMILY = {CODEX: "sol"}
+#: The review roles and the roles Codex takes at a preset's light effort;
+#: every other one is heavy.
+_LIGHT_REVIEW_ROLES = ("test", "docs")
+_LIGHT_ROLES = ("orchestrator",)
 
 #: The family a cheap seat takes on each provider that has one named offline.
 _CHEAP_FAMILY = {CLAUDE: "sonnet"}
@@ -127,6 +130,13 @@ class Seat(NamedTuple):
     vendor: Optional[str] = None
 
 
+class CodexEffort(NamedTuple):
+    """The ``model.effort`` of what a preset puts on Codex, by the weight of the work."""
+
+    heavy: str
+    light: str
+
+
 class Preset(NamedTuple):
     #: role -> Claude model family.
     roles: Dict[str, str]
@@ -136,6 +146,7 @@ class Preset(NamedTuple):
     design_review: Union[bool, str, None]
     #: ``optimization.level``, or None to leave it unset.
     level: Optional[str]
+    codex_effort: CodexEffort
     #: The design reviewer seats, fitted as the code seats are.
     design_seats: Tuple[Seat, ...] = ()
     #: ``review.whole_change_recheck``, or None to leave it unset.
@@ -175,9 +186,15 @@ def _standard() -> Preset:
     A seat with a ``high_risk_model`` is a Claude seat, since only Claude can
     name a second model offline; a Claude seat on the cheap family without one
     is a cheap seat; and every seat but a general one is held: only the
-    general seats predate them, and agy keeps exactly those.
+    general seats predate them, and agy keeps exactly those. The heavy Codex
+    effort is the default Codex general seat's.
     """
     defaults = config_mod.default_config()
+    heavy = next(
+        reviewer["model"]["effort"]
+        for reviewer in defaults["reviewers"]
+        if reviewer["provider"] == CODEX and reviewer["role"] == "general"
+    )
     seats = []
     for reviewer in defaults["reviewers"]:
         role = reviewer.get("role", "general")
@@ -202,6 +219,7 @@ def _standard() -> Preset:
         tuple(seats),
         None,
         None,
+        CodexEffort(heavy=heavy, light="medium"),
         _STANDARD_DESIGN,
     )
 
@@ -219,6 +237,7 @@ PRESETS: Dict[str, Preset] = {
         ),
         "auto",
         "quality",
+        CodexEffort(heavy="high", light="medium"),
         (
             Seat("general", "sonnet", _ALWAYS, high_risk_family="opus", vendor=CLAUDE),
             Seat("general", "sonnet", _ALWAYS, vendor=CODEX),
@@ -231,9 +250,14 @@ PRESETS: Dict[str, Preset] = {
     "standard": _standard(),
     "fast": Preset(
         {"orchestrator": "sonnet", "architect": "opus", "implementer": "sonnet", "review_fixer": "sonnet"},
-        (Seat("general", "opus", _ALWAYS), Seat("security", "sonnet", _HIGH_RISK)),
+        (
+            Seat("general", "opus", _ALWAYS),
+            Seat("security", "sonnet", _HIGH_RISK),
+            Seat("test", "sonnet", _ALWAYS, held=True, vendor=CODEX),
+        ),
         False,
         "aggressive",
+        CodexEffort(heavy="medium", light="low"),
         (Seat("general", "sonnet", _ALWAYS, vendor=CLAUDE),),
         whole_change_recheck=False,
     ),
@@ -419,6 +443,13 @@ def _family(provider: str, claude_family: str, families: Dict[str, str]) -> str:
     return families.get(provider, claude_family)
 
 
+def _effort(provider: str, light: bool, efforts: CodexEffort) -> Optional[str]:
+    """The effort of an entry on ``provider``; None on any but Codex."""
+    if provider != CODEX:
+        return None
+    return efforts.light if light else efforts.heavy
+
+
 def _is_dealt(seat: Seat, pool: Sequence[str]) -> bool:
     """Whether ``seat`` is dealt round ``pool``: a full seat with no vendor,
     or a Claude seat where Claude is not in the pool."""
@@ -506,7 +537,11 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
         order = SEAT_PROVIDERS if read_only else FITTED_PROVIDERS
         role_provider = seat_pool[0] if read_only else pool[0]
         family = _family(role_provider, preset.roles[role], families)
-        values[role] = {"provider": role_provider, "model": {"family": family, "version": "latest"}}
+        model = {"family": family, "version": "latest"}
+        effort = _effort(role_provider, role in _LIGHT_ROLES, preset.codex_effort)
+        if effort:
+            model["effort"] = effort
+        values[role] = {"provider": role_provider, "model": model}
         if role_provider != order[0]:
             # The CLIs preferred to the one it went to, which are what is missing:
             # all of them for a provider from a later tier.
@@ -522,7 +557,8 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
         preset.seats,
         seat_pool,
         implementer,
-        {**families, **_CODE_SEAT_FAMILY},
+        families,
+        preset.codex_effort,
         missing,
         "reviewer seat",
         "reviewers",
@@ -540,6 +576,7 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
             seat_pool,
             implementer,
             families,
+            preset.codex_effort,
             missing,
             "design reviewer seat",
             config_mod.DESIGN_PANEL.reviewers,
@@ -561,6 +598,7 @@ def _fit_panel(
     seat_pool: Sequence[str],
     implementer: Optional[str],
     families: Dict[str, str],
+    efforts: CodexEffort,
     missing: str,
     seat_word: str,
     panel_key: str,
@@ -611,7 +649,13 @@ def _fit_panel(
         seen[key] = reviewer_id
         panel["reviewers"].append(
             config_mod.make_reviewer(
-                reviewer_id, provider, family, role, when=when, high_risk_family=high_risk_family
+                reviewer_id,
+                provider,
+                family,
+                role,
+                when=when,
+                high_risk_family=high_risk_family,
+                effort=_effort(provider, role in _LIGHT_REVIEW_ROLES, efforts),
             )
         )
         if provider != intended:

@@ -126,7 +126,7 @@ than in this one:
 - `cast.json` changes after `start`, by the CLI alone: `design` and `design
   approve` add the seats the plan's paths ask for, and `review` a `security`
   seat when the real diff touches a high-risk path. Before a stage runs, seats
-  are cut until the estimate is within 70% of `budget.issue_usd` (USD, 20 by
+  are cut until the estimate is within 70% of `budget.issue_usd` (USD, 21 by
   default, global only; a project's value, or a project `budget` block that is
   not a mapping, is ignored with a warning), and a task that has spent all of it
   takes every cut allowed in each later stage. Nothing is stopped for its cost:

@@ -3,9 +3,10 @@
 A price is the median of what the seat's own runs cost (:func:`medians`),
 and the built-in table until there are :data:`MIN_SAMPLES` of them. A
 provider whose runs carry no price (Codex) is charged the claude price of
-the same stage and perspective, marked as such: an unpriced run is never
-free. Stages go by their run-log names (``pipeline.CAST_EVENTS``), as the
-runs and the ledger name them.
+the same stage and perspective, or its measured share of the opus one
+(:data:`CODEX_SHARES`), marked as such: an unpriced run is never free. Stages
+go by their run-log names (``pipeline.CAST_EVENTS``), as the runs and the
+ledger name them.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from . import ledger, pipeline
 from . import workspace as ws
 
 CLAUDE = "claude"
+CODEX = "codex"
 
 #: The claude families a display string may name, an alias (``opus``) or a full id (``claude-opus-…``).
 CLAUDE_FAMILIES: Tuple[str, ...] = ("opus", "sonnet", "fable", "haiku")
@@ -69,8 +71,20 @@ TABLE: Mapping[Tuple[str, str], Mapping[str, float]] = {
 #: The opus price of a reviewer seat with none of its own: a general reviewer's.
 GENERAL: Mapping[str, float] = {_DESIGN_REVIEW: 1.00, _REVIEW: 0.64, _FIX_CHECK: 0.64}
 
-#: A family's price as a share of the opus one, where the table has none (assumed).
-FACTORS: Mapping[str, float] = {"haiku": 0.2, "sonnet": 0.4, "fable": 2.94}
+#: A family's price as a share of the opus one, where the table has none (haiku's is assumed).
+FACTORS: Mapping[str, float] = {"haiku": 0.2, "sonnet": 0.4, "fable": 2.3}
+
+#: A Codex seat's price as a share of the opus one, by configured family and effort: measured in code
+#: review, on the same diffs (#506), so charged in the reviewer stages only. ``sol`` at low was not measured
+#: and is charged as at medium. The configured family decides, though a CLI that lists no such model runs
+#: another: resolving it would start one.
+CODEX_SHARES: Mapping[Tuple[str, str], float] = {
+    ("sol", "low"): 0.21,
+    ("sol", "medium"): 0.21,
+    ("sol", "high"): 0.35,
+    ("astra", "low"): 0.37,
+    ("astra", "medium"): 0.58,
+}
 
 #: A run of a stage that seats nobody in the cast: the casting judge's, the approver's (assumed).
 OTHER_RUN_USD = 0.10
@@ -166,7 +180,13 @@ def table_price(stage: str, perspective: str, family: str) -> float:
 def estimate(
     stage: str, perspective: Optional[str], provider: Any, model: Any, known: Mapping[Key, float]
 ) -> Estimate:
-    """What one run is expected to cost, to the cent; ``known`` is :func:`medians`'."""
+    """What one run is expected to cost, to the cent; ``known`` is :func:`medians`'.
+
+    A Codex reviewer with no median of its own is charged its share of the
+    opus price (:data:`CODEX_SHARES`); one with no share, and every other
+    Codex seat, the claude price.
+    The efforts of a Claude seat are not told apart: a family has one price.
+    """
     key = key_of(stage, perspective, provider, model)
     if key in known:
         return Estimate(cents(known[key]), BASIS_MEDIAN)
@@ -175,7 +195,20 @@ def estimate(
         return Estimate(cents(known[over_stage]), BASIS_STAGE_MEDIAN)
     if key.provider == CLAUDE:
         return Estimate(cents(table_price(stage, key.perspective, key.family)), BASIS_TABLE)
+    effort = model.get("effort") if isinstance(model, Mapping) else None
+    share = CODEX_SHARES.get((key.family, str(effort))) if key.provider == CODEX else None
+    if share is not None and stage in GENERAL:
+        return Estimate(cents(share * _opus_price(stage, key.perspective, known)), BASIS_CLAUDE)
     return Estimate(cents(_claude_price(stage, key.perspective, known)), BASIS_CLAUDE)
+
+
+def _opus_price(stage: str, perspective: str, known: Mapping[Key, float]) -> float:
+    """The opus median of a stage and perspective, else of the stage, else the table's opus price."""
+    for wanted in (perspective, ANY):
+        found = known.get(Key(stage, wanted, CLAUDE, "opus"))
+        if found is not None:
+            return found
+    return table_price(stage, perspective, "opus")
 
 
 def _claude_price(stage: str, perspective: str, known: Mapping[Key, float]) -> float:

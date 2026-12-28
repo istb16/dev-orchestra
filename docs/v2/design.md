@@ -115,8 +115,8 @@ Trade-off: the judge acts but can only add, versus 1.x's record-only judge. A re
 
 ### 3.3 Cost ceiling
 
-- `budget.issue_usd` defaults to $20 and is read from the global config only. The target, 1.5 × the 1.6.0 baseline of $4.3 ($6.45), is reported and limits nothing; the baseline cannot be configured.
-- Cost per run is estimated from the ledger's history as the median cost per (stage, provider, model). Without history, a built-in table is used and the result is marked as an estimate. A run whose CLI reports no price is charged the claude median of its stage, also as an estimate.
+- `budget.issue_usd` defaults to $21 and is read from the global config only. The target, 1.5 × the 1.6.0 baseline of $4.3 ($6.45), is reported and limits nothing; the baseline cannot be configured.
+- Cost per run is estimated from the ledger's history as the median cost per (stage, provider, model). Without history, a built-in table is used and the result is marked as an estimate. A run whose CLI reports no price is charged the claude median of its stage, or for a Codex reviewer whose model and effort were measured its share of the opus price, also as an estimate. That share is for the forecast only: in what a task has spent, an unpriced run counts at the full claude price of its stage.
 - The proposal must fit within **70% of the ceiling**. That leaves 30% for fix rounds and fallbacks.
 - When it does not fit, cuts are made in this order, and each cut is recorded:
   1. perspectives that are not `required`, lowest priority first (performance, refactoring, docs, architecture, data, tests, security);

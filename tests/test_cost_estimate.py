@@ -132,7 +132,7 @@ class TestMedians(unittest.TestCase):
 class TestTable(unittest.TestCase):
     def test_a_family_with_no_price_takes_its_factor(self):
         for stage, perspective, family, expected in (
-            ("architect", "", "fable", 3.26),  # 1.11 x 2.94
+            ("architect", "", "fable", 2.55),  # 1.11 x 2.3
             ("design_review", "architecture", "sonnet", 0.40),  # the general opus price x 0.4
             ("review", "callers", "sonnet", 1.26),
             ("fix_check", "", "sonnet", 0.26),
@@ -142,6 +142,64 @@ class TestTable(unittest.TestCase):
             with self.subTest(stage=stage, perspective=perspective, family=family):
                 price = cost_estimate.table_price(stage, perspective, family)
                 self.assertEqual(cost_estimate.cents(price), expected)
+
+
+class TestCodexShares(unittest.TestCase):
+    """A Codex seat whose family and effort were measured is charged its share of the opus price."""
+
+    def usd(self, model: Any, known: Any, perspective: str = "correctness", provider: str = "codex") -> float:
+        found = cost_estimate.estimate("review", perspective, provider, model, known)
+        self.assertEqual(found.basis, "claude-median")
+        return found.usd
+
+    def test_each_share_of_the_table_price(self):
+        for family, effort, expected in (  # of 1.04
+            ("sol", "low", 0.22),  # not measured: as at medium
+            ("sol", "medium", 0.22),
+            ("sol", "high", 0.36),
+            ("astra", "low", 0.38),
+            ("astra", "medium", 0.60),
+            # No share: the claude price.
+            ("sol", None, 1.04),
+            ("sol", "max", 1.04),
+            ("astra", "high", 1.04),
+            ("recommended-coding", "medium", 1.04),
+        ):
+            with self.subTest(family=family, effort=effort):
+                self.assertEqual(self.usd({"family": family, "effort": effort}, {}), expected)
+        self.assertEqual(self.usd({"family": "sol", "effort": "high"}, {}, provider="other"), 1.04)
+
+    def test_the_projects_own_opus_median_is_shared(self):
+        high = {"family": "sol", "effort": "high"}
+        known = cost_estimate.medians(run_log.runs_of(member(EVENTS)))
+        self.assertEqual(self.usd(high, known), 0.21)  # 0.35 x 0.6, correctness's own
+        self.assertEqual(self.usd(high, known, "callers"), 0.25)  # 0.35 x 0.7, the stage's
+        # A median of any other family is no opus price.
+        sonnet = [event("review", at, 9.0, "sonnet") for at in range(3)]
+        known = cost_estimate.medians(run_log.runs_of(member(sonnet)))
+        self.assertEqual(self.usd(high, known), 0.36)
+
+    def test_only_a_reviewer_is_charged_a_share(self):
+        """The shares were measured in review: any other stage keeps the claude price."""
+        for stage, expected in (
+            ("design_review", 0.35),
+            ("fix_check", 0.22),
+            ("architect", 1.11),
+            ("implementer", 1.83),
+            ("review_fixer", 2.42),
+            ("cast_judge", 0.10),
+            ("approver", 0.10),
+        ):
+            with self.subTest(stage=stage):
+                found = cost_estimate.estimate(stage, None, "codex", {"family": "sol", "effort": "high"}, {})
+                self.assertEqual(found.usd, expected)
+
+    def test_a_codex_median_of_its_own_wins(self):
+        known = {cost_estimate.Key("review", "correctness", "codex", "sol"): 0.5}
+        found = cost_estimate.estimate(
+            "review", "correctness", "codex", {"family": "sol", "effort": "high"}, known
+        )
+        self.assertEqual(tuple(found), (0.5, "median"))
 
 
 class TestRunLog(unittest.TestCase):
