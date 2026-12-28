@@ -1,4 +1,4 @@
-<!-- translated-from: references/providers.md sha256:6b2f0f87e19cdd37506c0157f2a7251464bac63c1fcdfbc7deb20b14ad8ad78e -->
+<!-- translated-from: references/providers.md sha256:1090c09315810fc16a411595eb5b38974cafd3dce1ae1ae24f4ec6e703e3bc06 -->
 
 > この文書は [references/providers.md](../../../references/providers.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -276,7 +276,7 @@ codex exec fork <id> - --skip-git-repo-check --ignore-user-config -c 'sandbox_mo
 
 `recommended-coding` family は意図的に `-m` フラグ*なし*に解決されます。これが「現在推奨されているコーディングモデルを使う」と正直に伝える方法です。CLI 自身のデフォルトは、定義上、現行のものだからです。
 
-それ以外の family は、*インストール済みの* CLI が保証するものでなければなりません。つまり、その `config.toml` にあるモデルか、`codex debug models` が出力するカタログのスラッグのいずれかです。`dev-orchestra model list` は、そのマシンで利用できるものを正確に表示します（カタログ由来のものは `source=cli-catalog`）。CLI が知らない family は、推測されるのではなく拒否されます。
+それ以外の family は、*インストール済みの* CLI が保証するものでなければなりません。つまり、その `config.toml` にあるモデルか、`codex debug models` が出力するカタログのスラッグのいずれかです。`dev-orchestra model list` は、そのマシンで利用できるものを正確に表示します（カタログ由来のものは `source=cli-catalog`）。版の付いたスラッグの最後の語も family として使えます。`sol` はその中で最新の `gpt-<version>-sol` で、CLI が新しい版を載せればそれに替わります。CLI が知らない family は、推測されるのではなく拒否されます。ただし、プリセットがコードレビュアーの枠に書く `sol` だけは、一覧に無ければ `recommended-coding` として動きます。
 
 ```yaml
 reviewers:

@@ -427,12 +427,22 @@ def _ask_model(prompter: Prompter, provider_name: str, default_family: str) -> O
         return None
     options = ["%s [%s]" % (c.label, c.source) for c in candidates]
     families = [c.family for c in candidates]
+    if default_family not in families:
+        # A family the list shows only as ids (Codex's ``sol``): offered, or
+        # enter would replace the model in force with the first one listed.
+        try:
+            now = provider.resolve_model({"family": default_family, "version": "latest"}).display
+        except Exception:  # not a family of this CLI; one that fails otherwise is reported below
+            pass
+        else:
+            options.insert(0, "%s (now %s)" % (default_family, now))
+            families.insert(0, default_family)
     options.append("custom (type a family or exact model id)")
 
     default_index = families.index(default_family) if default_family in families else 0
     chosen = prompter.ask_choice("   Model:", options, default_index)
-    if chosen < len(candidates):
-        return {"family": candidates[chosen].family, "version": "latest"}
+    if chosen < len(families):
+        return {"family": families[chosen], "version": "latest"}
 
     raw = prompter.ask_text("   Model family or id", default_family)
     try:

@@ -360,6 +360,30 @@ class TestTheWizardsBase(IsolatedCase):
         self.assertEqual(data["reviewers"], [])
 
 
+class TestAFamilyListedOnlyById(IsolatedCase):
+    """Codex lists ``gpt-<version>-sol``, and the config holds ``sol``."""
+
+    def ask(self, family, answers):
+        prompter = ScriptedPrompter(answers)
+        return wizard_mod._ask_model(prompter, "codex", family), "\n".join(prompter.output)
+
+    def test_enter_keeps_the_family_in_force(self):
+        self.fake_clis(codex=True)
+        model, said = self.ask("sol", [""])
+        self.assertEqual(model, {"family": "sol", "version": "latest"})
+        self.assertIn("sol (now ", said)
+
+    def test_the_first_model_listed_can_still_be_picked(self):
+        self.fake_clis(codex=True)
+        self.assertEqual(self.ask("sol", ["2"])[0], {"family": "recommended-coding", "version": "latest"})
+
+    def test_a_family_of_another_cli_is_not_offered(self):
+        self.fake_clis(codex=True)
+        model, said = self.ask("opus", [""])
+        self.assertEqual(model, {"family": "recommended-coding", "version": "latest"})
+        self.assertNotIn("opus", said)
+
+
 class TestThePresetQuestion(IsolatedCase):
     """The global wizard asks for a preset first; saved as is it records the
     name, and adjusted it records only what differs from the preset's fit."""

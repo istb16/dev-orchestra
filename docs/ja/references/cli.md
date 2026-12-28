@@ -1,4 +1,4 @@
-<!-- translated-from: references/cli.md sha256:e97a8d728f62ec134f361113748fee662e4e95bca3f20ac6722c2d0912026783 -->
+<!-- translated-from: references/cli.md sha256:52314238caee272a495d112c3d18a3a16d5b344f9c4c20030a04c53093889579 -->
 
 > この文書は [references/cli.md](../../../references/cli.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -115,7 +115,7 @@ dev-orchestra config set --raw review.note "3 reviewers"
 
 | コマンド | 説明 |
 | --- | --- |
-| `model list [--provider <name>] [--json]` | インストールされている CLI が公開しているモデルを、それぞれの検出元（`cli-help`、`cli-catalog`、`cli-config`、`cli-default`、`builtin-fallback`）とともに表示します。例外を送出した adapter は報告され、残りは引き続き一覧表示されますが、終了ステータスは 1 になります。一覧に出るモデルが日付入りの id である CLI（agy）では、そのあとに `families to put in a config` の節が続き、このマシンでアダプタが解決できる family ごとに `family=<name> now <id>` の行が 1 つ出ます。設定に書くのはこの名前です。id は新しいモデルに追従しません。`--json` のすべてのエントリは同じキーを持ちます（[json](json.md#model-list)）。 |
+| `model list [--provider <name>] [--json]` | インストールされている CLI が公開しているモデルを、それぞれの検出元（`cli-help`、`cli-catalog`、`cli-config`、`cli-default`、`builtin-fallback`）とともに表示します。例外を送出した adapter は報告され、残りは引き続き一覧表示されますが、終了ステータスは 1 になります。一覧に出るモデルが日付や版の入った id である CLI（agy、Codex）では、そのあとに `families to put in a config` の節が続き、このマシンでアダプタが解決できる family ごとに `family=<name> now <id>` の行が 1 つ出ます。設定に書くのはこの名前です。id は新しいモデルに追従しません。`--json` のすべてのエントリは同じキーを持ちます（[json](json.md#model-list)）。 |
 
 <a id="reviewer"></a>
 

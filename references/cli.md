@@ -110,7 +110,7 @@ leaves the file in place and goes on shadowing it.
 
 | Command | Description |
 | --- | --- |
-| `model list [--provider <name>] [--json]` | Models the installed CLIs advertise, with the discovery source for each (`cli-help`, `cli-catalog`, `cli-config`, `cli-default`, `builtin-fallback`). An adapter that raises is reported and the rest still listed, but the exit status is 1. For a CLI whose listed models are dated ids (agy), a `families to put in a config` section follows, one `family=<name> now <id>` line per family the adapter resolves on this machine; those are the names to store, as an id does not follow a newer model. Every `--json` entry has the same keys ([json](json.md#model-list)). |
+| `model list [--provider <name>] [--json]` | Models the installed CLIs advertise, with the discovery source for each (`cli-help`, `cli-catalog`, `cli-config`, `cli-default`, `builtin-fallback`). An adapter that raises is reported and the rest still listed, but the exit status is 1. For a CLI whose listed models are dated or versioned ids (agy, Codex), a `families to put in a config` section follows, one `family=<name> now <id>` line per family the adapter resolves on this machine; those are the names to store, as an id does not follow a newer model. Every `--json` entry has the same keys ([json](json.md#model-list)). |
 
 ## reviewer
 

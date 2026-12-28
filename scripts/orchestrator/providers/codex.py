@@ -11,6 +11,11 @@ catalogue ``codex debug models`` prints (0.154+). Older CLIs print nothing
 there, and then a named family must be pinned by the user with
 ``model.version: pinned`` + ``model.id``.
 
+A family may also be the last word of a versioned id: ``sol`` is the newest
+``gpt-<version>-sol`` in that catalogue. ``sol`` alone, which the presets
+write, runs as ``recommended-coding`` when the catalogue has none, so a preset
+works on a CLI or an account that does not offer it.
+
 Plan runs (the architect) add ``--json``, which prints JSONL events: the
 session id is the first ``thread.started`` event's ``thread_id``, and usage
 comes from ``turn.completed``. The prose usage footer is not printed under
@@ -47,7 +52,7 @@ import json
 import os
 import re
 import tempfile
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .. import activity
 from ..execution import ExecOutcome
@@ -71,6 +76,13 @@ from .base import (
 )
 
 RECOMMENDED_FAMILIES = ("recommended-coding", "recommended", "default", "auto", "latest", "")
+
+#: Families that run as ``recommended-coding`` when the CLI lists no model of
+#: theirs. The presets write them, on machines nobody checked.
+PRESET_FAMILIES = ("sol",)
+
+#: A versioned model id, as ``gpt-6.2-sol``: its version and its family.
+_VERSIONED_ID_RE = re.compile(r"gpt-(\d+(?:\.\d+)*)-([a-z]+)")
 
 #: How the CLI states what a run cost. Unlike everything else in this adapter
 #: these are read off human-readable output rather than a documented schema, so
@@ -428,18 +440,35 @@ class CodexProvider(Provider):
                 candidates.append(candidate)
         return candidates
 
+    def _cli_default(self, family: str, note: str) -> ResolvedModel:
+        """The model the CLI picks by itself, for ``family``."""
+        display = self.configured_model() or "codex default"
+        return ResolvedModel(self.name, family, "latest", None, display, "cli-default", note)
+
+    def _newest_of(self, family: str) -> Optional[ModelCandidate]:
+        """The highest version of ``family`` (``sol``) the CLI lists or is configured with, or None."""
+        found: List[Tuple[Tuple[int, ...], ModelCandidate]] = []
+        for candidate in self.list_models():
+            match = _VERSIONED_ID_RE.fullmatch(candidate.value.lower())
+            if match and match.group(2) == family:
+                found.append((tuple(int(part) for part in match.group(1).split(".")), candidate))
+        return max(found, key=lambda item: item[0])[1] if found else None
+
+    def config_families(self) -> List[Tuple[str, str]]:
+        """Each family word of the listed ids (``sol``), with the id it picks now."""
+        matches = (_VERSIONED_ID_RE.fullmatch(candidate.value.lower()) for candidate in self.list_models())
+        found: List[Tuple[str, str]] = []
+        for family in sorted({match.group(2) for match in matches if match}):
+            newest = self._newest_of(family)
+            if newest is not None:
+                found.append((family, newest.value))
+        return found
+
     def resolve_latest(self, family: str) -> ResolvedModel:
         lowered = (family or "").strip().lower()
         if lowered in RECOMMENDED_FAMILIES:
-            configured = self.configured_model()
-            display = configured or "codex default"
-            return ResolvedModel(
-                self.name,
+            return self._cli_default(
                 family or "recommended-coding",
-                "latest",
-                None,
-                display,
-                "cli-default",
                 "no -m flag passed; the Codex CLI selects its current recommended model",
             )
         configured = self.configured_model()
@@ -459,6 +488,23 @@ class CodexProvider(Provider):
                     candidate.source,
                     "listed by `codex debug models` on this machine",
                 )
+        newest = self._newest_of(lowered)
+        if newest is not None:
+            return ResolvedModel(
+                self.name,
+                family,
+                "latest",
+                newest.value,
+                newest.value,
+                newest.source,
+                "the newest %s this machine's Codex CLI lists or is configured with" % lowered,
+            )
+        if lowered in PRESET_FAMILIES:
+            return self._cli_default(
+                family,
+                "`codex debug models` lists no %s model; no -m flag passed, so the Codex CLI selects "
+                "its current recommended model" % lowered,
+            )
         raise ModelResolutionError(
             "codex: the installed Codex CLI does not vouch for %r, so it cannot be verified. "
             "Run `dev-orchestra model list` to see what it offers, use family "
