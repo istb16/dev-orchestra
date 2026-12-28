@@ -1119,6 +1119,10 @@ class _UnitsRun:
                     ],
                     EXIT_CONFLICTS,
                 )
+        decisions = self.carried_out["decisions_sha256"]
+        again = units_run.forget_other_answers(self.workspace, self.plan_sha, decisions)
+        if again:
+            err("the answers changed since %s ran: run again under the new ones" % ", ".join(again))
         for wave in units_mod.schedule(self.found, self.settings.max_parallel):
             if only is not None and only not in wave:
                 continue
@@ -1214,6 +1218,7 @@ class _UnitsRun:
                     self.settings.max_parallel,
                     copies,
                     checked_copies=self.settings.worktree_files,
+                    decisions=self.carried_out["decisions_sha256"],
                 )
             except units_run.Refused as exc:
                 err("unit %s: %s" % (name, exc))
@@ -1334,10 +1339,9 @@ class _UnitsRun:
             outcome = outcomes[claimed.name]
             ok = outcome.get("status") == "ok"
             failed = failed or not ok
-            changed, result_tree = results.get(claimed.name, ((), ""))
+            changed, result_tree = results[claimed.name]
             if outcome.get("conflicts_missing"):
-                # Failed, and its worktree kept with the edits it made (as a unit
-                # whose result tree could not be written is): nothing of it is merged.
+                # Failed, and its worktree kept with the edits it made: nothing of it is merged.
                 units_mod.update(
                     workspace,
                     claimed.name,
@@ -1345,8 +1349,8 @@ class _UnitsRun:
                 )
                 self.charge(claimed, batch, outcome, units_mod.FAILED, changed, result_tree)
                 continue
-            finished = units_run.finish(workspace, claimed.name, ok)
-            self.charge(claimed, batch, outcome, finished.status, changed, result_tree)
+            status = units_run.finish(workspace, claimed.name, ok, result_tree)
+            self.charge(claimed, batch, outcome, status, changed, result_tree)
         # Only now: approved again, the finished units are merged with no second run or charge.
         if all(outcome.get("status") == "refused" for outcome in outcomes.values()):
             recheck.restore()

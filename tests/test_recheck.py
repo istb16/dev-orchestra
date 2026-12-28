@@ -319,6 +319,29 @@ class TestBatch(RecheckCase):
         self.ok("design", "approve", "--note", APPROVE_NOTE)
         self.assertEqual(self.proposed(), ["test"], "the units' code is this plan's")
 
+    def test_what_changes_after_the_check_is_not_merged(self):
+        """A process a unit left behind writes on: only the tree that was checked is merged."""
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        real_check = stage_runner.check_units
+
+        def check(workspace: Any, store: Any, batch: Any, places: Any, *args: Any) -> Any:
+            found = real_check(workspace, store, batch, places, *args)
+            for place in places:
+                ws.write_text(os.path.join(place.cwd, "src", "late.py"), "late = 1\n")
+            return found
+
+        edits = {
+            "alpha": {"files": {"src/app.py": "print('changed')\n"}},
+            "beta": {"files": {"src/b.py": "b = 2\n"}},
+        }
+        with mock.patch.object(stage_runner, "check_units", check), self.by_place("implementer", edits):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.text_of("src/b.py"), "b = 2\n")
+        self.assertFalse(os.path.exists(os.path.join(self.project, "src", "late.py")))
+        trees = {event["unit"]: event["result_tree"] for event in self.events("implementer")}
+        self.assertEqual({name: record["result_tree"] for name, record in self.units().items()}, trees)
+
     def test_two_waves_that_pass_are_merged(self):
         self.delegate(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], ["alpha"])))
         self.edits("implementer", files={"src/b.py": "b = 2\n"})
@@ -862,6 +885,72 @@ class TestApproveOverARecheck(RecheckCase):
         self.ok("design", "review")
         self.approved()
         self.assertEqual(self.proposed(), ["implement"])
+
+    def test_merged_units_run_again_under_a_changed_answer(self):
+        path = os.path.join(self.tmp, "blocks.md")
+        ws.write_text(path, QUESTION)
+        self.assertEqual(run_cli("questions", "record", "--file", path)[0], 6)
+        self.ok("questions", "answer", "Q1", "--option", "A")
+        self.designed(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.approved()
+        edits = {
+            "alpha": {"files": {"src/app.py": "print('changed')\n"}},
+            "beta": {"files": {"src/b.py": "b = 2\n"}},
+        }
+        with self.by_place("implementer", edits):
+            self.assertEqual(self.implement()[0], 0)
+        self.approved()
+        self.assertEqual(self.proposed(), ["test"])
+        runs = len(self.events("implementer"))
+        self.assertEqual(self.implement()[0], 0)
+        self.assertEqual(len(self.events("implementer")), runs, "the same answers: nothing to run")
+        self.ok("questions", "answer", "Q1", "--option", "B", "--revise")
+        self.ok("design", "review")
+        self.approved()
+        self.assertEqual(self.proposed(), ["implement"])
+        edits["beta"] = {"files": {"src/b.py": "b = 3\n"}}
+        with self.by_place("implementer", edits):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("alpha, beta ran", err)
+        self.assertEqual(len(self.events("implementer")), runs + 2)
+        self.assertEqual(self.state()["ledger"]["attempts"]["implementer"], 2, "one attempt per pass")
+        self.assertEqual(self.text_of("src/b.py"), "b = 3\n")
+        self.approved()
+        self.assertEqual(self.proposed(), ["test"])
+
+    def test_a_unit_forgotten_keeps_what_its_record_alone_names(self):
+        """The files a reviewer is told of stay named, and a worktree left behind is not lost."""
+        self.designed(PLAN)
+        digest = approval_mod.read_plan(self.workspace())[1]
+        record = {"status": "merged", units_run.DECISIONS: "old", "outside_files": ["src/x.py"]}
+        gone = os.path.join(self.tmp, "gone")
+        units = {
+            "alpha": dict(record, worktree=gone),
+            "beta": dict(record, resolved_files=["src/b.py"]),
+            "gamma": dict(record, **{units_run.DECISIONS: "new"}),
+            "delta": {"status": "merged"},
+        }
+        workspace = self.workspace()
+        units_mod.save_state(workspace, {"plan_sha256": digest, "units": units})
+        with mock.patch.object(units_run.worktrees_mod, "remove", return_value=False):
+            self.assertEqual(units_run.forget_other_answers(workspace, digest, "new"), ["alpha", "beta"])
+        self.assertEqual(self.units()["alpha"]["worktree"], gone, "nothing would name it")
+        self.assertEqual(stages_design._unmerged_changes(workspace), ([], [], []), "nothing is to merge")
+        self.assertEqual(units_run.forget_other_answers(workspace, digest, "new"), [])
+        self.assertIsNone(self.units()["alpha"]["worktree"], "removed on the next try")
+        self.assertEqual(
+            self.statuses(), {"alpha": "pending", "beta": "pending", "gamma": "merged", "delta": "merged"}
+        )
+        again = {
+            "status": "merged",
+            "outside_files": ["src/y.py"],
+            "earlier": self.units()["beta"]["earlier"],
+        }
+        self.assertEqual(
+            units_run.review_files(again),
+            {"resolved_files": ["src/b.py"], "outside_files": ["src/x.py", "src/y.py"]},
+        )
 
 
 class TestTheEntry(RecheckCase):

@@ -1200,7 +1200,8 @@ def _unmerged_changes(workspace: ws.Workspace) -> Tuple[List[str], List[Tuple[st
     unread: List[str] = []
     entries = units_mod.records(units_mod.load_state(workspace), approval_mod.read_plan(workspace)[1])
     for name, unit in sorted(entries.items()):
-        if unit.get("status") == units_mod.MERGED:
+        # Pending, its trees are of a run under other answers (``units_run.forget_other_answers``).
+        if unit.get("status") in (units_mod.MERGED, units_mod.PENDING):
             continue
         base, result = unit.get("base_tree"), unit.get("result_tree")
         if unit.get("in_place") and not result:

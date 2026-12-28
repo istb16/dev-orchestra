@@ -12,7 +12,7 @@ modules, never imported by name, so a test can stand in for either.
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import execution_tree, units_merge
 from . import jobs as jobs_mod
@@ -51,16 +51,11 @@ class Claimed(NamedTuple):
     copies_skipped: Tuple[Dict[str, str], ...] = ()
 
 
-class Finished(NamedTuple):
-    """How ``finish`` recorded a unit's end."""
+#: The key of a unit's record that says which answers it carried out (``questions.decisions_digest``).
+DECISIONS = "decisions_sha256"
 
-    #: The status written; "" when the unit was not running.
-    status: str
-    #: Set when the result tree could not be written: the worktree kept with
-    #: the unit's edits, "" when the record named none. None otherwise.
-    kept_worktree: Optional[str] = None
-    #: Why git could not write the result tree, when it said; "" otherwise.
-    tree_error: str = ""
+#: The key of a unit's record that keeps :func:`review_files` of its merged runs under other answers.
+EARLIER = "earlier"
 
 
 class Cancelled(NamedTuple):
@@ -180,6 +175,7 @@ def claim(
     max_parallel: int,
     copies: Sequence[str] = (),
     checked_copies: Sequence[str] = (),
+    decisions: Optional[str] = None,
 ) -> Claimed:
     """Claim ``unit`` and make its worktree, given ``copies`` and ``checked_copies`` (``worktrees.create``).
 
@@ -188,7 +184,8 @@ def claim(
     pass the parallelism cap. Runs that are gone are recorded failed first
     (``reconcile``), so the checks see what ``units status`` shows. The git
     work is done after the lock is let go, with the unit already recorded as
-    running.
+    running. ``decisions`` is the digest of the answers it carries out
+    (:func:`forget_other_answers` reads it).
     """
     name = unit.name
     reconcile(workspace)
@@ -229,7 +226,10 @@ def claim(
             "pid": os.getpid(),
             "pid_started": execution_tree.process_started(os.getpid()),
             "started_at": ws.utcnow(),
+            DECISIONS: decisions,
         }
+        if previous is not None and previous.get(EARLIER):
+            state["units"][name][EARLIER] = previous[EARLIER]
         units_mod.save_state(workspace, state)
     if in_place:
         # An earlier in-place run that was cancelled or failed left its edits in
@@ -263,6 +263,51 @@ def claim(
     )
 
 
+def forget_other_answers(workspace: ws.Workspace, plan_sha256: str, decisions: Optional[str]) -> List[str]:
+    """Make each finished unit that carried out other answers than ``decisions`` pending; their names.
+
+    It runs again: the plan is the same, so its record alone would say there
+    is nothing left to run. What it merged stays in the tree, where the new
+    run starts, so the files it changed outside the plan and those a person
+    resolved stay named (:data:`EARLIER`); a result not merged yet is left
+    out. A record that does not say what it carried out is kept as it is. A
+    worktree that could not be removed when the unit ended is tried again,
+    or ``claim`` would refuse the unit.
+    """
+    names: List[str] = []
+    left: Dict[str, Dict[str, Any]] = {}
+    with units_mod.locked(workspace):
+        state = units_mod.load_state(workspace)
+        for name, record in sorted(units_mod.records(state, plan_sha256).items()):
+            status = record.get("status")
+            if (
+                status in (units_mod.MERGED, units_mod.SUCCEEDED)
+                and DECISIONS in record
+                and record[DECISIONS] != decisions
+            ):
+                record.update({"status": units_mod.PENDING, EARLIER: review_files(record)})
+                names.append(name)
+            if record.get("status") == units_mod.PENDING and record.get("worktree"):
+                left[name] = record
+        if names:
+            units_mod.save_state(workspace, state)
+    for name, record in left.items():
+        if worktrees_mod.remove(workspace.root, record, name):
+            units_mod.update(workspace, name, {"worktree": None})
+    return names
+
+
+def review_files(record: Mapping[str, Any]) -> Dict[str, List[str]]:
+    """The files a reviewer is told of from a unit's record, those of its :data:`EARLIER` runs included."""
+    earlier = record.get(EARLIER)
+    earlier = earlier if isinstance(earlier, dict) else {}
+    found = {
+        key: list(dict.fromkeys(str(path) for path in [*(earlier.get(key) or []), *(record.get(key) or [])]))
+        for key in ("resolved_files", "outside_files")
+    }
+    return {key: paths for key, paths in found.items() if paths}
+
+
 def restore(workspace: ws.Workspace, name: str, previous: Optional[Dict[str, Any]]) -> None:
     """Put back the record a unit had before it was claimed."""
     with units_mod.locked(workspace):
@@ -285,56 +330,43 @@ def release(workspace: ws.Workspace, name: str, previous: Optional[Dict[str, Any
 # --------------------------------------------------------------------------- the end of a run
 
 
-def finish(workspace: ws.Workspace, name: str, ok: bool) -> Finished:
-    """Close a unit's run: write its tree and diff, record how it ended, remove its worktree.
+def finish(workspace: ws.Workspace, name: str, ok: bool, result_tree: str) -> str:
+    """Close a unit's run: write its diff, record how it ended, remove its worktree.
 
-    A unit that ran in place and succeeded is ``merged``: its changes are
-    already in the user's tree. One that ran in a worktree whose result tree
-    could not be written is ``failed``, so it can be run again, and its
-    worktree, which holds its edits, is kept (``kept_worktree``). Nothing is
-    done for a unit not running.
+    ``result_tree`` is the tree ``stage_runner.check_units`` checked, and the
+    one merged: written again here, it could hold what a process left behind
+    changed after the check. A unit that ran in place and succeeded is
+    ``merged``: its changes are already in the user's tree. Returns the status
+    written; "", with nothing done, for a unit not running.
     """
     record = units_mod.load_state(workspace)["units"].get(name)
     if not isinstance(record, dict) or record.get("status") != units_mod.RUNNING:
-        return Finished("")
+        return ""
     in_place = bool(record.get("in_place"))
     worktree = None if in_place else record.get("worktree")
-    tree_root = str(worktree) if worktree and os.path.isdir(str(worktree)) else workspace.root
     links = [str(link) for link in (record.get("links") or [])]
-    result_tree = ""
-    tree_error = ""
-    if in_place or tree_root != workspace.root:
-        result_tree, tree_error = ws.write_tree_or_error(tree_root, worktrees_mod.excludes(workspace, links))
-    fields: Dict[str, Any] = {"result_tree": result_tree or None, "finished_at": ws.utcnow()}
+    fields: Dict[str, Any] = {"result_tree": result_tree, "finished_at": ws.utcnow()}
     if record.get("error"):
         fields["error"] = None  # an earlier run's
     base_tree = record.get("base_tree")
-    if base_tree and result_tree:
+    if base_tree:
         code, diff, _ = ws.git(
             ["diff", "--binary", "--no-color", str(base_tree), result_tree], workspace.root
         )
         if code == 0:
             ws.write_text(os.path.join(workspace.units_dir, "%s.diff" % name), diff)
-    kept_worktree: Optional[str] = None
     if not ok:
         fields["status"] = units_mod.FAILED
     elif in_place:
         fields.update(status=units_mod.MERGED, merged_at=ws.utcnow())
-        if base_tree and result_tree:
+        if base_tree:
             fields["outside_files"] = _outside_files(workspace, name, str(base_tree), result_tree, links)
-    elif not result_tree:
-        # Recorded succeeded, it could be neither merged nor run again. Its
-        # edits are only in the worktree, so that stays for `units clean`.
-        error = "its result tree could not be written"
-        fields.update(status=units_mod.FAILED, error="%s (%s)" % (error, tree_error) if tree_error else error)
-        kept_worktree = str(worktree or "")
-        worktree = None
     else:
         fields["status"] = units_mod.SUCCEEDED
     if worktree:
         fields["worktree"] = None if worktrees_mod.remove(workspace.root, record, name) else worktree
     units_mod.update(workspace, name, fields)
-    return Finished(str(fields["status"]), kept_worktree, tree_error if kept_worktree is not None else "")
+    return str(fields["status"])
 
 
 def _outside_files(workspace: ws.Workspace, name: str, base: str, result: str, links: List[str]) -> List[str]:

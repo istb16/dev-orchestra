@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Se
 from . import approval as approval_mod
 from . import miniyaml
 from . import plan_text as plan_text_mod
+from . import questions as questions_mod
 from . import workspace as ws
 from .config_common import Implementation
 
@@ -1018,12 +1019,14 @@ def runs_in_place(units: Sequence[Unit], state: Dict[str, Any], name: str) -> bo
 def pass_key(workspace: ws.Workspace, stage: str) -> str:
     """What a pass of ``stage`` is keyed on in the ledger (``Ledger.consume``).
 
-    For the implementer, the approved plan's sha256, so a plan approved
-    anew is a new pass. For the architect,
+    For the implementer, the approved plan's sha256 and, once a question was
+    asked, the digest of the answers: a plan approved anew is a new pass, and
+    so are its units run again under other answers. For the architect,
     the sha256 of the last approved plan, or "" before any approval: there is
     no plan yet when the per-unit architects run.
     """
     if stage == "architect":
         approved = workspace.read_state().get(approval_mod.STAGE)
         return str(approved.get("sha256") or "") if isinstance(approved, dict) else ""
-    return approval_mod.read_plan(workspace)[1]
+    answers = questions_mod.decisions_digest(workspace.read_state())
+    return approval_mod.read_plan(workspace)[1] + (":%s" % answers if answers else "")

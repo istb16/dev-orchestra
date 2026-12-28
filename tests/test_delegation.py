@@ -300,6 +300,31 @@ class TestProseWords(DelegationCase):
             with self.subTest(tail=tail):
                 self.assertNotEqual(self.judged(plan_with("src/app.py", tail=tail)), ([], ""))
 
+    def test_a_function_named_like_a_secret_is_a_word(self) -> None:
+        self.write("src/cost.py", "def token_report_of(run):\n    pass\n\n\ndef credentials():\n    pass\n")
+        self.commit_all("code")
+        for word in ("token_report_of", "token_report_of()", "new_token()"):
+            with self.subTest(word=word):
+                self.assertEqual(self.judged(plan_with("src/app.py", tail="  - `%s`" % word)), ([], ""))
+        for tail in ("  - `client_secret`", "  - `token_report`", "  - `credentials`", "- `token_report_of`"):
+            with self.subTest(tail=tail):
+                self.assertNotEqual(self.judged(plan_with("src/app.py", tail=tail)), ([], ""))
+
+    def test_a_mention_of_a_secret_defines_nothing(self) -> None:
+        self.write("README.md", "Uses the function api_token and class client_secret.\ndef api_token():\n")
+        self.write("src/vault.py", "# the function api_token\nx = 1  # class client_secret\n")
+        self.commit_all("text")
+        for word in ("api_token", "client_secret"):
+            with self.subTest(word=word):
+                self.assertNotEqual(self.judged(plan_with("src/app.py", tail="  - `%s`" % word)), ([], ""))
+
+    def test_a_call_never_hides_a_name_listed_beside_it(self) -> None:
+        for name in ("other_secret", "deploy"):
+            for listed in ("- %s: new", "- `%s`"):
+                with self.subTest(name=name, listed=listed):
+                    tail = (listed % name) + "\n- `%s()`" % name
+                    self.assertNotEqual(self.judged(plan_with("src/app.py", tail=tail)), ([], ""))
+
     def test_a_call_or_an_indented_word_stays_a_word(self) -> None:
         for tail in ("- `approve()`", "- approve() returns early", "  - deploy", "  - `flake.check`"):
             with self.subTest(tail=tail):
