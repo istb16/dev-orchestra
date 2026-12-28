@@ -8,6 +8,7 @@ produced a parse error, and returning the default turned "unreadable" into
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -92,6 +93,58 @@ class TestAtomicWrites(ReaderCase):
         self.assertEqual(write_errors, [], "a reader must never make a write fail")
         self.assertGreater(samples, 20, "expected the reader to get plenty of samples")
         self.assertEqual(unreadable, 0, "read %d of %d samples as unreadable" % (unreadable, samples))
+
+    @unittest.skipUnless(os.name == "nt", "only there does a replaced file go missing")
+    def test_a_file_missing_while_it_is_replaced_is_not_read_as_absent(self):
+        """As ``os.replace`` can behave on Windows: the target goes before the new file comes."""
+        path = os.path.join(self.project, "state.json")
+        ws.write_json(path, {"n": 1})
+        replace = os.replace
+        missing = threading.Event()
+
+        def slow(temporary, target):
+            os.unlink(target)
+            missing.set()
+            time.sleep(0.1)
+            replace(temporary, target)
+
+        for read, expected in (
+            (lambda: ws.read_json(path, "UNREADABLE"), {"n": 2}),
+            (lambda: json.loads(ws.read_text(path, "null")), {"n": 2}),
+            (lambda: json.loads(ws.read_text_strict(path) or "null"), {"n": 2}),
+        ):
+            missing.clear()
+            with mock.patch.object(atomic_file, "rename_over", slow):
+                writer = threading.Thread(target=ws.write_json, args=(path, {"n": 2}), daemon=True)
+                writer.start()
+                self.assertTrue(missing.wait(timeout=10))
+                found = read()
+                writer.join(timeout=10)
+            self.assertEqual(found, expected)
+
+    def test_only_a_fresh_temporary_file_or_the_file_itself_means_a_replacement(self):
+        path = os.path.join(self.project, "state.json")
+        beside = os.path.join(self.project, ".tmp-abc.part")
+        self.assertIs(ws._being_replaced(path), False)
+        self.assertIs(ws._being_replaced(os.path.join(self.project, "none", "state.json")), False)
+        with open(beside, "w", encoding="utf-8"):
+            pass
+        self.assertIs(ws._being_replaced(path), True)
+        os.utime(beside, (1, 1))
+        self.assertIs(ws._being_replaced(path), False, "left by a writer that died")
+        with open(os.path.join(self.project, ".state.json.abc.part"), "w", encoding="utf-8"):
+            pass
+        self.assertIs(ws._being_replaced(path), True)
+        self.assertIs(ws._being_replaced(os.path.join(self.project, "other.json")), False)
+        ws.write_json(path, {})
+        self.assertIs(ws._being_replaced(path), True)
+
+    def test_an_absent_file_is_read_as_absent_at_once(self):
+        path = os.path.join(self.project, "none.json")
+        with mock.patch.object(ws, "_IS_WINDOWS", True):
+            with mock.patch.object(ws, "_read_shared", side_effect=FileNotFoundError) as reads:
+                self.assertIsNone(ws.read_json(path))
+        self.assertEqual(reads.call_count, 2)
 
     def test_write_text_is_atomic_too(self):
         path = os.path.join(self.project, "out.txt")
@@ -269,6 +322,8 @@ class TestAtomicWrites(ReaderCase):
             calls.append(target)
             if len(calls) == 1:
                 raise PermissionError(13, "sharing violation", target)
+            if len(calls) == 2:
+                os.unlink(target)
             raise FileNotFoundError(2, "gone", target)
 
         ws._read_shared = refuse_then_vanish

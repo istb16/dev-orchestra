@@ -835,6 +835,9 @@ class _NotARegularFile(OSError):
     """A FIFO, device or socket where a file was expected."""
 
 
+#: The names of ``_atomic_write``'s temporary files.
+_TEMP_PREFIX, _TEMP_SUFFIX = ".tmp-", ".part"
+
 #: Open failures that mean "no file here", so a reader returns at once. The
 #: open decides this, not ``os.path.isfile``: that is a stat which reports any
 #: error as False, and on Windows / Python 3.14 it misses a file for an instant
@@ -937,10 +940,67 @@ def _read_shared(path: str) -> str:
         return stream.read()
 
 
+#: How long a reader waits for a file that is being replaced to come back.
+_REPLACE_PATIENCE = 0.5
+#: A temporary file older than this was left by a writer that died.
+_REPLACE_STALE = 5.0
+
+
+def _read_present(path: str) -> str:
+    """``_read_shared``, raising ``FileNotFoundError`` only for a file that is not there.
+
+    ``atomic_file.rename_over`` swaps the name at once where Windows lets it,
+    but by ``os.replace`` the name is missing for an instant, and an existing
+    state read then as absent: seen on Windows Server 2025, up to a quarter of
+    the reads of a file rewritten without a pause.
+    """
+    deadline = None
+    while True:
+        try:
+            return _read_shared(path)
+        except FileNotFoundError:
+            if not _IS_WINDOWS:
+                raise
+            now = time.monotonic()
+            deadline = now + _REPLACE_PATIENCE if deadline is None else deadline
+            if now >= deadline:
+                raise
+            if not _being_replaced(path):
+                # Once more: the replacement may have ended, and the listing missed both names.
+                return _read_shared(path)
+            time.sleep(0.002)
+
+
+def _being_replaced(path: str) -> bool:
+    """Whether ``path``, just not found, is back, or a writer's temporary file is beside it.
+
+    The temporary file is there until the rename has put it in place, so with
+    neither of them the file is absent. It may be for another file of the
+    directory, which costs the reader a short wait.
+    """
+    directory, name = os.path.split(os.path.abspath(path))
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if os.path.normcase(entry.name) == os.path.normcase(name):
+                    return not is_link(path)  # a link to nothing stays not found
+                # ``_atomic_write``'s, or one named after the file, as the records' head has.
+                if entry.name.startswith((_TEMP_PREFIX, ".%s." % name)) and entry.name.endswith(_TEMP_SUFFIX):
+                    try:
+                        written = entry.stat(follow_symlinks=False).st_mtime
+                    except OSError:
+                        return True  # gone since it was listed: just moved into place
+                    if abs(time.time() - written) < _REPLACE_STALE:
+                        return True
+    except OSError:
+        pass
+    return False
+
+
 def read_json(path: str, default: Any = None) -> Any:
     for attempt in range(_READ_ATTEMPTS):
         try:
-            return json.loads(_read_shared(path))
+            return json.loads(_read_present(path))
         except _ABSENT:
             return default
         except (ValueError, OSError):
@@ -1065,8 +1125,8 @@ def _plain_write(path: str, text: str) -> None:
     atomic_file.write(
         path,
         text,
-        prefix=".tmp-",
-        suffix=".part",
+        prefix=_TEMP_PREFIX,
+        suffix=_TEMP_SUFFIX,
         replace=atomic_file.replace_with_retry,
         # Flushed before the move on POSIX: ext4 flushes a rename over an
         # existing file, not one that creates the file, so a VM stopped soon
@@ -1315,7 +1375,7 @@ _Default = TypeVar("_Default")
 def read_text(path: str, default: _Default = "") -> Union[str, _Default]:
     """The file's text, or ``default`` when it is absent or unreadable."""
     try:
-        return _read_shared(path)
+        return _read_present(path)
     except _ABSENT:
         return default
     except (OSError, UnicodeDecodeError):
@@ -1338,7 +1398,7 @@ def read_text_strict(path: str) -> Optional[str]:
     """
     for attempt in range(_READ_ATTEMPTS):
         try:
-            return _read_shared(path)
+            return _read_present(path)
         except _ABSENT:
             return ""
         except UnicodeDecodeError:
