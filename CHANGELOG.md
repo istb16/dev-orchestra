@@ -138,9 +138,8 @@ authors can find it.
   built-in table until there are three, and holds it to 70% of the new
   `budget.issue_usd` (USD, default 21, global only): over that, optional
   reviewers go first, then some seats move to the light model. With both CLIs
-  an ordinary task of the `standard` preset keeps every seat; one of `quality`
-  does not: raise the key to keep them. A task still over, or one that has
-  spent the whole budget, is shown and never stopped. `start`, `status` and
+  an ordinary task of any preset keeps every seat. A task still over, or one
+  that has spent the whole budget, is shown and never stopped. `start`, `status` and
   `accept` print the estimate and each cut, and a security review that was due
   and did not happen is named at both approvals. `cast.json` now changes after
   `start`, by the CLI only; an edit by hand is refused as before. A workflow
@@ -239,10 +238,12 @@ authors can find it.
   the test and docs reviewers and the orchestrator, `medium` and `low`. These
   seats therefore no longer follow the `model` and the reasoning effort in
   `config.toml`: set the role, or list `reviewers`, with the family
-  `recommended-coding` and no `effort` to keep that. `quality`'s Claude general
-  code reviewer is `opus` instead of `fable`, and `fast` gains a test reviewer
-  where Codex is installed. No Claude seat gets an effort. A Codex `family` may
-  also be another such word, as `astra`.
+  `recommended-coding` and no `effort` to keep that. No preset uses `fable`
+  any more: `standard`'s architect, which also asks the questions, and
+  `quality`'s architect, implementer, review fixer and Claude general code
+  reviewer are `opus`. `quality`'s three roles also take the effort `high`; no
+  other Claude seat gets one. `fast` gains a test reviewer where Codex is
+  installed. A Codex `family` may also be another such word, as `astra`.
 - **The cost estimate knows what the measured Codex models cost** (#506). A
   Codex reviewer on `sol` or `astra` at an effort that was measured is charged its
   share of the opus price instead of the whole claude price (`sol` at `low` is

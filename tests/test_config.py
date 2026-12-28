@@ -44,7 +44,7 @@ class TestDefaults(IsolatedCase):
         self.assertFalse(loaded.exists)
         self.assertTrue(loaded.used_defaults)
         self.assertEqual(loaded.role("orchestrator")["model"]["family"], "sonnet")
-        self.assertEqual(loaded.role("architect")["model"]["family"], "fable")
+        self.assertEqual(loaded.role("architect")["model"]["family"], "opus")
         self.assertEqual(loaded.role("implementer")["model"]["family"], "opus")
         self.assertEqual(loaded.role("review_fixer")["model"]["family"], "opus")
         self.assertEqual(len(loaded.reviewers()), 4)
@@ -2735,7 +2735,9 @@ class TestPresetLayering(IsolatedCase):
         self.write_global({"version": 1, "preset": "quality"})
         loaded = config_mod.load(self.project)
         self.assertEqual((loaded.preset, loaded.preset_source), ("quality", "global"))
-        self.assertEqual(loaded.role("implementer")["model"]["family"], "fable")
+        self.assertEqual(
+            loaded.role("implementer")["model"], {"family": "opus", "version": "latest", "effort": "high"}
+        )
         self.assertEqual(
             self.ids(loaded),
             [

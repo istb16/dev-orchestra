@@ -19,7 +19,8 @@ a PATH lookup, no subprocess, so it is cheap enough for every ``load()``.
 
 Codex gets ``sol`` everywhere, at the effort the preset gives the work
 (#506): its light one for the test and docs reviewers and the orchestrator,
-its heavy one for the rest. No other provider gets an effort. Codex's adapter
+its heavy one for the rest. On Claude only the roles a preset's
+``claude_effort`` covers get one, and no other provider does. Codex's adapter
 takes ``sol`` on any machine -- it runs as ``recommended-coding`` where the
 CLI lists no such model -- so an expansion never needs the network or a
 subprocess to be valid. agy gets ``default`` for the same reason, and a user
@@ -151,6 +152,8 @@ class Preset(NamedTuple):
     design_seats: Tuple[Seat, ...] = ()
     #: ``review.whole_change_recheck``, or None to leave it unset.
     whole_change_recheck: Optional[bool] = None
+    #: The ``model.effort`` of the Claude roles but the orchestrator, or None to leave it unset.
+    claude_effort: Optional[str] = None
 
 
 class Fit(NamedTuple):
@@ -226,7 +229,7 @@ def _standard() -> Preset:
 
 PRESETS: Dict[str, Preset] = {
     "quality": Preset(
-        {"orchestrator": "opus", "architect": "fable", "implementer": "fable", "review_fixer": "fable"},
+        {"orchestrator": "opus", "architect": "opus", "implementer": "opus", "review_fixer": "opus"},
         (
             Seat("general", "opus", _ALWAYS, vendor=CLAUDE),
             Seat("general", "opus", _ALWAYS, vendor=CODEX),
@@ -246,6 +249,7 @@ PRESETS: Dict[str, Preset] = {
             Seat("architecture", "opus", _ALWAYS, held=True, vendor=CLAUDE),
         ),
         whole_change_recheck=True,
+        claude_effort="high",
     ),
     "standard": _standard(),
     "fast": Preset(
@@ -538,7 +542,10 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
         role_provider = seat_pool[0] if read_only else pool[0]
         family = _family(role_provider, preset.roles[role], families)
         model = {"family": family, "version": "latest"}
-        effort = _effort(role_provider, role in _LIGHT_ROLES, preset.codex_effort)
+        light = role in _LIGHT_ROLES
+        effort = _effort(role_provider, light, preset.codex_effort)
+        if role_provider == CLAUDE and not light:
+            effort = preset.claude_effort
         if effort:
             model["effort"] = effort
         values[role] = {"provider": role_provider, "model": model}
