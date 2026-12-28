@@ -11,7 +11,8 @@ import signal
 import subprocess
 import threading
 import time
-from typing import Any, Callable, Iterator, List, Optional
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from typing import Any, Callable, Iterator, List, Optional, Sequence
 
 from .execution_common import _POLL_SECONDS, IS_WINDOWS
 
@@ -101,8 +102,46 @@ def interrupt_on_stop() -> Iterator[None]:
         _stop.interrupted = False
 
 
+#: How often :func:`wait_all` looks up from its wait, so a signal is handled soon.
+_SIGNAL_CHECK_SECONDS = 0.5
+
+
+@contextlib.contextmanager
+def interruptible_pool(workers: int) -> Iterator[ThreadPoolExecutor]:
+    """A pool of threads that each run a CLI, which Ctrl-C ends.
+
+    Leaving a pool waits for its threads, and Ctrl-C does not reach the CLIs
+    they wait for, which run in groups of their own. So those are ended first,
+    and no other is started until the pool is left.
+    """
+    ended = False
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            try:
+                yield pool
+            except KeyboardInterrupt:
+                # First: a run ended below is followed by no other.
+                ended, _stop.interrupted = not _stop.interrupted, True
+                pool.shutdown(wait=False, cancel_futures=True)
+                for proc in _stop.active[:]:
+                    if proc.returncode is None:
+                        terminate_tree(proc, _STOP_GRACE_SECONDS)
+                raise
+    finally:
+        if ended:
+            _stop.interrupted = False
+
+
+def wait_all(futures: "Sequence[Future[Any]]") -> None:
+    """Wait for ``futures`` in short waits: a signal another thread takes, or one that comes just
+    before the wait, wakes nothing, and its handler runs only once the main thread does."""
+    while wait(futures, timeout=_SIGNAL_CHECK_SECONDS).not_done:
+        pass
+
+
 def interrupted() -> bool:
-    """Whether :func:`interrupt_on_stop`'s handler ran and its block is still being left."""
+    """Whether :func:`interrupt_on_stop`'s handler ran, or Ctrl-C ended an
+    :func:`interruptible_pool`, and that block is still being left."""
     return _stop.interrupted
 
 

@@ -213,9 +213,11 @@ authors can find it.
 
 ### Fixed
 
-- **Ctrl-C or SIGTERM during a parallel review round of 2.0 takes effect at
-  once.** Depending on which thread took the signal, it could wait until every
-  reviewer had ended, retries included.
+- **Ctrl-C during a parallel review round of 2.0 ends it at once.** The reviewers'
+  CLIs do not receive it, and the round waited for all of them to end. They
+  are now ended, and no other is started. `review range`, which already
+  ended them, could still wait, retries included, depending on which thread
+  took the signal.
 - **2.0's Codex implementer and fixer run on the model they are shown as**
   (#506). With `recommended-coding` they dropped `config.toml`, its `model`
   included, so the CLI picked its own while the records named the configured
