@@ -1240,24 +1240,19 @@ def _cast_meaning(cast: Dict[str, Any]) -> Dict[str, Any]:
     """What a yes to ``cast`` is a yes to. Left out: prices, spending, and the design review's gap for a
     round that will not come, which the approval itself writes."""
     unreviewed = (cast_points.NO_ROUND_LEFT, cast_points.APPROVED_UNREVIEWED)
-    stages = cast.get("stages") or {}
     return {
         "shown": stage_gate.cast_shown(cast),
         "stages": {
-            stage: (
-                [
-                    [seat.get(key) for key in ("name", "provider", "model", "options")]
-                    for seat in cast_mod.seats(cast, stage)
-                ],
-                (stages.get(stage) or {}).get("redundancy"),
-            )
+            stage: [
+                [seat.get(key) for key in ("name", "provider", "model", "options")]
+                for seat in cast_mod.seats(cast, stage)
+            ]
             for stage in cast_mod.stages_of(cast)
         },
         "status": cast.get("status"),
         "mandatory_est": cast.get("mandatory_est"),
         "cuts": [
-            [cut.get(key) for key in ("step", "action", "stage", "perspective")]
-            for cut in cast.get("cuts") or []
+            [cut.get(key) for key in ("action", "stage", "perspective")] for cut in cast.get("cuts") or []
         ],
         "gaps": [
             gap

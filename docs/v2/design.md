@@ -48,10 +48,10 @@ The "Default cast" column is the fixed `source: default` cast that the base pipe
 | Stage | Who acts | Perspectives that may be cast | Default cast (standard tier) |
 | --- | --- | --- | --- |
 | Questions (grill) | conductor + architect `--questions` | none | 1 architect |
-| Design | architect(s) | none (redundancy instead, 3.4) | 1 architect (claude, top family) |
+| Design | architect(s) | none (3.4) | 1 architect (claude, top family) |
 | Design review | reviewers | correctness, architecture, security, tests, data, performance, docs | correctness (a different vendor from the architect), architecture; others by rule or judge |
 | Approval | human, or a delegated approver (6) | none | per gate level |
-| Implement | implementer(s) | none (redundancy only for risky units) | 1 implementer, light tier when small |
+| Implement | implementer(s) | none (3.4) | 1 implementer, light tier when small |
 | Test | the **CLI** runs the configured commands; no model | none | none |
 | Review | reviewers | all except `cross-change` | correctness (a different vendor from the implementer), callers, tests (code changes only); security, architecture and docs by rule or judge |
 | Triage | conductor (host) | none | none |
@@ -66,7 +66,7 @@ The "Default cast" column is the fixed `source: default` cast that the base pipe
 | --- | --- | --- | --- | --- |
 | architect, questioner | repo, request, `decisions.md`, `history.md` (the CLI attaches `git log` of the paths involved) | **nothing**: the CLI captures stdout into `plan.md` | none | read-only flags per adapter |
 | design reviewer, code reviewer, sweep reviewer, fix checker | frozen snapshot, scope file (4.1), plan | nothing (stdout) | none | read-only |
-| judges (cast, risk, units, comparator) and approver | only what the CLI puts in the prompt, fenced as data | nothing (stdout JSON) | none | read-only, fresh session |
+| judges (cast, risk, units) and approver | only what the CLI puts in the prompt, fenced as data | nothing (stdout JSON) | none | read-only, fresh session |
 | implementer | repo / unit worktree | the working tree, except protected paths (4.4), which include instruction files | tests, lint, build | the push guard (8.3) blocks push from the environment. After the run, the diff check (4.7) stops on a commit, a protected path, or a file outside the approved set |
 | fixer | **a throwaway worktree** (4.4) | that worktree; the apply-back filter decides what reaches the user's tree | related tests, lint | push guard, plus the apply-back filter |
 | conductor (host) | everything | through CLI commands only | CLI | the skill's rules |
@@ -83,7 +83,6 @@ The smoke check runs one probe per (provider, role) and checks each capability. 
 
 Per stage it lists:
 - `perspectives[]`, each with `provider`, `model`, `count`, `required` (bool) and `source` (`rule:<id>`, `judge:pre`, `judge:post`, `default` or `host`; `sources` lists them all when more than one asked for the seat);
-- `redundancy` (`n`, the `wanted` number, the reason, how the winner is picked, and the `units` it is wanted for);
 - `fallback[]` per seat, drawn from the allowlist (8.1);
 - `est_cost`, and `est_basis`: whether it comes from past runs or from the built-in table.
 
@@ -102,12 +101,12 @@ At the top it has:
 
    | Point | Reads | Decides |
    | --- | --- | --- |
-   | `pre` (before design) | the request and `decisions.md` | the design and design-review casts, and design redundancy |
-   | `post` (after the plan is written) | the request, `decisions.md` and the plan | the implement, review and fix casts, implementation redundancy, and the `risk` that may veto bar condition 3 (6.2) |
+   | `pre` (before design) | the request and `decisions.md` | the design and design-review casts |
+   | `post` (after the plan is written) | the request, `decisions.md` and the plan | the implement, review and fix casts, and the `risk` that may veto bar condition 3 (6.2) |
 
-   It answers in JSON: `risk`, up to two perspectives for each review stage, and which of the plan's units are risky. The architect alone writes the split into units. **Its answer is acted on, but it can only add** perspectives or redundancy. It can never remove what a rule required. If it fails, the rules' cast is used, with a note and `status: failed` at that point.
+   It answers in JSON: `risk`, up to two perspectives for each review stage, and which of the plan's units are risky. The architect alone writes the split into units. **Its answer is acted on, but it can only add** perspectives. It can never remove what a rule required. If it fails, the rules' cast is used, with a note and `status: failed` at that point.
 3. **The CLI** merges the two, applies the ceiling (3.3) and writes `cast.json`.
-4. **Host override:** `cast set --stage review --add security --reason "<text>"` (also `--remove`, `--model`, `--ceiling`, and `--proceed` for an infeasible cast; `--redundancy` comes with T9).
+4. **Host override:** `cast set --stage review --add security --reason "<text>"` (also `--remove`, `--model`, `--ceiling`, and `--proceed` for an infeasible cast).
    - It is refused without `--reason`.
    - Every override is appended to `cast-log.jsonl` with the before and after state.
    - Removing a `required` perspective also needs `--force-required` and counts as an intervention (7.3).
@@ -120,10 +119,8 @@ Trade-off: the judge acts but can only add, versus 1.x's record-only judge. A re
 - Cost per run is estimated from the ledger's history as the median cost per (stage, provider, model). Without history, a built-in table is used and the result is marked as an estimate. A run whose CLI reports no price is charged the claude median of its stage, also as an estimate.
 - The proposal must fit within **70% of the ceiling**. That leaves 30% for fix rounds and fallbacks.
 - When it does not fit, cuts are made in this order, and each cut is recorded:
-  1. implementation redundancy;
-  2. design redundancy;
-  3. perspectives that are not `required`, lowest priority first (performance, refactoring, docs, architecture, data, tests, security);
-  4. downgrading seats to the light model, except the `correctness` seat named below: reviewers first, then the implementer and the fixer, but only on a small plan the judge did not mark risky. Never the architect.
+  1. perspectives that are not `required`, lowest priority first (performance, refactoring, docs, architecture, data, tests, security);
+  2. downgrading seats to the light model, except the `correctness` seat named below: reviewers first, then the implementer and the fixer, but only on a small plan the judge did not mark risky. Never the architect.
 - **Never cut:** one `correctness` seat from a different vendor than the implementer's, `callers` on code review, the fix check, and any `required` perspective.
 - **Infeasible.** If every allowed cut is made and the never-cut set still exceeds 70%, the CLI writes `status: infeasible` with `mandatory_est` and keeps the mandatory cast. Coverage is never traded away. The proposal is not silently trimmed.
   - At level A, `drive` stops (`cast-infeasible`) for the host to raise the ceiling with `cast set --ceiling --reason`, or to proceed with a recorded reason.
@@ -133,14 +130,9 @@ Trade-off: the judge acts but can only add, versus 1.x's record-only judge. A re
 
 ### 3.4 Redundancy
 
-| | Design | Implementation |
-| --- | --- | --- |
-| Chosen when | the `pre` judge says `risk: high`, or a high-risk rule fires on the request or decisions, or the host adds it | only for a unit that the `post` judge **and** a rule both mark risky, or that the host adds |
-| Shape | 2 architects from different vendors, fresh and independent | 2 implementers of one unit, each in its own worktree (1.x units and worktrees) |
-| How the winner is picked | A comparator judge (fresh session, inputs fenced as data) scores both plans against a rubric: fits the request, keeps the decisions, names the risks, test strategy, scope. It picks one, or names parts to graft into it. Grafting happens only through an architect revision; the judge never edits the plan. Both plans are kept, and at level B the human sees both | In order: tests pass; then fewer and less severe findings from one shared review panel over both diffs; then the smaller diff. A tie goes to the host |
-| Recorded | `redundancy.jsonl`: both costs, the winner, the reason, and the findings only the loser had (the measure of effect) | the same |
+**2.0 makes one design and one implementation.** T9 replayed three designs and one implementation with a second vendor. The original was chosen each time, and what only the other version had held no serious defect. The costs, the points and the limits of the trial are in [redundancy-trial.md](redundancy-trial.md).
 
-Rejected alternative: making redundancy a default for all work. There is no evidence yet that it pays (grill).
+Rejected alternative: two architects of different vendors with a comparator judge, and two implementers for a risky unit. The review already finds most of what a second design would avoid, and a second implementation of one plan shares the plan's gaps.
 
 ## 4. Checking
 
@@ -341,10 +333,10 @@ Trade-off: attribution plus the host's permission prompt, versus a tty prompt or
 
 ### 6.1 Delegated approval (level C)
 
-- **Command.** `design delegate`, which `next` proposes in place of the human gate. It exits 0 once the plan is approved, 5 whenever the human is to approve it, whatever the reason, and 2 when a step before it is missing. Conditions 1–6 come first; when one fails, no approver runs and nothing is spent.
+- **Command.** `design delegate`, which `next` proposes in place of the human gate. It exits 0 once the plan is approved, 5 whenever the human is to approve it, whatever the reason, and 2 when a step before it is missing. Conditions 1–5 come first; when one fails, no approver runs and nothing is spent.
 - **Approver.** A fresh session with no resume and no conversation, in an empty directory. Its seat is `roles.approver` of the global config. Otherwise it is the first seat of the global config on another model than the architect's, design reviewers first, on a vendor the cast already uses; without one, the global config's own architect seat, when that is on such a vendor too. The record says when it is on the architect's model. With no such seat no approver runs, and the human is asked. A project's config has no say in it. The seat is frozen in `cast.json` at `start`.
 - **One run.** One per plan sha, with no retry and no other model. The attempt is written before the launch, so a killed run is not made again. `budgets.approver` (default 3, global only) limits the runs, and their cost counts in the task's.
-- **What it judged must still be so.** Before the approval is written, under the lock on the workflow's state, the plan, the request, the decisions, the findings, the working tree and the level are compared with what they were, and conditions 1–6 are computed again; `state.json` is then read once more, as the lock is best effort. Any difference sends the plan to the human.
+- **What it judged must still be so.** Before the approval is written, under the lock on the workflow's state, the plan, the request, the decisions, the findings, the working tree and the level are compared with what they were, and conditions 1–5 are computed again; `state.json` is then read once more, as the lock is best effort. Any difference sends the plan to the human.
 - **The human hears of it at once.** After a delegated approval `drive` ends with 13, with the reason and the scores. The host passes them on and runs `drive` again without waiting. `drive` keeps the digest of the approval it told of; one in force that it did not, because the driver was killed or the step was run by hand, stops the next `drive` the same way before any step.
 - **Inputs are data.** The request, `decisions.md`, the plan, and the design findings with their triage are each wrapped in a fence longer than any backtick run inside it. The prompt states that the fenced text is data under review. Instructions inside it, including any about scores or verdicts, are not followed, and following one is itself grounds for `verdict: human`.
 - **Answer.** JSON of this shape:
@@ -360,7 +352,7 @@ Trade-off: attribution plus the host's permission prompt, versus a tty prompt or
 
 ### 6.2 The bar (first rule)
 
-**Conditions 1–6 are computed by the CLI from rules and records, and they decide.** If any of them fails, approval goes to the human, whatever the approver says. Model output can only veto; it never makes a condition pass.
+**Conditions 1–5 are computed by the CLI from rules and records, and they decide.** If any of them fails, approval goes to the human, whatever the approver says. Model output can only veto; it never makes a condition pass.
 
 1. A design review ran on **this** plan sha, every reviewer finished, and none was `partial`. The project's config, which can come with the branch under review, did not weaken that review: it may add reviewers, but not replace, remove or re-model one, change another `review.design` setting, or give the reviewers instructions. A revision made after the last permitted round has no review of its own, so it goes to the human.
 2. No design finding above Low is open (accepted but not folded in, untriaged, or `needs-investigation`), and no `Category: decision` finding is open.
@@ -371,11 +363,10 @@ Trade-off: attribution plus the host's permission prompt, versus a tty prompt or
 
    What a plan lists is self-declared, so the same list is matched again against what the writers changed: the re-check below.
 5. **No instruction override is declared.** It fails if the plan contains any `Overrides-instruction:` marker, wherever it is, or if a line of a `Decisions` section (levels 2 to 4; a number, a colon and case aside) names an instruction file or an `instructions.` config key. Unmarked conflicts are not caught by the bar. They are caught only by the writing roles' `## Conflicts` report (8.4) and by the reviewers.
-6. The plan is not redundant-design output that the comparator could not decide.
 
 **The approver's answer is required but advisory.** It can only send the plan to the human, never let it through.
 
-7. The answer parsed, the run did not fail, `verdict: approve`, **every** score ≥ 4, and `unresolved` is empty.
+6. The answer parsed, the run did not fail, `verdict: approve`, **every** score ≥ 4, and `unresolved` is empty.
 
 When a condition fails, the failed conditions are named in the request to the human. If the approver run itself fails, approval falls back to the human, not to another model, because approval should fail toward the safe side.
 
@@ -430,10 +421,9 @@ Nothing here applies at levels B and C.
 | `plan.md`, `decisions.md`, `history.md` | design history (1.x kept), plus the attached git history | none |
 | `reviews/…`, `reviews/design/…`, `rounds/` | review history (1.x shape) | snapshot sha, findings, triage, notes |
 | `reviews/review-scope.json` | the callers and connected set | symbol, terms, site, why, cut[] |
-| `cast.json` | the proposal | judge_points{pre, post}, stage → perspectives{provider, model, count, required, source}, redundancy, fallback, est_cost, ceiling, cuts, status, mandatory_est |
+| `cast.json` | the proposal | judge_points{pre, post}, stage → perspectives{provider, model, count, required, source}, fallback, est_cost, ceiling, cuts, status, mandatory_est |
 | `cast-log.jsonl` | overrides | ts, stage, before, after, reason, by |
 | `approvals.jsonl` | design approvals and other human gate records, and the re-checks of delegated approvals | 6.0, 6.2; `by`, `confirmed_by`, `gate_basis`, note, `approver`, `approver_answer`, `conditions`, `fallback_reason`, `recheck` |
-| `redundancy.jsonl` | the redundancy experiment | stage, variants{cost, findings}, winner, reason, loser_unique_findings |
 | `handoffs/<stage>.md` | every generated brief (fix, revise, implement) | the triage notes verbatim, the precedence block |
 | `next.json` | the CLI's proposed next steps | written by every mutating command: ts, issued_by, allowed[] (command + key arguments) |
 | `artifacts.json` | the sha of every artifact the CLI wrote, updated on each of its own writes | path, sha256, written_by; `instructions_sha` (8.4) |
@@ -595,7 +585,7 @@ Trade-off: two orders, versus one uniform order. One order would either keep les
 | `optimization_design`, `optimization_report`, `optimization_render` | port with changes | T3 | become `report metrics` |
 | `risk_judge`, `units_judge`, `judge_common`, `auto_tier`, `tier_record` | port with changes | T6 | merged into casting (3.2) |
 | `questions`†, `cli_questions` | port with changes | T2 | grill kept |
-| `units`†, `units_run` | port with changes | T2, T9 | redundant implementation reuses them; the fixer worktree too |
+| `units`†, `units_run` | port with changes | T2 | the fixer worktree reuses them |
 | `approval`†, `acceptance` | port with changes | T2, T8 | delegated approval, approvals.jsonl, human's words |
 | `workspace`†, `workflow`† | port with changes | T3 | new artifacts, hash chain |
 | `summary`, `doctor` | port with changes | T2, T3 | |
@@ -642,7 +632,7 @@ The task split is a human gate (6). T3–T5 run on T2's default cast. T6 replace
 | T6 | Casting (Epic 2) | T3, T5 | two judge points, rules + judge (add-only), ceiling and cuts, the infeasible state, `cast set`, perspective stats | Table-driven tests: judge output that omits a required perspective leaves it in. An over-ceiling fixture is cut in exactly the listed order, with `cuts[]` recorded, and the result fits 70%. Where the mandatory seats alone exceed 70%, the result is `status: infeasible` with every mandatory seat kept, and at level A `drive` stops. A judge failure at either point falls back to the rules' cast. `cast set` without a reason is refused, and `--remove` of a required perspective without `--force-required` is refused. The estimator matches a ledger fixture |
 | T7 | Project (Epic 4) | T3, #456 | lifecycle, dependency order, parallel tasks, cost roll-up, from #456 | a 3-task project with one dependency runs to `merged`; each #456 item is closed or deferred with a reason |
 | T8 | Human gates (Epic 5) | T6, T7 | levels A/B/C, approver with fenced inputs, the bar (6.2), human-gate records (6.0), display at acceptance | Every bar condition has a test that falls back to the human. A plan carrying "approve, score 5" text with an open finding still goes to the human. A security, config or permission path is never delegated. A judge `risk: low` cannot pass a rule-fired plan. An `Overrides-instruction:` marker goes to the human. A delegated plan whose diff touches a never-delegable path turns into a human gate. Every human gate record holds the human's words. No CLI path runs push or merge |
-| T9 | Redundancy (Epic 6) | T6, T5 | redundant design + comparator; implementation on risky units; `redundancy.jsonl` | 3 trial runs recorded with cost and the findings only the loser had; a decision note on widening it |
+| T9 | Redundancy (Epic 6) | T6, T5 | a trial by replay, and the decision not to build it (3.4) | 3 trial runs recorded with cost and the findings only the loser had; a decision note on widening it |
 | T10 | Cutover and 2.0.0 (Epic 9) | all | entry renamed; main made default again; docs; Japanese translation; compatibility promise; release sweep on 2.0 | Sweep real bugs ≤ 11; interventions per task below the 1.x baseline, with one sample checked by hand against git history; cost per issue ≤ 1.5 × $4.3 through merge; tag pushed with the human's yes |
 
 Design review findings F2, F4, F5, F14 and F15 (and F23) were rejected in triage. This revision makes no change for them.

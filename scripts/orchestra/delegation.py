@@ -16,10 +16,10 @@ What cannot be told is the human's to decide: :func:`plan_paths_problem`
 says why a file list is not one to judge, and :func:`changed_since_head` is
 None, never empty, when git cannot list the tree.
 
-:func:`bar` is the rules' part of the decision, conditions 1 to 6, computed
+:func:`bar` is the rules' part of the decision, conditions 1 to 5, computed
 from the records and the files as they are when it is called; ``design
 delegate`` calls it before the approver runs and again before it records.
-:func:`approver_condition` is the seventh: the approver's answer can only
+:func:`approver_condition` is the sixth: the approver's answer can only
 take an approval away.
 
 Nothing here writes.
@@ -587,34 +587,21 @@ def _instructions(given: Inputs) -> str:
     return ""
 
 
-def _redundancy(given: Inputs) -> str:
-    stages = given.cast.get("stages")
-    design = stages.get("design") if isinstance(stages, dict) else None
-    found = design.get("redundancy") if isinstance(design, dict) else None
-    count = found.get("n") if isinstance(found, dict) else None
-    if type(count) is not int or count < 1:
-        return "the cast does not say how many designs were made"
-    if count > 1 and not (found or {}).get("pick"):
-        return "the comparator chose none of the %d designs" % count
-    return ""
-
-
-#: Conditions 1 to 6, in the order they are shown.
+#: Conditions 1 to 5, in the order they are shown.
 _RULES: Tuple[Tuple[str, Callable[[Inputs], str]], ...] = (
     ("reviewed", _reviewed),
     ("findings", _findings),
     ("risk", _risk),
     ("paths", _paths),
     ("instructions", _instructions),
-    ("redundancy", _redundancy),
 )
 
-#: Condition 7.
+#: Condition 6.
 APPROVER = approval_mod.APPROVER_CONDITION
 
 
 def bar(ctx: Context, cast: Mapping[str, Any]) -> List[Condition]:
-    """Conditions 1 to 6 as the records and the files say now; every one of them, failed or not.
+    """Conditions 1 to 5 as the records and the files say now; every one of them, failed or not.
 
     A condition that cannot be told fails: whatever a rule raises is its reason.
     """
@@ -636,7 +623,7 @@ def bar(ctx: Context, cast: Mapping[str, Any]) -> List[Condition]:
 
 
 def approver_condition(run: stage_runner.JudgeRun) -> Condition:
-    """Condition 7: the approver ran, answered as it must, and leaves nothing to the human."""
+    """Condition 6: the approver ran, answered as it must, and leaves nothing to the human."""
     if run.answer is None:
         error = run.error or "no reason given"
         return Condition(APPROVER, False, "the approver gave no answer: %s" % error)

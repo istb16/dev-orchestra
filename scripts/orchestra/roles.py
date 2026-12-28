@@ -113,7 +113,7 @@ def _table() -> Dict[str, Role]:
     ]
     rows += [
         _reader(name, MODE_REVIEW, frozenset({"prompt_only"}), "stdout_json", True)
-        for name in ("judge_cast", "judge_risk", "judge_units", "comparator", "approver")
+        for name in ("judge_cast", "judge_risk", "judge_units", "approver")
     ]
     rows.append(
         Role(

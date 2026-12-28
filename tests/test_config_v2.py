@@ -134,9 +134,10 @@ class TestTheRolesBlock(V2Case):
         return self.refusal()
 
     def test_an_unknown_role(self):
-        self.assertIn(
-            "roles.bogus: unknown role 'bogus'", self.problems_of({"bogus": {"provider": "claude"}})
-        )
+        for name in ("bogus", "comparator"):
+            with self.subTest(name=name):
+                said = self.problems_of({name: {"provider": "claude"}})
+                self.assertIn("roles.%s: unknown role %r" % (name, name), said)
 
     def test_the_conductor(self):
         message = self.problems_of({"conductor": {"provider": "claude"}})
@@ -192,7 +193,6 @@ class TestTheSeats(V2Case):
                 "questioner": "architect",
                 "fix_checker": "orchestrator",
                 "judge_cast": "orchestrator",
-                "comparator": "orchestrator",
                 "approver": "orchestrator",
                 "implementer": "implementer",
                 "fixer": "review_fixer",

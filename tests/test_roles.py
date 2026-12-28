@@ -30,7 +30,7 @@ EXPECTED = {
     },
     **{
         name: ("review", "none", frozenset(), "read_only", False, True)
-        for name in ("judge_cast", "judge_risk", "judge_units", "comparator", "approver")
+        for name in ("judge_cast", "judge_risk", "judge_units", "approver")
     },
     "implementer": (
         "implement",
@@ -50,7 +50,7 @@ EXPECTED = {
     ),
 }
 
-JUDGES = ("judge_cast", "judge_risk", "judge_units", "comparator", "approver")
+JUDGES = ("judge_cast", "judge_risk", "judge_units", "approver")
 
 
 def table_problems(table: Mapping[str, roles.Role]) -> List[str]:

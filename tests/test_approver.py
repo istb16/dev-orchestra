@@ -309,7 +309,7 @@ class TestApproved(DelegateCase):
             self.assertEqual(holder["approver"]["provider"], "mock")
             self.assertEqual(
                 [row["name"] for row in holder["conditions"]],
-                ["reviewed", "findings", "risk", "paths", "instructions", "redundancy", "approver"],
+                ["reviewed", "findings", "risk", "paths", "instructions", "approver"],
             )
             self.assertTrue(all(row["ok"] for row in holder["conditions"]))
         self.assertEqual(shown["answer"], GOOD)

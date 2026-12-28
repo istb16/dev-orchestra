@@ -342,8 +342,7 @@ def _seat_entry(seat: config_v2.Seat, name: Optional[str]) -> Dict[str, Any]:
 
 
 def _stage(role: str, perspectives: List[Dict[str, Any]]) -> Dict[str, Any]:
-    redundancy: Dict[str, Any] = {"n": 1, "wanted": 1, "reason": None, "pick": None, "units": []}
-    return {"role": role, "redundancy": redundancy, "perspectives": perspectives}
+    return {"role": role, "perspectives": perspectives}
 
 
 #: A seat's identity in the configuration: its role and where it was written.
@@ -1283,10 +1282,6 @@ def shape_problems(cast: Any) -> List[str]:
         seats = _perspectives(cast, stage)
         if not seats:
             problems.append("cast.json: stage %s has no seat" % stage)
-        redundancy = entry.get("redundancy")
-        count = redundancy.get("n", 1) if isinstance(redundancy, dict) else 1
-        if not ws.is_int(count) or count != 1:
-            problems.append("cast.json: stage %s has redundancy n %r; only 1 is run" % (stage, count))
         for seat in seats:
             if seat.get("source") not in accepted_sources(kind):
                 problems.append(
@@ -1303,8 +1298,8 @@ def load(workspace: ws.Workspace, store: home_state.Store) -> Dict[str, Any]:
 
     Refused: no cast; no digest in this home (:data:`ANOTHER_HOME`); a digest
     that differs; a wrong schema; an unknown kind; a missing stage; a stage role that is not
-    the launched ``ROLES`` row of that stage's mode; a redundancy ``n`` other
-    than 1; a seat whose source is not in :func:`accepted_sources`.
+    the launched ``ROLES`` row of that stage's mode; a seat whose source is
+    not in :func:`accepted_sources`.
     """
     path = cast_path(workspace)
     if not os.path.lexists(path):

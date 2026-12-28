@@ -332,25 +332,35 @@ class TestTheCast(LevelCase):
         self.assertEqual(casting.seated_lines(self.cast()), seats)
         self.assertIn("removed by the host", str(self.cast()["gaps"]))
 
-    def test_changed_redundancy_or_options_are_shown_first(self):
-        def redundancy(cast: Dict[str, Any]) -> None:
-            cast["stages"]["implement"]["redundancy"]["wanted"] = 2
-
+    def test_changed_options_are_shown_first(self):
         def options(cast: Dict[str, Any]) -> None:
             cast["stages"]["review"]["perspectives"][0]["options"] = {"reasoning_effort": "high"}
 
         self.last_revision()
         real = cast_points.approve_point
-        for change in (redundancy, options):
-            with self.subTest(changed=change.__name__):
 
-                def approve_point(ctx: Any, cast: Dict[str, Any], change: Any = change) -> Dict[str, Any]:
-                    real(ctx, cast)
-                    self.recast(change)
-                    return self.cast()
+        def approve_point(ctx: Any, cast: Dict[str, Any]) -> Dict[str, Any]:
+            real(ctx, cast)
+            self.recast(options)
+            return self.cast()
 
-                with mock.patch.object(cast_points, "approve_point", approve_point):
-                    self.shown_first_then_recorded()
+        with mock.patch.object(cast_points, "approve_point", approve_point):
+            self.shown_first_then_recorded()
+
+    def test_a_cast_that_still_holds_redundancy_is_approved(self):
+        """An earlier version wrote the key in every stage: it is neither shown nor asked about."""
+        self.level("A")
+        self.designed(PLAN)
+        old = {"n": 1, "wanted": 2, "reason": "pre judge: high", "pick": None, "units": []}
+
+        def hold(cast: Dict[str, Any]) -> None:
+            for stage in cast["stages"].values():
+                stage["redundancy"] = dict(old)
+
+        self.recast(hold)
+        self.assertNotIn("redundancy", self.ok("status")[0])
+        self.yes()
+        self.assertEqual(self.proposed(), ["implement"])
 
     def test_an_approval_of_another_level_does_not_cover_the_cast(self):
         self.level("B")
