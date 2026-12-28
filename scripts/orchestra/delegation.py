@@ -211,6 +211,18 @@ def _called(word: str) -> str:
     return word[:-2] if word.endswith("()") else word
 
 
+def _defined(root: str, name: str) -> bool:
+    """Whether the repository's code defines a function or class ``name``; False when git cannot say.
+
+    Only for a name with an underscore inside: ``credentials`` alone is too
+    likely a file.
+    """
+    if "_" not in name.strip("_") or "." in name:
+        return False
+    pattern = "(def|class|func|function|fn)[[:space:]]+%s" % name
+    return ws.git(["grep", "-qwE", "-e", pattern], root)[0] == 0
+
+
 def prose_words(
     plan: str,
     known: Optional[Sequence[str]],
@@ -224,9 +236,10 @@ def prose_words(
     One is a plain name (:data:`_NAME_RE`) with no file extension that names
     nothing in the repository; ``module.function`` is one too, unless the
     list matches it. A name that could be a file still counts as one:
-    ``Dockerfile`` and its like (``Dockerfile.prod`` too), a secret's name,
-    one that exists at ``root`` (ignored files included), and a name a unit
-    lists. So does one that opens a list item at column 0, is no call, and
+    ``Dockerfile`` and its like (``Dockerfile.prod`` too), a secret's name
+    that is no call and that no code defines (:func:`_defined`), one that
+    exists at ``root`` (ignored files included), and a name a unit lists. So
+    does one that opens a list item at column 0, is no call, and
     has a dot or is on the never-delegable list. A call is judged by its
     name, without the brackets. For the bar alone; the approved set keeps
     them all (``diffcheck``).
@@ -252,7 +265,10 @@ def prose_words(
             return False
         if _BARE_FILE_RE.match(name.split(".", 1)[0]):
             return False
-        if protected.is_secret(name) or protected_set.reason(name):
+        if protected_set.reason(name):
+            return False
+        # ``token_report_of`` looks like a secret's name; brackets, or its definition, say it is code.
+        if protected.is_secret(name) and not word.endswith("()") and not _defined(root, name):
             return False
         if os.path.lexists(os.path.join(root, name)):
             return False

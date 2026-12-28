@@ -300,6 +300,16 @@ class TestProseWords(DelegationCase):
             with self.subTest(tail=tail):
                 self.assertNotEqual(self.judged(plan_with("src/app.py", tail=tail)), ([], ""))
 
+    def test_a_function_named_like_a_secret_is_a_word(self) -> None:
+        self.write("src/cost.py", "def token_report_of(run):\n    pass\n\n\ndef credentials():\n    pass\n")
+        self.commit_all("code")
+        for word in ("token_report_of", "token_report_of()", "new_token()"):
+            with self.subTest(word=word):
+                self.assertEqual(self.judged(plan_with("src/app.py", tail="  - `%s`" % word)), ([], ""))
+        for tail in ("  - `client_secret`", "  - `token_report`", "  - `credentials`", "- `token_report_of`"):
+            with self.subTest(tail=tail):
+                self.assertNotEqual(self.judged(plan_with("src/app.py", tail=tail)), ([], ""))
+
     def test_a_call_or_an_indented_word_stays_a_word(self) -> None:
         for tail in ("- `approve()`", "- approve() returns early", "  - deploy", "  - `flake.check`"):
             with self.subTest(tail=tail):

@@ -198,7 +198,8 @@ authors can find it.
   where it was `false`, C. `questions answer --delegate` now needs `--text`, the
   words you left the question in. `design` is refused once `implement` has
   run in the workflow, even if the plan was approved again since, and `design
-  approve` proposes `test` when the code is already written.
+  approve` proposes `test` when the code is already written. An answer changed
+  after a plan's units were merged makes `implement` run them again.
   `gates.level: A` asks you more. `design approve` covers the cast as well as
   the plan: `drive` and `status` show both, and a `cast set` afterwards needs a
   new `design approve` before `implement`, `review` or `fix` (exit 5), which
