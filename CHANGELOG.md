@@ -13,6 +13,21 @@ authors can find it.
 
 ## [Unreleased]
 
+### Changed
+
+- **The presets' code reviewers follow a comparison of the current models**
+  (#506). A Codex code reviewer seat now takes the family `sol`, the newest
+  `gpt-<version>-sol` that `codex debug models` lists, instead of
+  `recommended-coding`; where none is listed it runs as `recommended-coding`,
+  as before. This seat therefore no longer follows the `model` in
+  `config.toml`: list `reviewers` with the family `recommended-coding` to keep
+  that. `quality`'s Claude general code reviewer is `opus` instead of `fable`.
+  This reaches a config that names no preset too, which runs `standard`. The
+  roles and the design panels are unchanged. A Codex `family` may also be
+  another such word, as `astra`; `model list` shows what each picks now.
+- **`config setup` offers the model in force when the CLI lists it only by
+  id** (#506). Enter used to pick the first model listed instead.
+
 ## [1.6.1] - 2026-12-28
 
 ### Fixed

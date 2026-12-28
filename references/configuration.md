@@ -143,8 +143,9 @@ There is no "none": the first `config set` on a fresh machine does not switch
 the fit off.
 
 What each one sets (families only, `version: latest` throughout; Codex is
-`recommended-coding` in every slot, the one family its adapter vouches for
-without running the CLI):
+`sol` in the code reviewer seats and `recommended-coding` in every other slot;
+`sol` runs as `recommended-coding` where the CLI lists no such model, so both
+work on any machine):
 
 | Key | `quality` | `standard` | `fast` |
 | --- | --- | --- | --- |
@@ -152,7 +153,7 @@ without running the CLI):
 | `architect` | fable | fable | opus |
 | `implementer` | fable | opus | sonnet |
 | `review_fixer` | fable | opus | sonnet |
-| reviewer seats (role / Claude family) | general / fable [Claude], general [Codex], security / opus [Claude], security [Codex], architecture / opus [Claude], test / opus [Claude] | general / opus, general / sonnet, security / sonnet→opus [Claude], test / sonnet | general / opus; security / sonnet, `when: high-risk` |
+| reviewer seats (role / Claude family) | general / opus [Claude], general [Codex], security / opus [Claude], security [Codex], architecture / opus [Claude], test / opus [Claude] | general / opus, general / sonnet, security / sonnet→opus [Claude], test / sonnet | general / opus; security / sonnet, `when: high-risk` |
 | design reviewer seats (`review.design.reviewers`) | general / sonnet→opus [Claude], general [Codex], security / opus [Claude], test / sonnet [Claude], architecture / opus [Claude] | general / sonnet→opus [Claude], security / sonnet [Claude], test / sonnet [Claude] | general / sonnet [Claude] |
 | `review.design.enabled` | `auto` | not set (`auto`) | `false` |
 | `review.whole_change_recheck` | `true` | not set (`true`) | `false` |
@@ -186,8 +187,8 @@ a PATH lookup, with no CLI started:
    seat, by name; failing that, to agy. The implementer and the review fixer
    go to the first of `claude`, `codex`, `agy`; failing all three, to the
    first opted-in user adapter, by name. Claude gets the preset's family,
-   Codex `recommended-coding`, agy `default`, a user adapter the family it
-   declares. agy cannot be held to reading, so it gets a read-only role or a
+   Codex `recommended-coding` (`sol` in a code reviewer seat), agy `default`, a
+   user adapter the family it declares. agy cannot be held to reading, so it gets a read-only role or a
    reviewer seat only on a machine with neither Claude, Codex nor an eligible
    user adapter. There the seat is warned wherever a global-file agy seat is,
    and its note ends with how to keep it off (`; agy cannot be held to reading
@@ -248,7 +249,7 @@ The code panel:
 
 | Preset | Claude + Codex | Claude only | Codex only | agy only |
 | --- | --- | --- | --- | --- |
-| `quality` | claude-general fable, codex-general, claude-security opus, codex-security, claude-architecture opus, claude-test opus | claude-general fable, claude-security opus, claude-architecture opus, claude-test opus | codex-general, codex-security, codex-architecture, codex-test | agy-general, agy-security, agy-architecture |
+| `quality` | claude-general opus, codex-general, claude-security opus, codex-security, claude-architecture opus, claude-test opus | claude-general opus, claude-security opus, claude-architecture opus, claude-test opus | codex-general, codex-security, codex-architecture, codex-test | agy-general, agy-security, agy-architecture |
 | `standard` | claude-general opus, codex-general, claude-security sonnet→opus, claude-test sonnet (the built-in defaults) | claude-general opus, claude-general-2 sonnet, claude-security sonnet→opus, claude-test sonnet | codex-general, codex-security | agy-general |
 | `fast` | codex-general; claude-security sonnet (high-risk) | claude-general opus; claude-security sonnet (high-risk) | codex-general; codex-security (high-risk) | agy-general; agy-security (high-risk) |
 
@@ -1559,7 +1560,8 @@ codex: installed
 `recommended-coding` resolves by *omitting* the `-m` flag — the CLI's own
 current default is, by definition, current. Any other Codex family has to
 appear in that listing: the adapter accepts the model the CLI is configured
-with and the slugs its own catalogue publishes, and refuses everything else.
+with, the slugs its own catalogue publishes, and the last word of a versioned
+one (`sol` is the newest `gpt-<version>-sol`), and refuses everything else.
 Adapter detail is in `references/providers.md`.
 
 ## What the user asks for, and what to run
@@ -1695,7 +1697,7 @@ Configuration
   Review Fixer    claude / opus   / latest
   Reviews
     1. claude / opus / latest / general / claude-general
-    2. codex / recommended-coding / latest / general / codex-general
+    2. codex / sol / latest / general / codex-general
     3. claude / sonnet / latest / security / claude-security (opus when high-risk)
     4. claude / sonnet / latest / test / claude-test
     design review: auto  (review.design.enabled)

@@ -1,4 +1,4 @@
-<!-- translated-from: references/configuration.md sha256:d36a92d3826f1b32e2c543940ae869b424080c148ebadd58b85457e5befb2252 -->
+<!-- translated-from: references/configuration.md sha256:2e8af30aeaac00d385b7de067ed952873f5277a42eb7efb895837d07f5387aa9 -->
 
 > この文書は [references/configuration.md](../../../references/configuration.md) の日本語訳です。内容が食い違うときは英語版が正です。
 
@@ -147,8 +147,9 @@ preset: quality
 プリセットを指定していないグローバルファイルも、ファイルが1つも無い場合も、`standard` で動きます。
 「なし」はありません: 新しいマシンで最初に `config set` を実行しても、フィットが止まることはありません。
 
-それぞれが設定する値（family のみ、すべて `version: latest`。Codex はどの枠でも
-`recommended-coding` です。CLI を起動せずに adapter が保証できる family はこれだけだからです）:
+それぞれが設定する値（family のみ、すべて `version: latest`。Codex は
+コードレビュアーの枠では `sol`、それ以外では `recommended-coding` です。CLI の一覧に Sol が無ければ
+`sol` は `recommended-coding` として動くので、どちらもどのマシンでも使えます）:
 
 | キー | `quality` | `standard` | `fast` |
 | --- | --- | --- | --- |
@@ -156,7 +157,7 @@ preset: quality
 | `architect` | fable | fable | opus |
 | `implementer` | fable | opus | sonnet |
 | `review_fixer` | fable | opus | sonnet |
-| レビュアーの枠（role / Claude の family） | general / fable [Claude]、general [Codex]、security / opus [Claude]、security [Codex]、architecture / opus [Claude]、test / opus [Claude] | general / opus、general / sonnet、security / sonnet→opus [Claude]、test / sonnet | general / opus; security / sonnet、`when: high-risk` |
+| レビュアーの枠（role / Claude の family） | general / opus [Claude]、general [Codex]、security / opus [Claude]、security [Codex]、architecture / opus [Claude]、test / opus [Claude] | general / opus、general / sonnet、security / sonnet→opus [Claude]、test / sonnet | general / opus; security / sonnet、`when: high-risk` |
 | 設計レビュアーの枠（`review.design.reviewers`） | general / sonnet→opus [Claude]、general [Codex]、security / opus [Claude]、test / sonnet [Claude]、architecture / opus [Claude] | general / sonnet→opus [Claude]、security / sonnet [Claude]、test / sonnet [Claude] | general / sonnet [Claude] |
 | `review.design.enabled` | `auto` | 設定しない（`auto`） | `false` |
 | `review.whole_change_recheck` | `true` | 設定しない（`true`） | `false` |
@@ -187,7 +188,7 @@ CLI は起動しません:
    どちらも無ければ席に就けるユーザー adapter のうち名前順で最初のものに、それも無ければ agy に
    割り当てます。implementer と review fixer は `claude`、`codex`、`agy` の順で最初のものに、
    3つとも無ければオプトインしたユーザー adapter のうち名前順で最初のものに割り当てます。
-   Claude にはプリセットの family、Codex には `recommended-coding`、agy には `default`、ユーザー
+   Claude にはプリセットの family、Codex には `recommended-coding`（コードレビュアーの枠では `sol`）、agy には `default`、ユーザー
    adapter には宣言した family が付きます。agy は読み取り専用に保てないので、読み取り専用のロールや
    レビュアーの枠が agy に割り当てられるのは、Claude も Codex も席に就けるユーザー adapter も無い
    マシンだけです。そこではその席は、global ファイルの agy の席と同じ場所すべてで警告され、その note は
@@ -242,7 +243,7 @@ CLI は起動しません:
 
 | プリセット | Claude + Codex | Claude のみ | Codex のみ | agy のみ |
 | --- | --- | --- | --- | --- |
-| `quality` | claude-general fable、codex-general、claude-security opus、codex-security、claude-architecture opus、claude-test opus | claude-general fable、claude-security opus、claude-architecture opus、claude-test opus | codex-general、codex-security、codex-architecture、codex-test | agy-general、agy-security、agy-architecture |
+| `quality` | claude-general opus、codex-general、claude-security opus、codex-security、claude-architecture opus、claude-test opus | claude-general opus、claude-security opus、claude-architecture opus、claude-test opus | codex-general、codex-security、codex-architecture、codex-test | agy-general、agy-security、agy-architecture |
 | `standard` | claude-general opus、codex-general、claude-security sonnet→opus、claude-test sonnet（組み込みデフォルト） | claude-general opus、claude-general-2 sonnet、claude-security sonnet→opus、claude-test sonnet | codex-general、codex-security | agy-general |
 | `fast` | codex-general; claude-security sonnet（high-risk） | claude-general opus; claude-security sonnet（high-risk） | codex-general; codex-security（high-risk） | agy-general; agy-security（high-risk） |
 
@@ -1508,7 +1509,8 @@ codex: installed
 `recommended-coding` は `-m` フラグを *付けない* ことで解決します。CLI 自身の現行の
 既定値は、定義上いつも最新だからです。それ以外の Codex の family は、この一覧に出て
 いなければなりません。adapter が受け付けるのは、CLI に設定されているモデルと、CLI 自身の
-カタログが公開している slug だけで、それ以外は拒否します。adapter の詳細は
+カタログが公開している slug、版の付いた slug の最後の語（`sol` は最新の `gpt-<version>-sol`）
+だけで、それ以外は拒否します。adapter の詳細は
 `references/providers.md` にあります。
 
 <a id="what-the-user-asks-for-and-what-to-run"></a>
@@ -1644,7 +1646,7 @@ Configuration
   Review Fixer    claude / opus   / latest
   Reviews
     1. claude / opus / latest / general / claude-general
-    2. codex / recommended-coding / latest / general / codex-general
+    2. codex / sol / latest / general / codex-general
     3. claude / sonnet / latest / security / claude-security (opus when high-risk)
     4. claude / sonnet / latest / test / claude-test
     design review: auto  (review.design.enabled)

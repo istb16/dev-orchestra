@@ -576,8 +576,11 @@ default is, by definition, current.
 Any other family has to be vouched for by the *installed* CLI -- it is either
 the model in its `config.toml`, or a slug from the catalogue `codex debug
 models` prints. `dev-orchestra model list` shows exactly what that machine
-offers (`source=cli-catalog` for the catalogue). A family the CLI does not
-know is refused rather than guessed:
+offers (`source=cli-catalog` for the catalogue). The last word of a versioned
+slug is a family too: `sol` is the newest `gpt-<version>-sol` among those, and
+follows a new one when the CLI lists it. A family the CLI does not know is
+refused rather than guessed, but for `sol`, which the presets put in the code
+reviewer seats: with none listed it runs as `recommended-coding`.
 
 ```yaml
 reviewers:
