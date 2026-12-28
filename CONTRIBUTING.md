@@ -42,8 +42,8 @@ class belongs there only if it has no `setUpClass` or `setUpModule` and every
 test makes its own temporary directory.
 
 CI splits the suite further, into parts that run as separate jobs: three on
-Windows, two on macOS and Ubuntu, for each Python version. Each job runs
-`python tests/run_parallel.py -v --shard I/N`, and the `Tests` job is green
+Windows, two on macOS and Ubuntu, for each Python version it tests. Each job
+runs `python tests/run_parallel.py -v --shard I/N`, and the `Tests` job is green
 only when every part passed. The parts are split by the seconds each class
 (or split method) took, recorded in `tests/timings.json`; a class with no
 recorded time is estimated from its number of tests. The split is the same on
@@ -307,8 +307,27 @@ checks the Claude manifests against the host's own schema.
 - Say which platform you tested on, and which CLI versions if you touched an
   adapter.
 
-CI runs lint, the test suite, and skill validation on Linux, macOS and Windows.
-The tests run on Python 3.11 through 3.14. On Windows, a separate job runs
+CI runs in three steps, on GitHub-hosted runners:
+
+| When | Tests | Required |
+|---|---|---|
+| Pull request | Ubuntu, Python 3.14 | to merge |
+| Push to `1.x` (a merge) | also Python 3.11 and Windows, installers included | no: fix what fails |
+| Started by hand, before a release | also macOS, Python 3.11 | to release |
+
+Lint, Pyright and skill validation run at every step. After each merge, look
+at the run of `1.x`: a failure on Windows or Python 3.11 shows only there. Before a
+release, run everything on the commit to be tagged, and tag it only once the
+run is green:
+
+```sh
+gh workflow run ci.yml --ref 1.x
+```
+
+A macOS job cancelled after 15 minutes with no step run got no runner, which
+says nothing about the code: `gh run rerun <run id> --failed` tries again.
+
+On Windows, a separate job, left out on a pull request, runs
 each installer by hand in Git Bash, PowerShell 7 and Windows PowerShell 5.1,
 over an `AGENTS.md` with Japanese text in it; the test suite itself runs the
 `.ps1` installers under both PowerShells but leaves Git Bash's `sh` out. If
