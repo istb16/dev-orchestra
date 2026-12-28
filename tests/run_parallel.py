@@ -33,10 +33,9 @@ to import is reported in every part. ``--shard 2/3`` run locally runs the same
 tests as that CI job.
 
 ``--skip-portable`` leaves out the classes in ``PORTABLE_CLASSES``, whose
-result does not depend on the OS, and says how many. CI passes it on Windows
-and macOS for a pull request, where Ubuntu runs those classes; a push to
-``main`` runs every class everywhere. A class not listed there always runs, so
-a new test runs on every OS until someone decides otherwise. It cannot be
+result does not depend on the OS, and says how many. It is for a shorter run
+on your own machine; CI does not pass it. A class not listed there always
+runs, so a new test does until someone decides otherwise. It cannot be
 combined with ``--write-timings``.
 
 ``--timeout`` is per task, counted from when a worker starts it; the first
@@ -322,7 +321,7 @@ def _parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     parser.add_argument(
         "--skip-portable",
         action="store_true",
-        help="leave out PORTABLE_CLASSES, which another OS runs; not with --write-timings",
+        help="leave out PORTABLE_CLASSES, whose result no OS changes; not with --write-timings",
     )
     args = parser.parse_args(argv)
     # Shards split the whole suite, and timings written from part of it would
