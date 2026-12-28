@@ -21,12 +21,64 @@ from orchestra.review_common import PERSPECTIVES as CATALOG
 
 OPUS = {"family": "opus", "version": "latest"}
 
-#: The three cuts an ordinary cast takes, with what each saves.
+#: The three cuts an ordinary cast takes when its ceiling asks for them, with what each saves.
 ORDINARY_CUTS = [
     (1, "remove", "design_review", "architecture", 0.40),
     (1, "remove", "review", "tests", 0.67),
     (2, "light", "review", "callers", 1.88),
 ]
+
+#: Each preset's default cast on claude and codex: every seat's label and price, by stage.
+PRESET_CASTS: Dict[str, Dict[str, List[Tuple[str, float]]]] = {
+    "fast": {
+        "questions": [("claude/opus", 0.83)],
+        "design": [("claude/opus", 1.11)],
+        "design_review": [
+            ("codex/sol medium (correctness)", 0.21),
+            ("claude/sonnet (architecture)", 0.40),
+        ],
+        "implement": [("claude/sonnet", 0.74)],
+        "review": [
+            ("codex/sol medium (correctness)", 0.22),
+            ("codex/sol medium (callers)", 0.66),
+            ("codex/sol low (tests)", 0.13),
+        ],
+        "fix": [("claude/sonnet", 0.42)],
+        "fix_check": [("claude/sonnet", 0.26)],
+    },
+    "standard": {
+        "questions": [("claude/fable", 1.90)],
+        "design": [("claude/fable", 2.55)],
+        "design_review": [
+            ("codex/sol high (correctness)", 0.35),
+            ("claude/sonnet (architecture)", 0.40),
+        ],
+        "implement": [("claude/opus", 1.83)],
+        "review": [
+            ("codex/sol high (correctness)", 0.36),
+            ("claude/opus (callers)", 3.14),
+            ("claude/sonnet (tests)", 0.67),
+        ],
+        "fix": [("claude/opus", 2.42)],
+        "fix_check": [("claude/sonnet", 0.26)],
+    },
+    "quality": {
+        "questions": [("claude/fable", 1.90)],
+        "design": [("claude/fable", 2.55)],
+        "design_review": [
+            ("codex/sol high (correctness)", 0.35),
+            ("claude/opus (architecture)", 1.00),
+        ],
+        "implement": [("claude/fable", 4.21)],
+        "review": [
+            ("codex/sol high (correctness)", 0.36),
+            ("claude/opus (callers)", 3.14),
+            ("claude/opus (tests)", 0.64),
+        ],
+        "fix": [("claude/fable", 5.57)],
+        "fix_check": [("claude/opus", 0.64)],
+    },
+}
 
 
 def plan(files: Sequence[str], units: Sequence[Tuple[str, Sequence[str]]] = ()) -> str:
@@ -47,13 +99,15 @@ def plan(files: Sequence[str], units: Sequence[Tuple[str, Sequence[str]]] = ()) 
 
 
 class CastingCase(CastCase):
-    def default(self, architect: Optional[Dict[str, str]] = OPUS, level: str = "B") -> Dict[str, Any]:
+    def default(
+        self, architect: Optional[Dict[str, str]] = OPUS, level: str = "B", preset: str = "standard"
+    ) -> Dict[str, Any]:
         """The default configuration's cast, its architect on ``architect`` (None: the default, fable).
 
         Under ``gates.level: B`` unless ``level`` says otherwise: C adds the approver's run to the price.
         """
         self.fake_clis(claude=True, codex=True)  # what the default panels are fitted to
-        data: Dict[str, Any] = {"version": 2, "gates": {"level": level}}
+        data: Dict[str, Any] = {"version": 2, "preset": preset, "gates": {"level": level}}
         if architect is not None:
             data["architect"] = {"provider": "claude", "model": architect}
         config_mod.write_config_file(config_mod.global_config_path(), data, "global")
@@ -62,7 +116,7 @@ class CastingCase(CastCase):
         self.assertEqual(found.problems, [])
         return found.cast
 
-    def fit(self, cast: Dict[str, Any], issue_usd: float = 20.0, units: int = 1, ran: Any = ()) -> None:
+    def fit(self, cast: Dict[str, Any], issue_usd: float = 21.0, units: int = 1, ran: Any = ()) -> None:
         limit = casting.limit_of(issue_usd)
         cast["ceiling"] = {"issue_usd": issue_usd, "limit_usd": limit, "source": "default"}
         casting.fit(cast, units, {}, ran)
@@ -99,7 +153,7 @@ class TestCuts(CastingCase):
                 self.assertTrue(casting.add_seat(cast, stage, name, "judge:post", False))
         self.small(cast)
         before = casting.price(cast, 1, {})
-        self.fit(cast, issue_usd=9.80)
+        self.fit(cast, issue_usd=7.90)
         self.assertEqual(
             [cut[:4] for cut in self.cuts(cast)],
             [
@@ -121,23 +175,23 @@ class TestCuts(CastingCase):
                 (2, "light", "fix", None),
             ],
         )
-        self.assertEqual((cast["status"], cast["est_total"]), ("ok", 6.86))
+        self.assertEqual((cast["status"], cast["est_total"]), ("ok", 5.53))
         self.assertLessEqual(cast["est_total"], cast["ceiling"]["limit_usd"])
         saved = sum(cut["saved_usd"] for cut in cast["cuts"])
         self.assertEqual(cost_estimate.cents(before - saved), cast["est_total"])
 
     def test_cutting_stops_once_it_fits(self):
         cast = self.default(None)
-        cast["ceiling"] = {"issue_usd": 20.0, "limit_usd": 16.25, "source": "default"}
+        cast["ceiling"] = {"issue_usd": 20.0, "limit_usd": 13.68, "source": "default"}
         casting.fit(cast, 1, {})
         self.assertEqual(self.cuts(cast), ORDINARY_CUTS[:1])
-        self.assertEqual((cast["status"], cast["est_total"]), ("ok", 16.25))
+        self.assertEqual((cast["status"], cast["est_total"]), ("ok", 13.68))
 
     def test_mandatory_over_the_limit_is_infeasible(self):
         cast = self.default(None)
         stages = list(cast["stages"])
         self.fit(cast, issue_usd=5.0)
-        self.assertEqual((cast["status"], cast["mandatory_est"]), ("infeasible", 13.70))
+        self.assertEqual((cast["status"], cast["mandatory_est"]), ("infeasible", 11.13))
         self.assertEqual(cast["est_total"], cast["mandatory_est"])
         self.assertEqual([stage for stage in stages if cast["stages"][stage]["perspectives"]], stages)
         for stage, name in (
@@ -147,12 +201,12 @@ class TestCuts(CastingCase):
         ):
             self.assertTrue(self.seat(cast, stage, name)["required"])
         lines = casting.cost_lines(casting.cost_section(cast))
-        self.assertTrue(any(line.startswith("INFEASIBLE") and "$13.70" in line for line in lines), lines)
+        self.assertTrue(any(line.startswith("INFEASIBLE") and "$11.13" in line for line in lines), lines)
 
     def test_one_stage_alone_still_gets_the_whole_casts_verdict(self):
         for case, issue_usd, status, mandatory in (
-            ("the other cuts would fit it", 20.0, "ok", None),
-            ("nothing would", 5.0, "infeasible", 13.70),
+            ("the other cuts would fit it", 17.0, "ok", None),
+            ("nothing would", 5.0, "infeasible", 11.13),
         ):
             with self.subTest(case=case):
                 cast = self.default(None)
@@ -167,7 +221,7 @@ class TestCuts(CastingCase):
         cast = self.default()
         self.fit(cast)
         with mock.patch.object(casting, "LIMIT_SHARE", 0.55):
-            self.assertIn("(55% of $20.00", casting.cost_lines(casting.cost_section(cast))[0])
+            self.assertIn("(55% of $21.00", casting.cost_lines(casting.cost_section(cast))[0])
 
     def test_the_cut_lines(self):
         lines = casting.cost_lines(casting.cost_section(self.cut_to_the_light_model()))
@@ -183,38 +237,65 @@ class TestCuts(CastingCase):
     def test_the_ordinary_default_cast(self):
         cast = self.default(None)
         # The casting judge is priced at both points, $0.10 each.
-        self.assertEqual(casting.price(cast, 1, {}), 16.65)
+        self.assertEqual(casting.price(cast, 1, {}), 14.08)
         judge = cast_mod.judge_seat(cast)
         self.assertEqual((judge["est_cost"], judge["model"]["family"]), (0.10, "sonnet"))
         without = copy.deepcopy(cast)
         without["bench"]["judge"] = {}
-        self.assertEqual(casting.price(without, 1, {}), 16.45)
-        self.fit(cast)
-        self.assertEqual(cast["ceiling"]["limit_usd"], 14.0)
+        self.assertEqual(casting.price(without, 1, {}), 13.88)
+        self.fit(cast, issue_usd=17.0)
+        self.assertEqual(cast["ceiling"]["limit_usd"], 11.9)
         self.assertEqual(self.cuts(cast), ORDINARY_CUTS)
-        self.assertEqual((cast["status"], cast["est_total"], cast["mandatory_est"]), ("ok", 13.70, None))
+        self.assertEqual((cast["status"], cast["est_total"], cast["mandatory_est"]), ("ok", 11.13, None))
         self.assertEqual(self.family(cast, "review", "callers"), "sonnet")
         cast = self.default()
         self.fit(cast)
-        self.assertEqual((cast["cuts"], cast["est_total"], cast["status"]), ([], 12.90, "ok"))
+        self.assertEqual((cast["cuts"], cast["est_total"], cast["status"]), ([], 11.57, "ok"))
+
+    def test_the_default_cast_of_each_preset(self):
+        """At the default level, which prices the approver, and held to the default limit."""
+        for preset, expected in PRESET_CASTS.items():
+            with self.subTest(preset=preset):
+                cast = self.default(None, level="C", preset=preset)
+                casting.price(cast, 1, {})
+                shown = {
+                    stage: [(cast_mod.seat_label(seat), seat["est_cost"]) for seat in found["perspectives"]]
+                    for stage, found in cast["stages"].items()
+                }
+                self.assertEqual(shown, expected)
+        for preset, total, status in (
+            ("fast", 5.28, "ok"),
+            ("standard", 14.18, "ok"),
+            ("quality", 20.66, "infeasible"),
+        ):
+            with self.subTest(preset=preset, total=total):
+                cast = self.default(None, level="C", preset=preset)
+                self.assertEqual(casting.price(cast, 1, {}), total)
+                casting.set_ceiling(cast, *self.loaded.issue_budget())
+                self.assertEqual(cast["ceiling"], {"issue_usd": 21.0, "limit_usd": 14.7, "source": "default"})
+                casting.fit(cast, 1, {})
+                self.assertEqual(cast["status"], status)
+                if status == "ok":
+                    self.assertEqual((cast["cuts"], cast["est_total"]), ([], total))
 
     def test_each_unit_adds_an_implement_run(self):
-        for units, priced, est_total, mandatory in (
-            (1, 12.90, 12.90, None),
-            (3, 16.56, 13.61, None),
-            (4, 18.39, 15.44, 15.44),
+        for units, priced, est_total, mandatory, cuts in (
+            (1, 11.57, 11.57, None, 0),
+            (3, 15.23, 14.16, None, 2),
+            (4, 17.06, 14.11, None, 3),
+            (5, 18.89, 15.94, 15.94, 3),
         ):
             with self.subTest(units=units):
                 cast = self.default()
                 self.assertEqual(casting.price(cast, units, {}), priced)
                 self.fit(cast, units=units)
                 self.assertEqual((cast["est_total"], cast["mandatory_est"]), (est_total, mandatory))
-                self.assertEqual(self.cuts(cast), ORDINARY_CUTS if units > 1 else [])
+                self.assertEqual(self.cuts(cast), ORDINARY_CUTS[:cuts])
 
     def test_the_approver_is_priced_at_the_level_that_has_one(self):
-        self.assertEqual(casting.price(self.default(), 1, {}), 12.90)
+        self.assertEqual(casting.price(self.default(), 1, {}), 11.57)
         cast = self.default(level="C")
-        self.assertEqual(casting.price(cast, 1, {}), 13.00)
+        self.assertEqual(casting.price(cast, 1, {}), 11.67)
         self.assertEqual(cast_mod.approver_seat(cast)["est_cost"], cost_estimate.OTHER_RUN_USD)
 
     def test_protected_seats_are_never_downgraded(self):

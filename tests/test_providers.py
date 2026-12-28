@@ -1440,6 +1440,8 @@ class TestCodexAdapter(IsolatedCase):
                 self.assertIsNone(resolved.argument)
                 self.assertEqual((resolved.display, resolved.source), ("gpt-example-1", "cli-default"))
                 self.assertIn("lists no sol model", resolved.note)
+                high = self.provider.resolve_model({"family": "sol", "version": "latest", "effort": "high"})
+                self.assertEqual((high.argument, high.effort), (None, "high"))
         with self.assertRaises(base.ModelResolutionError):
             self.provider.resolve_model({"family": "luna"})
 

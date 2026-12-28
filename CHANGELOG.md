@@ -136,10 +136,10 @@ authors can find it.
   reviewer no cut removes; a plan may also bring in an optional `security` or
   `architecture` one. `start` estimates the task from your own past runs, or a
   built-in table until there are three, and holds it to 70% of the new
-  `budget.issue_usd` (USD, default 20, global only): over that, optional
-  reviewers go first, then some seats move to the light model. With the default
-  architect family that cuts an ordinary task: raise the key, or seat the
-  architect on `opus`, to keep every seat. A task still over, or one that has
+  `budget.issue_usd` (USD, default 21, global only): over that, optional
+  reviewers go first, then some seats move to the light model. With both CLIs
+  an ordinary task of the `standard` preset keeps every seat; one of `quality`
+  does not: raise the key to keep them. A task still over, or one that has
   spent the whole budget, is shown and never stopped. `start`, `status` and
   `accept` print the estimate and each cut, and a security review that was due
   and did not happen is named at both approvals. `cast.json` now changes after
@@ -230,17 +230,24 @@ authors can find it.
 
 ### Changed
 
-- **The presets' code reviewers follow a comparison of the current models**
-  (#506). A Codex code reviewer seat now takes the family `sol`, the newest
-  `gpt-<version>-sol` that `codex debug models` lists, instead of
-  `recommended-coding`; where none is listed it runs as `recommended-coding`,
-  as before. This seat therefore no longer follows the `model` in
-  `config.toml`: list `reviewers` with the family `recommended-coding` to keep
-  that. `quality`'s Claude general code reviewer is `opus` instead of `fable`.
-  The roles and the presets' design panels are unchanged, but under `fast` and
-  `standard` the design review's `correctness` seat is borrowed from the code
-  panel, so with both CLIs it runs on `sol` too. A Codex `family` may also be
-  another such word, as `astra`.
+- **The presets' models and efforts follow a comparison of the current models**
+  (#506). Every role and reviewer seat a preset puts on Codex now takes the
+  family `sol`, the newest `gpt-<version>-sol` that `codex debug models` lists,
+  instead of `recommended-coding`; where none is listed it runs as
+  `recommended-coding`, as before. It also takes an `effort`: `high` in
+  `standard` and `quality` and `medium` in `fast`, and for the lighter work,
+  the test and docs reviewers and the orchestrator, `medium` and `low`. These
+  seats therefore no longer follow the `model` and the reasoning effort in
+  `config.toml`: set the role, or list `reviewers`, with the family
+  `recommended-coding` and no `effort` to keep that. `quality`'s Claude general
+  code reviewer is `opus` instead of `fable`, and `fast` gains a test reviewer
+  where Codex is installed. No Claude seat gets an effort. A Codex `family` may
+  also be another such word, as `astra`.
+- **The cost estimate knows what the measured Codex models cost** (#506). A
+  Codex reviewer on `sol` or `astra` at an effort that was measured is charged its
+  share of the opus price instead of the whole claude price (`sol` at `low` is
+  charged as at `medium`), and `fable` is charged 2.3 times opus instead of
+  2.94. What a task has spent is counted as before.
 
 ### Fixed
 

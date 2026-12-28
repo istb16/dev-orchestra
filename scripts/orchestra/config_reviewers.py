@@ -80,6 +80,7 @@ def make_reviewer(
     paths: Optional[Sequence[str]] = None,
     high_risk_family: Optional[str] = None,
     relevance: Optional[str] = None,
+    effort: Optional[str] = None,
 ) -> Dict[str, Any]:
     reviewer: Dict[str, Any] = {"id": reviewer_id, "provider": provider}
     model: Dict[str, Any] = {}
@@ -88,6 +89,8 @@ def make_reviewer(
     model["version"] = version
     if model_id:
         model["id"] = model_id
+    if effort:
+        model["effort"] = effort
     reviewer["model"] = model
     # Each written only when it says something, so a panel with no
     # conditional reviewer stays byte-identical to the one the defaults describe.
