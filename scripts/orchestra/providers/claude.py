@@ -90,6 +90,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, cast
 from .. import activity
 from ..execution import ExecOutcome
 from .base import (
+    EFFORTS,
     MODE_IMPLEMENT,
     READ_ONLY_MODES,
     SESSION_ID_RE,
@@ -552,6 +553,7 @@ class ClaudeProvider(Provider):
     )
     fallback_updated = "2026-09-10"
     option_keys = ("args", "permission_mode", "output_format", "idle_timeout", "tools")
+    efforts = EFFORTS
     #: ``permission_mode`` can turn every prompt off (``bypassPermissions``),
     #: and the project file can come with the branch under review, so a write
     #: role takes it -- and raw arguments, which can spell the same -- only
@@ -942,6 +944,8 @@ class ClaudeProvider(Provider):
                 command.append(_PARTIAL_MESSAGES_FLAG)
         if resolved.argument:
             command += ["--model", resolved.argument]
+        if resolved.effort is not None:
+            command += ["--effort", resolved.effort]
         if writing_role(role):
             # Layer 2, pinned. ``run`` has refused every raw argument and
             # every option outside the allowlist; ``--tools`` takes several

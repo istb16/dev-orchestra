@@ -28,6 +28,9 @@ from ..workspace import redact
 # re-exported here, where adapters (user adapters included) import them.
 MODES = (MODE_PLAN, MODE_IMPLEMENT, MODE_REVIEW)
 
+#: The effort levels every model of both Codex and Claude takes (``Provider.efforts``).
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
 #: What ``Provider.read_only_enforcement`` may report. ``verified``: the CLI
 #: itself stops writes and external side effects. ``partial``: it stops
 #: filesystem writes, and external side effects were not examined.
@@ -231,6 +234,7 @@ class ResolvedModel:
         display: str,
         source: str,
         note: str = "",
+        effort: Optional[str] = None,
     ) -> None:
         self.provider = provider
         self.family = family
@@ -240,9 +244,11 @@ class ResolvedModel:
         self.display = display
         self.source = source
         self.note = note
+        # None => pass no effort and let the CLI choose.
+        self.effort = effort
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        found = {
             "provider": self.provider,
             "family": self.family,
             "version_policy": self.version_policy,
@@ -251,6 +257,9 @@ class ResolvedModel:
             "source": self.source,
             "note": self.note,
         }
+        if self.effort is not None:
+            found["effort"] = self.effort
+        return found
 
 
 class ModelResolutionError(RuntimeError):
@@ -840,20 +849,53 @@ class Provider:
     def _discover_models(self) -> List[ModelCandidate]:
         return list(self.fallback_models)
 
+    #: The levels a model block's ``effort`` may name on this adapter, whatever
+    #: the model; the adapter's :meth:`build_command` passes
+    #: ``resolved.effort`` on. Empty: it takes none. Static: read by
+    #: validation, which starts no CLI.
+    efforts: Sequence[str] = ()
+
+    def effort_problem(self, effort: Any) -> Optional[str]:
+        """Why a model block may not set ``effort`` here, or None; None (unset) is always fine."""
+        if effort is None or (isinstance(effort, str) and effort in self.efforts):
+            return None
+        if not self.efforts:
+            return "effort %r cannot be set: the %s provider takes none" % (effort, self.name)
+        return "effort %r is not a level the %s provider takes (known: %s)" % (
+            effort,
+            self.name,
+            ", ".join(self.efforts),
+        )
+
     def resolve_model(self, spec: Optional[Dict[str, Any]]) -> ResolvedModel:
         spec = spec or {}
         family = str(spec.get("family") or "").strip()
         policy = str(spec.get("version") or "latest")
         pinned = spec.get("id")
+        effort = spec.get("effort")
+        problem = self.effort_problem(effort)
+        if problem:
+            raise ModelResolutionError("%s: model.%s" % (self.name, problem))
         if policy == "pinned":
             if not pinned:
                 raise ModelResolutionError(
                     "%s: version policy is 'pinned' but no model id is set" % self.name
                 )
             return ResolvedModel(
-                self.name, family or str(pinned), policy, str(pinned), str(pinned), "config-pinned"
+                self.name,
+                family or str(pinned),
+                policy,
+                str(pinned),
+                str(pinned),
+                "config-pinned",
+                effort=effort,
             )
-        return self.resolve_latest(family)
+        resolved = self.resolve_latest(family)
+        if effort is not None:
+            # A copy: the adapter may hand the same object to every caller.
+            resolved = copy.copy(resolved)
+            resolved.effort = effort
+        return resolved
 
     def resolve_latest(self, family: str) -> ResolvedModel:
         if getattr(self, "_resolve_latest", None) is not None:
@@ -1405,8 +1447,9 @@ class Provider:
         config in ``cwd`` (absent when there is no ``cwd``).
 
         The model is always the placeholder, whatever a run resolves: it does
-        not change the sandbox. The clearance a writing role needs is bound
-        to this spec's hash.
+        not change the sandbox. Nor does the effort, which is left out, so a
+        clearance covers a run at any effort. The clearance a writing role
+        needs is bound to this spec's hash.
         """
         row = roles.role(role)
         where = cwd or push_guard.CWD_PLACEHOLDER

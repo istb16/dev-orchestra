@@ -84,6 +84,7 @@ _ALLOWED = {
     ("config_validation.py", "validate", ".presets"),
     ("config_validation.py", "validate", ".providers"),
     ("config_validation.py", "_validate_role_options", ".providers"),
+    ("config_validation.py", "_validate_effort", ".providers"),
     ("config.py", "idle_timeout", ".providers"),
     # Initialisation order: the registry runs the user adapters.
     ("presets.py", "user_fit", ".providers"),

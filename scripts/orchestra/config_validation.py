@@ -321,7 +321,7 @@ def _key_schema() -> Dict[str, Any]:
     def shape(value: Any) -> Any:
         return {key: shape(item) for key, item in value.items()} if isinstance(value, dict) else None
 
-    model = {"family": None, "version": None, "id": None}
+    model = {"family": None, "version": None, "id": None, "effort": None}
     role = {"provider": None, "model": model, "options": _FREE, "model_tiers": _FREE}
     # when is a leaf: its keys are validate's to refuse. high_risk_model is a
     # model block; the provider and options validate refuses in it are known
@@ -936,7 +936,7 @@ def _validate_reviewer_entry(
         problems.append("%s: role must be a non-empty string" % label)
     problems.extend("%s: %s" % (label, msg) for msg in _validate_role(reviewer, providers))
     if "high_risk_model" in reviewer:
-        found = _validate_high_risk_model(reviewer["high_risk_model"])
+        found = _validate_high_risk_model(reviewer["high_risk_model"], reviewer.get("provider"), providers)
         problems.extend("%s: %s" % (label, msg) for msg in found)
     problems.extend(_validate_relevance(reviewer, when_prefix))
     problems.extend(_instruction_problems(reviewer.get("instructions"), "%s: instructions" % label))
@@ -951,12 +951,12 @@ def _validate_reviewer_entry(
     return problems
 
 
-def _validate_high_risk_model(model: Any) -> List[str]:
+def _validate_high_risk_model(model: Any, provider: Any, providers: List[str]) -> List[str]:
     """A seat's ``high_risk_model``: a model block, as ``model`` is, and nothing else.
 
     The provider never changes on a high-risk round and the options stay the
     seat's, so a ``provider`` or ``options`` inside it is refused rather than
-    ignored.
+    ignored. ``provider`` is the seat's own.
     """
     if not isinstance(model, dict):
         return ["high_risk_model must be a mapping with 'family' and 'version'"]
@@ -965,7 +965,7 @@ def _validate_high_risk_model(model: Any) -> List[str]:
         for key in ("provider", "options")
         if key in model
     ]
-    problems.extend("high_risk_" + message for message in _validate_model(model))
+    problems.extend("high_risk_" + message for message in _validate_model(model, provider, providers))
     return problems
 
 
@@ -1225,12 +1225,12 @@ def _validate_role(spec: Dict[str, Any], providers: List[str]) -> List[str]:
     if not isinstance(model, dict):
         problems.append("model must be a mapping with 'family' and 'version'")
         return problems
-    problems.extend(_validate_model(model))
+    problems.extend(_validate_model(model, provider, providers))
     return problems
 
 
-def _validate_model(model: Dict[str, Any]) -> List[str]:
-    """A model block's family and version; each message starts ``model``."""
+def _validate_model(model: Dict[str, Any], provider: Any, providers: List[str]) -> List[str]:
+    """A model block's family, version and effort; each message starts ``model``."""
     problems: List[str] = []
     family = model.get("family")
     if family is not None and (not isinstance(family, str) or not family.strip()):
@@ -1240,7 +1240,24 @@ def _validate_model(model: Dict[str, Any]) -> List[str]:
         problems.append("model.version must be 'latest' or 'pinned' (got %r)" % (version,))
     if version == "pinned" and not model.get("id"):
         problems.append("model.version is 'pinned' but model.id is missing")
+    problems.extend(_validate_effort(model.get("effort"), provider, providers))
     return problems
+
+
+def _validate_effort(effort: Any, provider: Any, providers: List[str]) -> List[str]:
+    """A model block's ``effort``, against the levels its provider's adapter declares; starts no CLI."""
+    if effort is None:
+        return []
+    if not isinstance(provider, str) or provider not in providers:
+        return [] if isinstance(effort, str) else ["model.effort must be a string (got %r)" % (effort,)]
+    # lazy: the provider registry; see the note at the top of this module
+    from .providers import get_provider
+
+    try:
+        problem = get_provider(provider).effort_problem(effort)
+    except Exception as exc:  # a broken adapter must not hide the rest of the report
+        return ["model.effort could not be validated: %s" % exc]
+    return ["model.%s" % problem] if problem else []
 
 
 def _validate_role_options(spec: Dict[str, Any], provider: Any, providers: List[str]) -> List[str]:

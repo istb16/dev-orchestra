@@ -308,6 +308,25 @@ class TestCuts(CastingCase):
         self.assertEqual(self.family(cast, "review", "callers"), "sonnet")
         return cast
 
+    def test_the_hosts_model_keeps_the_seats_effort_and_the_light_cut_drops_it(self):
+        chosen = {
+            "action": casting.MODEL,
+            "stage": "review",
+            "perspective": "callers",
+            "provider": "claude",
+            "family": "fable",
+        }
+        for effort in ({}, {"effort": "high"}):
+            with self.subTest(**effort):
+                cast = self.default()
+                self.seat(cast, "review", "callers").update(provider="claude", model=dict(OPUS, **effort))
+                light = copy.deepcopy(cast)
+                self.fit(light, issue_usd=0.01)
+                self.assertEqual(self.seat(light, "review", "callers")["model"], {"family": "sonnet"})
+                cast["host"] = [chosen]
+                casting.apply_host(cast, ())
+                self.assertEqual(self.seat(cast, "review", "callers")["model"], dict(effort, family="fable"))
+
     def test_restore_undoes_the_light_cut(self):
         cast = self.cut_to_the_light_model()
         # Made of the seat after the cut: it stays.

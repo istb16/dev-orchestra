@@ -32,6 +32,7 @@ from orchestra import (
     handoffs,
     home_state,
     interventions,
+    optimization,
     pipeline,
     records,
     stages_build,
@@ -646,6 +647,14 @@ class TestFallbacks(CastCase):
         for entry in self.seats(found, "design")[0]["fallback"]:
             self.assertEqual(set(entry), {"provider", "model", "from"})
 
+    def test_a_fallback_takes_the_effort_of_the_seat_it_was_picked_from(self):
+        model = {"family": "m", "effort": "high"}
+        panel = [dict(reviewer("m", "mock"), model=model), reviewer("o", "other")]
+        found = self.resolve(self.configure(**panels(panel, panel)), FakeProbe(installed=("mock", "other")))
+        seat = self.seats(found, "review")[0]
+        self.assertEqual((seat["provider"], seat["model"]), ("other", None))
+        self.assertEqual([entry["model"] for entry in seat["fallback"]], [model])
+
     def test_the_allowlist_limits_them(self):
         loaded = self.two_vendors(providers={"fallback_allow": ["mock"]})
         self.assertEqual(cast_mod.fallback_allow(loaded), ["mock"])
@@ -1100,6 +1109,23 @@ class TestWriting(LoadCase):
                 "fallback": [],
             },
         )
+
+
+class TestLabels(unittest.TestCase):
+    def test_the_effort_follows_the_model(self):
+        for model, label, note in (
+            (None, "codex/default", "default"),
+            ({"family": "astra"}, "codex/astra", "astra"),
+            ({"family": "astra", "effort": None}, "codex/astra", "astra"),
+            ({"family": "astra", "effort": "medium"}, "codex/astra medium", "astra medium"),
+            ({"version": "pinned", "id": "m-1", "effort": "low"}, "codex/m-1 low", "m-1 low"),
+        ):
+            with self.subTest(model=model):
+                seat = {"provider": "codex", "model": model}
+                self.assertEqual(cast_mod.seat_label(seat), label)
+                named = dict(seat, name="correctness")
+                self.assertEqual(cast_mod.seat_label(named), label + " (correctness)")
+                self.assertEqual(optimization.model_label(model), note)
 
 
 class CutOff(Exception):

@@ -845,6 +845,25 @@ class TestTheSeat(DelegateCase):
             (run,) = [line for line in self.traced() if line.get("role") == "approver"]
             self.assertEqual(run["provider"], "mock")
 
+    def test_another_effort_is_not_another_model(self):
+        small = {"family": "mock-small"}
+        rows = ("design_reviewer", "questioner", "implementer", "code_reviewer", "fixer", "fix_checker")
+        architect = {"provider": "mock", "model": dict(small, effort="high")}
+        with mock.patch.object(MockProvider, "efforts", ("low", "high")):
+            for other in (small, dict(small, effort=None), dict(small, effort="low")):
+                with self.subTest(reviewer=other):
+                    every: Dict[str, Any] = {row: {"provider": "mock", "model": other} for row in rows}
+                    self.configure({**every, "architect": architect})
+                    seat = self.restarted()
+                    self.assertEqual((seat["model"], seat["same_as_architect"]), (architect["model"], True))
+            with self.subTest(reviewer="another model"):
+                large = {"family": "mock-large", "effort": "high"}
+                self.configure(
+                    {**every, "architect": architect, "design_reviewer": {"provider": "mock", "model": large}}
+                )
+                seat = self.restarted()
+                self.assertEqual((seat["model"], seat["same_as_architect"]), (large, False))
+
     def workspace_seat(self) -> Dict[str, Any]:
         return cast_mod.approver_seat(cast_mod.load(self.workspace(), self.store))
 

@@ -212,6 +212,21 @@ authors can find it.
   now keeps `ran`, `{model, effort}`, as Claude or Codex reported it, beside
   the configured `model`. `report metrics` lists the runs, median cost and
   median time per stage, model and effort (`ran_on` in `--json`).
+- **A model block may set `effort`, for Codex and Claude** (#487). Beside
+  `family`, `version` and `id`, `effort` takes `low`, `medium`, `high`,
+  `xhigh` or `max` and is passed to the CLI in reading, writing and resumed
+  runs; it works wherever a model block does, `high_risk_model` included.
+  Without it nothing changes. Any other level, and any effort on a provider
+  that takes none, is refused when the config is read. `start`, `status` and
+  `cast` show it after the model, and `cast set --model` keeps it. A project
+  file that moves a role to another provider does not inherit the global
+  `effort`.
+- **User adapters**: an adapter that takes an `effort` (#487) lists its levels
+  in `Provider.efforts` and passes `ResolvedModel.effort` (None when unset) on
+  in `build_command`; an adapter that lists levels but ignores it runs at its
+  CLI's default, with no warning. `efforts` is empty by default: then
+  `effort_problem`, which checks a level, refuses every `effort`, when the
+  config is read and in `resolve_model`. An adapter that takes none needs no change.
 
 ### Changed
 
