@@ -20,6 +20,7 @@ from orchestra import config as config_mod
 from orchestra.review_common import PERSPECTIVES as CATALOG
 
 OPUS = {"family": "opus", "version": "latest"}
+FABLE = {"family": "fable", "version": "latest"}
 
 #: The three cuts an ordinary cast takes when its ceiling asks for them, with what each saves.
 ORDINARY_CUTS = [
@@ -47,8 +48,8 @@ PRESET_CASTS: Dict[str, Dict[str, List[Tuple[str, float]]]] = {
         "fix_check": [("claude/sonnet", 0.26)],
     },
     "standard": {
-        "questions": [("claude/fable", 1.90)],
-        "design": [("claude/fable", 2.55)],
+        "questions": [("claude/opus", 0.83)],
+        "design": [("claude/opus", 1.11)],
         "design_review": [
             ("codex/sol high (correctness)", 0.35),
             ("claude/sonnet (architecture)", 0.40),
@@ -102,7 +103,7 @@ class CastingCase(CastCase):
     def default(
         self, architect: Optional[Dict[str, str]] = OPUS, level: str = "B", preset: str = "standard"
     ) -> Dict[str, Any]:
-        """The default configuration's cast, its architect on ``architect`` (None: the default, fable).
+        """The default configuration's cast, its architect on ``architect`` (None: the preset's own).
 
         Under ``gates.level: B`` unless ``level`` says otherwise: C adds the approver's run to the price.
         """
@@ -181,14 +182,14 @@ class TestCuts(CastingCase):
         self.assertEqual(cost_estimate.cents(before - saved), cast["est_total"])
 
     def test_cutting_stops_once_it_fits(self):
-        cast = self.default(None)
+        cast = self.default(FABLE)
         cast["ceiling"] = {"issue_usd": 20.0, "limit_usd": 13.68, "source": "default"}
         casting.fit(cast, 1, {})
         self.assertEqual(self.cuts(cast), ORDINARY_CUTS[:1])
         self.assertEqual((cast["status"], cast["est_total"]), ("ok", 13.68))
 
     def test_mandatory_over_the_limit_is_infeasible(self):
-        cast = self.default(None)
+        cast = self.default(FABLE)
         stages = list(cast["stages"])
         self.fit(cast, issue_usd=5.0)
         self.assertEqual((cast["status"], cast["mandatory_est"]), ("infeasible", 11.13))
@@ -209,7 +210,7 @@ class TestCuts(CastingCase):
             ("nothing would", 5.0, "infeasible", 11.13),
         ):
             with self.subTest(case=case):
-                cast = self.default(None)
+                cast = self.default(FABLE)
                 limit = casting.limit_of(issue_usd)
                 cast["ceiling"] = {"issue_usd": issue_usd, "limit_usd": limit, "source": "default"}
                 casting.fit(cast, 1, {}, only="design_review")
@@ -235,7 +236,7 @@ class TestCuts(CastingCase):
         self.assertEqual(order[: len(defaults)], defaults)
 
     def test_the_ordinary_default_cast(self):
-        cast = self.default(None)
+        cast = self.default(FABLE)
         # The casting judge is priced at both points, $0.10 each.
         self.assertEqual(casting.price(cast, 1, {}), 14.08)
         judge = cast_mod.judge_seat(cast)
@@ -265,7 +266,7 @@ class TestCuts(CastingCase):
                 self.assertEqual(shown, expected)
         for preset, total, status in (
             ("fast", 5.28, "ok"),
-            ("standard", 14.18, "ok"),
+            ("standard", 11.67, "ok"),
             ("quality", 20.66, "infeasible"),
         ):
             with self.subTest(preset=preset, total=total):

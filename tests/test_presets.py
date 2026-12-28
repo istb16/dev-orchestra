@@ -147,7 +147,7 @@ MATRIX_ENVIRONMENTS = {**ENVIRONMENTS, "agy": ["agy"]}
 #: implementer, review_fixer.
 ROLE_FAMILIES = {
     "quality": ("opus", "fable", "fable", "fable"),
-    "standard": ("sonnet", "fable", "opus", "opus"),
+    "standard": ("sonnet", "opus", "opus", "opus"),
     "fast": ("sonnet", "opus", "sonnet", "sonnet"),
 }
 

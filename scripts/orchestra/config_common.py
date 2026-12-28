@@ -547,7 +547,7 @@ def default_config() -> Dict[str, Any]:
         },
         "architect": {
             "provider": "claude",
-            "model": {"family": "fable", "version": "latest"},
+            "model": {"family": "opus", "version": "latest"},
         },
         "implementer": {
             "provider": "claude",

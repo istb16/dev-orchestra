@@ -239,8 +239,9 @@ authors can find it.
   the test and docs reviewers and the orchestrator, `medium` and `low`. These
   seats therefore no longer follow the `model` and the reasoning effort in
   `config.toml`: set the role, or list `reviewers`, with the family
-  `recommended-coding` and no `effort` to keep that. `quality`'s Claude general
-  code reviewer is `opus` instead of `fable`, and `fast` gains a test reviewer
+  `recommended-coding` and no `effort` to keep that. `standard`'s architect,
+  which also asks the questions, and `quality`'s Claude general code reviewer
+  are `opus` instead of `fable`, and `fast` gains a test reviewer
   where Codex is installed. No Claude seat gets an effort. A Codex `family` may
   also be another such word, as `astra`.
 - **The cost estimate knows what the measured Codex models cost** (#506). A

@@ -44,7 +44,7 @@ class TestDefaults(IsolatedCase):
         self.assertFalse(loaded.exists)
         self.assertTrue(loaded.used_defaults)
         self.assertEqual(loaded.role("orchestrator")["model"]["family"], "sonnet")
-        self.assertEqual(loaded.role("architect")["model"]["family"], "fable")
+        self.assertEqual(loaded.role("architect")["model"]["family"], "opus")
         self.assertEqual(loaded.role("implementer")["model"]["family"], "opus")
         self.assertEqual(loaded.role("review_fixer")["model"]["family"], "opus")
         self.assertEqual(len(loaded.reviewers()), 4)
