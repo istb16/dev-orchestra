@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # By event too: a merge must not cancel the run started by hand before a release.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -55,7 +56,7 @@ jobs:
         run: pyright
 
   test:
-    name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }}, ${{ matrix.shard }}/${{ matrix.os == 'windows-latest' && 3 || 2 }})
     runs-on: ${{ matrix.os }}
     # The runner gives up on a hung class after 600s; this is the backstop. It
     # also covers a hang that starts late in a shard.
@@ -63,9 +64,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # In three steps (CONTRIBUTING.md): a pull request runs the newest Python on
+        # Ubuntu, a push to main adds the oldest Python and Windows, and a run started by
+        # hand, as before a release, adds macOS, whose runners are the scarcest.
+        os: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]'
+          || github.event_name == 'push' && '["ubuntu-latest", "windows-latest"]'
+          || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
         # The oldest and the newest supported; the ones between seldom break alone.
-        python-version: ["3.11", "3.14"]
+        python-version: ${{ fromJSON(github.event_name == 'pull_request' && '["3.14"]' || '["3.11", "3.14"]') }}
         # Each (OS, Python) runs the whole suite split into parts, one job per
         # part: Windows, the slowest, in 3, macOS and Ubuntu in 2. The split
         # comes from tests/timings.json and is the same on every OS.
@@ -73,14 +80,8 @@ jobs:
         exclude:
           - { os: ubuntu-latest, shard: 3 }
           - { os: macos-latest, shard: 3 }
-          # macOS runners are the scarcest: its newest-Python parts waited for a
-          # runner, so macOS runs the oldest supported Python only.
+          # macOS runs the oldest supported Python only.
           - { os: macos-latest, python-version: "3.14" }
-        # Adds `shards` to every job of that OS.
-        include:
-          - { os: ubuntu-latest, shards: 2 }
-          - { os: macos-latest, shards: 2 }
-          - { os: windows-latest, shards: 3 }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -102,16 +103,11 @@ jobs:
         # `orchestrator`, so that holds whatever the runner image has installed.
         # The runner is the same discover, one test class per worker process,
         # and checks that the parts together cover every test once.
-        # On a pull request, Windows and macOS leave out the classes whose
-        # result does not depend on the OS (PORTABLE_CLASSES in the runner);
-        # Ubuntu runs every class, and a push to main runs every class everywhere.
-        run: >-
-          python tests/run_parallel.py -v --shard ${{ matrix.shard }}/${{ matrix.shards }}
-          ${{ github.event_name == 'pull_request' && runner.os != 'Linux' && '--skip-portable' || '' }}
+        run: python tests/run_parallel.py -v --shard ${{ matrix.shard }}/${{ matrix.os == 'windows-latest' && 3 || 2 }}
 
   tests:
     # One check name for branch protection, green only when every part of
-    # every (OS, Python) passed. The parts' own names say which one failed.
+    # every (OS, Python) the event runs passed. The parts' own names say which one failed.
     name: Tests
     needs: test
     if: always()
