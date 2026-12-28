@@ -1532,6 +1532,28 @@ def _delegate_result(
     return EXIT_OK
 
 
+def _delegated_already(ctx: Context, entry: Mapping[str, Any]) -> int:
+    """``design delegate`` over the delegated approval ``entry``, which is in force: exit 0."""
+    digest = str(entry.get("sha256"))
+    if ctx.as_json:
+        emit_json(
+            {
+                "workflow": ctx.workspace.workflow,
+                "plan_sha256": digest,
+                "delegated": True,
+                "conditions": entry.get("conditions"),
+                "answer": entry.get("answer"),
+                "approver": entry.get("approver"),
+                "usage": {},
+            }
+        )
+        return EXIT_OK
+    plan = ctx.workspace.relative(ctx.workspace.plan_path)
+    out("the approver already approved %s (sha256 %s)" % (plan, digest[:12]))
+    out(plain(approval_mod.answer_line(entry.get("answer"))))
+    return EXIT_OK
+
+
 def _approver_of(seat: Mapping[str, Any], run: stage_runner.JudgeRun) -> Dict[str, Any]:
     model = seat.get("model")
     return {
@@ -1553,7 +1575,8 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
 
     The rules come first (``delegation.bar``); when one fails nothing is
     launched and nothing charged. The attempt is written before the launch,
-    so a run that was killed is not made again. The digests and the rules are
+    so a run that was killed is not made again. Over a delegated approval
+    already in force it says so and exits 0: no run, no new record. The digests and the rules are
     computed again under the state lock, in ``approval.record``'s
     ``still_so``: what raises there leaves neither a pin nor a record.
     """
@@ -1570,12 +1593,24 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
     def to_human(
         rows: Sequence[delegation.Condition], run: Optional[stage_runner.JudgeRun] = None, **fields: Any
     ) -> int:
-        _note_delegation(ctx, digest, conditions=[row._asdict() for row in rows], **fields)
+        noted = [row._asdict() for row in rows]
+        _note_delegation(ctx, digest, conditions=noted, **fields)
+        # A plan that moved meanwhile: the human is asked about the one there is now.
+        now = approval_mod.read_plan(workspace)[1]
+        if now and now != digest:
+            if not approval_mod.attempt_of(workspace.read_state(), now).get("launched"):
+                _note_delegation(ctx, now, conditions=noted)
         return _delegate_result(ctx, digest, rows, seat, run)
 
     if stage_gate.implement_recorded(state):
         why = "code was already written under this workflow's plan: only a human approves it from here"
         return to_human([delegation.Condition("implement", False, why)])
+
+    entry = state.get(approval_mod.STAGE)
+    if isinstance(entry, dict) and approval_mod.delegated(entry):
+        asking, level = questions_mod.asking(loaded), loaded.gate_level()
+        if approval_mod.current(workspace, True, asking, state, level=level)["state"] == "approved":
+            return _delegated_already(ctx, entry)
 
     def ran_before() -> int:
         # The first answer stands as it was recorded.

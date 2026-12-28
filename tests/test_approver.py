@@ -619,9 +619,21 @@ class TestLeftToTheHuman(DelegateCase):
                 with self.during_the_run(change):
                     failed = self.left()
                 self.assertIn(name, failed["inputs"])
+                if name == "the plan":
+                    (entry,) = ws.read_json(self.workspace().next_path)["allowed"]
+                    self.assertIn(name, json.dumps(entry["failed"]))
+                    self.assertIn(name, self.drive_detail())
                 self.assertEqual(len(self.mirrored("design_approve")), 0)
                 ws.write_text(self.path_of_request(), kept)
                 self.git("checkout", "--", ".")
+
+    def drive_detail(self) -> str:
+        """What ``drive`` says of an exit 5 of ``design delegate`` that just ran."""
+        ctx = self.context()
+        driver = drive.Driver(ctx, drive.paths_of(self.store, ctx.workspace.workflow), {})
+        ended = driver._delegated(approval.EXIT_APPROVAL_REQUIRED)
+        assert ended is not None
+        return ended.detail
 
     def path_of_request(self) -> str:
         return stage_gate.request_path(self.workspace())
@@ -754,6 +766,48 @@ class TestNextAndDrive(DelegateCase):
         self.edits("implementer", files={"src/app.py": "print('changed')\n"})
         self.drive()
         self.assertEqual((len(self.of("implementer")), self.asked()), (1, 1))
+
+    def killed_after_the_record(self, detached: bool) -> None:
+        """``design delegate`` killed between ``approval.record`` and its conclusion: one announcement,
+        then ``implement``; nothing is run or charged twice."""
+        self.designed(PLAN)
+        proposing = ws.read_json(self.workspace().next_path)
+        killed = mock.patch.object(stages_design, "mirror_approval", side_effect=KeyboardInterrupt)
+        with killed, contextlib.suppress(KeyboardInterrupt):
+            run_cli("design", "delegate")
+        # A killed process leaves ``next.json`` as it was; a detached start had left it empty.
+        left = dict(proposing, allowed=[]) if detached else proposing
+        ws.write_json(self.workspace().next_path, left)
+        entry = self.state()[approval.STAGE]
+        code, said = self.drive()
+        self.assertEqual(code, 13, said)
+        self.assertIn(REASON, said)
+        if detached:
+            self.assertIn("proposes nothing", self.drive()[1])
+            self.ok("design", "delegate")
+            self.assertEqual(self.proposed(), ["implement"])
+        self.edits("implementer", files={"src/app.py": "print('changed')\n"})
+        said = self.drive()[1]
+        self.assertNotIn(REASON, said)
+        self.assertEqual(len(self.of("implementer")), 1, said)
+        self.assertEqual(self.state()[approval.STAGE], entry)
+        self.assertEqual((self.asked(), self.charged()), (1, 1))
+
+    def test_killed_after_the_record_in_the_foreground(self):
+        self.killed_after_the_record(detached=False)
+
+    def test_killed_after_the_record_detached(self):
+        self.killed_after_the_record(detached=True)
+
+    def test_an_approval_that_is_not_the_approvers(self):
+        self.designed(PLAN)
+        self.ok("design", "approve", "--note", NOTE)
+        ctx = self.context()
+        driver = drive.Driver(ctx, drive.paths_of(self.store, ctx.workspace.workflow), {})
+        ended = driver._delegated(0)
+        assert ended is not None
+        self.assertEqual((ended.exit, driver.announcing), (13, ""))
+        self.assertIn("not the approver's", ended.detail)
 
 
 class TestTheSeat(DelegateCase):

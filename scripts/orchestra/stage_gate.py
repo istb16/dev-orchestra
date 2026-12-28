@@ -774,7 +774,9 @@ def _design_delegate(
 
     Over an implementer's run or its re-check the handler answers, with exit
     5: the human alone approves a plan code was written under, and a refusal
-    here would leave ``next.json`` as it is.
+    here would leave ``next.json`` as it is. Over a delegated approval in
+    force with no code written it answers too, with exit 0 and no run: a
+    ``design delegate`` killed after it recorded left ``next.json`` behind.
     """
     level = loaded.gate_level()
     if level != approval_mod.DELEGATING_LEVEL:
@@ -788,6 +790,8 @@ def _design_delegate(
         return Refusal(EXIT_REFUSED, "no plan to approve: run `design` first")
     recheck = stop_kinds.read_recheck(state)
     if design.approval.get("state") == "approved" and not (recheck is not None and recheck.holds):
+        if approval_mod.delegated(state.get(approval_mod.STAGE)) and not implement_recorded(state):
+            return None
         return Refusal(EXIT_REFUSED, "this plan is already approved")
     if implement_recorded(state):
         return None

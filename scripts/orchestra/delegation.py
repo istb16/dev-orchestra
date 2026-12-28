@@ -216,16 +216,20 @@ def prose_words(
     known: Optional[Sequence[str]],
     found_patterns: Sequence[str],
     protected_set: changeset.Protected,
+    root: str,
 ) -> FrozenSet[str]:
     """The words under Files to Modify that are explanation: a function's name in backticks, or the
     first word of a sentence.
 
     One is a plain name (:data:`_NAME_RE`) with no file extension that names
     nothing in the repository; ``module.function`` is one too, unless the
-    list matches it. A name that could be a new file still counts as one:
-    ``Dockerfile`` and its like, and a name the never-delegable list or a
-    unit names. A call is judged by its name, without the brackets. For the
-    bar alone; the approved set keeps them all (``diffcheck``).
+    list matches it. A name that could be a file still counts as one:
+    ``Dockerfile`` and its like (``Dockerfile.prod`` too), a secret's name,
+    one that exists at ``root`` (ignored files included), and a name a unit
+    lists. So does one that opens a list item at column 0, is no call, and
+    has a dot or is on the never-delegable list. A call is judged by its
+    name, without the brackets. For the bar alone; the approved set keeps
+    them all (``diffcheck``).
     """
     if known is None:
         return frozenset()
@@ -233,6 +237,7 @@ def prose_words(
     named = {units_mod.normalise(entry) for unit in casting.units_of(plan) for entry in unit.files}
     plain = review_plan.files_entries(review_plan.BACKTICK_RE.sub(" ", plan))
     paths = ["/" + path for path in known]
+    openers = frozenset(review_plan.files_entries(plan, top=True))
     extensions = _FILE_EXTENSIONS | {posixpath.splitext(path)[1][1:].casefold() for path in known}
 
     def is_prose(word: str) -> bool:
@@ -243,9 +248,16 @@ def prose_words(
         _, dot, suffix = name.rpartition(".")
         if dot and (suffix.casefold() in extensions or match([name], found_patterns, protected_set)):
             return False
-        if word in named or name in named or name.casefold() in exact or _BARE_FILE_RE.match(name):
+        if word in named or name in named or name.casefold() in exact:
             return False
-        if protected_set.reason(name):
+        if _BARE_FILE_RE.match(name.split(".", 1)[0]):
+            return False
+        if protected.is_secret(name) or protected_set.reason(name):
+            return False
+        if os.path.lexists(os.path.join(root, name)):
+            return False
+        opens = word in openers and not word.endswith("()")
+        if opens and (dot or match([name], found_patterns, protected_set)):
             return False
         return not any(path.endswith("/" + name) or "/" + name + "/" in path for path in paths)
 
@@ -467,7 +479,7 @@ def _paths(given: Inputs) -> str:
     found_patterns = patterns(loaded)
     known = units_mod.known_files(workspace.root)
     approved_set = diffcheck.approved_set(given.plan, known)
-    prose = prose_words(given.plan, known, found_patterns, protected_set)
+    prose = prose_words(given.plan, known, found_patterns, protected_set, workspace.root)
     planned = match(plan_files(given.plan, approved_set, prose), found_patterns, protected_set)
     if planned:
         return "the plan changes %s, which only a human may approve (%s)" % planned[0]

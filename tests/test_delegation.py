@@ -225,7 +225,7 @@ class TestProseWords(DelegationCase):
     def prose(self, plan: str, known: Any = KNOWN) -> FrozenSet[str]:
         loaded = self.loaded()
         found = protected.ProtectedSet.build(self.workspace, loaded)
-        return delegation.prose_words(plan, known, delegation.patterns(loaded), found)
+        return delegation.prose_words(plan, known, delegation.patterns(loaded), found, self.project)
 
     def judged(self, plan: str) -> Tuple[List[str], str]:
         """The never-delegable files of ``plan`` and the problem of its list, as condition 4 asks."""
@@ -279,6 +279,32 @@ class TestProseWords(DelegationCase):
                 if said:
                     self.assertIn(said, problem)
 
+    def test_a_plain_name_that_is_a_file(self) -> None:
+        """A secret's name, a bare file's with a suffix, one on disk, and what opens an item at column 0."""
+        self.write(".gitignore", "local_token\n")
+        self.write("local_token", "x\n")
+        for tail in (
+            "  - `id_rsa`",
+            "  - `id_ed25519`",
+            "  - `credentials`",
+            "  - `Dockerfile.prod`",
+            "  - `Procfile.dev`",
+            "  - `local_token`",
+            "- `flake.nix`",
+            "- flake.nix: the inputs",
+            "- deploy",
+            "1. deploy",
+            "- `pre_push_hook`",
+            "- secrets: x",
+        ):
+            with self.subTest(tail=tail):
+                self.assertNotEqual(self.judged(plan_with("src/app.py", tail=tail)), ([], ""))
+
+    def test_a_call_or_an_indented_word_stays_a_word(self) -> None:
+        for tail in ("- `approve()`", "- approve() returns early", "  - deploy", "  - `flake.check`"):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.judged(plan_with("src/app.py", tail=tail)), ([], ""))
+
     def test_a_file_with_a_suffix_is_no_word(self) -> None:
         """A line reference or an anchor hides no file, nor a separate entry of the same file."""
         for word, name in (
@@ -319,7 +345,7 @@ class TestProseWords(DelegationCase):
         self.assertEqual(self.prose(plan_with("src/app.py", tail="- `runner`")), {"runner"})
 
     def test_a_list_of_words_alone_names_no_file(self) -> None:
-        self.assertIn("lists no file", self.judged(plan_with("load_config"))[1])
+        self.assertIn("lists no file", self.judged(plan_with("load_limits"))[1])
 
     def test_nothing_is_skipped_when_git_lists_nothing(self) -> None:
         self.assertEqual(self.prose(plan_with("src/app.py", "load_config"), None), frozenset())

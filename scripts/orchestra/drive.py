@@ -784,12 +784,13 @@ class Driver:
                 seq = current.get("seq") if current is not None and ws.is_int(current.get("seq")) else None
                 if last_seq is not None and seq == last_seq:
                     return self._end(stop(EXIT_HOST_STEP, "next.json did not move after the last step"), seq)
-                picked = choose(current, self.infra, self.units)
-                if isinstance(picked, Stop):
-                    return self._end(picked, seq)
+                # Before the pick: a step killed after it approved may leave nothing proposed.
                 untold = self._unannounced()
                 if untold is not None:
                     return self._end(untold, seq)
+                picked = choose(current, self.infra, self.units)
+                if isinstance(picked, Stop):
+                    return self._end(picked, seq)
                 if self.step >= STEP_CAP:
                     return self._end(stop(EXIT_HOST_STEP, "the %d-step cap was reached" % STEP_CAP), seq)
                 self.step += 1
@@ -827,10 +828,14 @@ class Driver:
 
     def _delegated(self, code: Optional[int]) -> Optional[Stop]:
         """The stop after ``design delegate``: an approval the human is told of before code is written
-        (13), or what sent the plan to them (5); None for any other exit."""
+        (13), or what sent the plan to them (5); None for any other exit, and for an approval already
+        told of."""
         state = self.workspace.read_state()
         if code == 0:
-            return self._announce(state.get(approval.STAGE))
+            entry = state.get(approval.STAGE)
+            if not approval.delegated(entry):
+                return stop(EXIT_HOST_STEP, "the approval in force is not the approver's")
+            return None if self._told(entry) else self._announce(entry)
         if code != EXIT_APPROVAL:
             return None
         why = approval.failed_text(approval.failed_conditions(state, approval.read_plan(self.workspace)[1]))
@@ -840,16 +845,15 @@ class Driver:
 
     def _announce(self, entry: Any) -> Stop:
         """The stop that tells of the delegated approval ``entry``; :meth:`_end` records that it did."""
-        answer = None
-        if approval.delegated(entry):
-            answer, self.announcing = entry.get("answer"), home_state.digest_of(entry)
+        answer, self.announcing = entry.get("answer"), home_state.digest_of(entry)
         return stop(EXIT_HOST_STEP, plain(DELEGATED_NOTE % approval.answer_line(answer)))
 
-    def _unannounced(self) -> Optional[Stop]:
-        """Before a step: the stop for a delegated approval in force that no driver told of.
+    def _told(self, entry: Any) -> bool:
+        """Whether a driver told of ``entry``; :data:`ANNOUNCED` missing or unreadable means none did."""
+        return (_read(self.paths.announced) or {}).get("approval") == home_state.digest_of(entry)
 
-        :data:`ANNOUNCED` missing or unreadable means that none did.
-        """
+    def _unannounced(self) -> Optional[Stop]:
+        """Before a step: the stop for a delegated approval in force that no driver told of."""
         state = self.workspace.read_state()
         entry = state.get(approval.STAGE)
         if not approval.delegated(entry):
@@ -858,8 +862,7 @@ class Driver:
         asking, level = questions_mod.asking(loaded), loaded.gate_level()
         if approval.current(self.workspace, True, asking, state, level=level)["state"] != "approved":
             return None
-        told = (_read(self.paths.announced) or {}).get("approval")
-        return None if told == home_state.digest_of(entry) else self._announce(entry)
+        return None if self._told(entry) else self._announce(entry)
 
     def _check(self) -> Optional[Stop]:
         """Before each step: a recorded stop (10), a lock that is no longer this driver's (13), and
