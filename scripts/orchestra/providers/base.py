@@ -366,6 +366,34 @@ class Usage:
         }
 
 
+#: A model id or an effort level as a CLI prints one. Anything else is not kept:
+#: what is read here is printed later, and part of it comes from files.
+_RAN_VALUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,99}")
+
+
+def ran_on(models: Sequence[Any], effort: Any = None) -> Optional[Dict[str, Any]]:
+    """What a run ran on, as the records keep it (``ran``), or None when nothing was read.
+
+    ``{"model", "effort"}``: the last of ``models``, oldest first, and the
+    effort; either is None when the CLI did not say. ``models`` is added when
+    the run changed model on the way. Never what was asked for: that is
+    :class:`ResolvedModel`, and an alias there does not say which version ran.
+    """
+    names: List[str] = []
+    for model in models:
+        if isinstance(model, str) and _RAN_VALUE_RE.fullmatch(model):
+            if model in names:
+                names.remove(model)
+            names.append(model)
+    level = effort if isinstance(effort, str) and _RAN_VALUE_RE.fullmatch(effort) else None
+    if not names and level is None:
+        return None
+    found: Dict[str, Any] = {"model": names[-1] if names else None, "effort": level}
+    if len(names) > 1:
+        found["models"] = names
+    return found
+
+
 #: What a run's warnings say when something it started outlived it.
 LINGERING_WARNING = "something the run started still held its output after the CLI exited"
 LEFT_BEHIND_WARNING = "a process the run started was still running after the CLI exited"
@@ -396,6 +424,7 @@ class RunResult:
         partial_output: str = "",
         lingering: bool = False,
         left_behind: bool = False,
+        ran: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.ok = ok
         self.exit_code = exit_code
@@ -411,6 +440,8 @@ class RunResult:
         #: budget is charged ``duration - suspended``; 0 when nothing measured it.
         self.suspended = suspended
         self.resolved = resolved
+        #: The model and effort the CLI said it ran on (:func:`ran_on`); None when it did not say.
+        self.ran = ran
         #: The total deadline was reached.
         self.timed_out = timed_out
         #: No output for the idle deadline -- the agent looks wedged, which is
@@ -462,6 +493,7 @@ class RunResult:
             "suspended_seconds": round(self.suspended, 2),
             "command": self.command,
             "model": self.resolved.to_dict() if self.resolved else None,
+            "ran": self.ran,
             "invoked": self.invoked,
             "usage": self.usage.to_dict(),
             "session_id": self.session_id,
@@ -1186,6 +1218,16 @@ class Provider:
         as far as the CLI printed them. Empty when it says nothing."""
         return {}
 
+    def parse_ran(
+        self, outcome: "execution.ExecOutcome", session_id: Optional[str]
+    ) -> Optional[Dict[str, Any]]:
+        """The model and effort a finished run ran on, through :func:`ran_on`.
+
+        Only what the CLI itself wrote down, on its output or in its record
+        of ``session_id`` (:meth:`parse_session`'s). None when it says nothing.
+        """
+        return None
+
     # -- live check (scripts/smoke_live.py) --------------------------------
     #
     # What the live check may ask of this CLI, as measured. Each default is
@@ -1714,6 +1756,7 @@ class Provider:
                 notes, lambda: bool(self.resume_rejected(outcome, mode, options, session_id)), False
             )
         session = _guarded(notes, lambda: self.parse_session(outcome) or {}, {})
+        ran = _guarded(notes, lambda: self.parse_ran(outcome, session.get("session_id")), None)
         _guarded(
             notes,
             lambda: warnings.extend(str(warning) for warning in self.run_warnings(outcome, mode) or ()),
@@ -1728,6 +1771,7 @@ class Provider:
             "session_init": session.get("init"),
             "resume_rejected": rejected,
             "warnings": warnings,
+            "ran": ran,
         }
         return session_fields, notes
 

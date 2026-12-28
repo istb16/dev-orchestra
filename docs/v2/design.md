@@ -415,7 +415,7 @@ Trade-off: deterministic conditions decide and the model's score is a further ve
 | `artifacts.json` | the sha of every artifact the CLI wrote, updated on each of its own writes | path, sha256, written_by; `instructions_sha` (8.4) |
 | `interventions.jsonl` | manual interventions (7.3) | ts, kind, stage, detected_by, detail, reason, prev_hash |
 | `fallbacks.jsonl` | provider switches and what was sent | stage, from, to, failure_class, error (redacted), sent{snapshot_sha, scope, history, bytes} |
-| `state.json`, ledger | stage events and cost (ported) | run id, provider, model, tokens, usd, duration. A `peer_refs` event keeps the branches other tasks moved during a guarded run (8.3) |
+| `state.json`, ledger | stage events and cost (ported) | run id, provider, model (as configured), `ran` (the model version and effort the CLI reported; absent when it reported neither), tokens, usd, duration. A `peer_refs` event keeps the branches other tasks moved during a guarded run (8.3) |
 | `task.json` | the task the workflow is for | task (an issue, or `PROJECT.TASK`), kind (`initial`, or `post-acceptance` for a follow-up), base_sha, linked_at. For a Project's task `start` writes it, with the commit it started from as `base_sha` |
 
 **Integrity.** `next.json`, `artifacts.json` and `interventions.jsonl` sit where the host can write, and `outside-cli` is self-reported. The metrics built on them are therefore **advisory**. Each write extends a hash chain (`prev_hash`). The chain head is stored outside `.ai/`, in `<git-common-dir>/dev-orchestra/chain-head`, so an edit that does not also rewrite the head is detected and recorded as an `artifact-edit`. T10 spot-checks at least one task's records by hand against git history.

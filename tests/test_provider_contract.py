@@ -823,6 +823,7 @@ class TestBothResultsCarryTheMeasurement(IsolatedCase):
                 "source": "cli-default",
                 "note": "",
             },
+            "ran": None,
             "invoked": True,
             "usage": usage_dict(prompt_chars=prompt_chars),
             "session_id": None,

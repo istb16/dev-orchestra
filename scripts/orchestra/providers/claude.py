@@ -79,6 +79,7 @@ within the default write tools may be set; raw arguments are refused.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -102,6 +103,7 @@ from .base import (
     Usage,
     event_of_type,
     json_lines,
+    ran_on,
     stdout_events,
     token_count,
     writing_role,
@@ -794,6 +796,22 @@ class ClaudeProvider(Provider):
             }
         return {"session_id": session_id, "context_tokens": context_tokens, "init": init}
 
+    def parse_ran(self, outcome: ExecOutcome, session_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """The model each ``assistant`` event names, and the effort in the session's transcript.
+
+        The stream does not carry the effort. A subagent's events
+        (``parent_tool_use_id``) and the CLI's own ``<synthetic>`` messages
+        are not what the run was made on.
+        """
+        models = [
+            event["message"].get("model")
+            for event in stdout_events(outcome)
+            if event.get("type") == "assistant"
+            and not event.get("parent_tool_use_id")
+            and isinstance(event.get("message"), dict)
+        ]
+        return ran_on(models, _transcript_effort(session_id))
+
     def activity_of(self, line: str, cwd: str) -> activity.Activity:
         """The tool uses of one ``assistant`` event, and the context it reports.
 
@@ -1322,6 +1340,33 @@ def _tools_from_events(events: Sequence[Dict[str, Any]]) -> Optional[Dict[str, A
         "tool_uses_by_name": uses_by_name,
         "tool_output_chars": chars,
     }
+
+
+def _transcript_effort(session_id: Optional[str]) -> Optional[str]:
+    """The effort of the last main-thread answer in ``session_id``'s transcript, or None.
+
+    ``projects/<the workspace>/<session id>.jsonl`` under the CLI's own
+    directory. The last one, since a forked session starts with its parent's.
+    """
+    if not isinstance(session_id, str) or not SESSION_ID_RE.match(session_id):
+        return None
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    pattern = os.path.join(glob.escape(home), "projects", "*", "%s.jsonl" % session_id)
+    found = None
+    for path in glob.glob(pattern):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if '"effort"' not in line:
+                        continue
+                    event = event_of_type(line, "assistant")
+                    if event is None or event.get("isSidechain"):
+                        continue
+                    if isinstance(event.get("effort"), str):
+                        found = event["effort"]
+        except OSError:
+            continue
+    return found
 
 
 def _context_tokens(event: Dict[str, Any]) -> Optional[int]:
