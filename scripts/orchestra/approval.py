@@ -339,6 +339,7 @@ def record(
     extra: Optional[Dict[str, Any]] = None,
     delegation: Optional[Mapping[str, Any]] = None,
     pin_holds: Optional[Callable[[Any], bool]] = None,
+    still_so: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     """Write state["design_approval"] and append the run-log event under one lock.
 
@@ -380,6 +381,9 @@ def record(
     ``pin_holds`` is asked, under the lock, whether the entry about to be
     replaced is the one its handler pinned. When it is, and it or one it
     replaced was delegated, the new entry keeps it under ``replaces``.
+
+    ``still_so`` is given the state read under the lock, as the last step
+    before ``pin``: what it raises leaves neither a pin nor a record.
     """
     if delegation is None:
         problem = note_problem(note)
@@ -434,6 +438,8 @@ def record(
         replaced = state.get(STAGE)
         if ever_delegated(replaced) and pin_holds is not None and pin_holds(replaced):
             entry["replaces"] = replaced
+        if still_so is not None:
+            still_so(state)
         if pin is not None:
             pin(entry)
         state[STAGE] = entry

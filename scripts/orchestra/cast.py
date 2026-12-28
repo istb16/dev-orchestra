@@ -804,10 +804,12 @@ def _approver_seat(
 
     The global configuration's ``roles.approver``; else its first seat on a
     model other than the architect's, a design reviewer's before any other,
-    on a vendor of ``vendors``, the ones the cast already uses; else the
-    architect's own seat, marked ``same_as_architect``. A project file has no
-    say: it comes with the branch whose plan is approved. The 1.x block the
-    role derives from is not read, as the casting judge's is not.
+    on a vendor of ``vendors``, the ones the cast already uses; else its
+    architect's own seat, when that is on such a vendor too. Any of them is
+    marked ``same_as_architect`` when it is on the cast's ``architect``'s
+    model. A project file has no say: it comes with the branch whose plan is
+    approved. The 1.x block the role derives from is not read, as the casting
+    judge's is not.
     """
     if any(s.source == APPROVER_SOURCE and s.layer == "project" for s in view.of(APPROVER_ROLE)):
         warnings.append("%s in the project file is ignored: set it in the global config" % APPROVER_SOURCE)
@@ -827,14 +829,17 @@ def _approver_seat(
         counted = loaded.gate_level() == approval.DELEGATING_LEVEL
         return dict(_seat_entry(seat, None), same_as_architect=is_architects(seat), counted=counted)
 
-    named = next((s for s in alone.of(APPROVER_ROLE) if s.source == APPROVER_SOURCE), None)
-    if named is not None:
-        if alone.is_refused(named):
-            label = "%s (%s): " % (named.role, named.source)
+    def seated(seat: config_v2.Seat) -> Dict[str, Any]:
+        if alone.is_refused(seat):
+            label = "%s (%s): " % (seat.role, seat.source)
             found = next((text[len(label) :] for text in alone.problems if text.startswith(label)), "")
             return {"refused": found or "the configuration refuses it"}
-        why = unavailable_reason(named._replace(role=APPROVER_ROLE), probe)
-        return {"refused": why} if why else entry(named)
+        why = unavailable_reason(seat._replace(role=APPROVER_ROLE), probe)
+        return {"refused": why} if why else entry(seat)
+
+    named = next((s for s in alone.of(APPROVER_ROLE) if s.source == APPROVER_SOURCE), None)
+    if named is not None:
+        return seated(named)
     reviewers = alone.of("design_reviewer")
     for seat in [*reviewers, *(s for s in alone.seats if s not in reviewers)]:
         if seat.source.split(".", 1)[0] == "orchestrator" or seat.provider not in vendors:
@@ -843,10 +848,15 @@ def _approver_seat(
             continue
         if not unavailable_reason(seat._replace(role=APPROVER_ROLE), probe):
             return entry(seat)
-    if architect is None:
-        return {"refused": "there is no architect seat to run it on"}
-    why = unavailable_reason(architect._replace(role=APPROVER_ROLE), probe)
-    return {"refused": why} if why else entry(architect)
+    own_architect = next(iter(alone.of("architect")), None)
+    if own_architect is None:
+        return {"refused": "the global configuration has no architect seat to run it on"}
+    if own_architect.provider not in vendors:
+        return {
+            "refused": "the global configuration's architect is on %s, a vendor the cast does not use"
+            % (own_architect.provider or "no provider")
+        }
+    return seated(own_architect)
 
 
 def lost_design_reviewers(own: LoadedConfig, loaded: LoadedConfig) -> List[str]:
@@ -889,12 +899,12 @@ def bench_seat(cast: Mapping[str, Any], stage: str, name: str) -> Dict[str, Any]
     return entry if isinstance(entry, dict) else {}
 
 
-def bench_refusals(cast: Mapping[str, Any]) -> List[str]:
+def bench_refusals(cast: Mapping[str, Any], level: str) -> List[str]:
     """One line per perspective the bench could not seat, and for a judge or an approver it could not,
-    for ``start``."""
+    for ``start``. The approver's only at the ``gates.level`` that delegates: no other runs one."""
     judge, approver = judge_seat(cast).get("refused"), approver_seat(cast).get("refused")
     lines = ["the casting judge does not run: %s" % judge] if judge else []
-    if approver:
+    if approver and level == approval.DELEGATING_LEVEL:
         lines.append("the approver does not run, so every design is yours to approve: %s" % approver)
     return lines + [
         "%s %s cannot be added: %s" % (stage, name, entry["refused"])

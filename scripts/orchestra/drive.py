@@ -27,6 +27,7 @@ or concluded (class ``driver``). Its own files are in the 2.0 home, under
 ``heartbeat.json``  rewritten every :data:`HEARTBEAT_SECONDS`: the step and its job
 ``status.json``     the driver's state, its steps and its last stop
 ``drive.log``       step headers, each foreground's output, each job's end
+``announced.json``  the digest of the delegated approval the host was last told of
 ==================  ======================================================
 
 The home is outside every sandboxed role's writable root; ``test`` code is
@@ -46,7 +47,9 @@ A`` a cast whose required seats do not fit the ceiling stops with 15 before
 any step, until the host answers with ``cast set``; ``next.json`` still
 proposes the ordinary step. After ``design delegate`` approved the plan the
 driver stops with 13 and the approver's reason and scores, so the human is
-told before ``implement``, which the next ``drive`` starts.
+told before ``implement``, which the next ``drive`` starts. An approval in
+force that no driver told of (it was killed during the step, or the step was
+run by hand) stops the next ``drive`` the same way, before it takes a step.
 
 **Lock and takeover.** A lock is live while its pid is alive and started
 when the lock says; where the start cannot be read (macOS), a live pid also
@@ -190,6 +193,7 @@ LOCK = "lock.json"
 HEARTBEAT = "heartbeat.json"
 STATUS = "status.json"
 LOG = "drive.log"
+ANNOUNCED = "announced.json"
 
 #: What a recorded scope stop is said with.
 SCOPE_STOP_NOTE = "a scope stop is recorded (%s): show the human, then stop clear"
@@ -390,6 +394,10 @@ class Paths(NamedTuple):
     @property
     def log(self) -> str:
         return os.path.join(self.dir, LOG)
+
+    @property
+    def announced(self) -> str:
+        return os.path.join(self.dir, ANNOUNCED)
 
     def takeover(self, driver: str) -> str:
         return os.path.join(self.dir, "takeover.%s" % _step_name(driver))
@@ -677,6 +685,8 @@ class Driver:
         self.step = 0
         self.command = ""
         self.job = ""
+        #: The digest of the delegated approval this drive's stop tells of; "" for any other stop.
+        self.announcing = ""
         self._beat = threading.Event()
         self._beating: Optional[threading.Thread] = None
 
@@ -777,6 +787,9 @@ class Driver:
                 picked = choose(current, self.infra, self.units)
                 if isinstance(picked, Stop):
                     return self._end(picked, seq)
+                untold = self._unannounced()
+                if untold is not None:
+                    return self._end(untold, seq)
                 if self.step >= STEP_CAP:
                     return self._end(stop(EXIT_HOST_STEP, "the %d-step cap was reached" % STEP_CAP), seq)
                 self.step += 1
@@ -817,15 +830,36 @@ class Driver:
         (13), or what sent the plan to them (5); None for any other exit."""
         state = self.workspace.read_state()
         if code == 0:
-            entry = state.get(approval.STAGE)
-            answer = entry.get("answer") if isinstance(entry, dict) and approval.delegated(entry) else None
-            return stop(EXIT_HOST_STEP, plain(DELEGATED_NOTE % approval.answer_line(answer)))
+            return self._announce(state.get(approval.STAGE))
         if code != EXIT_APPROVAL:
             return None
         why = approval.failed_text(approval.failed_conditions(state, approval.read_plan(self.workspace)[1]))
         return stop(
             EXIT_APPROVAL, plain("the human must approve the design (%s)" % (why or "no reason kept"))
         )
+
+    def _announce(self, entry: Any) -> Stop:
+        """The stop that tells of the delegated approval ``entry``; :meth:`_end` records that it did."""
+        answer = None
+        if approval.delegated(entry):
+            answer, self.announcing = entry.get("answer"), home_state.digest_of(entry)
+        return stop(EXIT_HOST_STEP, plain(DELEGATED_NOTE % approval.answer_line(answer)))
+
+    def _unannounced(self) -> Optional[Stop]:
+        """Before a step: the stop for a delegated approval in force that no driver told of.
+
+        :data:`ANNOUNCED` missing or unreadable means that none did.
+        """
+        state = self.workspace.read_state()
+        entry = state.get(approval.STAGE)
+        if not approval.delegated(entry):
+            return None
+        loaded = self.ctx.loaded
+        asking, level = questions_mod.asking(loaded), loaded.gate_level()
+        if approval.current(self.workspace, True, asking, state, level=level)["state"] != "approved":
+            return None
+        told = (_read(self.paths.announced) or {}).get("approval")
+        return None if told == home_state.digest_of(entry) else self._announce(entry)
 
     def _check(self) -> Optional[Stop]:
         """Before each step: a recorded stop (10), a lock that is no longer this driver's (13), and
@@ -862,6 +896,11 @@ class Driver:
         self.log("stop: %s (exit %d) -- %s" % (ended.name, ended.exit, ended.detail))
         say = out if ended.exit in (EXIT_END,) else err
         say("drive: %s (exit %d): %s" % (ended.name, ended.exit, ended.detail))
+        if self.announcing:  # last: after a driver killed before this, the next one tells of it again
+            try:
+                ws.write_json(self.paths.announced, {"approval": self.announcing, "at": ws.utcnow()})
+            except OSError as exc:
+                self.log("the announcement could not be recorded: %s" % exc)
         return ended.exit
 
     # -- one step ----------------------------------------------------------

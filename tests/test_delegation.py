@@ -279,6 +279,40 @@ class TestProseWords(DelegationCase):
                 if said:
                     self.assertIn(said, problem)
 
+    def test_a_file_with_a_suffix_is_no_word(self) -> None:
+        """A line reference or an anchor hides no file, nor a separate entry of the same file."""
+        for word, name in (
+            ("package.json:12", "package.json"),
+            ("setup.py:10-12", "setup.py"),
+            ("CLAUDE.md:5", "CLAUDE.md"),
+            ("ci.yml:3", "ci.yml"),
+            ("package.json#scripts", "package.json"),
+        ):
+            with self.subTest(word=word):
+                plan = plan_with("src/app.py", tail="- `%s`" % word)
+                self.assertEqual(self.prose(plan), frozenset())
+                matched, problem = self.judged(plan)
+                self.assertTrue(matched or problem)
+                if ":" in word:
+                    self.assertEqual(matched, [name])
+            with self.subTest(word=word, beside=name):
+                plan = plan_with("src/app.py", name, tail="- `%s`" % word)
+                self.assertIn(name, self.judged(plan)[0])
+
+    def test_a_call_never_hides_the_file_of_its_name(self) -> None:
+        for word in ("Makefile", "Gemfile", "docs"):
+            with self.subTest(word=word):
+                plan = plan_with("src/app.py", word, tail="- `%s()`" % word)
+                self.assertEqual(self.prose(plan), frozenset())
+                self.assertNotEqual(self.judged(plan), ([], ""))
+
+    def test_a_reference_into_a_file_is_no_new_file(self) -> None:
+        for word in ("web/package.json#scripts", "web/package.json:12:5"):
+            with self.subTest(word=word):
+                problem = self.judged(plan_with("src/app.py", tail="- `%s`" % word))[1]
+                self.assertIn("is no plain path", problem)
+        self.assertEqual(self.judged(plan_with("src/app.py", "src/new_part.py"))[1], "")
+
     def test_a_word_a_unit_lists_is_a_file(self) -> None:
         unit = "## Units\n```yaml\nunits:\n  - name: a\n    kind: feature\n    files: [runner]\n```"
         self.assertEqual(self.prose(plan_with("src/app.py", tail="- `runner`\n\n" + unit)), frozenset())
@@ -495,12 +529,23 @@ class TestBar(DelegateCase):
             ("a setting", "## Decisions\n- Set instructions.reviewers later.", "`instructions.` setting"),
             ("a fenced line", "## Decisions\n```\nCLAUDE.md is old\n```", "claude.md"),
             ("a second section", "## Decisions\n- None.\n\n## Decisions\n- claude.md", "claude.md"),
+            ("a numbered title", "## 5. Decisions\n- claude.md", "claude.md"),
+            ("a number of two parts", "### 5.1 Decisions\n- claude.md", "claude.md"),
+            ("a lower-case title", "## decisions\n- claude.md", "claude.md"),
+            ("a colon", "## Decisions:\n- claude.md", "claude.md"),
+            ("level 3", "### Decisions\n- claude.md", "claude.md"),
+            ("level 4", "#### Decisions\n- claude.md", "claude.md"),
+            ("a fenced section", "```\n## Decisions\n- claude.md\n```", "claude.md"),
+            ("after a fenced comment", "## Decisions\n```\n# x\n```\n- claude.md", "claude.md"),
+            ("below a deeper one", "### Decisions\n- None.\n## Decisions\n### A\n- claude.md", "claude.md"),
         ):
             with self.subTest(name):
                 plan(tail)
                 self.assertIn(said, self.why("instructions"))
         with self.subTest("named outside Decisions"):
             plan("## Notes\nCLAUDE.md asks for tabs, and they are used.")
+            self.assertEqual(self.why("instructions"), "")
+            plan("### Decisions\n- None.\n\n### Notes on decisions\nCLAUDE.md asks for tabs.")
             self.assertEqual(self.why("instructions"), "")
         with self.subTest("through the command"):
             self.designed_anew(PLAN + "\n## Decisions\n- Not what CLAUDE.md says: tabs.\n")

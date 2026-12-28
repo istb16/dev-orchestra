@@ -59,6 +59,7 @@ from . import (
 )
 from . import cast as cast_mod
 from . import optimization as opt_mod
+from . import plan_text as plan_text_mod
 from . import questions as questions_mod
 from . import units as units_mod
 from . import workspace as ws
@@ -200,7 +201,14 @@ _FILE_EXTENSIONS = frozenset(
     "prisma properties proto ps1 psm1 py pyi pyx r rake rb rs rst sass scala scss sh sln sol sql sqlite "
     "svelte svg swift tcl tex tf tfvars tmpl toml ts tsv tsx txt vb vim vue xml xsd yaml yml zig zsh".split()
 )
-_FILES_HEADING = "## Files to Modify"
+#: The only shape a word of the explanation has: an identifier, a dotted name, or a call of either. A
+#: word with any other character (``package.json:12``, ``package.json#scripts``) counts as a file.
+_NAME_RE = re.compile(r"[A-Za-z_]\w*(?:\.\w+)*(?:\(\))?\Z")
+
+
+def _called(word: str) -> str:
+    """``word`` without a call's brackets: ``parse`` for ``parse()``."""
+    return word[:-2] if word.endswith("()") else word
 
 
 def prose_words(
@@ -212,11 +220,12 @@ def prose_words(
     """The words under Files to Modify that are explanation: a function's name in backticks, or the
     first word of a sentence.
 
-    One is a word with no ``/`` and no file extension that names nothing in
-    the repository; ``module.function`` is one too, unless the list matches
-    it. A name that could be a new file still counts as one:
-    ``Dockerfile`` and its like, a dot file, and a name the never-delegable
-    list or a unit names. For the bar alone; the approved set keeps them all (``diffcheck``).
+    One is a plain name (:data:`_NAME_RE`) with no file extension that names
+    nothing in the repository; ``module.function`` is one too, unless the
+    list matches it. A name that could be a new file still counts as one:
+    ``Dockerfile`` and its like, and a name the never-delegable list or a
+    unit names. A call is judged by its name, without the brackets. For the
+    bar alone; the approved set keeps them all (``diffcheck``).
     """
     if known is None:
         return frozenset()
@@ -227,19 +236,18 @@ def prose_words(
     extensions = _FILE_EXTENSIONS | {posixpath.splitext(path)[1][1:].casefold() for path in known}
 
     def is_prose(word: str) -> bool:
-        if "/" in word or word.startswith("."):
+        if not _NAME_RE.match(word):
             return False
-        # What follows the last dot, a call's brackets aside: ``cli.load(`` is no extension either.
-        _, dot, suffix = word.rstrip("()").rpartition(".")
-        if dot and (suffix.casefold() in extensions or match([word], found_patterns, protected_set)):
+        # Without a call's brackets: that name is what :func:`plan_files` leaves out too.
+        name = _called(word)
+        _, dot, suffix = name.rpartition(".")
+        if dot and (suffix.casefold() in extensions or match([name], found_patterns, protected_set)):
             return False
-        if units_mod.is_glob(word) or not units_mod.safe_path(word):
+        if word in named or name in named or name.casefold() in exact or _BARE_FILE_RE.match(name):
             return False
-        if word in named or word.casefold() in exact or _BARE_FILE_RE.match(word):
+        if protected_set.reason(name):
             return False
-        if protected_set.reason(word):
-            return False
-        return not any(path.endswith("/" + word) or "/" + word + "/" in path for path in paths)
+        return not any(path.endswith("/" + name) or "/" + name + "/" in path for path in paths)
 
     return frozenset(word for word in (*units_mod.listed_files(plan), *plain) if is_prose(word))
 
@@ -253,11 +261,13 @@ def plan_files(
     units = [entry for unit in casting.units_of(plan) for entry in unit.files]
     resolved = approved_set.paths.entries() if approved_set is not None else []
     found = dict.fromkeys(units_mod.normalise(p) for p in [*casting.plan_paths(plan), *units, *resolved])
-    ignored = set(prose)
-    for word in prose:
-        # A list entry's name comes without its edge punctuation: ``parse(`` for `parse()`.
-        ignored.update(review_plan.files_entries("%s\n- `%s`" % (_FILES_HEADING, word)))
+    # A list entry's name comes without its edge punctuation: ``parse`` for `parse()`.
+    ignored = {*prose, *(_called(word) for word in prose)}
     return [path for path in found if path not in ignored]
+
+
+#: What a new file's path does not have, but a reference into a file does: ``web/package.json#scripts``.
+_REFERENCE_RE = re.compile(r"[#:\s]")
 
 
 def plan_paths_problem(
@@ -291,6 +301,8 @@ def plan_paths_problem(
             return "`%s` is a directory" % entry
         if "/" not in entry:
             return "`%s` is no file of the repository" % entry
+        if _REFERENCE_RE.search(entry):
+            return "`%s` is no plain path" % entry
     return ""
 
 
@@ -475,16 +487,33 @@ _OVERRIDE_RE = re.compile(r"overrides-instruction\s*:", re.IGNORECASE)
 _INSTRUCTION_KEY_RE = re.compile(r"(?<![\w/])instructions\.\w")
 
 
+#: A heading's title that is ``Decisions``, its number (``5.``, ``5.1``), a colon and case aside.
+_DECISIONS_RE = re.compile(r"(?:\d+(?:\.\d+)*[.)]?\s*)?decisions\s*:?\s*\Z", re.IGNORECASE)
+_DECISION_LEVELS = (2, 3, 4)
+
+
 def _decision_lines(plan: str) -> List[str]:
-    """The lines of every ``## Decisions`` section of the plan, fenced ones included."""
-    lines = plan.splitlines()
+    """The lines of every Decisions section of the plan, at :data:`_DECISION_LEVELS`.
+
+    Fenced lines are included, and a fenced heading opens a section as any
+    other does; only one outside the fences ends it. Reading too much asks
+    the human.
+    """
     found: List[str] = []
-    while True:
-        span = units_mod.heading_span("\n".join(lines), 2, "Decisions")
-        if span is None:
-            return found
-        found += lines[span[0] + 1 : span[1]]
-        lines = lines[span[1] :]
+    level = 0
+    for line in plan_text_mod.fenced_lines(plan.splitlines()):
+        heading = plan_text_mod.HEADING_TEXT_RE.match(line.text)
+        if heading:
+            depth = len(heading.group(1))
+            title = plan_text_mod.heading_title(heading.group(2))
+            if depth in _DECISION_LEVELS and _DECISIONS_RE.match(title):
+                level = min(level or depth, depth)
+                continue
+            if level and depth <= level and not line.part:
+                level = 0
+        if level:
+            found.append(line.text)
+    return found
 
 
 def _instructions(given: Inputs) -> str:

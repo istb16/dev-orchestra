@@ -409,7 +409,7 @@ class TestResolution(CastCase):
         found = self.resolve(loaded, FakeProbe(installed=("mock",)))
         # Moving to mock is allowed, and the cast itself sends code there.
         self.assertEqual(cast_mod.bench_seat(found.cast, "review", "security")["provider"], "mock")
-        self.assertEqual(cast_mod.bench_refusals(found.cast), [])
+        self.assertEqual(cast_mod.bench_refusals(found.cast, "C"), [])
 
         # The only seat left is on a vendor the configured cast does not use and the allowlist leaves out.
         loaded = self.configure(
@@ -441,7 +441,7 @@ class TestResolution(CastCase):
         cast = self.resolve(loaded, FakeProbe(installed=("mock",))).cast
         cast["bench"]["review"]["security"] = bench["security"]
         self.assertEqual(
-            cast_mod.bench_refusals(cast),
+            cast_mod.bench_refusals(cast, "C"),
             ["review security cannot be added: %s" % refused],
         )
         # A rule that needs it adds nothing, and the gap says why.

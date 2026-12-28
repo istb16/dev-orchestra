@@ -41,7 +41,7 @@ from __future__ import annotations
 import json
 import os
 import sys
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import (
     WORKER_COMMAND,
@@ -328,7 +328,7 @@ def _start(
     for entry in project_ignored(loaded):
         if entry.key in GLOBAL_ONLY_KEYS + GLOBAL_ONLY_BLOCKS + PARENT_BLOCKS:
             err("warning: %s" % entry.line)
-    refusals = cast_mod.bench_refusals(cast)
+    refusals = cast_mod.bench_refusals(cast, loaded.gate_level())
     for line in refusals:
         err("note: %s" % line)
     allowlist = cast_mod.allowlist_line(loaded)
@@ -1417,30 +1417,58 @@ def _note_delegation(ctx: Context, plan_sha256: str, **fields: Any) -> bool:
     return True
 
 
-def _judged_on(ctx: Context) -> Dict[str, Any]:
-    """A digest of everything the bar and the approver judge, by the name a change is reported under."""
+class _Judged(NamedTuple):
+    """What the bar and the approver judge: the digests, and the texts of that very read."""
+
+    #: By the name a change is reported under.
+    digests: Dict[str, Any]
+    request: str
+    decisions: str
+    plan: str
+    #: The consolidated design report.
+    report: Dict[str, Any]
+
+    def texts(self) -> Tuple[str, str, str, str]:
+        """What ``approver.ask`` is given."""
+        findings = [f for f in self.report.get("findings") or [] if isinstance(f, dict)]
+        return self.request, self.decisions, self.plan, "\n".join(_triaged_line(f) for f in findings)
+
+
+def _judged_on(ctx: Context) -> _Judged:
+    """Everything the bar and the approver judge, read once; ``ValueError`` when some of it cannot be."""
     workspace, state = ctx.workspace, ctx.workspace.read_state()
+    plan, plan_sha256 = approval_mod.read_plan(workspace)
+    if not plan:
+        raise ValueError("there is no plan")
+    request, report = delegation.request_text(workspace), delegation.design_report(workspace)
+    decisions = questions_mod.decisions_text(state)
     written = ws.write_tree_or_error(workspace.root, worktrees.excludes(workspace, []))
     if not written.tree:
         raise ValueError("the working tree cannot be recorded: %s" % written.error)
-    return {
-        "the plan": approval_mod.read_plan(workspace)[1],
-        "the request": home_state.digest_of(delegation.request_text(workspace)),
-        "the decisions": home_state.digest_of(questions_mod.decisions_text(state)),
-        "the findings": home_state.digest_of(delegation.design_report(workspace)),
+    digests = {
+        "the plan": plan_sha256,
+        "the request": home_state.digest_of(request),
+        "the decisions": home_state.digest_of(decisions),
+        "the findings": home_state.digest_of(report),
         "the working tree": written.tree,
         "the cast": cast_mod.sha_of(cast_mod.load(workspace, _store(ctx))),
         "the approval": home_state.digest_of(state.get(approval_mod.STAGE)),
         "gates.level": ctx.loaded.gate_level(),
     }
+    return _Judged(digests, request, decisions, plan, report)
 
 
-def _still_as_judged(ctx: Context, before: Mapping[str, Any]) -> None:
+def _still_as_judged(ctx: Context, before: Mapping[str, Any], held: Mapping[str, Any]) -> None:
     """:class:`_NotAsJudged` unless everything is as it was before the approver ran, and the rules
-    still pass. Asked under the state lock, with the configuration read again."""
+    still pass. Asked under the state lock, with the configuration read again.
+
+    ``held`` is the state ``approval.record`` read and is about to write
+    back. The lock is best effort and the rules take a while, so the file is
+    read once more at the end, and what was written to it meanwhile is kept.
+    """
     try:
         now = ctx._replace(loaded=config_mod.load(ctx.root, validate_result=False))
-        after = _judged_on(now)
+        after = _judged_on(now).digests
         moved = [name for name, value in before.items() if after.get(name) != value]
         if stage_gate.implement_recorded(now.workspace.read_state()):
             moved.append("the implementation")
@@ -1459,6 +1487,9 @@ def _still_as_judged(ctx: Context, before: Mapping[str, Any]) -> None:
     failed = [row for row in delegation.bar(now, cast) if not row.ok]
     if failed:
         raise _NotAsJudged(failed)
+    if now.workspace.read_state() != held:
+        why = "state.json changed while the approval was being recorded"
+        raise _NotAsJudged([delegation.Condition("inputs", False, why)])
 
 
 def _triaged_line(finding: Dict[str, Any]) -> str:
@@ -1523,8 +1554,8 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
     The rules come first (``delegation.bar``); when one fails nothing is
     launched and nothing charged. The attempt is written before the launch,
     so a run that was killed is not made again. The digests and the rules are
-    computed again under the state lock, in ``approval.record``'s ``pin``:
-    what raises there leaves neither a pin nor a record.
+    computed again under the state lock, in ``approval.record``'s
+    ``still_so``: what raises there leaves neither a pin nor a record.
     """
     cast = cast_and_gate(ctx, "design_delegate")
     if isinstance(cast, int):
@@ -1532,7 +1563,7 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
     if detach:
         return detach_stage(ctx, "design delegate", {})
     workspace, loaded, store = ctx.workspace, ctx.loaded, _store(ctx)
-    plan_text, digest = approval_mod.read_plan(workspace)
+    _, digest = approval_mod.read_plan(workspace)
     state = workspace.read_state()
     seat = cast_mod.approver_seat(cast)
 
@@ -1556,36 +1587,34 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
     if approval_mod.attempt_of(state, digest).get("launched"):
         return ran_before()
     try:
-        before: Optional[Dict[str, Any]] = _judged_on(ctx)
+        judged: Optional[_Judged] = _judged_on(ctx)
         unread = ""
     except (cast_mod.CastError, home_state.HomeStateError, OSError, ValueError) as exc:
-        before, unread = None, str(exc)
+        judged, unread = None, str(exc)
+    if judged is not None:
+        digest = judged.digests["the plan"]  # what is asked, and recorded, is all of that one read
     rows = delegation.bar(ctx, cast)
-    if before is None:
+    if judged is None:
         rows.append(delegation.Condition("inputs", False, "cannot be read: %s" % unread))
     elif not seat.get("provider"):
         why = "no approver: %s" % (seat.get("refused") or "the cast was written before there was one")
         rows.append(delegation.Condition(delegation.APPROVER, False, why))
-    if before is None or not all(row.ok for row in rows):
+    if judged is None or not all(row.ok for row in rows):
         return to_human(rows)
-    data = _design_data(workspace)
-    texts = (
-        delegation.request_text(workspace),
-        questions_mod.decisions_text(state),
-        plan_text,
-        "\n".join(_triaged_line(f) for f in data.get("findings") or [] if isinstance(f, dict)),
-    )
+    digests, report = judged.digests, judged.report
     if not _note_delegation(ctx, digest, launched=True, conditions=[row._asdict() for row in rows]):
         return ran_before()
-    run = approver.ask(ctx, cast, texts, digest)
+    run = approver.ask(ctx, cast, judged.texts(), digest)
     rows.append(delegation.approver_condition(run))
     answered = run.answer._asdict() if run.answer is not None else None
     who = _approver_of(seat, run)
     if not rows[-1].ok:
         return to_human(rows, run, answer=answered, approver=who)
 
+    def still_so(held: Dict[str, Any]) -> None:
+        _still_as_judged(ctx, digests, held)
+
     def pin(entry: Dict[str, Any]) -> None:
-        _still_as_judged(ctx, before)
         try:
             home_state.record_gate(store, workspace.workflow, approval_mod.STAGE, entry)
         except OSError as exc:
@@ -1594,8 +1623,8 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
     def pin_holds(entry: Any) -> bool:
         return not home_state.gate_problem(store, workspace.workflow, approval_mod.STAGE, entry)
 
-    open_findings = [str(f.get("id")) for f in approval_mod.open_findings(data)]
-    approved, marks = plan_checks(ctx, plan_text)
+    open_findings = [str(f.get("id")) for f in approval_mod.open_findings(report)]
+    approved, marks = plan_checks(ctx, judged.plan)
     conditions = [row._asdict() for row in rows]
     try:
         approval_mod.record(
@@ -1603,7 +1632,7 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
             digest,
             open_findings,
             True if open_findings else None,
-            stage_gate.approval_round(workspace, data).round_id,
+            stage_gate.approval_round(workspace, report).round_id,
             questions_mod.asking(loaded),
             note=None,
             session=host.session_id(),
@@ -1614,6 +1643,7 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
             },
             delegation={"answer": answered, "conditions": conditions, "approver": who},
             pin_holds=pin_holds,
+            still_so=still_so,
         )
     except _NotAsJudged as exc:
         passed = [row for row in rows if row.name not in {moved.name for moved in exc.rows}]
