@@ -375,10 +375,7 @@ class TestResolution(CastCase):
                 "options",
             },
         )
-        self.assertEqual(
-            cast["stages"]["design"]["redundancy"],
-            {"n": 1, "wanted": 1, "reason": None, "pick": None, "units": []},
-        )
+        self.assertEqual(set(cast["stages"]["design"]), {"role", "perspectives"})
         self.assertEqual(
             {
                 (stage, seat["name"])
@@ -1365,20 +1362,13 @@ class TestLoadRefusals(LoadCase):
                 loaded = cast_mod.load(self.workspace, self.store)
                 self.assertEqual(cast_mod.seats(loaded, "review")[0]["source"], source)
 
-    def test_load_refuses_n_other_than_one(self):
-        """No second run is made yet, so a cast that asks for one is not run as if it were."""
+    def test_a_cast_that_still_holds_redundancy_loads(self):
+        """An earlier version wrote the key in every stage; nothing reads it now."""
+        old = {"n": 1, "wanted": 2, "reason": "pre judge: high", "pick": None, "units": []}
+        self.forge(lambda data: [stage.update(redundancy=dict(old)) for stage in data["stages"].values()])
+        loaded = cast_mod.load(self.workspace, self.store)
         for stage in cast_mod.STAGES:
-            for count in (0, 2, "1", True, None):
-                with self.subTest(stage=stage, count=count):
-                    self.forge(lambda data, s=stage, n=count: data["stages"][s]["redundancy"].update(n=n))
-                    self.assertIn(
-                        "stage %s has redundancy n %r; only 1 is run" % (stage, count), self.refusal()
-                    )
-                    self.forge(lambda data, s=stage: data["stages"][s]["redundancy"].update(n=1))
-        self.forge(lambda data: data["stages"]["design"]["redundancy"].update(wanted=2))
-        self.assertEqual(
-            cast_mod.load(self.workspace, self.store)["stages"]["design"]["redundancy"]["wanted"], 2
-        )
+            self.assertEqual(cast_mod.seats(loaded, stage), cast_mod.seats(self.cast, stage))
 
     def test_the_bytes_checked_are_the_bytes_read(self):
         """F2: a file swapped after its digest is checked is not what is parsed."""

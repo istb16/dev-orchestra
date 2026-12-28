@@ -35,7 +35,6 @@ HIGH_RISK = cast_mod.HIGH_RISK_RULE
 SECURITY = cast_mod.SECURITY_RULE
 ARCHITECTURE = cast_mod.ARCHITECTURE_RULE
 SMALL_PLAN = "small-plan"
-RISKY_UNIT = "risky-unit"
 
 #: Where rules are asked: the request and decisions, the plan, and a diff's paths.
 PRE = "pre"
@@ -54,10 +53,7 @@ SMALL_PLAN_FILES = opt_mod.DESIGN_LARGE_PLAN_FILES - 1
 #: The reviewing stages, in the order a tie between two cuts is settled.
 REVIEWING: Tuple[str, ...] = ("design_review", "review")
 
-#: The stages cut for redundancy, first to last (cut steps 1 and 2).
-REDUNDANCY_CUTS: Tuple[Tuple[int, str], ...] = ((1, "implement"), (2, "design"))
-
-#: The optional perspectives, first cut first (step 3).
+#: The optional perspectives, first cut first (step 1).
 OPTIONAL_CUTS: Tuple[str, ...] = (
     "performance",
     "refactoring",
@@ -68,7 +64,7 @@ OPTIONAL_CUTS: Tuple[str, ...] = (
     "security",
 )
 
-#: The reviewer seats that may take the light model, first cut first (step 4).
+#: The reviewer seats that may take the light model, first cut first (step 2).
 LIGHT_REVIEWERS: Tuple[Tuple[str, str], ...] = (
     ("design_review", "correctness"),
     ("review", "callers"),
@@ -100,7 +96,7 @@ class Rules(NamedTuple):
     """What :func:`rules_at` found."""
 
     adds: Tuple[Add, ...]
-    #: Each rule that matched and on what: ``{"id", "match"}``, a risky unit with its ``unit``.
+    #: Each rule that matched and on what: ``{"id", "match"}``.
     matched: Tuple[Dict[str, Any], ...]
 
 
@@ -173,10 +169,6 @@ def rules_at(point: str, patterns: Dict[str, Any], *, text: str = "", paths: Seq
         adds.append(Add("review", "architecture", ARCHITECTURE, False))
     if not files.doubt and len(files.code) <= SMALL_PLAN_FILES and not risky:
         matched.append({"id": SMALL_PLAN, "match": "%d code file(s)" % len(files.code)})
-    for unit in units_of(text):
-        hits = high_risk_matches(unit.files, patterns)
-        if hits:
-            matched.append({"id": RISKY_UNIT, "match": hits[0], "unit": unit.name})
     return Rules(tuple(adds), tuple(matched))
 
 
@@ -206,33 +198,6 @@ def small_plan(cast: Mapping[str, Any]) -> bool:
     )
 
 
-def wanted(cast: Dict[str, Any], ran: Collection[str]) -> None:
-    """Record which stages ask for a second run (``redundancy.wanted``, T9); ``n`` stays what it is.
-
-    Design asks when ``pre`` was judged high or matched a high-risk path.
-    Implement asks for the units both the ``post`` judge and
-    :data:`RISKY_UNIT` marked. A stage that ran keeps what it had.
-    """
-    design = _redundancy(cast, "design")
-    if design is not None and "design" not in ran:
-        reasons = []
-        if point_of(cast, PRE).get("risk") == "high":
-            reasons.append("pre judge: high")
-        if rule_matches(cast, PRE, HIGH_RISK):
-            reasons.append(cast_mod.rule_source(HIGH_RISK))
-        design.update(wanted=2 if reasons else 1, reason=", ".join(reasons) or None)
-    implement = _redundancy(cast, "implement")
-    if implement is not None and "implement" not in ran:
-        judged = point_of(cast, POST).get("risky_units") or []
-        ruled = {entry.get("unit") for entry in rule_matches(cast, POST, RISKY_UNIT)}
-        units = [name for name in judged if name in ruled]
-        implement.update(
-            wanted=2 if units else 1,
-            reason="post judge and %s" % cast_mod.rule_source(RISKY_UNIT) if units else None,
-            units=units,
-        )
-
-
 # --------------------------------------------------------------------------- seats
 
 
@@ -246,11 +211,6 @@ def _seats(cast: Mapping[str, Any], stage: str) -> List[Dict[str, Any]]:
     """The stage's own list of seats, which the functions here change; [] for a stage not cast."""
     found = _stage(cast, stage).get("perspectives")
     return found if isinstance(found, list) else []
-
-
-def _redundancy(cast: Mapping[str, Any], stage: str) -> Optional[Dict[str, Any]]:
-    found = _stage(cast, stage).get("redundancy")
-    return found if isinstance(found, dict) else None
 
 
 def seat_of(cast: Mapping[str, Any], stage: str, perspective: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -500,11 +460,9 @@ def refill(cast: Dict[str, Any], dropped: Mapping[str, Dict[str, Any]]) -> None:
 # --------------------------------------------------------------------------- the estimate
 
 
-def _runs(cast: Mapping[str, Any], stage: str, units: int) -> int:
+def _runs(stage: str, units: int) -> int:
     """How many runs of the stage's seat one pass makes."""
-    redundancy = _redundancy(cast, stage)
-    count = int((redundancy or {}).get("n") or 1)
-    return count * (max(units, 1) if stage == "implement" else 1)
+    return max(units, 1) if stage == "implement" else 1
 
 
 def price(cast: Dict[str, Any], units: int, known: Medians) -> float:
@@ -535,7 +493,7 @@ def price(cast: Dict[str, Any], units: int, known: Medians) -> float:
                 pipeline.CAST_EVENTS[stage], seat.get("name"), seat.get("provider"), seat.get("model"), known
             )
             seat["est_cost"], seat["est_basis"] = usd, basis
-            total += usd * _runs(cast, stage, units)
+            total += usd * _runs(stage, units)
     cast["est_total"] = cost_estimate.cents(total)
     return cast["est_total"]
 
@@ -573,11 +531,7 @@ def restore(cast: Dict[str, Any], ran: Collection[str]) -> None:
         if stage in ran or not isinstance(before, dict):
             kept.append(entry)
             continue
-        redundancy = _redundancy(cast, stage)
-        if entry.get("step") in (1, 2):
-            if redundancy is not None:
-                redundancy["n"] = before.get("n", 1)
-        elif entry.get("action") == "remove":
+        if entry.get("action") == "remove":
             if seat_of(cast, stage, before.get("name")) is None:
                 _insert(cast, stage, copy.deepcopy(before))
         else:
@@ -631,14 +585,8 @@ def cut(
         if light is not None:
             before = copy.deepcopy(seat)
             seat.update(light)
-            record(4, "light", stage, name, before)
+            record(2, "light", stage, name, before)
 
-    for step, stage in REDUNDANCY_CUTS:
-        redundancy = _redundancy(cast, stage)
-        if redundancy is not None and int(redundancy.get("n") or 1) > 1 and open_(stage) and not fits():
-            before = {"n": redundancy["n"]}
-            redundancy["n"] = 1
-            record(step, "remove", stage, None, before)
     for name in OPTIONAL_CUTS:
         for stage in REVIEWING:
             seat = seat_of(cast, stage, name)
@@ -648,7 +596,7 @@ def cut(
             # The last seat stays whatever it is: the host may have removed the required ones.
             if open_(stage) and not fits() and len(seats) > 1:
                 seats[:] = [other for other in seats if other is not seat]
-                record(3, "remove", stage, name, copy.deepcopy(seat))
+                record(1, "remove", stage, name, copy.deepcopy(seat))
     for stage, name in LIGHT_REVIEWERS:
         lighten(stage, name)
     if small_plan(cast):
@@ -800,9 +748,7 @@ def cost_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
     lines = [line, *_judge_lines(found["judge"]), *_host_lines(found["host"])]
     for entry in found["cuts"]:
         seat = "%s %s" % (entry["stage"], entry["perspective"] or "")
-        if entry["step"] in (1, 2):
-            what = "%s: one run instead of several" % entry["stage"]
-        elif entry["action"] == "remove":
+        if entry["action"] == "remove":
             what = "%s left out" % seat.strip()
         else:
             what = "%s on the light model" % seat.strip()

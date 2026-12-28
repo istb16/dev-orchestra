@@ -23,9 +23,9 @@ OPUS = {"family": "opus", "version": "latest"}
 
 #: The three cuts an ordinary cast takes, with what each saves.
 ORDINARY_CUTS = [
-    (3, "remove", "design_review", "architecture", 0.40),
-    (3, "remove", "review", "tests", 0.67),
-    (4, "light", "review", "callers", 1.88),
+    (1, "remove", "design_review", "architecture", 0.40),
+    (1, "remove", "review", "tests", 0.67),
+    (2, "light", "review", "callers", 1.88),
 ]
 
 
@@ -97,39 +97,34 @@ class TestCuts(CastingCase):
         for stage in casting.REVIEWING:
             for name in cast_mod.CASTABLE[stage]:
                 self.assertTrue(casting.add_seat(cast, stage, name, "judge:post", False))
-        for stage in ("implement", "design"):
-            cast["stages"][stage]["redundancy"]["n"] = 2
         self.small(cast)
         before = casting.price(cast, 1, {})
         self.fit(cast, issue_usd=9.80)
         self.assertEqual(
             [cut[:4] for cut in self.cuts(cast)],
             [
-                (1, "remove", "implement", None),
-                (2, "remove", "design", None),
-                (3, "remove", "design_review", "performance"),
-                (3, "remove", "review", "performance"),
-                (3, "remove", "review", "refactoring"),
-                (3, "remove", "design_review", "docs"),
-                (3, "remove", "review", "docs"),
-                (3, "remove", "design_review", "architecture"),
-                (3, "remove", "review", "architecture"),
-                (3, "remove", "design_review", "data"),
-                (3, "remove", "review", "data"),
-                (3, "remove", "design_review", "tests"),
-                (3, "remove", "review", "tests"),
-                (3, "remove", "design_review", "security"),
-                (3, "remove", "review", "security"),
-                (4, "light", "review", "callers"),
-                (4, "light", "implement", None),
-                (4, "light", "fix", None),
+                (1, "remove", "design_review", "performance"),
+                (1, "remove", "review", "performance"),
+                (1, "remove", "review", "refactoring"),
+                (1, "remove", "design_review", "docs"),
+                (1, "remove", "review", "docs"),
+                (1, "remove", "design_review", "architecture"),
+                (1, "remove", "review", "architecture"),
+                (1, "remove", "design_review", "data"),
+                (1, "remove", "review", "data"),
+                (1, "remove", "design_review", "tests"),
+                (1, "remove", "review", "tests"),
+                (1, "remove", "design_review", "security"),
+                (1, "remove", "review", "security"),
+                (2, "light", "review", "callers"),
+                (2, "light", "implement", None),
+                (2, "light", "fix", None),
             ],
         )
         self.assertEqual((cast["status"], cast["est_total"]), ("ok", 6.86))
         self.assertLessEqual(cast["est_total"], cast["ceiling"]["limit_usd"])
         saved = sum(cut["saved_usd"] for cut in cast["cuts"])
         self.assertEqual(cost_estimate.cents(before - saved), cast["est_total"])
-        self.assertEqual([cast["stages"][s]["redundancy"]["n"] for s in ("implement", "design")], [1, 1])
 
     def test_cutting_stops_once_it_fits(self):
         cast = self.default(None)
@@ -174,10 +169,9 @@ class TestCuts(CastingCase):
         with mock.patch.object(casting, "LIMIT_SHARE", 0.55):
             self.assertIn("(55% of $20.00", casting.cost_lines(casting.cost_section(cast))[0])
 
-    def test_the_cut_lines_of_one_run_and_the_light_model(self):
-        lines = casting.cost_lines(casting.cost_section(self.cut_twice_over()))
-        self.assertIn("cut: implement: one run instead of several (saves $1.83)", lines)
-        self.assertIn("cut: design: one run instead of several (saves $1.11)", lines)
+    def test_the_cut_lines(self):
+        lines = casting.cost_lines(casting.cost_section(self.cut_to_the_light_model()))
+        self.assertIn("cut: review tests left out (saves $0.67)", lines)
         self.assertIn("cut: review callers on the light model (saves $1.88)", lines)
 
     def test_the_review_order_holds_the_catalog_after_the_defaults(self):
@@ -250,7 +244,7 @@ class TestCuts(CastingCase):
         self.on_opus(cast, ("design_review", "security"), ("review", "security"))
         self.fit(cast, issue_usd=0.01)
         self.assertEqual(
-            [cut[2:4] for cut in self.cuts(cast) if cut[0] == 4],
+            [cut[2:4] for cut in self.cuts(cast) if cut[0] == 2],
             [("review", "callers"), ("design_review", "security"), ("review", "security")],
         )
         self.assertTrue(self.seat(cast, "review", "security")["required"])
@@ -286,7 +280,7 @@ class TestCuts(CastingCase):
                 self.seat(cast, "review", "callers").update(seat)
                 self.assertEqual(self.seat(cast, "design_review", "correctness")["provider"], "codex")
                 self.fit(cast, issue_usd=0.01)
-                self.assertEqual([cut for cut in self.cuts(cast) if cut[0] == 4], [])
+                self.assertEqual([cut for cut in self.cuts(cast) if cut[0] == 2], [])
                 self.assertTrue(all(cut["saved_usd"] > 0 for cut in cast["cuts"]))
                 self.assertEqual(self.seat(cast, "review", "callers")["model"], seat["model"])
 
@@ -305,37 +299,29 @@ class TestCuts(CastingCase):
         castable = {name for names in cast_mod.CASTABLE.values() for name in names}
         self.assertEqual(castable - set(cast_mod.REQUIRED_PERSPECTIVES) - set(casting.OPTIONAL_CUTS), set())
 
-    def cut_twice_over(self) -> Dict[str, Any]:
-        """Both redundancy cuts and the light cut of ``review`` callers, not yet required."""
+    def cut_to_the_light_model(self) -> Dict[str, Any]:
+        """The light cut of ``review`` callers, not yet required."""
         cast = self.default()
         self.on_opus(cast, ("review", "callers"))
         self.seat(cast, "review", "callers")["required"] = False
-        for stage in ("implement", "design"):
-            cast["stages"][stage]["redundancy"]["n"] = 2
         self.fit(cast, issue_usd=0.01)
         self.assertEqual(self.family(cast, "review", "callers"), "sonnet")
-        self.assertEqual([cut[0] for cut in self.cuts(cast) if cut[0] in (1, 2)], [1, 2])
         return cast
 
-    def redundancy(self, cast: Dict[str, Any]) -> List[int]:
-        return [cast["stages"][stage]["redundancy"]["n"] for stage in ("implement", "design")]
-
-    def test_restore_undoes_the_light_and_redundancy_cuts(self):
-        cast = self.cut_twice_over()
+    def test_restore_undoes_the_light_cut(self):
+        cast = self.cut_to_the_light_model()
         # Made of the seat after the cut: it stays.
         self.assertTrue(casting.add_seat(cast, "review", "callers", "rule:later", True))
         casting.restore(cast, ())
         seat = self.seat(cast, "review", "callers")
         self.assertEqual((seat["model"], seat["required"]), (OPUS, True))
-        self.assertEqual(self.redundancy(cast), [2, 2])
         self.assertEqual(cast["cuts"], [])
 
     def test_restore_keeps_the_cuts_of_a_stage_that_ran(self):
-        cast = self.cut_twice_over()
-        casting.restore(cast, ("review", "implement"))
+        cast = self.cut_to_the_light_model()
+        casting.restore(cast, ("review",))
         self.assertEqual(self.family(cast, "review", "callers"), "sonnet")
-        self.assertEqual(self.redundancy(cast), [1, 2])
-        self.assertEqual({cut["stage"] for cut in cast["cuts"]}, {"review", "implement"})
+        self.assertEqual({cut["stage"] for cut in cast["cuts"]}, {"review"})
 
 
 class TestRules(CastingCase):
@@ -385,7 +371,7 @@ class TestRules(CastingCase):
                 "a risky unit",
                 (casting.POST, plan(["src/m.py", "src/auth.py"], units)),
                 [*self.HIGH, self.BROAD],
-                ["high-risk-path", "security-path", "risky-unit"],
+                ["high-risk-path", "security-path"],
             ),
             (
                 "a risky diff",
@@ -404,9 +390,6 @@ class TestRules(CastingCase):
         for case, given, adds, matched in cases:
             with self.subTest(case=case):
                 self.assertEqual(self.at(*given), (adds, matched))
-        text = plan(["src/m.py", "src/auth.py"], units)
-        found = casting.rules_at(casting.POST, self.patterns, text=text)
-        self.assertEqual(found.matched[-1], {"id": "risky-unit", "match": "src/auth.py", "unit": "b"})
 
     def test_a_file_tree_fenced_in_a_subsection_is_read(self):
         text = plan(["src/m.py"]) + "\n### New files\n\n```\nsrc/auth.py\n```\n"
@@ -479,41 +462,6 @@ class TestRules(CastingCase):
                 self.assertEqual(adds[:2], self.HIGH)
                 self.assertIn("high-risk-path", matched)
                 self.assertNotIn("small-plan", matched)
-
-    def test_redundancy_wanted(self):
-        risky = {"id": casting.HIGH_RISK, "match": "src/auth.py"}
-        unit = {"id": casting.RISKY_UNIT, "match": "src/auth.py", "unit": "b"}
-        for case, pre, count, reason in (
-            ("neither", {"risk": "low", "rules": []}, 1, None),
-            ("judge", {"risk": "high", "rules": []}, 2, "pre judge: high"),
-            ("rule", {"risk": None, "rules": [risky]}, 2, "rule:high-risk-path"),
-            ("both", {"risk": "high", "rules": [risky]}, 2, "pre judge: high, rule:high-risk-path"),
-        ):
-            with self.subTest(stage="design", case=case):
-                cast = copy.deepcopy(self.cast)
-                before = casting.price(cast, 1, {})
-                cast["judge_points"]["pre"] = pre
-                casting.wanted(cast, ())
-                found = cast["stages"]["design"]["redundancy"]
-                self.assertEqual((found["n"], found["wanted"], found["reason"]), (1, count, reason))
-                self.assertEqual(casting.price(cast, 1, {}), before)
-                # Once design has run, what it asked for stays.
-                cast["judge_points"]["pre"] = {"risk": "low", "rules": []}
-                casting.wanted(cast, ("design",))
-                self.assertEqual(found["wanted"], count)
-        for case, post, count, units in (
-            ("judge", {"risky_units": ["b"], "rules": []}, 1, []),
-            ("rule", {"risky_units": [], "rules": [unit]}, 1, []),
-            ("both", {"risky_units": ["a", "b"], "rules": [unit]}, 2, ["b"]),
-        ):
-            with self.subTest(stage="implement", case=case):
-                cast = copy.deepcopy(self.cast)
-                before = casting.price(cast, 2, {})
-                cast["judge_points"]["post"] = post
-                casting.wanted(cast, ())
-                found = cast["stages"]["implement"]["redundancy"]
-                self.assertEqual((found["n"], found["wanted"], found["units"]), (1, count, units))
-                self.assertEqual(casting.price(cast, 2, {}), before)
 
 
 if __name__ == "__main__":

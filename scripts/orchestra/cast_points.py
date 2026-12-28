@@ -206,7 +206,6 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
         entry["added"] = [
             label for label in added if casting.seat_of(changed, *label.split(":", 1)) is not None
         ]
-        casting.wanted(changed, ran)
         casting.fit(changed, units, known.medians, ran)
         _set_gaps(changed, "design_review", _design_gaps(ctx, changed, state, approving=False))
         _set_gaps(changed, "review", _bench_gaps(changed, "review", _design_match(changed)))

@@ -12,8 +12,7 @@ role                                                       seated from
 ``fixer``                                                  ``review_fixer``
 ``judge_risk``                                             ``risk_judge``
 ``judge_units`` (strict)                                   ``units_judge``
-``judge_cast``, ``comparator``, ``approver``,              ``orchestrator``
-``fix_checker``
+``judge_cast``, ``approver``, ``fix_checker``              ``orchestrator``
 ``code_reviewer``, ``sweep_reviewer``                      the code panel (``reviewers``)
 ``design_reviewer``                                        the design panel
 =========================================================  =======================
@@ -61,7 +60,6 @@ DERIVED_FROM: Mapping[str, str] = MappingProxyType(
         "judge_risk": "risk_judge",
         "judge_units": "units_judge",
         "judge_cast": "orchestrator",
-        "comparator": "orchestrator",
         "approver": "orchestrator",
         "fix_checker": "orchestrator",
     }

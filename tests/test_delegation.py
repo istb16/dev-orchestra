@@ -382,7 +382,7 @@ class TestProseWords(DelegationCase):
 
 
 class TestBar(DelegateCase):
-    """Conditions 1 to 7: each failure, and each thing that cannot be told, is the human's (exit 5)."""
+    """Conditions 1 to 6: each failure, and each thing that cannot be told, is the human's (exit 5)."""
 
     def cast(self) -> Dict[str, Any]:
         return cast_mod.load(self.workspace(), self.store)
@@ -604,25 +604,6 @@ class TestBar(DelegateCase):
         with self.subTest("unreadable sources"):
             ws.write_text(instructions.frozen_path(self.workspace()), "{")
             self.assertIn("cannot be read", self.why("instructions"))
-
-    def test_bar_redundancy(self) -> None:
-        self.designed(PLAN)
-        cast = self.cast()
-        for value, said in (
-            ({"n": 1}, ""),
-            ({"n": 2, "pick": "design-2"}, ""),
-            ({"n": 2}, "chose none of the 2"),
-            ({"n": "2"}, "does not say"),
-            ({"n": True}, "does not say"),
-            ({}, "does not say"),
-            (None, "does not say"),
-        ):
-            with self.subTest(redundancy=value):
-                changed = copy.deepcopy(cast)
-                changed["stages"]["design"]["redundancy"] = value
-                found = self.why("redundancy", changed)
-                self.assertIn(said, found)
-                self.assertEqual(bool(found), bool(said))
 
     def test_bar_approver(self) -> None:
         good = approver.Answer("approve", dict.fromkeys(approver.SCORES, 4), [], "Fine.")
