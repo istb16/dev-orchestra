@@ -199,8 +199,12 @@ def build_parser() -> argparse.ArgumentParser:
     answer = _sub(q_sub, "answer", "record the human's answer, as given")
     answer.add_argument("ids", nargs="+", metavar="ID")
     answer.add_argument("--option", default=None, metavar="KEY")
-    answer.add_argument("--text", default=None)
-    answer.add_argument("--delegate", action="store_true")
+    answer.add_argument("--text", default=None, help="the human's own words, verbatim, on one line")
+    answer.add_argument(
+        "--delegate",
+        action="store_true",
+        help="leave it to the architect; --text is then the words the human said it with",
+    )
     answer.add_argument("--revise", action="store_true")
     show = _sub(q_sub, "show", "the recorded questions and answers")
     show.add_argument("--open", dest="open_only", action="store_true")

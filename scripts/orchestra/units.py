@@ -1018,8 +1018,8 @@ def runs_in_place(units: Sequence[Unit], state: Dict[str, Any], name: str) -> bo
 def pass_key(workspace: ws.Workspace, stage: str) -> str:
     """What a pass of ``stage`` is keyed on in the ledger (``Ledger.consume``).
 
-    For the implementer, the plan's sha256: under ``design.require_approval``
-    the approved plan's, so a new approval is a new pass. For the architect,
+    For the implementer, the approved plan's sha256, so a plan approved
+    anew is a new pass. For the architect,
     the sha256 of the last approved plan, or "" before any approval: there is
     no plan yet when the per-unit architects run.
     """

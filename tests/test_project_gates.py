@@ -1,8 +1,8 @@
 """What a project file may do to the review and approval gates (#279).
 
-The project file can come with the branch under review. Plan approval and a
-workspace outside the repository -- where the approval is recorded -- are
-taken from the global config alone; the other gates still take effect from
+The project file can come with the branch under review. A workspace outside
+the repository -- where the approval is recorded -- is taken from the global
+config alone; the other gates still take effect from
 the project file, and `doctor`, `config validate` and `review run` say when
 the project file makes one looser than the global config and the defaults.
 """
@@ -105,31 +105,21 @@ class TestOutsideTheRepository(unittest.TestCase):
 
 
 class TestGlobalOnly(_Case):
-    def test_a_project_file_cannot_turn_approval_off(self):
-        self.write_project("design:\n  require_approval: false\n")
-        loaded = self.loaded()
-        self.assertEqual(loaded.design_settings()["require_approval"], "auto")
-        [line] = policy_mod.project_ignored_warnings(loaded)
-        self.assertIn("design.require_approval: false is set in the project config", line)
-        self.assertIn("so it stays auto (asks unless nobody is watching", line)
-        self.assertIn("config set --scope global design.require_approval false", line)
+    def test_the_removed_approval_setting_in_a_project_file_is_ignored(self):
+        for value in ("true", "false", "auto"):
+            with self.subTest(value=value):
+                self.write_project("design:\n  require_approval: %s\n" % value)
+                loaded = self.loaded()
+                self.assertNotIn("require_approval", loaded.design_settings())
+                [line] = policy_mod.project_ignored_warnings(loaded)
+                self.assertIn("design.require_approval is set in the project config", line)
+                self.assertIn(config_trust.APPROVAL_REMOVED, line)
+        self.assertEqual(
+            policy_mod.global_only_write("design.require_approval", False), config_trust.APPROVAL_REMOVED
+        )
 
-    def test_the_global_file_still_can(self):
-        self.write_global("design:\n  require_approval: false\n")
-        self.write_project("review:\n  max_review_iterations: 2\n")
-        loaded = self.loaded()
-        self.assertIs(loaded.design_settings()["require_approval"], False)
-        self.assertEqual(self.ignored(), [])
-
-    def test_a_project_value_over_a_global_false_is_ignored_too(self):
-        self.write_global("design:\n  require_approval: false\n")
-        self.write_project("design:\n  require_approval: true\n")
-        self.assertIs(self.loaded().design_settings()["require_approval"], False)
-        self.assertIn("so it stays not required", self.ignored()[0])
-
-    def test_a_project_null_is_the_default_and_not_reported(self):
+    def test_a_project_null_is_not_reported(self):
         self.write_project("design:\n  require_approval: null\n")
-        self.assertEqual(self.loaded().design_settings()["require_approval"], "auto")
         self.assertEqual(self.ignored(), [])
 
     def test_a_project_workspace_outside_the_repository_is_ignored(self):
@@ -232,32 +222,6 @@ class TestGlobalOnly(_Case):
     def test_the_hook_looks_for_the_workspace_the_commands_use(self):
         self.write_project("workspace:\n  dir: %s\n" % json.dumps(os.path.join(self.tmp, "elsewhere")))
         self.assertNotIn("dir", reply_language.file_settings(self.project).get("workspace", {}))
-
-    def test_the_ignored_warnings_report_it(self):
-        self.write_project("design:\n  require_approval: false\n")
-        self.assertTrue(any("design.require_approval" in line for line in self.ignored()))
-
-    def test_a_project_auto_over_a_global_true_loosens(self):
-        self.write_global("design:\n  require_approval: true\n")
-        self.write_project("design:\n  require_approval: auto\n")
-        note = policy_mod.approval_ignored_note(self.loaded())
-        self.assertIn("design.require_approval: auto in the project config", note)
-        self.assertIs(self.loaded().design_settings()["require_approval"], True)
-
-    def test_only_a_project_value_asking_less_often_loosens(self):
-        """``false`` < ``auto`` < ``true``, for the refusal's note."""
-        for in_force in ("false", "auto", "true"):
-            for value in ("false", "auto", "true"):
-                loosens = ("false", "auto", "true").index(value) < ("false", "auto", "true").index(in_force)
-                with self.subTest(in_force=in_force, value=value):
-                    self.write_global("design:\n  require_approval: %s\n" % in_force)
-                    self.write_project("design:\n  require_approval: %s\n" % value)
-                    note = policy_mod.approval_ignored_note(self.loaded())
-                    if loosens:
-                        self.assertIn("design.require_approval: %s in the project config" % value, note)
-                        self.assertIn("only the global config can loosen plan approval", note)
-                    else:
-                        self.assertEqual(note, "")
 
     def test_the_workspace_named_is_the_one_used(self):
         """A global `dir` no command can use is not named as the one in use (#279)."""

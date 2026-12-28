@@ -23,6 +23,7 @@ from orchestra import cast as cast_mod
 from orchestra import config as config_mod
 from orchestra import (
     config_paths,
+    config_policy,
     drive,
     execution,
     execution_tree,
@@ -1001,13 +1002,41 @@ class TestStart(GateCase):
             self.start(), stage_gate.EXIT_REFUSED, "tests.commands: ", '[["make", "test"]]', "is ignored"
         )
 
-    def test_approval_turned_off_refuses(self):
-        self.loaded = self.configure(design={"require_approval": False})
-        self.assertRefused(self.start(), stage_gate.EXIT_REFUSED, approval_mod.APPROVAL_OFF_REFUSAL)
-        for value in (True, "auto"):
+    def test_require_approval_refused(self):
+        """T8: the removed key is refused in the global file, and only warned about in a project's."""
+        text = (
+            "design.require_approval was removed: set gates.level to B (you approve every design) "
+            "or C (an approver may, when the bar clears)"
+        )
+        for value in (True, False, "auto"):
             with self.subTest(value=value):
                 self.loaded = self.configure(design={"require_approval": value})
+                self.assertRefused(self.start(), stage_gate.EXIT_REFUSED, text)
+                self.assertIn(text, config_mod.validate_loaded(self.loaded))
+        self.loaded = self.configure(design={"require_approval": None})
+        self.assertIsNone(self.start())
+        project = config_paths.project_config_path(self.project)
+        for value in (True, False, "auto"):
+            with self.subTest(project=value):
+                config_mod.write_config_file(project, {"design": {"require_approval": value}}, "project")
+                self.loaded = config_mod.load(self.project, validate_result=False)
+                self.assertNotIn("require_approval", self.loaded.design_settings())
+                self.assertNotIn(text, config_mod.validate_loaded(self.loaded))
+                [line] = config_policy.project_ignored_warnings(self.loaded)
+                self.assertIn(text, line)
+                self.assertIn("ignored", line)
                 self.assertIsNone(self.start())
+
+    def test_default_config_starts(self):
+        """T8: the default configuration holds no removed key: it validates, and ``start`` runs with it."""
+        self.assertEqual(config_mod.validate(config_mod.default_config()), [])
+        self.assertNotIn("require_approval", config_mod.default_config()["design"])
+        # Only what `start` cannot do without: the test commands.
+        data = {"version": 2, "tests": {"commands": [TEST_COMMAND]}}
+        config_mod.write_config_file(config_mod.global_config_path(), data, "global")
+        self.loaded = config_mod.load(self.project)
+        self.assertEqual(config_mod.validate_loaded(self.loaded), [])
+        self.assertIsNone(self.start())
 
     def test_a_resolution_problem_refuses(self):
         found = cast_mod.Resolution({}, [], ["review: no available seat"])

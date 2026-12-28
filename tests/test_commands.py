@@ -730,7 +730,7 @@ class TestQuestionsCommands(DesignCase):
 
     def test_several_ids_are_delegated_together(self):
         self.assertEqual(self.record(self.TWO)[0], 6)
-        self.ok("questions", "answer", "Q1", "Q2", "--delegate")
+        self.ok("questions", "answer", "Q1", "Q2", "--delegate", "--text", "You decide both.")
         self.assertEqual(questions_mod.open_ids(questions_mod.read(self.workspace().read_state())), [])
 
     def test_show_open_as_json(self):

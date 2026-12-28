@@ -164,24 +164,5 @@ class TestTheHumanRecord(IsolatedCase):
             approval.record(self.workspace, "x", [], None, None, True)  # type: ignore[call-arg]
 
 
-class TestTheRequirement(unittest.TestCase):
-    """``design.require_approval`` in T2: true and auto mean the human; false is refused."""
-
-    def test_each_value(self):
-        for value, expected, shown in (
-            (True, "required", "true"),
-            ("auto", "required", "auto (read as true)"),
-            (" AUTO ", "required", "auto (read as true)"),
-            (None, "required", "auto (read as true)"),
-            (False, "refused", "false (refused)"),
-        ):
-            with self.subTest(value=value):
-                self.assertEqual(approval.requirement(value), expected)
-                self.assertEqual(approval.requirement_shown(value), shown)
-
-    def test_the_refusal_names_t8(self):
-        self.assertIn("approval cannot be turned off before T8", approval.APPROVAL_OFF_REFUSAL)
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -105,6 +105,7 @@ CARRIED: Tuple[str, ...] = (
 #: adds the start of a task (``project_start``), ``containment``, the end of a
 #: task (``project_accept``), whether it is merged (``project_merged``) and its
 #: cost (``project_cost``); T7 PR 3 the tasks that run beside it (``peers``).
+#: T8 PR 1 adds the never-delegable paths (``delegation``).
 ADDED: Tuple[str, ...] = (
     "console",
     "worker",
@@ -176,6 +177,8 @@ ADDED: Tuple[str, ...] = (
     "project_cost",
     # T7 PR 3: what the guard and the gates let pass for a Project's other tasks.
     "peers",
+    # T8 PR 1: the paths no approver may approve, matched against a plan and a diff.
+    "delegation",
 )
 
 

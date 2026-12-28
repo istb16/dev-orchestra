@@ -1,20 +1,23 @@
 """The settings a project file is not trusted with.
 
 The project file can be committed, and it is read without asking, so it can
-come with the branch under review. Two settings would let such a branch wave
-its own plan through: ``design.require_approval``, the user's say before
-anything is implemented, and a ``workspace.dir`` outside the repository,
-which moves the approval record -- ``state.json`` and the plan beside it -- to
-wherever the file points. Both are taken from the global config alone:
-``config.vetted_project_layer`` merges the project layer without them, and
+come with the branch under review. A ``workspace.dir`` outside the repository
+would let such a branch wave its own plan through: it moves the approval
+record -- ``state.json`` and the plan beside it -- to wherever the file
+points. It is taken from the global config alone:
+``config.vetted_project_layer`` merges the project layer without it, and
 ``config_policy`` says what was left out. A ``workspace.dir`` that leaves
 only through a link in the repository needs the repository to tell, so it
 is dropped only where one is given (``ignored``'s ``root``).
 
-``tests.*`` is the third: ``tests.commands`` is the code 2.0's ``test``
+``tests.*`` is the second: ``tests.commands`` is the code 2.0's ``test``
 stage runs, and ``tests.guard`` whether it runs inside the push guard's
 environment, so a branch that set either would choose what runs, and how,
 on the machine of whoever tests it. Any project value is left out.
+
+``design.require_approval`` was removed (T8). A global one is refused; a
+project one is left out with a warning, so a branch cannot block a run by
+setting it.
 
 Nothing from this package is imported here: ``config`` asks while composing,
 and the reply-language hook on every prompt.
@@ -27,7 +30,12 @@ import os
 import posixpath
 from typing import Any, Dict, List, Optional, Tuple
 
+#: A removed key: ``gates.level`` alone says who approves a plan.
 APPROVAL = "design.require_approval"
+APPROVAL_REMOVED = (
+    "design.require_approval was removed: set gates.level to B (you approve every design) "
+    "or C (an approver may, when the bar clears)"
+)
 WORKSPACE_DIR = "workspace.dir"
 #: What the ``test`` stage runs, and whether inside the guard's environment.
 TESTS_COMMANDS = "tests.commands"
@@ -139,8 +147,8 @@ def within(base: str, path: str) -> bool:
 def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[Tuple[str, Any]]:
     """``(dotted key, value)`` for each setting the project layer may not make.
 
-    A ``null`` approval is not one: it means the default, ``auto``, and
-    cannot loosen the gate. A ``workspace.dir`` inside the repository
+    A non-null value of the removed :data:`APPROVAL` is one, so it is said
+    and never merged. A ``workspace.dir`` inside the repository
     stays the project's to choose. With ``root``, the repository a command
     runs in, a ``workspace.dir`` a link takes out of it is one too
     (``linked_outside``); without, only the text is read. Every
@@ -202,9 +210,8 @@ def written_ignored(dotted: str, value: Any) -> List[Tuple[str, Any]]:
     """What ``ignored`` would drop of ``config set --scope project <dotted> <value>``.
 
     Read from the write alone, so a whole block counts as well as one key:
-    ``design`` set to ``{require_approval: false}`` is the same write as
-    ``design.require_approval`` set to ``false``. A path into a list holds
-    neither setting.
+    ``tests`` set to ``{guard: false}`` is the same write as ``tests.guard``
+    set to ``false``. A path into a list holds none of them.
     """
     if "[" in dotted:
         return []

@@ -251,7 +251,7 @@ After every implement run (and every unit), the CLI compares the result with wha
 - a touch of a protected path (4.4, including instruction files);
 - a touch of a file outside the approved plan's Files to Modify set, extended by globs listed in the plan.
 
-For a **delegated** approval, bar condition 4 (6.2) is also re-run on the diff. A match turns the approval into a human gate before review.
+For a **delegated** approval, the list of bar condition 4 (6.2) is also matched against the diff of every `implement` and `fix`. A match turns the approval into a human gate before anything later runs (the re-check, 6.2).
 
 ## 5. Project and Task
 
@@ -331,6 +331,8 @@ As with 1.x `design approve`, a CLI gate record is **attribution, not authentica
   - the human's words **verbatim** in `--note` (required);
   - the host session id;
   - the conversation turn the words came from, where the host exposes it.
+- **Answers to design questions.** `questions answer` is mirrored in `approvals.jsonl` too. Its words are the `--text`, or the key of the `--option` chosen, whose text is kept apart from them. `--delegate`, which leaves the question to the architect, needs `--text` with the words the human said so in; they go to the mirror only, and `decisions.md` says that the answer is left to the architect.
+- **What is not the human's never says so.** A delegated approval has `by: delegated`, `confirmed_by: approver` and no note. A line the CLI computed has `confirmed_by: null`.
 - **It waits for live runs.** A gate is refused (exit 2) while a role run is live, because that run could have asked for it. `stop clear`, `release defer`, `task confirm` and `task reject` wait for every run in the repository. `design approve`, `accept` and `task accept` concern one worktree, so in a Project they pass over the runs of its other tasks (8.3).
 - **Self-recording is an intervention.** The skill's rule is that these commands run only on the human's explicit words in the conversation. Recording one without them counts as an intervention (7.3) once a human disputes it.
 - **Push and merge are outside the CLI entirely.** No CLI command and no role runs them. The host runs them, and Claude Code's own permission prompt asks the human each time. That prompt is the only authenticated gate, and it is the one the Epic requires. The skill keeps `git push` and `gh pr merge` out of any allow rules it suggests.
@@ -359,13 +361,9 @@ Trade-off: attribution plus the host's permission prompt, versus a tty prompt or
 1. A design review ran on **this** plan sha, every reviewer finished, and none was `partial`.
 2. No design finding above Low is open (accepted but not folded in, untriaged, or `needs-investigation`), and no `Category: decision` finding is open.
 3. **Risk is not high.** It passes on rules only: no high-risk rule fired on the request, the decisions or the plan. The `post` cast judge's `risk: high` is a veto. Its `low`, or a failed judge, never helps.
-4. **The design is delegable.** The plan's Files to Modify or tokens match none of:
-   - `security_paths` or `high_risk_paths`;
-   - config files;
-   - the `ROLES` table or permission, push-guard and adapter-flag code;
-   - instruction files, hooks or CI.
+4. **The design is delegable.** The plan's Files to Modify, its units' files, the approved set and the uncommitted changes of the working tree touch no never-delegable path: logins, permissions, secrets, payments, database changes, deployment, any configuration or dependency file, the approval gate itself, the push guard, adapter flags, instruction files, hooks, CI. The list in `delegation.py` names these classes by file name and cannot be complete; the high-risk patterns in force are added to it. A project may add to it, never take away. `security_paths` is not part of it. A file list that is empty, or that has a directory, glob or unresolved name, fails, and so does a tree git cannot list.
 
-   Those changes are **never delegable**. Because the list is self-declared, it is checked again on the implementation diff (4.7). A match there turns the approval into a human gate before review.
+   What a plan lists is self-declared, so the same list is matched again against what the writers changed: the re-check below.
 5. **No instruction override is declared.** It fails if `## Decisions` contains any `Overrides-instruction: <role> — "<quoted line>"` marker, or any line that names an instruction file path or an `instructions.` config key. Unmarked conflicts are not caught by the bar. They are caught only by the writing roles' `## Conflicts` report (8.4) and by the reviewers.
 6. The plan is not redundant-design output that the comparator could not decide.
 
@@ -374,6 +372,15 @@ Trade-off: attribution plus the host's permission prompt, versus a tty prompt or
 7. The answer parsed, the run did not fail, `verdict: approve`, **every** score ≥ 4, and `unresolved` is empty.
 
 When a condition fails, the failed conditions are named in the request to the human. If the approver run itself fails, approval falls back to the human, not to another model, because approval should fail toward the safe side.
+
+**The re-check.** Under a delegated approval, `state.json` holds `design_recheck`, pinned in the 2.0 home as the approval is: the digest of the approval, a status, the never-delegable paths found with the reason, and the git trees compared.
+
+- **Status.** It is `pending` from just before a writer may change the user's tree, or a batch of units starts, and `passed` or `failed` once what was changed has been matched. A run that never started puts it back as it was; a scope stop, a kill or a crash leaves it `pending`.
+- **What it holds.** While it is `pending` or `failed`, `implement`, `test`, `review`, `fix` and `accept` exit 5. In place, the edits stay; a batch of units is finished and charged, and none is merged; after a `fix`, its check stays owed.
+- **What ends it.** Only the human's `design approve`. The human sees the plan, the paths and the command that shows the diff, and either approves and goes on, or leaves it unapproved and starts a new run. Nothing is removed. Over a `pending` one, `design approve` matches what the working tree holds now, and says and records what it found, or that it could not be checked.
+- **Afterwards.** The human's entry keeps the delegated one under `replaces`. The next step is `test` when the plan's code is already in the tree, else `implement`, which merges finished units without a second run.
+
+A delegated approval holds at level C only: with another `gates.level` it is stale (`level-changed`). At every level, `design` is refused once the workflow has run an implementer.
 
 **Recorded** in `approvals.jsonl`:
 - the plan sha and the decisions sha;
@@ -384,7 +391,7 @@ When a condition fails, the failed conditions are named in the request to the hu
 - the result of each condition;
 - the fallback reason;
 - for `by: human`, the human's words;
-- for `by: delegated`, the post-implement re-check result.
+- for `by: delegated`, each settled re-check, as a `design_recheck` line of its own (`gate_basis: computed by the CLI`).
 
 Acceptance shows every delegated approval of the task with its reason and scores.
 
@@ -401,7 +408,7 @@ Trade-off: deterministic conditions decide and the model's score is a further ve
 | `reviews/review-scope.json` | the callers and connected set | symbol, terms, site, why, cut[] |
 | `cast.json` | the proposal | judge_points{pre, post}, stage → perspectives{provider, model, count, required, source}, redundancy, fallback, est_cost, ceiling, cuts, status, mandatory_est |
 | `cast-log.jsonl` | overrides | ts, stage, before, after, reason, by |
-| `approvals.jsonl` | design approvals and other human gate records | 6.0, 6.2 |
+| `approvals.jsonl` | design approvals and other human gate records, and the re-checks of delegated approvals | 6.0, 6.2; `by`, `confirmed_by`, `gate_basis`, note, `approver`, `approver_answer`, `conditions`, `fallback_reason`, `recheck` |
 | `redundancy.jsonl` | the redundancy experiment | stage, variants{cost, findings}, winner, reason, loser_unique_findings |
 | `handoffs/<stage>.md` | every generated brief (fix, revise, implement) | the triage notes verbatim, the precedence block |
 | `next.json` | the CLI's proposed next steps | written by every mutating command: ts, issued_by, allowed[] (command + key arguments) |
@@ -558,7 +565,7 @@ Trade-off: two orders, versus one uniform order. One order would either keep les
 | `review_common`† | port with changes | T6 | ROLE_GUIDANCE becomes the perspective catalog |
 | `review_fanout`†, `review_round_context`†, `review_plan`† | port with changes | T2 (default cast), T4 (fallbacks), T5 (scope, fix check) | |
 | `review_tests`, `review_loop` | port with changes | T2, T5 | tests concreteness in T5 |
-| `config`, `config_common`, `config_keys`, `config_paths`, `config_reviewers`, `config_seats`, `config_validation`, `config_layers`, `config_policy`, `config_trust`† | port with changes | T1 (schema v2 core), T6 (cast, ceiling), T8 (gates), T4 (fallback allowlist) | keep the refusal policy for project files |
+| `config`, `config_common`, `config_keys`, `config_paths`, `config_reviewers`, `config_seats`, `config_validation`, `config_layers`, `config_policy`, `config_trust`† | port with changes | T1 (schema v2 core), T6 (cast, ceiling), T8 (gates), T4 (fallback allowlist) | keep the refusal policy for project files; `design.require_approval` is gone, `gates.level` alone says who may approve a design |
 | `instructions`† | port with changes | T4 | the two orders and the task-start read of 8.4; add-only preamble kept |
 | `optimization`† | port with changes | T3 | metrics and perspective stats |
 | `optimization_design`, `optimization_report`, `optimization_render` | port with changes | T3 | become `report metrics` |

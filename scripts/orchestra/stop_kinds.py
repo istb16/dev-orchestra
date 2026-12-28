@@ -53,6 +53,58 @@ UNKNOWN = "unknown"
 FIX_STOP_NOTE = "the fix check needs the human (%s): show them %s; only `stop clear --note` lifts it"
 
 
+#: The ``state.json`` key of the re-check of a delegated approval on what a writing run really
+#: changed (T8), and the name the home pins it under.
+RECHECK = "design_recheck"
+
+#: Its statuses: a writer may have changed the tree and nobody has looked, no changed path was
+#: never-delegable, or one was. The first and the last hold the later stages until the human approves.
+RECHECK_PENDING = "pending"
+RECHECK_PASSED = "passed"
+RECHECK_FAILED = "failed"
+
+
+class Recheck(NamedTuple):
+    """The recorded re-check, as every command reads it (:func:`read_recheck`)."""
+
+    status: str
+    #: ``path (why)`` for each never-delegable path found.
+    matched: Tuple[str, ...]
+    #: The git command that shows each diff checked; empty when no run's trees were recorded.
+    diffs: Tuple[str, ...] = ()
+
+    @property
+    def holds(self) -> bool:
+        return self.status != RECHECK_PASSED
+
+
+def read_recheck(state: Mapping[str, Any]) -> Optional[Recheck]:
+    """The re-check ``state`` holds under :data:`RECHECK`, or None.
+
+    Any value but null is one: a record that cannot be read is
+    :data:`RECHECK_PENDING`, never a pass.
+    """
+    found = state.get(RECHECK)
+    if found is None:
+        return None
+    data: Mapping[str, Any] = found if isinstance(found, Mapping) else {}
+    status = data.get("status")
+    listed = data.get("matched")
+    matched = tuple(
+        "%s (%s)" % (item.get("path"), item.get("why"))
+        for item in (listed if isinstance(listed, list) else [])
+        if isinstance(item, Mapping)
+    )
+    trees = data.get("trees")
+    diffs = tuple(
+        "git diff %s %s" % (pair[0], pair[1])
+        for pair in (trees if isinstance(trees, list) else [])
+        if isinstance(pair, list) and len(pair) == 2 and all(isinstance(t, str) and t for t in pair)
+    )
+    known = status in (RECHECK_PASSED, RECHECK_FAILED)
+    return Recheck(str(status) if known else RECHECK_PENDING, matched, diffs)
+
+
 class FixStop(NamedTuple):
     """A recorded fix stop, as every command reads it (:func:`read_fix_stop`)."""
 

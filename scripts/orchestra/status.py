@@ -124,7 +124,7 @@ def report(ctx: Context) -> Dict[str, Any]:
     workspace, loaded = ctx.workspace, ctx.loaded
     state = workspace.read_state()
     cast, cast_problem = _cast_section(ctx)
-    design = stage_gate.design_view(workspace, state)
+    design = stage_gate.design_view(workspace, state, loaded.gate_level())
     final = stage_gate.design_final_pass(workspace, loaded, state, design)
     findings = [f for f in design.data.get("findings") or [] if isinstance(f, dict)]
     unsettled = [
@@ -168,9 +168,6 @@ def report(ctx: Context) -> Dict[str, Any]:
         },
         "approval": {
             "state": design.approval.get("state"),
-            "require_approval": approval_mod.requirement_shown(
-                loaded.design_settings().get("require_approval")
-            ),
             "plan_sha256": design.digest or None,
             "overrides_instruction": [marker.to_dict() for marker in _markers(ctx)],
         },
@@ -423,7 +420,8 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     keeps its keys): ``design_review.accepted`` (the accepted findings of a
     round over the current plan, which a revision still owes),
     ``whole_change_owed`` (``stage_gate.whole_change_owed``),
-    ``project_task`` (``project_store.own_task``) and ``interrupted``.
+    ``project_task`` (``project_store.own_task``), ``written``
+    (``stage_gate.written``, after ``design approve`` only) and ``interrupted``.
     ``stop clear`` reads only ``interrupted`` and what it just cleared, so it
     asks git nothing; an exit whose row reads no state gets an empty view.
     """
@@ -454,6 +452,7 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
         and command in ("review", "triage")
         and stage_gate.whole_change_owed(ctx.workspace, ctx.loaded)
     )
+    view["written"] = command == "design approve" and stage_gate.written(ctx.workspace, state)
     view["interrupted"] = interrupted(ctx.workspace)
     view["project_task"] = project_store.own_task(ctx.workspace, ctx.store) is not None
     return view
@@ -516,7 +515,7 @@ def render(data: Dict[str, Any]) -> List[str]:
     lines.append(line)
     lines.append(_coverage_line("design review", data["coverage"]["design"]))
     a = data["approval"]
-    lines.append("plan approval: %s (design.require_approval: %s)" % (a["state"], a["require_approval"]))
+    lines.append("plan approval: %s" % a["state"])
     for marker in a.get("overrides_instruction") or []:
         counts = marker.get("in_decisions") and marker.get("matched")
         lines.append(

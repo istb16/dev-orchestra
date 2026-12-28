@@ -18,7 +18,6 @@ Configuration
     design review: auto  (review.design.enabled)
     optimization level: balanced  (optimization.level)
     skip unneeded roles: on  (optimization.skip_unneeded_roles)
-    plan approval: auto (asks unless nobody is watching and the plan is low-risk)  (design.require_approval)
     design questions: off  (design.ask_questions)
   Design reviews
     (the code panel; when conditions ignored)  (review.design.reviewers)
