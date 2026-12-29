@@ -718,6 +718,18 @@ class TestRules(CastingCase):
                 ["high-risk-path", "security-path"],
             ),
             (
+                "a risky path only a unit names",
+                (casting.POST, plan(["src/m.py"], units)),
+                self.HIGH,
+                ["high-risk-path"],
+            ),
+            (
+                "a broad path only a unit names",
+                (casting.POST, plan(["src/m.py"], [("a", ["src/m.py"]), ("b", ["src/config.py"])])),
+                [],
+                ["small-plan"],
+            ),
+            (
                 "a risky diff",
                 (casting.DIFF, "", ["src/m.py", "src/auth.py"]),
                 self.HIGH[1:],

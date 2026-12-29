@@ -788,10 +788,10 @@ def accept(
             out(line)
     for line in casting.gap_lines(casting.cost_section(cast)):
         err("warning: %s" % plain(line))
-    # The approval's own record too: a round asked for after it, and never run, reviewed nothing.
-    approved = workspace.read_state().get(approval_mod.STAGE)
-    setting = approved.get(stage_gate.REVIEW_SKIPPED) if isinstance(approved, dict) else None
-    if skip.state == stage_gate.SKIPPED or isinstance(setting, dict):
+    # The approval's own record too: an answer revised after the code was written makes the review owed,
+    # and still none was made.
+    setting = approval_mod.review_skipped(workspace.read_state())
+    if skip.state == stage_gate.SKIPPED or setting is not None:
         why = skip.line if skip.state == stage_gate.SKIPPED else stage_gate.skipped(setting or {}).line
         err("note: %s; no panel reviewed the plan -- say so in the report" % plain(why))
         for match in casting.rule_matches(cast, casting.DIFF, casting.HIGH_RISK):

@@ -187,6 +187,20 @@ class TestDesignPoints(PointsCase):
         self.design_round()
         self.assertIn("mock-security", self.reviewers("design_review"))
 
+    def test_a_risky_path_only_a_unit_names_is_reviewed(self):
+        """The round records it as seen, so the approval leaves no gap."""
+        text = units_plan(["src/app.py"], [("a", ["src/app.py"]), ("b", ["src/auth.py"])])
+        self.reply("architect", text)
+        self.step("design")
+        for stage in casting.REVIEWING:
+            self.assertIs(self.security(stage)["required"], True, stage)
+        self.design_round(CLEAN)
+        events = self.workspace().read_state()["events"]
+        rounds = [event for event in events if event.get("stage") == "design_review"]
+        self.assertEqual(rounds[-1]["high_risk"], ["src/auth.py"])
+        self.step("design", "approve", "--note", APPROVE)
+        self.assertEqual(self.gaps(), [])
+
     def test_the_same_inputs_reuse_the_point(self):
         def judged() -> List[Any]:
             events = self.workspace().read_state()["events"]
@@ -549,6 +563,15 @@ class TestDangerRaises(PointsCase):
         self.assertEqual(self.model("review", "security"), self.RAISED)
         for name in self.names("design_review"):
             self.assertEqual(self.model("design_review", name), self.SONNET, name)
+
+    def test_the_first_dangerous_path_of_a_diff_stays(self):
+        self.on_claude(self.SONNET)
+        for path in ("src/auth.py", "src/payment.py"):
+            cast_points.add_required(self.context(), self.cast(), [path])
+            matches = casting.rule_matches(self.cast(), casting.DIFF, casting.HIGH_RISK)
+            self.assertEqual([entry["match"] for entry in matches], ["src/auth.py"], path)
+            why = self.security("review")["raised"]["why"]
+            self.assertEqual(why, "high-risk-path (diff): src/auth.py", path)
 
     def test_over_the_ceiling_keeps_required_seats_on_opus(self):
         self.on_claude({"family": "opus"})

@@ -76,6 +76,7 @@ from . import (
     handoffs,
     home_state,
     host,
+    next_steps,
     pipeline,
     review_tests,
     round_state,
@@ -396,15 +397,23 @@ def _design(
     level: str,
     cast: Optional[Mapping[str, Any]] = None,
 ) -> _Design:
-    """``level`` is the ``gates.level`` in force, which the approval's state depends on; ``cast``, given
-    by a caller that asks whether the approval still covers it, matters under level A."""
+    """``level`` is the ``gates.level`` in force, which the approval's state depends on; ``cast`` is given
+    by a caller that asks whether the approval still covers it."""
     data = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
     if not isinstance(data, dict):
         data = {}
     plan_text, digest = approval_mod.read_plan(workspace)
     of_current = approval_mod.findings_of_current_plan(workspace, plan_text, state) if plan_text else None
     shown = _shown_under(level, cast)
-    info = approval_mod.current(workspace, True, asking=True, state=state, level=level, cast_shown=shown)
+    info = approval_mod.current(
+        workspace,
+        True,
+        asking=True,
+        state=state,
+        level=level,
+        cast_shown=shown,
+        review_asked=casting.round_asked(cast),
+    )
     return _Design(data, plan_text, digest, of_current, info)
 
 
@@ -666,12 +675,9 @@ def approval_round(workspace: ws.Workspace, data: Dict[str, Any]) -> ApprovalRou
 # --------------------------------------------------------------------------- the design review skipped
 
 #: The states of :func:`design_review_skip`.
-SKIPPED = "skipped"
-PENDING = "pending"
-OWED = "owed"
-
-#: The approval's record of the setting that skipped the review: ``key``, ``from``, ``file``.
-REVIEW_SKIPPED = "design_review_skipped"
+SKIPPED = next_steps.SKIPPED
+PENDING = next_steps.PENDING
+OWED = next_steps.OWED
 
 #: The reason of a review owed with no ``review.design.enabled: false`` recorded.
 REQUIRED = "required"
@@ -716,22 +722,22 @@ def design_review_skip(
     def owed(why: str) -> DesignSkip:
         return DesignSkip(OWED, "required although %s: %s" % (setting, why))
 
-    if skip.get("asked"):
-        return owed("it was asked for")
+    # The danger first: ``design review`` marks every round it runs as asked for.
     why = casting.danger(cast, casting.DESIGN_REVIEW)
     if why is not None:
         return owed("the change is dangerous, %s" % why)
+    if casting.round_asked(cast):
+        return owed("it was asked for")
     pre, post = casting.point_of(cast, casting.PRE), casting.point_of(cast, casting.POST)
-    judged = casting.digest(ws.read_text(request_path(workspace)), questions_mod.decisions_text(state))
+    judged = casting.pre_inputs(ws.read_text(request_path(workspace)), questions_mod.decisions_text(state))
     if pre and pre.get("inputs_sha256") != judged:
         return owed("the request or its answers changed after they were judged")
     if plan_sha256 is None:
         plan_sha256 = approval_mod.read_plan(workspace)[1]
     if not pre or not post or post.get("plan_sha256") != (plan_sha256 or None):
         return DesignSkip(PENDING, "not required by %s unless the change turns out dangerous" % setting)
-    if post.get(casting.NO_FILES):
-        return owed("the plan names no file, so whether it is dangerous cannot be told")
-    return skipped(skip)
+    unclear = casting.untold(cast)
+    return skipped(skip) if unclear is None else owed(unclear)
 
 
 def approval_skip(
@@ -752,8 +758,18 @@ def approval_skip(
 # --------------------------------------------------------------------------- the rows
 
 
-def _questions_ask(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> Optional[Refusal]:
-    info = approval_mod.current(workspace, True, asking=True, state=state, level=loaded.gate_level())
+def _approval_of(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], cast: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """The approval's state for a stage that leaves level A's cast to :func:`cast_refusal`."""
+    asked, level = casting.round_asked(cast), loaded.gate_level()
+    return approval_mod.current(workspace, True, asking=True, state=state, level=level, review_asked=asked)
+
+
+def _questions_ask(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], cast: Mapping[str, Any]
+) -> Optional[Refusal]:
+    info = _approval_of(workspace, loaded, state, cast)
     if info["state"] == "approved":
         return Refusal(EXIT_REFUSED, "the plan is approved: no more questions are asked for it")
     rounds = questions_mod.architect_rounds(questions_mod.read(state))
@@ -935,7 +951,7 @@ def _design_delegate(
             "gates.level is %s: only level %s delegates a design approval; ask the human and run "
             "`design approve`" % (level, approval_mod.DELEGATING_LEVEL),
         )
-    design = _design(workspace, state, level=level)
+    design = _design(workspace, state, level=level, cast=cast)
     if not design.plan_text:
         return Refusal(EXIT_REFUSED, "no plan to approve: run `design` first")
     recheck = stop_kinds.read_recheck(state)
@@ -1083,10 +1099,16 @@ def _approved_refusal(
 ) -> Optional[Refusal]:
     """Exit 5 unless the approval covers this plan, this design round, these answers and, under level A,
     this cast."""
-    info = approval_mod.current(workspace, True, asking=True, state=state, level=loaded.gate_level())
+    info = _approval_of(workspace, loaded, state, cast)
     if info["state"] == "approved":
         return cast_refusal(loaded, state, cast, what)
     reason = info.get("stale_reason")
+    if reason == approval_mod.REVIEW_ASKED:
+        return Refusal(
+            approval_mod.EXIT_APPROVAL_REQUIRED,
+            "%s: the plan was approved without a design review, and one was asked for since (%s): run "
+            "`design review`, present its findings, and ask the human again" % (what, reason),
+        )
     shown = "%s, %s" % (info["state"], reason) if reason else str(info["state"])
     return Refusal(
         approval_mod.EXIT_APPROVAL_REQUIRED,
@@ -1684,7 +1706,7 @@ def evaluate(
     if refusal:
         return refusal
     if stage == "questions_ask":
-        return _questions_ask(workspace, loaded, state)
+        return _questions_ask(workspace, loaded, state, cast)
     if stage == "design":
         return _design_run(workspace, loaded, state)
     if stage == "design_review":

@@ -40,6 +40,8 @@ reads as empty):
 * ``triage_unconfirmed``: whether ``gates.level: A`` wants the human's yes to the
   triage before the ``fix`` (``stage_gate.triage_unconfirmed``); after a ``fix``
   that exited 5, whether that is why. Absent under any other level;
+* ``review_owed``: after an ``implement`` that exited 5, whether the plan needs a design review it
+  never had (``stage_gate.approval_skip``), which comes before the human's approval;
 * ``project_task``: whether the workflow is the own one of a Project's task
   (``project_store.own_task``), which ``task accept`` ends instead of ``accept``.
 
@@ -60,8 +62,8 @@ EXIT_QUESTIONS = 6
 EXIT_CONFLICTS = 7
 EXIT_SCOPE_STOP = 10
 
-#: The states of ``design_review.skip`` (``stage_gate.design_review_skip``), named here so that this
-#: module imports none of the package.
+#: The states of ``design_review.skip`` (``stage_gate.design_review_skip``, which takes them from here:
+#: this module imports none of the package).
 SKIPPED = "skipped"
 PENDING = "pending"
 OWED = "owed"
@@ -124,6 +126,8 @@ def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[
     if code == EXIT_NOT_APPROVED:
         if command == "fix" and view.get("triage_unconfirmed"):
             return [_fix(view)]
+        if view.get("review_owed"):
+            return [entry("design review")]
         gate = _human_approval(view)
         failed = _section(view, "delegation").get("failed")
         if isinstance(failed, list) and failed:
@@ -228,6 +232,8 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
         if _ids(design, "accepted"):
             return [entry("design")]
         return [_approval(view), entry("design")]
+    if command == "cast set":  # asked only where it moved the step: it asked for the review
+        return [entry("design review")] if _skip(view).get("state") == OWED else []
     if command == "design delegate":
         return [entry("implement")]
     if command == "design approve":

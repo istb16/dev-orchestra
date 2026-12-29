@@ -140,7 +140,7 @@ KEY_ARGS: Dict[str, Tuple[str, ...]] = {
 }
 
 #: The classes that write ``next.json`` at ``conclude``. An override changes who runs, not what runs
-#: next: the step proposed before it still is.
+#: next: the step proposed before it still is, unless it says otherwise (:func:`note_step_moved`).
 WRITES_NEXT = (GENESIS, MUTATING, GATE)
 
 # The kinds of design 7.3.
@@ -380,8 +380,8 @@ _current: Optional[Invocation] = None
 #: job id once it started, "" once it refused or failed to spawn.
 _detached: Dict[str, str] = {}
 
-#: The workflow directories whose next step the running command moved although it is refused
-#: (:func:`note_step_moved`).
+#: The workflow directories whose next step the running command moved although it is refused, or an
+#: override (:func:`note_step_moved`).
 _moved: Set[str] = set()
 
 
@@ -423,9 +423,14 @@ def note_detached(ctx: Any, job_id: str) -> None:
 
 
 def note_step_moved(ctx: Any) -> None:
-    """The running command is refused with exit 2, and what must run next is another command: ``conclude``
-    writes ``next.json`` all the same."""
+    """The running command would leave ``next.json`` as it is -- it is refused with exit 2, or it is an
+    override -- but what must run next is another command now: ``conclude`` writes it all the same."""
     _moved.add(_key(_workspace(ctx)))
+
+
+def step_moved(ctx: Any) -> bool:
+    """Whether :func:`note_step_moved` was called for ``ctx``'s workflow."""
+    return _key(_workspace(ctx)) in _moved
 
 
 def discard(ctx: Any) -> None:
@@ -489,7 +494,8 @@ def conclude(
     proposal from no view could name a step the workflow is not at.
 
     * Exit 2 writes no kinds and no ``next.json`` (byte-identical). After
-      :func:`note_step_moved` it writes ``next.json``, and still no kinds.
+      :func:`note_step_moved` it writes ``next.json``, and still no kinds;
+      so does an override (``cast set``), which writes none without it.
     * ``worker``: a stage worker; ``next.json`` is written at every exit,
       its refusals' included, and no kinds (the foreground counted them).
     * A detached foreground writes no ``next.json`` when it already carries
@@ -509,8 +515,8 @@ def conclude(
     late = records.take_late(workspace)
     klass = command_class(inv.command) if inv is not None else None
     refused = not worker and code == next_steps.EXIT_REFUSED
-    moved_on = _key(workspace) in _moved and not no_view
-    writes_next = inv is not None and klass in WRITES_NEXT and (moved_on or not refused)
+    moved_on = step_moved(workspace) and not no_view
+    writes_next = inv is not None and (moved_on or (klass in WRITES_NEXT and not refused))
     if not writes_next:
         if late:
             with records.locked(workspace) as held:

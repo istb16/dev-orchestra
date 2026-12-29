@@ -1040,7 +1040,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
             "findings": (counts or {}).get("findings_total"),
             "identical_rounds": repeats,
             # The plan's high-risk matches this round saw (``cast_points``' design gap).
-            "high_risk": cast_points.high_risk(ctx, cast, casting.plan_paths(plan_text)),
+            "high_risk": cast_points.high_risk(ctx, cast, casting.planned_paths(plan_text)),
             **fallbacks.fields(),
         },
         token=token,
@@ -1403,7 +1403,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
                 "approved_set": approved.to_dict(),
                 "overrides_instruction": [mark.to_dict() for mark in marks],
                 **({approval_mod.CAST_SHOWN: stage_gate.cast_shown(cast)} if with_cast else {}),
-                **({stage_gate.REVIEW_SKIPPED: setting} if setting is not None else {}),
+                **({approval_mod.REVIEW_SKIPPED: setting} if setting is not None else {}),
             },
             pin_holds=pin_holds,
             still_so=still_so,

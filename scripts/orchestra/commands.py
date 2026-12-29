@@ -638,7 +638,8 @@ def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
             return
         view: dict = {}
         no_view = False
-        if code is not None and interventions.command_class(invocation.command) in interventions.WRITES_NEXT:
+        writes_next = interventions.command_class(invocation.command) in interventions.WRITES_NEXT
+        if code is not None and (writes_next or interventions.step_moved(ctx)):
             try:
                 view = status_mod.proposal_view(ctx, invocation.command, code)
             except Exception as exc:  # a view that cannot be built proposes nothing

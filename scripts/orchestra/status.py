@@ -455,7 +455,9 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     ``triage_unconfirmed`` (``stage_gate.triage_unconfirmed``; after ``fix``'s exit 5, whether that is why).
     ``stop clear`` reads only ``interrupted`` and what it just cleared, so it
     asks git nothing; an exit whose row reads no state gets an empty view. After ``design
-    approve``'s exit 2 or 5 it is ``design_review.skip`` alone (:func:`_skip_view`).
+    approve``'s exit 2 or 5, and after a ``cast set``, it is ``design_review.skip`` alone
+    (:func:`_skip_view`); after ``implement``'s exit 5, ``review_owed``: whether the plan needs a
+    design review it never had before the human is asked again.
     """
     if command == "stop clear":
         return {
@@ -463,7 +465,8 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
             "fix_stop_cleared": _fix_stop_cleared(ctx.workspace.read_state()),
             "fix_check_owed": fix_check.pending(ctx.workspace) is not None,
         }
-    if command == "design approve" and code in (EXIT_REFUSED, approval_mod.EXIT_APPROVAL_REQUIRED):
+    refused = command == "design approve" and code in (EXIT_REFUSED, approval_mod.EXIT_APPROVAL_REQUIRED)
+    if refused or command == "cast set":
         return _skip_view(ctx)
     if code not in _VIEW_EXITS:
         return {}
@@ -476,6 +479,10 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
             cast = _cast_section(ctx)[0]
             unconfirmed = stage_gate.confirmation_refused(ctx.workspace, ctx.loaded, state, cast)
             return {"triage_unconfirmed": True} if unconfirmed else {}
+        if command == "implement":
+            cast = _cast_section(ctx)[0]
+            skip = stage_gate.approval_skip(ctx.workspace, state, cast) if cast is not None else None
+            return {"review_owed": True} if skip is not None and skip.state == stage_gate.OWED else {}
         if command != "design delegate":
             return {}
         digest = approval_mod.read_plan(ctx.workspace)[1]

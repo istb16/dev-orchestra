@@ -69,6 +69,19 @@ CAST_SHOWN = "cast_shown"
 #: Why an approval is stale when the cast in force is not the one it was given with.
 CAST_CHANGED = "cast-changed"
 
+#: The entry's record of the setting that skipped the design review: ``key``, ``from``, ``file``.
+REVIEW_SKIPPED = "design_review_skipped"
+
+#: Why such an approval is stale once someone asked for that review.
+REVIEW_ASKED = "review-asked"
+
+
+def review_skipped(state: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The setting the approval in ``state`` says skipped the design review; None when it names none."""
+    entry = state.get(STAGE)
+    found = entry.get(REVIEW_SKIPPED) if isinstance(entry, dict) else None
+    return found if isinstance(found, dict) else None
+
 
 def delegated(entry: Any) -> bool:
     """Whether an approval entry was given by the approver, not by the human."""
@@ -266,6 +279,7 @@ def current(
     *,
     level: str,
     cast_shown: Optional[str] = None,
+    review_asked: bool = False,
 ) -> Dict[str, Any]:
     """The approval state `status` prints and `run implementer` gates on.
 
@@ -280,7 +294,9 @@ def current(
     and is stale (``level-changed``) under any other. A human's holds at every level.
     ``cast_shown`` is the digest of the cast in force, given under
     :data:`CAST_LEVEL` only: an approval that recorded another one, or none,
-    is stale (``cast-changed``).
+    is stale (``cast-changed``). ``review_asked`` is ``casting.round_asked`` of
+    that cast: an approval given because the review was skipped
+    (:data:`REVIEW_SKIPPED`) is then stale (``review-asked``).
     """
     _, digest = read_plan(workspace)
     if state is None:
@@ -321,6 +337,8 @@ def current(
         name, stale_reason = "stale", "decisions-changed"
     elif delegated(approved) and level != DELEGATING_LEVEL:
         name, stale_reason = "stale", "level-changed"
+    elif review_asked and review_skipped(state) is not None:
+        name, stale_reason = "stale", REVIEW_ASKED
     elif cast_shown is not None and approved.get(CAST_SHOWN) != cast_shown:
         name, stale_reason = "stale", CAST_CHANGED
     else:

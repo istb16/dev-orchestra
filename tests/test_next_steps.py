@@ -89,6 +89,12 @@ class TestTheTable(unittest.TestCase):
         for command in ("implement", "test", "review"):
             self.assertEqual(propose(view(), issued(command, 5)), [entry("design approve", gate=True)])
 
+    def test_a_review_owed_comes_before_the_approval(self):
+        self.assertEqual(propose({"review_owed": True}, issued("implement", 5)), [entry("design review")])
+        for state, expected in (("owed", [entry("design review")]), ("skipped", [])):
+            skip = {"skip": {"state": state, "reason": "why"}}
+            self.assertEqual(propose({"design_review": skip}, issued("cast set", 0)), expected, state)
+
     def test_implement(self):
         self.assertEqual(propose(view(), issued("implement", 0)), [entry("test")])
         self.assertEqual(propose(view(), issued("implement", 7)), [entry("implement", **{"continue": True})])

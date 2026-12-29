@@ -11,7 +11,12 @@ Refused with nothing written: a launched role's environment, a reason
 anything running in the workflow. The change is recorded before the cast is
 replaced -- one ``cast-log.jsonl`` line, and an intervention for a required
 seat taken out -- so a crash in between leaves a record of a change that did
-not happen, never a change nobody recorded. ``next.json`` stays as it is.
+not happen, never a change nobody recorded.
+
+``next.json`` stays as it is, but for one change. A seat added to a design
+review that ``review.design.enabled: false`` would skip asks for that review
+(``casting.ask_round``): where the approval or ``implement`` was proposed,
+``design review`` is now. Once code was written it can no longer be asked for.
 """
 
 from __future__ import annotations
@@ -83,8 +88,15 @@ def _action(change: Change) -> str:
     return action
 
 
-def _busy(ctx: Context, stage: Optional[str]) -> str:
-    """Why the cast may not change now: something of this workflow runs, or ``stage`` has run; else ""."""
+def _asks_review(cast: Dict[str, Any], stage: Optional[str], action: str) -> bool:
+    """Whether the change asks for a design review the recorded setting would skip."""
+    added = action == casting.ADD and stage == casting.DESIGN_REVIEW
+    return added and casting.recorded_skip(cast) is not None
+
+
+def _busy(ctx: Context, stage: Optional[str], asks_review: bool = False) -> str:
+    """Why the cast may not change now: something of this workflow runs, ``stage`` has run, or code was
+    written under a plan the change ``asks_review`` of; else ""."""
     workspace = ctx.workspace
     jobs = jobs_mod.list_jobs(workspace)
     running = [str(job.get("id")) for job in jobs if jobs_mod.may_still_run(job)]
@@ -98,9 +110,24 @@ def _busy(ctx: Context, stage: Optional[str]) -> str:
     ]
     if live:
         return "a stage of this workflow is running (%s): wait for it, then run this again" % ", ".join(live)
-    if stage and stage in cast_points.stages_run(workspace.read_state()):
+    state = workspace.read_state()
+    if stage and stage in cast_points.stages_run(state):
         return "%s has run: its seats stay as they are" % stage
+    if asks_review and stage_gate.implement_recorded(state):
+        return "implement is recorded for this workflow: a design review of its plan comes too late"
     return ""
+
+
+def _review_is_next(ctx: Context, cast: Dict[str, Any]) -> bool:
+    """Whether ``next.json`` proposes the approval or ``implement``, and the design review now comes first."""
+    workspace = ctx.workspace
+    found = ws.read_json(workspace.next_path, None)
+    allowed = found.get("allowed") if isinstance(found, dict) else None
+    offered = {entry.get("command") for entry in allowed or [] if isinstance(entry, dict)}
+    if not offered & {"design approve", "implement"}:
+        return False
+    skip = stage_gate.approval_skip(workspace, workspace.read_state(), cast)
+    return skip is not None and skip.state == stage_gate.OWED
 
 
 def _names(cast: Dict[str, Any], stage: str) -> List[str]:
@@ -181,7 +208,13 @@ def _changed(ctx: Context, cast: Dict[str, Any], change: Change, action: str, re
         casting.acknowledge(changed, reason, ws.utcnow())
         return changed
     entry = _seat_entry(cast, change, action)
-    return cast_points.host_change(ctx, cast, entry["stage"], lambda changed: casting.choose(changed, entry))
+
+    def choose(changed: Dict[str, Any]) -> None:
+        casting.choose(changed, entry)
+        if _asks_review(changed, entry["stage"], action):
+            casting.ask_round(changed)
+
+    return cast_points.host_change(ctx, cast, entry["stage"], choose)
 
 
 def _shown(cast: Dict[str, Any], change: Change, action: str) -> List[str]:
@@ -216,7 +249,8 @@ def cast_set(ctx: Context, change: Change) -> int:
             raise Refused(
                 "this workflow has no bench to change its cast from: it finishes on the cast it has"
             )
-        busy = _busy(ctx, change.stage)
+        asks_review = _asks_review(cast, change.stage, action)
+        busy = _busy(ctx, change.stage, asks_review)
         if busy:
             raise Refused(busy)
         changed = _changed(ctx, cast, change, action, reason)
@@ -226,6 +260,8 @@ def cast_set(ctx: Context, change: Change) -> int:
     except (Refused, *ERRORS) as exc:
         err(str(exc))
         return stage_context.refused_by_gate(ctx, EXIT_REFUSED)
+    if asks_review and _review_is_next(ctx, changed):
+        interventions.note_step_moved(ctx)
     _report(ctx, changed, change, action, forced)
     return EXIT_OK
 
@@ -241,7 +277,7 @@ def _replace(
 
     def record(new_sha: str) -> None:
         # Asked again under the cast lock: a stage may have started since.
-        busy = _busy(ctx, change.stage)
+        busy = _busy(ctx, change.stage, _asks_review(cast, change.stage, action))
         if busy:
             raise Refused(busy)
         line = {

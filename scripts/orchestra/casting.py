@@ -137,6 +137,15 @@ def plan_paths(plan_text: str) -> List[str]:
     return list(dict.fromkeys([*shaped, *review_plan.files_entries(plan_text)]))
 
 
+def planned_paths(plan_text: str) -> List[str]:
+    """:func:`plan_paths`, and each unit's ``files``: all the plan lets the implementer change.
+
+    What the high-risk patterns are asked of. The rules that add an optional seat read the section alone.
+    """
+    units = [entry for unit in units_of(plan_text) for entry in unit.files]
+    return list(dict.fromkeys([*plan_paths(plan_text), *units]))
+
+
 def high_risk_matches(paths: Sequence[str], patterns: Dict[str, Any]) -> List[str]:
     """The ``paths`` a high-risk pattern matches, once each."""
     return [path for path, _ in opt_mod.token_matches(paths, opt_mod.risk_patterns(patterns))]
@@ -148,6 +157,15 @@ def units_of(plan_text: str) -> List[units_mod.Unit]:
         return units_mod.parse(plan_text)
     except units_mod.UnitsError:
         return []
+
+
+def units_unreadable(plan_text: str) -> bool:
+    """Whether the plan has a ``## Units`` block whose files cannot be told."""
+    try:
+        units_mod.parse(plan_text)
+    except units_mod.UnitsError:
+        return True
+    return False
 
 
 def rules_at(point: str, patterns: Dict[str, Any], *, text: str = "", paths: Sequence[str] = ()) -> Rules:
@@ -164,7 +182,7 @@ def rules_at(point: str, patterns: Dict[str, Any], *, text: str = "", paths: Seq
         paths = text_paths(text)
     elif point == POST:
         paths = plan_paths(text)
-    risky = high_risk_matches(paths, patterns)
+    risky = high_risk_matches(planned_paths(text) if point == POST else paths, patterns)
     if risky:
         matched.append({"id": HIGH_RISK, "match": risky[0]})
         stages = REVIEWING if point != DIFF else ("review",)
@@ -229,10 +247,36 @@ DESIGN_SKIP = "design_skip"
 #: What :data:`POST` records of a plan that names no file: whether the change is dangerous cannot be told.
 NO_FILES = "no_files"
 
+#: The same of one whose ``## Units`` block cannot be read: a unit may name a dangerous file.
+UNITS_UNREADABLE = "units_unreadable"
+
+#: The ``status`` of a point whose rules alone were applied, to a plan ``design`` did not write.
+STALE = "stale"
+
 
 def digest(*parts: str) -> str:
     """The digest of what a point was applied to (its ``inputs_sha256``)."""
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def pre_inputs(request: str, decisions: str) -> str:
+    """The ``inputs_sha256`` of :data:`PRE`."""
+    return digest(request, decisions)
+
+
+def post_inputs(request: str, decisions: str, plan_sha256: str) -> str:
+    """The ``inputs_sha256`` of :data:`POST`."""
+    return digest(request, decisions, plan_sha256)
+
+
+def untold(cast: Mapping[str, Any]) -> Optional[str]:
+    """Why :data:`POST` could not tell whether the plan is dangerous; None when it could."""
+    post = point_of(cast, POST)
+    if post.get(NO_FILES):
+        return "the plan names no file, so whether it is dangerous cannot be told"
+    if post.get(UNITS_UNREADABLE):
+        return "the plan's units cannot be read, so whether it is dangerous cannot be told"
+    return None
 
 
 def recorded_skip(cast: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -252,12 +296,20 @@ def skip_of(cast: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
 
     For :func:`price`, :func:`cut` and what shows them only, which know
     nothing but the cast. Whether the review is owed is
-    ``stage_gate.design_review_skip``'s to say.
+    ``stage_gate.design_review_skip``'s to say: a request or answers changed
+    since they were judged are not in the cast, so the estimate follows them
+    only when ``design`` judges them or ``design review`` starts.
     """
     skip = recorded_skip(cast)
     if skip is None or skip.get("asked") or danger(cast, DESIGN_REVIEW) is not None:
         return None
-    return None if point_of(cast, POST).get(NO_FILES) else skip
+    return None if untold(cast) is not None else skip
+
+
+def round_asked(cast: Optional[Mapping[str, Any]]) -> bool:
+    """Whether someone asked for the design review a recorded setting would skip (:func:`ask_round`)."""
+    skip = recorded_skip(cast) if cast is not None else None
+    return skip is not None and bool(skip.get("asked"))
 
 
 def ask_round(cast: Dict[str, Any]) -> None:

@@ -64,12 +64,12 @@ The "Default cast" column is the fixed `source: default` cast that the base pipe
 
 | State | When | What follows |
 | --- | --- | --- |
-| `owed` | the change is dangerous (3.2), the plan names no file, the request or its answers changed since they were judged, or someone asked for the review | `design approve` exits 2 without a round, and `next` proposes `design review` |
+| `owed` | the change is dangerous (3.2), the plan names no file or its `## Units` block cannot be read, the request or its answers changed since they were judged, or someone asked for the review | `design approve` exits 2 without a round, and `next` proposes `design review` |
 | `pending` | the request or this plan is not judged yet | `design approve` applies the rules to the plan first |
 | `skipped` | none of these | a human approves the plan, at every level (6.1) |
 
-- **Asking for it.** Running `design review`, or adding a seat with `cast set --stage design_review --add`, ends the skip for the workflow: rounds, triage and approval are then as with `true`.
-- **Cost.** While the review is skipped its seats stay in the cast and the estimate leaves them out. When it is owed, the cast is priced and cut again with it.
+- **Asking for it.** Running `design review`, or adding a seat with `cast set --stage design_review --add`, ends the skip for the workflow: rounds, triage and approval are then as with `true`. An approval given because the review was skipped is then stale (`review-asked`), so `implement` exits 5, and `next` proposes `design review` in place of the approval or `implement`. Once `implement` has run, `cast set` refuses such a seat.
+- **Cost.** While the review is skipped its seats stay in the cast and the estimate leaves them out. When the cast shows that it is owed (a danger, a plan that cannot be told, a review asked for), the cast is priced and cut again with it. A request or answers changed since they were judged are not in the cast: the estimate still leaves the review out until `design` judges them again or `design review` starts, which prices and cuts the cast before any seat runs.
 - **After it.** A path that only the real diff shows to be dangerous brings no design review back: the code review gets its security seat (3.2), and `accept` names the skip and the path.
 
 ### 2.3 What each role may read, write and run (lesson 3)
@@ -108,7 +108,7 @@ At the top it has:
 
 ### 3.2 Who decides
 
-1. **Rules (deterministic, run first).** They port 1.x's path patterns (`high_risk_paths`, `security_paths`, `architecture_paths`), the size and directory tests, the docs-only test, the `light`-tier rule and the units rules. Only a match on `high_risk_paths` marks `security` as `required`; a match on the broad lists adds an optional seat. A project file can only widen the lists. The high-risk rule is asked again on each review round's diff, and at `accept`, where a missing security review is shown as a gap.
+1. **Rules (deterministic, run first).** They port 1.x's path patterns (`high_risk_paths`, `security_paths`, `architecture_paths`), the size and directory tests, the docs-only test, the `light`-tier rule and the units rules. Only a match on `high_risk_paths` marks `security` as `required`; a match on the broad lists adds an optional seat. A project file can only widen the lists. In a plan, the high-risk rule reads Files to Modify and the `files` of every unit; the broad lists read Files to Modify alone. The high-risk rule is asked again on each review round's diff, and at `accept`, where a missing security review is shown as a gap.
 2. **The cast judge** (a cheap model) takes over and widens the work of 1.x's `risk_judge` and `units_judge`. It runs at two points, both inside `design`, and does not see the rules' output. When the plan was changed since, `design approve` applies the rules again, without the judge:
 
    | Point | Reads | Decides |
@@ -123,7 +123,7 @@ At the top it has:
    - Every override is appended to `cast-log.jsonl` with the before and after state.
    - Removing a `required` perspective also needs `--force-required` and counts as an intervention (7.3).
 
-**A dangerous change is judged on Opus.** A change is dangerous when the high-risk rule matched, or the cast judge answered `risk: high`, at `pre` or `post`. For the code review, a high-risk path in a round's real diff counts too, and keeps counting for the rest of the task. A judge that failed says nothing: the rule still decides. When `design approve` applies the rules again to a changed plan, an earlier `risk: high` at `post` stays.
+**A dangerous change is judged on Opus.** A change is dangerous when the high-risk rule matched, or the cast judge answered `risk: high`, at `pre` or `post`. For the code review, a high-risk path in a round's real diff counts too, and keeps counting for the rest of the task. A judge that failed says nothing: the rule still decides. When `design approve` applies the rules again to a changed plan, an earlier `risk: high` at `post` stays; under `review.design.enabled: false` the next `design` asks the judge afresh, even when it writes that same plan.
 - **Raised seats:** `correctness`, `architecture` and `security` of the design review, and `security` of the code review. Only seats already in the cast are raised; none is added for it. A Claude seat on sonnet or haiku moves to opus and keeps its effort. A seat on another family or another vendor keeps its model.
 - **Fallbacks** of those seats are raised by the same test, those of a Codex seat included, so the run that judges is on Opus whichever seat failed first.
 - **The host wins.** A model chosen with `cast set --model` stays. The choice is for the seat's own vendor, so its Claude fallbacks are raised all the same. There is no setting for the raise.

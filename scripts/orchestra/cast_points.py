@@ -152,7 +152,9 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
     is, and nobody is asked again. ``stale`` marks a ``post`` applied by
     ``design approve`` to a plan ``design`` did not write: the rules are
     asked, and nothing else is. A ``risk: high`` the judge answered on the
-    earlier plan stays.
+    earlier plan stays, until ``design`` writes a plan: under a recorded
+    ``review.design.enabled: false`` the judge is then asked afresh, even
+    when it is the very plan the rules were applied to.
     """
     if not cast_mod.has_bench(cast):
         return cast
@@ -162,11 +164,15 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
     decisions = questions_mod.decisions_text(state)
     if point == casting.PRE:
         text, plan_sha = "%s\n%s" % (request, decisions), ""
-        inputs = casting.digest(request, decisions)
+        inputs = casting.pre_inputs(request, decisions)
     else:
         text, plan_sha = approval_mod.read_plan(workspace)
-        inputs = casting.digest(request, decisions, plan_sha)
-    if casting.point_of(cast, point).get("inputs_sha256") == inputs:
+        inputs = casting.post_inputs(request, decisions, plan_sha)
+    recorded = casting.point_of(cast, point)
+    unjudged = (
+        not stale and recorded.get("status") == casting.STALE and casting.recorded_skip(cast) is not None
+    )
+    if recorded.get("inputs_sha256") == inputs and not unjudged:
         return cast
     ran = stages_run(state)
     rules = casting.rules_at(point, ctx.loaded.casting_patterns(), text=text)
@@ -190,7 +196,7 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
             added.extend(judged)
             ignored.extend([*answer.ignored, *unseated])
         entry: Dict[str, Any] = {
-            "status": "stale" if stale else verdict.status if verdict is not None else cast_judge.OK,
+            "status": casting.STALE if stale else verdict.status if verdict is not None else cast_judge.OK,
             "inputs_sha256": inputs,
             "risk": answer.risk if answer is not None else None,
             "rules": [dict(found) for found in rules.matched],
@@ -202,6 +208,8 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
             entry.update(plan_sha256=plan_sha or None, risky_units=risky)
             if not casting.plan_paths(text):
                 entry[casting.NO_FILES] = True
+            if casting.units_unreadable(text):
+                entry[casting.UNITS_UNREADABLE] = True
         if verdict is not None and verdict.error:
             entry["error"] = verdict.error
         if stale and casting.point_of(changed, point).get("risk") == "high":
@@ -249,18 +257,11 @@ def host_change(
     """What ``cast set`` makes of ``cast``: ``choose``'s change, priced and cut afresh as at a point.
 
     ``stage`` is the one changed, "" for none: its gaps are worked out again.
-    A seat added to the design review asks for that review (``casting.ask_round``).
     Nothing is stored: the caller records the change first.
     """
     state = ctx.workspace.read_state()
     changed = copy.deepcopy(cast)
-
-    def chosen(proposed: Dict[str, Any]) -> None:
-        choose(proposed)
-        if stage == casting.DESIGN_REVIEW and proposed["host"][-1].get("action") == casting.ADD:
-            casting.ask_round(proposed)
-
-    _refit(ctx, changed, state, chosen)
+    _refit(ctx, changed, state, choose)
     if stage == casting.DESIGN_REVIEW:
         _set_gaps(changed, stage, _design_gaps(ctx, changed, state, approving=False))
     elif stage == "review":
@@ -425,7 +426,7 @@ def _design_gaps(
         return []
     reviewed = [event for event in _rounds(state, "design_review") if _reviewed_ok(event)]
     plan_text, _ = approval_mod.read_plan(ctx.workspace)
-    current = high_risk(ctx, cast, casting.plan_paths(plan_text))
+    current = high_risk(ctx, cast, casting.planned_paths(plan_text))
     if current:
         covered = {str(path) for event in reviewed for path in event.get("high_risk") or []}
         match = next((path for path in current if path not in covered), None)

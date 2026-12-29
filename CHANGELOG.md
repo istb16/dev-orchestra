@@ -256,6 +256,7 @@ authors can find it.
   Their Claude fallbacks move too. A required one is no longer downgraded to
   save cost, so a large task that runs on Claude alone can end `infeasible`.
   A model chosen with `cast set` stays, and there is no setting for it.
+  In a plan the high-risk paths are now looked for in the units' `files` too.
 - **`review.design.enabled: false` skips the design review** (#470). 2.0
   ignored it, though the `fast` preset sets it. The review still runs when the
   change is dangerous, when the plan names no file, or when someone asks for

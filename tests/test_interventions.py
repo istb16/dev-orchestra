@@ -268,6 +268,22 @@ class TestWhatConcludeWrites(InterventionsCase):
         self.assertIsNone(interventions.conclude(self.ctx, 2, view=owed))
         self.assertEqual(self.next_bytes(), before)
 
+    def test_an_override_writes_next_only_when_it_moved_the_step(self):
+        owed = {"design_review": {"skip": {"state": "owed", "reason": "it was asked for"}}}
+        inv = Invocation("cast set", {"stage": "design_review"})
+        self.addCleanup(interventions.begin, None)
+        self.seed("design", 0, [{"command": "design approve", "gate": True}])
+        before = self.next_bytes()
+        interventions.observe(self.ctx, inv)
+        self.assertIsNone(interventions.conclude(self.ctx, 0, view=owed))
+        self.assertEqual(self.next_bytes(), before)
+        interventions.observe(self.ctx, inv)
+        interventions.note_step_moved(self.ctx)
+        found = interventions.conclude(self.ctx, 0, view=owed)
+        assert found is not None
+        self.assertEqual(found["allowed"], [{"command": "design review"}])
+        self.assertEqual(self.kinds(), [])
+
     def test_a_crash_writes_an_empty_allowed(self):
         self.seed("implement", 0)
         found = self.run_command("test", None)
