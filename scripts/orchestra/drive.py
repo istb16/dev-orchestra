@@ -338,7 +338,7 @@ def choose(
     for entry in allowed:
         command = str(entry.get("command") or "")
         if entry.get("gate") or command in GATES:
-            why = approval.failed_text(entry.get("failed"))
+            why = approval.failed_text(entry.get("failed")) or str(entry.get("skipped") or "")
             detail = "a human gate: %s%s" % (command, " (%s)" % why if why else "")
             return stop(GATES.get(command, EXIT_HOST_STEP), plain(detail))
     for name in PRECEDENCE:

@@ -317,7 +317,7 @@ class TestLoosened(_Case):
             ),
             ('review:\n  exclude: ["src/*"]\n', "review.exclude", "also withholds the diff of src/*"),
             ("review:\n  max_findings: 1\n", "review.max_findings", "at most 1 findings, not 6"),
-            ("review:\n  design:\n    enabled: false\n", "review.design.enabled", "turns it off from auto"),
+            ("review:\n  design:\n    enabled: false\n", "review.design.enabled", "turns it off from on"),
             (
                 "review:\n  design:\n    max_iterations: 1\n",
                 "review.design.max_iterations",
@@ -419,12 +419,13 @@ class TestLoosened(_Case):
         self.write_project("review:\n  max_findings: null\n")
         self.assertEqual(self.notices(), [])
 
-    def test_design_review_turned_on_from_auto_is_not_reported(self):
-        self.write_project("review:\n  design:\n    enabled: true\n")
-        self.assertEqual(self.notices(), [])
+    def test_design_review_left_on_is_not_reported(self):
+        """`auto` reads as on, so it loosens nothing."""
         self.write_global("review:\n  design:\n    enabled: true\n")
-        self.write_project("review:\n  design:\n    enabled: auto\n")
-        self.assert_notice("review.design.enabled", "turns it auto from on")
+        for value in ("true", "auto"):
+            with self.subTest(value=value):
+                self.write_project("review:\n  design:\n    enabled: %s\n" % value)
+                self.assertEqual(self.notices(), [])
 
     def test_a_code_panel_that_takes_out_the_fitted_design_panel(self):
         """Listing `reviewers` puts design rounds on a copy of them, so the fit's design seats go."""

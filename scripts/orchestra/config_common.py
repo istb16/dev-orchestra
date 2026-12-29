@@ -237,17 +237,13 @@ def whole_seconds(value: Any) -> bool:
 
 
 def design_review_mode(value: Any) -> str:
-    """``on``, ``off`` or ``auto`` for a ``review.design.enabled`` value.
+    """``on`` or ``off`` for a ``review.design.enabled`` value.
 
-    Null means the default, ``auto``. Anything else keeps the truth test the
-    readers applied before ``auto`` existed, so a quoted ``"true"`` or a ``1``
-    loaded without validation is still on and a ``0`` or ``""`` still off.
+    Null means the default, on, and so does the old ``auto``. Anything else is
+    a truth test, so a quoted ``"true"`` or a ``1`` loaded without validation
+    is on and a ``0`` or ``""`` off.
     """
-    if value is None:
-        return "auto"
-    if isinstance(value, str) and value.strip().lower() == "auto":
-        return "auto"
-    return "on" if value else "off"
+    return "on" if value is None or value else "off"
 
 
 #: The ``design.ask_questions`` modes, from the least to the most careful.
@@ -665,18 +661,15 @@ def default_config() -> Dict[str, Any]:
             # taken from the global config only (config_trust).
             "scope": {"max_chars": 30_000, "exclude": []},
             # Review the plan with the same panel before any code is written.
-            # "auto" by default: a round runs for a plan that names a
-            # high-risk path anywhere or 6 or more code files in Files to
-            # Modify, or once a round has already run for the workflow, and
-            # is skipped for the rest. Measured, the
-            # design loop was 40-50% of each workflow that had one, which a
-            # risky or large plan earns and a small, contained one does not.
-            # `true` always reviews the plan, `false` never does. A file may
+            # `true` always reviews the plan. `false` skips the review unless
+            # the change is dangerous (a high-risk path, or the casting judge
+            # says high) or the plan names no file; a plan it skipped is
+            # approved by a human only. A file may
             # give the design round a panel of its own with `reviewers` here,
             # or add to the one it inherits with `reviewers_extra`; with
             # neither, a design round runs the preset's fitted design panel,
             # or the code panel with `when` ignored where a file lists one.
-            "design": {"enabled": "auto", "max_iterations": 2},
+            "design": {"enabled": True, "max_iterations": 2},
         },
         # Who approves a plan is `gates.level`'s to say, not this block's.
         #

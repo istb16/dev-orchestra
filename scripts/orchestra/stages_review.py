@@ -748,6 +748,7 @@ def accept(
         {"tree": previous.get("tree"), "accepted_at": previous.get("accepted_at")} if previous else None
     )
     delegated = delegated_history.of_task(workspace, store)
+    skip = stage_gate.design_review_skip(workspace, workspace.read_state(), cast)
     if ctx.as_json:
         emit_json(
             dict(
@@ -756,6 +757,7 @@ def accept(
                 replaced=replaced,
                 delegated_approvals=delegated,
                 casting=casting.cost_section(cast),
+                design_review={"skip": skip._asdict()},
                 **extra,
             )
         )
@@ -786,6 +788,15 @@ def accept(
             out(line)
     for line in casting.gap_lines(casting.cost_section(cast)):
         err("warning: %s" % plain(line))
+    # The approval's own record too: a round asked for after it, and never run, reviewed nothing.
+    approved = workspace.read_state().get(approval_mod.STAGE)
+    setting = approved.get(stage_gate.REVIEW_SKIPPED) if isinstance(approved, dict) else None
+    if skip.state == stage_gate.SKIPPED or isinstance(setting, dict):
+        why = skip.line if skip.state == stage_gate.SKIPPED else stage_gate.skipped(setting or {}).line
+        err("note: %s; no panel reviewed the plan -- say so in the report" % plain(why))
+        for match in casting.rule_matches(cast, casting.DIFF, casting.HIGH_RISK):
+            path = plain(str(match.get("match")))
+            err("warning: the change turned out dangerous (%s), and its design had no review" % path)
     if view.final_pass == "done":
         err("note: the last fix was re-tested, not re-reviewed -- say so in the report")
     for line in cast_mod.diversity_notes(cast, workspace):

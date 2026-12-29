@@ -848,6 +848,7 @@ class TestStart(CliCase):
                 "cast",
                 "casting",
                 "bench_refused",
+                "design_review",
                 "digests",
                 "warnings",
                 "seats",

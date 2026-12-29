@@ -676,10 +676,6 @@ def global_only_write(dotted: str, value: Any, file_name: str = "the project fil
 # --------------------------------------------------------------------------- loosened gates
 
 
-#: ``review.design.enabled`` from the least to the most careful.
-_DESIGN_MODES = ("off", "auto", "on")
-
-
 class _Gate(NamedTuple):
     """One review or approval gate a project file may set, and how it gets looser."""
 
@@ -769,9 +765,7 @@ def _withheld(now: LoadedConfig, before: LoadedConfig) -> str:
 def _design_mode(now: LoadedConfig, before: LoadedConfig) -> str:
     new = design_review_mode(now.design_review_settings().get("enabled"))
     old = design_review_mode(before.design_review_settings().get("enabled"))
-    if _DESIGN_MODES.index(new) >= _DESIGN_MODES.index(old):
-        return ""
-    return "turns it %s from %s" % (new, old)
+    return "turns it off from on" if (new, old) == ("off", "on") else ""
 
 
 def _questions_mode(now: LoadedConfig, before: LoadedConfig) -> str:

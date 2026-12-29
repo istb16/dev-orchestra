@@ -60,6 +60,18 @@ The "Default cast" column is the fixed `source: default` cast that the base pipe
 | Acceptance | human (every level) | none | none |
 | Release sweep *(new)* | panel over a range | all, including `cross-change` | 2 vendors × correctness, callers, cross-change, security, docs |
 
+**`review.design.enabled: false` skips the design review** (the `fast` preset sets it). `start` records the setting and its file in `cast.json` (`design_skip`), so a later edit is for the next workflow. A value of `true` records nothing, and the review always runs; `auto` and null read as `true`. One function gives the state every screen and gate uses:
+
+| State | When | What follows |
+| --- | --- | --- |
+| `owed` | the change is dangerous (3.2), the plan names no file, the request or its answers changed since they were judged, or someone asked for the review | `design approve` exits 2 without a round, and `next` proposes `design review` |
+| `pending` | the request or this plan is not judged yet | `design approve` applies the rules to the plan first |
+| `skipped` | none of these | a human approves the plan, at every level (6.1) |
+
+- **Asking for it.** Running `design review`, or adding a seat with `cast set --stage design_review --add`, ends the skip for the workflow: rounds, triage and approval are then as with `true`.
+- **Cost.** While the review is skipped its seats stay in the cast and the estimate leaves them out. When it is owed, the cast is priced and cut again with it.
+- **After it.** A path that only the real diff shows to be dangerous brings no design review back: the code review gets its security seat (3.2), and `accept` names the skip and the path.
+
 ### 2.3 What each role may read, write and run (lesson 3)
 
 | Role | Reads | Writes | Runs | How it is enforced |
@@ -342,6 +354,7 @@ Trade-off: attribution plus the host's permission prompt, versus a tty prompt or
 ### 6.1 Delegated approval (level C)
 
 - **Command.** `design delegate`, which `next` proposes in place of the human gate. It exits 0 once the plan is approved, 5 whenever the human is to approve it, whatever the reason, and 2 when a step before it is missing. Conditions 1–5 come first; when one fails, no approver runs and nothing is spent.
+- **Never a plan with no design review.** When `review.design.enabled: false` skipped the review (2.2), `next` proposes the human gate, and `design delegate` exits 5 naming the setting and its file, with no approver run. The human's record keeps `design_review_skipped` and `last_revision_reviewed: false`.
 - **Approver.** A fresh session with no resume and no conversation, in an empty directory. Its seat is `roles.approver` of the global config. Otherwise it is the first seat of the global config on another model than the architect's, design reviewers first, on a vendor the cast already uses; without one, the global config's own architect seat, when that is on such a vendor too. The record says when it is on the architect's model. With no such seat no approver runs, and the human is asked. A project's config has no say in it. The seat is frozen in `cast.json` at `start`.
 - **One run.** One per plan sha, with no retry and no other model. The attempt is written before the launch, so a killed run is not made again. `budgets.approver` (default 3, global only) limits the runs, and their cost counts in the task's.
 - **What it judged must still be so.** Before the approval is written, under the lock on the workflow's state, the plan, the request, the decisions, the findings, the working tree and the level are compared with what they were, and conditions 1–5 are computed again; `state.json` is then read once more, as the lock is best effort. Any difference sends the plan to the human.
@@ -362,7 +375,7 @@ Trade-off: attribution plus the host's permission prompt, versus a tty prompt or
 
 **Conditions 1–5 are computed by the CLI from rules and records, and they decide.** If any of them fails, approval goes to the human, whatever the approver says. Model output can only veto; it never makes a condition pass.
 
-1. A design review ran on **this** plan sha, every reviewer finished, and none was `partial`. The project's config, which can come with the branch under review, did not weaken that review: it may add reviewers, but not replace, remove or re-model one, change another `review.design` setting, or give the reviewers instructions. A revision made after the last permitted round has no review of its own, so it goes to the human.
+1. A design review ran on **this** plan sha, every reviewer finished, and none was `partial`. The project's config, which can come with the branch under review, did not weaken that review: it may add reviewers, but not replace, remove or re-model one, change another `review.design` setting, or give the reviewers instructions. A revision made after the last permitted round has no review of its own, so it goes to the human. So does a plan whose review was skipped (2.2).
 2. No design finding above Low is open (accepted but not folded in, untriaged, or `needs-investigation`), and no `Category: decision` finding is open.
 3. **Risk is not high.** It passes on rules only: no high-risk rule fired on the request, the decisions or the plan. The `post` cast judge's `risk: high` is a veto. Its `low`, or a failed judge, never helps.
 4. **The design is delegable.** The plan's Files to Modify, its units' files, the approved set and the uncommitted changes of the working tree touch no never-delegable path: logins, permissions, secrets, payments, database changes, deployment, any configuration or dependency file, the approval gate itself, the push guard, adapter flags, instruction files, hooks, CI. The list in `delegation.py` names these classes by file name and cannot be complete; the high-risk patterns in force are added to it. A project may add to it, never take away. `security_paths` is not part of it. A file list that is empty, or that has a directory, glob or unresolved name, fails, and so does a tree git cannot list.

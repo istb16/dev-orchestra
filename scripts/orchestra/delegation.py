@@ -449,6 +449,9 @@ def _panel_problem(loaded: LoadedConfig) -> str:
 
 def _reviewed(given: Inputs) -> str:
     workspace = given.ctx.workspace
+    skip = stage_gate.approval_skip(workspace, given.state, given.cast, given.plan_sha256)
+    if skip is not None:
+        return "the design review %s %s" % ("was" if skip.state == stage_gate.SKIPPED else "is", skip.reason)
     bound = stage_gate.approval_round(workspace, given.data)
     if not bound.round_id or bound.unreviewed or not bound.reported:
         return "no finished design round reviewed this plan"
@@ -604,12 +607,17 @@ def bar(ctx: Context, cast: Mapping[str, Any]) -> List[Condition]:
     """Conditions 1 to 5 as the records and the files say now; every one of them, failed or not.
 
     A condition that cannot be told fails: whatever a rule raises is its reason.
+    With no design round under ``review.design.enabled: false`` there is no report
+    to read: "reviewed" fails, naming the setting, and the report has no findings.
     """
     try:
         plan, digest = approval_mod.read_plan(ctx.workspace)
         if not plan:
             raise ValueError("there is no plan")
-        given = Inputs(ctx, cast, plan, digest, design_report(ctx.workspace), ctx.workspace.read_state())
+        state = ctx.workspace.read_state()
+        skipped = stage_gate.approval_skip(ctx.workspace, state, cast, digest) is not None
+        report = {"findings": []} if skipped else design_report(ctx.workspace)
+        given = Inputs(ctx, cast, plan, digest, report, state)
     except Exception as exc:
         return [Condition(name, False, "cannot be told: %s" % exc) for name, _ in _RULES]
     rows: List[Condition] = []

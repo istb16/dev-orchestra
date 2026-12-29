@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import json
 from types import MappingProxyType
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 from . import home_state, next_steps, project_file, records, stop_kinds
 from . import jobs as jobs_mod
@@ -380,12 +380,17 @@ _current: Optional[Invocation] = None
 #: job id once it started, "" once it refused or failed to spawn.
 _detached: Dict[str, str] = {}
 
+#: The workflow directories whose next step the running command moved although it is refused
+#: (:func:`note_step_moved`).
+_moved: Set[str] = set()
+
 
 def begin(invocation: Optional[Invocation]) -> None:
     """Name the command this process is running; ``None`` forgets it (and every detach outcome)."""
     global _current
     _current = invocation
     _detached.clear()
+    _moved.clear()
     if invocation is not None:
         records.set_actor(invocation.command)
 
@@ -415,6 +420,12 @@ def observe_pending(ctx: Any) -> Optional[Observation]:
 def note_detached(ctx: Any, job_id: str) -> None:
     """A detach helper's ``jobs.start`` succeeded with ``job_id``; "" when it refused or failed to spawn."""
     _detached[_key(_workspace(ctx))] = str(job_id or "")
+
+
+def note_step_moved(ctx: Any) -> None:
+    """The running command is refused with exit 2, and what must run next is another command: ``conclude``
+    writes ``next.json`` all the same."""
+    _moved.add(_key(_workspace(ctx)))
 
 
 def discard(ctx: Any) -> None:
@@ -477,7 +488,8 @@ def conclude(
     ``no_view`` when it could not be built: ``allowed`` is ``[]`` too, as a
     proposal from no view could name a step the workflow is not at.
 
-    * Exit 2 writes no kinds and no ``next.json`` (byte-identical).
+    * Exit 2 writes no kinds and no ``next.json`` (byte-identical). After
+      :func:`note_step_moved` it writes ``next.json``, and still no kinds.
     * ``worker``: a stage worker; ``next.json`` is written at every exit,
       its refusals' included, and no kinds (the foreground counted them).
     * A detached foreground writes no ``next.json`` when it already carries
@@ -496,7 +508,9 @@ def conclude(
     inv = invocation or (observation.invocation if observation else None)
     late = records.take_late(workspace)
     klass = command_class(inv.command) if inv is not None else None
-    writes_next = inv is not None and klass in WRITES_NEXT and (worker or code != next_steps.EXIT_REFUSED)
+    refused = not worker and code == next_steps.EXIT_REFUSED
+    moved_on = _key(workspace) in _moved and not no_view
+    writes_next = inv is not None and klass in WRITES_NEXT and (moved_on or not refused)
     if not writes_next:
         if late:
             with records.locked(workspace) as held:
@@ -531,6 +545,8 @@ def conclude(
         if not worker and observation is not None and moved is not None and moved != observation.next_seq:
             if not worker_outcome:
                 kinds = classify(workspace, inv, current)
+        if refused:
+            kinds = []
         appends = [
             (
                 ws.INTERVENTIONS_FILE,

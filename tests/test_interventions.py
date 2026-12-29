@@ -244,6 +244,30 @@ class TestWhatConcludeWrites(InterventionsCase):
         self.assertEqual(self.next_bytes(), before)
         self.assertEqual(self.kinds(), ["artifact-edit"])
 
+    def test_only_a_moved_step_writes_next_at_exit_2(self):
+        gate = {"command": "design approve", "gate": True}
+        owed = {"design_review": {"skip": {"state": "owed", "reason": "required"}}}
+        inv = Invocation("design approve")
+        self.seed("design", 0, [gate])
+        before = self.next_bytes()
+        interventions.observe(self.ctx, inv)
+        self.assertIsNone(interventions.conclude(self.ctx, 2, view=owed))
+        self.assertEqual(self.next_bytes(), before)
+
+        self.addCleanup(interventions.begin, None)
+        interventions.observe(self.ctx, inv)
+        interventions.note_step_moved(self.ctx)
+        found = interventions.conclude(self.ctx, 2, view=owed)
+        assert found is not None
+        self.assertEqual((found["issued_by"]["exit"], found["allowed"]), (2, [{"command": "design review"}]))
+        self.assertEqual(self.kinds(), [])
+
+        interventions.begin(inv)  # the next command starts with nothing moved
+        before = self.next_bytes()
+        interventions.observe(self.ctx, inv)
+        self.assertIsNone(interventions.conclude(self.ctx, 2, view=owed))
+        self.assertEqual(self.next_bytes(), before)
+
     def test_a_crash_writes_an_empty_allowed(self):
         self.seed("implement", 0)
         found = self.run_command("test", None)
