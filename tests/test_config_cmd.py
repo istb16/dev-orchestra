@@ -578,6 +578,45 @@ class TestSet(ConfigCase):
         self.assertEqual(sorted(os.listdir(self.config_home)), names, "no temporary file is left")
         self.assertIn("The file is in use", self.log()[-1]["failed"])
 
+    def store_python(self):
+        """Act as a Microsoft Store Python: what it creates is redirected, the file already there is not."""
+        made = "C:\\Users\\u\\AppData\\Local\\Packages\\X\\LocalCache\\Roaming\\"
+        return mock.patch.object(
+            config_mod,
+            "package_redirected",
+            lambda path: made + os.path.basename(path) if path.endswith(".tmp") else None,
+        )
+
+    def test_a_store_python_writes_into_the_real_file(self):
+        """A rename would hide the file behind a copy no other Python reads."""
+        self.set_("gates.level", "B")
+        names = sorted(os.listdir(self.config_home))
+        with self.store_python(), mock.patch.object(atomic_file, "rename_over") as rename:
+            self.set_("gates.level", "C")
+        rename.assert_not_called()
+        self.assertEqual(config_mod.read_config_file(self.global_path)["gates"], {"level": "C"})
+        self.assertEqual(sorted(os.listdir(self.config_home)), names, "no temporary file is left")
+
+    def test_a_store_python_that_fails_puts_the_old_content_back(self):
+        self.set_("gates.level", "B")
+        before, names = self.files(), sorted(os.listdir(self.config_home))
+        overwrite, calls = config_mod._overwrite, []
+
+        def cut_short(path, content):
+            calls.append(path)
+            if len(calls) == 1:
+                overwrite(path, content[:10])
+                raise OSError(28, "No space left on device")
+            overwrite(path, content)
+
+        with self.store_python(), mock.patch.object(config_mod, "_overwrite", cut_short):
+            code, _out, err = run_cli("config", "set", "gates.level", "C", "--note", NOTE)
+        self.assertEqual(code, 2, err)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(sorted(os.listdir(self.config_home)), names, "no temporary file is left")
+        self.assertIn("No space left", self.log()[-1]["failed"])
+
     def test_a_linked_global_file_stays_a_link(self):
         dotfiles = os.path.join(self.tmp, "dotfiles")
         os.makedirs(dotfiles)

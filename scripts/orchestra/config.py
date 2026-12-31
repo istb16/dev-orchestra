@@ -284,19 +284,60 @@ def write_config_text(path: str, text: str) -> None:
 
     A write that fails leaves the old content. A file that is a link -- a
     dotfile manager's, say -- stays one: its target is replaced. The file
-    keeps its mode, and a new one gets what the umask gives.
+    keeps its mode, and a new one gets what the umask gives. The one file not
+    replaced by a rename is one a Microsoft Store Python would hide by it
+    (:func:`_rename_would_hide`).
     """
     atomic_file.write(path, text, durable=True, keep_mode=True, follow_link=True, replace=_replace)
 
 
 def _replace(temporary: str, target: str) -> None:
-    """Move ``temporary`` over ``target``, never writing in place: a failed write leaves the old content."""
+    """Move ``temporary`` over ``target``: a failed write leaves the old content."""
+    if _rename_would_hide(temporary, target):
+        _write_in_place(temporary, target)
+        return
     if not os.path.exists(target):
         umask = os.umask(0o077)  # it can only be read by setting it
         os.umask(umask)
         with contextlib.suppress(OSError):
             os.chmod(temporary, 0o666 & ~umask)  # mkstemp made it 0600
     atomic_file.replace_with_retry(temporary, target, fallback=False)
+
+
+def _rename_would_hide(temporary: str, target: str) -> bool:
+    """Whether the rename would leave ``target`` as it is and put a copy over it that only this Python sees.
+
+    Windows moves each file a Microsoft Store Python creates under AppData
+    into the package's own folder, and a rename keeps ``temporary`` there. A
+    write into a file that exists outside it does reach that file.
+    """
+    return (
+        os.path.exists(target)
+        and package_redirected(target) is None
+        and package_redirected(temporary) is not None
+    )
+
+
+def _write_in_place(temporary: str, target: str) -> None:
+    """Write what ``temporary`` holds into ``target``, putting the old content back if that fails."""
+    with open(temporary, "rb") as source:
+        new = source.read()
+    with open(target, "rb") as source:
+        old = source.read()
+    try:
+        _overwrite(target, new)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            _overwrite(target, old)
+        raise
+    os.remove(temporary)
+
+
+def _overwrite(path: str, content: bytes) -> None:
+    with open(path, "wb") as stream:
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:
