@@ -141,7 +141,7 @@ class ResolveTest(_Case):
         """The same check ``_read`` makes: a path it refuses is not watched."""
         self.write_project(
             "instructions:\n  implementer:\n    file: ../x.md\n  architect:\n    file: /abs.md\n"
-            "  review_fixer:\n    file: 5\n  orchestrator:\n    file: docs/a/../b.md\n"
+            "  review_fixer:\n    file: 5\n  reviewers:\n    file: docs/a/../b.md\n"
         )
         self.assertEqual(instructions.watched_paths(self.loaded()), list(config_mod.PROJECT_CONFIG_NAMES))
 
@@ -464,13 +464,12 @@ class PolicyTest(_Case):
         self.assertEqual(policy_mod.project_loosening_notices(self.loaded()), [])
 
     def test_every_project_role_noticed(self):
-        """The roles that write, and the session, get the stronger line."""
+        """The roles that write get the stronger line."""
         body = "".join("  %s: text\n" % role for role in instructions.ROLES)
         body = body.replace("  implementer: text\n", "  implementer:\n    file: a.md\n")
         self.write_project("instructions:\n" + body)
         notices = policy_mod.project_loosening_notices(self.loaded())
         for role, what in (
-            ("orchestrator", "gives the session standing orders"),
             ("architect", "gives the architect standing orders"),
             ("implementer", "gives the implementer standing orders, and it runs with write access"),
             ("review_fixer", "gives the review fixer standing orders, and it runs with write access"),

@@ -89,8 +89,8 @@ from . import questions as questions_mod
 from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
-from .config import LoadedConfig
-from .config_policy import project_ignored_warnings
+from .config import LoadedConfig, validate_loaded
+from .config_policy import file_warnings, project_ignored_warnings
 from .config_trust import APPROVAL, APPROVAL_REMOVED, TESTS, TESTS_COMMANDS, setting_at
 from .console import plain
 from .review_common import OUTSIDE_RANGE, TRIAGE_STATUSES, accepted_findings
@@ -148,6 +148,8 @@ class Refusal(NamedTuple):
     message: str
     #: Whether another command is the next step now, which ``next.json`` must say although nothing ran.
     moved: bool = False
+    #: What else the human is to be told, each said as a warning after the message.
+    warnings: Tuple[str, ...] = ()
 
 
 def request_path(workspace: ws.Workspace) -> str:
@@ -1777,11 +1779,13 @@ def start_refusal(
 ) -> Optional[Refusal]:
     """``start``'s rows, after :func:`check`'s scope stop: each exit 2.
 
-    The workflow already has a cast; no request; no global ``tests.commands``
-    (a project value is ignored and named); the removed
-    ``design.require_approval`` in the global config; a seat problem, or a
-    stage with no available seat (``resolution``, from ``cast.resolve``). A
-    home inside the workspace is refused before this, by
+    The workflow already has a cast; no request; the removed
+    ``design.require_approval`` in the global config; a configuration that is
+    not valid, every problem named; no global ``tests.commands`` (a project
+    value is ignored and named), after those two so that it hides neither; a
+    seat problem, or a stage with no available seat (``resolution``, from
+    ``cast.resolve``). The two about the configuration carry its warnings
+    too. A home inside the workspace is refused before this, by
     ``home_state.open_store``.
     """
     refusal = check("start", workspace, None, loaded, store)
@@ -1791,14 +1795,23 @@ def start_refusal(
         return Refusal(EXIT_REFUSED, "the workflow already has %s" % cast_mod.FILE)
     if not request_text.strip():
         return Refusal(EXIT_REFUSED, "no request: give the task with --request FILE (or - for stdin)")
+    if setting_at(loaded.global_layer, APPROVAL) is not None:
+        return _config_refusal(loaded, [APPROVAL_REMOVED])
+    problems = validate_loaded(loaded)
+    if problems:
+        lines = ["the configuration is not valid:", *("  - %s" % plain(line) for line in problems)]
+        return _config_refusal(loaded, lines)
     if not loaded.tests_settings().commands:
         lines = ["no tests.commands in the global config: `test` would have nothing to run"]
         lines += [
             w for w in project_ignored_warnings(loaded) if w.startswith((TESTS_COMMANDS + ":", TESTS + ":"))
         ]
         return Refusal(EXIT_REFUSED, "\n".join(lines))
-    if setting_at(loaded.global_layer, APPROVAL) is not None:
-        return Refusal(EXIT_REFUSED, APPROVAL_REMOVED)
     if resolution is not None and resolution.problems:
         return Refusal(EXIT_REFUSED, "the cast cannot be resolved:\n" + "\n".join(resolution.problems))
     return None
+
+
+def _config_refusal(loaded: LoadedConfig, lines: List[str]) -> Refusal:
+    """``lines``, with the files' warnings: ``start`` stops before it gives them itself."""
+    return Refusal(EXIT_REFUSED, "\n".join(lines), warnings=tuple(file_warnings(loaded)))

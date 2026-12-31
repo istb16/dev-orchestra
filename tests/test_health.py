@@ -172,6 +172,28 @@ class TestDoctor(DoctorCase):
             out = self.doctor(0)
         self.assertIn("note    workflows: no 2.0 workflow here yet", out)
 
+    def test_doctor_lists_setting_warnings(self):
+        """The same lines as ``start``'s, each a note: the exit stays 0."""
+        self.configure(budgets={"implementor": 1}, review={"max_review_iterations": 3})
+        self.write(
+            ".dev-orchestra.yaml", "version: 1\nreview:\n  design:\n    enabled: auto\n  max_findings: 1\n"
+        )
+        out = self.doctor(0)
+        for said in (
+            "budgets.implementor in the global file: unknown key",
+            "review.max_review_iterations in the global file: renamed review.code.max_iterations",
+            "review.design.enabled in the project file: auto reads as true",
+            "review.max_findings: the project config (.dev-orchestra.yaml)",
+        ):
+            with self.subTest(said=said):
+                self.assertIn("note    config: " + said, out)
+        self.assertIn("ok      config: the configuration is valid", out)
+        started = run_cli("start", "--request", self.request_file, "--workflow", "other")
+        self.assertEqual(started[0], 0, started)
+        for line in out.splitlines():
+            if line.startswith("note    config: "):
+                self.assertIn("warning: " + line.partition("config: ")[2], started[2])
+
     def test_a_configuration_that_does_not_load_exits_1(self):
         self.write(".dev-orchestra.yaml", "[1]\n")
         out = self.doctor(1)

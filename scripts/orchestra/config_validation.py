@@ -6,34 +6,26 @@
 from __future__ import annotations
 
 import difflib
-import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import config_trust
-from . import optimization as opt_mod
 from . import roles as roles_mod
 from . import workspace as ws
 from .clocks import MAX_SECONDS
 from .config_common import (
     ACCEPTED_VERSIONS,
     ASK_QUESTIONS_STRINGS,
+    FIX_CHECKER_KEY,
     GATE_LEVELS,
     INSTRUCTION_ROLES,
     KNOWN_ROLES,
     MAX_PARALLEL_UNITS,
-    PROGRESS_INTERVAL_MAX,
-    PROGRESS_INTERVAL_MIN,
     PROGRESS_WAIT_MAX,
-    RISK_JUDGE_LATER,
-    RISK_JUDGE_MODES,
-    RISK_JUDGE_ROLE,
-    ROLE_BLOCKS,
+    PROGRESS_WAIT_MIN,
     ROLES_ENTRY_KEYS,
     ROLES_KEY,
     ROLES_VERSION,
-    STALE_NOTICE_MAX_DAYS,
     UNIT_TESTS_MODES,
-    UNITS_JUDGE_ROLE,
     default_config,
     is_usd,
     is_valid_reviewer_id,
@@ -42,10 +34,25 @@ from .config_common import (
     test_command_problem,
     whole_seconds,
 )
-from .config_keys import RENAMED_KEYS, get_path, renamed_in, set_path
+from .config_keys import (
+    MOVED_KEYS,
+    OLD_FIX_CHECKER,
+    RENAMED_KEYS,
+    ROLE_SPELLINGS,
+    changes_fix_checker_provider,
+    fix_checker_options,
+    fix_checker_spelling,
+    get_path,
+    moved_in,
+    names_role,
+    removed_in,
+    renamed_in,
+    set_path,
+    settle_moved,
+    without_removed,
+)
 from .config_paths import user_providers_hint
 from .config_reviewers import CODE_PANEL, DESIGN_PANEL, PanelKeys, ReviewerOrigin
-from .config_seats import merge_tier
 from .review_common import SEVERITIES
 
 # Three imports stay inside the functions that need them, and each one points
@@ -58,10 +65,6 @@ from .review_common import SEVERITIES
 
 #: How a deadline too long to wait for is refused.
 _TOO_LONG = "must be %d or less" % MAX_SECONDS
-
-#: Tier names are typed on a command line and read in a report, so they are
-#: kept to the shape of a word rather than allowed to be a sentence.
-_TIER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 
 def _int_at_least(value: Any, minimum: int) -> bool:
@@ -135,7 +138,6 @@ _TRUE_FALSE_OR_AUTO = _Check(_BOOL_OR_WORD, "must be true, false or auto, or nul
 _TRUE_FALSE_AUTO_OR_GRILL = _Check(
     _BOOL_OR_WORD, "must be true, false, auto or grill, or null", words=ASK_QUESTIONS_STRINGS
 )
-_NON_NEGATIVE = _Check(_INT, "must be a non-negative integer or null")
 _POSITIVE = _Check(_INT, "must be a positive integer or null", 1)
 _GLOB_LIST = _Check(_GLOBS, "must be a list of glob patterns or null (use [] for none)")
 
@@ -143,7 +145,7 @@ _REVIEW_RULES = (_Rule("review.parallel", _TRUE_OR_FALSE),)
 _REVIEW_CODE_RULES = (
     _Rule(
         "review.code.max_iterations",
-        _Check(_INT, "must be a non-negative integer", 0, null_ok=False),
+        _Check(_INT, "must be a positive integer", 1, null_ok=False),
         default=2,
     ),
 )
@@ -156,12 +158,11 @@ _REVIEW_LIMIT_RULES = (
     _Rule("review.idle_timeout_seconds", _Check(_SECONDS, "must be a positive integer or null", 1)),
     _Rule("review.incremental_rounds", _TRUE_OR_FALSE),
     _Rule("review.whole_change_recheck", _TRUE_OR_FALSE),
-    _Rule("review.start_before_tests", _TRUE_OR_FALSE),
     _Rule("review.max_findings", _Check(_INT, "must be a non-negative integer or null (0 = no cap)")),
 )
 _REVIEW_DESIGN_RULES = (
     _Rule("review.design.enabled", _TRUE_FALSE_OR_AUTO),
-    _Rule("review.design.max_iterations", _NON_NEGATIVE),
+    _Rule("review.design.max_iterations", _POSITIVE),
 )
 _REVIEW_CONTEXT_RULES = (
     _Rule("review.context.max_chars", _POSITIVE),
@@ -176,25 +177,15 @@ _DESIGN_RULES = (
     _Rule("design.ask_questions", _TRUE_FALSE_AUTO_OR_GRILL),
     _Rule("design.max_question_rounds", _POSITIVE),
 )
-_RESUME_RULES = (
-    _Rule("design.resume.max_age_seconds", _NON_NEGATIVE),
-    _Rule("design.resume.max_context_tokens", _POSITIVE),
-)
 _LANGUAGE_RULES = (_Rule("language.rewrite", _TRUE_OR_FALSE),)
-_PROGRESS_RULES = (_Rule("progress.updates", _TRUE_FALSE_OR_AUTO),)
 _REVIEW_EXCLUDE_RULES = (_Rule("review.exclude", _GLOB_LIST),)
 _OPTIMIZATION_RULES = (
-    _Rule("optimization.skip_unneeded_roles", _TRUE_OR_FALSE),
-    _Rule("optimization.auto_tier", _TRUE_OR_FALSE),
-    _Rule("optimization.narrow_re_reviews", _TRUE_OR_FALSE),
     _Rule("optimization.high_risk_paths", _GLOB_LIST),
     _Rule("optimization.extra_high_risk_paths", _GLOB_LIST),
     _Rule("optimization.security_paths", _GLOB_LIST),
     _Rule("optimization.extra_security_paths", _GLOB_LIST),
     _Rule("optimization.architecture_paths", _GLOB_LIST),
     _Rule("optimization.extra_architecture_paths", _GLOB_LIST),
-    _Rule("optimization.low_risk_max_files", _NON_NEGATIVE),
-    _Rule("optimization.low_risk_max_lines", _NON_NEGATIVE),
 )
 _IMPLEMENTATION_RULES = (_Rule("implementation.hub_paths", _GLOB_LIST),)
 _TESTS_RULES = (_Rule("tests.guard", _TRUE_OR_FALSE),)
@@ -207,9 +198,7 @@ _RULE_TABLES = (
     _REVIEW_CONTEXT_RULES,
     _REVIEW_SCOPE_RULES,
     _DESIGN_RULES,
-    _RESUME_RULES,
     _LANGUAGE_RULES,
-    _PROGRESS_RULES,
     _REVIEW_EXCLUDE_RULES,
     _OPTIMIZATION_RULES,
     _IMPLEMENTATION_RULES,
@@ -231,6 +220,7 @@ def validate(
     origins: Optional[Sequence[ReviewerOrigin]] = None,
     design_origins: Optional[Sequence[ReviewerOrigin]] = None,
     layer_paths: Optional[Dict[str, Optional[str]]] = None,
+    written_layers: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[str]:
     """Return a list of human-readable problems; empty means valid.
 
@@ -240,10 +230,14 @@ def validate(
     ``global_layer`` also have their ``reviewers_extra`` checked, entry by
     entry, whether or not the extras made it into the panel. ``origins`` is
     parallel to the folded ``reviewers``: an extra's entry is checked there
-    and not again here, while the panel-wide rules cover it.
+    and not again here.
     ``design_origins`` is the same for ``review.design.reviewers``, whose
     design extras are checked per file too. ``layer_paths`` names each
-    file (``global``, ``project``) in a version problem.
+    file (``global``, ``project``) in a version problem. ``written_layers``
+    holds each file as it was written, when a layer is ``normalised``: the
+    version, ``roles:`` and a role named in both spellings are checked on
+    that, so a file is never blamed for a name it did not write, and so are
+    the fix checker's options, which only its 1.x block holds.
 
     With neither layer, ``data`` is taken for one file and its own version
     is checked; with either, the merged version is not: it is no file's.
@@ -253,11 +247,18 @@ def validate(
     from .providers import available_providers
 
     providers = known_providers if known_providers is not None else available_providers()
-    problems = _validate_version_and_preset(data, project_layer, presets.NAMES, global_layer, layer_paths)
+    problems = _validate_version_and_preset(
+        data, project_layer, presets.NAMES, global_layer, layer_paths, written_layers
+    )
+    written = {
+        name: (written_layers or {}).get(name, layer) or {}
+        for name, layer in (("global", global_layer), ("project", project_layer))
+    }
+    for name, file in written.items():
+        problems.extend(_validate_spellings(file, file_label(name, (layer_paths or {}).get(name))))
     problems.extend(_validate_roles(data, providers))
     problems.extend(_validate_v2_roles(data, providers))
-    problems.extend(_validate_risk_judge_role(data, providers))
-    problems.extend(_validate_units_judge_role(data, providers))
+    problems.extend(_validate_fix_checker_options(data, written["global"], written["project"], providers))
     problems.extend(_validate_reviewers(data, providers, origins, global_layer, project_layer))
     problems.extend(_validate_design_panel(data, providers, design_origins, global_layer, project_layer))
     for key, check in (
@@ -305,9 +306,12 @@ def _validate_providers(block: Any, providers: List[str]) -> List[str]:
 
 
 #: A mapping whose keys are the user's own: provider options, which the
-#: adapter validates, tier names, budgets, and run timeouts, whose keys
-#: ``validate`` already checks as roles.
+#: adapter validates, and run timeouts, whose keys ``validate`` already
+#: checks as roles.
 _FREE = "free"
+
+#: The ``budgets`` keys the ledger reads (``ledger.DEFAULT_BUDGETS``) that ``default_config`` leaves out.
+_UNLISTED_BUDGETS = ("session_idle_reset_seconds",)
 
 
 def _key_schema() -> Dict[str, Any]:
@@ -322,30 +326,23 @@ def _key_schema() -> Dict[str, Any]:
         return {key: shape(item) for key, item in value.items()} if isinstance(value, dict) else None
 
     model = {"family": None, "version": None, "id": None, "effort": None}
-    role = {"provider": None, "model": model, "options": _FREE, "model_tiers": _FREE}
-    # when is a leaf: its keys are validate's to refuse. high_risk_model is a
-    # model block; the provider and options validate refuses in it are known
-    # here, so they are reported once.
+    role = {"provider": None, "model": model, "options": _FREE}
     reviewer = {
         "id": None,
         "provider": None,
         "model": model,
         "options": _FREE,
         "role": None,
-        "high_risk_model": dict(model, provider=None, options=None),
-        "when": None,
-        "relevance": None,
         "instructions": None,
     }
     schema = shape(default_config())
-    schema.update(dict.fromkeys(KNOWN_ROLES, role))
-    schema[RISK_JUDGE_ROLE] = role
-    schema[UNITS_JUDGE_ROLE] = role
-    schema.update({"preset": None, "reviewers": [reviewer], "reviewers_extra": [reviewer], "budgets": _FREE})
+    schema.update(dict.fromkeys((OLD_FIX_CHECKER, *KNOWN_ROLES), role))
+    schema.update({"preset": None, "reviewers": [reviewer], "reviewers_extra": [reviewer]})
+    schema["budgets"].update(dict.fromkeys(_UNLISTED_BUDGETS))
     schema["run"]["timeout_seconds"] = _FREE
     schema["review"]["design"].update({"reviewers": [reviewer], "reviewers_extra": [reviewer]})
     # Old names are still read, so not unknown; rename_notes reports them.
-    for old, _new in RENAMED_KEYS:
+    for old, _new in (*RENAMED_KEYS, *MOVED_KEYS):
         set_path(schema, old, None)
     # Removed (T8): ``validate`` and ``config_policy`` say so, not the unknown-key warning.
     set_path(schema, config_trust.APPROVAL, None)
@@ -389,17 +386,29 @@ def unknown_keys(layer: Dict[str, Any]) -> List[Tuple[str, Optional[str]]]:
 
 
 def unknown_key_warnings(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) -> List[str]:
-    """``unknown_keys`` of each file, one line apiece, naming the file."""
+    """``unknown_keys`` of each file, one line apiece, naming the file.
+
+    Of the file as written; a removed key is ``removed_key_warnings``' to say.
+    """
     warnings: List[str] = []
     for name, layer in (("global", global_layer), ("project", project_layer)):
-        for key, close in unknown_keys(layer):
+        for key, close in unknown_keys(without_removed(layer)):
             hint = " (did you mean %s?)" % close if close else ""
             warnings.append("%s in the %s file: unknown key, ignored%s" % (key, name, hint))
     return warnings
 
 
+def removed_key_warnings(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) -> List[str]:
+    """One line for each removed key a file, as written, still sets: ignored, never refused."""
+    return [
+        "%s in the %s file: removed, ignored -- %s" % (key, name, why)
+        for name, layer in (("global", global_layer), ("project", project_layer))
+        for key, why in removed_in(layer)
+    ]
+
+
 def rename_notes(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) -> List[str]:
-    """One line for each old key name a file still uses, naming the file.
+    """One line for each old key name a file, as written, still uses, naming the file.
 
     Reported, never refused, as ``unknown_key_warnings``: the old name is
     still read unless the same file sets the new one.
@@ -414,9 +423,55 @@ def rename_notes(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) ->
                 )
             else:
                 notes.append(
-                    "%s in the %s file: renamed %s; still read -- run `config set %s N` to switch"
+                    "%s in the %s file: renamed %s; still read -- write %s in that file instead"
                     % (old, name, new, new)
                 )
+    layers = {"global": without_removed(global_layer), "project": without_removed(project_layer)}
+    moved = settle_moved(layers["global"], layers["project"])
+    for name, layer in layers.items():
+        for old, new in moved_in(layer):
+            value, decided_by, file = moved[new]
+            if (decided_by, file) == (old, name):
+                what = "still read -- write %s: %d in that file instead" % (new, value)
+            elif decided_by:
+                what = "ignored -- %s in the %s file decides it" % (decided_by, file)
+            elif file:
+                what = "ignored -- %s is set in the %s file" % (new, file)
+            else:
+                what = "it changes nothing here -- remove it"
+            notes.append("%s in the %s file: now %s; %s" % (old, name, new, what))
+    notes.extend(_fix_checker_notes(layers))
+    return notes
+
+
+def _fix_checker_notes(layers: Dict[str, Dict[str, Any]]) -> List[str]:
+    """One line for each file that still names the fix checker by its 1.x block.
+
+    Not for one that names it both ways, which is refused.
+    """
+    notes: List[str] = []
+    for name, other in (("global", "project"), ("project", "global")):
+        layer = layers[name]
+        spelling = fix_checker_spelling(layer)
+        if not names_role(layer, OLD_FIX_CHECKER) or spelling == FIX_CHECKER_KEY:
+            continue
+        line = "%s in the %s file: now %s; " % (OLD_FIX_CHECKER, name, FIX_CHECKER_KEY)
+        # The project's entry wins, and a block of options alone is no entry.
+        if fix_checker_spelling(layers[other]) == FIX_CHECKER_KEY and (name == "global" or not spelling):
+            notes.append(line + "ignored -- the %s file sets that" % other)
+        elif get_path(layer, OLD_FIX_CHECKER + ".options") in (None, {}):
+            notes.append(
+                line
+                + "provider and model are still read -- write %s in that file instead (it needs version: %d)"
+                % (FIX_CHECKER_KEY, ROLES_VERSION)
+            )
+        elif name == "global" and changes_fix_checker_provider(layer, layers[other]):
+            notes.append(line + "ignored -- the project file names another provider")
+        else:
+            notes.append(
+                line + "provider and model are still read. Its options still reach the fix checker, but "
+                "%s takes none: keep this block to keep them." % FIX_CHECKER_KEY
+            )
     return notes
 
 
@@ -438,15 +493,15 @@ def layer_version_problems(layer: Dict[str, Any], label: str) -> List[str]:
     A version, when the file says one, must be in ``ACCEPTED_VERSIONS``; a
     file that says none is read as before. ``roles:`` needs ``version: 2``
     in the file that sets it, so a version-1 file cannot borrow another
-    layer's version to set it. ``label`` names the file
-    (:func:`file_label`).
+    layer's version to set it; a removed key under it asks for nothing.
+    ``label`` names the file (:func:`file_label`).
     """
     if not isinstance(layer, dict):
         return []
     problems: List[str] = []
     if "version" in layer and not _accepted_version(layer["version"]):
         problems.append("version in %s must be %s (got %r)" % (label, _ACCEPTED_SHOWN, layer["version"]))
-    if layer.get(ROLES_KEY) is not None and layer.get("version") != ROLES_VERSION:
+    if without_removed(layer).get(ROLES_KEY) is not None and layer.get("version") != ROLES_VERSION:
         problems.append(
             "%s: needs version: %d in %s, the file that sets it (it says %s)"
             % (ROLES_KEY, ROLES_VERSION, label, repr(layer["version"]) if "version" in layer else "none")
@@ -460,19 +515,21 @@ def _validate_version_and_preset(
     preset_names: Sequence[str],
     global_layer: Optional[Dict[str, Any]] = None,
     layer_paths: Optional[Dict[str, Optional[str]]] = None,
+    written_layers: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[str]:
     problems: List[str] = []
     if project_layer is None and global_layer is None:
         version = data.get("version")
         if not _accepted_version(version):
             problems.append("version must be %s (got %r)" % (_ACCEPTED_SHOWN, version))
-        elif data.get(ROLES_KEY) is not None and version != ROLES_VERSION:
+        elif _sets_roles(data) and version != ROLES_VERSION:
             problems.append("%s: needs version: %d (got %r)" % (ROLES_KEY, ROLES_VERSION, version))
     else:
-        paths = layer_paths or {}
+        paths, written = layer_paths or {}, written_layers or {}
         for name, layer in (("global", global_layer), ("project", project_layer)):
             if layer is not None:
-                problems.extend(layer_version_problems(layer, file_label(name, paths.get(name))))
+                label = file_label(name, paths.get(name))
+                problems.extend(layer_version_problems(written.get(name, layer), label))
 
     preset = data.get("preset")
     if preset is not None and not (isinstance(preset, str) and preset in preset_names):
@@ -480,6 +537,21 @@ def _validate_version_and_preset(
     if project_layer and project_layer.get("preset") is not None:
         problems.append("preset: only the global file can name a preset for now")
     return problems
+
+
+def _sets_roles(data: Dict[str, Any]) -> bool:
+    """Whether ``data`` holds a ``roles:`` of its own: the default's fix checker alone is not one."""
+    return data.get(ROLES_KEY) not in (None, default_config()[ROLES_KEY])
+
+
+def _validate_spellings(layer: Dict[str, Any], label: str) -> List[str]:
+    """A role one file names both ways, by its 1.x block and under ``roles:``: it cannot mean both."""
+    layer = without_removed(layer)
+    return [
+        "%s and %s.%s in %s name the same role: keep one" % (block, ROLES_KEY, role, label)
+        for block, role in ROLE_SPELLINGS
+        if names_role(layer, block) and names_role(layer, "%s.%s" % (ROLES_KEY, role))
+    ]
 
 
 def _validate_roles(data: Dict[str, Any], providers: List[str]) -> List[str]:
@@ -490,7 +562,6 @@ def _validate_roles(data: Dict[str, Any], providers: List[str]) -> List[str]:
             problems.append("%s: missing role definition" % role)
             continue
         problems.extend("%s: %s" % (role, msg) for msg in _validate_role(spec, providers))
-        problems.extend(_validate_tiers(spec, role, providers))
     return problems
 
 
@@ -526,6 +597,18 @@ def _validate_v2_roles(data: Dict[str, Any], providers: List[str]) -> List[str]:
     return problems
 
 
+def _validate_fix_checker_options(
+    data: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any], providers: List[str]
+) -> List[str]:
+    """The options the files' 1.x block gives the fix checker, by the adapter of the seat they reach."""
+    options = fix_checker_options(global_layer, project_layer).values
+    if options == {}:
+        return []
+    spec = {"options": options}
+    provider = get_path(data, FIX_CHECKER_KEY + ".provider")
+    return ["%s: %s" % (OLD_FIX_CHECKER, msg) for msg in _validate_role_options(spec, provider, providers)]
+
+
 def _validate_reviewers(
     data: Dict[str, Any],
     providers: List[str],
@@ -541,7 +624,6 @@ def _validate_reviewers(
         problems.append("reviewers: must be a list (use [] for none)")
     else:
         problems.extend(_validate_panel_entries(reviewers, origins, providers, CODE_PANEL))
-        problems.extend(_validate_conditions(reviewers, data.get("optimization"), origins))
     for name, layer in (("global", global_layer), ("project", project_layer)):
         if layer:
             problems.extend(_validate_extras_file(layer, name, providers))
@@ -568,15 +650,6 @@ def _entry_identity(reviewer: Any, label: str, seen: Set[str], own: bool = True)
     return True, problems
 
 
-def _origin_label(origin: ReviewerOrigin, index: int) -> str:
-    """How a problem names a panel entry: its file for an extra, else ``reviewers[i]``."""
-    if origin.extra:
-        return "%s[%d] in the %s file" % (origin.key, origin.position, origin.layer)
-    if origin.design:
-        return "%s[%d]" % (DESIGN_PANEL.reviewers, index)
-    return "reviewers[%d]" % index
-
-
 def _validate_panel_entries(
     reviewers: List[Any],
     origins: Optional[Sequence[ReviewerOrigin]],
@@ -598,7 +671,7 @@ def _validate_panel_entries(
         origin = origins[index] if origins is not None and index < len(origins) else None
         own = origin is None or (not origin.extra and origin.design == design)
         if origin is not None and origin.extra:
-            label = _origin_label(origin, index)
+            label = "%s[%d] in the %s file" % (origin.key, origin.position, origin.layer)
         else:
             label = "%s[%d]" % (keys.reviewers, index)
         mapping, identity = _entry_identity(reviewer, label, seen, own)
@@ -606,7 +679,7 @@ def _validate_panel_entries(
         if not mapping:
             continue
         if own:
-            problems.extend(_validate_reviewer_entry(reviewer, label, label + ".", providers, design=design))
+            problems.extend(_validate_reviewer_entry(reviewer, label, providers))
     return problems
 
 
@@ -621,8 +694,7 @@ def _validate_design_panel(
 
     Its own entries are checked here; a seat it copied from the code panel was
     checked there, and a design extra in its file -- both known by their
-    origin (``_validate_panel_entries``). A plan has no changed paths, so
-    ``when: paths`` is refused; and one seat must always run.
+    origin (``_validate_panel_entries``).
     """
     problems: List[str] = []
     review = data.get("review")
@@ -631,7 +703,6 @@ def _validate_design_panel(
     # A design panel that is not a list is ``_validate_review_design``'s to report.
     if isinstance(reviewers, list):
         problems.extend(_validate_panel_entries(reviewers, origins, providers, DESIGN_PANEL))
-        problems.extend(_validate_conditions(reviewers, data.get("optimization"), origins, design=True))
     for name, layer in (("global", global_layer), ("project", project_layer)):
         if layer:
             problems.extend(_validate_extras_file(layer, name, providers, DESIGN_PANEL))
@@ -646,9 +717,9 @@ def _validate_run(run: Any) -> List[str]:
         return ["run.timeout_seconds: must be a mapping of role to seconds"]
     problems: List[str] = []
     for role, value in timeouts.items():
-        if role not in ROLE_BLOCKS:
+        if role not in KNOWN_ROLES:
             problems.append(
-                "run.timeout_seconds.%s: unknown role (known: %s)" % (role, ", ".join(ROLE_BLOCKS))
+                "run.timeout_seconds.%s: unknown role (known: %s)" % (role, ", ".join(KNOWN_ROLES))
             )
         else:
             problems.extend(_check_value(_RUN_TIMEOUT, value, "run.timeout_seconds.%s" % role))
@@ -745,12 +816,6 @@ def _validate_design(design: Any) -> List[str]:
         return ["design: must be a mapping"]
     problems = [config_trust.APPROVAL_REMOVED] if design.get("require_approval") is not None else []
     problems.extend(_check(design, _DESIGN_RULES))
-    resume = design.get("resume")
-    if resume is not None:
-        if not isinstance(resume, dict):
-            problems.append("design.resume: must be a mapping")
-        else:
-            problems.extend(_check(resume, _RESUME_RULES))
     return problems
 
 
@@ -784,19 +849,10 @@ def _validate_budgets(budgets: Any) -> List[str]:
 def _validate_workspace(workspace: Any) -> List[str]:
     if not isinstance(workspace, dict):
         return ["workspace: must be a mapping"]
-    problems: List[str] = []
     directory = workspace.get("dir")
-    if directory is not None and not (isinstance(directory, str) and directory.strip()):
-        problems.append("workspace.dir: must be a non-empty string or null (got %r)" % (directory,))
-    days = workspace.get("stale_notice_days")
-    if days is not None:
-        if not _int_at_least(days, 0):
-            problems.append("workspace.stale_notice_days: must be a non-negative integer or null (0 = off)")
-        elif days > STALE_NOTICE_MAX_DAYS:
-            problems.append(
-                "workspace.stale_notice_days: must be %d or less (100 years)" % STALE_NOTICE_MAX_DAYS
-            )
-    return problems
+    if directory is None or (isinstance(directory, str) and directory.strip()):
+        return []
+    return ["workspace.dir: must be a non-empty string or null (got %r)" % (directory,)]
 
 
 def _validate_language(language: Any) -> List[str]:
@@ -817,14 +873,13 @@ def _validate_language(language: Any) -> List[str]:
 def _validate_progress(progress: Any) -> List[str]:
     if not isinstance(progress, dict):
         return ["progress: must be a mapping"]
-    problems = _check(progress, _PROGRESS_RULES)
-    for key, maximum in (("interval_seconds", PROGRESS_INTERVAL_MAX), ("wait_seconds", PROGRESS_WAIT_MAX)):
-        seconds = progress.get(key)
-        if seconds is not None and progress_seconds(seconds, maximum) is None:
-            problems.append(
-                "progress.%s: must be an integer from %d to %d or null"
-                % (key, PROGRESS_INTERVAL_MIN, maximum)
-            )
+    problems: List[str] = []
+    seconds = progress.get("wait_seconds")
+    if seconds is not None and progress_seconds(seconds) is None:
+        problems.append(
+            "progress.wait_seconds: must be an integer from %d to %d or null"
+            % (PROGRESS_WAIT_MIN, PROGRESS_WAIT_MAX)
+        )
     quiet = progress.get("quiet_notice_seconds")
     if quiet is not None:
         if not _int_at_least(quiet, 0):
@@ -921,100 +976,18 @@ def _validate_instructions(block: Any) -> List[str]:
     return problems
 
 
-def _validate_reviewer_entry(
-    reviewer: Dict[str, Any], label: str, when_prefix: str, providers: List[str], design: bool = False
-) -> List[str]:
-    """One reviewer entry's role, provider, model, ``high_risk_model``, ``relevance`` and ``when``.
+def _validate_reviewer_entry(reviewer: Dict[str, Any], label: str, providers: List[str]) -> List[str]:
+    """One reviewer entry's role, provider, model and instructions.
 
     Its id is the caller's to check, against the list it is unique in.
-    ``when_prefix`` is what goes before the ``when`` key in a message.
-    ``design`` is a design panel's entry, which may not be ``when: paths``.
     """
     problems: List[str] = []
     role_name = reviewer.get("role", "general")
     if not isinstance(role_name, str) or not role_name.strip():
         problems.append("%s: role must be a non-empty string" % label)
     problems.extend("%s: %s" % (label, msg) for msg in _validate_role(reviewer, providers))
-    if "high_risk_model" in reviewer:
-        found = _validate_high_risk_model(reviewer["high_risk_model"], reviewer.get("provider"), providers)
-        problems.extend("%s: %s" % (label, msg) for msg in found)
-    problems.extend(_validate_relevance(reviewer, when_prefix))
     problems.extend(_instruction_problems(reviewer.get("instructions"), "%s: instructions" % label))
-    when = reviewer.get("when")
-    if design and opt_mod.is_paths_condition(when):
-        problems.append(
-            "%swhen: a design reviewer cannot be when: paths -- a plan has no changed paths "
-            "(use when: high-risk, or list it under reviewers for the code review)" % when_prefix
-        )
-    else:
-        problems.extend(_validate_when(when, when_prefix))
     return problems
-
-
-def _validate_high_risk_model(model: Any, provider: Any, providers: List[str]) -> List[str]:
-    """A seat's ``high_risk_model``: a model block, as ``model`` is, and nothing else.
-
-    The provider never changes on a high-risk round and the options stay the
-    seat's, so a ``provider`` or ``options`` inside it is refused rather than
-    ignored. ``provider`` is the seat's own.
-    """
-    if not isinstance(model, dict):
-        return ["high_risk_model must be a mapping with 'family' and 'version'"]
-    problems = [
-        "high_risk_model.%s: not allowed -- the provider and options stay the seat's own" % key
-        for key in ("provider", "options")
-        if key in model
-    ]
-    problems.extend("high_risk_" + message for message in _validate_model(model, provider, providers))
-    return problems
-
-
-def _validate_relevance(reviewer: Dict[str, Any], prefix: str) -> List[str]:
-    """A seat's ``relevance``: one of the rules or ``always``, and no rule on a general seat."""
-    if "relevance" not in reviewer:
-        return []
-    value = reviewer.get("relevance")
-    choices = (*opt_mod.RELEVANCE_RULES, opt_mod.RELEVANCE_ALWAYS)
-    if not isinstance(value, str) or value.strip().lower() not in choices:
-        return ["%srelevance: must be one of %s (got %r)" % (prefix, ", ".join(choices), value)]
-    role = reviewer.get("role", "general")
-    if value.strip().lower() != opt_mod.RELEVANCE_ALWAYS and str(role).strip().lower() == "general":
-        return [
-            "%srelevance: a general reviewer is never skipped, so it takes no relevance rule (got %s)"
-            % (prefix, value)
-        ]
-    return []
-
-
-def _validate_when(when: Any, prefix: str) -> List[str]:
-    """A reviewer's ``when``: one of the strings, or a mapping with ``paths``.
-
-    Refuses exactly the forms ``optimization.reviewer_condition`` reads as
-    ``always``, by asking the same predicate, so a config that validates is
-    never read differently from how it was written. ``prefix`` goes before
-    the key in each message.
-    """
-    if when is None:
-        return []
-    if isinstance(when, str):
-        if when.strip().lower() in opt_mod.REVIEWER_CONDITIONS:
-            return []
-    elif isinstance(when, dict):
-        if opt_mod.is_paths_condition(when):
-            return []
-        if set(when) != {"paths"}:
-            keys = ", ".join(sorted(str(key) for key in when)) or "none"
-            return ["%swhen: a when mapping takes paths only (got keys: %s)" % (prefix, keys)]
-        patterns = when.get("paths")
-        if not isinstance(patterns, list) or not patterns:
-            return ["%swhen.paths: must be a non-empty list of glob patterns" % prefix]
-        return [
-            "%swhen.paths[%d]: must be a non-empty string (got %r)" % (prefix, index, pattern)
-            for index, pattern in enumerate(patterns)
-            if not isinstance(pattern, str) or not pattern.strip()
-        ]
-    conditions = ", ".join(opt_mod.REVIEWER_CONDITIONS)
-    return ["%swhen: must be one of %s, or a mapping with paths" % (prefix, conditions)]
 
 
 def _validate_extras_file(
@@ -1030,7 +1003,6 @@ def _validate_extras_file(
         return []
     if not isinstance(extras, list):
         return ["%s in the %s file: must be a list (use [] for none)" % (panel_keys.extras, name)]
-    design = panel_keys == DESIGN_PANEL
     problems: List[str] = []
     seen: Set[str] = set()
     for index, reviewer in enumerate(extras):
@@ -1039,168 +1011,14 @@ def _validate_extras_file(
         problems.extend(identity)
         if not mapping:
             continue
-        # The label names the file, so the key is said after it.
-        problems.extend(_validate_reviewer_entry(reviewer, label, label + ": ", providers, design=design))
-    return problems
-
-
-def _validate_conditions(
-    reviewers: List[Any],
-    optimization: Any,
-    origins: Optional[Sequence[ReviewerOrigin]] = None,
-    design: bool = False,
-) -> List[str]:
-    """What a panel of conditional reviewers needs to be able to run at all.
-
-    One reviewer that always runs, or a round that matched nothing would have
-    nobody to review it; and a pattern for the high-risk ones to be judged
-    by, or they would never run. A path-scoped reviewer brings its own
-    patterns, so only the first rule applies to it. ``review run`` validates
-    before it reads a snapshot, so either mistake stops there rather than
-    inside a round.
-
-    The second rule holds only for a reviewer a file wrote. A seat from the
-    fit or the built-in panel stays without patterns and runs on the rounds
-    declared with ``review run --high-risk``; without ``origins`` every
-    reviewer counts as written. ``design`` checks a design panel, named as such.
-    """
-    entries = [(index, reviewer) for index, reviewer in enumerate(reviewers) if isinstance(reviewer, dict)]
-    always = opt_mod.WHEN_ALWAYS
-    conditional = [index for index, reviewer in entries if opt_mod.reviewer_condition(reviewer) != always]
-    high_risk = [
-        index
-        for index, reviewer in entries
-        if opt_mod.reviewer_condition(reviewer) == opt_mod.WHEN_HIGH_RISK
-        and not (origins is not None and index < len(origins) and origins[index].layer == "default")
-    ]
-    problems: List[str] = []
-    key = DESIGN_PANEL.reviewers if design else CODE_PANEL.reviewers
-    if entries and len(conditional) == len(entries):
-        problems.append(
-            "%s: at least one reviewer must run always; every reviewer is conditional "
-            "(when: high-risk or when: paths)" % key
-        )
-    if high_risk and isinstance(optimization, dict) and not opt_mod.risk_patterns(optimization):
-        first = high_risk[0]
-        origin = origins[first] if origins is not None and first < len(origins) else None
-        if origin is not None and (origin.extra or not design):
-            label = _origin_label(origin, first)
-        else:
-            label = "%s[%d]" % (key, first)
-        problems.append(
-            "optimization.high_risk_paths: no pattern in force, but %s is when: high-risk "
-            "and would never run; add patterns to high_risk_paths or extra_high_risk_paths" % label
-        )
+        problems.extend(_validate_reviewer_entry(reviewer, label, providers))
     return problems
 
 
 def _validate_optimization(data: Any) -> List[str]:
-    problems: List[str] = []
     if not isinstance(data, dict):
         return ["optimization: must be a mapping"]
-    levels = opt_mod.LEVELS
-    level = data.get("level")
-    if level is not None and (not isinstance(level, str) or level.strip().lower() not in levels):
-        problems.append("optimization.level: must be one of %s, or null" % ", ".join(sorted(levels)))
-    problems.extend(_validate_risk_judge_mode(data.get("risk_judge")))
-    problems.extend(_check(data, _OPTIMIZATION_RULES))
-    return problems
-
-
-def _validate_risk_judge_mode(mode: Any) -> List[str]:
-    """``optimization.risk_judge``: one of ``RISK_JUDGE_MODES``, or null.
-
-    A later stage's value is refused as not available yet. A boolean is what
-    an unquoted ``off`` reads as, so it gets a hint to write ``rules``.
-    """
-    if mode is None or mode in RISK_JUDGE_MODES:
-        return []
-    accepted = ", ".join(RISK_JUDGE_MODES)
-    if mode in RISK_JUDGE_LATER:
-        return ["optimization.risk_judge: %s is not available yet (stage 1 accepts %s)" % (mode, accepted)]
-    hint = " -- write `rules` to leave the decision to the path patterns" if isinstance(mode, bool) else ""
-    return ["optimization.risk_judge: must be one of %s, or null (got %r)%s" % (accepted, mode, hint)]
-
-
-def _validate_risk_judge_role(data: Dict[str, Any], providers: List[str]) -> List[str]:
-    """The top-level ``risk_judge`` role block, which ``record`` needs.
-
-    Checked as a role is, but optional, since it is not in ``KNOWN_ROLES``,
-    and with no ``model_tiers``: the judge runs one model.
-    """
-    spec = data.get(RISK_JUDGE_ROLE)
-    optimization = data.get("optimization")
-    mode = optimization.get("risk_judge") if isinstance(optimization, dict) else None
-    if spec is None:
-        if mode == "record":
-            return [
-                "optimization.risk_judge: record needs a %s role (set %s.provider and %s.model)"
-                % (RISK_JUDGE_ROLE, RISK_JUDGE_ROLE, RISK_JUDGE_ROLE)
-            ]
-        return []
-    if not isinstance(spec, dict):
-        return ["%s: must be a mapping with provider and model" % RISK_JUDGE_ROLE]
-    problems = ["%s: %s" % (RISK_JUDGE_ROLE, msg) for msg in _validate_role(spec, providers)]
-    if spec.get("model_tiers") is not None:
-        problems.append("%s.model_tiers: not supported; the judge runs one model" % RISK_JUDGE_ROLE)
-    return problems
-
-
-def _validate_units_judge_role(data: Dict[str, Any], providers: List[str]) -> List[str]:
-    """The top-level ``units_judge`` role block, optional.
-
-    Checked as the risk judge's is, with no ``model_tiers``: the judge runs
-    one model. It has no mode either: the block alone turns the judge on, so
-    a ``mode`` in it is refused rather than read as a switch it is not.
-    """
-    spec = data.get(UNITS_JUDGE_ROLE)
-    if spec is None:
-        return []
-    if not isinstance(spec, dict):
-        return ["%s: must be a mapping with provider and model" % UNITS_JUDGE_ROLE]
-    problems = ["%s: %s" % (UNITS_JUDGE_ROLE, msg) for msg in _validate_role(spec, providers)]
-    if spec.get("model_tiers") is not None:
-        problems.append("%s.model_tiers: not supported; the judge runs one model" % UNITS_JUDGE_ROLE)
-    if "mode" in spec:
-        problems.append("%s.mode: not supported; the role block alone turns the judge on" % UNITS_JUDGE_ROLE)
-    return problems
-
-
-def _validate_tiers(spec: Dict[str, Any], label: str, providers: List[str]) -> List[str]:
-    """Every tier is checked as the role it would become.
-
-    A tier is only ever used by name, so a broken one fails at the moment
-    somebody routes work to it -- which is the worst moment to find out. It
-    is validated here as a whole merged role, by the same rules.
-    """
-    tiers = spec.get("model_tiers")
-    if tiers is None:
-        return []
-    if not isinstance(tiers, dict):
-        return ["%s.model_tiers: must be a mapping of tier name to overrides" % label]
-    problems: List[str] = []
-    for name, entry in tiers.items():
-        if not isinstance(name, str) or not _TIER_NAME_RE.match(name):
-            problems.append("%s.model_tiers: %r is not a usable tier name" % (label, name))
-            continue
-        if not isinstance(entry, dict):
-            problems.append("%s.model_tiers.%s: must be a mapping" % (label, name))
-            continue
-        if not entry:
-            problems.append("%s.model_tiers.%s: sets nothing, so it is not a tier" % (label, name))
-            continue
-        unknown = sorted(set(entry) - {"provider", "model", "options"})
-        if unknown:
-            problems.append(
-                "%s.model_tiers.%s: only provider, model and options can be overridden (got %s)"
-                % (label, name, ", ".join(unknown))
-            )
-            continue
-        problems.extend(
-            "%s.model_tiers.%s: %s" % (label, name, message)
-            for message in _validate_role(merge_tier(spec, entry), providers)
-        )
-    return problems
+    return _check(data, _OPTIMIZATION_RULES)
 
 
 def _validate_role(spec: Dict[str, Any], providers: List[str]) -> List[str]:

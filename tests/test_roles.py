@@ -29,8 +29,7 @@ EXPECTED = {
         for name in ("design_reviewer", "code_reviewer", "sweep_reviewer", "fix_checker")
     },
     **{
-        name: ("review", "none", frozenset(), "read_only", False, True)
-        for name in ("judge_cast", "judge_risk", "judge_units", "approver")
+        name: ("review", "none", frozenset(), "read_only", False, True) for name in ("judge_cast", "approver")
     },
     "implementer": (
         "implement",
@@ -50,7 +49,7 @@ EXPECTED = {
     ),
 }
 
-JUDGES = ("judge_cast", "judge_risk", "judge_units", "approver")
+JUDGES = ("judge_cast", "approver")
 
 
 def table_problems(table: Mapping[str, roles.Role]) -> List[str]:
@@ -125,7 +124,7 @@ class TestTheTable(unittest.TestCase):
             ("architect", {"network": True}, "architect: network is not False"),
             ("conductor", {"push": True}, "conductor: push is not False"),
             ("code_reviewer", {"mode": "implement"}, "code_reviewer: a reading role is mapped to implement"),
-            ("judge_risk", {"mode": "implement"}, "judge_risk: a reading role is mapped to implement"),
+            ("judge_cast", {"mode": "implement"}, "judge_cast: a reading role is mapped to implement"),
             ("fixer", {"ref_check": False}, "fixer: a writing role has no ref check"),
             ("implementer", {"ref_check": False}, "implementer: a writing role has no ref check"),
             (

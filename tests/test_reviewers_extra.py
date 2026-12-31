@@ -33,7 +33,7 @@ def agy(reviewer_id):
 
 class ExtrasCase(IsolatedCase):
     """Claude alone installed: the fit is claude-general opus, claude-general-2 sonnet,
-    claude-security on sonnet (opus on high-risk changes) and claude-test on sonnet."""
+    claude-security on sonnet and claude-test on sonnet."""
 
     def setUp(self):
         super().setUp()
@@ -169,9 +169,9 @@ class TestValidation(ExtrasCase):
         ("a scalar", "oops", "reviewers_extra in the global file: must be a list"),
         ("a non-mapping entry", ["oops"], "reviewers_extra[0] in the global file: must be a mapping"),
         (
-            "a bad when",
-            [mock("g1", when="sometimes")],
-            "reviewers_extra[0] in the global file: when: must be one of",
+            "a bad provider",
+            [mock("g1", provider="nope")],
+            "reviewers_extra[0] in the global file: unknown provider 'nope'",
         ),
     )
     PROJECTS = (
@@ -245,19 +245,12 @@ class TestEntryIdentity(unittest.TestCase):
 class TestValidateDraft(ExtrasCase):
     """``config_layers.validate_draft``: a layer validated beside the other file as it is on disk."""
 
-    def test_a_project_layer_kept_valid_by_the_global_panel(self):
-        layer = {"version": 1, "reviewers_extra": [mock("p2", when="high-risk")]}
+    def test_a_project_layer_is_joined_to_the_global_panel(self):
+        layer = {"version": 1, "reviewers_extra": [mock("p2")]}
         self.write_global({"reviewers": [mock("base")]})
         draft = config_layers.validate_draft("project", layer)
         self.assertEqual(draft.problems, [])
         self.assertEqual(self.ids(draft.data["reviewers"]), ["base", "p2"])
-        self.write_global({"reviewers": []})
-        draft = config_layers.validate_draft("project", layer)
-        expected = (
-            "reviewers: at least one reviewer must run always; every reviewer is conditional "
-            "(when: high-risk or when: paths)"
-        )
-        self.assertEqual(draft.problems, [expected])
 
     def test_each_file_is_named_as_itself(self):
         self.write_global({"reviewers_extra": ["oops"]})

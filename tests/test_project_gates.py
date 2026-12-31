@@ -3,7 +3,7 @@
 The project file can come with the branch under review. A workspace outside
 the repository -- where the approval is recorded -- is taken from the global
 config alone; the other gates still take effect from
-the project file, and `doctor`, `config validate` and `review run` say when
+the project file, and `start` and `doctor` say when
 the project file makes one looser than the global config and the defaults.
 """
 
@@ -92,13 +92,13 @@ class TestOutsideTheRepository(unittest.TestCase):
 
     def test_only_the_ignored_keys_are_dropped(self):
         layer = {
-            "design": {"require_approval": False, "resume": {"max_age_seconds": 60}},
-            "workspace": {"dir": "/elsewhere", "stale_notice_days": 7},
+            "design": {"require_approval": False, "max_question_rounds": 1},
+            "workspace": {"dir": "/elsewhere", "kept": 7},
         }
         kept = config_trust.without_ignored(layer)
         self.assertEqual(
             kept,
-            {"design": {"resume": {"max_age_seconds": 60}}, "workspace": {"stale_notice_days": 7}},
+            {"design": {"max_question_rounds": 1}, "workspace": {"kept": 7}},
         )
         # The layer as read is left alone: it is what the warnings are made from.
         self.assertIs(layer["design"]["require_approval"], False)
@@ -323,24 +323,8 @@ class TestLoosened(_Case):
                 "review.design.max_iterations",
                 "lowers it to 1 from 2",
             ),
-            ("optimization:\n  level: aggressive\n", "optimization.level", "to aggressive from balanced"),
-            (
-                "optimization:\n  high_risk_paths: []\n",
-                "optimization.high_risk_paths",
-                "drops the patterns *auth*",
-            ),
-            ("optimization:\n  low_risk_max_files: 50\n", "optimization.low_risk_max_files", "to 50 from 5"),
-            (
-                "optimization:\n  low_risk_max_lines: 900\n",
-                "optimization.low_risk_max_lines",
-                "to 900 from 150",
-            ),
-            ("optimization:\n  security_paths: []\n", "optimization.security_paths", "drops the patterns"),
-            (
-                "optimization:\n  architecture_paths: []\n",
-                "optimization.architecture_paths",
-                "drops the patterns",
-            ),
+            # The old key, compared under the one it moved to.
+            ("optimization:\n  level: aggressive\n", "review.max_findings", "at most 4 findings, not 6"),
         ]
         for text, key, detail in cases:
             with self.subTest(key=key, text=text):
@@ -376,16 +360,6 @@ class TestLoosened(_Case):
         self.write_project("review:\n  max_review_iterations: 0\n  code:\n    max_iterations: null\n")
         self.assertEqual(self.notices(), [])
 
-    def test_a_global_skip_off_turned_on_by_the_project(self):
-        self.write_global("optimization:\n  skip_unneeded_roles: false\n")
-        self.write_project("optimization:\n  skip_unneeded_roles: true\n")
-        self.assert_notice("optimization.skip_unneeded_roles", "turns it on")
-
-    def test_a_global_extra_dropped_by_the_project(self):
-        self.write_global('optimization:\n  extra_high_risk_paths: ["billing/*"]\n')
-        self.write_project("optimization:\n  extra_high_risk_paths: []\n")
-        self.assert_notice("optimization.high_risk_paths", "drops the patterns billing/*")
-
     def test_a_design_panel_shrunk_by_the_project(self):
         self.write_global(
             "review:\n  design:\n    reviewers:\n"
@@ -402,14 +376,14 @@ class TestLoosened(_Case):
         self.write_project(
             "review:\n  max_review_iterations: 5\n  re_review_severities: [critical, high, medium]\n"
             "  exclude: []\n  max_findings: 0\n  design:\n    enabled: true\n    max_iterations: 2\n"
-            "optimization:\n  level: quality\n  low_risk_max_files: 1\n"
-            '  extra_high_risk_paths: ["billing/*"]\n  skip_unneeded_roles: false\n'
+            "optimization:\n  level: quality\n"
+            '  extra_high_risk_paths: ["billing/*"]\n'
             "reviewers_extra:\n  - id: extra\n    provider: claude\n    model:\n      family: sonnet\n"
         )
         self.assertEqual(self.notices(), [])
 
     def test_a_findings_cap_left_to_the_level_or_equal_to_it_is_not_reported(self):
-        """`max_findings: null` is the level's cap, which is the baseline's too."""
+        """`max_findings: null` is the cap below it, which is the baseline's too."""
         for text in ("review:\n  max_findings: null\n", "review:\n  max_findings: 6\n"):
             with self.subTest(text=text):
                 self.write_project(text)

@@ -81,8 +81,7 @@ from . import tasks as tasks_mod
 from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
-from .config_policy import project_ignored
-from .config_trust import GLOBAL_ONLY_BLOCKS, GLOBAL_ONLY_KEYS, PARENT_BLOCKS
+from .config_policy import file_warnings
 from .console import emit_json, err, out, plain
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
@@ -334,9 +333,9 @@ def _start(
     replaced = fallback_mod.record_preflight(workspace, cast, resolution.replaced)
     for warning in resolution.warnings:
         err("warning: %s" % warning)
-    for entry in project_ignored(loaded):
-        if entry.key in GLOBAL_ONLY_KEYS + GLOBAL_ONLY_BLOCKS + PARENT_BLOCKS:
-            err("warning: %s" % entry.line)
+    settings = file_warnings(loaded)
+    for line in settings:
+        err("warning: %s" % plain(line))
     refusals = cast_mod.bench_refusals(cast, loaded.gate_level())
     for line in refusals:
         err("note: %s" % line)
@@ -348,7 +347,7 @@ def _start(
                 "workflow": workspace.workflow,
                 "cast": workspace.relative(cast_mod.cast_path(workspace)),
                 "digests": digests,
-                "warnings": list(resolution.warnings),
+                "warnings": [*resolution.warnings, *settings],
                 "seats": {stage: cast_mod.seats(cast, stage) for stage in cast_mod.stages_of(cast)},
                 "task": link,
                 "fallback_allow": cast_mod.fallback_allow(loaded),
@@ -973,7 +972,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     meta = review.write_design_snapshot(scope, scope.plan_path, request_path, plan_text, digest, decisions)
     reviewers = stage_runner.reviewers_for(cast, "design_review")
     settings = loaded.review_settings()
-    max_findings = opt_mod.findings_cap(loaded.optimization_settings(), settings)
+    max_findings = opt_mod.findings_cap(settings)
     timeout = config_mod.review_timeout(loaded).seconds
     blocks, notes = instructions.for_panel(loaded, reviewers, design=True)
     for line in notes:

@@ -1,11 +1,9 @@
-"""A design review panel of its own, and a high-risk model per seat.
+"""A design review panel of its own.
 
 `review.design.reviewers` replaces the code panel for design rounds, and
 `review.design.reviewers_extra` adds to whichever design panel is inherited.
 With neither, a design round runs the preset's fitted design panel; a file
-that lists its own code panel runs that panel with every `when` removed, as
-it always has. A seat's `high_risk_model` is the model it runs on a round
-with a high-risk hit or `--high-risk`, in either panel.
+that lists its own code panel runs a copy of that panel, as it always has.
 """
 
 from __future__ import annotations
@@ -32,8 +30,8 @@ def ids(reviewers):
 #: ``standard``'s design panel fitted to Claude alone, as ``ExtrasCase`` installs.
 FIT_DESIGN = ["claude-general", "claude-security", "claude-test"]
 
-#: A written code panel, with a seat that runs on high-risk changes only.
-WRITTEN = {"reviewers": [mock("m1"), mock("m2", role="security", when="high-risk")]}
+#: A written code panel.
+WRITTEN = {"reviewers": [mock("m1"), mock("m2", role="security")]}
 
 
 RISKY_PLAN = """# Plan
@@ -66,7 +64,6 @@ class TestComposition(ExtrasCase):
         self.assertEqual(ids(loaded.design_reviewers()), FIT_DESIGN)
         labels = [origin.label() for origin in loaded.design_reviewer_origins]
         self.assertEqual(labels, ["fit design"] * len(FIT_DESIGN))
-        self.assertEqual(loaded.design_reviewers()[0]["high_risk_model"]["family"], "opus")
 
     def test_listed_code_panel_without_design_keys_uses_code_copy(self):
         self.write_global(WRITTEN)
@@ -75,9 +72,8 @@ class TestComposition(ExtrasCase):
         self.assertNotIn("reviewers", loaded.data["review"]["design"])
         self.assertEqual(loaded.design_panel_source, "code")
         self.assertEqual(ids(loaded.design_reviewers()), ["m1", "m2"])
-        self.assertEqual(loaded.design_reviewers()[-1], config_mod.without_when(loaded.reviewers()[-1]))
-        self.assertTrue([reviewer for reviewer in loaded.reviewers() if "when" in reviewer])
-        self.assertFalse([reviewer for reviewer in loaded.design_reviewers() if "when" in reviewer])
+        self.assertEqual(loaded.design_reviewers(), loaded.reviewers())
+        self.assertIsNot(loaded.design_reviewers()[-1], loaded.reviewers()[-1])
         self.assertFalse([note for note in loaded.preset_notes if "design reviewer seat" in note])
 
     def test_design_reviewers_replace_code_panel_for_design_only(self):
@@ -155,14 +151,6 @@ class TestComposition(ExtrasCase):
             loaded.preset_notes,
         )
 
-    def test_inherited_code_seats_lose_when_in_design_panel(self):
-        self.write_global({**WRITTEN, **design(reviewers_extra=[mock("x1")])})
-        loaded = config_mod.load(self.project)
-        code = {reviewer["id"]: reviewer for reviewer in loaded.reviewers()}
-        copied = {reviewer["id"]: reviewer for reviewer in loaded.design_reviewers()}
-        self.assertEqual(code["m2"]["when"], "high-risk")
-        self.assertNotIn("when", copied["m2"])
-
     def test_the_same_id_may_sit_in_both_panels(self):
         self.write_global(design(reviewers=[mock("claude-general")]))
         loaded = config_mod.load(self.project)
@@ -185,31 +173,6 @@ class TestValidation(ExtrasCase):
             design_origins=loaded.design_reviewer_origins,
         )
 
-    def test_design_when_paths_refused(self):
-        self.write_global(design(reviewers=[mock("d1"), mock("d2", when={"paths": ["*.sql"]})]))
-        problems = self.problems()
-        self.assertEqual(len(problems), 1, problems)
-        expected = "review.design.reviewers[1].when: a design reviewer cannot be when: paths"
-        self.assertTrue(problems[0].startswith(expected), problems)
-        with self.assertRaises(config_mod.ConfigError):
-            config_mod.load(self.project)
-
-    def test_a_design_extra_when_paths_is_refused_too(self):
-        self.write_project(design(reviewers_extra=[mock("x1", when={"paths": ["*.sql"]})]))
-        problems = self.problems()
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("review.design.reviewers_extra[0] in the project file", problems[0])
-        self.assertIn("cannot be when: paths", problems[0])
-
-    def test_design_panel_needs_an_always_seat(self):
-        self.write_global(design(reviewers=[mock("d1", when="high-risk")]))
-        problems = self.problems()
-        self.assertIn(
-            "review.design.reviewers: at least one reviewer must run always; every reviewer is conditional "
-            "(when: high-risk or when: paths)",
-            problems,
-        )
-
     def test_a_design_block_that_is_not_a_mapping_is_reported(self):
         """Not replaced by an empty mapping, which would hide it and the global panel."""
         self.write_global(design(reviewers=[mock("d1")]))
@@ -223,7 +186,7 @@ class TestValidation(ExtrasCase):
         broken = mock("b1")
         broken["provider"] = "nope"
         data["reviewers"].append(broken)
-        data["review"]["design"]["reviewers"] = [mock("d1"), config_mod.without_when(broken)]
+        data["review"]["design"]["reviewers"] = [mock("d1"), dict(broken)]
         problems = config_mod.validate(data)
         self.assertTrue([p for p in problems if p.startswith("review.design.reviewers[1]")], problems)
         self.assertTrue([p for p in problems if p.startswith("reviewers[")], problems)
@@ -236,24 +199,6 @@ class TestValidation(ExtrasCase):
             config_mod.validate(data),
         )
 
-    def test_high_risk_model_validation(self):
-        cases = (
-            ("opus", "high_risk_model must be a mapping"),
-            ({"family": " ", "version": "latest"}, "high_risk_model.family must be a non-empty string"),
-            ({"family": "opus", "version": "pinned"}, "high_risk_model.version is 'pinned'"),
-            ({"family": "opus", "provider": "codex"}, "high_risk_model.provider: not allowed"),
-            ({"family": "opus", "options": {}}, "high_risk_model.options: not allowed"),
-        )
-        for value, expected in cases:
-            with self.subTest(value=value):
-                data = config_mod.default_config()
-                data["reviewers"].append(mock("h1", high_risk_model=value))
-                found = [problem for problem in config_mod.validate(data) if expected in problem]
-                self.assertTrue(found, config_mod.validate(data))
-        data = config_mod.default_config()
-        data["reviewers"].append(mock("h1", high_risk_model={"family": "opus", "version": "latest"}))
-        self.assertEqual(config_mod.validate(data), [])
-
     def test_referenced_providers_include_design(self):
         data = config_mod.default_config()
         data["review"]["design"]["reviewers"] = [mock("d1")]
@@ -261,11 +206,9 @@ class TestValidation(ExtrasCase):
 
     def test_optimization_new_keys_validation(self):
         data = config_mod.default_config()
-        data["optimization"]["skip_unneeded_roles"] = "yes"
         data["optimization"]["security_paths"] = "*api*"
         data["optimization"]["extra_architecture_paths"] = [""]
         problems = config_mod.validate(data)
-        self.assertIn("optimization.skip_unneeded_roles: must be true or false, or null", problems)
         self.assertIn(
             "optimization.security_paths: must be a list of glob patterns or null (use [] for none)",
             problems,
@@ -367,42 +310,6 @@ class TestDesignRisk(unittest.TestCase):
         self.assertEqual(files.doubt, "")
         unjudged = opt.plan_files(review_mod.plan_tokens("# Plan\n"))
         self.assertEqual(unjudged.doubt, "no Files to Modify section")
-
-
-class TestRiskModel(unittest.TestCase):
-    def test_risk_model_swaps_only_when_set(self):
-        plain = mock("m1")
-        self.assertEqual(opt.risk_model(plain, True), (plain, False))
-        seat = mock("m1", high_risk_model={"family": "opus", "version": "latest"})
-        self.assertEqual(opt.risk_model(seat, False), (seat, False))
-        switched, moved = opt.risk_model(seat, True)
-        self.assertTrue(moved)
-        self.assertEqual(switched["model"], {"family": "opus", "version": "latest"})
-        self.assertEqual(seat["model"]["family"], "small")
-
-    def test_risk_model_keeps_provider_and_options(self):
-        seat = mock("m1", options={"args": ["--x"]}, high_risk_model={"family": "opus", "version": "latest"})
-        switched, _ = opt.risk_model(seat, True)
-        self.assertEqual((switched["provider"], switched["options"]), ("mock", {"args": ["--x"]}))
-        switched["options"]["args"].append("--y")
-        self.assertEqual(seat["options"], {"args": ["--x"]})
-
-    def test_the_note_names_both_models(self):
-        seat = mock("m1", high_risk_model={"family": "opus", "version": "latest"})
-        switched, _ = opt.risk_model(seat, True)
-        note = opt.risk_model_note(seat, switched, "src/auth.py matches *auth*")
-        self.assertEqual(note, "high-risk round (src/auth.py matches *auth*): m1 runs opus instead of small")
-
-    def test_a_pinned_model_is_named_by_its_id(self):
-        pinned = {"family": "opus", "version": "pinned", "id": "opus-2026-01"}
-        self.assertEqual(opt.model_label(pinned), "opus-2026-01")
-        self.assertEqual(opt.model_label({"family": "opus", "version": "pinned"}), "opus")
-        self.assertEqual(opt.model_label(None), "default")
-        seat = mock("m1", high_risk_model=pinned)
-        switched, _ = opt.risk_model(seat, True)
-        note = opt.risk_model_note(seat, switched, "declared with --high-risk")
-        expected = "high-risk round (declared with --high-risk): m1 runs opus-2026-01 instead of small"
-        self.assertEqual(note, expected)
 
 
 if __name__ == "__main__":

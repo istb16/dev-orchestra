@@ -259,8 +259,8 @@ class TestEveryFailure(RecordCase):
 
     def test_a_missing_role(self):
         record = self.broken()
-        del record["roles"]["judge_units"]
-        self.assertIn("role judge_units is missing", self.problems(record))
+        del record["roles"]["judge_cast"]
+        self.assertIn("role judge_cast is missing", self.problems(record))
 
     def test_a_role_that_is_only_refused(self):
         record = self.broken()

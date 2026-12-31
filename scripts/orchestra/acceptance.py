@@ -48,7 +48,7 @@ UNKNOWN = "unknown"
 REVIEWED_UNKNOWN = "unknown (the last snapshot kept no tree: --full or review.incremental_rounds off)"
 
 #: Why the tested tree is not known: the newest test result carries none.
-TESTED_UNKNOWN = "unknown (test results carry their tree only with review.start_before_tests on)"
+TESTED_UNKNOWN = "unknown (the last test result does not say which tree it ran on)"
 
 #: A tree to compare with, but git could not list the difference.
 GIT_UNKNOWN = "unknown (git could not compare the trees)"
@@ -173,9 +173,8 @@ def tested_tree(workspace: ws.Workspace) -> str:
     """The tree of the newest test result, or "" when it carries none.
 
     Only the newest: an older result with a tree says nothing about the tree
-    the last tests ran on. Results carry a tree only with
-    ``review.start_before_tests`` on, so "" is the default outcome. A value
-    that is not a full hex id is "" too: it is never passed to git.
+    the last tests ran on. A value that is not a full hex id is "" too: it
+    is never passed to git.
     """
     events = review_tests.test_events(workspace)
     if not events:

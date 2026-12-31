@@ -18,7 +18,7 @@ from . import config as config_mod
 from . import config_paths, home_state, interventions, records, stage_gate
 from . import workflow as workflow_mod
 from . import workspace as ws
-from .console import err
+from .console import err, plain
 
 
 class ContextError(Exception):
@@ -171,9 +171,11 @@ def store_of(ctx: Context) -> home_state.Store:
 
 
 def refuse(refusal: stage_gate.Refusal) -> int:
-    """Say ``refusal`` on stderr, a line at a time; its exit code."""
+    """Say ``refusal`` on stderr, a line at a time, then its warnings; its exit code."""
     for line in refusal.message.splitlines() or [""]:
         err(line)
+    for line in refusal.warnings:
+        err("warning: %s" % plain(line))
     return refusal.exit
 
 

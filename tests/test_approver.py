@@ -864,6 +864,24 @@ class TestTheSeat(DelegateCase):
                 seat = self.restarted()
                 self.assertEqual((seat["model"], seat["same_as_architect"]), (large, False))
 
+    def test_the_fix_checker_is_never_the_approver(self):
+        """Its model differs from the architect's, but the seat is not one the approver may borrow."""
+        small, large = {"family": "mock-small"}, {"family": "mock-large"}
+        rows = ("design_reviewer", "questioner", "implementer", "code_reviewer", "fixer")
+        every: Dict[str, Any] = {row: {"provider": "mock", "model": small} for row in ("architect", *rows)}
+        checker = {"provider": "mock", "model": large}
+        blocks: Dict[str, Any] = {"orchestrator": checker}
+        for name, configure in (
+            ("roles.fix_checker", lambda: self.configure({**every, "fix_checker": checker})),
+            ("orchestrator", lambda: self.configure(every, ("fix_checker",), **blocks)),
+        ):
+            with self.subTest(spelling=name):
+                configure()
+                loaded = config_mod.load(self.project)
+                self.assertEqual(loaded.data["roles"]["fix_checker"]["model"], large)
+                seat = self.restarted()
+                self.assertEqual((seat["model"], seat["same_as_architect"]), (small, True))
+
     def workspace_seat(self) -> Dict[str, Any]:
         return cast_mod.approver_seat(cast_mod.load(self.workspace(), self.store))
 

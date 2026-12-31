@@ -10,18 +10,24 @@ role                                                       seated from
 ``architect``, ``questioner``                              ``architect``
 ``implementer``                                            ``implementer``
 ``fixer``                                                  ``review_fixer``
-``judge_risk``                                             ``risk_judge``
-``judge_units`` (strict)                                   ``units_judge``
-``judge_cast``, ``approver``, ``fix_checker``              ``orchestrator``
 ``code_reviewer``, ``sweep_reviewer``                      the code panel (``reviewers``)
 ``design_reviewer``                                        the design panel
 =========================================================  =======================
 
+``fix_checker`` is always seated from ``roles:``, which the defaults and every
+preset fill. A file's 1.x ``orchestrator`` block is read as that entry
+(``config_keys.normalised_layers``), and its ``options``, which an entry there
+cannot hold, are put on the seat from ``LoadedConfig.fix_checker_options``.
+``judge_cast`` and ``approver`` have a seat only where ``roles:`` names one;
+``cast`` chooses the others.
+
 A role ``roles:`` names is taken from there, whole, and the 1.x block is not
-read for it. The 1.x policy applies to every seat, from either source: a
-reading seat whose provider came with the project file and cannot be held
-to reading is refused, and ``judge_units`` refuses such a provider from any
-file; a writing seat whose local-only options or raw arguments came with the
+read for it -- unless the project file names the role by its 1.x block: a
+global ``roles:`` entry is then left out when the files are merged
+(``config.compose``), so the project's spelling wins either way. The 1.x
+policy applies to every seat, from either source: a reading seat whose
+provider came with the project file and cannot be held to reading is
+refused; a writing seat whose local-only options or raw arguments came with the
 project file is refused (``config_policy.project_write_refusals``, which
 looks at the 1.x blocks: a ``roles:`` entry has no options). A writing seat
 (the implementer, the fixer) is also held to the adapter's writing-role
@@ -40,14 +46,9 @@ from types import MappingProxyType
 from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from . import roles as roles_mod
-from .config import ROLES_KEY, STRICT_READ_ONLY_BLOCKS, STRICT_V2_ROLES, LoadedConfig
-from .config_policy import (
-    STRICT_SEAT_SUFFIX,
-    project_raw_arg_refusals,
-    project_write_refusals,
-    reviewer_raw_arg_refusals,
-)
-from .providers import get_provider, unenforced_warning, warned_enforcement
+from .config import FIX_CHECKER_KEY, ROLES_KEY, LoadedConfig
+from .config_policy import project_raw_arg_refusals, project_write_refusals, reviewer_raw_arg_refusals
+from .providers import get_provider
 from .providers.base import static_writing_problems
 
 #: The 1.x block each role is seated from when ``roles:`` does not name it.
@@ -57,11 +58,6 @@ DERIVED_FROM: Mapping[str, str] = MappingProxyType(
         "questioner": "architect",
         "implementer": "implementer",
         "fixer": "review_fixer",
-        "judge_risk": "risk_judge",
-        "judge_units": "units_judge",
-        "judge_cast": "orchestrator",
-        "approver": "orchestrator",
-        "fix_checker": "orchestrator",
     }
 )
 
@@ -81,14 +77,13 @@ class Seat(NamedTuple):
     provider: str
     #: The 1.x model spec shape, or None to let the CLI pick.
     model: Optional[Dict[str, Any]]
-    #: The 1.x block's options; ``roles:`` entries have none.
+    #: The 1.x block's options; a ``roles:`` entry has none, but for the fix
+    #: checker's, which its 1.x block may still hold.
     options: Dict[str, Any]
     #: Where it was written: ``roles.code_reviewer``, ``architect``, ``reviewers[0]``.
     source: str
     #: The file the provider came from: ``project``, ``global`` or ``default``.
     layer: str
-    #: True for a seat that refuses a provider only warned about.
-    strict: bool
     #: Set for a seat taken from a reviewer panel.
     reviewer_id: str = ""
     #: A reviewer seat's perspective: the panel entry's ``role`` (``general``
@@ -125,7 +120,6 @@ def _spec_seat(role: str, spec: Dict[str, Any], source: str, layer: str) -> Seat
         options=dict(options) if isinstance(options, dict) else {},
         source=source,
         layer=layer,
-        strict=source in STRICT_READ_ONLY_BLOCKS,
     )
 
 
@@ -160,9 +154,7 @@ def _derived(loaded: LoadedConfig, role: str) -> List[Seat]:
     spec = loaded.data.get(block) if block else None
     if not isinstance(spec, dict):
         return []
-    seat = _spec_seat(role, spec, block or "", loaded.layer_of([block, "provider"]))
-    # The 1.x units judge was strict; so is its 2.0 role, from either source.
-    return [seat._replace(strict=seat.strict or role in STRICT_V2_ROLES)]
+    return [_spec_seat(role, spec, block or "", loaded.layer_of([block, "provider"]))]
 
 
 def _named(loaded: LoadedConfig, role: str) -> Optional[Seat]:
@@ -175,9 +167,10 @@ def _named(loaded: LoadedConfig, role: str) -> Optional[Seat]:
     # An entry is only ``{provider, model}`` (``ROLES_ENTRY_KEYS``): anything
     # else is validate's to refuse, not a seat's to carry.
     entry = {key: value for key, value in spec.items() if key != "options"}
+    if label == FIX_CHECKER_KEY:
+        entry["options"] = loaded.fix_checker_options.values
     seat = _spec_seat(role, entry, label, loaded.layer_of([ROLES_KEY, role, "provider"]))
-    perspective = GENERAL_PERSPECTIVE if role in REVIEWER_PANELS else ""
-    return seat._replace(strict=seat.strict or role in STRICT_V2_ROLES, perspective=perspective)
+    return seat._replace(perspective=GENERAL_PERSPECTIVE if role in REVIEWER_PANELS else "")
 
 
 def writing_seat_problems(
@@ -200,19 +193,13 @@ def writing_seat_problems(
 
 def _reading_problems(seat: Seat, refused: Dict[str, str], by_id: Dict[str, str]) -> List[str]:
     found = by_id.get(seat.reviewer_id) if seat.reviewer_id else refused.get(seat.source)
-    if found:
-        return [found]
-    if seat.strict:
-        enforcement = warned_enforcement(seat.provider)
-        if enforcement is not None:
-            return [unenforced_warning(seat.provider, enforcement) + STRICT_SEAT_SUFFIX]
-    return []
+    return [found] if found else []
 
 
 def seats(loaded: LoadedConfig) -> SeatView:
     """Every launched role's seats, in ``roles.LAUNCHED`` order, and the
-    refusals of any of them; a role with no seat is left out (a judge whose
-    1.x block is not set)."""
+    refusals of any of them; a role with no seat is left out (a judge
+    ``roles:`` does not name)."""
     found: List[Seat] = []
     problems: List[str] = []
     refused_seats: Set[Tuple[str, str]] = set()

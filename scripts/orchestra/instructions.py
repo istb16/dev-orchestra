@@ -319,8 +319,6 @@ def describe(loaded: LoadedConfig) -> List[Dict[str, Any]]:
 
 def _notice_what(role: str) -> str:
     """What ``role``'s instructions in the project file are said to do, in its notice."""
-    if role == "orchestrator":
-        return "gives the session standing orders, which `status` tells it to follow"
     if role not in KNOWN_ROLES:
         return "sets reviewer instructions"
     what = "gives the %s standing orders" % role.replace("_", " ")
@@ -332,7 +330,7 @@ def project_notices(loaded: LoadedConfig) -> List[str]:
 
     Accepted, as the built-in rules outrank it, but the file can come with
     the branch under review, so it is said, as a looser gate is: more
-    strongly for the session and the roles that write, which a reviewer's
+    strongly for the roles that write, which a reviewer's
     text, only able to add things to look at, cannot match.
     """
     project = loaded.project_layer

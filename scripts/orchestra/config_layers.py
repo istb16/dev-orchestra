@@ -128,20 +128,18 @@ class Draft(NamedTuple):
 def validate_draft(scope: str, layer: Dict[str, Any]) -> Draft:
     """``compose_preview`` of this layer, validated with both files as they would be on disk."""
     data, fit, _preset, _source = compose_preview(scope, layer)
-    global_layer, project_layer = (layer, None) if scope == "global" else (global_file(), layer)
+    written = {"global": layer} if scope == "global" else {"global": global_file(), "project": layer}
+    read = {name: config_mod.normalised(file) for name, file in written.items()}
     problems = config_mod.validate(
         data,
-        project_layer=project_layer,
-        global_layer=global_layer,
+        project_layer=read.get("project"),
+        global_layer=read["global"],
         origins=fit.origins,
         design_origins=fit.design_origins,
+        written_layers=written,
     )
     return Draft(data, fit, problems)
 
-
-#: The one panel-wide problem that names an entry only as an example: which
-#: high-risk reviewer it names says nothing about whether a write caused it.
-_NO_RISK_PATTERN = "optimization.high_risk_paths: no pattern in force"
 
 #: How a problem names a panel entry: an extra by its file and position, any
 #: other reviewer by its place in the panel -- the design panel's first, so
@@ -150,8 +148,8 @@ _ENTRY_LABEL = re.compile(
     r"(review\.design\.)?(?:reviewers_extra\[(\d+)\] in the (global|project) file|reviewers\[(\d+)\])"
 )
 
-#: Where a panel problem starts: either panel, or the high-risk patterns rule.
-_PANEL_PROBLEMS = ("reviewers", config_mod.DESIGN_PANEL.reviewers, _NO_RISK_PATTERN)
+#: Where a panel problem starts: either panel.
+_PANEL_PROBLEMS = ("reviewers", config_mod.DESIGN_PANEL.reviewers)
 
 
 class _PanelIds(NamedTuple):
@@ -186,8 +184,6 @@ def _problem_key(problem: str, ids: _PanelIds, removed: Any = None) -> Optional[
     write ``removed`` -- and None for a problem of that extra itself, which
     the write took away.
     """
-    if problem.startswith(_NO_RISK_PATTERN):
-        return _NO_RISK_PATTERN
     gone = False
 
     def entry(match: "re.Match[str]") -> str:
@@ -275,7 +271,7 @@ def _frozen_panel_note(
     message = "note: %s now lists the reviewers; the panel no longer follows preset %s's fit (recorded %s)"
     note = message % (config_mod.shown_location(path), loaded.preset, recorded(base.get("reviewers")))
     if layer is not None and reviewers_hold_design_panel(scope, layer):
-        moved = "; design rounds now run this list without when, not preset %s's design panel"
+        moved = "; design rounds now run this list, not preset %s's design panel"
         note += moved % loaded.preset
     return note
 

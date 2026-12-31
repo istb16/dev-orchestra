@@ -27,27 +27,16 @@ from .config_common import (  # noqa: F401 - re-exported
     ASK_QUESTIONS_MODES,
     BUILTIN_ROLES,
     CONFIG_VERSION,
+    FIX_CHECKER_KEY,
     KNOWN_ROLES,
-    PROGRESS_INTERVAL_MAX,
-    PROGRESS_INTERVAL_MIN,
+    PROGRESS_WAIT_MAX,
+    PROGRESS_WAIT_MIN,
     PROMPTED_ROLES,
-    READ_ONLY_BLOCKS,
     READ_ONLY_ROLES,
-    RISK_JUDGE_LATER,
-    RISK_JUDGE_MODES,
-    RISK_JUDGE_ROLE,
-    RISK_JUDGE_TIMEOUT,
-    ROLE_BLOCKS,
-    ROLE_TIMEOUT_DEFAULTS,
     ROLES_KEY,
     ROLES_VERSION,
     ROUND_REQUIRED_MODES,
     RUN_TIMEOUT_DEFAULTS,
-    STALE_NOTICE_MAX_DAYS,
-    STRICT_READ_ONLY_BLOCKS,
-    STRICT_V2_ROLES,
-    UNITS_JUDGE_ROLE,
-    UNITS_JUDGE_TIMEOUT,
     WRITE_ROLES,
     WRITE_RUN_IDLE_TIMEOUT_SECONDS,
     WRITE_VERSION,
@@ -69,7 +58,6 @@ from .config_common import (  # noqa: F401 - re-exported
     language_settings_of,
     normalise_language_tag,
     progress_settings_of,
-    progress_updates_mode,
     stamp_version,
     test_command_problem,
     tests_settings_of,
@@ -80,15 +68,26 @@ from .config_common import (  # noqa: F401 - re-exported
     workspace_dir_origin,
 )
 from .config_keys import (  # noqa: F401 - re-exported
+    MOVED_KEYS,
+    OLD_FIX_CHECKER,
+    REMOVED_KEYS,
     RENAMED_KEYS,
+    ROLE_SPELLINGS,
+    FixCheckerOptions,
     coerce_scalar,
     current_name,
     drop_old_names,
+    fix_checker_options,
     get_parts,
     get_path,
+    names_role,
+    normalised,
+    normalised_layers,
     pop_path,
+    removed_in,
     renamed_in,
     set_path,
+    sets_fix_checker,
     split_path,
     with_current_names,
 )
@@ -123,7 +122,6 @@ from .config_reviewers import (  # noqa: F401 - re-exported
 )
 from .config_seats import (  # noqa: F401 - re-exported
     SeatRun,
-    merge_tier,
     read_only_seats,
     reviewer_seats,
     role_seats,
@@ -133,6 +131,7 @@ from .config_seats import (  # noqa: F401 - re-exported
 from .config_validation import (  # noqa: F401 - re-exported
     file_label,
     layer_version_problems,
+    removed_key_warnings,
     rename_notes,
     unknown_key_warnings,
     unknown_keys,
@@ -173,7 +172,7 @@ def read_config_file(path: str) -> Dict[str, Any]:
 
 
 def read_layer_file(path: str, name: str) -> Dict[str, Any]:
-    """One layer file (``global`` or ``project``), its version checked on its own.
+    """One layer file (``global`` or ``project``) as written, its version checked on its own.
 
     Checked when it is read, validated or not (T1 plan section 9): a version
     outside ``ACCEPTED_VERSIONS``, or ``roles:`` in a file that does not say
@@ -261,40 +260,34 @@ def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:
 _NULL_REPLACES = frozenset({("language", "reply")})
 
 
+def _null_replaces(path: Sequence[Any]) -> bool:
+    """Whether a null at ``path`` undoes the value below: a key of ``_NULL_REPLACES``, or a model's effort.
+
+    ``effort: null`` is how a file asks for the CLI's own level again, in a
+    role, in either of its spellings, and in a reviewer.
+    """
+    return tuple(path) in _NULL_REPLACES or tuple(path[-2:]) == ("model", "effort")
+
+
 def _is_role_entry(path: Tuple[Any, ...]) -> bool:
     """Whether ``path`` is a 1.x role block or a ``roles.<name>`` entry."""
-    return (len(path) == 1 and path[0] in ROLE_BLOCKS) or (len(path) == 2 and path[0] == ROLES_KEY)
+    return (len(path) == 1 and path[0] in KNOWN_ROLES) or (len(path) == 2 and path[0] == ROLES_KEY)
 
 
-def _without_stale_efforts(
+def _without_stale_effort(
     merged: Dict[str, Any], base: Dict[str, Any], override: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """``merged``, a role entry, without the efforts of ``base`` whose provider ``override`` changed.
+    """``merged``, a role entry, without the effort of ``base`` when ``override`` changed its provider.
 
     The levels are the provider's own, and it may take none. An effort
-    ``override`` sets itself stays. A tier that names no provider runs on its
-    role's.
+    ``override`` sets itself stays.
     """
-
-    def kept(entry: Any, old: Any, new: Any, own: Any) -> Any:
-        model = entry.get("model") if isinstance(entry, dict) else None
-        if not old or old == new or not isinstance(model, dict):
-            return entry
-        if get_parts(own, ("model", "effort"), None) is not None:
-            return entry
-        return dict(entry, model={key: value for key, value in model.items() if key != "effort"})
-
-    old, new = base.get("provider"), merged.get("provider")
-    found = kept(merged, old, new, override)
-    tiers = merged.get("model_tiers")
-    if isinstance(tiers, dict):
-        found = dict(found, model_tiers=dict(tiers))
-        for name, tier in tiers.items():
-            before = get_parts(base, ("model_tiers", name, "provider"), None) or old
-            after = get_parts(tier, ("provider",), None) or new
-            own = get_parts(override, ("model_tiers", name), None)
-            found["model_tiers"][name] = kept(tier, before, after, own)
-    return found
+    old, model = base.get("provider"), merged.get("model")
+    if not old or old == merged.get("provider") or not isinstance(model, dict):
+        return merged
+    if get_parts(override, ("model", "effort"), None) is not None:
+        return merged
+    return dict(merged, model={key: value for key, value in model.items() if key != "effort"})
 
 
 def deep_merge(base: Any, override: Any, _path: Tuple[str, ...] = ()) -> Any:
@@ -302,20 +295,54 @@ def deep_merge(base: Any, override: Any, _path: Tuple[str, ...] = ()) -> Any:
 
     Mappings merge key-by-key. Lists (notably ``reviewers``) replace wholesale,
     so a project override can define a completely different review panel. A
-    null keeps ``base``, except at a key in ``_NULL_REPLACES``. A role moved to
-    another provider does not keep the ``model.effort`` set for the old one.
+    null keeps ``base``, except where ``_null_replaces``: a null effort drops
+    the key. A role moved to another provider does not keep the
+    ``model.effort`` set for the old one.
     """
     if isinstance(base, dict) and isinstance(override, dict):
         merged = dict(base)
         for key, value in override.items():
-            if key in base:
+            if value is None and key == "effort" and _null_replaces((*_path, key)):
+                merged.pop(key, None)
+            elif key in base:
                 merged[key] = deep_merge(base.get(key), value, (*_path, key))
             else:
                 merged[key] = copy.deepcopy(value)
-        return _without_stale_efforts(merged, base, override) if _is_role_entry(_path) else merged
+        return _without_stale_effort(merged, base, override) if _is_role_entry(_path) else merged
     if override is None:
-        return None if _path in _NULL_REPLACES else copy.deepcopy(base)
+        return None if _null_replaces(_path) else copy.deepcopy(base)
     return copy.deepcopy(override)
+
+
+def _with_files(
+    base: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any]
+) -> Dict[str, Any]:
+    """The two files, ``normalised_layers``, merged onto ``base``: the project's over the global one.
+
+    A file's fix checker that names a provider replaces ``base``'s whole, and
+    a project's that changes the provider drops the global entry's model, so
+    the seat takes no model chosen for another provider.
+
+    The project's spelling of a role displaces the global file's.
+    ``roles.<role>`` is read before the 1.x block, so a project's
+    ``architect:`` would lose to a global ``roles.architect``. That entry is
+    dropped instead, whole: what it says was not written for the block.
+    """
+    provider = FIX_CHECKER_KEY + ".provider"
+    below, chosen = get_path(global_layer, provider), get_path(project_layer, provider)
+    # A global entry with a model alone chose it for the provider of ``base``.
+    if chosen is not None and chosen != (get_path(base, provider) if below is None else below):
+        global_layer = copy.deepcopy(global_layer)
+        pop_path(global_layer, FIX_CHECKER_KEY + ".model")
+    if below is not None or chosen is not None:
+        base = copy.deepcopy(base)
+        pop_path(base, FIX_CHECKER_KEY)
+    data = deep_merge(deep_merge(base, global_layer), project_layer)
+    for block, role in ROLE_SPELLINGS:
+        named = "%s.%s" % (ROLES_KEY, role)
+        if names_role(project_layer, block) and not names_role(project_layer, named):
+            pop_path(data, named)
+    return data
 
 
 def fold_extras(
@@ -410,18 +437,6 @@ def _owner(origin: ReviewerOrigin) -> str:
     return "the %s file's reviewers" % origin.layer
 
 
-def without_when(reviewer: Any) -> Any:
-    """A copy of a code panel seat for a design panel: its ``when`` removed.
-
-    A design round that has no panel of its own runs every code seat, so a
-    seat copied from there keeps running every round instead of silently
-    becoming conditional.
-    """
-    if not isinstance(reviewer, dict):
-        return copy.deepcopy(reviewer)
-    return {key: copy.deepcopy(value) for key, value in reviewer.items() if key != "when"}
-
-
 def sets_design_panel(layer: Dict[str, Any]) -> bool:
     """Whether a file writes ``review.design.reviewers`` or ``reviewers_extra``."""
     return any(get_path(layer, key) is not None for key in DESIGN_PANEL)
@@ -446,25 +461,6 @@ def design_panel_is_fit(origins: Sequence["ReviewerOrigin"]) -> bool:
     return any(origin.layer == "default" and origin.key == DESIGN_PANEL.reviewers for origin in origins)
 
 
-#: What a note says when a seat moved to another CLI lost its high-risk model.
-HIGH_RISK_MODEL_REMOVED = "its high_risk_model was removed"
-
-
-def move_reviewer_provider(reviewer: Dict[str, Any], provider: str, keep_high_risk: bool = False) -> bool:
-    """Put ``reviewer`` on ``provider``; True when its ``high_risk_model`` went with the move.
-
-    A high-risk model is the old CLI's word for a model, as a family is, and
-    has no default to reset to, so it goes when the provider changes --
-    unless ``keep_high_risk``: the caller is setting another.
-    """
-    previous = reviewer.get("provider")
-    reviewer["provider"] = provider
-    if provider == previous or keep_high_risk or "high_risk_model" not in reviewer:
-        return False
-    reviewer.pop("high_risk_model")
-    return True
-
-
 def compose_design_panel(
     data: Dict[str, Any],
     code_origins: Sequence[ReviewerOrigin],
@@ -475,11 +471,10 @@ def compose_design_panel(
 
     With no file setting ``review.design.reviewers`` or ``reviewers_extra``
     and no design list from the fit there is no design panel, and nothing is
-    written: a design round runs the code panel with ``when`` ignored, as it
-    always has. Otherwise the base is the project file's list, else the
-    global file's, else the fit's, else a copy of the composed code panel
-    with every ``when`` removed; then each file's design extras are folded
-    in, as ``fold_extras`` folds the code panel's.
+    written: a design round runs the code panel. Otherwise the base is the
+    project file's list, else the global file's, else the fit's, else a copy
+    of the composed code panel; then each file's design extras are folded in,
+    as ``fold_extras`` folds the code panel's.
     """
     layers = (global_layer, project_layer)
     file_listed = any(get_path(layer, DESIGN_PANEL.reviewers) is not None for layer in layers)
@@ -505,7 +500,7 @@ def compose_design_panel(
         base = design.get("reviewers")
     else:
         code = data.get("reviewers")
-        base = [without_when(reviewer) for reviewer in code] if isinstance(code, list) else []
+        base = copy.deepcopy(code) if isinstance(code, list) else []
         base_origins = code_origins
     panel, origins, notes = fold_extras(base, global_layer, project_layer, DESIGN_PANEL, base_origins)
     design["reviewers"] = panel if panel is not None else []
@@ -531,15 +526,25 @@ class LoadedConfig:
         design_reviewer_origins: Optional[Sequence[ReviewerOrigin]] = None,
         installed: Optional[Sequence[str]] = None,
         start: Optional[str] = None,
+        global_written: Optional[Dict[str, Any]] = None,
+        project_written: Optional[Dict[str, Any]] = None,
+        fix_checker_options: Optional[FixCheckerOptions] = None,
     ) -> None:
         self.data = data
         self.global_path = global_path
         self.project_path = project_path
         self.used_defaults = used_defaults
-        #: Each file as it was read, before merging -- kept to say where a
-        #: merged value came from.
+        #: The options the fix checker's 1.x block gives it, with each one's
+        #: file: ``roles.fix_checker`` cannot hold them, so ``data`` does not.
+        self.fix_checker_options = fix_checker_options or FixCheckerOptions({}, {})
+        #: Each file before merging, ``normalised_layers`` (old names moved,
+        #: removed keys left out) -- kept to say where a merged value came from.
         self.global_layer = global_layer or {}
         self.project_layer = project_layer or {}
+        #: Each file as it was written: what its version is checked on, and
+        #: what a warning about an old or an unknown key reads.
+        self.global_written = self.global_layer if global_written is None else global_written
+        self.project_written = self.project_layer if project_written is None else project_written
         #: The preset in force, or None when the global file names an unknown
         #: one; ``global``, ``implicit`` (it names none) or ``invalid``.
         self.preset = preset
@@ -582,12 +587,12 @@ class LoadedConfig:
         """``project``, ``global`` or ``default``: the layer a value came from.
 
         Exact because of how layers merge: mappings merge key by key, and a
-        list or a tier's ``options`` is replaced whole. So when the project
-        file names the key, the merged value is the project's; otherwise it is
-        the global file's, if that names it.
+        list is replaced whole. So when the project file names the key, the
+        merged value is the project's; otherwise it is the global file's, if
+        that names it.
 
-        ``path`` is dotted, or a list of literal keys: a tier name may contain
-        a dot, and splitting it would look up a key nobody wrote -- labeling a
+        ``path`` is dotted, or a list of literal keys: a key may contain a
+        dot, and splitting it would look up a key nobody wrote -- labeling a
         project value ``default``.
 
         A value the preset's expansion supplied reads as ``default``: no file
@@ -600,33 +605,12 @@ class LoadedConfig:
                 return name
         return "default"
 
-    def role(self, name: str, tier: Optional[str] = None) -> Dict[str, Any]:
-        """One role's spec, optionally as one of its tiers.
-
-        A tier is not a different role: same job, same prompt, different
-        model. Which is why it is a per-role override rather than a second
-        role -- routing a simple fix to a cheaper model should not mean
-        maintaining two definitions of what the implementer is.
-        """
+    def role(self, name: str) -> Dict[str, Any]:
+        """One role's spec."""
         spec = self.data.get(name)
         if not isinstance(spec, dict):
             raise ConfigError("role %r is not configured" % name)
-        if not tier:
-            return spec
-        tiers = spec.get("model_tiers")
-        entry = tiers.get(tier) if isinstance(tiers, dict) else None
-        if not isinstance(entry, dict):
-            known = sorted(tiers) if isinstance(tiers, dict) else []
-            raise ConfigError(
-                "%s has no tier %r%s"
-                % (name, tier, " (known: %s)" % ", ".join(known) if known else " (none configured)")
-            )
-        return merge_tier(spec, entry)
-
-    def tiers(self, name: str) -> Dict[str, Any]:
-        spec = self.data.get(name)
-        tiers = spec.get("model_tiers") if isinstance(spec, dict) else None
-        return dict(tiers) if isinstance(tiers, dict) else {}
+        return spec
 
     def reviewers(self) -> List[Dict[str, Any]]:
         return list(self.data.get("reviewers") or [])
@@ -650,13 +634,12 @@ class LoadedConfig:
         """The panel a design round runs.
 
         The composed ``review.design.reviewers`` when a file or the fit sets
-        a design panel; otherwise the code panel, each seat copied without its
-        ``when``, which is what a design round has always run.
+        a design panel; otherwise a copy of the code panel.
         """
         if self.has_design_panel():
             panel = self.data["review"]["design"]["reviewers"]
             return list(panel) if isinstance(panel, list) else []
-        return [without_when(reviewer) for reviewer in self.reviewers()]
+        return copy.deepcopy(self.reviewers())
 
     def design_reviewer_origin(self, index: int) -> ReviewerOrigin:
         """Where design reviewer ``index`` was written; a copied code seat keeps its own origin."""
@@ -671,8 +654,8 @@ class LoadedConfig:
         """Where the design panel's base comes from: ``project``, ``global``, ``fit`` or ``code``.
 
         ``fit`` is the preset's design panel, when no file lists either panel.
-        ``code`` is the code panel, copied without ``when``: the case with no
-        design panel at all, and the one where a file adds design extras only.
+        ``code`` is a copy of the code panel: the case with no design panel at
+        all, and the one where a file adds design extras only.
         """
         layer = self.layer_of(DESIGN_PANEL.reviewers)
         if layer in ("project", "global"):
@@ -718,10 +701,6 @@ class LoadedConfig:
     def whole_change_recheck(self) -> bool:
         """``review.whole_change_recheck``."""
         return self._review_flag("whole_change_recheck")
-
-    def start_before_tests(self) -> bool:
-        """``review.start_before_tests``."""
-        return self._review_flag("start_before_tests")
 
     def design_review_settings(self) -> Dict[str, Any]:
         """The ``review.design`` block, with anything absent filled in.
@@ -777,15 +756,7 @@ class LoadedConfig:
         if isinstance(configured, dict):
             # An explicit ``null`` means "use the default", as it does in
             # ``context_settings``.
-            settings.update(
-                {key: value for key, value in configured.items() if value is not None and key != "resume"}
-            )
-            # Nested, so merged key by key: a file naming one limit keeps the
-            # other's default. ``max_age_seconds: null`` is the default too,
-            # and ``max_context_tokens: null`` is already "no cap".
-            resume = configured.get("resume")
-            if isinstance(resume, dict):
-                settings["resume"].update({key: value for key, value in resume.items() if value is not None})
+            settings.update({key: value for key, value in configured.items() if value is not None})
         return settings
 
     def context_settings(self) -> Dict[str, Any]:
@@ -881,30 +852,6 @@ class LoadedConfig:
         """``gates.level`` (``A``, ``B`` or ``C``), never the project's."""
         return gate_level_of(self.global_layer)
 
-    def risk_judge_mode(self) -> str:
-        """``optimization.risk_judge``: ``rules`` or ``record``.
-
-        Null, and anything ``validate`` would refuse, reads as ``rules``:
-        commands load unvalidated, and a value nobody can use must not start a
-        run of the judge.
-        """
-        optimization = self.data.get("optimization")
-        value = optimization.get("risk_judge") if isinstance(optimization, dict) else None
-        return value if value in RISK_JUDGE_MODES else "rules"
-
-    def risk_judge_spec(self) -> Optional[Dict[str, Any]]:
-        """The top-level ``risk_judge`` role block, or None when none is configured."""
-        spec = self.data.get(RISK_JUDGE_ROLE)
-        return spec if isinstance(spec, dict) else None
-
-    def units_judge_spec(self) -> Optional[Dict[str, Any]]:
-        """The top-level ``units_judge`` role block, or None when none is configured.
-
-        The block alone turns the judge on: there is no mode to read.
-        """
-        spec = self.data.get(UNITS_JUDGE_ROLE)
-        return spec if isinstance(spec, dict) else None
-
     def workspace_dir(self, root: Optional[str] = None) -> str:
         """The workspace container in ``root``, by default the commands' own (``root``)."""
         root = self.root if root is None else root
@@ -923,18 +870,6 @@ class LoadedConfig:
             workspace_dir_in(root, self.data, self.global_layer, self.project_layer),
             workspace_dir_origin(root, self.data, self.global_layer, self.project_layer),
         )
-
-    def stale_notice_days(self) -> int:
-        """``workspace.stale_notice_days``, or the default for anything unusable.
-
-        Commands load unvalidated, so a value ``validate`` would refuse still
-        arrives here; the default keeps it from reaching the scan.
-        """
-        fallback = default_config()["workspace"]["stale_notice_days"]
-        value = (self.data.get("workspace") or {}).get("stale_notice_days")
-        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= STALE_NOTICE_MAX_DAYS:
-            return fallback
-        return value
 
     def progress_settings(self) -> Progress:
         """``progress_settings_of`` the composed data."""
@@ -959,7 +894,7 @@ class LoadedConfig:
 
         installed = self.installed if self.installed is not None else presets.installed_providers()
         try:
-            return compose_loaded(self.global_layer, {}, installed, self.global_path, None, self.start)
+            return compose_loaded(self.global_written, {}, installed, self.global_path, None, self.start)
         except Exception:
             return None
 
@@ -973,6 +908,7 @@ def validate_loaded(loaded: LoadedConfig) -> List[str]:
         origins=loaded.reviewer_origins,
         design_origins=loaded.design_reviewer_origins,
         layer_paths={"global": loaded.global_path, "project": loaded.project_path},
+        written_layers={"global": loaded.global_written, "project": loaded.project_written},
     )
 
 
@@ -990,9 +926,9 @@ def run_timeout(loaded: LoadedConfig, role: str) -> RunTimeout:
     A value ``validate`` would refuse reads as the default: ``config show``
     loads unvalidated, and must not report a deadline no run would get. A
     null in a file merges to the default, and reads as one. ``role`` is any
-    of ``ROLE_BLOCKS``, the judges included.
+    of ``KNOWN_ROLES``.
     """
-    return _timeout_at(loaded, ["run", "timeout_seconds", role], ROLE_TIMEOUT_DEFAULTS[role])
+    return _timeout_at(loaded, ["run", "timeout_seconds", role], RUN_TIMEOUT_DEFAULTS[role])
 
 
 def review_timeout(loaded: LoadedConfig) -> RunTimeout:
@@ -1045,13 +981,12 @@ def _timeout_at(loaded: LoadedConfig, key: List[str], fallback: int) -> RunTimeo
 
 
 def referenced_providers(data: Dict[str, Any]) -> List[str]:
-    """Every provider name a configuration refers to: roles, risk judge, tiers and both reviewer panels."""
+    """Every provider name a configuration refers to: roles, in either spelling, and both reviewer panels."""
     names = set()
-    specs: List[Any] = [data.get(role) for role in ROLE_BLOCKS]
-    for spec in list(specs):
-        tiers = spec.get("model_tiers") if isinstance(spec, dict) else None
-        if isinstance(tiers, dict):
-            specs.extend(tiers.values())
+    specs: List[Any] = [data.get(role) for role in KNOWN_ROLES]
+    named = data.get(ROLES_KEY)
+    if isinstance(named, dict):
+        specs.extend(named.values())
     for key in (CODE_PANEL.reviewers, DESIGN_PANEL.reviewers):
         reviewers = get_path(data, key)
         if isinstance(reviewers, list):
@@ -1104,12 +1039,6 @@ def prune_layer(layer: Dict[str, Any], base: Dict[str, Any]) -> Tuple[Dict[str, 
     return finish_layer(pruned), dropped
 
 
-def mentions(layer: Dict[str, Any], key: str) -> bool:
-    """True when ``layer`` sets anything at ``key``; ``{}`` and null set nothing."""
-    value = layer.get(key)
-    return value is not None and value != {}
-
-
 def compose(
     global_layer: Dict[str, Any],
     project_layer: Dict[str, Any],
@@ -1134,15 +1063,35 @@ def compose(
     counts when the panel is dealt: a writer's base is composed without the
     layer it edits, but the panel it copies is the one in force with it.
     """
+    return _compose(global_layer, project_layer, installed, around)[0]
+
+
+def _compose(
+    global_layer: Dict[str, Any],
+    project_layer: Dict[str, Any],
+    installed: Sequence[str],
+    around: Optional[Dict[str, Any]] = None,
+) -> Tuple[Tuple[Dict[str, Any], Fit, Optional[str], str], Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """``compose``'s result, and the two files as it read them (``normalised_layers``)."""
     # lazy: presets; see the note at the top of this module
     from . import presets
 
-    # Every effective configuration is built here, so a renamed key is read
-    # under its new name from this point on (config_keys.RENAMED_KEYS).
-    global_layer = with_current_names(global_layer)
-    project_layer = with_current_names(project_layer)
+    # Asked of the files as written: a block of options alone counts, and it is
+    # gone once they are normalised.
+    checker_set_by = next(
+        (
+            label
+            for label, layer in (("the project file", project_layer), ("the global file", global_layer))
+            if sets_fix_checker(layer)
+        ),
+        None,
+    )
+    # Every effective configuration is built here, so from this point on a
+    # moved key is read under its new name and a removed one not at all
+    # (config_keys.RENAMED_KEYS, MOVED_KEYS, REMOVED_KEYS).
+    global_layer, project_layer = normalised_layers(global_layer, project_layer)
     if around is not None:
-        around = with_current_names(around)
+        around = normalised(around)
     named = global_layer.get("preset")
     if named is None:
         name: Optional[str] = presets.DEFAULT
@@ -1157,7 +1106,7 @@ def compose(
     # A file that sets the implementer takes it out of the fit, so the panel is
     # dealt around the provider the files put it on.
     implementer = None
-    if any(mentions(layer, "implementer") for layer in (project_layer, global_layer, around or {})):
+    if any(names_role(layer, "implementer") for layer in (project_layer, global_layer, around or {})):
         files = deep_merge(
             deep_merge(deep_merge(default_config(), global_layer), project_layer), around or {}
         )
@@ -1175,12 +1124,17 @@ def compose(
         pop_path(values, DESIGN_PANEL.reviewers)
     defaults = default_config()
     unfitted: List[str] = []
-    for role in KNOWN_ROLES:
-        where = next((label for label, layer in layers if mentions(layer, role)), None)
-        if where is None or role not in values:
+    for role in (FIX_CHECKER_KEY, *KNOWN_ROLES):
+        if role == FIX_CHECKER_KEY:
+            where = checker_set_by
+        else:
+            where = next((label for label, layer in layers if names_role(layer, role)), None)
+        fitted = get_path(values, role)
+        if where is None or fitted is None:
             continue
         unfitted.append(role)
-        if values.pop(role) != defaults[role]:
+        pop_path(values, role)
+        if fitted != get_path(defaults, role):
             fit.notes.append("%s is set by %s and was not fitted" % (role, where))
             fit.subjects.append("")
     dropped = set(unfitted)
@@ -1197,7 +1151,7 @@ def compose(
     # Without what only the global file may set: a project file can come with
     # the branch under review (``config_trust``).
     project_overlay = vetted_project_layer(project_layer)
-    data = deep_merge(deep_merge(deep_merge(defaults, values), global_layer), project_overlay)
+    data = _with_files(deep_merge(defaults, values), global_layer, project_overlay)
     # Each file's extras join the panel it inherits, so every reader of
     # ``reviewers`` sees them; ``origins`` keeps whose each one is.
     reviewers, origins, folded = fold_extras(data.get("reviewers"), global_layer, project_layer)
@@ -1216,7 +1170,7 @@ def compose(
         tuple(origins),
         tuple(design_origins),
     )
-    return data, fit, name, source
+    return (data, fit, name, source), (global_layer, project_layer)
 
 
 def compose_loaded(
@@ -1230,26 +1184,29 @@ def compose_loaded(
     """``compose``'s result as a ``LoadedConfig``: the one place one is wired up from layers.
 
     ``load`` builds its result here, and ``config_policy`` the same files
-    without the project one, so a field added to either is in both.
+    without the project one, so a field added to either is in both. The layers
+    are taken as written, and kept both ways.
     """
-    data, fit, preset, source = compose(global_layer, project_layer, installed)
+    composed, (global_read, project_read) = _compose(global_layer, project_layer, installed)
+    data, fit, preset, source = composed
     return LoadedConfig(
         data,
         global_path,
         project_path,
         not (global_path or project_path),
-        global_layer=copy.deepcopy(global_layer),
-        project_layer=copy.deepcopy(project_layer),
+        global_layer=global_read,
+        project_layer=project_read,
         preset=preset,
         preset_source=source,
         preset_notes=fit.notes,
-        files_data=deep_merge(
-            deep_merge(default_config(), with_current_names(global_layer)), with_current_names(project_layer)
-        ),
+        files_data=_with_files(default_config(), global_read, project_read),
         reviewer_origins=fit.origins,
         design_reviewer_origins=fit.design_origins,
         installed=installed,
         start=start,
+        global_written=copy.deepcopy(global_layer),
+        project_written=copy.deepcopy(project_layer),
+        fix_checker_options=fix_checker_options(global_layer, project_layer),
     )
 
 
@@ -1284,7 +1241,7 @@ def load(start: Optional[str] = None, validate_result: bool = True) -> LoadedCon
 
 def _names_null(data: Dict[str, Any], parts: Sequence[Any]) -> bool:
     """Whether ``data`` writes a null at ``parts``, for a key whose null replaces."""
-    if tuple(parts) not in _NULL_REPLACES:
+    if not _null_replaces(parts):
         return False
     parent = get_parts(data, parts[:-1], _MISSING)
     return isinstance(parent, dict) and parts[-1] in parent and parent[parts[-1]] is None

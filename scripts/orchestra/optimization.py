@@ -53,13 +53,11 @@ open (``re_review_records``). One that did re-checks it, as does a seat judged
 by the security rule when the fix touches a security path; any other sits the
 round out. A ``general`` seat, ``relevance: always`` and a security seat that
 has not opted in are never narrowed. A high-risk hit, a declaration or
-``--only`` keeps today's panel, and
-``optimization.narrow_re_reviews: false`` turns the cut off.
+``--only`` keeps today's panel.
 """
 
 from __future__ import annotations
 
-import copy
 import fnmatch
 import glob
 import posixpath
@@ -73,8 +71,8 @@ from .workspace import is_int, redact
 LEVELS = ("aggressive", "balanced", "quality")
 DEFAULT_LEVEL = "balanced"
 
-#: What each level asks a reviewer for. ``review.max_findings`` set to an
-#: explicit number overrides this; left unset, the level decides.
+#: What each level asked a reviewer for: the ``review.max_findings`` a file's old
+#: ``optimization.level`` stands for (``config_keys``), and each preset's own.
 MAX_FINDINGS_BY_LEVEL = {"aggressive": 4, "balanced": 6, "quality": 10}
 
 #: Below both of these, and touching nothing high-risk, a change is small
@@ -83,8 +81,8 @@ MAX_FINDINGS_BY_LEVEL = {"aggressive": 4, "balanced": 6, "quality": 10}
 #: this tool worth running, so the line is drawn low -- but not so low that it
 #: never applies. Measured over eleven real rounds at 2 files / 50 lines: the
 #: panel was reduced zero times, and no round came close.
-DEFAULT_LOW_RISK_MAX_FILES = 5
-DEFAULT_LOW_RISK_MAX_LINES = 150
+LOW_RISK_MAX_FILES = 5
+LOW_RISK_MAX_LINES = 150
 
 #: Paths where a small diff is not a small change.
 #:
@@ -185,8 +183,8 @@ RELEVANCE_ALWAYS = "always"
 #: ``relevance``: the security rule judges by path names alone.
 OPT_IN_RELEVANCE = ("security",)
 
-#: The model slot a run took its model from when the round was high-risk and
-#: the seat has a ``high_risk_model``. A run record without one is ``usual``.
+#: The model slot of a run that took another model because the round was
+#: high-risk. A run record without one is ``usual``.
 HIGH_RISK_SLOT = "high-risk"
 USUAL_SLOT = "usual"
 
@@ -569,40 +567,6 @@ def qualifies(reviewer: Dict[str, Any], records: Sequence[Dict[str, Any]]) -> bo
     return any(record.get("runs") for record in mine)
 
 
-def risk_model(reviewer: Dict[str, Any], high_risk: bool) -> Tuple[Dict[str, Any], bool]:
-    """``(reviewer, switched)``: the seat on its ``high_risk_model`` on a high-risk round.
-
-    A deep copy with ``model`` replaced, when the round is high-risk and the
-    seat has one; the reviewer itself, unchanged, otherwise. Only the model
-    moves: the provider and ``options`` stay, so the read-only and refusal
-    rules that hold for the seat hold for the switched run too.
-    """
-    model = reviewer.get("high_risk_model") if isinstance(reviewer, dict) else None
-    if not high_risk or not isinstance(model, dict):
-        return reviewer, False
-    switched = copy.deepcopy(reviewer)
-    switched["model"] = copy.deepcopy(model)
-    return switched, True
-
-
-def model_label(model: Any) -> str:
-    """A model block the way a note names it: its pinned id, else its family, then its effort if set."""
-    if not isinstance(model, dict):
-        return "default"
-    effort = " %s" % model["effort"] if model.get("effort") else ""
-    if model.get("version") == "pinned" and model.get("id"):
-        return str(model["id"]) + effort
-    return str(model.get("family") or "default") + effort
-
-
-def risk_model_note(reviewer: Dict[str, Any], switched: Dict[str, Any], why: str) -> str:
-    """``high-risk round (<why>): <id> runs <model> instead of <model>``, redacted."""
-    return redact(
-        "high-risk round (%s): %s runs %s instead of %s"
-        % (why, reviewer.get("id"), model_label(switched.get("model")), model_label(reviewer.get("model")))
-    )
-
-
 # --------------------------------------------------------------------------- role relevance
 
 
@@ -647,16 +611,6 @@ def relevance_rule(reviewer: Any) -> Optional[str]:
         named = value.strip().lower() if isinstance(value, str) else ""
         return named if named in RELEVANCE_RULES else None
     return role if role in RELEVANCE_RULES and role not in OPT_IN_RELEVANCE else None
-
-
-def skip_unneeded_roles(settings: Dict[str, Any]) -> bool:
-    """``optimization.skip_unneeded_roles``: on unless it is ``false``."""
-    return settings.get("skip_unneeded_roles") is not False
-
-
-def narrow_re_reviews(settings: Dict[str, Any]) -> bool:
-    """``optimization.narrow_re_reviews``: on unless it is ``false``."""
-    return settings.get("narrow_re_reviews") is not False
 
 
 def is_doc(path: str) -> bool:
@@ -777,9 +731,8 @@ def relevance_records(
 
     ``stage`` is ``code`` or ``design``. Judged: a seat that always runs
     (``when`` seats already have a record), is not ``general``, and has a
-    rule (``relevance_rule``). Nothing is judged when
-    ``optimization.skip_unneeded_roles`` is false or the evidence is in doubt.
-    The level is not asked: it never changes the answer.
+    rule (``relevance_rule``). Nothing is judged when the evidence is in
+    doubt. The level is not asked: it never changes the answer.
 
     Before its rule, a seat is kept, in this order, by a high-risk hit, a
     declaration, an open accepted finding it reported, or ``--only``. A kept
@@ -791,7 +744,7 @@ def relevance_records(
     applied here: ``join_relevance`` applies it once a round's records are
     joined.
     """
-    if not skip_unneeded_roles(settings) or evidence.doubt:
+    if evidence.doubt:
         return []
     records: List[Dict[str, Any]] = []
     for reviewer in panel:
@@ -843,13 +796,12 @@ def re_review_records(
     accepted finding (``carried``, from ``review.carried_findings``) runs to
     re-check it; so does a seat judged by the security rule when that rule
     (``_security_needed``) finds the fix's paths. Any other sits the round
-    out. Nothing is judged, as for ``relevance_records``, when
-    ``optimization.skip_unneeded_roles`` is false or the evidence is in
-    doubt. ``decide`` asks this, in place of ``relevance_records``, only
+    out. Nothing is judged, as for ``relevance_records``, when the evidence
+    is in doubt. ``decide`` asks this, in place of ``relevance_records``, only
     on a re-review round with no high-risk hit, declaration or ``--only``.
     The empty-panel guard is ``join_relevance``'s, as for relevance.
     """
-    if not skip_unneeded_roles(settings) or evidence.doubt:
+    if evidence.doubt:
         return []
     records: List[Dict[str, Any]] = []
     for reviewer in panel:
@@ -870,7 +822,7 @@ def re_review_records(
             runs, reason = True, why
         else:
             runs = False
-            reason = "re-review round: reported no open accepted finding (optimization.narrow_re_reviews)"
+            reason = "re-review round: reported no open accepted finding"
         records.append({"id": name, "when": WHEN_RE_REVIEW, "runs": runs, "reason": redact(reason)})
     return records
 
@@ -964,7 +916,7 @@ def conditional_notes(records: Sequence[Dict[str, Any]]) -> List[str]:
 
 
 def risk_reason(high_risk: Sequence[Tuple[str, str]], declared: bool) -> str:
-    """Why a round is high-risk, for the model-switch note; "" when it is not."""
+    """Why a round is high-risk; "" when it is not."""
     if high_risk:
         return redact(_hit_reason(high_risk))
     return "declared with --high-risk" if declared else ""
@@ -1006,8 +958,8 @@ class Plan:
         self.conditional = [dict(record) for record in conditional]
         #: Whether the round was declared high-risk with ``--high-risk``.
         self.declared = declared
-        #: Whether the round runs alongside the tests (``review.start_before_tests``):
-        #: ``test_status`` is then the result recorded on its own tree.
+        #: Whether the round runs alongside the tests: ``test_status`` is then
+        #: the result recorded on its own tree.
         self.alongside_tests = alongside_tests
 
     @property
@@ -1041,7 +993,7 @@ class Plan:
             )
         if self.gate == GATE_WARN and self.alongside_tests:
             return (
-                "note: the tests run alongside this round (review.start_before_tests). It is "
+                "note: the tests run alongside this round. It is "
                 "used only once they pass on the tree it reviews: `state record test ok|failed` "
                 "when they finish."
             )
@@ -1067,11 +1019,7 @@ class Plan:
         return conditional_notes(self.conditional)
 
     def risk_reason(self) -> str:
-        """Why the round is high-risk, for the model-switch note; "" when it is not.
-
-        A high-risk path hit, or ``--high-risk``: the two that switch a seat
-        to its ``high_risk_model``.
-        """
+        """Why the round is high-risk; "" when it is not: a high-risk path hit, or ``--high-risk``."""
         return risk_reason(self.high_risk, self.declared)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -1142,13 +1090,12 @@ def decide(
     ``literal_paths`` are high-risk too, each matched verbatim (``risk_patterns``).
 
     ``alongside_tests`` says ``test_status`` is the result recorded on the
-    round's own tree (``review.start_before_tests``); it changes the gate's
-    note, not the gate.
+    round's own tree; it changes the gate's note, not the gate.
 
     ``re_review`` says the round is a fix-only re-review (a snapshot with
-    ``incremental_from``). With ``optimization.narrow_re_reviews`` on and no
-    high-risk hit, declaration or ``--only``, the panel is judged by
-    ``re_review_records`` instead of ``relevance_records``.
+    ``incremental_from``). With no high-risk hit, declaration or ``--only``,
+    the panel is judged by ``re_review_records`` instead of
+    ``relevance_records``.
     """
     requested = normalise_level(settings.get("level"))
     hits = high_risk_matches(paths, risk_patterns(settings, literal_paths))
@@ -1162,7 +1109,7 @@ def decide(
     else:
         gate = GATE_ALLOW if level == "quality" else GATE_WARN
 
-    max_findings = findings_cap(settings, review_settings, level)
+    max_findings = findings_cap(review_settings)
 
     files = len(paths) if reviewed_files is None else max(int(reviewed_files), 0)
     conditional: List[Dict[str, Any]] = []
@@ -1175,7 +1122,7 @@ def decide(
             only=only,
             paths=paths if condition_paths is None else condition_paths,
         )
-        if re_review and narrow_re_reviews(settings) and not (hits or declared or only):
+        if re_review and not (hits or declared or only):
             relevance = re_review_records(
                 panel, carried, code_evidence(paths, reviewed), settings, literal_paths=literal_paths
             )
@@ -1212,9 +1159,7 @@ def decide(
     # full panel -- but a small change to nothing risky no longer pays for two
     # independent reviewers to agree it is small.
     if level != "quality" and reviewers > 1 and not keep_whole:
-        max_files = _positive(settings.get("low_risk_max_files"), DEFAULT_LOW_RISK_MAX_FILES)
-        max_lines = _positive(settings.get("low_risk_max_lines"), DEFAULT_LOW_RISK_MAX_LINES)
-        if files <= max_files and lines <= max_lines:
+        if files <= LOW_RISK_MAX_FILES and lines <= LOW_RISK_MAX_LINES:
             limit = 1
 
     return Plan(
@@ -1244,7 +1189,7 @@ DESIGN_DOCS_PREFIXES = ("docs/", "references/")
 DESIGN_TESTS_PREFIXES = ("tests/",)
 
 _GLOB_CHARS = ("*", "?", "[", "{", "}")
-#: Underscores included, so a config key such as ``workspace.stale_notice_days``
+#: Underscores included, so a config key such as ``design.max_question_rounds``
 #: counts like the file names beside it; that over-count only moves toward run.
 _EXTENSION_RE = re.compile(r"\.[A-Za-z0-9_]+$")
 
@@ -1310,8 +1255,8 @@ def design_risk(
 
     The whole plan, not only Files to Modify, in any case. Apart from
     ``decide_design`` so that a design round can ask it whatever
-    ``review.design.enabled`` is: it decides a seat's ``high_risk_model`` and
-    who sits on the panel as well as whether the stage runs. ``scan`` is
+    ``review.design.enabled`` is: it decides who sits on the panel as well as
+    whether the stage runs. ``scan`` is
     ``review.plan_tokens()`` of the plan, or None for a plan not read.
     ``literal_paths`` is as ``decide``'s.
     """
@@ -1395,19 +1340,14 @@ def _judge_entries(entries: Sequence[Tuple[str, bool]], *, scanned: bool, empty:
     return PlanFiles(shaped, code, "")
 
 
-def findings_cap(
-    settings: Dict[str, Any], review_settings: Dict[str, Any], level: Optional[str] = None
-) -> int:
-    """How many findings a reviewer is asked for.
+def findings_cap(review_settings: Dict[str, Any]) -> int:
+    """How many findings a reviewer is asked for: ``review.max_findings``, else its default.
 
     Apart from ``decide`` because a review with no diff to measure -- the
     design review -- still needs the cap, and must not have to fabricate a
-    size and a test result to get one. ``level`` is passed in by ``decide``
-    after any escalation has been settled; a caller with no change to judge
-    leaves it out and gets the configured level.
+    size and a test result to get one.
     """
-    by_level = MAX_FINDINGS_BY_LEVEL[normalise_level(level if level is not None else settings.get("level"))]
-    return _positive(review_settings.get("max_findings"), by_level)
+    return _positive(review_settings.get("max_findings"), MAX_FINDINGS_BY_LEVEL[DEFAULT_LEVEL])
 
 
 def _positive(value: Any, fallback: int) -> int:

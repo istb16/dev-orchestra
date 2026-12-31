@@ -60,8 +60,6 @@ OUTPUT_NOUNS: Mapping[str, str] = MappingProxyType(
         "sweep_reviewer": "review",
         "fix_checker": "review",
         "judge_cast": "verdict",
-        "judge_risk": "verdict",
-        "judge_units": "verdict",
         "approver": "verdict",
     }
 )

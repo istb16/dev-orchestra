@@ -1043,6 +1043,45 @@ class TestStart(GateCase):
         self.assertEqual(config_mod.validate_loaded(self.loaded), [])
         self.assertIsNone(self.start())
 
+    def test_start_names_every_problem(self):
+        self.loaded = self.configure(
+            review={"code": {"max_iterations": 0}, "max_findings": -1}, gates={"level": "D"}
+        )
+        self.assertRefused(
+            self.start(),
+            stage_gate.EXIT_REFUSED,
+            "the configuration is not valid:",
+            "  - review.code.max_iterations: must be a positive integer\n",
+            "  - review.max_findings: ",
+            "  - gates.level: must be one of",
+        )
+        # The removed key is said first, alone.
+        self.loaded = self.configure(design={"require_approval": True}, gates={"level": "D"})
+        refusal = self.start()
+        self.assertRefused(refusal, stage_gate.EXIT_REFUSED, "design.require_approval was removed")
+        self.assertNotIn("gates.level: must be", str(refusal))
+
+    def test_a_refused_configuration_carries_its_warnings_apart(self):
+        self.loaded = self.configure(review={"max_findings": -1}, reveiw=1)
+        refusal = self.start()
+        self.assertRefused(refusal, stage_gate.EXIT_REFUSED, "  - review.max_findings: ")
+        assert refusal is not None
+        self.assertEqual(refusal.warnings, tuple(config_policy.file_warnings(self.loaded)))
+        self.assertTrue(any(line.startswith("reveiw in the global file") for line in refusal.warnings))
+        self.assertNotIn("reveiw", refusal.message)
+
+    def test_missing_test_commands_hide_no_configuration_problem(self):
+        cases: Tuple[Tuple[Dict[str, Any], str], ...] = (
+            ({"gates": {"level": "D"}}, "gates.level: must be one of"),
+            ({"design": {"require_approval": True}}, "design.require_approval was removed"),
+        )
+        for blocks, words in cases:
+            with self.subTest(words):
+                self.loaded = self.configure(tests={"commands": []}, **blocks)
+                refusal = self.start()
+                self.assertRefused(refusal, stage_gate.EXIT_REFUSED, words)
+                self.assertNotIn("no tests.commands", str(refusal))
+
     def test_a_resolution_problem_refuses(self):
         found = cast_mod.Resolution({}, [], ["review: no available seat"])
         self.assertRefused(self.start(resolution=found), stage_gate.EXIT_REFUSED, "no available seat")

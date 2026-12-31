@@ -26,9 +26,9 @@ SCANNED = (
 _DOTTED = re.compile(r"\b%s(\.\w+)+" % OLD)
 
 #: What a configuration path may name after the bare role key, as
-#: ``orchestrator.model_tiers.light.provider`` does: the keys of a role
+#: ``orchestrator.options.args`` does: the keys of a role
 #: (``config_validation``'s role schema). That is the role, not the package.
-ROLE_SETTINGS = ("provider", "model", "options", "model_tiers")
+ROLE_SETTINGS = ("provider", "model", "options")
 _PATH = re.compile(r"scripts[/\\]%s\b" % OLD)
 
 #: The strings N1 allows, by file. None yet: a file whose fixtures name 1.x
@@ -200,7 +200,7 @@ class TestTheScan(unittest.TestCase):
         source = "\n".join(
             (
                 "ROLE = 'orchestrator'",
-                "KEY = 'orchestrator.model_tiers.light.provider'",
+                "KEY = 'orchestrator.options.args'",
                 "PATH = 'orchestrator.provider'",
                 "ROLES = {'orchestrator': 'claude'}",
                 "import orchestra.cli",

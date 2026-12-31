@@ -210,13 +210,13 @@ class TestTestedRelation(AcceptanceCase):
     def relation_to_tested(self, accepted):
         return acceptance.tested_relation(self.workspace, accepted)
 
-    def test_a_result_with_no_tree_is_unknown_and_names_the_option(self):
+    def test_a_result_with_no_tree_is_unknown_and_says_so(self):
         self.record_test()
         info = self.relation_to_tested(self.tree())
         self.assertEqual(info, {"state": "unknown", "tree": None, "files": None, "orchestrator_files": None})
         text = acceptance.relation_text(info, acceptance.TESTED_SUBJECT, acceptance.TESTED_UNKNOWN)
         self.assertEqual(text, acceptance.TESTED_UNKNOWN)
-        self.assertIn("review.start_before_tests", text)
+        self.assertIn("does not say which tree", text)
 
     def test_no_result_at_all_is_unknown(self):
         self.assertEqual(self.relation_to_tested(self.tree())["state"], "unknown")

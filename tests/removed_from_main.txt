@@ -22,7 +22,7 @@ tests/test_config.py::TestLanguage::test_config_set_keeps_norwegian_a_tag_in_any
 tests/test_config.py::TestLanguage::test_config_set_other_yaml_booleans_are_not_tags	a	config set	tests/test_config.py::TestLanguage::test_language_settings_fill_in_and_normalise
 tests/test_config.py::TestProgress::test_config_set_round_trips	a	config set	tests/test_config.py::TestProgress::test_the_reader_falls_back_to_the_defaults
 tests/test_config.py::TestProgress::test_wait_seconds_round_trips_and_shows_in_status	a	status	tests/test_config.py::TestProgress::test_the_reader_falls_back_to_the_defaults
-tests/test_config.py::TestProgress::test_config_set_warns_about_a_value_validate_refuses	a	config set	tests/test_config.py::TestProgress::test_the_interval_is_bounded
+tests/test_config.py::TestProgress::test_config_set_warns_about_a_value_validate_refuses	a	config set	tests/test_config.py::TestProgress::test_the_quiet_notice_is_zero_or_a_number_of_seconds
 tests/test_config.py::TestRunTimeout::test_config_set_run_timeout_role	a	config set	tests/test_config.py::TestRunTimeout::test_run_timeout_project_overrides_global
 tests/test_config.py::TestWhatValidateUsedToMiss::test_config_validate_warns_and_still_answers_valid	a	config validate	tests/test_config.py::TestWhatValidateUsedToMiss::test_unknown_keys_are_found_with_the_key_they_resemble
 tests/test_config.py::TestWhatValidateUsedToMiss::test_doctor_notes_an_unknown_key_without_making_it_a_problem	b	doctor	tests/test_config.py::TestWhatValidateUsedToMiss::test_unknown_keys_are_found_with_the_key_they_resemble
@@ -79,7 +79,7 @@ tests/test_jobs_wait_default.py::TestUntil::test_stuck_at_the_start_then_recover
 tests/test_jobs_wait_default.py::TestUntil::test_two_jobs_are_watched_apart	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_returns_early_when_job_turns_stuck
 tests/test_jobs_wait_default.py::TestUntil::test_the_activity_is_read_at_most_every_ten_seconds	b	cli_state	tests/test_jobs_wait_default.py::TestUntil::test_a_long_poll_is_capped_while_until_watches
 tests/test_jobs_wait_default.py::TestUntil::test_no_stuck_notice_means_no_early_return	b	cli_state	tests/test_jobs_wait_default.py::TestDefaultWait::test_no_stuck_notice_hands_no_until
-tests/test_agy_gates.py::TestProjectSeatRefusals::test_run_refuses_a_project_tier_on_agy	a	run	tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_tier_that_names_agy_in_the_project_is_refused_alone
+tests/test_agy_gates.py::TestProjectSeatRefusals::test_run_refuses_a_project_tier_on_agy	a	run	tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_role_on_agy_from_the_project_is_refused
 tests/test_agy_gates.py::TestSeatWalks::test_doctor_on_the_same_files	b	doctor	tests/test_agy_gates.py::TestSeatWalks::test_every_walk_in_order
 tests/test_agy_gates.py::TestSeatWalks::test_doctor_on_a_role_that_is_not_a_mapping	b	doctor	tests/test_agy_gates.py::TestSeatWalks
 tests/test_agy_gates.py::TestProjectWriteRefusals::test_a_project_bypass_is_refused_by_run_before_anything_is_started	a	run	tests/test_agy_gates.py::TestProjectWriteRefusals::test_the_bypass_from_the_project_is_refused
@@ -90,8 +90,8 @@ tests/test_agy_gates.py::TestEnforcementWarningIsSaidOnce	a	any	tests/test_agy_g
 tests/test_agy_gates.py::TestPrintCommand	a	run	tests/test_providers.py
 tests/test_agy_gates.py::TestModelList	a	model list	tests/test_providers.py
 tests/test_agy_gates.py::TestDoctor	b	doctor	tests/test_agy_gates.py::TestProjectSeatRefusals
-tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_config_validate_and_show_carry_the_suffix_for_the_units_judge_only	a	config show	tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_the_suffix_is_carried_for_the_units_judge_only
-tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_doctor_makes_a_problem_of_the_units_judge_and_a_note_of_the_risk_judge	b	doctor	tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_the_gate_refuses_the_units_judge_and_warns_the_risk_judge
+tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_config_validate_and_show_carry_the_suffix_for_the_units_judge_only	a	config show	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_doctor_makes_a_problem_of_the_units_judge_and_a_note_of_the_risk_judge	b	doctor	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_config_show_warns_about_every_fitted_seat	a	config show	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_every_fitted_seat_is_warned
 tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_config_validate_warns_about_the_same_seats	a	config validate	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_every_fitted_seat_is_warned
 tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_doctor_notes_the_seats_and_finds_no_problem	b	doctor	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_every_fitted_seat_is_warned
@@ -101,7 +101,7 @@ tests/test_cli_doctor.py::TestDoctor	a	any	tests/test_config.py
 tests/test_cli_doctor.py::TestDoctorDefaultPatternsNote	a	any	tests/test_config.py
 tests/test_cli_doctor.py::TestDoctorLiveCheck	a	any	tests/test_verified.py
 tests/test_cli_doctor.py::TestDoctorReadOnlyEnforcement	a	any	tests/test_providers.py
-tests/test_cli_doctor.py::TestSeatEnforcement	b	doctor	tests/test_agy_gates.py::TestStrictUnitsJudgeSeat
+tests/test_cli_doctor.py::TestSeatEnforcement	b	doctor	tests/test_agy_gates.py::TestSeatWalks
 tests/test_cli_doctor.py::TestUserProviders::test_doctor_names_where_each_provider_comes_from	a	doctor	tests/test_cli_doctor.py::TestUserProviders
 tests/test_cli_doctor.py::TestUserProviders::test_doctor_json_reports_origins_and_load_errors	a	doctor	tests/test_cli_doctor.py::TestUserProviders
 tests/test_cli_doctor.py::TestUserProviders::test_strict_doctor_fails_on_a_broken_user_module_alone	a	doctor	tests/test_cli_doctor.py::TestUserProviders
@@ -126,12 +126,12 @@ tests/test_design_panel.py::TestTheWizard	b	wizard	tests/test_design_panel.py::T
 tests/test_design_panel.py::TestRefusalsPerPanel::test_validate_warns_about_the_global_design_seat	a	config validate	tests/test_design_panel.py::TestRefusalsPerPanel::test_a_global_design_seat_copying_a_refused_project_agy_seat_is_warned
 tests/test_design_panel.py::TestDecidingADesignRound	b	optimization_design	tests/test_design_panel.py::TestDesignRisk
 tests/test_design_panel.py::TestRunningADesignRound	ab	any	tests/test_review.py
-tests/test_design_panel.py::TestCodeRoundHighRiskModel	a	any	tests/test_design_panel.py::TestRiskModel
+tests/test_design_panel.py::TestCodeRoundHighRiskModel	a	any	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_reviewers_extra.py::TestLayering::test_after_an_add_the_base_follows_what_is_installed_and_the_extra_stays	a	reviewer add	tests/test_reviewers_extra.py::TestLayering::test_the_fit_then_the_global_extras_then_the_project_extras
 tests/test_reviewers_extra.py::TestCollisions::test_a_base_seeded_beside_an_extra_with_the_same_id_stays_valid	a	any	tests/test_reviewers_extra.py::TestCollisions
 tests/test_reviewers_extra.py::TestAnIdANewSeatTook::test_editing_it_by_its_old_id_is_refused_and_writes_nothing	a	any	tests/test_reviewers_extra.py::TestAnIdANewSeatTook::test_it_runs_renamed_and_the_fitted_seat_keeps_the_id
 tests/test_reviewers_extra.py::TestAnIdANewSeatTook::test_it_is_removed_in_place_by_the_id_it_runs_under	a	reviewer remove	tests/test_reviewers_extra.py::TestAnIdANewSeatTook::test_it_runs_renamed_and_the_fitted_seat_keeps_the_id
-tests/test_reviewers_extra.py::TestValidation::test_a_panel_of_conditional_reviewers_is_refused_before_writing	a	reviewer add	tests/test_reviewers_extra.py::TestValidateDraft::test_a_project_layer_kept_valid_by_the_global_panel
+tests/test_reviewers_extra.py::TestValidation::test_a_panel_of_conditional_reviewers_is_refused_before_writing	a	reviewer add	tests/test_reviewers_extra.py::TestValidateDraft::test_a_project_layer_is_joined_to_the_global_panel
 tests/test_reviewers_extra.py::TestPreWriteCheck	a	any	tests/test_reviewers_extra.py::TestValidateDraft
 tests/test_reviewers_extra.py::TestProjectRefusals::test_the_writers_refuse_agy_in_the_project_file	a	any	tests/test_reviewers_extra.py::TestProjectRefusals::test_a_project_extra_on_agy_is_refused
 tests/test_reviewers_extra.py::TestProjectRefusals::test_review_run_refuses_a_project_extra_on_agy	a	review run	tests/test_reviewers_extra.py::TestProjectRefusals::test_a_project_extra_on_agy_is_refused
@@ -207,7 +207,7 @@ tests/test_optimization.py::TestArchitectRevisions	ab	any	tests/test_optimizatio
 tests/test_optimization.py::TestArchitectRevisionsReport	ab	any	tests/test_optimization.py
 tests/test_optimization.py::TestDecideDesign	ab	any	tests/test_design_panel.py::TestDesignRisk
 tests/test_optimization.py::TestTheSplit::test_the_split_partitions_the_old_module	b	any	tests/test_optimization.py::TestTheSplit::test_the_deciding_half_stands_alone
-tests/test_project_write_options.py::TestClaude::test_run_refuses_a_tier_with_a_project_permission_mode	a	any	tests/test_project_write_options.py::TestClaude::test_a_project_tier_option_is_refused_too
+tests/test_project_write_options.py::TestClaude::test_run_refuses_a_tier_with_a_project_permission_mode	a	any	tests/test_project_write_options.py::TestClaude::test_a_project_permission_mode_over_a_global_one_is_refused
 tests/test_project_write_options.py::TestClaude::test_run_refuses_before_anything_is_started	a	any	tests/test_project_write_options.py::TestClaude::test_a_project_permission_mode_is_refused_whatever_its_value
 tests/test_project_write_options.py::TestClaude::test_run_with_the_mode_from_extra_is_not_refused	a	any	tests/test_project_write_options.py::TestClaude::test_the_global_permission_mode_is_allowed
 tests/test_project_write_options.py::TestClaude::test_a_read_only_run_is_not_refused_over_a_project_permission_mode	a	any	tests/test_project_write_options.py::TestClaude::test_a_read_only_role_is_not_refused_over_a_project_permission_mode
@@ -274,7 +274,7 @@ tests/test_project_gates.py::TestGlobalOnly::test_the_global_file_still_can	m	-	
 tests/test_config.py::TestDefaults::test_the_approval_setting_must_be_a_boolean	m	-	tests/test_config.py::TestDefaults::test_the_removed_approval_setting_is_refused
 tests/test_config.py::TestDefaults::test_an_empty_approval_setting_means_the_default	m	-	tests/test_config.py::TestDefaults::test_an_empty_removed_approval_setting_is_no_problem
 tests/test_config.py::TestDefaults::test_the_approval_setting_is_filled_in_for_a_config_that_omits_it	m	-	tests/test_config.py::TestDefaults::test_the_design_settings_are_filled_in_for_a_config_that_omits_them
-tests/test_config.py::TestDefaults::test_the_approval_setting_alone_keeps_the_resume_defaults	m	-	tests/test_config.py::TestDefaults::test_one_design_setting_alone_keeps_the_resume_defaults
+tests/test_config.py::TestDefaults::test_the_approval_setting_alone_keeps_the_resume_defaults	m	-	tests/test_config.py::TestDefaults::test_one_design_setting_alone_keeps_the_other_default
 tests/test_project_gates.py::TestProjectsDir::test_a_project_value_outside_is_reported_by_doctor_and_validate	a	any	tests/test_project_gates.py::TestGlobalOnly::test_a_project_workspace_outside_the_repository_is_ignored
 tests/test_project_gates.py::TestProjectsDir::test_a_global_value_is_shown_and_not_reported	a	any	tests/test_project_gates.py::TestGlobalOnly::test_a_global_workspace_outside_the_repository_is_kept
 tests/test_project_gates.py::TestProjectsDir::test_config_set_refuses_the_project_scope	a	any	tests/test_project_gates.py::TestWorkspaceDir::test_the_workspace_wording_is_unchanged
@@ -284,8 +284,8 @@ tests/test_project_gates.py::TestLoosened::test_doctor_notes_them_without_failin
 tests/test_project_gates.py::TestLoosened::test_config_validate_warns_without_failing	a	any	tests/test_project_gates.py::TestLoosened
 tests/test_project_gates.py::TestLoosened::test_review_run_warns	a	any	tests/test_project_gates.py::TestLoosened
 tests/test_project_gates.py::TestOnTheMock	ab	any	tests/test_project_gates.py::TestLoosened
-tests/test_model_tiers.py::TestItIsVisible	b	summary	tests/test_model_tiers.py::TestApplyingATier
-tests/test_model_tiers.py::TestRunningOnATier	ab	any	tests/test_model_tiers.py::TestApplyingATier
+tests/test_model_tiers.py::TestItIsVisible	b	summary	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_model_tiers.py::TestRunningOnATier	ab	any	tests/test_model_tiers.py::TestALeftoverTier
 tests/test_round_counter.py::TestTheCounterInThePipeline	a	any	tests/test_round_counter.py::TestNextIteration
 tests/test_role_relevance.py::TestLevels::test_quality_configured_still_skips_unneeded_role_design	b	optimization_design	tests/test_role_relevance.py::TestLevels::test_quality_configured_still_skips_unneeded_role_code
 tests/test_role_relevance.py::TestLevels::test_high_risk_hit_keeps_every_role_design	b	optimization_design	tests/test_role_relevance.py::TestLevels::test_high_risk_hit_keeps_every_role_code
@@ -379,7 +379,7 @@ tests/test_review_pre_existing.py::TestCli::test_a_p_id_cannot_be_triaged	m	-	te
 tests/test_review_tests.py::TestStartBeforeTests	ab	any	tests/test_review_pipeline2.py::TestReviewOnTheTestedTree
 tests/test_stdin_prompt.py::TestReadingStdin::test_the_console_code_page_is_what_garbled_it	m	-	tests/test_console.py::TestAWindowsPipeIsWrittenInUtf8::test_the_console_code_page_is_what_garbled_it
 tests/test_suggest_roles.py::TestPresetHelpers	m	-	tests/test_presets.py::TestPresetHelpers
-tests/test_units_judge_config.py::TestUnitsJudgeConfig	m	-	tests/test_config.py::TestUnitsJudgeConfig
+tests/test_units_judge_config.py::TestUnitsJudgeConfig	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_wizard.py::TestTheWizardsBase	m	-	tests/test_config.py::TestTheWizardsBase
 tests/test_workflows.py::TestTheStaleNoteThroughTheCli::test_workflow_list_says_nothing	m	-	tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_the_listing_the_note_sends_the_user_to_names_the_quiet_ones
 #
@@ -594,8 +594,101 @@ tests/test_review_pre_existing.py::TestCli::test_legacy_report_shows_and_triages
 tests/test_review_pre_existing.py::TestConsolidateCli::test_consolidate_json	a	any	tests/test_review_pipeline2.py::TestPreExistingThroughTheCommands::test_a_round_sets_the_mild_pre_existing_notes_apart
 tests/test_review_pre_existing.py::TestConsolidateCli::test_configured_blocking_reaches_consolidate	a	any	tests/test_review_pipeline2.py::TestPreExistingThroughTheCommands::test_the_configured_blocking_severities_reach_the_round
 #
-# What a design review that is on or off (#470) replaced.
+# 2.0 took out settings it does not read (#470): a file that still sets one
+# loads with a warning, which is what the retargeted test checks where no
+# nearer one is left.
+#
+# A reviewer's `when`, `high_risk_model` and `relevance`. The pattern lists
+# `TestReviewerConditions` checked beside them stay, in `TestHighRiskPatterns`.
+tests/test_config.py::TestReviewerConditions	m	-	tests/test_config.py::TestHighRiskPatterns
+tests/test_config.py::TestWhatValidateUsedToMiss::test_an_unknown_key_in_high_risk_model_is_found	m	-	tests/test_config.py::TestWhatValidateUsedToMiss::test_an_unknown_key_in_a_reviewers_model_is_found
+tests/test_design_panel.py::TestComposition::test_inherited_code_seats_lose_when_in_design_panel	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_design_panel.py::TestRiskModel	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_design_panel.py::TestValidation::test_a_design_extra_when_paths_is_refused_too	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_design_panel.py::TestValidation::test_design_panel_needs_an_always_seat	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_design_panel.py::TestValidation::test_design_when_paths_refused	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_design_panel.py::TestValidation::test_high_risk_model_validation	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_optimization.py::TestTheDefaultPanelsRounds::test_a_high_risk_change_runs_the_security_seat_on_its_high_risk_model	m	-	tests/test_optimization.py::TestTheDefaultPanelsRounds::test_a_high_risk_change_runs_the_security_seat
+tests/test_presets.py::TestExpansion::test_presets_never_set_relevance	m	-	tests/test_presets.py::TestExpansion::test_presets_write_no_removed_key
+tests/test_presets.py::TestExpansion::test_standard_reads_back_high_risk_family_as_claude_seat	m	-	tests/test_presets.py::TestExpansion::test_standards_seats_and_the_codex_effort_they_run_at
+tests/test_presets.py::TestNoRiskPatterns	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_presets.py::TestNotes::test_high_risk_family_dropped_off_claude_note	m	-	tests/test_presets.py::TestNotes::test_a_seat_that_left_claude_is_named_in_either_panel
+tests/test_reviewers_extra.py::TestValidateDraft::test_a_project_layer_kept_valid_by_the_global_panel	m	-	tests/test_reviewers_extra.py::TestValidateDraft::test_a_project_layer_is_joined_to_the_global_panel
+tests/test_role_relevance.py::TestInteractions::test_relevance_always_on_general_is_accepted	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_role_relevance.py::TestInteractions::test_relevance_on_general_refused_by_validation	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_role_relevance.py::TestInteractions::test_relevance_unknown_value_refused	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_role_relevance.py::TestThePresetPanels::test_standard_high_risk_round_runs_security_on_opus_once	m	-	tests/test_role_relevance.py::TestThePresetPanels::test_standard_seats_security_once
+#
+# A role's `model_tiers` and `optimization.auto_tier`.
+tests/test_config.py::TestReadOnlyRawArgs::test_a_tier_name_with_a_dot_is_still_the_projects	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_config.py::TestReadOnlyRawArgs::test_a_tier_with_options_owns_its_args	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_config.py::TestValidation::test_referenced_providers_covers_roles_tiers_and_reviewers	m	-	tests/test_config.py::TestValidation::test_referenced_providers_covers_roles_and_reviewers
+tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_global_tier_on_agy_is_not_refused	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_tier_inherits_the_layer_of_the_role_provider	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_tier_that_names_agy_in_the_project_is_refused_alone	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_agy_gates.py::TestSeatWalks::test_an_int_tier_key_and_a_broken_role_in_scratch_data	m	-	tests/test_agy_gates.py::TestSeatWalks::test_a_broken_role_in_scratch_data_is_skipped
+tests/test_model_tiers.py::TestApplyingATier	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_model_tiers.py::TestAskingForATierThatIsNotThere	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_model_tiers.py::TestValidation	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_project_write_options.py::TestClaude::test_a_project_tier_option_is_refused_too	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_project_write_options.py::TestClaude::test_a_project_tier_option_on_a_global_role_is_refused	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_project_write_options.py::TestClaude::test_a_tier_inherits_the_project_permission_mode_of_its_role	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_project_write_options.py::TestClaude::test_a_tier_that_switches_to_codex_without_options_takes_none_of_the_role	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_project_write_options.py::TestCodex::test_a_project_tier_sandbox_is_refused	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_project_write_options.py::TestCodex::test_a_tier_that_switches_to_claude_without_options_takes_none_of_the_role	m	-	tests/test_model_tiers.py::TestALeftoverTier
+#
+# `optimization.low_risk_max_files`, `low_risk_max_lines`, `skip_unneeded_roles` and `narrow_re_reviews`.
+tests/test_config.py::TestAutoTierAndNarrowReReviews	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_optimization.py::TestConfiguration::test_thresholds_must_be_non_negative_integers	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_optimization.py::TestReducingThePanel::test_a_nonsense_threshold_falls_back_to_the_default	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_optimization.py::TestReducingThePanel::test_the_thresholds_are_configurable	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_optimization.py::TestReReviewPanel::test_skip_unneeded_roles_off_keeps_every_seat_on_a_re_review_round	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_optimization.py::TestReReviewPanel::test_the_switch_off_gives_todays_records	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_project_gates.py::TestLoosened::test_a_global_skip_off_turned_on_by_the_project	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_role_relevance.py::TestInteractions::test_skip_unneeded_roles_false_restores_today	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+#
+# `design.resume` and `workspace.stale_notice_days`.
+tests/test_config.py::TestDefaults::test_one_resume_limit_keeps_the_other_default	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestDefaults::test_the_resume_limits_must_be_integers	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestDefaults::test_the_stale_notice_defaults_to_thirty_days	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestDefaults::test_the_stale_notice_threshold_has_a_ceiling	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestDefaults::test_the_stale_notice_threshold_must_be_a_non_negative_integer	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestValidateOrder::test_the_ceiling_follows_the_lower_bound	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+#
+# The risk judge and the units judge: their blocks, budgets, deadlines and `optimization.risk_judge`.
+tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_the_gate_refuses_the_units_judge_and_warns_the_risk_judge	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_a_provider_only_the_judge_uses_is_referenced	m	-	tests/test_config.py::TestTheJudge::test_a_provider_only_the_judge_uses_is_referenced
+tests/test_config.py::TestRiskJudgeConfig::test_ledger_budget_is_shown_only_once_used	m	-	tests/test_config.py::TestTheJudge::test_ledger_budget_is_shown_only_once_used
+tests/test_config.py::TestRiskJudgeConfig::test_an_unquoted_off_is_refused_with_the_hint	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_defaults_add_no_role_and_read_rules	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_mode_and_spec_read_from_the_files	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_record_without_role_is_a_problem	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_risk_judge_mode_values	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_risk_judge_role_is_a_read_only_seat	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_role_blocks_are_the_run_roles_then_the_judge	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_run_timeout_accepts_risk_judge	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_the_role_and_its_timeout_are_known_keys	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_the_role_is_checked_as_a_role	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+#
+# `review.start_before_tests`, which the message of an unknown tested tree named.
+tests/test_acceptance.py::TestTestedRelation::test_a_result_with_no_tree_is_unknown_and_names_the_option	m	-	tests/test_acceptance.py::TestTestedRelation::test_a_result_with_no_tree_is_unknown_and_says_so
+#
+# The keys that moved: `optimization.level`, `progress.interval_seconds`, `progress.updates` and `orchestrator`.
+tests/test_optimization.py::TestConfiguration::test_an_unknown_level_is_rejected	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_optimization.py::TestConfiguration::test_every_level_is_accepted	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_optimization.py::TestConfiguration::test_the_default_level_is_balanced	m	-	tests/test_optimization.py::TestTheFindingsCap::test_the_cap_is_the_setting_or_its_default
+tests/test_optimization.py::TestTheFindingsCap::test_an_escalated_change_gets_the_quality_cap	m	-	tests/test_optimization.py::TestTheFindingsCap::test_the_cap_is_the_setting_or_its_default
+tests/test_optimization.py::TestTheFindingsCap::test_each_level_asks_for_a_different_number	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_config.py::TestProgress::test_the_interval_is_bounded	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_config.py::TestProgress::test_the_updates_mode	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_config.py::TestProgress::test_updates_takes_true_false_or_auto	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_a_project_role_on_agy_is_still_refused_beside_the_fitted_orchestrator	m	-	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_a_project_role_on_agy_is_still_refused_beside_the_fitted_fix_checker
+#
+# What the strict loading of the two files (#470) replaced.
+tests/test_config.py::TestCodeMaxIterationsRename::test_old_name_zero_still_disables_re_review	m	-	tests/test_settings_v2.py::TestLoading::test_zero_rounds_are_refused
 tests/test_config.py::TestDefaults::test_the_design_review_is_auto_by_default	m	-	tests/test_config.py::TestDefaults::test_the_design_review_is_on_by_default
 tests/test_config.py::TestDefaults::test_the_design_review_mode_keeps_the_old_truth_test	m	-	tests/test_config.py::TestDefaults::test_the_design_review_mode_is_on_or_off
 tests/test_presets.py::TestExpansion::test_quality_design_auto	m	-	tests/test_presets.py::TestExpansion::test_quality_design_review_on
+tests/test_project_gates.py::TestLoosened::test_a_global_extra_dropped_by_the_project	m	-	tests/test_project_gates.py::TestLoosened
 tests/test_project_gates.py::TestLoosened::test_design_review_turned_on_from_auto_is_not_reported	m	-	tests/test_project_gates.py::TestLoosened::test_design_review_left_on_is_not_reported
+tests/test_prompt_limits.py::TestConfiguringTheCap::test_the_config_ships_the_cap_unset_so_the_level_decides	m	-	tests/test_prompt_limits.py::TestConfiguringTheCap::test_the_config_ships_the_default_cap
