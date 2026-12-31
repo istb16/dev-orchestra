@@ -1,15 +1,8 @@
-"""Reviewing alongside the tests (``review.start_before_tests``).
+"""Tying a code review round to the tests of the tree it reads.
 
-A code review round normally waits for the tests: the orchestrator runs them,
-records the result, and only then takes the snapshot. Measured here, the tests
-took a median 381s from the end of an implement or fix run to their record,
-and a round 117s, while only 3 of 219 recorded runs failed. Starting the round
-first hides it behind the tests, and a failure is cheap because it is rare.
-
-What makes that safe is tying a test result to the tree it was run on. With
-the option on, the snapshot always keeps the working tree as ``tested_tree``
+The snapshot of a code round always keeps the working tree as ``tested_tree``
 (whatever ``review.incremental_rounds`` says), the report keeps it with the
-round's findings, and ``state record test`` keeps the tree the tests ran on.
+round's findings, and a test result keeps the tree the tests ran on.
 A round counts only when the last result recorded on its tree passed. A lint
 fix made while the tests ran changes the tree, so its round no longer counts:
 it has to be taken again, rather than triaged as though the reviewers had
@@ -149,15 +142,15 @@ def round_verdict(workspace: ws.Workspace, snapshot: Dict[str, Any]) -> Dict[str
     failed; ``pending`` when no test result has been recorded since the
     snapshot was taken; ``changed`` when results were recorded since, but none
     on its tree, or when the round has an empty tree. ``unchecked`` only when
-    the round has no tree at all (it was taken with the option off), where
-    nothing can be told and nothing is held back.
+    the round has no tree at all (its snapshot was not asked to keep one),
+    where nothing can be told and nothing is held back.
     """
     if "tested_tree" not in snapshot:
         return {"state": UNCHECKED, "detail": "the round kept no tree to match the tests against"}
     tree = str(snapshot.get("tested_tree") or "")
     if not tree:
         # The snapshot refuses this now; a report from before, or edited by
-        # hand, must not slip through as one taken with the option off.
+        # hand, must not slip through as one that was asked to keep no tree.
         return {
             "state": CHANGED,
             "detail": "git could not record the reviewed tree, so no test result matches it",
@@ -188,8 +181,8 @@ def report_verdict(workspace: ws.Workspace, data: Dict[str, Any]) -> Optional[Di
         return None
     snapshot = data.get("snapshot")
     if snapshot is not None and not isinstance(snapshot, dict):
-        # Not a report from before the option, which has a block without the
-        # tree, but one nothing can be read from: held back, not waved through.
+        # Not a report from before trees were kept, which has a block without
+        # one, but one nothing can be read from: held back, not waved through.
         return {"state": CHANGED, "detail": "the report's snapshot block cannot be read"}
     return round_verdict(workspace, snapshot or {})
 
@@ -225,12 +218,12 @@ def refusal(verdict: Optional[Dict[str, str]], action: str) -> str:
         return ""
     if verdict.get("state") == PENDING:
         return (
-            "refusing to %s: this round started before the tests (review.start_before_tests) "
+            "refusing to %s: this round started before the tests, "
             "and no test result has been recorded on its tree yet. Record it (state record test "
             "ok|failed) and run this again." % action
         )
     return (
-        "refusing to %s: %s (review.start_before_tests), so this round is not used. Fix, "
+        "refusing to %s: %s, so this round is not used. Fix, "
         "re-test, take a new snapshot (review snapshot) and review again." % (action, verdict.get("detail"))
     )
 

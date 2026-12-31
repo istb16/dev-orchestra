@@ -958,8 +958,8 @@ class Plan:
         self.conditional = [dict(record) for record in conditional]
         #: Whether the round was declared high-risk with ``--high-risk``.
         self.declared = declared
-        #: Whether the round runs alongside the tests (``review.start_before_tests``):
-        #: ``test_status`` is then the result recorded on its own tree.
+        #: Whether the round runs alongside the tests: ``test_status`` is then
+        #: the result recorded on its own tree.
         self.alongside_tests = alongside_tests
 
     @property
@@ -993,7 +993,7 @@ class Plan:
             )
         if self.gate == GATE_WARN and self.alongside_tests:
             return (
-                "note: the tests run alongside this round (review.start_before_tests). It is "
+                "note: the tests run alongside this round. It is "
                 "used only once they pass on the tree it reviews: `state record test ok|failed` "
                 "when they finish."
             )
@@ -1090,8 +1090,7 @@ def decide(
     ``literal_paths`` are high-risk too, each matched verbatim (``risk_patterns``).
 
     ``alongside_tests`` says ``test_status`` is the result recorded on the
-    round's own tree (``review.start_before_tests``); it changes the gate's
-    note, not the gate.
+    round's own tree; it changes the gate's note, not the gate.
 
     ``re_review`` says the round is a fix-only re-review (a snapshot with
     ``incremental_from``). With no high-risk hit, declaration or ``--only``,

@@ -17,7 +17,6 @@ from .config_common import (
     PROGRESS_WAIT_MAX,
     ROLES_ENTRY_KEYS,
     ConfigError,
-    default_config,
     progress_seconds,
 )
 
@@ -197,6 +196,7 @@ def normalised_layers(
 class Moved(NamedTuple):
     """What a key of ``MOVED_KEYS`` comes to over both files."""
 
+    #: None when neither file decides it: the default stands.
     value: Any
     #: The old key that decided it; "" when a file sets the new one, or no old one says anything.
     old: str
@@ -227,7 +227,7 @@ def settle_moved(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) ->
             return Moved(value, "", layer)
         return next(
             (Moved(value, key, layer) for key, value, layer in old if value is not None),
-            Moved(get_path(default_config(), new), "", ""),
+            Moved(None, "", ""),
         )
 
     level, level_layer = first("optimization.level")
@@ -253,7 +253,7 @@ def fix_checker_spelling(layer: Dict[str, Any]) -> str:
     """The key ``layer`` seats the fix checker by, or "": a block with options alone seats nobody."""
     if names_role(layer, FIX_CHECKER_KEY):
         return FIX_CHECKER_KEY
-    return OLD_FIX_CHECKER if _old_seat(layer) not in (None, {}) else ""
+    return OLD_FIX_CHECKER if _names_seat(_old_seat(layer)) else ""
 
 
 def _old_seat(layer: Dict[str, Any]) -> Any:
@@ -290,7 +290,7 @@ class FixCheckerOptions(NamedTuple):
 def fix_checker_options(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) -> FixCheckerOptions:
     """The fix checker's options, from the two files as written: the project's over the global one's.
 
-    None when the file whose ``FIX_CHECKER_KEY`` is in force wrote that name
+    Empty when the file whose ``FIX_CHECKER_KEY`` is in force wrote that name
     itself: what the old block says was not written for that entry.
     """
     layers = (("global", without_removed(global_layer)), ("project", without_removed(project_layer)))
@@ -335,8 +335,23 @@ def _places(layer: Dict[str, Any], key: str) -> List[Tuple[str, Dict[str, Any]]]
 
 
 def names_role(layer: Dict[str, Any], key: str) -> bool:
-    """Whether ``layer`` seats a role at ``key``, one of its spellings; null and ``{}`` seat nobody."""
-    return get_path(layer, key) not in (None, {})
+    """Whether ``layer`` seats a role at ``key``, one of its spellings.
+
+    Null, ``{}`` and a block of nothing but those seat nobody: a null keeps
+    the value below it. A null ``model.effort`` counts, as it undoes one.
+    """
+    return _names_seat(get_path(layer, key))
+
+
+def _names_seat(entry: Any) -> bool:
+    """``names_role`` for what is written at the key."""
+    return _holds_value(entry) or _present(entry, "model.effort")
+
+
+def _holds_value(node: Any) -> bool:
+    if isinstance(node, dict):
+        return any(_holds_value(value) for value in node.values())
+    return node is not None
 
 
 def drop_old_names(layer: Dict[str, Any], written: str) -> None:

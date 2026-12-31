@@ -319,17 +319,22 @@ def _with_files(
 ) -> Dict[str, Any]:
     """The two files, ``normalised_layers``, merged onto ``base``: the project's over the global one.
 
-    A file's fix checker that names a provider replaces ``base``'s whole, so
-    it takes no model chosen for another provider.
+    A file's fix checker that names a provider replaces ``base``'s whole, and
+    a project's that changes the provider drops the global entry's model, so
+    the seat takes no model chosen for another provider.
 
     The project's spelling of a role displaces the global file's.
     ``roles.<role>`` is read before the 1.x block, so a project's
     ``architect:`` would lose to a global ``roles.architect``. That entry is
     dropped instead, whole: what it says was not written for the block.
     """
-    if any(
-        get_path(layer, FIX_CHECKER_KEY + ".provider") is not None for layer in (global_layer, project_layer)
-    ):
+    provider = FIX_CHECKER_KEY + ".provider"
+    below, chosen = get_path(global_layer, provider), get_path(project_layer, provider)
+    # A global entry with a model alone chose it for the provider of ``base``.
+    if chosen is not None and chosen != (get_path(base, provider) if below is None else below):
+        global_layer = copy.deepcopy(global_layer)
+        pop_path(global_layer, FIX_CHECKER_KEY + ".model")
+    if below is not None or chosen is not None:
         base = copy.deepcopy(base)
         pop_path(base, FIX_CHECKER_KEY)
     data = deep_merge(deep_merge(base, global_layer), project_layer)
@@ -1064,6 +1069,16 @@ def compose(
     counts when the panel is dealt: a writer's base is composed without the
     layer it edits, but the panel it copies is the one in force with it.
     """
+    return _compose(global_layer, project_layer, installed, around)[0]
+
+
+def _compose(
+    global_layer: Dict[str, Any],
+    project_layer: Dict[str, Any],
+    installed: Sequence[str],
+    around: Optional[Dict[str, Any]] = None,
+) -> Tuple[Tuple[Dict[str, Any], Fit, Optional[str], str], Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """``compose``'s result, and the two files as it read them (``normalised_layers``)."""
     # lazy: presets; see the note at the top of this module
     from . import presets
 
@@ -1161,7 +1176,7 @@ def compose(
         tuple(origins),
         tuple(design_origins),
     )
-    return data, fit, name, source
+    return (data, fit, name, source), (global_layer, project_layer)
 
 
 def compose_loaded(
@@ -1178,8 +1193,8 @@ def compose_loaded(
     without the project one, so a field added to either is in both. The layers
     are taken as written, and kept both ways.
     """
-    data, fit, preset, source = compose(global_layer, project_layer, installed)
-    global_read, project_read = normalised_layers(global_layer, project_layer)
+    composed, (global_read, project_read) = _compose(global_layer, project_layer, installed)
+    data, fit, preset, source = composed
     return LoadedConfig(
         data,
         global_path,

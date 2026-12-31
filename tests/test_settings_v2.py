@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import unittest
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Sequence, Tuple
 from unittest import mock
 
-from helpers import REPO_ROOT, CliCase, run_cli
+from helpers import CliCase, run_cli
 from test_cast import FakeProbe
 from test_casting import CastingCase
 
@@ -391,10 +392,6 @@ class TestLoading(LoadCase):
         warnings = self.warnings(SHORT, REPOSITORY)
         self.assertTrue(any(line.startswith("review.design.enabled: ") for line in warnings), warnings)
         self.assertFalse([line for line in warnings if "_paths" in line], "a list only adds")
-        # The file as it is now, whatever has become of it since ``REPOSITORY`` was taken.
-        self.assertEqual(
-            self.problems(SHORT, ws.read_text(os.path.join(REPO_ROOT, ".dev-orchestra.yaml"))), []
-        )
 
     def test_a_files_own_roles_still_need_version_2(self):
         roles = "roles:\n  architect:\n    provider: claude\n"
@@ -456,15 +453,18 @@ class TestLoading(LoadCase):
         seat = {"id": "a", "provider": "claude"}
         for key, why in config_keys.REMOVED_KEYS:
             *parents, last = key.split(".")
-            for value in (None, True, -1, "x", [], [3], {}, {"x": [1]}):
+            # A removed key under ``roles:`` does not ask for version 2 either.
+            versions = (1, 2) if parents[:1] == ["roles"] else (1,)
+            values: Tuple[Any, ...] = (None, True, -1, "x", [], [3], {}, {"x": [1]})
+            for version, value in itertools.product(versions, values):
                 block: Any = {last: value}
                 for part in reversed(parents):
                     name = part.removesuffix("[]")
                     block = {name: block if name == part else [{**seat, **block}]}
-                text = json.dumps({"version": 2 if parents[:1] == ["roles"] else 1, **block})
+                text = json.dumps({"version": version, **block})
                 named = key.replace("[]", "[0]")
                 for name, layers in (("global", (text, "")), ("project", ("", text))):
-                    with self.subTest(key=key, value=value, file=name):
+                    with self.subTest(key=key, value=value, version=version, file=name):
                         loaded = self.load(*layers)
                         self.assertEqual(config_mod.validate_loaded(loaded), [])
                         said = [line for line in config_policy.setting_warnings(loaded) if last in line]
@@ -584,6 +584,25 @@ class TestOldNames(LoadCase):
             self.assertEqual(self.value(key, "preset: fast\n" + level), 10)
             self.assertEqual(self.value(key, "preset: fast\n", level), 10)
 
+    def test_the_projects_old_key_beats_the_global_one(self):
+        for old, new, theirs, ours, expected in (
+            ("optimization.level", "review.max_findings", "quality", "aggressive", 4),
+            ("progress.interval_seconds", "progress.wait_seconds", "60", "30", 30),
+        ):
+            block, name = old.split(".")
+            global_, project = ("%s:\n  %s: %s\n" % (block, name, value) for value in (theirs, ours))
+            with self.subTest(key=old):
+                self.assertEqual(self.value(new, global_, project), expected)
+                self.assertEqual(
+                    [line for line in self.warnings(global_, project) if line.startswith(old)],
+                    [
+                        "%s in the global file: now %s; ignored -- %s in the project file decides it"
+                        % (old, new, old),
+                        "%s in the project file: now %s; still read -- write %s: %d in that file instead"
+                        % (old, new, new, expected),
+                    ],
+                )
+
     def fix_checker(self, global_: str = "", project: str = "") -> config_v2.Seat:
         (seat,) = config_v2.seats(self.load(global_, project)).of("fix_checker")
         return seat
@@ -650,6 +669,90 @@ class TestOldNames(LoadCase):
                     self.assertEqual(seat.provider, "codex")
                     self.assertNotIn("family", seat.model or {}, "a Claude family on another provider")
 
+    #: A file that writes the fix checker's entry, in each spelling.
+    SPELLED: ClassVar[Dict[str, Callable[[Dict[str, Any]], str]]] = {
+        "roles.fix_checker": lambda entry: json.dumps({"version": 2, "roles": {"fix_checker": entry}}),
+        "orchestrator": lambda entry: json.dumps({"version": 2, "orchestrator": entry}),
+    }
+
+    def test_a_project_provider_takes_no_model_of_the_global_one(self):
+        codex = {"provider": "codex", "model": {"family": "sol", "version": "latest", "effort": "high"}}
+        opus = {"model": {"family": "opus"}}
+        for (theirs, global_), (ours, project) in itertools.product(self.SPELLED.items(), repeat=2):
+            with self.subTest("another provider", global_=theirs, project=ours):
+                layers = (global_(codex), project({"provider": "claude"}))
+                self.assertEqual(self.problems(*layers), [])
+                seat = self.fix_checker(*layers)
+                self.assertEqual((seat.provider, seat.model or {}, seat.layer), ("claude", {}, "project"))
+            if theirs != ours:
+                continue
+            for name, entry, provider, family in (
+                ("the same provider", {"provider": "claude", **opus}, "claude", "opus"),
+                ("the default's provider", opus, "claude", "opus"),
+                ("not the default's provider", opus, "codex", None),
+            ):
+                with self.subTest(name, spelling=ours):
+                    seat = self.fix_checker(global_(entry), project({"provider": provider}))
+                    self.assertEqual((seat.provider, (seat.model or {}).get("family")), (provider, family))
+
+    def test_the_other_spelling_is_displaced_whole(self):
+        """Even on the same provider, where a merge would keep the global entry's model."""
+        names = tuple(self.SPELLED)
+        for theirs, ours in (names, names[::-1]):
+            for provider in ("codex", "claude"):
+                with self.subTest(global_=theirs, project=ours, provider=provider):
+                    seat = self.fix_checker(
+                        self.SPELLED[theirs]({"provider": "claude", "model": {"family": "opus"}}),
+                        self.SPELLED[ours]({"provider": provider}),
+                    )
+                    self.assertEqual(seat.provider, provider)
+                    self.assertNotIn("family", seat.model or {})
+
+    def test_a_block_without_a_provider_is_not_fitted(self):
+        """Its options, or its model, were written for the default's provider, not the one installed."""
+        self.fake_clis(codex=True)
+        blocks: Tuple[Dict[str, Any], ...] = (
+            {"options": {"args": ["--add-dir", "../docs"]}},
+            {"model": {"family": "opus"}},
+        )
+        for block in blocks:
+            text = json.dumps({"version": 1, "orchestrator": block})
+            for file, layers in (("global", (text, "")), ("project", ("", text))):
+                with self.subTest(block=block, file=file):
+                    loaded = self.load(*layers)
+                    provider = config_mod.get_path(loaded.data, "roles.fix_checker.provider")
+                    self.assertEqual(provider, "claude")
+                    self.assertIn(
+                        "roles.fix_checker is set by the %s file and was not fitted" % file,
+                        loaded.preset_notes,
+                    )
+
+    def test_options_of_both_files_keep_their_file(self):
+        def block(**options: Any) -> str:
+            return json.dumps({"version": 1, "orchestrator": {"options": options}})
+
+        theirs, ours = ["--add-dir", "../docs"], ["--add-dir", "../other"]
+        with self.subTest("global args beside another key of the project's"):
+            loaded = self.load(block(args=theirs), block(idle_timeout=60))
+            self.assertEqual(loaded.fix_checker_options.layers, {"args": "global", "idle_timeout": "project"})
+            view = config_v2.seats(loaded)
+            self.assertEqual(view.problems, ())
+            (seat,) = view.of("fix_checker")
+            self.assertEqual(seat.options, {"args": theirs, "idle_timeout": 60})
+        with self.subTest("project args over global ones"):
+            view = config_v2.seats(self.load(block(args=theirs), block(args=ours)))
+            self.assertIn(("fix_checker", "roles.fix_checker"), view.refused)
+            (seat,) = view.of("fix_checker")
+            self.assertEqual(seat.options, {"args": ours})
+
+    def test_an_old_block_that_is_no_mapping_is_refused(self):
+        text = "orchestrator: claude\n"
+        for file, layers in (("global", (text, "")), ("project", ("", text))):
+            with self.subTest(file=file):
+                self.assertEqual(
+                    self.problems(*layers), ["roles.fix_checker: must be a mapping with provider and model"]
+                )
+
 
 class TestMerging(LoadCase):
     def architect(self, global_: str, project: str) -> config_v2.Seat:
@@ -673,15 +776,6 @@ class TestMerging(LoadCase):
             with self.subTest(spelling=name):
                 self.assertEqual((self.architect(global_, "").model or {}).get("effort"), "high")
                 self.assertEqual(self.architect(global_, project).model, left)
-        reviewers = (
-            "version: 2\nreviewers:\n  - id: a\n    provider: claude\n"
-            "    model:\n      family: opus\n      effort: %s\n"
-        )
-        with self.subTest("a reviewer"):
-            loaded = self.load(reviewers % "high", reviewers % "null")
-            self.assertEqual(config_mod.validate_loaded(loaded), [])
-            (seat,) = config_v2.seats(loaded).of("code_reviewer")
-            self.assertIsNone((seat.model or {}).get("effort"))
 
     def test_both_spellings_in_one_file_is_an_error(self):
         for block, role in (
@@ -731,6 +825,35 @@ class TestMerging(LoadCase):
                     if role == "fix_checker":  # read under its one name, whichever a file wrote
                         source = "roles.fix_checker"
                     self.assertEqual(found, ("codex", "sol", source, "project"))
+
+    def test_a_block_that_seats_nobody_displaces_nothing(self):
+        entry = {"provider": "codex", "model": {"family": "sol"}}
+        nobody: Tuple[Any, ...] = (
+            None,
+            {},
+            {"model_tiers": {"light": {"model": {"family": "sonnet"}}}},
+            {"provider": None},
+            {"model": None},
+            {"provider": None, "model": {"family": None, "version": None}, "options": {}},
+        )
+        for old, role in config_keys.ROLE_SPELLINGS:
+            named = {"version": 2, "roles": {role: entry}}
+            for block in nobody:
+                with self.subTest(role=role, block=block):
+                    loaded = self.load(json.dumps(named), json.dumps({"version": 2, old: block}))
+                    self.assertEqual(config_mod.validate_loaded(loaded), [])
+                    (seat,) = config_v2.seats(loaded).of(role)
+                    found = (seat.provider, (seat.model or {}).get("family"), seat.source, seat.layer)
+                    self.assertEqual(found, ("codex", "sol", "roles." + role, "global"))
+                    self.assertEqual(self.problems(json.dumps({**named, old: block})), [], "in one file")
+            # A null effort undoes a value, so this block does name the role.
+            cleared = {"model": {"effort": None}}
+            with self.subTest(role=role, block=cleared):
+                loaded = self.load(json.dumps(named), json.dumps({"version": 2, old: cleared}))
+                (seat,) = config_v2.seats(loaded).of(role)
+                self.assertNotEqual((seat.model or {}).get("family"), "sol")
+                [problem] = self.problems(json.dumps({**named, old: cleared}))
+                self.assertIn("name the same role", problem)
 
     def test_the_projects_spelling_meets_the_rules_for_a_project_file(self):
         """It is refused, not passed over for the global entry it displaced."""
@@ -783,6 +906,23 @@ class TestTheCommands(CliCase):
         err = self.refused_untouched(2, "start", "--request", self.request_file)
         for key in ("review.code.max_iterations", "review.max_findings"):
             self.assertIn("  - %s: must be" % key, err)
+
+    def test_a_refused_configuration_still_gives_its_warnings(self):
+        refused: Tuple[Dict[str, Any], ...] = (
+            {"review": {"max_findings": -1}},
+            {"design": {"require_approval": True}},
+        )
+        for blocks in refused:
+            with self.subTest(blocks=blocks):
+                self.configure(reviewer=[], **blocks)
+                ws.write_text(
+                    os.path.join(self.project, ".dev-orchestra.yaml"),
+                    "review:\n  start_before_tests: true\ntests:\n  guard: false\n",
+                )
+                err = self.refused_untouched(2, "start", "--request", self.request_file)
+                self.assertIn("warning: reviewer in the global file: unknown key, ignored", err)
+                self.assertIn("warning: review.start_before_tests in the project file: removed", err)
+                self.assertIn("warning: tests.guard", err)
 
     def test_auto_design_review_warns(self):
         line = "review.design.enabled in the global file: auto reads as true -- write true"

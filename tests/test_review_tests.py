@@ -42,6 +42,19 @@ class TestRoundVerdictWithoutATree(unittest.TestCase):
         self.assertEqual((verdict or {}).get("state"), review_tests.UNCHECKED)
 
 
+class TestTheRemovedSetting(unittest.TestCase):
+    def test_nothing_but_the_table_of_removed_keys_names_it(self):
+        """A message naming ``review.start_before_tests`` would point at a key that is ignored."""
+        naming = []
+        for folder, _dirs, files in os.walk(os.path.dirname(review_tests.__file__)):
+            for name in files:
+                if name.endswith(".py"):
+                    with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                        if "start_before_tests" in handle.read():
+                            naming.append(name)
+        self.assertEqual(naming, ["config_keys.py"])
+
+
 class TestRereview(unittest.TestCase):
     def test_each_combination(self):
         thrown = {"state": review_tests.FAILED, "detail": "x"}

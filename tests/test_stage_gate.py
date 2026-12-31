@@ -1061,6 +1061,18 @@ class TestStart(GateCase):
         self.assertRefused(refusal, stage_gate.EXIT_REFUSED, "design.require_approval was removed")
         self.assertNotIn("gates.level: must be", str(refusal))
 
+    def test_missing_test_commands_hide_no_configuration_problem(self):
+        cases: Tuple[Tuple[Dict[str, Any], str], ...] = (
+            ({"gates": {"level": "D"}}, "gates.level: must be one of"),
+            ({"design": {"require_approval": True}}, "design.require_approval was removed"),
+        )
+        for blocks, words in cases:
+            with self.subTest(words):
+                self.loaded = self.configure(tests={"commands": []}, **blocks)
+                refusal = self.start()
+                self.assertRefused(refusal, stage_gate.EXIT_REFUSED, words)
+                self.assertNotIn("no tests.commands", str(refusal))
+
     def test_a_resolution_problem_refuses(self):
         found = cast_mod.Resolution({}, [], ["review: no available seat"])
         self.assertRefused(self.start(resolution=found), stage_gate.EXIT_REFUSED, "no available seat")

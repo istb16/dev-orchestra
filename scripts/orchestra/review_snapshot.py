@@ -71,7 +71,7 @@ def create_snapshot(
     whole change while still recording its tree, so a round after it can
     narrow to its fix as ``incremental`` allows.
 
-    ``tested`` is ``review.start_before_tests``: the working tree is written
+    ``tested`` ties the round to its tests: the working tree is written
     whatever ``incremental`` says and kept as ``tested_tree``, the tree the
     round's tests have to pass on (``review_tests``); a tree git cannot write
     raises :class:`ReviewError`. ``tree`` keeps its own meaning, the tree a
@@ -397,9 +397,8 @@ def _revisions(
         reason = written.error or "no reason given"
         _remove_stale_diff(workspace, reason)
         raise ReviewError(
-            "git could not record the working tree as a tree object (%s), and review.start_before_tests "
-            "needs it to match the tests to this round. Fix what git reports, or turn the option off."
-            % reason
+            "git could not record the working tree as a tree object (%s), and the review needs it to "
+            "match the tests to this round. Fix what git reports and review again." % reason
         )
     tree = frozen_tree if wanted else ""
     previous_tree = ""
@@ -853,8 +852,8 @@ def snapshot_tree(workspace: ws.Workspace) -> str:
     """The tree of the last review snapshot, or "" when it kept none.
 
     ``tree`` is "" only after ``review snapshot --full`` or with
-    ``review.incremental_rounds`` off; ``tested_tree`` covers
-    ``review.start_before_tests`` then.
+    ``review.incremental_rounds`` off; ``tested_tree`` covers a round tied
+    to its tests then.
     """
     meta = workspace.read_snapshot_meta()
     if not isinstance(meta, dict):

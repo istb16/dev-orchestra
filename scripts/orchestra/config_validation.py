@@ -490,15 +490,15 @@ def layer_version_problems(layer: Dict[str, Any], label: str) -> List[str]:
     A version, when the file says one, must be in ``ACCEPTED_VERSIONS``; a
     file that says none is read as before. ``roles:`` needs ``version: 2``
     in the file that sets it, so a version-1 file cannot borrow another
-    layer's version to set it. ``label`` names the file
-    (:func:`file_label`).
+    layer's version to set it; a removed key under it asks for nothing.
+    ``label`` names the file (:func:`file_label`).
     """
     if not isinstance(layer, dict):
         return []
     problems: List[str] = []
     if "version" in layer and not _accepted_version(layer["version"]):
         problems.append("version in %s must be %s (got %r)" % (label, _ACCEPTED_SHOWN, layer["version"]))
-    if layer.get(ROLES_KEY) is not None and layer.get("version") != ROLES_VERSION:
+    if without_removed(layer).get(ROLES_KEY) is not None and layer.get("version") != ROLES_VERSION:
         problems.append(
             "%s: needs version: %d in %s, the file that sets it (it says %s)"
             % (ROLES_KEY, ROLES_VERSION, label, repr(layer["version"]) if "version" in layer else "none")

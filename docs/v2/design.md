@@ -586,14 +586,14 @@ Trade-off: two orders, versus one uniform order. One order would either keep les
 
 ### 8.5 Loading the settings
 
-**`start` refuses a configuration that is not valid** (exit 2) and lists every problem in both files, so no workflow runs on a value the tool would have to guess at. A setting that loads but may not do what was meant is a warning, in `start` (also in `warnings` of `--json`) and in `doctor`:
+**`start` refuses a configuration that is not valid** (exit 2) and lists every problem in both files, with the warnings below, so no workflow runs on a value the tool would have to guess at. A setting that loads but may not do what was meant is a warning, in `start` (also in `warnings` of `--json`) and in `doctor`:
 
 - an unknown key, or a key by its old name;
 - a key 2.0 no longer has. It is left out whatever its value, and never refuses a file;
 - `review.design.enabled: auto`, which reads as `true`;
 - a project file that loosens a review or a gate. The pattern lists are not among these: a project file can only add to the global ones (3.2).
 
-Each file is kept twice: as written, and with its old names moved to the new ones and the removed keys left out. The version and `roles:` checks read it as written, so a file is never blamed for a name it did not write. Everything else reads the second form.
+Each file is kept twice: as written, and with its old names moved to the new ones and the removed keys left out. The version and `roles:` checks read it as written, less the removed keys, so a file is never blamed for a name it did not write. Everything else reads the second form.
 
 Three old keys are worked out over both files together, the project's before the global one's, and only when neither file sets the new key:
 
@@ -605,8 +605,8 @@ Three old keys are worked out over both files together, the project's before the
 
 The project file is merged over the global one:
 
-- **Null.** A null keeps the value below it. `language.reply: null` and `effort: null` in a `model` are the exceptions: they undo it.
-- **The fix checker.** An entry that names a provider replaces the default seat whole, so it takes no model chosen for another provider. A preset does not fit the seat once a file sets any field of it.
+- **Null.** A null keeps the value below it. `language.reply: null` and `effort: null` in a `model` are the exceptions: they undo it. A role's block that holds nothing but nulls names nobody, unless one of them is that `effort`.
+- **The fix checker.** An entry that names a provider replaces the default seat whole, and a project's entry that changes the provider drops the global one's model, so the seat takes no model chosen for another provider. A preset does not fit the seat once a file sets any field of it.
 - **Two spellings.** The architect, the implementer, the fixer and the fix checker can be named under `roles:` or by the 1.x blocks `architect`, `implementer`, `review_fixer` and `orchestrator`. The last one's provider and model are read as `roles.fix_checker`. Its `options` still reach the fix checker, unless the entry in force is written as `roles.fix_checker`, which takes none. One file that names a role both ways is refused. Between the two files the project's entry wins whichever way it is spelled, and the global one is dropped whole. The project's entry still meets every rule for a project file.
 
 ## 9. Port vs rewrite
