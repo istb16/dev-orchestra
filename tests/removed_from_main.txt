@@ -12,6 +12,8 @@
 # rule f: the test reads a repository file that is not on main (the skill, an
 #         installer, a manifest, a reference); the subject is its path.
 # rule m: the test moved, unchanged in what it checks, to the retargeted id.
+# rule n: the test checks a name of a moved module that is not on main any
+#         more, because nothing in 2.0 used it; the subject is <module>.<name>.
 # subject: the command or the deleted module; "any" lets the checker find it.
 # retargeted id: a test on main. Required when the 1.x test also imports or
 #     patches a moved module, and for rule m.
@@ -183,12 +185,12 @@ tests/test_design_approval.py::TestDesignRounds	a	any	tests/test_design_approval
 tests/test_design_approval.py::TestWorkflowsFromBeforeTheGate	a	any	tests/test_design_approval.py::TestTheModule
 tests/test_design_approval.py::TestTheUnitsCheck	a	any	tests/test_units.py
 tests/test_design_approval.py::TestTheModule::test_the_refusal_names_the_command	b	approval_auto	tests/test_design_approval.py::TestTheModule
-tests/test_optimization.py::TestRoundPlanReReview	ab	any	tests/test_optimization.py::TestReReviewPanel
+tests/test_optimization.py::TestRoundPlanReReview	ab	any	tests/test_casting.py::TestRules::test_rule_table
 tests/test_optimization.py::TestRecordingATestResult	ab	any	tests/test_optimization.py::TestRecordedStages
-tests/test_optimization.py::TestTheGateInThePipeline	ab	any	tests/test_optimization.py::TestTheGate
-tests/test_optimization.py::TestThePanelInThePipeline	ab	any	tests/test_optimization.py::TestReducingThePanel
-tests/test_optimization.py::TestConditionalReviewersInThePipeline	ab	any	tests/test_optimization.py::TestDecidingTheConditionalPanel
-tests/test_optimization.py::TestPathScopedReviewersInThePipeline	ab	any	tests/test_optimization.py::TestDecidingThePathScopedPanel
+tests/test_optimization.py::TestTheGateInThePipeline	ab	any	tests/test_optimization.py::TestRecordedStages
+tests/test_optimization.py::TestThePanelInThePipeline	ab	any	tests/test_casting.py::TestCuts::test_cuts_follow_the_listed_order
+tests/test_optimization.py::TestConditionalReviewersInThePipeline	ab	any	tests/test_casting.py::TestRules::test_rule_table
+tests/test_optimization.py::TestPathScopedReviewersInThePipeline	ab	any	tests/test_casting.py::TestRules::test_rule_table
 tests/test_optimization.py::TestTheReport	ab	any	tests/test_optimization.py
 tests/test_optimization.py::TestConditionalCounters	ab	any	tests/test_optimization.py
 tests/test_optimization.py::TestToolActivityInTheReport	ab	any	tests/test_optimization.py
@@ -284,12 +286,12 @@ tests/test_project_gates.py::TestLoosened::test_doctor_notes_them_without_failin
 tests/test_project_gates.py::TestLoosened::test_config_validate_warns_without_failing	a	any	tests/test_project_gates.py::TestLoosened
 tests/test_project_gates.py::TestLoosened::test_review_run_warns	a	any	tests/test_project_gates.py::TestLoosened
 tests/test_project_gates.py::TestOnTheMock	ab	any	tests/test_project_gates.py::TestLoosened
-tests/test_model_tiers.py::TestItIsVisible	b	summary	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_model_tiers.py::TestRunningOnATier	ab	any	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_model_tiers.py::TestItIsVisible	b	summary	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_model_tiers.py::TestRunningOnATier	ab	any	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_round_counter.py::TestTheCounterInThePipeline	a	any	tests/test_round_counter.py::TestNextIteration
-tests/test_role_relevance.py::TestLevels::test_quality_configured_still_skips_unneeded_role_design	b	optimization_design	tests/test_role_relevance.py::TestLevels::test_quality_configured_still_skips_unneeded_role_code
-tests/test_role_relevance.py::TestLevels::test_high_risk_hit_keeps_every_role_design	b	optimization_design	tests/test_role_relevance.py::TestLevels::test_high_risk_hit_keeps_every_role_code
-tests/test_role_relevance.py::TestInteractions::test_empty_panel_guard_on_a_design_round	b	optimization_design	tests/test_role_relevance.py::TestInteractions::test_empty_panel_guard_keeps_general_first
+tests/test_role_relevance.py::TestLevels::test_quality_configured_still_skips_unneeded_role_design	b	optimization_design	tests/test_role_relevance.py::TestTestRole::test_test_design_left_out_docs_only_plan
+tests/test_role_relevance.py::TestLevels::test_high_risk_hit_keeps_every_role_design	b	optimization_design	tests/test_role_relevance.py::TestSecurityDesign::test_security_design_matches_mixed_case_tokens
+tests/test_role_relevance.py::TestInteractions::test_empty_panel_guard_on_a_design_round	b	optimization_design	tests/test_casting.py::TestCuts::test_the_last_seat_of_a_stage_is_not_cut
 tests/test_role_relevance.py::TestSummarisingRounds	b	any	tests/test_role_relevance.py::TestInteractions
 tests/test_role_relevance.py::TestCodeRoundsThroughTheCli	ab	any	tests/test_role_relevance.py::TestSecurityCode
 tests/test_role_relevance.py::TestDesignRoundsThroughTheCli	ab	any	tests/test_role_relevance.py::TestSecurityDesign
@@ -608,7 +610,7 @@ tests/test_design_panel.py::TestValidation::test_a_design_extra_when_paths_is_re
 tests/test_design_panel.py::TestValidation::test_design_panel_needs_an_always_seat	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_design_panel.py::TestValidation::test_design_when_paths_refused	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_design_panel.py::TestValidation::test_high_risk_model_validation	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
-tests/test_optimization.py::TestTheDefaultPanelsRounds::test_a_high_risk_change_runs_the_security_seat_on_its_high_risk_model	m	-	tests/test_optimization.py::TestTheDefaultPanelsRounds::test_a_high_risk_change_runs_the_security_seat
+tests/test_optimization.py::TestTheDefaultPanelsRounds::test_a_high_risk_change_runs_the_security_seat_on_its_high_risk_model	m	-	tests/test_casting.py::TestRules::test_rule_table
 tests/test_presets.py::TestExpansion::test_presets_never_set_relevance	m	-	tests/test_presets.py::TestExpansion::test_presets_write_no_removed_key
 tests/test_presets.py::TestExpansion::test_standard_reads_back_high_risk_family_as_claude_seat	m	-	tests/test_presets.py::TestExpansion::test_standards_seats_and_the_codex_effort_they_run_at
 tests/test_presets.py::TestNoRiskPatterns	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
@@ -620,22 +622,22 @@ tests/test_role_relevance.py::TestInteractions::test_relevance_unknown_value_ref
 tests/test_role_relevance.py::TestThePresetPanels::test_standard_high_risk_round_runs_security_on_opus_once	m	-	tests/test_role_relevance.py::TestThePresetPanels::test_standard_seats_security_once
 #
 # A role's `model_tiers` and `optimization.auto_tier`.
-tests/test_config.py::TestReadOnlyRawArgs::test_a_tier_name_with_a_dot_is_still_the_projects	m	-	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_config.py::TestReadOnlyRawArgs::test_a_tier_with_options_owns_its_args	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_config.py::TestReadOnlyRawArgs::test_a_tier_name_with_a_dot_is_still_the_projects	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestReadOnlyRawArgs::test_a_tier_with_options_owns_its_args	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_config.py::TestValidation::test_referenced_providers_covers_roles_tiers_and_reviewers	m	-	tests/test_config.py::TestValidation::test_referenced_providers_covers_roles_and_reviewers
-tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_global_tier_on_agy_is_not_refused	m	-	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_tier_inherits_the_layer_of_the_role_provider	m	-	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_tier_that_names_agy_in_the_project_is_refused_alone	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_global_tier_on_agy_is_not_refused	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_tier_inherits_the_layer_of_the_role_provider	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_agy_gates.py::TestProjectSeatRefusals::test_a_tier_that_names_agy_in_the_project_is_refused_alone	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_agy_gates.py::TestSeatWalks::test_an_int_tier_key_and_a_broken_role_in_scratch_data	m	-	tests/test_agy_gates.py::TestSeatWalks::test_a_broken_role_in_scratch_data_is_skipped
-tests/test_model_tiers.py::TestApplyingATier	m	-	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_model_tiers.py::TestAskingForATierThatIsNotThere	m	-	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_model_tiers.py::TestValidation	m	-	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_project_write_options.py::TestClaude::test_a_project_tier_option_is_refused_too	m	-	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_project_write_options.py::TestClaude::test_a_project_tier_option_on_a_global_role_is_refused	m	-	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_project_write_options.py::TestClaude::test_a_tier_inherits_the_project_permission_mode_of_its_role	m	-	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_project_write_options.py::TestClaude::test_a_tier_that_switches_to_codex_without_options_takes_none_of_the_role	m	-	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_project_write_options.py::TestCodex::test_a_project_tier_sandbox_is_refused	m	-	tests/test_model_tiers.py::TestALeftoverTier
-tests/test_project_write_options.py::TestCodex::test_a_tier_that_switches_to_claude_without_options_takes_none_of_the_role	m	-	tests/test_model_tiers.py::TestALeftoverTier
+tests/test_model_tiers.py::TestApplyingATier	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_model_tiers.py::TestAskingForATierThatIsNotThere	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_model_tiers.py::TestValidation	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_project_write_options.py::TestClaude::test_a_project_tier_option_is_refused_too	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_project_write_options.py::TestClaude::test_a_project_tier_option_on_a_global_role_is_refused	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_project_write_options.py::TestClaude::test_a_tier_inherits_the_project_permission_mode_of_its_role	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_project_write_options.py::TestClaude::test_a_tier_that_switches_to_codex_without_options_takes_none_of_the_role	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_project_write_options.py::TestCodex::test_a_project_tier_sandbox_is_refused	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_project_write_options.py::TestCodex::test_a_tier_that_switches_to_claude_without_options_takes_none_of_the_role	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 #
 # `optimization.low_risk_max_files`, `low_risk_max_lines`, `skip_unneeded_roles` and `narrow_re_reviews`.
 tests/test_config.py::TestAutoTierAndNarrowReReviews	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
@@ -692,3 +694,82 @@ tests/test_presets.py::TestExpansion::test_quality_design_auto	m	-	tests/test_pr
 tests/test_project_gates.py::TestLoosened::test_a_global_extra_dropped_by_the_project	m	-	tests/test_project_gates.py::TestLoosened
 tests/test_project_gates.py::TestLoosened::test_design_review_turned_on_from_auto_is_not_reported	m	-	tests/test_project_gates.py::TestLoosened::test_design_review_left_on_is_not_reported
 tests/test_prompt_limits.py::TestConfiguringTheCap::test_the_config_ships_the_cap_unset_so_the_level_decides	m	-	tests/test_prompt_limits.py::TestConfiguringTheCap::test_the_config_ships_the_default_cap
+#
+# What nothing in 2.0 used (#470): the gate, the reduced panel, the `when` and re-review seats
+# of `optimization`, which the cast replaced, and `workflow.stale_elsewhere`.
+tests/test_optimization.py::TestChoosingWhoStays	n	optimization.choose_reviewers	-
+tests/test_optimization.py::TestConditionRecords::test_a_declaration_adds_it	n	optimization.condition_reviewers	-
+tests/test_optimization.py::TestConditionRecords::test_a_hit_names_the_path_and_the_pattern	n	optimization.condition_reviewers	-
+tests/test_optimization.py::TestConditionRecords::test_an_unknown_condition_reads_as_always	n	optimization.reviewer_condition	-
+tests/test_optimization.py::TestConditionRecords::test_another_reviewers_carried_finding_does_not	n	optimization.condition_reviewers	-
+tests/test_optimization.py::TestConditionRecords::test_its_own_carried_finding_adds_it_lowest_id_first	n	optimization.condition_reviewers	-
+tests/test_optimization.py::TestConditionRecords::test_nothing_matched_leaves_it_out	n	optimization.condition_reviewers	-
+tests/test_optimization.py::TestConditionRecords::test_only_naming_it_runs_it	n	optimization.condition_reviewers	-
+tests/test_optimization.py::TestConditionRecords::test_qualifies_reads_the_record	n	optimization.condition_reviewers	-
+tests/test_optimization.py::TestConditionRecords::test_the_reasons_are_tried_in_order	n	optimization.condition_reviewers	-
+tests/test_optimization.py::TestDecidingTheConditionalPanel	n	optimization.decide	-
+tests/test_optimization.py::TestDecidingThePathScopedPanel	n	optimization.decide	-
+tests/test_optimization.py::TestHighRiskPaths::test_decide_counts_a_watched_path	n	optimization.decide	-
+tests/test_optimization.py::TestLevels::test_at_least_only_ever_raises	n	optimization.at_least	-
+tests/test_optimization.py::TestPathConditionForms::test_a_malformed_form_has_no_patterns	n	optimization.reviewer_paths	-
+tests/test_optimization.py::TestPathConditionForms::test_a_well_formed_mapping_is_path_scoped	n	optimization.WHEN_PATHS	-
+tests/test_optimization.py::TestPathConditionForms::test_every_malformed_form_reads_as_always	n	optimization.reviewer_condition	-
+tests/test_optimization.py::TestPathConditionForms::test_the_label_of_each_kind	n	optimization.condition_label	-
+tests/test_optimization.py::TestPathConditionForms::test_the_patterns_are_stripped	n	optimization.reviewer_paths	-
+tests/test_optimization.py::TestPathConditionForms::test_the_string_enum_is_unchanged	n	optimization.REVIEWER_CONDITIONS	-
+tests/test_optimization.py::TestPathScopedRecords	n	optimization.condition_reviewers	-
+tests/test_optimization.py::TestReReviewPanel::test_a_carried_finding_wins_over_a_security_path	n	optimization.decide	-
+tests/test_optimization.py::TestReReviewPanel::test_a_finding_carried_only_by_a_general_seat_keeps_no_other_seat	n	optimization.decide	-
+tests/test_optimization.py::TestReReviewPanel::test_a_high_risk_hit_a_declaration_or_only_gives_todays_records	n	optimization.decide	-
+tests/test_optimization.py::TestReReviewPanel::test_a_malformed_reported_by_is_read_safely	n	optimization.decide	-
+tests/test_optimization.py::TestReReviewPanel::test_a_panel_with_no_general_seat_keeps_one	n	optimization.decide	-
+tests/test_optimization.py::TestReReviewPanel::test_a_seat_left_out_is_told_how_to_include_it	n	optimization.decide	-
+tests/test_optimization.py::TestReReviewPanel::test_an_opted_in_security_seat_stays_when_the_fix_touches_a_security_path	n	optimization.decide	-
+tests/test_optimization.py::TestReReviewPanel::test_an_unjudged_security_seat_and_relevance_always_are_not_narrowed	n	optimization.decide	-
+tests/test_optimization.py::TestReReviewPanel::test_general_and_conditional_seats_are_not_judged	n	optimization.decide	-
+tests/test_optimization.py::TestReReviewPanel::test_only_a_carried_finding_keeps_the_panel_whole	n	optimization.keeps_whole	-
+tests/test_optimization.py::TestReReviewPanel::test_seats_with_no_open_finding_sit_out_and_carriers_stay	n	optimization.decide	-
+tests/test_optimization.py::TestReReviewPanel::test_the_security_seat_reads_the_configured_security_paths	n	optimization.decide	-
+tests/test_optimization.py::TestReReviewPanel::test_without_re_review_the_round_is_judged_as_before	n	optimization.decide	-
+tests/test_optimization.py::TestRecordingATestResult::test_every_recordable_result_is_one_the_gate_reads	n	optimization.decide	-
+tests/test_optimization.py::TestRedactingConditionReasons::test_a_high_risk_hit_is_redacted_too	n	optimization.condition_reviewers	-
+tests/test_optimization.py::TestRedactingConditionReasons::test_a_path_is_redacted_in_the_reason	n	optimization.decide	-
+tests/test_optimization.py::TestRedactingConditionReasons::test_a_pattern_is_redacted_in_the_reason_and_the_label	n	optimization.decide	-
+tests/test_optimization.py::TestRedactingConditionReasons::test_the_escalation_is_redacted_in_the_note_and_the_record	n	optimization.decide	-
+tests/test_optimization.py::TestReducingThePanel	n	optimization.decide	-
+tests/test_optimization.py::TestTheDefaultPanelsRounds	n	optimization.choose_reviewers	-
+tests/test_optimization.py::TestTheFindingsCap::test_an_explicit_cap_overrides_the_level	n	optimization.decide	-
+tests/test_optimization.py::TestTheFindingsCap::test_an_explicit_zero_is_honoured_as_no_cap	n	optimization.decide	-
+tests/test_optimization.py::TestTheGate	n	optimization.decide	-
+tests/test_optimization.py::TestWhatIsJudgedAndWhatIsMeasured	n	optimization.decide	-
+tests/test_reviewers_extra.py::TestAnIdANewSeatTook::test_a_reduced_round_still_keeps_the_fitted_general_seat	n	optimization.choose_reviewers	-
+tests/test_reviewers_extra.py::TestReducedRound	n	optimization.choose_reviewers	-
+tests/test_role_relevance.py::TestInteractions::test_carried_finding_keeps_role	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestInteractions::test_declared_keeps_every_role	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestInteractions::test_empty_panel_guard_keeps_general_first	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestInteractions::test_general_never_judged	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestInteractions::test_only_named_role_runs_with_reason	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestInteractions::test_reason_is_bare_and_the_note_adds_the_hint	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestInteractions::test_relevance_always_opts_seat_out	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestInteractions::test_relevance_records_leave_the_callers_records_alone	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestInteractions::test_relevance_then_low_risk_cut_counts_qualifying_only	n	optimization.decide	-
+tests/test_role_relevance.py::TestInteractions::test_relevance_yes_does_not_keep_whole	n	optimization.decide	-
+tests/test_role_relevance.py::TestInteractions::test_user_role_not_judged_without_relevance	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestInteractions::test_user_role_opts_in_with_relevance_architecture	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestInteractions::test_when_high_risk_seat_not_judged_twice	n	optimization.decide	-
+tests/test_role_relevance.py::TestInteractions::test_when_paths_seat_not_judged	n	optimization.decide	-
+tests/test_role_relevance.py::TestLevels	n	optimization.decide	-
+tests/test_role_relevance.py::TestSecurityCode::test_another_role_opts_in_to_the_security_rule	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestSecurityCode::test_security_code_kept_on_high_risk_hit_and_level_escalated	n	optimization.decide	-
+tests/test_role_relevance.py::TestSecurityCode::test_security_seat_is_never_judged_without_opting_in	n	optimization.relevance_records	-
+tests/test_role_relevance.py::TestThePresetPanels::test_quality_preset_docs_only_round_leaves_out_test_and_architecture	n	optimization.relevance_records	-
+tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_a_huge_threshold_does_not_raise	n	workflow.stale_elsewhere	-
+tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_a_malformed_sibling_is_skipped_not_raised	n	workflow.stale_elsewhere	-
+tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_a_workflow_with_a_stage_in_flight_is_left_out	n	workflow.stale_elsewhere	-
+tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_no_evidence_is_not_staleness	n	workflow.stale_elsewhere	-
+tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_nothing_is_named_when_everything_is_recent	n	workflow.stale_elsewhere	-
+tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_started_at_answers_when_updated_at_is_missing	n	workflow.stale_elsewhere	-
+tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_the_current_workflow_is_left_out	n	workflow.stale_elsewhere	-
+tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_the_oldest_comes_first	n	workflow.stale_elsewhere	-
+tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_the_threshold_is_inclusive	n	workflow.stale_elsewhere	-
+tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_zero_turns_it_off	n	workflow.stale_elsewhere	-
