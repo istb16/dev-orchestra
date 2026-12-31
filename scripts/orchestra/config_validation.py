@@ -39,6 +39,7 @@ from .config_keys import (
     OLD_FIX_CHECKER,
     RENAMED_KEYS,
     ROLE_SPELLINGS,
+    changes_fix_checker_provider,
     fix_checker_options,
     fix_checker_spelling,
     get_path,
@@ -464,6 +465,8 @@ def _fix_checker_notes(layers: Dict[str, Dict[str, Any]]) -> List[str]:
                 + "provider and model are still read -- write %s in that file instead (it needs version: %d)"
                 % (FIX_CHECKER_KEY, ROLES_VERSION)
             )
+        elif name == "global" and changes_fix_checker_provider(layer, layers[other]):
+            notes.append(line + "ignored -- the project file names another provider")
         else:
             notes.append(
                 line + "provider and model are still read. Its options still reach the fix checker, but "

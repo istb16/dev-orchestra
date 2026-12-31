@@ -81,8 +81,7 @@ from . import tasks as tasks_mod
 from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
-from .config_policy import project_ignored, setting_warnings
-from .config_trust import GLOBAL_ONLY_BLOCKS, GLOBAL_ONLY_KEYS, PARENT_BLOCKS
+from .config_policy import file_warnings
 from .console import emit_json, err, out, plain
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
@@ -334,10 +333,7 @@ def _start(
     replaced = fallback_mod.record_preflight(workspace, cast, resolution.replaced)
     for warning in resolution.warnings:
         err("warning: %s" % warning)
-    for entry in project_ignored(loaded):
-        if entry.key in GLOBAL_ONLY_KEYS + GLOBAL_ONLY_BLOCKS + PARENT_BLOCKS:
-            err("warning: %s" % entry.line)
-    settings = setting_warnings(loaded)
+    settings = file_warnings(loaded)
     for line in settings:
         err("warning: %s" % plain(line))
     refusals = cast_mod.bench_refusals(cast, loaded.gate_level())

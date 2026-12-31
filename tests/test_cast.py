@@ -736,7 +736,7 @@ class TestGlobalOnlyKeys(CliCase):
         self.assertNotIn("keep_rejected_content", fix or {})
         self.assertFalse(stages_build._keep_rejected_content(cast_ctx(loaded)))
         warnings = project_ignored_warnings(loaded)
-        # F14: each entry names its key, which ``start`` filters on rather than the line's wording.
+        # F14: each entry names its key, so a reader need not go by the line's wording.
         keys = [entry.key for entry in project_ignored(loaded)]
         for key in ("providers.fallback_allow", "providers.preflight", "fix.keep_rejected_content"):
             with self.subTest(key=key):

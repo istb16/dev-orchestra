@@ -808,6 +808,11 @@ def setting_warnings(loaded: LoadedConfig) -> List[str]:
     ]
 
 
+def file_warnings(loaded: LoadedConfig) -> List[str]:
+    """Every warning ``doctor`` and ``start``, refused or not, give of the two files."""
+    return [*project_ignored_warnings(loaded), *setting_warnings(loaded)]
+
+
 def _auto_warnings(loaded: LoadedConfig) -> List[str]:
     """``review.design.enabled: auto``, which each file may still say and which means ``true``."""
     key = "review.design.enabled"

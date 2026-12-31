@@ -1039,12 +1039,6 @@ def prune_layer(layer: Dict[str, Any], base: Dict[str, Any]) -> Tuple[Dict[str, 
     return finish_layer(pruned), dropped
 
 
-def mentions(layer: Dict[str, Any], key: str) -> bool:
-    """True when ``layer`` sets anything at ``key``; ``{}`` and null set nothing."""
-    value = layer.get(key)
-    return value is not None and value != {}
-
-
 def compose(
     global_layer: Dict[str, Any],
     project_layer: Dict[str, Any],
@@ -1112,7 +1106,7 @@ def _compose(
     # A file that sets the implementer takes it out of the fit, so the panel is
     # dealt around the provider the files put it on.
     implementer = None
-    if any(mentions(layer, "implementer") for layer in (project_layer, global_layer, around or {})):
+    if any(names_role(layer, "implementer") for layer in (project_layer, global_layer, around or {})):
         files = deep_merge(
             deep_merge(deep_merge(default_config(), global_layer), project_layer), around or {}
         )
@@ -1134,7 +1128,7 @@ def _compose(
         if role == FIX_CHECKER_KEY:
             where = checker_set_by
         else:
-            where = next((label for label, layer in layers if mentions(layer, role)), None)
+            where = next((label for label, layer in layers if names_role(layer, role)), None)
         fitted = get_path(values, role)
         if where is None or fitted is None:
             continue

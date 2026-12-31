@@ -694,6 +694,30 @@ class TestOldNames(LoadCase):
                 with self.subTest(name, spelling=ours):
                     seat = self.fix_checker(global_(entry), project({"provider": provider}))
                     self.assertEqual((seat.provider, (seat.model or {}).get("family")), (provider, family))
+        # Only the 1.x block holds options, so both files write that one.
+        block = self.SPELLED["orchestrator"]
+        sandbox, args = {"sandbox": "read-only"}, {"args": ["--add-dir", "../docs"]}
+        for name, theirs, ours, left in (
+            ("another provider", {"provider": "codex", "options": sandbox}, {"provider": "claude"}, {}),
+            ("not the default's provider", {"options": args}, {"provider": "codex"}, {}),
+            (
+                "another provider, with options of its own",
+                {"provider": "codex", "options": sandbox},
+                {"provider": "claude", "options": {"idle_timeout": 60}},
+                {"idle_timeout": 60},
+            ),
+            ("the same provider", {"provider": "claude", "options": args}, {"provider": "claude"}, args),
+            ("the default's provider", {"options": args}, {"provider": "claude"}, args),
+        ):
+            with self.subTest("options: " + name):
+                layers = (block(theirs), block(ours))
+                self.assertEqual(self.problems(*layers), [])
+                self.assertEqual(self.fix_checker(*layers).options, left)
+                said = [
+                    line for line in self.warnings(*layers) if line.startswith("orchestrator in the glob")
+                ]
+                dropped = "ignored -- the project file names another provider"
+                self.assertEqual([dropped in line for line in said], [left != args], said)
 
     def test_the_other_spelling_is_displaced_whole(self):
         """Even on the same provider, where a merge would keep the global entry's model."""
@@ -855,6 +879,49 @@ class TestMerging(LoadCase):
                 [problem] = self.problems(json.dumps({**named, old: cleared}))
                 self.assertIn("name the same role", problem)
 
+    #: Blocks of nothing but nulls, which name nobody.
+    NULLS: ClassVar[Tuple[Any, ...]] = (
+        None,
+        {},
+        {"provider": None},
+        {"model": None},
+        {"provider": None, "model": {"family": None, "version": None}},
+    )
+
+    def test_an_entry_that_seats_nobody_leaves_the_old_block(self):
+        entry = {"provider": "codex", "model": {"family": "sol"}}
+        for old, role in config_keys.ROLE_SPELLINGS:
+            global_ = json.dumps({"version": 2, old: entry})
+            for nobody in self.NULLS:
+                with self.subTest(role=role, entry=nobody):
+                    loaded = self.load(global_, json.dumps({"version": 2, "roles": {role: nobody}}))
+                    self.assertEqual(config_mod.validate_loaded(loaded), [])
+                    (seat,) = config_v2.seats(loaded).of(role)
+                    found = (seat.provider, (seat.model or {}).get("family"), seat.layer)
+                    self.assertEqual(found, ("codex", "sol", "global"))
+            with self.subTest("a null effort stays", role=role):
+                cleared = {"model": {"effort": None}}
+                loaded = self.load(global_, json.dumps({"version": 2, "roles": {role: cleared}}))
+                self.assertEqual(loaded.project_layer["roles"], {role: cleared})
+        with self.subTest("a role with no block of its own"):
+            self.assertEqual(self.problems('{"version": 2, "roles": {"questioner": {"provider": null}}}'), [])
+        with self.subTest("an unknown role is still refused"):
+            [problem] = self.problems('{"version": 2, "roles": {"archtect": {"provider": null}}}')
+            self.assertIn("unknown role 'archtect'", problem)
+
+    def test_a_block_that_seats_nobody_keeps_the_fit(self):
+        self.fake_clis(codex=True)
+        fitted = self.load("version: 2\n")
+        for role in config_mod.KNOWN_ROLES:
+            self.assertEqual(fitted.data[role]["provider"], "codex")
+            for nobody in self.NULLS:
+                text = json.dumps({"version": 2, role: nobody})
+                for file, layers in (("global", (text, "")), ("project", ("version: 2\n", text))):
+                    with self.subTest(role=role, block=nobody, file=file):
+                        loaded = self.load(*layers)
+                        self.assertEqual(loaded.data, fitted.data)
+                        self.assertEqual(loaded.preset_notes, fitted.preset_notes)
+
     def test_the_projects_spelling_meets_the_rules_for_a_project_file(self):
         """It is refused, not passed over for the global entry it displaced."""
         named = "version: 2\nroles:\n  implementer:\n    provider: codex\n"
@@ -884,14 +951,7 @@ class TestTheCommands(CliCase):
         warnings = json.loads(started[1])["warnings"]
         for line in warnings:
             self.assertIn("warning: " + line, started[2])
-        checked = run_cli("doctor", "--json")
-        self.assertEqual(checked[0], 0, checked)
-        notes = [
-            line["text"]
-            for line in json.loads(checked[1])["checks"]
-            if (line["check"], line["level"]) == ("config", "note")
-        ]
-        return warnings, notes
+        return warnings, self.doctors_notes(0)
 
     def test_global_require_approval_still_refuses(self):
         self.configure(design={"require_approval": True})
@@ -923,6 +983,29 @@ class TestTheCommands(CliCase):
                 self.assertIn("warning: reviewer in the global file: unknown key, ignored", err)
                 self.assertIn("warning: review.start_before_tests in the project file: removed", err)
                 self.assertIn("warning: tests.guard", err)
+                self.assertEqual(
+                    [line for line in err.splitlines() if line.startswith("warning: ")],
+                    ["warning: " + line for line in self.doctors_notes(1)],
+                )
+
+    def doctors_notes(self, code: int) -> List[str]:
+        """The notes ``doctor --json``, which exits ``code``, gives of the configuration."""
+        checked = run_cli("doctor", "--json")
+        self.assertEqual(checked[0], code, checked)
+        lines = json.loads(checked[1])["checks"]
+        return [line["text"] for line in lines if (line["check"], line["level"]) == ("config", "note")]
+
+    def test_start_gives_every_warning_doctor_does(self):
+        """A setting only the global file may make included, whichever key it is."""
+        project = (
+            "version: 2\ntests:\n  guard: false\ndesign:\n  require_approval: true\nfix:\n"
+            "  keep_rejected_content: true\nreveiw: 1\n"
+        )
+        started, checked = self.said(project)
+        self.assertEqual([line for line in started if line in checked], checked)
+        for key in ("tests.guard:", "design.require_approval ", "fix.keep_rejected_content:", "reveiw "):
+            with self.subTest(key=key):
+                self.assertEqual(len([line for line in started if line.startswith(key)]), 1, started)
 
     def test_auto_design_review_warns(self):
         line = "review.design.enabled in the global file: auto reads as true -- write true"

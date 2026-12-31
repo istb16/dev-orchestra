@@ -90,7 +90,7 @@ from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .config import LoadedConfig, validate_loaded
-from .config_policy import project_ignored_warnings, setting_warnings
+from .config_policy import file_warnings, project_ignored_warnings
 from .config_trust import APPROVAL, APPROVAL_REMOVED, TESTS, TESTS_COMMANDS, setting_at
 from .console import plain
 from .review_common import OUTSIDE_RANGE, TRIAGE_STATUSES, accepted_findings
@@ -148,6 +148,8 @@ class Refusal(NamedTuple):
     message: str
     #: Whether another command is the next step now, which ``next.json`` must say although nothing ran.
     moved: bool = False
+    #: What else the human is to be told, each said as a warning after the message.
+    warnings: Tuple[str, ...] = ()
 
 
 def request_path(workspace: ws.Workspace) -> str:
@@ -1811,6 +1813,5 @@ def start_refusal(
 
 
 def _config_refusal(loaded: LoadedConfig, lines: List[str]) -> Refusal:
-    """``lines``, then the warnings ``doctor`` gives of the same files: ``start`` stops before its own."""
-    warnings = [*project_ignored_warnings(loaded), *setting_warnings(loaded)]
-    return Refusal(EXIT_REFUSED, "\n".join([*lines, *("warning: %s" % plain(line) for line in warnings)]))
+    """``lines``, with the files' warnings: ``start`` stops before it gives them itself."""
+    return Refusal(EXIT_REFUSED, "\n".join(lines), warnings=tuple(file_warnings(loaded)))

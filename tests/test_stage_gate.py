@@ -1061,6 +1061,15 @@ class TestStart(GateCase):
         self.assertRefused(refusal, stage_gate.EXIT_REFUSED, "design.require_approval was removed")
         self.assertNotIn("gates.level: must be", str(refusal))
 
+    def test_a_refused_configuration_carries_its_warnings_apart(self):
+        self.loaded = self.configure(review={"max_findings": -1}, reveiw=1)
+        refusal = self.start()
+        self.assertRefused(refusal, stage_gate.EXIT_REFUSED, "  - review.max_findings: ")
+        assert refusal is not None
+        self.assertEqual(refusal.warnings, tuple(config_policy.file_warnings(self.loaded)))
+        self.assertTrue(any(line.startswith("reveiw in the global file") for line in refusal.warnings))
+        self.assertNotIn("reveiw", refusal.message)
+
     def test_missing_test_commands_hide_no_configuration_problem(self):
         cases: Tuple[Tuple[Dict[str, Any], str], ...] = (
             ({"gates": {"level": "D"}}, "gates.level: must be one of"),

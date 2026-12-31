@@ -16,9 +16,12 @@ from .config_common import (
     KNOWN_ROLES,
     PROGRESS_WAIT_MAX,
     ROLES_ENTRY_KEYS,
+    ROLES_KEY,
     ConfigError,
+    default_config,
     progress_seconds,
 )
+from .roles import LAUNCHED
 
 #: ``(old, new)`` for each key that moved. The old name is still read from a
 #: file, as the new one, whenever the same file does not set the new one.
@@ -172,16 +175,21 @@ def normalised_layers(
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Copies of the two files as everything but the version check reads them.
 
-    Each old name is moved to its new one, and the removed keys are left out.
-    The keys of ``MOVED_KEYS`` are settled over both files, and the value goes
-    to the file whose key decided it. When the two files name the fix checker
-    in different spellings, the project's entry displaces the global one whole.
+    Each old name is moved to its new one, and the removed keys are left out,
+    as is an entry of ``roles:`` that seats nobody (``names_role``). The keys
+    of ``MOVED_KEYS`` are settled over both files, and the value goes to the
+    file whose key decided it. When the two files name the fix checker in
+    different spellings, the project's entry displaces the global one whole.
     """
     read = [without_removed(layer) for layer in (global_layer, project_layer)]
     spelled = [fix_checker_spelling(layer) for layer in read]
     moved = settle_moved(*read)
     read = [_with_fix_checker(with_current_names(layer)) for layer in read]
     for layer in read:
+        # Only a role's own name: any other one is ``validate``'s to refuse.
+        for role in LAUNCHED:
+            if not names_role(layer, "%s.%s" % (ROLES_KEY, role)):
+                pop_path(layer, "%s.%s" % (ROLES_KEY, role))
         for old, _new in MOVED_KEYS:
             pop_path(layer, old)
     for new, found in moved.items():
@@ -287,16 +295,31 @@ class FixCheckerOptions(NamedTuple):
     layers: Dict[str, str]
 
 
+def changes_fix_checker_provider(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) -> bool:
+    """Whether the project's 1.x block names another provider than the global one's options were written for.
+
+    A global block that names none wrote them for the default's.
+    """
+    provider = OLD_FIX_CHECKER + ".provider"
+    below, chosen = get_path(global_layer, provider), get_path(project_layer, provider)
+    if below is None:
+        below = get_path(default_config(), FIX_CHECKER_KEY + ".provider")
+    return chosen is not None and chosen != below
+
+
 def fix_checker_options(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) -> FixCheckerOptions:
     """The fix checker's options, from the two files as written: the project's over the global one's.
 
     Empty when the file whose ``FIX_CHECKER_KEY`` is in force wrote that name
-    itself: what the old block says was not written for that entry.
+    itself: what the old block says was not written for that entry. The global
+    options go too when the project's block changes the provider.
     """
     layers = (("global", without_removed(global_layer)), ("project", without_removed(project_layer)))
     seated = [spelling for _name, layer in layers for spelling in [fix_checker_spelling(layer)] if spelling]
     if seated and seated[-1] == FIX_CHECKER_KEY:
         return FixCheckerOptions({}, {})
+    if changes_fix_checker_provider(global_layer, project_layer):
+        layers = layers[1:]
     values: Dict[str, Any] = {}
     origins: Dict[str, str] = {}
     for name, layer in layers:
