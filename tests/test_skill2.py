@@ -24,8 +24,8 @@ from orchestra.review_common import TRIAGE_STATUSES
 
 SKILL = os.path.join(REPO_ROOT, "skills", "dev-orchestra2", "SKILL.md")
 
-#: T2's plan had 200 lines; the Projects (T7) take the rest.
-MAX_LINES = 230
+#: T2's plan had 200 lines; the Projects (T7) and the two ``config`` rows take the rest.
+MAX_LINES = 232
 
 #: Parser commands a host does not run as a stage, so the stage table leaves
 #: them out on purpose: the reply-language hooks are the human's setup, and
@@ -119,6 +119,8 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "task accept": {0, 2, 10},
     "task update": {0, 2, 10},
     "task reject": {0, 2, 10},
+    "config show": {0, 2},
+    "config set": {0, 2, 10},
 }
 
 #: Options a command's row may leave out on purpose: the ones that only tune
@@ -385,7 +387,8 @@ class TestRules(unittest.TestCase):
     def test_the_gate_rule_states_the_residual_risk(self):
         rule = next(block for block in paragraphs(self.text) if block.startswith("**(b)**"))
         tasks = ("`task confirm`", "`task accept`", "`task reject`")
-        for gate in ("`design approve`", "`triage --confirm`", "`accept`", "`stop clear`", *tasks):
+        others = ("`stop clear`", "`config set`")
+        for gate in ("`design approve`", "`triage --confirm`", "`accept`", *others, *tasks):
             self.assertIn(gate, rule)
         self.assertIn("verbatim", rule)
         risk = self.text[self.text.index("**(b)**") : self.text.index("**(c)**")]

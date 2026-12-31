@@ -202,6 +202,16 @@ def layer_below(scope: str = "") -> str:
     return "the layer below"
 
 
+def file_header(scope: str = "") -> str:
+    """The comment ``write_config_file`` opens a YAML file with, for ``scope`` as ``layer_below`` takes it."""
+    return (
+        "# dev-orchestra configuration\n"
+        "# Only what you set is stored; everything else follows %s.\n"
+        "# Model families + a version policy are stored here on purpose: concrete\n"
+        "# model ids are resolved by the provider adapters at run time.\n" % layer_below(scope)
+    )
+
+
 def _no_json_type(path: str) -> Callable[[Any], Any]:
     """``json.dumps``' ``default``: refuse a value JSON has no type for, naming it."""
 
@@ -242,14 +252,8 @@ def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:
             handle.write(text + "\n")
         return
     text = miniyaml.dumps(data)
-    header = (
-        "# dev-orchestra configuration\n"
-        "# Only what you set is stored; everything else follows %s.\n"
-        "# Model families + a version policy are stored here on purpose: concrete\n"
-        "# model ids are resolved by the provider adapters at run time.\n" % layer_below(scope)
-    )
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(header + text)
+        handle.write(file_header(scope) + text)
 
 
 # --------------------------------------------------------------------------- merge

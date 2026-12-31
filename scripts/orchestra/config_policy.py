@@ -17,6 +17,8 @@ from . import PROGRAM, config_trust, instructions
 from . import optimization as opt_mod
 from .config import (
     ASK_QUESTIONS_MODES,
+    CODE_PANEL,
+    DESIGN_PANEL,
     FIX_CHECKER_KEY,
     ROLES_KEY,
     WRITE_ROLES,
@@ -157,7 +159,8 @@ def _project_provider_seats(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
         if entry.provider_layer != "project":
             continue
         if entry.reviewer_id or entry.label.startswith(("reviewers[", "review.design.reviewers[")):
-            message = project_reviewer_refusal(entry.display, entry.provider, name)
+            panel = DESIGN_PANEL if entry.panel == "design" else CODE_PANEL
+            message = project_reviewer_refusal(entry.display, entry.provider, name, panel.extras)
         else:
             path = "%s.provider" % entry.label
             message = project_seat_refusal(entry.display, entry.provider, name, path)
@@ -212,13 +215,13 @@ def project_seat_refusal(display: str, provider: str, file_name: str, provider_p
     )
 
 
-def project_reviewer_refusal(display: str, provider: str, file_name: str) -> str:
-    """Why a reviewer on ``provider`` is not taken from the project file."""
+def project_reviewer_refusal(display: str, provider: str, file_name: str, key: str) -> str:
+    """Why a reviewer on ``provider`` is not taken from the project file; ``key`` would add it globally."""
     return (
         "%s: the reviewers list comes from the project config (%s) and this reviewer is on %s; "
-        "reviewers on %s are taken only from the global config -- if this is intended, add it "
-        "there with `%s reviewer add --scope global --provider %s` and remove it from %s"
-        % (display, file_name, provider, provider, PROGRAM, provider, file_name)
+        "reviewers on %s are taken only from the global config -- if this is intended, set %s "
+        "there, with this reviewer in the list, and remove it from %s"
+        % (display, file_name, provider, provider, key, file_name)
     )
 
 

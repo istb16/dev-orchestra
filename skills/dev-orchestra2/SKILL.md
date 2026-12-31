@@ -55,7 +55,7 @@ The exit codes, as `orchestra/commands.py` names them:
 On every exit: 2, read the reason it prints and fix the order or the argument,
 never retry blindly; 3, report what is still open to the human and do not
 retry; 10, rule (d). While a stop is recorded, every command except `status`,
-`jobs`, `hooks`, `intervene`, `doctor`, `drive status` and `stop clear` exits 10 before it does anything.
+`jobs`, `hooks`, `intervene`, `doctor`, `drive status`, `config show` and `stop clear` exits 10 before it does anything.
 
 | Command | Exits | Your next step |
 | --- | --- | --- |
@@ -99,6 +99,8 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `task update [PROJECT.TASK] [--pr URL]… [--left TEXT]… [--done L1]…` | 0, 2, 10 | Adds pull requests and leftover work, or marks leftover work done. No ID: the task this worktree runs. |
 | `task reject [PROJECT.TASK] --note 'WORDS'` | 0, 2, 10 | A human gate: rule (b). Ends a task that is not accepted and frees its place; it starts again only after `task confirm`. |
 | `doctor` | 0, 1 | Writes only the home's merged cache, any time, a stop included. 1: show the human each `problem` line; never fix the records yourself (rule (a)). |
+| `config show` | 0, 2 | Read-only, any time, a stop included: each setting in force and where it comes from (the default, the preset, the global or the project file), then what is ignored, wrong or doubtful. |
+| `config set KEY VALUE --note 'WORDS' [--scope global\|project] [--drop-comments]` | 0, 2, 10 | A human gate for every key: rule (b). Writes one setting, to the global file unless `--scope project`; a list of lists or a mapping is given as JSON. A workflow already started keeps what `start` recorded. 0: tell the human what changed and any warning. 2: nothing was changed; read the reason. When the file has comments, ask the human before `--drop-comments`. |
 
 `S` is `accepted`, `rejected`, `duplicate` or `needs-investigation`.
 `--detach` starts the stage as a job and prints its id; nothing else
@@ -112,7 +114,7 @@ move or delete anything under `.ai/` (the workflow directory, `state.json`,
 refusal.
 
 **(b)** Run `design approve`, `triage --confirm`, `accept`, `task confirm`,
-`task accept`, `task reject` and `stop clear` only after the human says so
+`task accept`, `task reject`, `config set` and `stop clear` only after the human says so
 explicitly in this conversation, and pass their words verbatim, on one line, as
 `--note`: never words of your own or the approver's, a summary or a translation.
 Pass the words as ONE single-quoted shell argument (`WORDS` in the table),

@@ -116,6 +116,9 @@ class TestTheClassTable(IsolatedCase):
         self.assertEqual(interventions.command_class("cast set"), interventions.OVERRIDE)
         self.assertNotIn(interventions.OVERRIDE, interventions.WRITES_NEXT)
         self.assertEqual(interventions.command_class("task accept"), interventions.GATE)
+        # A setting is no step of a workflow: neither command proposes one.
+        self.assertEqual(interventions.command_class("config show"), interventions.READ_ONLY)
+        self.assertEqual(interventions.command_class("config set"), interventions.OVERRIDE)
         # T5: a range and a sweep make workflows of their own; a deferral is the human's.
         for command, klass in (
             ("review range", interventions.GENESIS),

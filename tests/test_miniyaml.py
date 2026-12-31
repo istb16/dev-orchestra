@@ -271,6 +271,14 @@ class TestRoundTrip(IsolatedCase):
     def test_apostrophe_in_a_plain_value_does_not_hide_a_comment(self):
         self.assertEqual(parse_without_pyyaml("note: it's fine # comment\n")["note"], "it's fine")
 
+    def test_has_comments(self):
+        for text in ("# x\na: 1\n", "a: 1 # x\n", "a: 1\n  # x\n", "note: it's fine # x\n", 'a: "#" # x\n'):
+            with self.subTest(text):
+                self.assertTrue(miniyaml.has_comments(text))
+        for text in ("", "a: 1\n\nb: 2  \n", 'a: "x # y"\n', "a: x#y\n", '{"a":"x # y"}', "- ['#', b]\n"):
+            with self.subTest(text):
+                self.assertFalse(miniyaml.has_comments(text))
+
     def test_text_after_a_closing_quote_is_rejected(self):
         for text in ('a: "x" y\n', "a: 'x\n"):
             with self.assertRaises(miniyaml.YamlError, msg=text):

@@ -157,7 +157,7 @@ class TestExits(DesignCase):
             ("summary",),
             ("run", "architect"),
             ("review", "run"),
-            ("config", "show"),
+            ("config", "setup"),
             ("units",),
             (),
         ):

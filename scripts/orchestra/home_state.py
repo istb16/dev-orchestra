@@ -20,6 +20,7 @@ is the one owner of that state (T2 plan, section 4a):
 ``ranges/<sha12>.json``     the inert worktree a range review is running in (T5)
 ``projects/<hash>.json``    a Project's decision digests, and the sha of its record (T7)
 ``worktrees/<hash>.json``   the Project task a worktree is running (T7)
+``config-log.jsonl``        what ``config set`` changed, and the human's words for it
 ==========================  ============================================
 
 all under ``repos/<repo_id>/``, where ``repo_id`` is derived from git's
@@ -213,6 +214,10 @@ class Store(NamedTuple):
     @property
     def stop_path(self) -> str:
         return os.path.join(self.base, "stop.json")
+
+    @property
+    def config_log_path(self) -> str:
+        return os.path.join(self.base, "config-log.jsonl")
 
     @property
     def live_dir(self) -> str:
@@ -456,6 +461,20 @@ def gate_problem(store: Store, workflow: str, name: str, value: Any) -> str:
     if digest_of(value) != recorded:
         return "gate record edited: %s in state.json differs from the digest in the 2.0 home" % name
     return ""
+
+
+# --------------------------------------------------------------------------- settings
+
+
+def record_config_change(store: Store, entry: Dict[str, Any]) -> None:
+    """Append one change of a configuration file, already redacted, to ``config-log.jsonl``.
+
+    ``config set`` calls it before it replaces the file, so no change goes
+    unrecorded. ``OSError`` when it cannot be written.
+    """
+    line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
+    with ws.file_lock(store.config_log_path):
+        ws.append_jsonl(store.config_log_path, line)
 
 
 # --------------------------------------------------------------------------- projects

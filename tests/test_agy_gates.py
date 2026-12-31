@@ -109,8 +109,8 @@ SEAT_WALK_REFUSALS = [
         "reviewers[2]",
         "reviewer r-agy: the reviewers list comes from the project config (.dev-orchestra.yaml) and "
         "this reviewer is on agy; reviewers on agy are taken only from the global config -- if this "
-        "is intended, add it there with `dev-orchestra2 reviewer add --scope global --provider agy` "
-        "and remove it from .dev-orchestra.yaml",
+        "is intended, set reviewers_extra there, with this reviewer in the list, and remove it from "
+        ".dev-orchestra.yaml",
     ),
 ]
 

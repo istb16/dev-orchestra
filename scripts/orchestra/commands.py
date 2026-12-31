@@ -15,13 +15,14 @@ starts one of their tasks (``project_start``) and ``task accept``
 Beside them ``drive`` and ``drive status``
 (``drive.py``), ``jobs wait|list|show|cancel``,
 ``intervene``, ``hooks install|uninstall|status``, ``report metrics``
-(``metrics``), ``doctor`` (``health``; not 1.x's), ``--version`` and the
+(``metrics``), ``doctor`` (``health``; not 1.x's), ``config show|set``
+(``config_cmd``; not 1.x's either), ``--version`` and the
 ``__worker`` a detached job -- or one unit of ``implement`` -- is started
-with. A 1.x command (``run``, ``config``, ``units``...) is no command here
+with. A 1.x command (``run``, ``units``, ``config setup``...) is no command here
 and exits 2 as argparse refuses any unknown choice.
 
 While a scope stop is recorded, every command but ``status``, ``jobs``,
-``hooks``, ``intervene``, ``doctor``, ``drive status`` and ``stop clear``
+``hooks``, ``intervene``, ``doctor``, ``drive status``, ``config show`` and ``stop clear``
 exits 10 before it asks git anything (``stage_context.stop_before_git``); those open their
 context with no git call (``stage_context.open_context_without_git``).
 ``doctor`` exits 0 or 1, a configuration that does not load included.
@@ -100,7 +101,7 @@ EXIT_CAST_INFEASIBLE = pipeline.EXIT_CAST_INFEASIBLE
 #: hand action, or lift it. ``doctor`` skips its merged check under one.
 STOP_EXEMPT = ("status", "jobs", "hooks", "stop", "intervene", "doctor")
 #: The actions a stop does not refuse either, of a command it does: they only read, and ask git nothing.
-STOP_EXEMPT_ACTIONS = ("drive status",)
+STOP_EXEMPT_ACTIONS = ("drive status", "config show")
 
 
 class UsageError(Exception):
@@ -398,6 +399,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     _sub(commands, "doctor", "check the configuration, the home, the hooks and the records")
 
+    config = _sub(commands, "config", "the settings in force, and changing one")
+    cf_sub = config.add_subparsers(dest="config_command", metavar="ACTION", required=True)
+    _sub(cf_sub, "show", "each setting in force and where it comes from")
+    cf_set = _sub(cf_sub, "set", "write one setting to a configuration file, on the human's say-so")
+    cf_set.add_argument("key", metavar="KEY", help="dotted, as `config show` prints it (gates.level)")
+    cf_set.add_argument(
+        "value", metavar="VALUE", help="as in the YAML file; a list of lists or a mapping as JSON"
+    )
+    cf_set.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
+    cf_set.add_argument(
+        "--scope", choices=("global", "project"), default="global", help="which file; default: global"
+    )
+    cf_set.add_argument(
+        "--drop-comments", action="store_true", help="write the file even though its comments are lost"
+    )
+
     drive = _sub(commands, "drive", "run the proposed steps as jobs until one needs the host or the human")
     dr_sub = drive.add_subparsers(dest="drive_command", metavar="ACTION")
     dr_status = _sub(dr_sub, "status", "the driver's state, its step and job, and its last stop")
@@ -473,6 +490,7 @@ def command_name(args: argparse.Namespace) -> str:
         "cast": "cast_command",
         "project": "project_command",
         "task": "task_command",
+        "config": "config_command",
     }.get(command)
     if action is not None and getattr(args, action, None):
         return "%s %s" % (command, getattr(args, action))
@@ -561,6 +579,7 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
     store_optional = (
         command in ("status", "jobs", "report", "doctor")
         or drive_status
+        or command_name(args) == "config show"
         or (command == "questions" and args.questions_command == "show")
     )
     project: Optional[TaskStart] = None
@@ -671,6 +690,13 @@ def _handle(
         if args.drive_command == "status":
             return drive_mod.drive_status(ctx, args.log)
         return drive_mod.drive(ctx)
+    if command == "config":
+        # lazy: only these commands print or edit the configuration files
+        from . import config_cmd
+
+        if args.config_command == "show":
+            return config_cmd.show(ctx)
+        return config_cmd.set_(ctx, args.key, args.value, args.note, args.scope, args.drop_comments)
     if command == "cast":
         # lazy: only ``cast set`` changes a cast by hand
         from . import cast_cmd
