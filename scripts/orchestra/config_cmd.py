@@ -5,8 +5,9 @@
 delegation, drop the test guard or widen where code is sent. It checks
 everything before it writes, so a refusal leaves the file as it was, and it
 records the change in the 2.0 home (``home_state.record_config_change``)
-before it replaces the file, all under one lock of that file. Neither belongs to a workflow: they are never
-observed and leave ``next.json`` alone.
+before it replaces the file. It reads both files and writes under one lock,
+which every ``config set`` shares. Neither belongs to a workflow: they are
+never observed and leave ``next.json`` alone.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ _MISSING = object()
 #: The path lists a project file can only add to (``LoadedConfig.casting_patterns``).
 _PATTERNS = ("high_risk_paths", "security_paths", "architecture_paths")
 
-#: How long ``config set`` waits for another one that is changing the same file.
+#: How long ``config set`` waits for another one.
 _LOCK_SECONDS = 5.0
 
 
@@ -221,15 +222,17 @@ def set_(ctx: Context, key: str, text: str, note: Any, scope: str, drop_comments
         for name, given in (("the key", key), ("--note", note)):
             if any("\ud800" <= char <= "\udfff" for char in given):
                 raise _Refused("%s is not valid UTF-8 on the command line" % name)
-        path = _target(ctx, scope)
-        with _locked(store, path):
-            change = _checked(ctx, path, key, text, scope, drop_comments)
+        with _locked(store):
+            # Read again: another `config set` may have changed either file before the lock was held.
+            loaded = config_mod.load(ctx.loaded.start, validate_result=False)
+            path = _target(ctx.root, loaded, scope)
+            change = _checked(ctx.root, loaded, path, key, text, scope, drop_comments)
             entry = _record(store, change, key, note, scope)
             _write(store, change, entry)
     except (_Refused, config_mod.ConfigError) as exc:
         lines = [_line(line) for line in str(exc).splitlines()]
         return refuse(stage_gate.Refusal(EXIT_REFUSED, "\n".join(lines)))
-    warnings = _after(ctx, key, scope)
+    warnings = _after(loaded, key, scope)
     if ctx.as_json:
         payload = {name: entry[name] for name in ("scope", "file", "key", "old", "new")}
         emit_json({**payload, "warnings": warnings})
@@ -241,38 +244,47 @@ def set_(ctx: Context, key: str, text: str, note: Any, scope: str, drop_comments
     return EXIT_OK
 
 
-def _target(ctx: Context, scope: str) -> str:
-    """The file to change; ``_Refused`` for a project file a link takes out of the repository.
+def _target(root: str, loaded: config_mod.LoadedConfig, scope: str) -> str:
+    """The file to change; ``_Refused`` for a project file that is a link, or that a link takes elsewhere.
 
-    A branch can commit such a link, dangling or not, and the write would
-    follow it. The global file is the user's own and may be a link.
+    A branch can commit a link, dangling or not, and the write would follow
+    it, into ``.git`` too. The global file is the user's own and may be a link.
     """
     if scope == "global":
         return config_mod.global_config_path()
-    path = ctx.loaded.project_path or config_mod.project_config_path(ctx.root)
-    if not config_trust.within(os.path.realpath(ctx.root), os.path.realpath(path)):
-        raise _Refused("%s is a link out of the repository, so it is not written: make it a file" % path)
+    path = loaded.project_path or config_mod.project_config_path(root)
+    if os.path.islink(path):
+        raise _Refused("%s is a link, so it is not written: make it a file" % path)
+    if not config_trust.within(os.path.realpath(root), os.path.realpath(path)):
+        raise _Refused("a link takes %s out of the repository, so it is not written" % path)
     return path
 
 
 @contextlib.contextmanager
-def _locked(store: home_state.Store, path: str) -> Iterator[None]:
-    """Hold the lock of the file at ``path``, so no other ``config set`` changes it between read and write."""
-    name = home_state.config_lock_path(store, path)
+def _locked(store: home_state.Store) -> Iterator[None]:
+    """Hold the one lock of ``config set``, so no other changes either file between read and write."""
+    name = home_state.config_lock_path(store)
     try:
         os.makedirs(os.path.dirname(name), exist_ok=True)
     except OSError as exc:
-        raise _Refused("%s cannot be locked, so nothing is changed: %s" % (path, exc)) from None
-    with ws.file_lock(name, timeout=_LOCK_SECONDS) as lock:
+        raise _Refused("%s.lock cannot be made, so nothing is changed: %s" % (name, exc)) from None
+    with ws.owned_lock(name, timeout=_LOCK_SECONDS) as lock:
         if not lock.acquired:
             raise _Refused(
-                "another `config set` is changing %s: nothing is changed. Try again (lock: %s)"
-                % (path, lock.path)
+                "another `config set` is running: nothing is changed. Try again (lock: %s)" % lock.path
             )
         yield
 
 
-def _checked(ctx: Context, path: str, key: str, text: str, scope: str, drop_comments: bool) -> _Change:
+def _checked(
+    root: str,
+    loaded: config_mod.LoadedConfig,
+    path: str,
+    key: str,
+    text: str,
+    scope: str,
+    drop_comments: bool,
+) -> _Change:
     """The write ``config set`` asks for, once nothing speaks against it; ``_Refused`` otherwise."""
     parts = config_mod.split_path(key)
     if _dotted(parts) != key:
@@ -290,7 +302,7 @@ def _checked(ctx: Context, path: str, key: str, text: str, scope: str, drop_comm
         raise _Refused("\n".join(problems))
 
     if scope == "project":
-        problems = _global_only(fragment, ctx.root, os.path.basename(path))
+        problems = _global_only(fragment, root, os.path.basename(path))
         if problems:
             raise _Refused("\n".join(problems))
 
@@ -314,9 +326,9 @@ def _checked(ctx: Context, path: str, key: str, text: str, scope: str, drop_comm
 
     known = set(config_layers.validate_draft(scope, layer).problems)
     found = config_layers.validate_draft(scope, after).problems
-    problems = [problem for problem in found if problem not in known or _is_about(problem, key)]
+    problems = [problem for problem in found if problem not in known or _is_about(problem, key, scope)]
     if not problems and scope == "global":
-        problems = _problems_here(ctx.loaded, layer, after)
+        problems = _problems_here(loaded, layer, after)
     if problems:
         raise _Refused("\n".join(problems))
     # Before the change is recorded: what the file cannot hold is refused here.
@@ -326,7 +338,7 @@ def _checked(ctx: Context, path: str, key: str, text: str, scope: str, drop_comm
             "%s has comments, which this command cannot keep: nothing is changed. Edit the file by hand, "
             "or add --drop-comments to lose them" % path
         )
-    return _Change(path, rendered, _masked(layer, parts), _masked(after, parts))
+    return _Change(path, rendered, _replaced(layer, key), _masked(after, parts))
 
 
 def _problems_here(
@@ -334,8 +346,9 @@ def _problems_here(
 ) -> List[str]:
     """The problems a global write brings only under this repository's project file.
 
-    One that is there without the write is not its own, whatever key it is
-    about: the project file is wrong, and stops no write of the global one.
+    One that is there without the write, in the same words, is not its own,
+    whatever key it is about. One whose words change with the write, as they
+    name a value it sets, counts as brought by it.
     """
     project = loaded.project_written
     if not project:
@@ -347,6 +360,21 @@ def _problems_here(
         for problem in config_layers.validate_draft("global", after, project).problems
         if problem not in known
     ]
+
+
+def _replaced(layer: Dict[str, Any], key: str) -> Any:
+    """The value a write of ``key`` replaces, masked, also when ``layer`` has it under an old name.
+
+    An old name that meant something else (``MOVED_KEYS``) gives its value as
+    written there.
+    """
+    if not any(old.startswith(key + ".") for old, _new in config_mod.RENAMED_KEYS):
+        layer = config_mod.with_current_names(layer)
+    found = _masked(layer, config_mod.split_path(key))
+    moved = config_keys.settle_moved(layer, {}).get(key)
+    if found is None and moved is not None and moved.old:
+        return _masked(layer, config_mod.split_path(moved.old))
+    return found
 
 
 def _masked(layer: Dict[str, Any], parts: Sequence[Any]) -> Any:
@@ -449,9 +477,17 @@ def _global_only(fragment: Dict[str, Any], root: str, file_name: str) -> List[st
     ]
 
 
-def _is_about(problem: str, key: str) -> bool:
-    """Whether ``problem`` is of the value at ``key``: the write's own, even when the old value had it too."""
-    return problem.startswith(tuple(key + end for end in (":", ".", "[", " ")))
+def _is_about(problem: str, key: str, scope: str) -> bool:
+    """Whether ``problem`` is of the value at ``key``: the write's own, even when the old value had it too.
+
+    A problem of a role or a reviewer names its seat first, as ``architect:
+    model.family must be ...``, and an extra reviewer's the file it is in too.
+    """
+    names = [key]
+    for dot in re.finditer(r"\.", key):
+        seat, rest = key[: dot.start()], key[dot.end() :]
+        names += ["%s: %s" % (seat, rest), "%s in the %s file: %s" % (seat, scope, rest)]
+    return problem.startswith(tuple(name + end for name in names for end in (":", ".", "[", " ")))
 
 
 def _text(path: str) -> str:
@@ -491,11 +527,11 @@ def _write(store: home_state.Store, change: _Change, entry: Dict[str, Any]) -> N
         raise _Refused("%s could not be written: %s" % (change.path, exc)) from None
 
 
-def _after(ctx: Context, key: str, scope: str) -> List[str]:
+def _after(old: config_mod.LoadedConfig, key: str, scope: str) -> List[str]:
     """What the human should know of the configuration as it is now: warnings the write brought, and whether
     the project file, or this repository's ``tests.repositories`` entry, has the last word on the key here."""
-    before = [*config_policy.file_warnings(ctx.loaded), *config_policy.read_only_arg_warnings(ctx.loaded)]
-    loaded = config_mod.load(ctx.loaded.start, validate_result=False)
+    before = [*config_policy.file_warnings(old), *config_policy.read_only_arg_warnings(old)]
+    loaded = config_mod.load(old.start, validate_result=False)
     now = [*config_policy.file_warnings(loaded), *config_policy.read_only_arg_warnings(loaded)]
     found = [line for line in now if line not in before]
     if scope == "global":

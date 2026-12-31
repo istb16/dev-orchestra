@@ -21,11 +21,9 @@ import copy
 import json
 import os
 import re
-import stat
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from . import atomic_file, miniyaml
-from . import workspace as ws
 from .config_common import (  # noqa: F401 - re-exported
     ACCEPTED_VERSIONS,
     ASK_QUESTIONS_MODES,
@@ -286,17 +284,19 @@ def write_config_text(path: str, text: str) -> None:
 
     A write that fails leaves the old content. A file that is a link -- a
     dotfile manager's, say -- stays one: its target is replaced. The file
-    keeps its mode, which the temporary file does not have.
+    keeps its mode, and a new one gets what the umask gives.
     """
-    target = atomic_file.write_target(path)
-    try:
-        mode: Optional[int] = stat.S_IMODE(os.stat(target).st_mode)
-    except OSError:
-        mode = None  # a new file
-    ws.write_text(target, text)
-    if mode is not None:
+    atomic_file.write(path, text, durable=True, keep_mode=True, follow_link=True, replace=_replace)
+
+
+def _replace(temporary: str, target: str) -> None:
+    """Move ``temporary`` over ``target``, never writing in place: a failed write leaves the old content."""
+    if not os.path.exists(target):
+        umask = os.umask(0o077)  # it can only be read by setting it
+        os.umask(umask)
         with contextlib.suppress(OSError):
-            os.chmod(target, mode)
+            os.chmod(temporary, 0o666 & ~umask)  # mkstemp made it 0600
+    atomic_file.replace_with_retry(temporary, target, fallback=False)
 
 
 def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:

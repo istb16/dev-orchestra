@@ -566,14 +566,17 @@ class TestSet(ConfigCase):
     def test_a_write_cut_short_leaves_the_old_file(self):
         self.set_("gates.level", "B")
         before, names = self.files(), sorted(os.listdir(self.config_home))
-        full = OSError(28, "No space left on device")
-        with mock.patch.object(atomic_file, "replace_with_retry", side_effect=full):
+        held = PermissionError(13, "The file is in use")
+        with (
+            mock.patch.object(atomic_file, "rename_over", side_effect=held),
+            mock.patch.object(atomic_file.time, "sleep"),
+        ):
             code, _out, err = run_cli("config", "set", "gates.level", "C", "--note", NOTE)
         self.assertEqual(code, 2, err)
         self.assertIn("could not be written", err)
         self.assertEqual(self.files(), before)
         self.assertEqual(sorted(os.listdir(self.config_home)), names, "no temporary file is left")
-        self.assertIn("No space left", self.log()[-1]["failed"])
+        self.assertIn("The file is in use", self.log()[-1]["failed"])
 
     def test_a_linked_global_file_stays_a_link(self):
         dotfiles = os.path.join(self.tmp, "dotfiles")
@@ -593,21 +596,37 @@ class TestSet(ConfigCase):
         self.set_("review.max_findings", "4", "--scope", "project")
         self.assertEqual(stat.S_IMODE(os.stat(self.project_path).st_mode), 0o644)
 
-    def test_one_change_of_a_file_at_a_time(self):
+    @unittest.skipUnless(os.name == "posix", "Windows has no such modes")
+    def test_a_new_file_follows_the_umask(self):
+        for umask, mode in ((0o022, 0o644), (0o027, 0o640)):
+            with self.subTest(umask=oct(umask)):
+                before = os.umask(umask)
+                try:
+                    self.set_("review.max_findings", "4", "--scope", "project")
+                finally:
+                    os.umask(before)
+                self.assertEqual(stat.S_IMODE(os.stat(self.project_path).st_mode), mode)
+                os.remove(self.project_path)
+
+    def test_one_change_at_a_time(self):
         self.write_file("global", gates={"level": "B"})
-        path = home_state.config_lock_path(self.store(), self.global_path)
+        path = home_state.config_lock_path(self.store())
         other = home_state.Store(self.store().home, "another-repository")
-        self.assertEqual(home_state.config_lock_path(other, self.global_path), path)
-        with ws.file_lock(path), mock.patch.object(config_cmd, "_LOCK_SECONDS", 0.0):
-            self.assertIn("another `config set`", self.refused("gates.level", "C", "--note", NOTE))
-            self.set_("review.max_findings", "4", "--scope", "project")  # another file, another lock
+        self.assertEqual(home_state.config_lock_path(other), path)
+        project = ("review.max_findings", "4", "--scope", "project")
+        with ws.owned_lock(path) as lock, mock.patch.object(config_cmd, "_LOCK_SECONDS", 0.0):
+            self.assertTrue(lock.acquired)
+            os.utime(lock.path, (1, 1))  # however old, it is its holder's
+            for change in (("gates.level", "C"), project):
+                self.assertIn("another `config set`", self.refused(*change, "--note", NOTE))
 
         held: List[str] = []
 
         def spy(name: str, original: Callable[..., Any]) -> Callable[..., Any]:
             def call(*args: Any) -> Any:
-                if os.path.exists(path + ".lock"):
-                    held.append(name)
+                with ws.owned_lock(path, timeout=0.0) as lock:
+                    if not lock.acquired:
+                        held.append(name)
                 return original(*args)
 
             return call
@@ -621,29 +640,56 @@ class TestSet(ConfigCase):
         ):
             self.set_("gates.level", "C")
         self.assertEqual(held, ["read", "record", "write"])
-        self.assertFalse(os.path.exists(path + ".lock"))
+        with ws.owned_lock(path, timeout=0.0) as lock:
+            self.assertTrue(lock.acquired, "released after the write")
         self.assertEqual([name for name in os.listdir(self.project) if name.endswith(".lock")], [])
 
-    def test_a_project_file_linked_out_of_the_repository_is_refused(self):
+    def test_both_files_are_read_again_under_the_lock(self):
+        """A ``config set`` that ends just before this one takes the lock is seen by the check."""
+        self.write_file("global", architect={"provider": "claude"})
+        before, original = self.files()[0], config_cmd._locked
+
+        def late(store: home_state.Store) -> Any:
+            self.write_file("project", architect={"model": {"effort": "high"}})
+            return original(store)
+
+        with mock.patch.object(config_cmd, "_locked", late):
+            code, _out, err = run_cli("config", "set", "architect.provider", "agy", "--note", NOTE)
+        self.assertEqual(code, 2, err)
+        self.assertIn("effort", err)
+        self.assertEqual((self.files()[0], self.log()), (before, []))
+
+    def test_a_linked_project_file_is_refused(self):
         self.write_file("global", gates={"level": "B"})
         there = os.path.join(self.tmp, "there.yaml")
         config_mod.write_config_file(there, {"version": 2}, "project")
-        missing = os.path.join(self.tmp, "missing.yaml")
+        inside = self.write("conf/orchestra.yaml", "version: 2\n")
+        head = self.write(".git/HEAD", "ref: refs/heads/main\n")
+        missing = [os.path.join(self.tmp, "missing.yaml"), os.path.join(self.project, ".git", "missing")]
         change = ("review.max_findings", "4", "--scope", "project", "--note", NOTE)
-        for target in (there, missing, self.global_path):
+        for target in (there, self.global_path, inside, head, *missing):
             with self.subTest(target=target):
                 self.symlink(target, self.project_path)
-                self.assertIn("is a link out of the repository", self.refused(*change))
+                self.assertIn("is a link, so it is not written", self.refused(*change))
                 os.unlink(self.project_path)
-        self.assertFalse(os.path.exists(missing))
-        self.assertEqual(config_mod.read_config_file(there), {"version": 2})
+        self.assertEqual([path for path in missing if os.path.exists(path)], [])
+        self.assertEqual(read_file(head), "ref: refs/heads/main\n")
+        for path in (there, inside):
+            self.assertEqual(config_mod.read_config_file(path), {"version": 2})
 
-    def test_a_project_file_linked_inside_the_repository_works(self):
-        real = self.write("conf/orchestra.yaml", "version: 2\n")
-        self.symlink(real, self.project_path)
-        self.set_("review.max_findings", "4", "--scope", "project")
-        self.assertTrue(os.path.islink(self.project_path))
-        self.assertEqual(config_mod.read_config_file(real), {"version": 2, "review": {"max_findings": 4}})
+    def test_a_project_file_below_a_link_out_of_the_repository_is_refused(self):
+        outside, link = os.path.join(self.tmp, "outside"), os.path.join(self.project, "sub")
+        os.makedirs(outside)
+        try:
+            make_dir_link(link, outside)
+        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
+            self.skipTest("cannot make a link here: %s" % exc)
+        self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
+        path = os.path.join(link, os.path.basename(self.project_path))
+        config_mod.write_config_file(path, {"version": 2}, "project")
+        loaded = config_mod.LoadedConfig({}, None, path, False)
+        with self.assertRaisesRegex(config_cmd._Refused, "out of the repository"):
+            config_cmd._target(self.project, loaded, "project")
 
     def test_a_linked_workspace_is_refused_in_a_project_file(self):
         outside, link = os.path.join(self.tmp, "outside"), os.path.join(self.project, "out")
@@ -669,9 +715,31 @@ class TestSet(ConfigCase):
         self.set_("review.max_findings", "4")
         self.refused("architect.provider", "agy", "--note", NOTE)
 
+    def test_a_project_problem_the_write_rewords_counts_as_its_own(self):
+        self.write_file("global", architect={"provider": "claude"})
+        self.write_file("project", architect={"model": {"effort": "bogus"}})
+        self.set_("gates.level", "B")
+        err = self.refused("architect.provider", "codex", "--note", NOTE)
+        self.assertIn("(with this repository's project file, .dev-orchestra.yaml)", err)
+
+    def test_the_old_value_is_found_under_an_old_name(self):
+        iterations = ({"max_iterations": 3}, '{"max_iterations": 4}')
+        rows: Any = (
+            ({"review": {"max_review_iterations": 3}}, "review.code", *iterations),
+            ({"optimization": {"level": "quality"}}, "review.max_findings", "quality", "4"),
+            ({"progress": {"interval_seconds": 60}}, "progress.wait_seconds", 60, "90"),
+            ({"progress": {"updates": False}}, "progress.wait_seconds", False, "90"),
+        )
+        for written, key, old, value in rows:
+            with self.subTest(written=written):
+                self.write_file("global", **written)
+                self.assertEqual(self.set_(key, value)["old"], old)
+                self.assertEqual(self.log()[-1]["old"], old)
+
     def test_a_new_name_replaces_the_old_one(self):
         self.write_file("global", review={"max_review_iterations": 3})
-        self.set_("review.code.max_iterations", "4")
+        found = self.set_("review.code.max_iterations", "4")
+        self.assertEqual((found["old"], found["new"]), (3, 4))
         self.assertEqual(
             config_mod.read_config_file(self.global_path),
             {"version": 2, "review": {"code": {"max_iterations": 4}}},
@@ -804,6 +872,23 @@ class TestSet(ConfigCase):
         self.set_("gates.level", "B")
         self.refused("review.max_findings", "lots", "--note", NOTE)
         self.set_("review.max_findings", "4")
+
+    def test_a_bad_value_of_a_seat_is_not_replaced_by_another(self):
+        seat = {"id": "mine", "provider": "claude", "role": "docs", "model": {"family": 3}}
+        self.write_file(
+            "global",
+            architect={"provider": "agy", "options": {"skip_permissions": "yes"}},
+            reviewers=[seat],
+            reviewers_extra=[dict(seat, id="more")],
+        )
+        self.set_("gates.level", "B")
+        for key, value in (
+            ("architect.options.skip_permissions", "maybe"),
+            ("reviewers[0].model.family", "4"),
+            ("reviewers_extra[0].model.family", "4"),
+        ):
+            with self.subTest(key=key):
+                self.assertIn("must be", self.refused(key, value, "--note", NOTE))
 
     def test_set_keeps_comments_unless_told(self):
         change = ("gates.level", "B")

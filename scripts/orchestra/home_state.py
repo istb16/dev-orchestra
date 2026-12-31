@@ -25,10 +25,11 @@ is the one owner of that state (T2 plan, section 4a):
 
 all under ``repos/<repo_id>/``, where ``repo_id`` is derived from git's
 common directory, so the main tree and every linked worktree of one
-repository share a store. Beside ``repos/``, ``config-locks/`` holds the lock
-of each configuration file ``config set`` is changing. A home that lies inside the workspace, a writable
-root or the main tree is refused, by the check the clearance records use
-(``verified.record_outside``): a role could write it there.
+repository share a store. Beside ``repos/``, ``config-set.lock`` is the one
+lock every ``config set`` holds, whichever file it changes. A home that lies
+inside the workspace, a writable root or the main tree is refused, by the
+check the clearance records use (``verified.record_outside``): a role could
+write it there.
 
 A workflow is run under one home. Native Windows and WSL are two homes, and
 a workflow started under one has no digest under the other, which
@@ -467,16 +468,14 @@ def gate_problem(store: Store, workflow: str, name: str, value: Any) -> str:
 # --------------------------------------------------------------------------- settings
 
 
-def config_lock_path(store: Store, path: str) -> str:
-    """What ``config set`` locks (``ws.file_lock`` adds ``.lock``) while it changes the file at ``path``.
+def config_lock_path(store: Store) -> str:
+    """What every ``config set`` locks (``ws.owned_lock`` adds ``.lock``), whichever file it changes.
 
-    In the home and not under ``repos/<repo_id>``: every repository shares the
-    global file, and a lock beside a project file would be in its tree. Named
-    by the file links lead to, so each way to write one file has one lock.
+    One lock for both files, as a write of one is checked with the other. In
+    the home and not under ``repos/<repo_id>``: every repository shares the
+    global file.
     """
-    key = os.path.normcase(os.path.realpath(path))
-    name = hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
-    return os.path.join(store.home, "config-locks", name)
+    return os.path.join(store.home, "config-set")
 
 
 def record_config_change(store: Store, entry: Dict[str, Any]) -> None:

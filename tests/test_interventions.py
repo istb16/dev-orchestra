@@ -417,6 +417,12 @@ class TestWhatConcludeWrites(InterventionsCase):
         with open(self.workspace.chain_path, encoding="utf-8") as handle:
             self.assertNotIn(TOKEN, handle.read())
 
+    def test_an_arg_named_by_the_word_before_it_is_redacted(self):
+        self.seed("test", 0)
+        self.run_command("triage", 0, ids=["--api-key", "hunter2secret"])
+        self.assertEqual(self.found()[0]["detail"]["args"]["ids"], ["--api-key", "[redacted]"])
+        self.assertNotIn("hunter2secret", json.dumps(self.next()))
+
 
 class TestTheLockBusy(InterventionsCase):
     def test_observe_raises_and_writes_nothing(self):

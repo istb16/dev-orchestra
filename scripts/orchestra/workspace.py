@@ -64,7 +64,7 @@ def redact_value(value: Any, name: str = "") -> Any:
     :func:`redact` knows some secrets only by the name in front of them, so a
     list or a mapping is masked here, before it is formatted into a message.
     """
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {redact(str(key)): redact_value(item, str(key)) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         before = [name, *(item if isinstance(item, str) and item.startswith("-") else name for item in value)]
