@@ -237,9 +237,7 @@ class TestTheSeats(V2Case):
             {
                 "architect": "architect",
                 "questioner": "architect",
-                "fix_checker": "orchestrator",
-                "judge_cast": "orchestrator",
-                "approver": "orchestrator",
+                "fix_checker": "roles.fix_checker",
                 "implementer": "implementer",
                 "fixer": "review_fixer",
             },
@@ -247,17 +245,8 @@ class TestTheSeats(V2Case):
         ids = [seat.reviewer_id for seat in view.of("code_reviewer")]
         self.assertEqual(ids, [reviewer["id"] for reviewer in loaded.reviewers()])
         self.assertEqual([seat.reviewer_id for seat in view.of("sweep_reviewer")], ids)
-        self.assertEqual(view.of("judge_risk"), [])
-        self.assertEqual(view.of("judge_units"), [])
-
-    def test_the_judges_follow_their_blocks(self):
-        spec = {"provider": "mock", "model": {"family": "m", "version": "latest"}}
-        self.write_global({"version": 2, "risk_judge": spec, "units_judge": spec})
-        view = config_v2.seats(self.load())
-        self.assertEqual(view.of("judge_risk")[0].source, "risk_judge")
-        units = view.of("judge_units")[0]
-        self.assertEqual((units.source, units.strict), ("units_judge", True))
-        self.assertEqual(view.problems, ())
+        self.assertEqual(view.of("judge_cast"), [], "a judge nobody named derives from no other seat")
+        self.assertEqual(view.of("approver"), [])
 
     def test_roles_takes_a_role_whole(self):
         self.write_global(
@@ -414,26 +403,7 @@ class TestTheReadOnlyPolicy(V2Case):
         line = [warning for warning in warnings if warning.startswith("role code_reviewer: ")]
         self.assertEqual(len(line), 1)
         self.assertIn("read-only is NOT enforced by agy", line[0])
-        self.assertFalse(line[0].endswith(config_policy.STRICT_SEAT_SUFFIX))
         self.assertEqual(config_v2.seats(loaded).problems, ())
-
-    def test_judge_units_refuses_a_warned_provider_strictly(self):
-        self.write_global({"version": 2, "roles": {"judge_units": {"provider": "agy"}}})
-        loaded = self.load()
-        self.assertIn("roles.judge_units", config_mod.STRICT_READ_ONLY_BLOCKS)
-        warnings = config_policy.read_only_enforcement_warnings(loaded.data)
-        self.assertTrue(
-            any(
-                w.startswith("role judge_units: ") and w.endswith(config_policy.STRICT_SEAT_SUFFIX)
-                for w in warnings
-            )
-        )
-        problems = config_v2.seats(loaded).problems
-        self.assertEqual(len(problems), 1)
-        self.assertTrue(
-            problems[0].startswith("judge_units (roles.judge_units): read-only is NOT enforced by agy")
-        )
-        self.assertTrue(problems[0].endswith(config_policy.STRICT_SEAT_SUFFIX))
 
     def test_writing_roles_are_no_read_only_seats(self):
         self.write_global(

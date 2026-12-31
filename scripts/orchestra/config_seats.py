@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
 from . import roles as roles_mod
-from .config_common import READ_ONLY_BLOCKS, ROLES_KEY
+from .config_common import READ_ONLY_ROLES, ROLES_KEY
 from .config_keys import get_path
 from .config_reviewers import DESIGN_PANEL, ReviewerOrigin
 
@@ -119,6 +119,6 @@ def v2_role_seats(data: Dict[str, Any]) -> List[SeatRun]:
 def read_only_seats(
     data: Dict[str, Any], design_origins: Optional[Sequence[ReviewerOrigin]] = None
 ) -> List[SeatRun]:
-    """The read-only roles, the judges, every reviewer
-    (``reviewer_seats``), then each reading role under ``roles:`` (``v2_role``)."""
-    return role_seats(data, READ_ONLY_BLOCKS) + reviewer_seats(data, design_origins) + v2_role_seats(data)
+    """The read-only roles, every reviewer (``reviewer_seats``), then each
+    reading role under ``roles:`` (``v2_role``)."""
+    return role_seats(data, READ_ONLY_ROLES) + reviewer_seats(data, design_origins) + v2_role_seats(data)

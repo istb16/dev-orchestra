@@ -412,7 +412,7 @@ def run_round(
     scope, callers_scope = _callers_scope(ctx, meta, left, delivery, handed)
     reviewers, skipped = panel(cast, meta)
     iteration, lineage = round_info
-    max_findings = opt_mod.findings_cap(loaded.optimization_settings(), settings)
+    max_findings = opt_mod.findings_cap(settings)
     timeout = config_mod.review_timeout(loaded).seconds
     blocks, notes = instructions.for_panel(loaded, reviewers, design=False)
     for line in notes:

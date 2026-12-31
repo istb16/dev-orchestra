@@ -264,6 +264,24 @@ authors can find it.
   approves every plan whose review was skipped, at every `gates.level`, and
   `status`, the approval and `accept` name the setting and its file. The
   default and `quality` now say `true`; `auto` is read as `true`.
+- **2.0 refuses a configuration that is not valid, and says what has no effect**
+  (#470). `start` exits 2 and lists every problem of both files. `start` and
+  `doctor` warn of an unknown key, an old name, `review.design.enabled: auto`
+  and a project file that loosens a gate. `effort: null` now clears an
+  inherited effort. A project file wins whichever way it names a role, by its
+  own block or under `roles:`; one file that names a role both ways is
+  refused, and so is a `max_iterations` of 0.
+- **2.0 drops the settings that did nothing** (#470): a reviewer's `when`,
+  `high_risk_model` and `relevance`; `model_tiers`; `optimization.auto_tier`,
+  `low_risk_max_files`, `low_risk_max_lines`, `skip_unneeded_roles`,
+  `narrow_re_reviews` and `risk_judge`; `design.resume`;
+  `review.start_before_tests`; `workspace.stale_notice_days`; the `risk_judge`
+  and `units_judge` blocks with their budgets and deadlines; and
+  `instructions.orchestrator`. A file that still sets one loads, with a warning.
+- **2.0 moves four settings** (#470): `orchestrator`, which only seated the
+  fix checker, is `roles.fix_checker`; `optimization.level` is
+  `review.max_findings`; `progress.interval_seconds` and `progress.updates` are
+  `progress.wait_seconds`. The old names are still read, with a warning.
 
 ### Fixed
 

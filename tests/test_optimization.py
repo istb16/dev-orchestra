@@ -330,9 +330,12 @@ class TestChoosingWhoStays(unittest.TestCase):
 
 
 class TestTheFindingsCap(unittest.TestCase):
-    def test_each_level_asks_for_a_different_number(self):
-        for level in opt.LEVELS:
-            self.assertEqual(decide(level=level).max_findings, opt.MAX_FINDINGS_BY_LEVEL[level])
+    def test_the_cap_is_the_setting_or_its_default(self):
+        self.assertEqual(config_mod.default_config()["review"]["max_findings"], 6)
+        for value, cap in ((3, 3), (0, 0), (None, 6), ("3", 6), (-1, 6)):
+            with self.subTest(value=value):
+                self.assertEqual(opt.findings_cap({"max_findings": value}), cap)
+        self.assertEqual(opt.findings_cap({}), 6)
 
     def test_an_explicit_cap_overrides_the_level(self):
         self.assertEqual(decide(level="aggressive", max_findings=9).max_findings, 9)
@@ -340,9 +343,6 @@ class TestTheFindingsCap(unittest.TestCase):
     def test_an_explicit_zero_is_honoured_as_no_cap(self):
         """`0` is a decision, not a missing value, and must not read as one."""
         self.assertEqual(decide(level="quality", max_findings=0).max_findings, 0)
-
-    def test_an_escalated_change_gets_the_quality_cap(self):
-        self.assertEqual(decide(paths=["auth.py"], level="aggressive").max_findings, 10)
 
 
 # --------------------------------------------------------------------------- conditional reviewers
@@ -925,16 +925,6 @@ class TestConfiguration(IsolatedCase):
         data = config_mod.default_config()
         data["optimization"].update(section)
         return config_mod.validate(data)
-
-    def test_the_default_level_is_balanced(self):
-        self.assertEqual(config_mod.default_config()["optimization"]["level"], "balanced")
-
-    def test_every_level_is_accepted(self):
-        for level in opt.LEVELS:
-            self.assertEqual(self.check({"level": level}), [], level)
-
-    def test_an_unknown_level_is_rejected(self):
-        self.assertTrue(any("optimization.level" in p for p in self.check({"level": "cheap"})))
 
     def test_high_risk_paths_must_be_a_list_of_strings(self):
         self.assertTrue(any("high_risk_paths" in p for p in self.check({"high_risk_paths": "*auth*"})))

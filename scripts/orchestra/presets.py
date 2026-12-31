@@ -3,7 +3,7 @@
 A preset is one choice on the spend axis -- ``quality``, ``standard``,
 ``fast`` -- expressed as values of keys that already exist: the four roles,
 the code and design reviewer panels, ``review.design.enabled``,
-``review.whole_change_recheck`` and ``optimization.level`` (``GOVERNED``).
+``review.whole_change_recheck`` and ``review.max_findings`` (``GOVERNED``).
 The global file stores only ``preset: <name>``; the values are worked out at
 load time against what is on PATH, so a machine without Codex
 never carries a Codex reviewer that fails every round.
@@ -18,7 +18,7 @@ says ``verified`` or ``partial``. ``which()`` is the whole of the detection:
 a PATH lookup, no subprocess, so it is cheap enough for every ``load()``.
 
 Codex gets ``sol`` everywhere, at the effort the preset gives the work
-(#506): its light one for the test and docs reviewers and the orchestrator,
+(#506): its light one for the test and docs reviewers and the fix checker,
 its heavy one for the rest. On Claude only the roles a preset's
 ``claude_effort`` covers get one, and no other provider does. Codex's adapter
 takes ``sol`` on any machine -- it runs as ``recommended-coding`` where the
@@ -27,7 +27,7 @@ subprocess to be valid. agy gets ``default`` for the same reason, and a user
 adapter the family it declares.
 
 Write roles and read-only seats are fitted from different pools. agy cannot
-be held to reading, so it takes the orchestrator, the architect and the
+be held to reading, so it takes the fix checker, the architect and the
 reviewer seats last of all: only when neither Claude, Codex nor an eligible
 user adapter is on PATH, and warned wherever a global-file agy seat is.
 
@@ -55,6 +55,7 @@ from collections.abc import Mapping
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import config as config_mod
+from .optimization import MAX_FINDINGS_BY_LEVEL
 
 CLAUDE = "claude"
 CODEX = "codex"
@@ -73,7 +74,13 @@ _OFFLINE_FAMILY = {CODEX: "sol", AGY: "default"}
 #: The review roles and the roles Codex takes at a preset's light effort;
 #: every other one is heavy.
 _LIGHT_REVIEW_ROLES = ("test", "docs")
-_LIGHT_ROLES = ("orchestrator",)
+_LIGHT_ROLES = (config_mod.FIX_CHECKER_KEY,)
+
+#: The roles a preset seats, each by its key.
+FITTED_ROLES = (config_mod.FIX_CHECKER_KEY, *config_mod.KNOWN_ROLES)
+
+#: The roles of ``FITTED_ROLES`` that only read.
+_READ_ONLY = (config_mod.FIX_CHECKER_KEY, *config_mod.READ_ONLY_ROLES)
 
 #: The family a cheap seat takes on each provider that has one named offline.
 _CHEAP_FAMILY = {CLAUDE: "sonnet"}
@@ -98,15 +105,12 @@ _SECOND_VENDOR = "it is a second vendor's opinion and nothing installed stands i
 #: The keys a preset sets. ``config setup --preset`` and the wizard's preset
 #: path replace these in an existing file and keep everything else.
 GOVERNED = (
-    "orchestrator",
-    "architect",
-    "implementer",
-    "review_fixer",
+    *FITTED_ROLES,
     "reviewers",
     "review.design.enabled",
     "review.design.reviewers",
     "review.whole_change_recheck",
-    "optimization.level",
+    "review.max_findings",
 )
 
 #: The preset in force when the global file names none.
@@ -142,20 +146,20 @@ class CodexEffort(NamedTuple):
 
 
 class Preset(NamedTuple):
-    #: role -> Claude model family.
+    #: key of ``FITTED_ROLES`` -> Claude model family.
     roles: Dict[str, str]
     #: The reviewer seats, dealt in this order.
     seats: Tuple[Seat, ...]
     #: ``review.design.enabled``, or None to leave it unset.
     design_review: Optional[bool]
-    #: ``optimization.level``, or None to leave it unset.
-    level: Optional[str]
+    #: ``review.max_findings``.
+    max_findings: int
     codex_effort: CodexEffort
     #: The design reviewer seats, fitted as the code seats are.
     design_seats: Tuple[Seat, ...] = ()
     #: ``review.whole_change_recheck``, or None to leave it unset.
     whole_change_recheck: Optional[bool] = None
-    #: The ``model.effort`` of the Claude roles but the orchestrator, or None to leave it unset.
+    #: The ``model.effort`` of the Claude roles but the fix checker, or None to leave it unset.
     claude_effort: Optional[str] = None
 
 
@@ -201,7 +205,7 @@ def _standard() -> Preset:
         if reviewer["provider"] == CODEX and reviewer["role"] == "general"
     )
     return Preset(
-        {role: defaults[role]["model"]["family"] for role in config_mod.KNOWN_ROLES},
+        {role: config_mod.get_path(defaults, role)["model"]["family"] for role in FITTED_ROLES},
         (
             Seat("general", "opus", _ALWAYS),
             Seat("general", "sonnet", _ALWAYS),
@@ -209,7 +213,7 @@ def _standard() -> Preset:
             Seat("test", "sonnet", _ALWAYS, cheap=True, held=True),
         ),
         None,
-        None,
+        MAX_FINDINGS_BY_LEVEL["balanced"],
         CodexEffort(heavy=heavy, light="medium"),
         _STANDARD_DESIGN,
     )
@@ -217,7 +221,7 @@ def _standard() -> Preset:
 
 PRESETS: Dict[str, Preset] = {
     "quality": Preset(
-        {"orchestrator": "opus", "architect": "opus", "implementer": "opus", "review_fixer": "opus"},
+        dict.fromkeys(FITTED_ROLES, "opus"),
         (
             Seat("general", "opus", _ALWAYS, vendor=CLAUDE),
             Seat("general", "opus", _ALWAYS, vendor=CODEX),
@@ -227,7 +231,7 @@ PRESETS: Dict[str, Preset] = {
             Seat("test", "opus", _ALWAYS, held=True, vendor=CLAUDE),
         ),
         True,
-        "quality",
+        MAX_FINDINGS_BY_LEVEL["quality"],
         CodexEffort(heavy="high", light="medium"),
         (
             Seat("general", "sonnet", _ALWAYS, high_risk_family="opus", vendor=CLAUDE),
@@ -241,14 +245,14 @@ PRESETS: Dict[str, Preset] = {
     ),
     "standard": _standard(),
     "fast": Preset(
-        {"orchestrator": "sonnet", "architect": "opus", "implementer": "sonnet", "review_fixer": "sonnet"},
+        {**dict.fromkeys(FITTED_ROLES, "sonnet"), "architect": "opus"},
         (
             Seat("general", "opus", _ALWAYS),
             Seat("security", "sonnet", _HIGH_RISK),
             Seat("test", "sonnet", _ALWAYS, held=True, vendor=CODEX),
         ),
         False,
-        "aggressive",
+        MAX_FINDINGS_BY_LEVEL["aggressive"],
         CodexEffort(heavy="medium", light="low"),
         (Seat("general", "sonnet", _ALWAYS, vendor=CLAUDE),),
         whole_change_recheck=False,
@@ -411,10 +415,11 @@ def with_preset(layer: Optional[Dict[str, Any]], name: str) -> Dict[str, Any]:
 
     A preset sets a role's ``provider`` and ``model`` and nothing else, so only
     those go: a role that still holds ``options`` stays set, and ``compose``
-    notes that it was not fitted.
+    notes that it was not fitted. The fix checker's 1.x block and the old
+    keys of a governed one go the same way, since they would still be read.
     """
     rest = copy.deepcopy(layer or {})
-    for role in config_mod.KNOWN_ROLES:
+    for role in (config_mod.OLD_FIX_CHECKER, *config_mod.KNOWN_ROLES):
         spec = rest.get(role)
         if not isinstance(spec, dict):
             rest.pop(role, None)
@@ -423,7 +428,8 @@ def with_preset(layer: Optional[Dict[str, Any]], name: str) -> Dict[str, Any]:
         spec.pop("model", None)
         if not spec:
             rest.pop(role)
-    for dotted in GOVERNED:
+    old = [old for old, new in config_mod.MOVED_KEYS if new in GOVERNED]
+    for dotted in (*GOVERNED, *old):
         if dotted not in config_mod.KNOWN_ROLES:
             config_mod.pop_path(rest, dotted)
     version = rest.pop("version", config_mod.CONFIG_VERSION)
@@ -524,8 +530,8 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
     notes: List[str] = []
     subjects: List[str] = []
 
-    for role in config_mod.KNOWN_ROLES:
-        read_only = role in config_mod.READ_ONLY_ROLES
+    for role in FITTED_ROLES:
+        read_only = role in _READ_ONLY
         order = SEAT_PROVIDERS if read_only else FITTED_PROVIDERS
         role_provider = seat_pool[0] if read_only else pool[0]
         family = _family(role_provider, preset.roles[role], families)
@@ -536,7 +542,7 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
             effort = preset.claude_effort
         if effort:
             model["effort"] = effort
-        values[role] = {"provider": role_provider, "model": model}
+        config_mod.set_path(values, role, {"provider": role_provider, "model": model})
         if role_provider != order[0]:
             # The CLIs preferred to the one it went to, which are what is missing:
             # all of them for a provider from a later tier.
@@ -579,12 +585,12 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
         notes.extend(design_notes)
         subjects.extend([config_mod.DESIGN_PANEL.reviewers] * len(design_notes))
         design["reviewers"] = design_panel
+    review: Dict[str, Any] = {"max_findings": preset.max_findings}
     if design:
-        values["review"] = {"design": design}
+        review["design"] = design
     if preset.whole_change_recheck is not None:
-        values.setdefault("review", {})["whole_change_recheck"] = preset.whole_change_recheck
-    if preset.level is not None:
-        values["optimization"] = {"level": preset.level}
+        review["whole_change_recheck"] = preset.whole_change_recheck
+    values["review"] = review
     return Fit(values, notes, subjects)
 
 

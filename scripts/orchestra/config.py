@@ -27,26 +27,16 @@ from .config_common import (  # noqa: F401 - re-exported
     ASK_QUESTIONS_MODES,
     BUILTIN_ROLES,
     CONFIG_VERSION,
+    FIX_CHECKER_KEY,
     KNOWN_ROLES,
-    PROGRESS_INTERVAL_MAX,
-    PROGRESS_INTERVAL_MIN,
+    PROGRESS_WAIT_MAX,
+    PROGRESS_WAIT_MIN,
     PROMPTED_ROLES,
-    READ_ONLY_BLOCKS,
     READ_ONLY_ROLES,
-    RISK_JUDGE_LATER,
-    RISK_JUDGE_MODES,
-    RISK_JUDGE_ROLE,
-    RISK_JUDGE_TIMEOUT,
-    ROLE_BLOCKS,
-    ROLE_TIMEOUT_DEFAULTS,
     ROLES_KEY,
     ROLES_VERSION,
     ROUND_REQUIRED_MODES,
     RUN_TIMEOUT_DEFAULTS,
-    STRICT_READ_ONLY_BLOCKS,
-    STRICT_V2_ROLES,
-    UNITS_JUDGE_ROLE,
-    UNITS_JUDGE_TIMEOUT,
     WRITE_ROLES,
     WRITE_RUN_IDLE_TIMEOUT_SECONDS,
     WRITE_VERSION,
@@ -68,7 +58,6 @@ from .config_common import (  # noqa: F401 - re-exported
     language_settings_of,
     normalise_language_tag,
     progress_settings_of,
-    progress_updates_mode,
     stamp_version,
     test_command_problem,
     tests_settings_of,
@@ -79,20 +68,26 @@ from .config_common import (  # noqa: F401 - re-exported
     workspace_dir_origin,
 )
 from .config_keys import (  # noqa: F401 - re-exported
+    MOVED_KEYS,
+    OLD_FIX_CHECKER,
     REMOVED_KEYS,
     RENAMED_KEYS,
     ROLE_SPELLINGS,
+    FixCheckerOptions,
     coerce_scalar,
     current_name,
     drop_old_names,
+    fix_checker_options,
     get_parts,
     get_path,
     names_role,
     normalised,
+    normalised_layers,
     pop_path,
     removed_in,
     renamed_in,
     set_path,
+    sets_fix_checker,
     split_path,
     with_current_names,
 )
@@ -276,7 +271,7 @@ def _null_replaces(path: Sequence[Any]) -> bool:
 
 def _is_role_entry(path: Tuple[Any, ...]) -> bool:
     """Whether ``path`` is a 1.x role block or a ``roles.<name>`` entry."""
-    return (len(path) == 1 and path[0] in ROLE_BLOCKS) or (len(path) == 2 and path[0] == ROLES_KEY)
+    return (len(path) == 1 and path[0] in KNOWN_ROLES) or (len(path) == 2 and path[0] == ROLES_KEY)
 
 
 def _without_stale_effort(
@@ -319,14 +314,25 @@ def deep_merge(base: Any, override: Any, _path: Tuple[str, ...] = ()) -> Any:
     return copy.deepcopy(override)
 
 
-def _with_project(base: Dict[str, Any], project_layer: Dict[str, Any]) -> Dict[str, Any]:
-    """``project_layer`` merged onto ``base``; its spelling of a role displaces the global file's.
+def _with_files(
+    base: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any]
+) -> Dict[str, Any]:
+    """The two files, ``normalised_layers``, merged onto ``base``: the project's over the global one.
 
+    A file's fix checker that names a provider replaces ``base``'s whole, so
+    it takes no model chosen for another provider.
+
+    The project's spelling of a role displaces the global file's.
     ``roles.<role>`` is read before the 1.x block, so a project's
     ``architect:`` would lose to a global ``roles.architect``. That entry is
     dropped instead, whole: what it says was not written for the block.
     """
-    data = deep_merge(base, project_layer)
+    if any(
+        get_path(layer, FIX_CHECKER_KEY + ".provider") is not None for layer in (global_layer, project_layer)
+    ):
+        base = copy.deepcopy(base)
+        pop_path(base, FIX_CHECKER_KEY)
+    data = deep_merge(deep_merge(base, global_layer), project_layer)
     for block, role in ROLE_SPELLINGS:
         named = "%s.%s" % (ROLES_KEY, role)
         if names_role(project_layer, block) and not names_role(project_layer, named):
@@ -517,13 +523,17 @@ class LoadedConfig:
         start: Optional[str] = None,
         global_written: Optional[Dict[str, Any]] = None,
         project_written: Optional[Dict[str, Any]] = None,
+        fix_checker_options: Optional[FixCheckerOptions] = None,
     ) -> None:
         self.data = data
         self.global_path = global_path
         self.project_path = project_path
         self.used_defaults = used_defaults
-        #: Each file before merging, ``normalised`` (old names moved, removed
-        #: keys left out) -- kept to say where a merged value came from.
+        #: The options the fix checker's 1.x block gives it, with each one's
+        #: file: ``roles.fix_checker`` cannot hold them, so ``data`` does not.
+        self.fix_checker_options = fix_checker_options or FixCheckerOptions({}, {})
+        #: Each file before merging, ``normalised_layers`` (old names moved,
+        #: removed keys left out) -- kept to say where a merged value came from.
         self.global_layer = global_layer or {}
         self.project_layer = project_layer or {}
         #: Each file as it was written: what its version is checked on, and
@@ -687,10 +697,6 @@ class LoadedConfig:
         """``review.whole_change_recheck``."""
         return self._review_flag("whole_change_recheck")
 
-    def start_before_tests(self) -> bool:
-        """``review.start_before_tests``."""
-        return self._review_flag("start_before_tests")
-
     def design_review_settings(self) -> Dict[str, Any]:
         """The ``review.design`` block, with anything absent filled in.
 
@@ -841,30 +847,6 @@ class LoadedConfig:
         """``gates.level`` (``A``, ``B`` or ``C``), never the project's."""
         return gate_level_of(self.global_layer)
 
-    def risk_judge_mode(self) -> str:
-        """``optimization.risk_judge``: ``rules`` or ``record``.
-
-        Null, and anything ``validate`` would refuse, reads as ``rules``:
-        commands load unvalidated, and a value nobody can use must not start a
-        run of the judge.
-        """
-        optimization = self.data.get("optimization")
-        value = optimization.get("risk_judge") if isinstance(optimization, dict) else None
-        return value if value in RISK_JUDGE_MODES else "rules"
-
-    def risk_judge_spec(self) -> Optional[Dict[str, Any]]:
-        """The top-level ``risk_judge`` role block, or None when none is configured."""
-        spec = self.data.get(RISK_JUDGE_ROLE)
-        return spec if isinstance(spec, dict) else None
-
-    def units_judge_spec(self) -> Optional[Dict[str, Any]]:
-        """The top-level ``units_judge`` role block, or None when none is configured.
-
-        The block alone turns the judge on: there is no mode to read.
-        """
-        spec = self.data.get(UNITS_JUDGE_ROLE)
-        return spec if isinstance(spec, dict) else None
-
     def workspace_dir(self, root: Optional[str] = None) -> str:
         """The workspace container in ``root``, by default the commands' own (``root``)."""
         root = self.root if root is None else root
@@ -939,9 +921,9 @@ def run_timeout(loaded: LoadedConfig, role: str) -> RunTimeout:
     A value ``validate`` would refuse reads as the default: ``config show``
     loads unvalidated, and must not report a deadline no run would get. A
     null in a file merges to the default, and reads as one. ``role`` is any
-    of ``ROLE_BLOCKS``, the judges included.
+    of ``KNOWN_ROLES``.
     """
-    return _timeout_at(loaded, ["run", "timeout_seconds", role], ROLE_TIMEOUT_DEFAULTS[role])
+    return _timeout_at(loaded, ["run", "timeout_seconds", role], RUN_TIMEOUT_DEFAULTS[role])
 
 
 def review_timeout(loaded: LoadedConfig) -> RunTimeout:
@@ -994,9 +976,12 @@ def _timeout_at(loaded: LoadedConfig, key: List[str], fallback: int) -> RunTimeo
 
 
 def referenced_providers(data: Dict[str, Any]) -> List[str]:
-    """Every provider name a configuration refers to: roles, judges and both reviewer panels."""
+    """Every provider name a configuration refers to: roles, in either spelling, and both reviewer panels."""
     names = set()
-    specs: List[Any] = [data.get(role) for role in ROLE_BLOCKS]
+    specs: List[Any] = [data.get(role) for role in KNOWN_ROLES]
+    named = data.get(ROLES_KEY)
+    if isinstance(named, dict):
+        specs.extend(named.values())
     for key in (CODE_PANEL.reviewers, DESIGN_PANEL.reviewers):
         reviewers = get_path(data, key)
         if isinstance(reviewers, list):
@@ -1082,11 +1067,20 @@ def compose(
     # lazy: presets; see the note at the top of this module
     from . import presets
 
+    # Asked of the files as written: a block of options alone counts, and it is
+    # gone once they are normalised.
+    checker_set_by = next(
+        (
+            label
+            for label, layer in (("the project file", project_layer), ("the global file", global_layer))
+            if sets_fix_checker(layer)
+        ),
+        None,
+    )
     # Every effective configuration is built here, so from this point on a
-    # renamed key is read under its new name and a removed one not at all
-    # (config_keys.RENAMED_KEYS, REMOVED_KEYS).
-    global_layer = normalised(global_layer)
-    project_layer = normalised(project_layer)
+    # moved key is read under its new name and a removed one not at all
+    # (config_keys.RENAMED_KEYS, MOVED_KEYS, REMOVED_KEYS).
+    global_layer, project_layer = normalised_layers(global_layer, project_layer)
     if around is not None:
         around = normalised(around)
     named = global_layer.get("preset")
@@ -1121,12 +1115,17 @@ def compose(
         pop_path(values, DESIGN_PANEL.reviewers)
     defaults = default_config()
     unfitted: List[str] = []
-    for role in KNOWN_ROLES:
-        where = next((label for label, layer in layers if mentions(layer, role)), None)
-        if where is None or role not in values:
+    for role in (FIX_CHECKER_KEY, *KNOWN_ROLES):
+        if role == FIX_CHECKER_KEY:
+            where = checker_set_by
+        else:
+            where = next((label for label, layer in layers if mentions(layer, role)), None)
+        fitted = get_path(values, role)
+        if where is None or fitted is None:
             continue
         unfitted.append(role)
-        if values.pop(role) != defaults[role]:
+        pop_path(values, role)
+        if fitted != get_path(defaults, role):
             fit.notes.append("%s is set by %s and was not fitted" % (role, where))
             fit.subjects.append("")
     dropped = set(unfitted)
@@ -1143,7 +1142,7 @@ def compose(
     # Without what only the global file may set: a project file can come with
     # the branch under review (``config_trust``).
     project_overlay = vetted_project_layer(project_layer)
-    data = _with_project(deep_merge(deep_merge(defaults, values), global_layer), project_overlay)
+    data = _with_files(deep_merge(defaults, values), global_layer, project_overlay)
     # Each file's extras join the panel it inherits, so every reader of
     # ``reviewers`` sees them; ``origins`` keeps whose each one is.
     reviewers, origins, folded = fold_extras(data.get("reviewers"), global_layer, project_layer)
@@ -1180,7 +1179,7 @@ def compose_loaded(
     are taken as written, and kept both ways.
     """
     data, fit, preset, source = compose(global_layer, project_layer, installed)
-    global_read, project_read = normalised(global_layer), normalised(project_layer)
+    global_read, project_read = normalised_layers(global_layer, project_layer)
     return LoadedConfig(
         data,
         global_path,
@@ -1191,13 +1190,14 @@ def compose_loaded(
         preset=preset,
         preset_source=source,
         preset_notes=fit.notes,
-        files_data=_with_project(deep_merge(default_config(), global_read), project_read),
+        files_data=_with_files(default_config(), global_read, project_read),
         reviewer_origins=fit.origins,
         design_reviewer_origins=fit.design_origins,
         installed=installed,
         start=start,
         global_written=copy.deepcopy(global_layer),
         project_written=copy.deepcopy(project_layer),
+        fix_checker_options=fix_checker_options(global_layer, project_layer),
     )
 
 

@@ -323,7 +323,8 @@ class TestLoosened(_Case):
                 "review.design.max_iterations",
                 "lowers it to 1 from 2",
             ),
-            ("optimization:\n  level: aggressive\n", "optimization.level", "to aggressive from balanced"),
+            # The old key, compared under the one it moved to.
+            ("optimization:\n  level: aggressive\n", "review.max_findings", "at most 4 findings, not 6"),
         ]
         for text, key, detail in cases:
             with self.subTest(key=key, text=text):
@@ -382,7 +383,7 @@ class TestLoosened(_Case):
         self.assertEqual(self.notices(), [])
 
     def test_a_findings_cap_left_to_the_level_or_equal_to_it_is_not_reported(self):
-        """`max_findings: null` is the level's cap, which is the baseline's too."""
+        """`max_findings: null` is the cap below it, which is the baseline's too."""
         for text in ("review:\n  max_findings: null\n", "review:\n  max_findings: 6\n"):
             with self.subTest(text=text):
                 self.write_project(text)

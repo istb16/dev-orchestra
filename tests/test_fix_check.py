@@ -13,7 +13,7 @@ import os
 import re
 import types
 import unittest
-from typing import Any, Dict, Iterator, List, Optional, Sequence
+from typing import Any, ClassVar, Dict, Iterator, List, Optional, Sequence
 from unittest import mock
 
 from helpers import TEST_WORKFLOW, mock_writing, run_cli
@@ -213,6 +213,38 @@ class View(CheckCase):
             for text in ("Failing input", "Wrong result", *asked.values()):
                 with self.subTest(role=role, text=text):
                     self.assertIn(text, prompt)
+
+
+class OldBlock(CheckCase):
+    """The fix checker seated by the 1.x ``orchestrator`` block of the global file."""
+
+    OPTIONS: ClassVar[Dict[str, Any]] = {"args": ["--add-dir", "../docs"]}
+
+    def configure(
+        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
+    ) -> None:
+        old = {"provider": "mock", "options": self.OPTIONS}
+        super().configure(roles, (*drop, "fix_checker"), orchestrator=old, **blocks)
+
+    def test_orchestrator_options_reach_the_provider(self):
+        self.accepted()
+        self.retries(5)
+        given: List[Any] = []
+        real_run = MockProvider.run
+
+        def run(provider: Any, prompt: str, *args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("role") == "fix_checker":
+                given.append(kwargs.get("options"))
+            return real_run(provider, prompt, *args, **kwargs)
+
+        # The mock takes no raw argument of a reading run; Claude, say, takes this one.
+        allowed = mock.patch.object(MockProvider, "refused_read_only_args", return_value=[])
+        with allowed, mock.patch.object(MockProvider, "run", run):
+            code, out, err = self.fix()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(given, [self.OPTIONS])
+        (line,) = self.checks()
+        self.assertEqual(line["command"][-2:], self.OPTIONS["args"])
 
 
 class AppliedDiff(CheckCase):

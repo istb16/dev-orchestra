@@ -15,6 +15,7 @@ from helpers import IsolatedCase
 from orchestra import config as config_mod
 from orchestra import config_policy as policy_mod
 from orchestra import presets
+from orchestra.config import get_path
 from orchestra.providers import get_provider, unenforced_warning
 
 UNENFORCED = "read-only is NOT enforced by agy"
@@ -102,8 +103,8 @@ PROJECT_ARGS = (
     "arguments only from the global config or from --extra"
 )
 SEAT_WALK_REFUSALS = [
-    ("orchestrator", PROJECT_ARGS % "orchestrator"),
     ("reviewers[1]", PROJECT_ARGS % "reviewer r-args"),
+    ("roles.fix_checker", PROJECT_ARGS % "role fix_checker"),
     (
         "reviewers[2]",
         "reviewer r-agy: the reviewers list comes from the project config (.dev-orchestra.yaml) and "
@@ -131,7 +132,6 @@ class TestSeatWalks(_GateCase):
         self.assertEqual(
             [tuple(entry)[:7] for entry in policy_mod.read_only_raw_args(loaded)],
             [
-                ("orchestrator", "orchestrator", "", "mock", ["--add-dir", "o"], "project", "project"),
                 ("architect", "architect", "", "agy", [], "default", "global"),
                 (
                     "reviewers[1]",
@@ -143,13 +143,22 @@ class TestSeatWalks(_GateCase):
                     "project",
                 ),
                 ("reviewers[2]", "reviewer r-agy", "r-agy", "agy", [], "default", "project"),
+                (
+                    "roles.fix_checker",
+                    "role fix_checker",
+                    "",
+                    "mock",
+                    ["--add-dir", "o"],
+                    "project",
+                    "project",
+                ),
             ],
         )
         refusals = policy_mod.project_raw_arg_refusals(loaded)
         self.assertEqual(list(refusals.items()), SEAT_WALK_REFUSALS)
         self.assertEqual(
             list(policy_mod.project_provider_refusals(loaded)),
-            ["orchestrator", "reviewers[1]", "reviewers[2]"],
+            ["reviewers[1]", "reviewers[2]", "roles.fix_checker"],
         )
         self.assertEqual(list(policy_mod.reviewer_raw_arg_refusals(loaded)), ["r-args", "r-agy"])
         self.assertEqual(
@@ -166,7 +175,7 @@ class TestSeatWalks(_GateCase):
         )
 
     def test_a_broken_role_in_scratch_data_is_skipped(self):
-        data = {"orchestrator": 3, "architect": {"provider": "agy"}}
+        data = {"roles": {"fix_checker": 3}, "architect": {"provider": "agy"}}
         unenforced, _ = self.unenforced()
         self.assertEqual(
             policy_mod._enforcement_warned_seats(data), [("architect", "", "architect: " + unenforced)]
@@ -232,45 +241,11 @@ class TestProjectWriteRefusals(_GateCase):
         self.assertEqual(policy_mod.project_write_refusals(config_mod.load(self.project)), {})
 
 
-class TestStrictUnitsJudgeSeat(_GateCase):
-    """A warned provider is refused for the units judge, and only warned for the risk judge."""
-
-    JUDGES = "risk_judge:\n" + AGY_ROLE + "units_judge:\n" + AGY_ROLE
-
-    def setUp(self):
-        super().setUp()
-        self.write_global(self.JUDGES)
-        report = get_provider("agy").read_only_enforcement()
-        self.unenforced = unenforced_warning("agy", report)
-
-    def test_the_gate_refuses_the_units_judge_and_warns_the_risk_judge(self):
-        loaded = config_mod.load(self.project)
-        provider = get_provider("agy")
-        refusals, warning = policy_mod.read_only_enforcement_gate(loaded, "units_judge", provider, "agy")
-        self.assertEqual(
-            [(r.reason, r.from_project) for r in refusals],
-            [(self.unenforced + policy_mod.STRICT_SEAT_SUFFIX, False)],
-        )
-        self.assertEqual(warning, "")
-        refusals, warning = policy_mod.read_only_enforcement_gate(loaded, "risk_judge", provider, "agy")
-        self.assertEqual(refusals, [])
-        self.assertEqual(warning, self.unenforced)
-
-    def test_the_suffix_is_carried_for_the_units_judge_only(self):
-        lines = policy_mod.read_only_enforcement_warnings(config_mod.load(self.project).data)
-        strict = [line for line in lines if line.endswith(policy_mod.STRICT_SEAT_SUFFIX)]
-        self.assertEqual(len(strict), 1, lines)
-        self.assertIn("units", strict[0].lower())
-        self.assertTrue(
-            any("risk" in line.lower() and line.endswith(self.unenforced) for line in lines), lines
-        )
-
-
 class TestTheFitOnAgyAlone(_GateCase):
     """No file at all: the read-only seats are fitted to agy, and warned
     wherever a global-file agy seat is."""
 
-    FITTED = ("orchestrator", "architect", "reviewer agy-general")
+    FITTED = ("role fix_checker", "architect", "reviewer agy-general")
 
     def test_every_fitted_seat_is_warned(self):
         loaded = config_mod.load(self.project)
@@ -279,15 +254,15 @@ class TestTheFitOnAgyAlone(_GateCase):
             self.assertTrue([w for w in warnings if w.startswith("%s: %s" % (seat, UNENFORCED))], warnings)
         self.assertEqual(list(policy_mod.reviewer_enforcement_warnings(loaded.data)), ["agy-general"])
 
-    def test_a_project_role_on_agy_is_still_refused_beside_the_fitted_orchestrator(self):
+    def test_a_project_role_on_agy_is_still_refused_beside_the_fitted_fix_checker(self):
         self.write_project("architect:\n" + AGY_ROLE)
         loaded = config_mod.load(self.project)
-        self.assertEqual(loaded.data["orchestrator"]["provider"], "agy")
+        self.assertEqual(loaded.data["roles"]["fix_checker"]["provider"], "agy")
         refusals = policy_mod.project_raw_arg_refusals(loaded)
         self.assertEqual(list(refusals), ["architect"])
         self.assertIn("architect: provider agy is set in the project config", refusals["architect"])
         warnings = policy_mod.read_only_enforcement_warnings(loaded.data, list(refusals))
-        self.assertTrue([w for w in warnings if w.startswith("orchestrator: %s" % UNENFORCED)], warnings)
+        self.assertTrue([w for w in warnings if w.startswith("role fix_checker: %s" % UNENFORCED)], warnings)
         self.assertFalse([w for w in warnings if w.startswith("architect:")], warnings)
 
 
@@ -305,16 +280,16 @@ AGY_PANELS = {
 
 class TestPresetsWithAgy(unittest.TestCase):
     def providers_of(self, fit):
-        roles = {role: fit.values[role]["provider"] for role in config_mod.KNOWN_ROLES}
+        roles = {role: get_path(fit.values, role)["provider"] for role in presets.FITTED_ROLES}
         return roles, {reviewer["provider"] for reviewer in fit.values["reviewers"]}
 
     def test_agy_alone_takes_every_role_and_seat(self):
         for name in presets.NAMES:
             with self.subTest(preset=name):
                 fit = presets.expand(name, ["agy"])
-                for role in config_mod.KNOWN_ROLES:
+                for role in presets.FITTED_ROLES:
                     expected = {"provider": "agy", "model": {"family": "default", "version": "latest"}}
-                    self.assertEqual(fit.values[role], expected)
+                    self.assertEqual(get_path(fit.values, role), expected)
                 panel = [(r["id"], r["role"]) for r in fit.values["reviewers"]]
                 self.assertEqual(panel, AGY_PANELS[name])
                 self.assertEqual({r["provider"] for r in fit.values["reviewers"]}, {"agy"})
@@ -324,9 +299,9 @@ class TestPresetsWithAgy(unittest.TestCase):
         for name in presets.NAMES:
             with self.subTest(preset=name):
                 fit = presets.expand(name, ["agy"])
-                for role in config_mod.KNOWN_ROLES:
+                for role in presets.FITTED_ROLES:
                     note = "claude, codex not found on PATH: %s went to agy (default)" % role
-                    if role in config_mod.READ_ONLY_ROLES:
+                    if role not in config_mod.WRITE_ROLES:
                         note += ROLE_OPT_OUT % role
                     self.assertIn(note, fit.notes)
                 for subject, word, opt_out in (

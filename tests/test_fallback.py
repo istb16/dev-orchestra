@@ -556,7 +556,7 @@ class MockSequences(FallbackReviewCase):
 
     def reminder(self) -> str:
         loaded = config_mod.load(self.project)
-        cap = opt_mod.findings_cap(loaded.optimization_settings(), loaded.review_settings())
+        cap = opt_mod.findings_cap(loaded.review_settings())
         return fallback_mod.reminder(review.render_limits(cap))
 
     def prompts(self) -> List[str]:

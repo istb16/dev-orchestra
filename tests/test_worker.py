@@ -300,7 +300,7 @@ class TestRefusals(WorkerCase):
             seen.append(kwargs.get("role"))
             return result()
 
-        for role, mode in (("architect", "plan"), ("code_reviewer", "review"), ("judge_risk", "review")):
+        for role, mode in (("architect", "plan"), ("code_reviewer", "review"), ("judge_cast", "review")):
             with self.subTest(role=role):
                 seen.clear()
                 code, record = self.run_with(self.with_role(role, mode), run)

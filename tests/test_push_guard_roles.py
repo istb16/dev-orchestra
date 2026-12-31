@@ -561,7 +561,7 @@ class TestThePlatform(IsolatedCase):
 class TestRunGuards(RoleCase):
     def test_a_fresh_session_role_may_not_resume(self):
         result = MockProvider().run(
-            "prompt", base.MODE_REVIEW, self.project, role="judge_risk", resume_session=SESSION
+            "prompt", base.MODE_REVIEW, self.project, role="judge_cast", resume_session=SESSION
         )
         self.assert_refused(result, "fresh session")
         resumed = MockProvider().run(

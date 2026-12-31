@@ -42,7 +42,7 @@ class TestDefaults(IsolatedCase):
         loaded = config_mod.load(self.project)
         self.assertFalse(loaded.exists)
         self.assertTrue(loaded.used_defaults)
-        self.assertEqual(loaded.role("orchestrator")["model"]["family"], "sonnet")
+        self.assertEqual(loaded.data["roles"]["fix_checker"]["model"]["family"], "sonnet")
         self.assertEqual(loaded.role("architect")["model"]["family"], "opus")
         self.assertEqual(loaded.role("implementer")["model"]["family"], "opus")
         self.assertEqual(loaded.role("review_fixer")["model"]["family"], "opus")
@@ -57,7 +57,7 @@ class TestDefaults(IsolatedCase):
             for installed in ([], ["claude"], ["codex"], ["claude", "codex"]):
                 values = presets.expand(name, installed).values
                 text += str(values)
-                specs = [values[role] for role in config_mod.KNOWN_ROLES]
+                specs = [config_mod.get_path(values, role) for role in presets.FITTED_ROLES]
                 specs.extend(values["reviewers"])
                 for spec in specs:
                     self.assertNotIn("id", spec["model"], (name, installed))
@@ -70,7 +70,8 @@ class TestDefaults(IsolatedCase):
 
     def test_only_the_default_codex_seat_sets_an_effort(self):
         data = config_mod.default_config()
-        specs = [data[role] for role in config_mod.KNOWN_ROLES] + data["reviewers"]
+        seats = [config_mod.get_path(data, role) for role in presets_mod.FITTED_ROLES]
+        specs = seats + data["reviewers"]
         efforts = [(spec["provider"], spec["model"]["effort"]) for spec in specs if "effort" in spec["model"]]
         self.assertEqual(efforts, [("codex", "high")])
 
@@ -192,7 +193,7 @@ class TestDefaults(IsolatedCase):
 
     def test_an_explicit_null_budget_means_the_default_not_no_limit(self):
         """`null` means "use the default" here because that is what it means
-        on `review.max_findings` next door. What it must not mean is "no
+        on every setting next door. What it must not mean is "no
         limit": that reading is for a config written before the setting
         existed, and a file naming the key is not one."""
         self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  context:\n    max_chars: null\n")
@@ -322,7 +323,7 @@ class TestLayering(IsolatedCase):
     def test_empty_config_file_is_tolerated(self):
         self.write(".dev-orchestra.yaml", "")
         loaded = config_mod.load(self.project)
-        self.assertEqual(loaded.role("orchestrator")["provider"], "claude")
+        self.assertEqual(loaded.role("architect")["provider"], "claude")
 
 
 class TestReadOnlyRawArgs(IsolatedCase):
@@ -344,7 +345,7 @@ class TestReadOnlyRawArgs(IsolatedCase):
         self.write_global('architect:\n  options:\n    args: ["--add-dir", "g"]\n')
         self.write_project('orchestrator:\n  options:\n    args: ["--add-dir", "p"]\n')
         loaded = config_mod.load(self.project)
-        self.assertEqual(loaded.layer_of("orchestrator.options.args"), "project")
+        self.assertEqual(loaded.fix_checker_options.layers, {"args": "project"})
         self.assertEqual(loaded.layer_of("architect.options.args"), "global")
         self.assertEqual(loaded.layer_of("implementer.options.args"), "default")
 
@@ -394,7 +395,9 @@ class TestReadOnlyRawArgs(IsolatedCase):
         self.write_project('orchestrator:\n  options:\n    args: ["--add-dir", "x"]\n')
         warnings = policy_mod.read_only_arg_warnings(config_mod.load(self.project))
         self.assertEqual(len(warnings), 3, warnings)
-        self.assertTrue(warnings[0].startswith("orchestrator: options.args is set in the project config"))
+        self.assertTrue(
+            warnings[0].startswith("role fix_checker: options.args is set in the project config"), warnings
+        )
         expected = "architect: read-only run: '--permission-mode' (token 1 of 2 in options.args)"
         self.assertIn(expected, warnings[1])
         self.assertNotIn("acceptEdits", " ".join(warnings))
@@ -417,8 +420,8 @@ class TestReadOnlyRawArgs(IsolatedCase):
         self.assertEqual(
             warnings,
             [
-                "orchestrator: options.args is set in the project config (.dev-orchestra.yaml); read-only "
-                "roles take raw arguments only from the global config or from --extra",
+                "role fix_checker: options.args is set in the project config (.dev-orchestra.yaml); "
+                "read-only roles take raw arguments only from the global config or from --extra",
                 "implementer: options.permission_mode / options.tools / options.args is set in the project "
                 "config (.dev-orchestra.yaml); on claude the permission bypass and raw arguments are taken "
                 "only from the global config or from --extra",
@@ -1111,7 +1114,6 @@ class TestValidateOrder(IsolatedCase):
             "max_question_rounds": 0,
         }
         data["optimization"] = {
-            "level": "x",
             "high_risk_paths": "x",
             "extra_high_risk_paths": ["", 3],
         }
@@ -1136,7 +1138,6 @@ class TestValidateOrder(IsolatedCase):
                 config_trust.APPROVAL_REMOVED,
                 "design.ask_questions: must be true, false, auto or grill, or null",
                 "design.max_question_rounds: must be a positive integer or null",
-                "optimization.level: must be one of aggressive, balanced, quality, or null",
                 "optimization.high_risk_paths: must be a list of glob patterns or null (use [] for none)",
                 "optimization.extra_high_risk_paths[0]: must be a non-empty string (got '')",
                 "optimization.extra_high_risk_paths[1]: must be a non-empty string (got 3)",
@@ -1312,8 +1313,7 @@ class TestValueRules(IsolatedCase):
         ("review.re_review_severities", "high"),
         ("review.context.surrounding", True),
         ("workspace.dir", ""),
-        ("optimization.level", "fastest"),
-        ("progress.interval_seconds", 1),
+        ("progress.wait_seconds", 1),
         ("progress.quiet_notice_seconds", -1),
         ("language.reply", 3),
     )
@@ -1660,7 +1660,7 @@ class TestLanguage(IsolatedCase):
 
 
 class TestProgress(IsolatedCase):
-    """``progress.updates``, ``interval_seconds`` and ``quiet_notice_seconds`` (#330)."""
+    """``progress.wait_seconds`` and ``quiet_notice_seconds`` (#330), and the old keys as read."""
 
     def problems(self, progress):
         data = config_mod.default_config()
@@ -1670,28 +1670,9 @@ class TestProgress(IsolatedCase):
     def test_the_defaults_are_todays_behaviour(self):
         self.assertEqual(
             config_mod.default_config()["progress"],
-            {"updates": "auto", "interval_seconds": 180, "wait_seconds": None, "quiet_notice_seconds": 600},
+            {"wait_seconds": 180, "quiet_notice_seconds": 600},
         )
-        self.assertEqual(
-            config_mod.load(self.project).progress_settings(), config_mod.Progress("auto", 180, 600, 180)
-        )
-
-    def test_updates_takes_true_false_or_auto(self):
-        for value in (True, False, "auto", "AUTO", " Auto", None):
-            self.assertEqual(self.problems({"updates": value}), [], value)
-        for value in ("yes", "on", "true", 1, 0, "", ["auto"]):
-            self.assertEqual(
-                self.problems({"updates": value}),
-                ["progress.updates: must be true, false or auto, or null"],
-                value,
-            )
-
-    def test_the_interval_is_bounded(self):
-        for value in (30, 180, 3600, None):
-            self.assertEqual(self.problems({"interval_seconds": value}), [], value)
-        problem = "progress.interval_seconds: must be an integer from 30 to 3600 or null"
-        for value in (29, 3601, 0, -1, True, "180", 180.0):
-            self.assertEqual(self.problems({"interval_seconds": value}), [problem], value)
+        self.assertEqual(config_mod.load(self.project).progress_settings(), config_mod.Progress(600, 180))
 
     def test_the_quiet_notice_is_zero_or_a_number_of_seconds(self):
         for value in (0, 1, 600, 10**9, None):
@@ -1709,23 +1690,6 @@ class TestProgress(IsolatedCase):
             self.assertEqual(self.problems(value), ["progress: must be a mapping"], value)
         self.assertEqual(self.problems(None), [])
 
-    def test_the_updates_mode(self):
-        cases = [
-            (True, "on"),
-            (False, "off"),
-            ("auto", "auto"),
-            ("AUTO", "auto"),
-            (None, "auto"),
-            # Anything validate refuses is the default, not its truth value.
-            ("yes", "auto"),
-            ("false", "auto"),
-            (1, "auto"),
-            (0, "auto"),
-        ]
-        for value, mode in cases:
-            with self.subTest(value=value):
-                self.assertEqual(config_mod.progress_updates_mode(value), mode)
-
     def test_the_reader_falls_back_to_the_defaults(self):
         for text in (
             "progress:\n",
@@ -1737,35 +1701,27 @@ class TestProgress(IsolatedCase):
             self.write(".dev-orchestra.yaml", "version: 1\n" + text)
             loaded = config_mod.load(self.project, validate_result=False)
             with self.subTest(text=text):
-                self.assertEqual(loaded.progress_settings(), config_mod.Progress("auto", 180, 600, 180))
+                self.assertEqual(loaded.progress_settings(), config_mod.Progress(600, 180))
         self.write(
             ".dev-orchestra.yaml",
             "version: 1\nprogress:\n  updates: false\n  interval_seconds: 30\n  quiet_notice_seconds: 0\n",
         )
-        self.assertEqual(
-            config_mod.load(self.project).progress_settings(), config_mod.Progress("off", 30, 0, 540)
-        )
+        self.assertEqual(config_mod.load(self.project).progress_settings(), config_mod.Progress(0, 540))
         self.write(
             ".dev-orchestra.yaml", "version: 1\nprogress:\n  updates: true\n  interval_seconds: 3600\n"
         )
-        self.assertEqual(
-            config_mod.load(self.project).progress_settings(), config_mod.Progress("on", 3600, 600, 570)
-        )
+        self.assertEqual(config_mod.load(self.project).progress_settings(), config_mod.Progress(600, 570))
 
     def test_a_project_block_merges_over_the_global_one(self):
         global_path = config_mod.global_config_path()
         os.makedirs(os.path.dirname(global_path), exist_ok=True)
-        config_mod.write_config_file(
-            global_path, {"version": 1, "progress": {"interval_seconds": 60}}, "global"
-        )
+        config_mod.write_config_file(global_path, {"version": 1, "progress": {"wait_seconds": 60}}, "global")
         self.write(".dev-orchestra.yaml", "version: 1\nprogress:\n  quiet_notice_seconds: 30\n")
         self.assertEqual(
             config_mod.read_config_file(os.path.join(self.project, ".dev-orchestra.yaml"))["progress"],
             {"quiet_notice_seconds": 30},
         )
-        self.assertEqual(
-            config_mod.load(self.project).progress_settings(), config_mod.Progress("auto", 60, 30, 60)
-        )
+        self.assertEqual(config_mod.load(self.project).progress_settings(), config_mod.Progress(30, 60))
 
 
 class TestImplementationSettings(IsolatedCase):
@@ -1845,10 +1801,7 @@ class TestRunTimeout(IsolatedCase):
         for value in (0, -1, True, 1.5, "900", None):
             with self.subTest(value=value):
                 self.assertEqual(self.problems({"timeout_seconds": {"architect": value}}), [message])
-        unknown = (
-            "run.timeout_seconds.reviewer: unknown role "
-            "(known: orchestrator, architect, implementer, review_fixer, risk_judge, units_judge)"
-        )
+        unknown = "run.timeout_seconds.reviewer: unknown role (known: architect, implementer, review_fixer)"
         self.assertEqual(self.problems({"timeout_seconds": {"reviewer": 900}}), [unknown])
         self.assertEqual(self.problems(3), ["run: must be a mapping"])
         for timeouts in (900, None):
@@ -1878,132 +1831,19 @@ class TestRunTimeout(IsolatedCase):
         self.assertFalse(any("not fitted" in note for note in loaded.preset_notes), loaded.preset_notes)
 
 
-class TestRiskJudgeConfig(IsolatedCase):
-    """``optimization.risk_judge`` and the top-level ``risk_judge`` role (#403)."""
-
-    ROLE: ClassVar[Dict[str, Any]] = {"provider": "claude", "model": {"family": "haiku", "version": "latest"}}
-
-    def problems(self, mode=None, role=None):
-        data = config_mod.default_config()
-        data["optimization"]["risk_judge"] = mode
-        if role is not None:
-            data["risk_judge"] = role
-        return config_mod.validate(data)
-
-    def test_defaults_add_no_role_and_read_rules(self):
-        data = config_mod.default_config()
-        self.assertEqual(data["optimization"]["risk_judge"], "rules")
-        self.assertNotIn("risk_judge", data)
-        self.assertNotIn("risk_judge", config_mod.KNOWN_ROLES)
-        loaded = config_mod.load(self.project)
-        self.assertEqual(loaded.risk_judge_mode(), "rules")
-        self.assertIsNone(loaded.risk_judge_spec())
-        self.assertEqual(config_mod.run_timeout(loaded, "risk_judge"), (180, "default"))
-
-    def test_risk_judge_mode_values(self):
-        for mode in ("rules", None):
-            with self.subTest(mode=mode):
-                self.assertEqual(self.problems(mode), [])
-        self.assertEqual(self.problems("record", self.ROLE), [])
-        for mode in ("ai-escalate", "ai"):
-            with self.subTest(mode=mode):
-                self.assertEqual(
-                    self.problems(mode, self.ROLE),
-                    [
-                        "optimization.risk_judge: %s is not available yet (stage 1 accepts rules, record)"
-                        % mode
-                    ],
-                )
-        [line] = self.problems(False)
-        self.assertIn("write `rules`", line)
-        [line] = self.problems("Record", self.ROLE)
-        self.assertIn("must be one of rules, record, or null", line)
-        self.assertNotIn("write `rules`", line)
-
-    def test_an_unquoted_off_is_refused_with_the_hint(self):
-        self.write(".dev-orchestra.yaml", "version: 1\noptimization:\n  risk_judge: off\n")
-        loaded = config_mod.load(self.project, validate_result=False)
-        self.assertEqual(loaded.risk_judge_mode(), "rules")
-        problems = config_mod.validate_loaded(loaded)
-        self.assertTrue(any("write `rules`" in p for p in problems), problems)
-
-    def test_record_without_role_is_a_problem(self):
-        self.assertEqual(
-            self.problems("record"),
-            [
-                "optimization.risk_judge: record needs a risk_judge role "
-                "(set risk_judge.provider and risk_judge.model)"
-            ],
-        )
-
-    def test_the_role_is_checked_as_a_role(self):
-        self.assertEqual(self.problems("rules", self.ROLE), [])
-        problems = self.problems("record", {"model": self.ROLE["model"]})
-        self.assertIn("risk_judge: provider is required", problems)
-        self.assertEqual(
-            self.problems("record", "claude"), ["risk_judge: must be a mapping with provider and model"]
-        )
-
-    def test_the_role_and_its_timeout_are_known_keys(self):
-        layer = {
-            "risk_judge": dict(self.ROLE, options={"effort": "low"}),
-            "run": {"timeout_seconds": {"risk_judge": 60}},
-            "optimization": {"risk_judge": "record"},
-            "budgets": {"risk_judge": 2},
-        }
-        self.assertEqual(config_validation.unknown_keys(layer), [])
-
-    def test_mode_and_spec_read_from_the_files(self):
-        self.write(
-            ".dev-orchestra.yaml",
-            "version: 1\noptimization:\n  risk_judge: record\n"
-            "risk_judge:\n  provider: claude\n  model:\n    family: haiku\n    version: latest\n"
-            "run:\n  timeout_seconds:\n    risk_judge: 90\n",
-        )
-        loaded = config_mod.load(self.project)
-        self.assertEqual(loaded.risk_judge_mode(), "record")
-        self.assertEqual((loaded.risk_judge_spec() or {}).get("provider"), "claude")
-        self.assertEqual(config_mod.run_timeout(loaded, "risk_judge"), (90, "project"))
-
-    def test_run_timeout_accepts_risk_judge(self):
-        data = config_mod.default_config()
-        data["run"]["timeout_seconds"]["risk_judge"] = 60
-        self.assertEqual(config_mod.validate(data), [])
-        data["run"]["timeout_seconds"]["risk_judge"] = 0
-        self.assertEqual(
-            config_mod.validate(data), ["run.timeout_seconds.risk_judge: must be a positive integer"]
-        )
-
-    def test_risk_judge_role_is_a_read_only_seat(self):
-        self.write(
-            ".dev-orchestra.yaml",
-            "version: 1\nrisk_judge:\n  provider: claude\n  model:\n    family: haiku\n    version: latest\n"
-            '  options:\n    args: ["--add-dir", "x"]\n',
-        )
-        loaded = config_mod.load(self.project)
-        labels = [seat.label for seat in config_mod.read_only_seats(loaded.data)]
-        self.assertIn("risk_judge", labels)
-        self.assertEqual(list(policy_mod.project_raw_arg_refusals(loaded)), ["risk_judge"])
+class TestTheJudge(IsolatedCase):
+    """``roles.judge_cast``: the one judge a file may seat, and its budget."""
 
     def test_a_provider_only_the_judge_uses_is_referenced(self):
-        data = {"risk_judge": {"provider": "judge-cli", "model": {"family": "small"}}}
+        data = {"roles": {"judge_cast": {"provider": "judge-cli", "model": {"family": "small"}}}}
         self.assertEqual(config_mod.referenced_providers(data), ["judge-cli"])
 
-    def test_role_blocks_are_the_run_roles_then_the_judge(self):
-        self.assertEqual(config_mod.ROLE_BLOCKS, (*config_mod.KNOWN_ROLES, "risk_judge", "units_judge"))
-        self.assertEqual(sorted(config_mod.ROLE_TIMEOUT_DEFAULTS), sorted(config_mod.ROLE_BLOCKS))
-        # The default configuration's deadlines stay the run roles' alone.
-        self.assertNotIn("risk_judge", config_mod.default_config()["run"]["timeout_seconds"])
-
     def test_ledger_budget_is_shown_only_once_used(self):
-        from orchestra import ledger as ledger_mod
-
-        self.assertEqual(ledger_mod.DEFAULT_BUDGETS["risk_judge"], 4)
-        self.assertIn("risk_judge", ledger_mod.BUDGETED_STAGES)
+        self.assertIn("cast_judge", ledger_mod.BUDGETED_STAGES)
         book = ledger_mod.Ledger(self.cli_workspace(), dict(ledger_mod.DEFAULT_BUDGETS))
-        self.assertNotIn("risk_judge", book.summary()["budgets"])
-        book.consume("risk_judge")
-        self.assertEqual(book.summary()["budgets"]["risk_judge"], {"used": 1, "limit": 4, "remaining": 3})
+        self.assertNotIn("cast_judge", book.summary()["budgets"])
+        book.consume("cast_judge")
+        self.assertEqual(book.summary()["budgets"]["cast_judge"], {"used": 1, "limit": 8, "remaining": 7})
 
 
 class TestPruneLayer(IsolatedCase):
@@ -2086,76 +1926,6 @@ class TestPaths(IsolatedCase):
         data = config_mod.default_config()
         config_mod.write_config_file(path, data)
         self.assertEqual(config_mod.read_config_file(path), data)
-
-
-UNITS_JUDGE_YAML = "units_judge:\n  provider: claude\n  model:\n    family: haiku\n    version: latest\n"
-
-
-class TestUnitsJudgeConfig(IsolatedCase):
-    """Moved from test_units_judge_config.py, which left with 1.x (#461)."""
-
-    ROLE: ClassVar[Dict[str, Any]] = {"provider": "claude", "model": {"family": "haiku", "version": "latest"}}
-
-    def problems(self, role: Any) -> list:
-        data = config_mod.default_config()
-        data["units_judge"] = role
-        return config_mod.validate(data)
-
-    def test_valid_block_validates(self):
-        self.assertEqual(self.problems(self.ROLE), [])
-        self.write(".dev-orchestra.yaml", "version: 1\n" + UNITS_JUDGE_YAML)
-        loaded = config_mod.load(self.project)
-        self.assertEqual((loaded.units_judge_spec() or {}).get("provider"), "claude")
-        layer = {
-            "units_judge": dict(self.ROLE, options={"effort": "low"}),
-            "run": {"timeout_seconds": {"units_judge": 60}},
-            "budgets": {"units_judge": 2},
-        }
-        self.assertEqual(config_validation.unknown_keys(layer), [])
-        self.assertIn("units_judge", config_mod.READ_ONLY_BLOCKS)
-        self.assertIn("units_judge", [seat.label for seat in config_mod.read_only_seats(loaded.data)])
-
-    def test_bad_provider_refused(self):
-        problems = self.problems({"provider": "no-such-cli", "model": self.ROLE["model"]})
-        unknown = "units_judge: unknown provider 'no-such-cli'"
-        self.assertTrue(any(p.startswith(unknown) for p in problems), problems)
-        self.assertIn("units_judge: provider is required", self.problems({"model": self.ROLE["model"]}))
-        self.assertEqual(self.problems("claude"), ["units_judge: must be a mapping with provider and model"])
-
-    def test_units_judge_rejects_mode(self):
-        self.assertEqual(
-            self.problems(dict(self.ROLE, mode="record")),
-            ["units_judge.mode: not supported; the role block alone turns the judge on"],
-        )
-
-    def test_unused_budget_hidden(self):
-        self.assertIn("units_judge", ledger_mod.BUDGETED_STAGES)
-        book = ledger_mod.Ledger(self.cli_workspace(), dict(ledger_mod.DEFAULT_BUDGETS))
-        self.assertNotIn("units_judge", book.summary()["budgets"])
-        book.consume("units_judge")
-        self.assertEqual(book.summary()["budgets"]["units_judge"], {"used": 1, "limit": 4, "remaining": 3})
-
-    def test_units_judge_defaults_budget4_timeout300(self):
-        self.assertEqual(ledger_mod.DEFAULT_BUDGETS["units_judge"], 4)
-        loaded = config_mod.load(self.project)
-        self.assertEqual(config_mod.run_timeout(loaded, "units_judge"), (300, "default"))
-        self.assertEqual(config_mod.UNITS_JUDGE_TIMEOUT, 300)
-        # The default configuration's deadlines stay the run roles' alone.
-        self.assertNotIn("units_judge", config_mod.default_config()["run"]["timeout_seconds"])
-        self.write(
-            ".dev-orchestra.yaml",
-            "version: 1\n" + UNITS_JUDGE_YAML + "run:\n  timeout_seconds:\n    units_judge: 90\n",
-        )
-        loaded = config_mod.load(self.project)
-        self.assertEqual(config_mod.run_timeout(loaded, "units_judge"), (90, "project"))
-        data = config_mod.default_config()
-        data["run"]["timeout_seconds"]["units_judge"] = 0
-        refused = ["run.timeout_seconds.units_judge: must be a positive integer"]
-        self.assertEqual(config_mod.validate(data), refused)
-
-    def test_a_provider_only_the_judge_uses_is_referenced(self):
-        data = {"units_judge": {"provider": "judge-cli", "model": {"family": "small"}}}
-        self.assertEqual(config_mod.referenced_providers(data), ["judge-cli"])
 
 
 class TestTheWizardsBase(IsolatedCase):
@@ -2446,7 +2216,7 @@ class TestPresetLayering(IsolatedCase):
                 "claude-test",
             ],
         )
-        self.assertEqual(loaded.optimization_settings()["level"], "quality")
+        self.assertEqual(loaded.review_settings()["max_findings"], 10)
         self.assertIs(loaded.design_review_settings()["enabled"], True)
         self.assertEqual(loaded.design_panel_source, "fit")
 
@@ -2481,7 +2251,7 @@ class TestPresetLayering(IsolatedCase):
         self.write_global({"version": 1, "preset": "fast", "review": {"parallel": False}})
         loaded = config_mod.load(self.project)
         self.assertIs(loaded.review_settings()["parallel"], False)
-        self.assertEqual(loaded.optimization_settings()["level"], "aggressive")
+        self.assertEqual(loaded.review_settings()["max_findings"], 4)
 
     def test_a_listed_panel_replaces_the_fit_and_its_notes(self):
         self.fake_clis(claude=True)
@@ -2512,7 +2282,7 @@ class TestPresetLayering(IsolatedCase):
         self.assertIn("preset: only the global file can name a preset for now", str(caught.exception))
         loaded = config_mod.load(self.project, validate_result=False)
         self.assertEqual(loaded.preset, "fast")
-        self.assertEqual(loaded.optimization_settings()["level"], "aggressive")
+        self.assertEqual(loaded.review_settings()["max_findings"], 4)
 
     def test_standard_is_implicit_with_no_file(self):
         self.fake_clis(claude=True)
@@ -2544,7 +2314,7 @@ class TestPresetLayering(IsolatedCase):
                 self.assertEqual(implementer["provider"], "claude")
                 family = role_layer.get("model", {}).get("family", "opus")
                 self.assertEqual(implementer["model"]["family"], family)
-                self.assertEqual(loaded.role("orchestrator")["provider"], "codex")
+                self.assertEqual(loaded.data["roles"]["fix_checker"]["provider"], "codex")
                 notes = loaded.preset_notes
                 self.assertIn("implementer is set by the global file and was not fitted", notes)
                 self.assertFalse(any("implementer went to" in note for note in notes))

@@ -71,8 +71,8 @@ from .workspace import is_int, redact
 LEVELS = ("aggressive", "balanced", "quality")
 DEFAULT_LEVEL = "balanced"
 
-#: What each level asks a reviewer for. ``review.max_findings`` set to an
-#: explicit number overrides this; left unset, the level decides.
+#: What each level asked a reviewer for: the ``review.max_findings`` a file's old
+#: ``optimization.level`` stands for (``config_keys``), and each preset's own.
 MAX_FINDINGS_BY_LEVEL = {"aggressive": 4, "balanced": 6, "quality": 10}
 
 #: Below both of these, and touching nothing high-risk, a change is small
@@ -1110,7 +1110,7 @@ def decide(
     else:
         gate = GATE_ALLOW if level == "quality" else GATE_WARN
 
-    max_findings = findings_cap(settings, review_settings, level)
+    max_findings = findings_cap(review_settings)
 
     files = len(paths) if reviewed_files is None else max(int(reviewed_files), 0)
     conditional: List[Dict[str, Any]] = []
@@ -1341,19 +1341,14 @@ def _judge_entries(entries: Sequence[Tuple[str, bool]], *, scanned: bool, empty:
     return PlanFiles(shaped, code, "")
 
 
-def findings_cap(
-    settings: Dict[str, Any], review_settings: Dict[str, Any], level: Optional[str] = None
-) -> int:
-    """How many findings a reviewer is asked for.
+def findings_cap(review_settings: Dict[str, Any]) -> int:
+    """How many findings a reviewer is asked for: ``review.max_findings``, else its default.
 
     Apart from ``decide`` because a review with no diff to measure -- the
     design review -- still needs the cap, and must not have to fabricate a
-    size and a test result to get one. ``level`` is passed in by ``decide``
-    after any escalation has been settled; a caller with no change to judge
-    leaves it out and gets the configured level.
+    size and a test result to get one.
     """
-    by_level = MAX_FINDINGS_BY_LEVEL[normalise_level(level if level is not None else settings.get("level"))]
-    return _positive(review_settings.get("max_findings"), by_level)
+    return _positive(review_settings.get("max_findings"), MAX_FINDINGS_BY_LEVEL[DEFAULT_LEVEL])
 
 
 def _positive(value: Any, fallback: int) -> int:

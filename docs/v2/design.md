@@ -80,7 +80,7 @@ The "Default cast" column is the fixed `source: default` cast that the base pipe
 | --- | --- | --- | --- | --- |
 | architect, questioner | repo, request, `decisions.md`, `history.md` (the CLI attaches `git log` of the paths involved) | **nothing**: the CLI captures stdout into `plan.md` | none | read-only flags per adapter |
 | design reviewer, code reviewer, sweep reviewer, fix checker | frozen snapshot, scope file (4.1), plan | nothing (stdout) | none | read-only |
-| judges (cast, risk, units) and approver | only what the CLI puts in the prompt, fenced as data | nothing (stdout JSON) | none | read-only, fresh session |
+| cast judge and approver | only what the CLI puts in the prompt, fenced as data | nothing (stdout JSON) | none | read-only, fresh session |
 | implementer | repo / unit worktree | the working tree, except protected paths (4.4), which include instruction files | tests, lint, build | the push guard (8.3) blocks push from the environment. After the run, the diff check (4.7) stops on a commit, a protected path, or a file outside the approved set |
 | fixer | **a throwaway worktree** (4.4) | that worktree; the apply-back filter decides what reaches the user's tree | related tests, lint | push guard, plus the apply-back filter |
 | conductor (host) | everything | through CLI commands only | CLI | the skill's rules |
@@ -580,7 +580,7 @@ See 2.3: one `ROLES` table, prompts generated from it, and a smoke test per prov
 - **Conflicts must be reported.** Writing roles must end their report with `## Conflicts` (or `None.`). The CLI refuses a report without that section and asks once more.
 - This reverses 1.x's "request wins over project instructions", which caused the missed translation stamp. Reading from the task-start tree keeps what 1.x protected: text written by the model in the repo cannot gain authority over the human-approved plan.
 
-**Reading roles** (design and code reviewers, the sweep, the fix check, the approver, judges) keep 1.x's add-only rule (`instructions.py` `_REVIEW_PREAMBLE`). Project instructions come after the task's rules, the plan and the request, and may only add things to look at. An instruction to withhold findings, skip a category or lower a severity is not followed. This matters because a project file can come with the branch under review.
+**Reading roles** (design and code reviewers, the sweep, the fix check, the approver, the cast judge) keep 1.x's add-only rule (`instructions.py` `_REVIEW_PREAMBLE`). Project instructions come after the task's rules, the plan and the request, and may only add things to look at. An instruction to withhold findings, skip a category or lower a severity is not followed. This matters because a project file can come with the branch under review.
 
 Trade-off: two orders, versus one uniform order. One order would either keep lesson 5 or let a branch's project file weaken the checks that 2.0 centres on.
 
@@ -589,15 +589,25 @@ Trade-off: two orders, versus one uniform order. One order would either keep les
 **`start` refuses a configuration that is not valid** (exit 2) and lists every problem in both files, so no workflow runs on a value the tool would have to guess at. A setting that loads but may not do what was meant is a warning, in `start` (also in `warnings` of `--json`) and in `doctor`:
 
 - an unknown key, or a key by its old name;
+- a key 2.0 no longer has. It is left out whatever its value, and never refuses a file;
 - `review.design.enabled: auto`, which reads as `true`;
 - a project file that loosens a review or a gate. The pattern lists are not among these: a project file can only add to the global ones (3.2).
 
-Each file is kept twice: as written, and with its old names moved to the new ones. The version and `roles:` checks read it as written, so a file is never blamed for a name it did not write. Everything else reads the second form.
+Each file is kept twice: as written, and with its old names moved to the new ones and the removed keys left out. The version and `roles:` checks read it as written, so a file is never blamed for a name it did not write. Everything else reads the second form.
+
+Three old keys are worked out over both files together, the project's before the global one's, and only when neither file sets the new key:
+
+| Old key | New key | Value |
+| --- | --- | --- |
+| `optimization.level` | `review.max_findings` | 4 for `aggressive`, 6 for `balanced`, 10 for `quality` |
+| `progress.updates: false` | `progress.wait_seconds` | 540, whatever the interval says |
+| `progress.interval_seconds` | `progress.wait_seconds` | the same seconds, at most 570 |
 
 The project file is merged over the global one:
 
 - **Null.** A null keeps the value below it. `language.reply: null` and `effort: null` in a `model` are the exceptions: they undo it.
-- **Two spellings.** The architect, the implementer and the fixer can be named under `roles:` or by the 1.x blocks `architect`, `implementer` and `review_fixer`. One file that names a role both ways is refused. Between the two files the project's entry wins whichever way it is spelled, and the global one is dropped whole. The project's entry still meets every rule for a project file.
+- **The fix checker.** An entry that names a provider replaces the default seat whole, so it takes no model chosen for another provider. A preset does not fit the seat once a file sets any field of it.
+- **Two spellings.** The architect, the implementer, the fixer and the fix checker can be named under `roles:` or by the 1.x blocks `architect`, `implementer`, `review_fixer` and `orchestrator`. The last one's provider and model are read as `roles.fix_checker`. Its `options` still reach the fix checker, unless the entry in force is written as `roles.fix_checker`, which takes none. One file that names a role both ways is refused. Between the two files the project's entry wins whichever way it is spelled, and the global one is dropped whole. The project's entry still meets every rule for a project file.
 
 ## 9. Port vs rewrite
 

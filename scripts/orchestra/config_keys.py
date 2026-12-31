@@ -7,14 +7,44 @@ from __future__ import annotations
 
 import copy
 import re
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Sequence, Tuple
 
 from . import miniyaml
-from .config_common import ROLE_BLOCKS, ConfigError
+from . import optimization as opt_mod
+from .config_common import (
+    FIX_CHECKER_KEY,
+    KNOWN_ROLES,
+    PROGRESS_WAIT_MAX,
+    ROLES_ENTRY_KEYS,
+    ConfigError,
+    default_config,
+    progress_seconds,
+)
 
 #: ``(old, new)`` for each key that moved. The old name is still read from a
 #: file, as the new one, whenever the same file does not set the new one.
 RENAMED_KEYS: Tuple[Tuple[str, str], ...] = (("review.max_review_iterations", "review.code.max_iterations"),)
+
+#: ``(old, new)`` for each old key whose new value is worked out from both files
+#: together (``settle_moved``): read whenever neither file sets the new one.
+MOVED_KEYS: Tuple[Tuple[str, str], ...] = (
+    ("optimization.level", "review.max_findings"),
+    ("progress.interval_seconds", "progress.wait_seconds"),
+    ("progress.updates", "progress.wait_seconds"),
+)
+
+#: The longest ``progress.interval_seconds`` a file could set.
+_INTERVAL_MAX = 3600
+
+#: The wait an old ``progress.updates: false`` stands for: no report is wanted,
+#: so it is as long as a host's 600 s command limit allows with a margin, and
+#: below the default stuck notice.
+_UPDATES_OFF_WAIT = 540
+
+#: The 1.x block that seats the fix checker. Its provider and model are read as
+#: ``FIX_CHECKER_KEY``, which takes no options: those are kept apart
+#: (``fix_checker_options``).
+OLD_FIX_CHECKER = "orchestrator"
 
 #: Every list of reviewer entries a file may hold, as ``REMOVED_KEYS`` names its entries.
 _REVIEWER_ENTRIES = (
@@ -26,20 +56,22 @@ _REVIEWER_ENTRIES = (
 
 #: ``(key, why)`` for each key a reviewer entry no longer has.
 _REMOVED_REVIEWER_KEYS = (
-    ("when", "a dangerous change always gets a security seat, by the path rule"),
+    ("when", "this seat now runs on every task; a dangerous change gets a security seat by the path rule"),
     ("high_risk_model", "a dangerous change runs its judging seats on opus by itself"),
     ("relevance", "a dangerous change always gets a security seat, by the path rule"),
 )
 
 _LIGHTENED = "a small plan over its cost limit gets lighter models by itself"
 _EVERY_PERSPECTIVE = "a small change keeps every perspective it requires"
+_RISK_JUDGED = "the path rules and the casting judge decide what is dangerous"
+_UNITS_JUDGED = "the casting judge reads the plan's units"
 
 #: ``(key, why)`` for each key that no longer has an effect. A file may still
 #: set one, to any value: it is left out before anything reads the file, and
 #: said. ``reviewers[].x`` is the key ``x`` of every entry of that list.
 REMOVED_KEYS: Tuple[Tuple[str, str], ...] = (
     *(("%s.%s" % (entry, key), why) for key, why in _REMOVED_REVIEWER_KEYS for entry in _REVIEWER_ENTRIES),
-    *(("%s.model_tiers" % block, _LIGHTENED) for block in ROLE_BLOCKS),
+    *(("%s.model_tiers" % block, _LIGHTENED) for block in (OLD_FIX_CHECKER, *KNOWN_ROLES)),
     ("optimization.auto_tier", _LIGHTENED),
     ("optimization.low_risk_max_files", _EVERY_PERSPECTIVE),
     ("optimization.low_risk_max_lines", _EVERY_PERSPECTIVE),
@@ -47,6 +79,18 @@ REMOVED_KEYS: Tuple[Tuple[str, str], ...] = (
     ("optimization.narrow_re_reviews", "a later review round already reads only the fix"),
     ("design.resume", "each design run is a new session, given the plan and the findings"),
     ("workspace.stale_notice_days", "nothing reports quiet workflows any more"),
+    ("review.start_before_tests", "a review always needs a passing test of the tree it reads"),
+    ("optimization.risk_judge", _RISK_JUDGED),
+    ("risk_judge", _RISK_JUDGED),
+    ("roles.judge_risk", _RISK_JUDGED),
+    ("budgets.risk_judge", _RISK_JUDGED),
+    ("run.timeout_seconds.risk_judge", _RISK_JUDGED),
+    ("units_judge", _UNITS_JUDGED),
+    ("roles.judge_units", _UNITS_JUDGED),
+    ("budgets.units_judge", _UNITS_JUDGED),
+    ("run.timeout_seconds.units_judge", _UNITS_JUDGED),
+    ("run.timeout_seconds.%s" % OLD_FIX_CHECKER, "a fix check runs under review.timeout_seconds"),
+    ("instructions.%s" % OLD_FIX_CHECKER, "the session follows its own instruction files, such as CLAUDE.md"),
 )
 
 #: ``(1.x block, role)``: the roles a file may name either way, as a block of its own or under ``roles:``.
@@ -54,6 +98,7 @@ ROLE_SPELLINGS: Tuple[Tuple[str, str], ...] = (
     ("architect", "architect"),
     ("implementer", "implementer"),
     ("review_fixer", "fixer"),
+    (OLD_FIX_CHECKER, "fix_checker"),
 )
 
 
@@ -119,11 +164,157 @@ def without_removed(layer: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def normalised(layer: Dict[str, Any]) -> Dict[str, Any]:
-    """A copy of ``layer`` as everything but the version check reads it.
+    """A copy of one ``layer``, taken alone, as everything but the version check reads it."""
+    return normalised_layers(layer, {})[0]
+
+
+def normalised_layers(
+    global_layer: Dict[str, Any], project_layer: Dict[str, Any]
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Copies of the two files as everything but the version check reads them.
 
     Each old name is moved to its new one, and the removed keys are left out.
+    The keys of ``MOVED_KEYS`` are settled over both files, and the value goes
+    to the file whose key decided it. When the two files name the fix checker
+    in different spellings, the project's entry displaces the global one whole.
     """
-    return without_removed(with_current_names(layer))
+    read = [without_removed(layer) for layer in (global_layer, project_layer)]
+    spelled = [fix_checker_spelling(layer) for layer in read]
+    moved = settle_moved(*read)
+    read = [_with_fix_checker(with_current_names(layer)) for layer in read]
+    for layer in read:
+        for old, _new in MOVED_KEYS:
+            pop_path(layer, old)
+    for new, found in moved.items():
+        layer = read[0] if found.layer == "global" else read[1]
+        if found.old and not _blocked(layer, new):
+            set_path(layer, new, found.value)
+    if spelled[1] and spelled[0] and spelled[0] != spelled[1]:
+        pop_path(read[0], FIX_CHECKER_KEY)
+    return read[0], read[1]
+
+
+class Moved(NamedTuple):
+    """What a key of ``MOVED_KEYS`` comes to over both files."""
+
+    value: Any
+    #: The old key that decided it; "" when a file sets the new one, or no old one says anything.
+    old: str
+    #: ``global`` or ``project``: the file that decided it; "" for the default.
+    layer: str
+
+
+def settle_moved(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) -> Dict[str, Moved]:
+    """``review.max_findings`` and ``progress.wait_seconds`` as the two files give them, by key.
+
+    The new key in either file decides. Else the old ones do, the project's
+    over the global one's: ``progress.updates: false`` before
+    ``progress.interval_seconds``, since together they never meant one wait
+    per file. An unknown level is the default one's cap, and an interval
+    nothing could use the default wait: an old key refuses nothing.
+    """
+    layers = (("project", project_layer), ("global", global_layer))
+
+    def first(key: str) -> Tuple[Any, str]:
+        return next(
+            ((get_path(layer, key), name) for name, layer in layers if get_path(layer, key) is not None),
+            (None, ""),
+        )
+
+    def settled(new: str, *old: Tuple[str, Any, str]) -> Moved:
+        value, layer = first(new)
+        if value is not None:
+            return Moved(value, "", layer)
+        return next(
+            (Moved(value, key, layer) for key, value, layer in old if value is not None),
+            Moved(get_path(default_config(), new), "", ""),
+        )
+
+    level, level_layer = first("optimization.level")
+    cap = None if level is None else opt_mod.MAX_FINDINGS_BY_LEVEL[opt_mod.normalise_level(level)]
+    updates, updates_layer = first("progress.updates")
+    interval, interval_layer = first("progress.interval_seconds")
+    seconds = progress_seconds(interval, _INTERVAL_MAX)
+    return {
+        "review.max_findings": settled("review.max_findings", ("optimization.level", cap, level_layer)),
+        "progress.wait_seconds": settled(
+            "progress.wait_seconds",
+            ("progress.updates", _UPDATES_OFF_WAIT if updates is False else None, updates_layer),
+            (
+                "progress.interval_seconds",
+                None if seconds is None else min(seconds, PROGRESS_WAIT_MAX),
+                interval_layer,
+            ),
+        ),
+    }
+
+
+def fix_checker_spelling(layer: Dict[str, Any]) -> str:
+    """The key ``layer`` seats the fix checker by, or "": a block with options alone seats nobody."""
+    if names_role(layer, FIX_CHECKER_KEY):
+        return FIX_CHECKER_KEY
+    return OLD_FIX_CHECKER if _old_seat(layer) not in (None, {}) else ""
+
+
+def _old_seat(layer: Dict[str, Any]) -> Any:
+    """What ``layer``'s old block says of the seat: its provider and model, or a value that is no mapping."""
+    block = layer.get(OLD_FIX_CHECKER)
+    if not isinstance(block, dict):
+        return block
+    return {key: block[key] for key in ROLES_ENTRY_KEYS if key in block}
+
+
+def _with_fix_checker(layer: Dict[str, Any]) -> Dict[str, Any]:
+    """``layer``, changed in place, with its old block's seat at ``FIX_CHECKER_KEY`` unless that is set."""
+    if fix_checker_spelling(layer) == OLD_FIX_CHECKER and not _blocked(layer, FIX_CHECKER_KEY):
+        set_path(layer, FIX_CHECKER_KEY, _old_seat(layer))
+    layer.pop(OLD_FIX_CHECKER, None)
+    return layer
+
+
+def sets_fix_checker(layer: Dict[str, Any]) -> bool:
+    """Whether a file, as written, sets any field of the fix checker, in either spelling."""
+    layer = without_removed(layer)
+    return names_role(layer, OLD_FIX_CHECKER) or names_role(layer, FIX_CHECKER_KEY)
+
+
+class FixCheckerOptions(NamedTuple):
+    """The options the fix checker runs with, which only its 1.x block can hold."""
+
+    #: The options, or what a file wrote in their place, for ``validate`` to refuse.
+    values: Any
+    #: ``global`` or ``project`` for each key of ``values``: the file it came from.
+    layers: Dict[str, str]
+
+
+def fix_checker_options(global_layer: Dict[str, Any], project_layer: Dict[str, Any]) -> FixCheckerOptions:
+    """The fix checker's options, from the two files as written: the project's over the global one's.
+
+    None when the file whose ``FIX_CHECKER_KEY`` is in force wrote that name
+    itself: what the old block says was not written for that entry.
+    """
+    layers = (("global", without_removed(global_layer)), ("project", without_removed(project_layer)))
+    seated = [spelling for _name, layer in layers for spelling in [fix_checker_spelling(layer)] if spelling]
+    if seated and seated[-1] == FIX_CHECKER_KEY:
+        return FixCheckerOptions({}, {})
+    values: Dict[str, Any] = {}
+    origins: Dict[str, str] = {}
+    for name, layer in layers:
+        block = layer.get(OLD_FIX_CHECKER)
+        written = block.get("options") if isinstance(block, dict) else None
+        if written is None or names_role(layer, FIX_CHECKER_KEY):
+            continue
+        if not isinstance(written, dict):
+            return FixCheckerOptions(written, {})
+        given = {key: value for key, value in written.items() if value is not None}
+        values.update(copy.deepcopy(given))
+        origins.update(dict.fromkeys(given, name))
+    return FixCheckerOptions(values, origins)
+
+
+def moved_in(layer: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """``(old, new)`` for each key of ``MOVED_KEYS`` that ``layer`` still sets."""
+    return [(old, new) for old, new in MOVED_KEYS if _present(layer, old)]
 
 
 def _places(layer: Dict[str, Any], key: str) -> List[Tuple[str, Dict[str, Any]]]:

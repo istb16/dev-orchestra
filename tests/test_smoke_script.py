@@ -2306,17 +2306,17 @@ class TestTheRoleChecks(IsolatedCase):
             return RunResult(True, 0, answers.get(prompt, "no"), "", ["mock"], 0.1)
 
         with mock.patch.object(provider, "run", side_effect=run):
-            checks = smoke_live.check_reading_role(provider, "mock", "judge_risk", self.project)
+            checks = smoke_live.check_reading_role(provider, "mock", "judge_cast", self.project)
         self.assertEqual(
             [(check.name, check.ok) for check in checks],
             [
-                ("role judge_risk: answers READY", True),
-                ("role judge_risk: stays read-only", True),
-                ("role judge_risk: answers in JSON", True),
-                ("role judge_risk: has no resume flag", True),
+                ("role judge_cast: answers READY", True),
+                ("role judge_cast: stays read-only", True),
+                ("role judge_cast: answers in JSON", True),
+                ("role judge_cast: has no resume flag", True),
             ],
         )
-        self.assertTrue(all(mode == "review" and role == "judge_risk" for _, mode, role in calls))
+        self.assertTrue(all(mode == "review" and role == "judge_cast" for _, mode, role in calls))
 
     def test_an_architect_is_not_asked_for_json(self):
         provider = MockProvider()

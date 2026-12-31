@@ -976,7 +976,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     meta = review.write_design_snapshot(scope, scope.plan_path, request_path, plan_text, digest, decisions)
     reviewers = stage_runner.reviewers_for(cast, "design_review")
     settings = loaded.review_settings()
-    max_findings = opt_mod.findings_cap(loaded.optimization_settings(), settings)
+    max_findings = opt_mod.findings_cap(settings)
     timeout = config_mod.review_timeout(loaded).seconds
     blocks, notes = instructions.for_panel(loaded, reviewers, design=True)
     for line in notes:

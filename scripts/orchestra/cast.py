@@ -747,11 +747,10 @@ def _judge_seat(
     """The seat of the casting judge (``cast_judge``), or ``{"refused": why}``, which refuses no ``start``.
 
     ``roles.judge_cast``, else the architect's seat on its provider's light
-    model. The 1.x block the role derives from is not read: a configuration
-    that never named a judge must not send the plan to another vendor. Nor
-    may a project file, which is read without asking: its seat on a vendor
-    outside ``vendors``, the ones the cast already uses, is ignored, and the
-    global file's own ``roles.judge_cast`` stays in force.
+    model: a configuration that never named a judge must not send the plan to
+    another vendor. Nor may a project file, which is read without asking: its
+    seat on a vendor outside ``vendors``, the ones the cast already uses, is
+    ignored, and the global file's own ``roles.judge_cast`` stays in force.
     """
     seat = next((s for s in view.of(JUDGE_ROLE) if s.source == JUDGE_SOURCE), None)
     if seat is not None and seat.layer == "project" and seat.provider not in vendors:
@@ -806,9 +805,8 @@ def _approver_seat(
     on a vendor of ``vendors``, the ones the cast already uses; else its
     architect's own seat, when that is on such a vendor too. Any of them is
     marked ``same_as_architect`` when it is on the cast's ``architect``'s
-    model. A project file has no say: it comes with the branch whose plan is
-    approved. The 1.x block the role derives from is not read, as the casting
-    judge's is not.
+    model. The fix checker's seat is never taken: its model is a light one. A
+    project file has no say: it comes with the branch whose plan is approved.
     """
     if any(s.source == APPROVER_SOURCE and s.layer == "project" for s in view.of(APPROVER_ROLE)):
         warnings.append("%s in the project file is ignored: set it in the global config" % APPROVER_SOURCE)
@@ -842,7 +840,7 @@ def _approver_seat(
         return seated(named)
     reviewers = alone.of("design_reviewer")
     for seat in [*reviewers, *(s for s in alone.seats if s not in reviewers)]:
-        if seat.source.split(".", 1)[0] == "orchestrator" or seat.provider not in vendors:
+        if seat.role == "fix_checker" or seat.provider not in vendors:
             continue
         if is_architects(seat) or alone.is_refused(seat):
             continue
@@ -920,7 +918,7 @@ def fallback_allow(loaded: LoadedConfig, kind: str = pipeline.TASK) -> List[str]
 
     Unset, it is every vendor the configuration seats in a role a cast of ``kind``
     seats (design 8.1), in the order they are first named: a role no stage
-    runs (a judge, the orchestrator's) hands no code anywhere, so the vendor
+    runs (a judge's, the approver's) hands no code anywhere, so the vendor
     its built-in default names is not one. A project file's value never
     reaches ``loaded.data`` (``config_trust.GLOBAL_ONLY_KEYS``).
     """

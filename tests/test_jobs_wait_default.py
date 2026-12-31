@@ -19,14 +19,14 @@ from orchestra import workspace as ws
 
 
 def settings(block: Dict[str, Any]) -> config_common.Progress:
-    return config_common.progress_settings_of({"progress": block})
+    """What ``block`` in a file comes to: its old keys are moved before anything reads it."""
+    return config_common.progress_settings_of(config_mod.normalised({"progress": block}))
 
 
 class TestDefaultWait(IsolatedCase):
     """The default wait a caller of ``jobs.wait`` reads from the ``progress`` block."""
 
     def test_off_defaults_to_540(self):
-        self.assertEqual(config_common.PROGRESS_OFF_WAIT_SECONDS, 540)
         self.assertEqual(settings({"updates": False}).wait_seconds, 540)
 
     def test_auto_keeps_interval(self):
@@ -56,7 +56,7 @@ class TestSettings(IsolatedCase):
         return config_mod.validate(data)
 
     def test_validation_bounds(self):
-        self.assertIsNone(config_mod.default_config()["progress"]["wait_seconds"])
+        self.assertEqual(config_mod.default_config()["progress"]["wait_seconds"], 180)
         for value in (30, 540, 570, None):
             self.assertEqual(self.problems({"wait_seconds": value}), [], value)
         problem = "progress.wait_seconds: must be an integer from 30 to 570 or null"
@@ -66,7 +66,8 @@ class TestSettings(IsolatedCase):
     def test_unusable_values_read_as_null(self):
         self.assertEqual(settings({}).wait_seconds, 180)
         self.assertEqual(settings({"wait_seconds": 29}).wait_seconds, 180)
-        self.assertEqual(settings({"updates": False, "wait_seconds": "x"}).wait_seconds, 540)
+        # Set, so no old key decides, and refused by ``validate``.
+        self.assertEqual(settings({"updates": False, "wait_seconds": "x"}).wait_seconds, 180)
         self.assertEqual(settings({"updates": False, "wait_seconds": 60}).wait_seconds, 60)
         self.assertEqual(settings({"interval_seconds": 90, "wait_seconds": None}).wait_seconds, 90)
 

@@ -22,7 +22,7 @@ tests/test_config.py::TestLanguage::test_config_set_keeps_norwegian_a_tag_in_any
 tests/test_config.py::TestLanguage::test_config_set_other_yaml_booleans_are_not_tags	a	config set	tests/test_config.py::TestLanguage::test_language_settings_fill_in_and_normalise
 tests/test_config.py::TestProgress::test_config_set_round_trips	a	config set	tests/test_config.py::TestProgress::test_the_reader_falls_back_to_the_defaults
 tests/test_config.py::TestProgress::test_wait_seconds_round_trips_and_shows_in_status	a	status	tests/test_config.py::TestProgress::test_the_reader_falls_back_to_the_defaults
-tests/test_config.py::TestProgress::test_config_set_warns_about_a_value_validate_refuses	a	config set	tests/test_config.py::TestProgress::test_the_interval_is_bounded
+tests/test_config.py::TestProgress::test_config_set_warns_about_a_value_validate_refuses	a	config set	tests/test_config.py::TestProgress::test_the_quiet_notice_is_zero_or_a_number_of_seconds
 tests/test_config.py::TestRunTimeout::test_config_set_run_timeout_role	a	config set	tests/test_config.py::TestRunTimeout::test_run_timeout_project_overrides_global
 tests/test_config.py::TestWhatValidateUsedToMiss::test_config_validate_warns_and_still_answers_valid	a	config validate	tests/test_config.py::TestWhatValidateUsedToMiss::test_unknown_keys_are_found_with_the_key_they_resemble
 tests/test_config.py::TestWhatValidateUsedToMiss::test_doctor_notes_an_unknown_key_without_making_it_a_problem	b	doctor	tests/test_config.py::TestWhatValidateUsedToMiss::test_unknown_keys_are_found_with_the_key_they_resemble
@@ -90,8 +90,8 @@ tests/test_agy_gates.py::TestEnforcementWarningIsSaidOnce	a	any	tests/test_agy_g
 tests/test_agy_gates.py::TestPrintCommand	a	run	tests/test_providers.py
 tests/test_agy_gates.py::TestModelList	a	model list	tests/test_providers.py
 tests/test_agy_gates.py::TestDoctor	b	doctor	tests/test_agy_gates.py::TestProjectSeatRefusals
-tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_config_validate_and_show_carry_the_suffix_for_the_units_judge_only	a	config show	tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_the_suffix_is_carried_for_the_units_judge_only
-tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_doctor_makes_a_problem_of_the_units_judge_and_a_note_of_the_risk_judge	b	doctor	tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_the_gate_refuses_the_units_judge_and_warns_the_risk_judge
+tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_config_validate_and_show_carry_the_suffix_for_the_units_judge_only	a	config show	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_doctor_makes_a_problem_of_the_units_judge_and_a_note_of_the_risk_judge	b	doctor	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_config_show_warns_about_every_fitted_seat	a	config show	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_every_fitted_seat_is_warned
 tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_config_validate_warns_about_the_same_seats	a	config validate	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_every_fitted_seat_is_warned
 tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_doctor_notes_the_seats_and_finds_no_problem	b	doctor	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_every_fitted_seat_is_warned
@@ -101,7 +101,7 @@ tests/test_cli_doctor.py::TestDoctor	a	any	tests/test_config.py
 tests/test_cli_doctor.py::TestDoctorDefaultPatternsNote	a	any	tests/test_config.py
 tests/test_cli_doctor.py::TestDoctorLiveCheck	a	any	tests/test_verified.py
 tests/test_cli_doctor.py::TestDoctorReadOnlyEnforcement	a	any	tests/test_providers.py
-tests/test_cli_doctor.py::TestSeatEnforcement	b	doctor	tests/test_agy_gates.py::TestStrictUnitsJudgeSeat
+tests/test_cli_doctor.py::TestSeatEnforcement	b	doctor	tests/test_agy_gates.py::TestSeatWalks
 tests/test_cli_doctor.py::TestUserProviders::test_doctor_names_where_each_provider_comes_from	a	doctor	tests/test_cli_doctor.py::TestUserProviders
 tests/test_cli_doctor.py::TestUserProviders::test_doctor_json_reports_origins_and_load_errors	a	doctor	tests/test_cli_doctor.py::TestUserProviders
 tests/test_cli_doctor.py::TestUserProviders::test_strict_doctor_fails_on_a_broken_user_module_alone	a	doctor	tests/test_cli_doctor.py::TestUserProviders
@@ -379,7 +379,7 @@ tests/test_review_pre_existing.py::TestCli::test_a_p_id_cannot_be_triaged	m	-	te
 tests/test_review_tests.py::TestStartBeforeTests	ab	any	tests/test_review_pipeline2.py::TestReviewOnTheTestedTree
 tests/test_stdin_prompt.py::TestReadingStdin::test_the_console_code_page_is_what_garbled_it	m	-	tests/test_console.py::TestAWindowsPipeIsWrittenInUtf8::test_the_console_code_page_is_what_garbled_it
 tests/test_suggest_roles.py::TestPresetHelpers	m	-	tests/test_presets.py::TestPresetHelpers
-tests/test_units_judge_config.py::TestUnitsJudgeConfig	m	-	tests/test_config.py::TestUnitsJudgeConfig
+tests/test_units_judge_config.py::TestUnitsJudgeConfig	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_wizard.py::TestTheWizardsBase	m	-	tests/test_config.py::TestTheWizardsBase
 tests/test_workflows.py::TestTheStaleNoteThroughTheCli::test_workflow_list_says_nothing	m	-	tests/test_workflows.py::TestNotingWorkflowsThatWentQuiet::test_the_listing_the_note_sends_the_user_to_names_the_quiet_ones
 #
@@ -654,6 +654,35 @@ tests/test_config.py::TestDefaults::test_the_stale_notice_defaults_to_thirty_day
 tests/test_config.py::TestDefaults::test_the_stale_notice_threshold_has_a_ceiling	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_config.py::TestDefaults::test_the_stale_notice_threshold_must_be_a_non_negative_integer	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
 tests/test_config.py::TestValidateOrder::test_the_ceiling_follows_the_lower_bound	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+#
+# The risk judge and the units judge: their blocks, budgets, deadlines and `optimization.risk_judge`.
+tests/test_agy_gates.py::TestStrictUnitsJudgeSeat::test_the_gate_refuses_the_units_judge_and_warns_the_risk_judge	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_a_provider_only_the_judge_uses_is_referenced	m	-	tests/test_config.py::TestTheJudge::test_a_provider_only_the_judge_uses_is_referenced
+tests/test_config.py::TestRiskJudgeConfig::test_ledger_budget_is_shown_only_once_used	m	-	tests/test_config.py::TestTheJudge::test_ledger_budget_is_shown_only_once_used
+tests/test_config.py::TestRiskJudgeConfig::test_an_unquoted_off_is_refused_with_the_hint	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_defaults_add_no_role_and_read_rules	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_mode_and_spec_read_from_the_files	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_record_without_role_is_a_problem	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_risk_judge_mode_values	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_risk_judge_role_is_a_read_only_seat	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_role_blocks_are_the_run_roles_then_the_judge	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_run_timeout_accepts_risk_judge	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_the_role_and_its_timeout_are_known_keys	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+tests/test_config.py::TestRiskJudgeConfig::test_the_role_is_checked_as_a_role	m	-	tests/test_settings_v2.py::TestLoading::test_removed_keys_never_refuse
+#
+# `review.start_before_tests`, which the message of an unknown tested tree named.
+tests/test_acceptance.py::TestTestedRelation::test_a_result_with_no_tree_is_unknown_and_names_the_option	m	-	tests/test_acceptance.py::TestTestedRelation::test_a_result_with_no_tree_is_unknown_and_says_so
+#
+# The keys that moved: `optimization.level`, `progress.interval_seconds`, `progress.updates` and `orchestrator`.
+tests/test_optimization.py::TestConfiguration::test_an_unknown_level_is_rejected	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_optimization.py::TestConfiguration::test_every_level_is_accepted	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_optimization.py::TestConfiguration::test_the_default_level_is_balanced	m	-	tests/test_optimization.py::TestTheFindingsCap::test_the_cap_is_the_setting_or_its_default
+tests/test_optimization.py::TestTheFindingsCap::test_an_escalated_change_gets_the_quality_cap	m	-	tests/test_optimization.py::TestTheFindingsCap::test_the_cap_is_the_setting_or_its_default
+tests/test_optimization.py::TestTheFindingsCap::test_each_level_asks_for_a_different_number	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_config.py::TestProgress::test_the_interval_is_bounded	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_config.py::TestProgress::test_the_updates_mode	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_config.py::TestProgress::test_updates_takes_true_false_or_auto	m	-	tests/test_settings_v2.py::TestOldNames::test_old_names_still_work
+tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_a_project_role_on_agy_is_still_refused_beside_the_fitted_orchestrator	m	-	tests/test_agy_gates.py::TestTheFitOnAgyAlone::test_a_project_role_on_agy_is_still_refused_beside_the_fitted_fix_checker
 #
 # What the strict loading of the two files (#470) replaced.
 tests/test_config.py::TestCodeMaxIterationsRename::test_old_name_zero_still_disables_re_review	m	-	tests/test_settings_v2.py::TestLoading::test_zero_rounds_are_refused

@@ -715,7 +715,7 @@ class TestWhatTheCodeSeatsAreRunWith(PipelineCase):
         self.assertEqual(arguments["idle_timeout"], 5)
         self.assertEqual(
             arguments["max_findings"],
-            opt_mod.findings_cap(loaded.optimization_settings(), loaded.review_settings()),
+            opt_mod.findings_cap(loaded.review_settings()),
         )
         self.assertFalse(arguments["over_budget"])
         self.assertEqual(arguments["budget_chars"], review.snapshot_chars(self.workspace()))
@@ -762,7 +762,7 @@ class TestWhatTheDesignSeatsAreRunWith(DesignReviewCase):
         self.assertEqual(arguments["idle_timeout"], 5)
         self.assertEqual(
             arguments["max_findings"],
-            opt_mod.findings_cap(loaded.optimization_settings(), loaded.review_settings()),
+            opt_mod.findings_cap(loaded.review_settings()),
         )
         self.assertFalse(arguments["over_budget"])
         self.assertIsNone(arguments["surrounding"])

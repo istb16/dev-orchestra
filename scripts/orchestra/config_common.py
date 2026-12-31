@@ -14,7 +14,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple, TypeGuard
 from . import config_trust
 from . import optimization as opt_mod
 from .clocks import MAX_SECONDS, is_seconds
-from .review_common import DEFAULT_EXCLUDE
+from .review_common import DEFAULT_EXCLUDE, DEFAULT_MAX_FINDINGS
 
 #: The version of the configuration format this code reads and composes.
 #: Not what a writer stamps: see :data:`WRITE_VERSION`.
@@ -72,41 +72,32 @@ def finish_layer(layer: Dict[str, Any]) -> Dict[str, Any]:
 #: The keys a ``roles.<role>`` entry may have.
 ROLES_ENTRY_KEYS = ("provider", "model")
 
-#: The ``roles.<role>`` entries held strictly, as ``STRICT_READ_ONLY_BLOCKS``:
-#: a provider whose read-only runs are only warned about is refused there.
-STRICT_V2_ROLES = ("judge_units",)
+#: The seat of the fix checker, which the defaults and every preset fill. A 1.x
+#: file names it by a block of its own (``config_keys.OLD_FIX_CHECKER``).
+FIX_CHECKER_KEY = "%s.fix_checker" % ROLES_KEY
 
-#: Bounds on ``progress.interval_seconds``: how often the orchestrator reports
-#: on a long run, and so the default wait of ``jobs wait``. They bound
-#: ``progress.wait_seconds`` too.
-PROGRESS_INTERVAL_MIN = 30
-PROGRESS_INTERVAL_MAX = 3600
-
-#: The wait of ``jobs wait`` under ``progress.updates: false`` with no
-#: ``wait_seconds``: no report is wanted, so the wait is as long as a host's
-#: 600 s command limit allows with a margin, and below the default stuck notice.
-PROGRESS_OFF_WAIT_SECONDS = 540
-
-#: The longest default wait of ``jobs wait``. A host runs it as one command,
-#: and Claude Code's Bash tool stops a command at 600 s, so a longer wait would
-#: be cut off before it printed anything. ``--timeout`` can still go past it.
+#: Bounds on ``progress.wait_seconds``, the default wait of ``jobs wait``. A
+#: host runs it as one command, and Claude Code's Bash tool stops a command at
+#: 600 s, so a longer wait would be cut off before it printed anything.
+#: ``--timeout`` can still go past it.
+PROGRESS_WAIT_MIN = 30
 PROGRESS_WAIT_MAX = 570
 
 #: Ceiling on ``implementation.max_parallel``: the number of concurrent ledger
 #: charges measured to be safe.
 MAX_PARALLEL_UNITS = 8
 
-KNOWN_ROLES = ("orchestrator", "architect", "implementer", "review_fixer")
+#: The roles a file seats with a block of their own; any other is under ``roles:``.
+KNOWN_ROLES = ("architect", "implementer", "review_fixer")
 
 #: Roles whose runs are plan or review, never implement. Reviewers are too.
-READ_ONLY_ROLES = ("orchestrator", "architect")
+READ_ONLY_ROLES = ("architect",)
 
 #: The write roles, which ``project_write_refusals`` looks at.
 WRITE_ROLES = tuple(role for role in KNOWN_ROLES if role not in READ_ONLY_ROLES)
 
-#: The roles whose run prompt carries their ``instructions``. The
-#: orchestrator's are followed by the session from ``status`` instead.
-PROMPTED_ROLES = tuple(role for role in KNOWN_ROLES if role != "orchestrator")
+#: The roles whose run prompt carries their ``instructions``.
+PROMPTED_ROLES = KNOWN_ROLES
 
 #: The keys of ``instructions``: the run roles, then the two review panels.
 INSTRUCTION_ROLES = (*KNOWN_ROLES, "reviewers", "design_reviewers")
@@ -115,79 +106,9 @@ INSTRUCTION_ROLES = (*KNOWN_ROLES, "reviewers", "design_reviewers")
 #: gets an hour: measured implementer runs went past half an hour, and one was
 #: killed at 1800. Reviewers are bounded by ``review.timeout_seconds`` instead.
 RUN_TIMEOUT_DEFAULTS = {
-    "orchestrator": 1800,
     "architect": 1800,
     "implementer": 3600,
     "review_fixer": 1800,
-}
-
-#: The risk judge's role block: top-level, outside ``KNOWN_ROLES``, so it is
-#: never required and stays out of presets, the wizard and ``run``.
-RISK_JUDGE_ROLE = "risk_judge"
-
-#: The values ``optimization.risk_judge`` accepts in stage 1: ``rules``
-#: decides from the path patterns alone, ``record`` also runs the judge and
-#: records its verdict beside theirs without acting on it.
-RISK_JUDGE_MODES = ("rules", "record")
-
-#: Values a later stage will accept, refused for now as not available yet.
-RISK_JUDGE_LATER = ("ai-escalate", "ai")
-
-#: The statuses of a risk judge record the judge ran for: its attempt was
-#: spent and its answer, or how it failed, is the round's. ``failed`` counts
-#: only with ``attempted`` (``risk_judge_ran``).
-RISK_JUDGE_RAN = ("ok", "failed", "timed_out", "stalled", "unparsed")
-
-
-def risk_judge_ran(record: Dict[str, Any]) -> bool:
-    """Whether the judge ran for this saved risk judge record.
-
-    ``failed`` is also what an error before any run gives, so it counts only
-    with ``attempted``; a record saved before that marker existed never has
-    it. The judge and ``optimization report`` both decide by this which of a
-    round's records is its own.
-    """
-    status = record.get("status")
-    if status == "failed":
-        return record.get("attempted") is True
-    return status in RISK_JUDGE_RAN
-
-
-#: The total deadline of one risk judge run, in seconds, unless
-#: ``run.timeout_seconds.risk_judge`` says otherwise.
-RISK_JUDGE_TIMEOUT = 180
-
-#: The units judge's role block: top-level and opt-in like the risk judge's.
-#: When it is set, every plan ``run architect`` writes is judged for a
-#: ``## Units`` split before design review. The block alone turns it on.
-UNITS_JUDGE_ROLE = "units_judge"
-
-#: The total deadline of one units judge run, in seconds, unless
-#: ``run.timeout_seconds.units_judge`` says otherwise.
-UNITS_JUDGE_TIMEOUT = 300
-
-#: Every top-level role block that names a provider: the run roles, then the
-#: judges. What reads role blocks reads them through this, so a judge is
-#: never left out of one by hand.
-ROLE_BLOCKS = (*KNOWN_ROLES, RISK_JUDGE_ROLE, UNITS_JUDGE_ROLE)
-
-#: The ``ROLE_BLOCKS`` whose runs are read-only: the judges are.
-READ_ONLY_BLOCKS = tuple(role for role in ROLE_BLOCKS if role not in WRITE_ROLES)
-
-#: The ``READ_ONLY_BLOCKS`` that refuse a provider whose read-only runs are
-#: only warned about, instead of running with the warning: the units judge
-#: runs unattended on every plan. Read by ``config_policy`` (the run gate and
-#: ``config validate``/``show``) and ``doctor``, both worded with
-#: ``config_policy.STRICT_SEAT_SUFFIX``.
-#: Seat labels, so the 2.0 seat ``roles.judge_units`` is here too.
-STRICT_READ_ONLY_BLOCKS = (UNITS_JUDGE_ROLE, *("%s.%s" % (ROLES_KEY, role) for role in STRICT_V2_ROLES))
-
-#: The default ``run.timeout_seconds`` of each of ``ROLE_BLOCKS``. Apart from
-#: ``RUN_TIMEOUT_DEFAULTS``, which is what the default configuration writes.
-ROLE_TIMEOUT_DEFAULTS = {
-    **RUN_TIMEOUT_DEFAULTS,
-    RISK_JUDGE_ROLE: RISK_JUDGE_TIMEOUT,
-    UNITS_JUDGE_ROLE: UNITS_JUDGE_TIMEOUT,
 }
 
 #: The no-output deadline of a ``run`` that may change files, unless
@@ -206,11 +127,6 @@ BUILTIN_ROLES = (
     "frontend",
     "backend",
 )
-
-#: The specialist reviewer kinds: every built-in role but ``general``. The
-#: risk judge is asked about each, and ``optimization report`` reads its
-#: records by the same list.
-SPECIALIST_KINDS = tuple(role for role in BUILTIN_ROLES if role != "general")
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
@@ -267,38 +183,21 @@ def ask_questions_mode_shown(mode: str) -> str:
     return {"on": "true", "off": "false"}.get(mode, mode)
 
 
-def progress_updates_mode(value: Any) -> str:
-    """``on``, ``off`` or ``auto`` for a ``progress.updates`` value.
-
-    Null, and anything ``validate`` would refuse, is the default, ``auto``:
-    the key has no older values to keep working, and the default is what the
-    orchestrator did before the key existed.
-    """
-    if value is True:
-        return "on"
-    if value is False:
-        return "off"
-    return "auto"
-
-
 class Progress(NamedTuple):
     """The ``progress`` block as ``progress_settings_of`` reads it."""
 
-    #: ``on``, ``off`` or ``auto`` (``progress_updates_mode``).
-    updates: str
-    interval_seconds: int
     #: 0 means no stuck notice.
     quiet_notice_seconds: int
-    #: The default wait of ``jobs wait``, null already resolved.
+    #: The default wait of ``jobs wait``.
     wait_seconds: int
 
 
-def progress_seconds(value: Any, maximum: int = PROGRESS_INTERVAL_MAX) -> Optional[int]:
-    """``value`` when it is a usable ``interval_seconds`` (or, with ``maximum``, ``wait_seconds``), else None.
+def progress_seconds(value: Any, maximum: int = PROGRESS_WAIT_MAX) -> Optional[int]:
+    """``value`` when it is a usable ``wait_seconds``, up to ``maximum``, else None.
 
     The one test both the lenient reader and ``validate`` apply.
     """
-    if isinstance(value, int) and not isinstance(value, bool) and PROGRESS_INTERVAL_MIN <= value <= maximum:
+    if isinstance(value, int) and not isinstance(value, bool) and PROGRESS_WAIT_MIN <= value <= maximum:
         return value
     return None
 
@@ -312,19 +211,11 @@ def progress_settings_of(data: Dict[str, Any]) -> Progress:
     defaults = default_config()["progress"]
     configured = data.get("progress")
     block = configured if isinstance(configured, dict) else {}
-    interval = progress_seconds(block.get("interval_seconds"))
-    if interval is None:
-        interval = int(defaults["interval_seconds"])
     quiet = block.get("quiet_notice_seconds")
     if not (isinstance(quiet, int) and not isinstance(quiet, bool) and 0 <= quiet <= MAX_SECONDS):
         quiet = defaults["quiet_notice_seconds"]
-    updates = progress_updates_mode(block.get("updates"))
-    wait = progress_seconds(block.get("wait_seconds"), PROGRESS_WAIT_MAX)
-    if wait is None:
-        # Null: one report's worth, or under `off`, where no report is
-        # wanted, the long wait; never past what a host lets one command run.
-        wait = PROGRESS_OFF_WAIT_SECONDS if updates == "off" else min(interval, PROGRESS_WAIT_MAX)
-    return Progress(updates, interval, quiet, wait)
+    wait = progress_seconds(block.get("wait_seconds"))
+    return Progress(quiet, defaults["wait_seconds"] if wait is None else wait)
 
 
 class Implementation(NamedTuple):
@@ -534,9 +425,12 @@ def default_config() -> Dict[str, Any]:
     """Recommended out-of-the-box configuration."""
     return {
         "version": CONFIG_VERSION,
-        "orchestrator": {
-            "provider": "claude",
-            "model": {"family": "sonnet", "version": "latest"},
+        # A file's entry here that names a provider replaces the whole seat.
+        ROLES_KEY: {
+            "fix_checker": {
+                "provider": "claude",
+                "model": {"family": "sonnet", "version": "latest"},
+            },
         },
         "architect": {
             "provider": "claude",
@@ -606,16 +500,12 @@ def default_config() -> Dict[str, Any]:
             # After a fix-only round leaves nothing above Low, one more round
             # reviews the whole change before the loop finishes.
             "whole_change_recheck": True,
-            # Start a code review round without waiting for the tests. The
-            # round is used only once the tests pass on the very tree it
-            # reviewed; see review_tests.
-            "start_before_tests": False,
             # How many findings each reviewer is asked for. Output costs several
             # times what input does, and a reviewer's output is billed again as
             # the fixer's brief, so an uncapped reviewer costs twice over. 0
-            # lifts the cap, and null lets optimization.level decide. Nothing
-            # that comes back is ever dropped.
-            "max_findings": None,
+            # lifts the cap; each preset sets its own. Nothing that comes back
+            # is ever dropped.
+            "max_findings": DEFAULT_MAX_FINDINGS,
             # max_chars: the largest change body a review round will send at
             # all -- the diff, or the plan and the request it answers. 400,000
             # chars is roughly 100k tokens -- half a 200k window spent on the
@@ -679,14 +569,9 @@ def default_config() -> Dict[str, Any]:
             "ask_questions": False,
             "max_question_rounds": 2,
         },
-        # How hard to try to be cheap. See orchestra/optimization.py: the
-        # level gates a review of a tree whose tests are recorded as failing,
-        # decides whether a small change gets one reviewer or the whole panel,
-        # and sets the findings cap when review.max_findings is unset. A
-        # change touching a high-risk path escalates to `quality` whatever is
-        # configured here -- that part is not negotiable, only its patterns.
+        # The paths the casting rules look for. That a dangerous change gets a
+        # fuller review is not negotiable, only which paths make it one.
         "optimization": {
-            "level": opt_mod.DEFAULT_LEVEL,
             "high_risk_paths": list(opt_mod.DEFAULT_HIGH_RISK_PATHS),
             # Added to high_risk_paths rather than replacing it, so a
             # repository can name the one path the defaults miss. Its hits
@@ -698,10 +583,6 @@ def default_config() -> Dict[str, Any]:
             "extra_security_paths": [],
             "architecture_paths": list(opt_mod.DEFAULT_ARCHITECTURE_PATHS),
             "extra_architecture_paths": [],
-            # `record` also asks the risk_judge role for its own verdict on
-            # each round's diff and records it beside the patterns' verdict.
-            # It never changes the round; `rules` does not run it.
-            "risk_judge": "rules",
         },
         # What one issue may cost, in USD, over all its workflows (2.0's
         # casting): the cast is fitted to 70% of it, and spending is checked
@@ -753,19 +634,10 @@ def default_config() -> Dict[str, Any]:
         # the reminders and drops the Stop-hook check, for a check that
         # misjudges someone's replies.
         "language": {"reply": None, "rewrite": True},
-        # What the orchestrator tells the user during a long run. ``updates``:
-        # `auto` reports as SKILL.md "Long stages" says, `true` also detaches
-        # every architect run and every `review run`, `false` keeps only the
-        # stuck notice. ``interval_seconds`` is how often. ``wait_seconds`` is
-        # the default wait of `jobs wait`; null is ``interval_seconds``, or 540
-        # under `false`. ``quiet_notice_seconds`` adds "may be stuck" to a
-        # report once a run has shown no new tool line for that long; 0 = off.
-        "progress": {
-            "updates": "auto",
-            "interval_seconds": 180,
-            "wait_seconds": None,
-            "quiet_notice_seconds": 600,
-        },
+        # ``wait_seconds`` is the default wait of `jobs wait`.
+        # ``quiet_notice_seconds`` adds "may be stuck" to a report once a run
+        # has shown no new tool line for that long; 0 = off.
+        "progress": {"wait_seconds": 180, "quiet_notice_seconds": 600},
     }
 
 

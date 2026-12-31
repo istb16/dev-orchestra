@@ -17,8 +17,8 @@ from . import PROGRAM, config_trust, instructions
 from . import optimization as opt_mod
 from .config import (
     ASK_QUESTIONS_MODES,
+    FIX_CHECKER_KEY,
     ROLES_KEY,
-    STRICT_READ_ONLY_BLOCKS,
     WRITE_ROLES,
     LoadedConfig,
     ReviewerOrigin,
@@ -82,9 +82,13 @@ def read_only_raw_args(loaded: LoadedConfig) -> List[RawArgs]:
             layer = loaded.layer_of("%s.options.args" % seat.role)
             provider_layer = loaded.layer_of([seat.role, "provider"])
         elif seat.kind == "v2_role":
-            # ``roles.<role>`` is {provider, model}: no raw arguments, and the
+            # ``roles.<role>`` is {provider, model}: no raw arguments, but for
+            # the fix checker's, which its 1.x block may still hold. The
             # provider is the file's that names it.
             layer = "default"
+            if seat.label == FIX_CHECKER_KEY:
+                args = _string_args({"options": loaded.fix_checker_options.values})
+                layer = loaded.fix_checker_options.layers.get("args", "default")
             provider_layer = loaded.layer_of([ROLES_KEY, seat.role, "provider"])
         else:
             if seat.panel == "design":
@@ -273,11 +277,6 @@ def read_only_arg_refusals(
     return [Refusal(problem, False) for problem in problems]
 
 
-#: Said after the warning of a seat in ``STRICT_READ_ONLY_BLOCKS``: for it the warning is a refusal.
-#: Seat-agnostic; what the refusal means for the seat is the seat's own note to say.
-STRICT_SEAT_SUFFIX = " (refused for this seat)"
-
-
 def read_only_enforcement_gate(
     loaded: LoadedConfig, label: str, provider: Any, provider_name: str
 ) -> Tuple[List[Refusal], str]:
@@ -299,10 +298,7 @@ def read_only_enforcement_gate(
         from_project = project_provider_refusals(loaded).get(label)
         if from_project:
             return [Refusal(from_project, True)], ""
-        warning = unenforced_warning(provider_name, enforcement)
-        if label in STRICT_READ_ONLY_BLOCKS:
-            return [Refusal(warning + STRICT_SEAT_SUFFIX, False)], ""
-        return [], warning
+        return [], unenforced_warning(provider_name, enforcement)
     return [], ""
 
 
@@ -362,8 +358,6 @@ def _enforcement_warned_seats(
         enforcement = warned_enforcement(name)
         if enforcement is not None:
             line = "%s: %s" % (seat.display, unenforced_warning(name, enforcement))
-            if seat.label in STRICT_READ_ONLY_BLOCKS:
-                line += STRICT_SEAT_SUFFIX
             found.append((seat.label, seat.reviewer_id, line))
     return found
 
@@ -734,7 +728,7 @@ def _questions_mode(now: LoadedConfig, before: LoadedConfig) -> str:
 
 def _findings_cap(loaded: LoadedConfig) -> float:
     """``review.max_findings`` as a run asks for it; 0 lifts the cap."""
-    cap = opt_mod.findings_cap(loaded.optimization_settings(), loaded.review_settings())
+    cap = opt_mod.findings_cap(loaded.review_settings())
     return math.inf if cap == 0 else cap
 
 
@@ -752,17 +746,9 @@ def _recheck(now: LoadedConfig, before: LoadedConfig) -> str:
     return "turns it off" if before.whole_change_recheck() and not now.whole_change_recheck() else ""
 
 
-def _level(now: LoadedConfig, before: LoadedConfig) -> str:
-    new = opt_mod.normalise_level(now.optimization_settings().get("level"))
-    old = opt_mod.normalise_level(before.optimization_settings().get("level"))
-    if opt_mod.LEVELS.index(new) >= opt_mod.LEVELS.index(old):
-        return ""
-    return "lowers it to %s from %s" % (new, old)
-
-
 #: Every review gate a project file may still set, and how it gets looser.
 #: Read through the accessors the runs read it through, so a value no run
-#: would take as written (a string count, an unknown level) is compared as
+#: would take as written (a string count) is compared as
 #: the run would take it; ``validate`` reports the value itself.
 _GATES = (
     _Gate("reviewers", ("reviewers",), _code_panel),
@@ -788,7 +774,6 @@ _GATES = (
         ("design.max_question_rounds",),
         _lower(lambda loaded: loaded.design_settings().get("max_question_rounds")),
     ),
-    _Gate("optimization.level", ("optimization.level",), _level),
 )
 
 
@@ -837,7 +822,7 @@ def _auto_warnings(loaded: LoadedConfig) -> List[str]:
 def _gate_notices(loaded: LoadedConfig) -> List[str]:
     """``project_loosening_notices`` for the review and approval gates."""
     # The layer is normalised, so a gate lists only the current names and a file
-    # that still writes an old one (config_keys.RENAMED_KEYS) is caught as well.
+    # that still writes an old one (config_keys.RENAMED_KEYS, MOVED_KEYS) is caught as well.
     project = loaded.project_layer
     written = {key for gate in _GATES for key in gate.written if get_path(project, key) is not None}
     if not written:

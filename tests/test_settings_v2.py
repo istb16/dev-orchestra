@@ -418,9 +418,11 @@ class TestLoading(LoadCase):
                 self.assertEqual([line.partition(",")[0] for line in problems], found)
 
     def test_the_defaults_validate(self):
-        data = config_mod.default_config()
-        self.assertEqual(config_mod.validate(data), [])
-        self.assertEqual(config_mod.validate(data, project_layer={}, global_layer={}), [])
+        for version in (1, 2):
+            data = {**config_mod.default_config(), "version": version}
+            with self.subTest(version=version):
+                self.assertEqual(config_mod.validate(data), [])
+                self.assertEqual(config_mod.validate(data, project_layer={}, global_layer={}), [])
         self.assertEqual(self.problems(), [])
 
     def test_a_layer_is_kept_as_written_and_as_read(self):
@@ -433,12 +435,12 @@ class TestLoading(LoadCase):
         """The mechanism, on two rows of its own: one plain key and one of a reviewer entry."""
         rows = (("optimization.gone", "it did nothing"), ("reviewers[].gone", "every seat runs"))
         text = (
-            "version: 1\noptimization:\n  gone: [1]\n  level: quality\n"
+            "version: 1\noptimization:\n  gone: [1]\n  extra_security_paths: []\n"
             "reviewers:\n  - id: a\n    provider: claude\n  - id: b\n    provider: claude\n    gone: 3\n"
         )
         with mock.patch.object(config_keys, "REMOVED_KEYS", rows):
             loaded = self.load(text)
-            self.assertEqual(loaded.global_layer["optimization"], {"level": "quality"})
+            self.assertEqual(loaded.global_layer["optimization"], {"extra_security_paths": []})
             self.assertEqual(loaded.reviewers()[1], {"id": "b", "provider": "claude"})
             self.assertEqual(loaded.global_written["reviewers"][1]["gone"], 3)
             self.assertEqual(
@@ -459,7 +461,7 @@ class TestLoading(LoadCase):
                 for part in reversed(parents):
                     name = part.removesuffix("[]")
                     block = {name: block if name == part else [{**seat, **block}]}
-                text = json.dumps({"version": 1, **block})
+                text = json.dumps({"version": 2 if parents[:1] == ["roles"] else 1, **block})
                 named = key.replace("[]", "[0]")
                 for name, layers in (("global", (text, "")), ("project", ("", text))):
                     with self.subTest(key=key, value=value, file=name):
@@ -495,6 +497,158 @@ class TestLoading(LoadCase):
                 with self.subTest(key=key):
                     text = "version: 2\noptimization:\n  %s: %s\n"
                     self.assertEqual(self.warnings(text % (key, '["billing/*"]'), text % (key, "[]")), [])
+
+
+class TestOldNames(LoadCase):
+    """The keys that moved: read as before, with one warning that names the new key."""
+
+    def value(self, key: str, global_: str = "", project: str = "") -> Any:
+        loaded = self.load(global_, project)
+        self.assertEqual(config_mod.validate_loaded(loaded), [])
+        return config_mod.get_path(loaded.data, key)
+
+    def test_old_names_still_work(self):
+        cap, wait = "review.max_findings", "progress.wait_seconds"
+        for key, value, new, expected in (
+            ("optimization.level", "aggressive", cap, 4),
+            ("optimization.level", "balanced", cap, 6),
+            ("optimization.level", "quality", cap, 10),
+            ("optimization.level", "nonsense", cap, 6),
+            ("progress.interval_seconds", "60", wait, 60),
+            ("progress.interval_seconds", "3600", wait, 570),
+            ("progress.updates", "false", wait, 540),
+        ):
+            block, name = key.split(".")
+            for version in ("", "version: 1\n", "version: 2\n"):
+                text = "%s%s:\n  %s: %s\n" % (version, block, name, value)
+                for file, layers in (("global", (text, "")), ("project", ("", text))):
+                    with self.subTest(key=key, value=value, version=version, file=file):
+                        self.assertEqual(self.value(new, *layers), expected)
+                        said = [line for line in self.warnings(*layers) if line.startswith(key)]
+                        self.assertEqual(
+                            said,
+                            [
+                                "%s in the %s file: now %s; still read -- write %s: %d in that file instead"
+                                % (key, file, new, new, expected)
+                            ],
+                        )
+        for key, value in (("updates", "true"), ("updates", "auto"), ("interval_seconds", "5")):
+            with self.subTest("says nothing", key=key, value=value):
+                text = "progress:\n  %s: %s\n" % (key, value)
+                self.assertEqual(self.value(wait, text), 180)
+                self.assertEqual(
+                    self.warnings(text),
+                    [
+                        "progress.%s in the global file: now progress.wait_seconds; it changes nothing "
+                        "here -- remove it" % key
+                    ],
+                )
+
+    def test_old_progress_keys_across_two_files(self):
+        off, interval = "progress:\n  updates: false\n", "progress:\n  interval_seconds: 30\n"
+        wait = "progress:\n  wait_seconds: 90\n"
+        key = "progress.wait_seconds"
+        self.assertEqual(self.value(key, off, interval), 540)
+        self.assertEqual(
+            self.warnings(off, interval),
+            [
+                "progress.updates in the global file: now progress.wait_seconds; still read -- write "
+                "progress.wait_seconds: 540 in that file instead",
+                "progress.interval_seconds in the project file: now progress.wait_seconds; ignored -- "
+                "progress.updates in the global file decides it",
+            ],
+        )
+        self.assertEqual(self.value(key, interval, "progress:\n  updates: true\n"), 30)
+        for old in (off, interval):
+            with self.subTest(old=old):
+                self.assertEqual(self.value(key, wait, old), 90)
+                self.assertEqual(self.value(key, old, wait), 90)
+                [line] = self.warnings(old, wait)
+                self.assertIn("ignored -- progress.wait_seconds is set in the project file", line)
+
+    def test_an_explicit_max_findings_beats_an_old_level(self):
+        key = "review.max_findings"
+        cap, level = "review:\n  max_findings: 8\n", "optimization:\n  level: quality\n"
+        for name, layers in (
+            ("both in the global file", (cap + level, "")),
+            ("both in the project file", ("", cap + level)),
+            ("the level in the project file", (cap, level)),
+            ("the level in the global file", (level, cap)),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.value(key, *layers), 8)
+                [line] = [line for line in self.warnings(*layers) if line.startswith("optimization.level")]
+                self.assertIn("ignored -- review.max_findings is set in the", line)
+        with self.subTest("a level beats the preset's cap"):
+            self.assertEqual(self.value(key, "preset: fast\n"), 4)
+            self.assertEqual(self.value(key, "preset: fast\n" + level), 10)
+            self.assertEqual(self.value(key, "preset: fast\n", level), 10)
+
+    def fix_checker(self, global_: str = "", project: str = "") -> config_v2.Seat:
+        (seat,) = config_v2.seats(self.load(global_, project)).of("fix_checker")
+        return seat
+
+    def test_old_orchestrator_loads_at_any_version(self):
+        block = "orchestrator:\n  provider: codex\n  model:\n    family: sol\n"
+        for version in ("", "version: 1\n", "version: 2\n"):
+            for file, layers in (("global", (version + block, "")), ("project", ("", version + block))):
+                with self.subTest(version=version, file=file):
+                    self.write_layers(*layers)
+                    config_mod.load(self.project)  # refuses nothing
+                    seat = self.fix_checker(*layers)
+                    found = (seat.provider, (seat.model or {}).get("family"), seat.source, seat.layer)
+                    self.assertEqual(found, ("codex", "sol", "roles.fix_checker", file))
+                    [line] = [line for line in self.warnings(*layers) if line.startswith("orchestrator")]
+                    self.assertEqual(
+                        line,
+                        "orchestrator in the %s file: now roles.fix_checker; provider and model are still "
+                        "read -- write roles.fix_checker in that file instead (it needs version: 2)" % file,
+                    )
+
+    def test_the_old_blocks_options_are_kept_and_said(self):
+        block = 'orchestrator:\n  provider: claude\n  options:\n    args: ["--add-dir", "../docs"]\n'
+        self.assertEqual(self.fix_checker(block).options, {"args": ["--add-dir", "../docs"]})
+        self.assertEqual(
+            self.warnings(block),
+            [
+                "orchestrator in the global file: now roles.fix_checker; provider and model are still read. "
+                "Its options still reach the fix checker, but roles.fix_checker takes none: keep this block "
+                "to keep them."
+            ],
+        )
+        with self.subTest("not for an entry of the new name"):
+            named = "version: 2\nroles:\n  fix_checker:\n    provider: claude\n"
+            self.assertEqual(self.fix_checker(block, named).options, {})
+            [line] = self.warnings(block, named)
+            self.assertIn("ignored -- the project file sets that", line)
+
+    def test_a_project_files_orchestrator_args_are_refused(self):
+        block = 'orchestrator:\n  provider: claude\n  options:\n    args: ["--add-dir", "../docs"]\n'
+        with self.subTest(file="project"):
+            view = config_v2.seats(self.load("", block))
+            self.assertIn(("fix_checker", "roles.fix_checker"), view.refused)
+            self.assertTrue(
+                any("options.args is set in the project config" in line for line in view.problems),
+                view.problems,
+            )
+        with self.subTest(file="global"):
+            view = config_v2.seats(self.load(block))
+            self.assertEqual(view.problems, ())
+        with self.subTest("the adapter still checks them"):
+            [problem] = self.problems("orchestrator:\n  provider: claude\n  options:\n    args: 3\n")
+            self.assertTrue(problem.startswith("orchestrator: options.args"), problem)
+
+    def test_fix_checker_with_only_a_provider(self):
+        for name, text in (
+            ("the new name", "version: 2\nroles:\n  fix_checker:\n    provider: codex\n"),
+            ("the old one", "version: 2\norchestrator:\n  provider: codex\n"),
+        ):
+            for file, layers in (("global", (text, "")), ("project", ("", text))):
+                with self.subTest(name, file=file):
+                    self.assertEqual(self.problems(*layers), [])
+                    seat = self.fix_checker(*layers)
+                    self.assertEqual(seat.provider, "codex")
+                    self.assertNotIn("family", seat.model or {}, "a Claude family on another provider")
 
 
 class TestMerging(LoadCase):
@@ -534,6 +688,7 @@ class TestMerging(LoadCase):
             ("architect", "architect"),
             ("implementer", "implementer"),
             ("review_fixer", "fixer"),
+            ("orchestrator", "fix_checker"),
         ):
             both = "version: 2\n%s:\n  provider: claude\nroles:\n  %s:\n    provider: claude\n" % (
                 block,
@@ -562,6 +717,7 @@ class TestMerging(LoadCase):
             ("architect", "architect"),
             ("implementer", "implementer"),
             ("review_fixer", "fixer"),
+            ("orchestrator", "fix_checker"),
         ):
             for name, global_, project, source in (
                 ("block", entry(role, "claude", "opus"), block(old, "codex", "sol"), old),
@@ -572,6 +728,8 @@ class TestMerging(LoadCase):
                     self.assertEqual(config_mod.validate_loaded(loaded), [])
                     (seat,) = config_v2.seats(loaded).of(role)
                     found = (seat.provider, (seat.model or {}).get("family"), seat.source, seat.layer)
+                    if role == "fix_checker":  # read under its one name, whichever a file wrote
+                        source = "roles.fix_checker"
                     self.assertEqual(found, ("codex", "sol", source, "project"))
 
     def test_the_projects_spelling_meets_the_rules_for_a_project_file(self):
