@@ -9,7 +9,7 @@ from typing import Any, List, Tuple
 from helpers import IsolatedCase, user_adapter_source
 
 from orchestra import config as config_mod
-from orchestra import optimization, presets
+from orchestra import config_keys, presets
 from orchestra import providers as providers_mod
 from orchestra.providers import get_provider
 
@@ -20,118 +20,117 @@ SOL = "sol"
 #: At which effort, per preset: (heavy, light).
 EFFORTS = {"quality": ("high", "medium"), "standard": ("high", "medium"), "fast": ("medium", "low")}
 
-#: (id, provider, family, role, when, high-risk family) for every preset in
-#: every environment. Neither CLI installed expands as written, which is the
-#: two-vendor panel. The sonnet test seat is a cheap one, which only Claude can
-#: take, and a high-risk family is kept on Claude only.
+#: (id, provider, family, role) for every preset in every environment. Neither
+#: CLI installed expands as written, which is the two-vendor panel. The sonnet
+#: test seat is a cheap one, which only Claude can take.
 PANELS = {
     ("quality", "both"): [
-        ("claude-general", "claude", "opus", "general", None, None),
-        ("codex-general", "codex", SOL, "general", None, None),
-        ("claude-security", "claude", "opus", "security", None, None),
-        ("codex-security", "codex", SOL, "security", None, None),
-        ("claude-architecture", "claude", "opus", "architecture", None, None),
-        ("claude-test", "claude", "opus", "test", None, None),
+        ("claude-general", "claude", "opus", "general"),
+        ("codex-general", "codex", SOL, "general"),
+        ("claude-security", "claude", "opus", "security"),
+        ("codex-security", "codex", SOL, "security"),
+        ("claude-architecture", "claude", "opus", "architecture"),
+        ("claude-test", "claude", "opus", "test"),
     ],
     ("quality", "claude"): [
-        ("claude-general", "claude", "opus", "general", None, None),
-        ("claude-security", "claude", "opus", "security", None, None),
-        ("claude-architecture", "claude", "opus", "architecture", None, None),
-        ("claude-test", "claude", "opus", "test", None, None),
+        ("claude-general", "claude", "opus", "general"),
+        ("claude-security", "claude", "opus", "security"),
+        ("claude-architecture", "claude", "opus", "architecture"),
+        ("claude-test", "claude", "opus", "test"),
     ],
     ("quality", "codex"): [
-        ("codex-general", "codex", SOL, "general", None, None),
-        ("codex-security", "codex", SOL, "security", None, None),
-        ("codex-architecture", "codex", SOL, "architecture", None, None),
-        ("codex-test", "codex", SOL, "test", None, None),
+        ("codex-general", "codex", SOL, "general"),
+        ("codex-security", "codex", SOL, "security"),
+        ("codex-architecture", "codex", SOL, "architecture"),
+        ("codex-test", "codex", SOL, "test"),
     ],
     ("quality", "agy"): [
-        ("agy-general", "agy", "default", "general", None, None),
-        ("agy-security", "agy", "default", "security", None, None),
-        ("agy-architecture", "agy", "default", "architecture", None, None),
+        ("agy-general", "agy", "default", "general"),
+        ("agy-security", "agy", "default", "security"),
+        ("agy-architecture", "agy", "default", "architecture"),
     ],
     ("standard", "both"): [
-        ("claude-general", "claude", "opus", "general", None, None),
-        ("codex-general", "codex", SOL, "general", None, None),
-        ("claude-security", "claude", "sonnet", "security", None, "opus"),
-        ("claude-test", "claude", "sonnet", "test", None, None),
+        ("claude-general", "claude", "opus", "general"),
+        ("codex-general", "codex", SOL, "general"),
+        ("claude-security", "claude", "sonnet", "security"),
+        ("claude-test", "claude", "sonnet", "test"),
     ],
     ("standard", "claude"): [
-        ("claude-general", "claude", "opus", "general", None, None),
-        ("claude-general-2", "claude", "sonnet", "general", None, None),
-        ("claude-security", "claude", "sonnet", "security", None, "opus"),
-        ("claude-test", "claude", "sonnet", "test", None, None),
+        ("claude-general", "claude", "opus", "general"),
+        ("claude-general-2", "claude", "sonnet", "general"),
+        ("claude-security", "claude", "sonnet", "security"),
+        ("claude-test", "claude", "sonnet", "test"),
     ],
     ("standard", "codex"): [
-        ("codex-general", "codex", SOL, "general", None, None),
-        ("codex-security", "codex", SOL, "security", None, None),
+        ("codex-general", "codex", SOL, "general"),
+        ("codex-security", "codex", SOL, "security"),
     ],
     ("standard", "agy"): [
-        ("agy-general", "agy", "default", "general", None, None),
+        ("agy-general", "agy", "default", "general"),
     ],
     ("fast", "both"): [
-        ("codex-general", "codex", SOL, "general", None, None),
-        ("claude-security", "claude", "sonnet", "security", "high-risk", None),
-        ("codex-test", "codex", SOL, "test", None, None),
+        ("codex-general", "codex", SOL, "general"),
+        ("claude-security", "claude", "sonnet", "security"),
+        ("codex-test", "codex", SOL, "test"),
     ],
     ("fast", "claude"): [
-        ("claude-general", "claude", "opus", "general", None, None),
-        ("claude-security", "claude", "sonnet", "security", "high-risk", None),
+        ("claude-general", "claude", "opus", "general"),
+        ("claude-security", "claude", "sonnet", "security"),
     ],
     ("fast", "codex"): [
-        ("codex-general", "codex", SOL, "general", None, None),
-        ("codex-security", "codex", SOL, "security", "high-risk", None),
-        ("codex-test", "codex", SOL, "test", None, None),
+        ("codex-general", "codex", SOL, "general"),
+        ("codex-security", "codex", SOL, "security"),
+        ("codex-test", "codex", SOL, "test"),
     ],
     ("fast", "agy"): [
-        ("agy-general", "agy", "default", "general", None, None),
-        ("agy-security", "agy", "default", "security", "high-risk", None),
+        ("agy-general", "agy", "default", "general"),
+        ("agy-security", "agy", "default", "security"),
     ],
 }
 
 #: The same for the design panel.
 DESIGN_PANELS = {
     ("quality", "both"): [
-        ("claude-general", "claude", "sonnet", "general", None, "opus"),
-        ("codex-general", "codex", SOL, "general", None, None),
-        ("claude-security", "claude", "opus", "security", None, None),
-        ("claude-test", "claude", "sonnet", "test", None, None),
-        ("claude-architecture", "claude", "opus", "architecture", None, None),
+        ("claude-general", "claude", "sonnet", "general"),
+        ("codex-general", "codex", SOL, "general"),
+        ("claude-security", "claude", "opus", "security"),
+        ("claude-test", "claude", "sonnet", "test"),
+        ("claude-architecture", "claude", "opus", "architecture"),
     ],
     ("quality", "claude"): [
-        ("claude-general", "claude", "sonnet", "general", None, "opus"),
-        ("claude-security", "claude", "opus", "security", None, None),
-        ("claude-test", "claude", "sonnet", "test", None, None),
-        ("claude-architecture", "claude", "opus", "architecture", None, None),
+        ("claude-general", "claude", "sonnet", "general"),
+        ("claude-security", "claude", "opus", "security"),
+        ("claude-test", "claude", "sonnet", "test"),
+        ("claude-architecture", "claude", "opus", "architecture"),
     ],
     ("quality", "codex"): [
-        ("codex-general", "codex", SOL, "general", None, None),
-        ("codex-security", "codex", SOL, "security", None, None),
-        ("codex-architecture", "codex", SOL, "architecture", None, None),
+        ("codex-general", "codex", SOL, "general"),
+        ("codex-security", "codex", SOL, "security"),
+        ("codex-architecture", "codex", SOL, "architecture"),
     ],
     ("quality", "agy"): [
-        ("agy-general", "agy", "default", "general", None, None),
+        ("agy-general", "agy", "default", "general"),
     ],
     ("standard", "both"): [
-        ("claude-general", "claude", "sonnet", "general", None, "opus"),
-        ("claude-security", "claude", "sonnet", "security", None, None),
-        ("claude-test", "claude", "sonnet", "test", None, None),
+        ("claude-general", "claude", "sonnet", "general"),
+        ("claude-security", "claude", "sonnet", "security"),
+        ("claude-test", "claude", "sonnet", "test"),
     ],
     ("standard", "codex"): [
-        ("codex-general", "codex", SOL, "general", None, None),
-        ("codex-security", "codex", SOL, "security", None, None),
+        ("codex-general", "codex", SOL, "general"),
+        ("codex-security", "codex", SOL, "security"),
     ],
     ("standard", "agy"): [
-        ("agy-general", "agy", "default", "general", None, None),
+        ("agy-general", "agy", "default", "general"),
     ],
     ("fast", "both"): [
-        ("claude-general", "claude", "sonnet", "general", None, None),
+        ("claude-general", "claude", "sonnet", "general"),
     ],
     ("fast", "codex"): [
-        ("codex-general", "codex", SOL, "general", None, None),
+        ("codex-general", "codex", SOL, "general"),
     ],
     ("fast", "agy"): [
-        ("agy-general", "agy", "default", "general", None, None),
+        ("agy-general", "agy", "default", "general"),
     ],
 }
 for _name in presets.NAMES:
@@ -153,17 +152,7 @@ ROLE_FAMILIES = {
 
 
 def seats(reviewers):
-    return [
-        (
-            r["id"],
-            r["provider"],
-            r["model"]["family"],
-            r["role"],
-            r.get("when"),
-            (r.get("high_risk_model") or {}).get("family"),
-        )
-        for r in reviewers
-    ]
+    return [(r["id"], r["provider"], r["model"]["family"], r["role"]) for r in reviewers]
 
 
 def panel(fit):
@@ -191,15 +180,12 @@ class TestExpansion(unittest.TestCase):
         self.assertEqual(design_panel(rotated), DESIGN_PANELS[("quality", "both")])
         self.assertEqual(rotated.notes, [])
 
-    def test_presets_never_set_relevance(self):
+    def test_presets_write_no_removed_key(self):
+        """A seat's placement flags stay inside the module: they are never written out."""
         for name in presets.NAMES:
             for env, installed in MATRIX_ENVIRONMENTS.items():
                 with self.subTest(preset=name, environment=env):
-                    values = presets.expand(name, installed).values
-                    design = config_mod.get_path(values, config_mod.DESIGN_PANEL.reviewers) or []
-                    for reviewer in [*values["reviewers"], *design]:
-                        self.assertNotIn("relevance", reviewer)
-                    self.assertNotIn("skip_unneeded_roles", values.get("optimization") or {})
+                    self.assertEqual(config_keys.removed_in(presets.expand(name, installed).values), [])
 
     def test_roles_go_to_the_first_installed_cli(self):
         for name in presets.NAMES:
@@ -228,7 +214,6 @@ class TestExpansion(unittest.TestCase):
                         if reviewer["provider"] == "codex":
                             effort = EFFORTS[name][reviewer["role"] == "test"]
                         self.assertEqual(reviewer["model"].get("effort"), effort)
-                        self.assertNotIn("effort", reviewer.get("high_risk_model") or {})
 
     def test_a_docs_reviewer_on_codex_is_light_work(self):
         docs = presets.Seat("docs", "sonnet", "always", vendor=presets.CODEX)
@@ -284,7 +269,7 @@ class TestExpansion(unittest.TestCase):
                 self.assertEqual((fit.notes, name, source), ([], "standard", "implicit"))
                 self.assertEqual([o.label() for o in fit.design_origins], ["fit design"] * 3)
 
-    def test_standard_reads_back_high_risk_family_as_claude_seat(self):
+    def test_standards_seats_and_the_codex_effort_they_run_at(self):
         Seat = presets.Seat
         self.assertEqual(
             presets.PRESETS["standard"].seats,
@@ -353,19 +338,16 @@ class TestNotes(unittest.TestCase):
         self.assertEqual(subjects, ["reviewers", "review.design.reviewers"])
         self.assertEqual([seat[0] for seat in panel(fit)], ["codex-general", "codex-security"])
 
-    def test_high_risk_family_dropped_off_claude_note(self):
+    def test_a_seat_that_left_claude_is_named_in_either_panel(self):
         fit = presets.expand("standard", ["codex"])
         self.assertIn(
-            "claude not found on PATH: reviewer seat 3 (security) went to codex as codex-security "
-            "(sol); no high-risk model on codex",
+            "claude not found on PATH: reviewer seat 3 (security) went to codex as codex-security (sol)",
             fit.notes,
         )
         self.assertIn(
-            "claude not found on PATH: design reviewer seat 1 (general) went to codex as codex-general "
-            "(sol); no high-risk model on codex",
+            "claude not found on PATH: design reviewer seat 1 (general) went to codex as codex-general (sol)",
             fit.notes,
         )
-        self.assertNotIn("high_risk_model", fit.values["reviewers"][1])
 
     def test_second_vendor_seat_not_added_note(self):
         fit = presets.expand("quality", ["claude"])
@@ -393,7 +375,7 @@ class TestNotes(unittest.TestCase):
         fit = presets.expand("standard", ["agy"])
         self.assertIn(
             "claude, codex not found on PATH: design reviewer seat 1 (general) went to agy as agy-general "
-            "(default); no high-risk model on agy; agy cannot be held to reading -- list "
+            "(default); agy cannot be held to reading -- list "
             "review.design.reviewers in the global file to keep them off agy",
             fit.notes,
         )
@@ -424,14 +406,10 @@ class TestEveryExpansionWorks(IsolatedCase):
 
 
 def assert_resolves_offline(data):
-    """Every role and every seat of both panels, its high-risk model included."""
-    specs = [data[role] for role in config_mod.KNOWN_ROLES]
+    """Every role and every seat of both panels."""
+    roles = [data[role] for role in config_mod.KNOWN_ROLES]
     design = config_mod.get_path(data, config_mod.DESIGN_PANEL.reviewers) or []
-    for reviewer in [*data["reviewers"], *design]:
-        specs.append(reviewer)
-        if "high_risk_model" in reviewer:
-            specs.append({"provider": reviewer["provider"], "model": reviewer["high_risk_model"]})
-    for spec in specs:
+    for spec in [*roles, *data["reviewers"], *design]:
         get_provider(spec["provider"]).resolve_model(spec["model"])
 
 
@@ -702,26 +680,26 @@ class TestUserAdaptersInPresets(IsolatedCase):
         self.assertEqual(
             panel(quality),
             [
-                ("mycli-general", "mycli", "default", "general", None, None),
-                ("mycli-security", "mycli", "default", "security", None, None),
-                ("mycli-architecture", "mycli", "default", "architecture", None, None),
-                ("mycli-test", "mycli", "default", "test", None, None),
+                ("mycli-general", "mycli", "default", "general"),
+                ("mycli-security", "mycli", "default", "security"),
+                ("mycli-architecture", "mycli", "default", "architecture"),
+                ("mycli-test", "mycli", "default", "test"),
             ],
         )
         self.assertEqual(
             design_panel(quality),
             [
-                ("mycli-general", "mycli", "default", "general", None, None),
-                ("mycli-security", "mycli", "default", "security", None, None),
-                ("mycli-architecture", "mycli", "default", "architecture", None, None),
+                ("mycli-general", "mycli", "default", "general"),
+                ("mycli-security", "mycli", "default", "security"),
+                ("mycli-architecture", "mycli", "default", "architecture"),
             ],
         )
         fit = presets.expand("standard", ["mycli"])
         self.assertEqual(
             panel(fit),
             [
-                ("mycli-general", "mycli", "default", "general", None, None),
-                ("mycli-security", "mycli", "default", "security", None, None),
+                ("mycli-general", "mycli", "default", "general"),
+                ("mycli-security", "mycli", "default", "security"),
             ],
         )
         self.assertEqual(design_panel(fit), panel(fit))
@@ -732,7 +710,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
         )
         self.assertIn(
             "claude, codex not found on PATH: reviewer seat 3 (security) went to mycli as mycli-security "
-            "(default); no high-risk model on mycli",
+            "(default)",
             fit.notes,
         )
         self.assertFalse([note for note in fit.notes if "reviewer seat 3 (security) was not added" in note])
@@ -745,8 +723,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
         for preset, expected in first.items():
             with self.subTest(preset=preset):
                 reviewers = config_mod.compose({"preset": preset}, project, ["alpha", "beta"])[0]["reviewers"]
-                always = [r["provider"] for r in reviewers if not r.get("when")]
-                self.assertEqual(always[0], expected)
+                self.assertEqual(reviewers[0]["provider"], expected)
                 self.assertTrue({r["provider"] for r in reviewers} <= {"alpha", "beta"})
 
     def test_a_seat_a_file_sets_keeps_no_note_naming_the_adapter(self):
@@ -1015,18 +992,18 @@ class TestTheImplementersVendor(unittest.TestCase):
             "implementer": {"provider": "codex", "model": {"family": SOL, "version": "latest"}},
         }
         reviewers = config_mod.compose(layer, {}, BOTH)[0]["reviewers"]
-        always = [(r["provider"], r["role"]) for r in reviewers if not r.get("when")]
+        dealt = [(r["provider"], r["role"]) for r in reviewers]
         # The test seat is a vendor one: it stays on Codex.
-        self.assertEqual(always, [("claude", "general"), ("codex", "test")])
+        self.assertEqual(dealt, [("claude", "general"), ("codex", "security"), ("codex", "test")])
 
     def test_the_cheap_seats_stay_on_claude_when_the_full_ones_rotate(self):
         implementer = {"implementer": {"provider": "codex", "model": {"family": SOL, "version": "latest"}}}
         expected = {
             "standard": [
-                ("codex-general", "codex", SOL, "general", None, None),
-                ("claude-general", "claude", "sonnet", "general", None, None),
-                ("claude-security", "claude", "sonnet", "security", None, "opus"),
-                ("claude-test", "claude", "sonnet", "test", None, None),
+                ("codex-general", "codex", SOL, "general"),
+                ("claude-general", "claude", "sonnet", "general"),
+                ("claude-security", "claude", "sonnet", "security"),
+                ("claude-test", "claude", "sonnet", "test"),
             ],
             # Vendor seats: the implementer moves none of them.
             "quality": PANELS[("quality", "both")],
@@ -1035,72 +1012,6 @@ class TestTheImplementersVendor(unittest.TestCase):
             with self.subTest(preset=name):
                 reviewers = config_mod.compose({"preset": name, **implementer}, {}, BOTH)[0]["reviewers"]
                 self.assertEqual(seats(reviewers), panel_seats)
-
-
-class TestNoRiskPatterns(IsolatedCase):
-    """A fitted high-risk seat stays when the files empty the patterns; a written one is refused.
-
-    ``fast`` is the preset with a fitted ``when: high-risk`` seat.
-    """
-
-    def assert_seat_kept(self, global_layer, project_layer):
-        data, fit, _, _ = config_mod.compose(global_layer, project_layer, BOTH)
-        seat = next(r for r in data["reviewers"] if r["id"] == "claude-security")
-        self.assertEqual(seat["when"], "high-risk")
-        self.assertFalse(any("was not added: optimization.high_risk_paths" in n for n in fit.notes))
-        problems = config_mod.validate(
-            data, project_layer=project_layer, global_layer=global_layer, origins=fit.origins
-        )
-        self.assertEqual(problems, [])
-        # With no pattern to match, a declared round is how the seat runs.
-        records = optimization.condition_reviewers(data["reviewers"], [], declared=True)
-        self.assertIn(
-            {
-                "id": "claude-security",
-                "when": "high-risk",
-                "runs": True,
-                "reason": "declared with --high-risk",
-            },
-            records,
-        )
-
-    def test_the_global_file_keeps_the_fitted_seat(self):
-        self.assert_seat_kept({"version": 1, "preset": "fast", "optimization": {"high_risk_paths": []}}, {})
-
-    def test_the_project_file_keeps_the_fitted_seat(self):
-        self.assert_seat_kept({"preset": "fast"}, {"version": 1, "optimization": {"high_risk_paths": []}})
-
-    def test_an_extra_high_risk_reviewer_is_refused(self):
-        project_layer = {
-            "version": 1,
-            "optimization": {"high_risk_paths": []},
-            "reviewers_extra": [
-                config_mod.make_reviewer("x", "claude", "opus", "security", when="high-risk")
-            ],
-        }
-        data, fit, _, _ = config_mod.compose({"preset": "fast"}, project_layer, BOTH)
-        ids = [r["id"] for r in data["reviewers"]]
-        self.assertIn("claude-security", ids)
-        self.assertEqual(ids[-1], "x")
-        problems = config_mod.validate(data, project_layer=project_layer, origins=fit.origins)
-        self.assertIn(
-            "optimization.high_risk_paths: no pattern in force, but reviewers_extra[0] in the project "
-            "file is when: high-risk and would never run; add patterns to high_risk_paths or "
-            "extra_high_risk_paths",
-            problems,
-        )
-
-    def test_a_listed_high_risk_reviewer_is_still_refused(self):
-        global_layer = {
-            "version": 1,
-            "optimization": {"high_risk_paths": []},
-            "reviewers": [
-                config_mod.make_reviewer("a", "claude", "opus", "general"),
-                config_mod.make_reviewer("b", "claude", "opus", "security", when="high-risk"),
-            ],
-        }
-        data, _, _, _ = config_mod.compose(global_layer, {}, BOTH)
-        self.assertTrue(any("no pattern in force" in p for p in config_mod.validate(data)))
 
 
 if __name__ == "__main__":

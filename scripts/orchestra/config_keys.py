@@ -10,16 +10,44 @@ import re
 from typing import Any, Dict, List, Sequence, Tuple
 
 from . import miniyaml
-from .config_common import ConfigError
+from .config_common import ROLE_BLOCKS, ConfigError
 
 #: ``(old, new)`` for each key that moved. The old name is still read from a
 #: file, as the new one, whenever the same file does not set the new one.
 RENAMED_KEYS: Tuple[Tuple[str, str], ...] = (("review.max_review_iterations", "review.code.max_iterations"),)
 
+#: Every list of reviewer entries a file may hold, as ``REMOVED_KEYS`` names its entries.
+_REVIEWER_ENTRIES = (
+    "reviewers[]",
+    "reviewers_extra[]",
+    "review.design.reviewers[]",
+    "review.design.reviewers_extra[]",
+)
+
+#: ``(key, why)`` for each key a reviewer entry no longer has.
+_REMOVED_REVIEWER_KEYS = (
+    ("when", "a dangerous change always gets a security seat, by the path rule"),
+    ("high_risk_model", "a dangerous change runs its judging seats on opus by itself"),
+    ("relevance", "a dangerous change always gets a security seat, by the path rule"),
+)
+
+_LIGHTENED = "a small plan over its cost limit gets lighter models by itself"
+_EVERY_PERSPECTIVE = "a small change keeps every perspective it requires"
+
 #: ``(key, why)`` for each key that no longer has an effect. A file may still
 #: set one, to any value: it is left out before anything reads the file, and
 #: said. ``reviewers[].x`` is the key ``x`` of every entry of that list.
-REMOVED_KEYS: Tuple[Tuple[str, str], ...] = ()
+REMOVED_KEYS: Tuple[Tuple[str, str], ...] = (
+    *(("%s.%s" % (entry, key), why) for key, why in _REMOVED_REVIEWER_KEYS for entry in _REVIEWER_ENTRIES),
+    *(("%s.model_tiers" % block, _LIGHTENED) for block in ROLE_BLOCKS),
+    ("optimization.auto_tier", _LIGHTENED),
+    ("optimization.low_risk_max_files", _EVERY_PERSPECTIVE),
+    ("optimization.low_risk_max_lines", _EVERY_PERSPECTIVE),
+    ("optimization.skip_unneeded_roles", "the rules already decide which seats are added"),
+    ("optimization.narrow_re_reviews", "a later review round already reads only the fix"),
+    ("design.resume", "each design run is a new session, given the plan and the findings"),
+    ("workspace.stale_notice_days", "nothing reports quiet workflows any more"),
+)
 
 #: ``(1.x block, role)``: the roles a file may name either way, as a block of its own or under ``roles:``.
 ROLE_SPELLINGS: Tuple[Tuple[str, str], ...] = (
@@ -75,11 +103,18 @@ def removed_in(layer: Dict[str, Any]) -> List[Tuple[str, str]]:
 
 
 def without_removed(layer: Dict[str, Any]) -> Dict[str, Any]:
-    """A copy of ``layer`` with every key of ``REMOVED_KEYS`` left out."""
+    """A copy of ``layer`` with every key of ``REMOVED_KEYS`` left out.
+
+    A block that held nothing else goes too: an empty ``risk_judge`` would be
+    refused for having no provider. A reviewer entry stays, as its place counts.
+    """
     result = copy.deepcopy(layer)
     for key, _why in REMOVED_KEYS:
+        block, _, last = key.rpartition(".")
         for _name, holder in _places(result, key):
-            del holder[key.rpartition(".")[2]]
+            del holder[last]
+            if not holder and not block.endswith("[]"):
+                pop_path(result, block)
     return result
 
 

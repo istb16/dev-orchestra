@@ -59,10 +59,10 @@ def decide(panel, paths, level="balanced", reviewed=None):
     )
 
 
-def design_records(panel, text, stage_settings=None, **keep):
+def design_records(panel, text, **keep):
     scan = review_mod.plan_tokens(text)
     evidence = opt.design_evidence(scan, "ok")
-    return opt.relevance_records("design", panel, evidence, stage_settings or settings(), **keep)
+    return opt.relevance_records("design", panel, evidence, settings(), **keep)
 
 
 def by_id(records):
@@ -381,11 +381,6 @@ class TestInteractions(unittest.TestCase):
         ):
             self.assertEqual(by_id(records)["t"]["reason"], "named by --only")
 
-    def test_skip_unneeded_roles_false_restores_today(self):
-        off = settings(skip_unneeded_roles=False)
-        self.assertEqual(code_records(SPECIALISTS, ["README.md"], stage_settings=off), [])
-        self.assertEqual(design_records(SPECIALISTS, plan(["README.md"]), stage_settings=off), [])
-
     def test_relevance_always_opts_seat_out(self):
         panel = [seat("gen"), seat("sec", "security", relevance="always")]
         self.assertEqual(code_records(panel, ["src/calc.py"]), [])
@@ -399,24 +394,6 @@ class TestInteractions(unittest.TestCase):
         record = by_id(code_records(panel, ["src/calc.py"]))["perf"]
         self.assertFalse(record["runs"])
         self.assertIn("(optimization.architecture_paths)", record["reason"])
-
-    def test_relevance_on_general_refused_by_validation(self):
-        data = config_mod.default_config()
-        data["reviewers"].append(seat("g9", relevance="security"))
-        problems = config_mod.validate(data)
-        found = [p for p in problems if "relevance: a general reviewer is never skipped" in p]
-        self.assertTrue(found, problems)
-
-    def test_relevance_unknown_value_refused(self):
-        data = config_mod.default_config()
-        data["reviewers"].append(seat("s9", "security", relevance="sometimes"))
-        problems = config_mod.validate(data)
-        self.assertTrue(any("relevance: must be one of" in problem for problem in problems), problems)
-
-    def test_relevance_always_on_general_is_accepted(self):
-        data = config_mod.default_config()
-        data["reviewers"].append(seat("g9", relevance="always"))
-        self.assertEqual(config_mod.validate(data), [])
 
     def test_empty_panel_guard_keeps_general_first(self):
         kept = (True, "kept: no other reviewer would run")
@@ -490,15 +467,10 @@ class TestInteractions(unittest.TestCase):
 class TestThePresetPanels(unittest.TestCase):
     """What the fitted panels run: no preset opts a security seat in to its rule."""
 
-    def test_standard_high_risk_round_runs_security_on_opus_once(self):
+    def test_standard_seats_security_once(self):
         panel = presets.expand("standard", ["claude", "codex"]).values["reviewers"]
         security = [reviewer for reviewer in panel if reviewer["role"] == "security"]
         self.assertEqual([reviewer["id"] for reviewer in security], ["claude-security"])
-        self.assertFalse([reviewer for reviewer in panel if "when" in reviewer])
-        switched, changed = opt.risk_model(security[0], True)
-        self.assertTrue(changed)
-        self.assertEqual(switched["model"]["family"], "opus")
-        self.assertEqual(opt.risk_model(security[0], False)[0]["model"]["family"], "sonnet")
 
     def test_quality_preset_docs_only_round_leaves_out_test_and_architecture(self):
         """Its security seats do not opt in, so they run on a docs-only round too."""

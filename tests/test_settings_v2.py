@@ -430,7 +430,7 @@ class TestLoading(LoadCase):
         self.assertEqual(loaded.layer_of("review.code.max_iterations"), "global")
 
     def test_a_removed_key_is_left_out_and_said(self):
-        """No key is removed yet, so the table is given two rows."""
+        """The mechanism, on two rows of its own: one plain key and one of a reviewer entry."""
         rows = (("optimization.gone", "it did nothing"), ("reviewers[].gone", "every seat runs"))
         text = (
             "version: 1\noptimization:\n  gone: [1]\n  level: quality\n"
@@ -448,6 +448,28 @@ class TestLoading(LoadCase):
                     "reviewers[1].gone in the global file: removed, ignored -- every seat runs",
                 ],
             )
+
+    def test_removed_keys_never_refuse(self):
+        """Every row, in either file and with any value: no problem, one warning and no trace in the data."""
+        seat = {"id": "a", "provider": "claude"}
+        for key, why in config_keys.REMOVED_KEYS:
+            *parents, last = key.split(".")
+            for value in (None, True, -1, "x", [], [3], {}, {"x": [1]}):
+                block: Any = {last: value}
+                for part in reversed(parents):
+                    name = part.removesuffix("[]")
+                    block = {name: block if name == part else [{**seat, **block}]}
+                text = json.dumps({"version": 1, **block})
+                named = key.replace("[]", "[0]")
+                for name, layers in (("global", (text, "")), ("project", ("", text))):
+                    with self.subTest(key=key, value=value, file=name):
+                        loaded = self.load(*layers)
+                        self.assertEqual(config_mod.validate_loaded(loaded), [])
+                        said = [line for line in config_policy.setting_warnings(loaded) if last in line]
+                        self.assertEqual(
+                            said, ["%s in the %s file: removed, ignored -- %s" % (named, name, why)]
+                        )
+                        self.assertNotIn('"%s"' % last, json.dumps(loaded.data))
 
     def test_zero_rounds_are_refused(self):
         for panel, message in (("code", "a positive integer"), ("design", "a positive integer or null")):

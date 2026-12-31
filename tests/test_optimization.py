@@ -292,20 +292,6 @@ class TestReducingThePanel(unittest.TestCase):
     def test_a_single_reviewer_panel_is_left_alone(self):
         self.assertIsNone(decide(paths=["a.py"], lines=1, level="aggressive", reviewers=1).reviewer_limit)
 
-    def test_the_thresholds_are_configurable(self):
-        plan = decide(
-            paths=["a.py", "b.py", "c.py"],
-            lines=300,
-            level="aggressive",
-            low_risk_max_files=5,
-            low_risk_max_lines=400,
-        )
-        self.assertEqual(plan.reviewer_limit, 1)
-
-    def test_a_nonsense_threshold_falls_back_to_the_default(self):
-        plan = decide(paths=["a.py"], lines=10, level="aggressive", low_risk_max_files="two")
-        self.assertEqual(plan.reviewer_limit, 1)
-
     def test_the_note_says_what_it_measured(self):
         note = decide(paths=["a.py"], lines=10, level="aggressive").reviewer_note()
         self.assertIn("1 file(s)", note)
@@ -508,16 +494,13 @@ class TestTheDefaultPanelsRounds(unittest.TestCase):
         reviewers = [r for r in panel if opt.qualifies(r, plan.conditional)]
         return plan, [r["id"] for r in opt.choose_reviewers(reviewers, plan.reviewer_limit)]
 
-    def test_a_high_risk_change_runs_the_security_seat_on_its_high_risk_model(self):
+    def test_a_high_risk_change_runs_the_security_seat(self):
         plan, ids = self.running(["app/auth.py"], 10)
         self.assertIn(("app/auth.py", "*auth*"), plan.high_risk)
         self.assertIsNone(plan.reviewer_limit)
         security = [r for r in config_mod.default_config()["reviewers"] if r["role"] == "security"]
         self.assertEqual([r["id"] for r in security], ["claude-security"])
         self.assertIn("claude-security", ids)
-        seat, switched = opt.risk_model(security[0], bool(plan.high_risk))
-        self.assertTrue(switched)
-        self.assertEqual(seat["model"], {"family": "opus", "version": "latest"})
 
     def test_an_ordinary_small_change_keeps_one_general_reviewer(self):
         plan, ids = self.running(["app.py"], 10)
@@ -537,7 +520,7 @@ SEC_ALWAYS = {"id": "sec2", "role": "security"}
 SEC_OPTED = dict(SEC_ALWAYS, relevance="security")
 TST = {"id": "tst", "role": "test"}
 CARRIED_BY_TST = [{"id": "F5", "reported_by": ["tst", "gen"]}, {"id": "F3", "reported_by": ["tst"]}]
-RE_REVIEW_LEFT_OUT = "re-review round: reported no open accepted finding (optimization.narrow_re_reviews)"
+RE_REVIEW_LEFT_OUT = "re-review round: reported no open accepted finding"
 
 
 def decide_re_review(panel=(GEN, SEC_OPTED, TST), paths=("app.py",), settings=None, **keywords):
@@ -607,16 +590,6 @@ class TestReReviewPanel(unittest.TestCase):
                 self.assertEqual(plan.conditional, today.conditional)
                 self.assertNotIn("re-review", [r["when"] for r in plan.conditional])
                 self.assertEqual(plan.reviewer_limit, today.reviewer_limit)
-
-    def test_the_switch_off_gives_todays_records(self):
-        off = {"narrow_re_reviews": False}
-        today = decide_re_review(settings=off, carried=CARRIED_BY_TST)
-        plan = decide_re_review(settings=off, re_review=True, carried=CARRIED_BY_TST)
-        self.assertEqual(plan.conditional, today.conditional)
-        self.assertEqual(plan.reviewer_limit, today.reviewer_limit)
-        self.assertNotIn("re-review", [r["when"] for r in plan.conditional])
-        self.assertFalse(opt.narrow_re_reviews(off))
-        self.assertTrue(opt.narrow_re_reviews({}))
 
     def test_a_panel_with_no_general_seat_keeps_one(self):
         panel = (SEC_OPTED, TST)
@@ -691,15 +664,6 @@ class TestReReviewPanel(unittest.TestCase):
                 self.assertEqual(
                     plan.conditional[0], {"id": "sec2", "when": "re-review", "runs": runs, "reason": reason}
                 )
-
-    def test_skip_unneeded_roles_off_keeps_every_seat_on_a_re_review_round(self):
-        panel = (GEN, SEC_OPTED, TST)
-        off = {"skip_unneeded_roles": False}
-        today = decide_re_review(panel, settings=off)
-        plan = decide_re_review(panel, settings=off, re_review=True)
-        self.assertEqual(plan.conditional, today.conditional)
-        self.assertNotIn("re-review", [r["when"] for r in plan.conditional])
-        self.assertEqual(running_ids(panel, plan), ["gen", "sec2", "tst"])
 
     def test_a_finding_carried_only_by_a_general_seat_keeps_no_other_seat(self):
         panel = (GEN, SEC_OPTED, TST)
@@ -959,8 +923,6 @@ class TestDecidingThePathScopedPanel(unittest.TestCase):
 class TestConfiguration(IsolatedCase):
     def check(self, section):
         data = config_mod.default_config()
-        # Only the always-running seats: the high-risk one has a test of its own.
-        data["reviewers"] = [r for r in data["reviewers"] if "when" not in r]
         data["optimization"].update(section)
         return config_mod.validate(data)
 
@@ -982,10 +944,6 @@ class TestConfiguration(IsolatedCase):
         """Someone whose paths this list cannot describe can replace it; the
         escalation itself is what they cannot switch off."""
         self.assertEqual(self.check({"high_risk_paths": []}), [])
-
-    def test_thresholds_must_be_non_negative_integers(self):
-        self.assertTrue(any("low_risk_max_files" in p for p in self.check({"low_risk_max_files": -1})))
-        self.assertTrue(any("low_risk_max_lines" in p for p in self.check({"low_risk_max_lines": "50"})))
 
     def test_a_non_mapping_section_is_rejected(self):
         data = config_mod.default_config()
@@ -1186,8 +1144,8 @@ DECISION_NAMES = {
     "LEVELS",
     "DEFAULT_LEVEL",
     "MAX_FINDINGS_BY_LEVEL",
-    "DEFAULT_LOW_RISK_MAX_FILES",
-    "DEFAULT_LOW_RISK_MAX_LINES",
+    "LOW_RISK_MAX_FILES",
+    "LOW_RISK_MAX_LINES",
     "DEFAULT_HIGH_RISK_PATHS",
     "TEST_STATUSES",
     "_FAILED_STATUSES",
@@ -1233,14 +1191,9 @@ DECISION_NAMES = {
     "condition_reviewers",
     "_left_out",
     "qualifies",
-    # The high-risk model and role relevance.
-    "risk_model",
-    "model_label",
-    "risk_model_note",
+    # Role relevance.
     "Evidence",
     "relevance_rule",
-    "skip_unneeded_roles",
-    "narrow_re_reviews",
     "is_doc",
     "_top_dirs",
     "_matches",
@@ -1313,7 +1266,7 @@ class TestTheSplit(unittest.TestCase):
     built on it, stayed on 1.x (#461); the deciding half never needed them."""
 
     def test_the_deciding_half_stands_alone(self):
-        self.assertEqual(len(DECISION_NAMES), 90)
+        self.assertEqual(len(DECISION_NAMES), 85)
         self.assertEqual(_top_level_names(opt), DECISION_NAMES)
         imported = _imported_names(opt)
         self.assertFalse([name for name in imported if "optimization_report" in name], imported)

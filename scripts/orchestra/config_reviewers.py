@@ -6,9 +6,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
-from . import optimization as opt_mod
 from .config_common import ConfigError
 from .config_keys import get_path, set_path
 
@@ -76,10 +75,6 @@ def make_reviewer(
     role: str = "general",
     version: str = "latest",
     model_id: Optional[str] = None,
-    when: Optional[str] = None,
-    paths: Optional[Sequence[str]] = None,
-    high_risk_family: Optional[str] = None,
-    relevance: Optional[str] = None,
     effort: Optional[str] = None,
 ) -> Dict[str, Any]:
     reviewer: Dict[str, Any] = {"id": reviewer_id, "provider": provider}
@@ -92,17 +87,7 @@ def make_reviewer(
     if effort:
         model["effort"] = effort
     reviewer["model"] = model
-    # Each written only when it says something, so a panel with no
-    # conditional reviewer stays byte-identical to the one the defaults describe.
-    if high_risk_family:
-        reviewer["high_risk_model"] = {"family": high_risk_family, "version": "latest"}
     reviewer["role"] = role
-    if relevance:
-        reviewer["relevance"] = relevance
-    if paths:
-        reviewer["when"] = {"paths": list(paths)}
-    elif when and when != opt_mod.WHEN_ALWAYS:
-        reviewer["when"] = when
     return reviewer
 
 

@@ -48,9 +48,9 @@ from .workspace import is_int
 class RawArgs(NamedTuple):
     """The raw ``options.args`` one read-only run would get, and whose they are."""
 
-    #: ``architect``, ``architect.model_tiers.light`` or ``reviewers[0]``.
+    #: ``architect`` or ``reviewers[0]``.
     label: str
-    #: ``architect``, ``architect (tier light)`` or ``reviewer <id>``.
+    #: ``architect`` or ``reviewer <id>``.
     display: str
     #: Set for a reviewer only.
     reviewer_id: str
@@ -81,15 +81,6 @@ def read_only_raw_args(loaded: LoadedConfig) -> List[RawArgs]:
         if seat.kind == "role":
             layer = loaded.layer_of("%s.options.args" % seat.role)
             provider_layer = loaded.layer_of([seat.role, "provider"])
-        elif seat.kind == "tier":
-            entry = seat.entry or {}
-            # A tier's ``options`` replaces the role's whole, so the args are
-            # the tier's own when it has options at all.
-            if "options" in entry:
-                layer = loaded.layer_of([seat.role, "model_tiers", seat.tier, "options", "args"])
-            else:
-                layer = loaded.layer_of("%s.options.args" % seat.role)
-            provider_layer = loaded.layer_of(_tier_provider_path(seat.role, seat.tier, entry))
         elif seat.kind == "v2_role":
             # ``roles.<role>`` is {provider, model}: no raw arguments, and the
             # provider is the file's that names it.
@@ -117,11 +108,6 @@ def read_only_raw_args(loaded: LoadedConfig) -> List[RawArgs]:
             )
         )
     return found
-
-
-def _tier_provider_path(role: str, tier: str, entry: Dict[str, Any]) -> List[str]:
-    """Where a tier's provider is set: the tier, when it names one, else the role."""
-    return [role, "model_tiers", tier, "provider"] if entry.get("provider") else [role, "provider"]
 
 
 def _project_refused(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
@@ -169,7 +155,7 @@ def _project_provider_seats(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
         if entry.reviewer_id or entry.label.startswith(("reviewers[", "review.design.reviewers[")):
             message = project_reviewer_refusal(entry.display, entry.provider, name)
         else:
-            path = _seat_provider_path(loaded, entry.label)
+            path = "%s.provider" % entry.label
             message = project_seat_refusal(entry.display, entry.provider, name, path)
         seats.append((entry, message))
     return seats
@@ -213,7 +199,7 @@ def _panel_view(loaded: LoadedConfig, panel: str, pairs: Sequence[Tuple[RawArgs,
 
 
 def project_seat_refusal(display: str, provider: str, file_name: str, provider_path: str) -> str:
-    """Why a read-only role or tier on ``provider`` is not taken from the project file."""
+    """Why a read-only role on ``provider`` is not taken from the project file."""
     return (
         "%s: provider %s is set in the project config (%s); a read-only seat on %s is taken "
         "only from the global config -- if this is intended, run `%s config set "
@@ -230,17 +216,6 @@ def project_reviewer_refusal(display: str, provider: str, file_name: str) -> str
         "there with `%s reviewer add --scope global --provider %s` and remove it from %s"
         % (display, file_name, provider, provider, PROGRAM, provider, file_name)
     )
-
-
-def _seat_provider_path(loaded: LoadedConfig, label: str) -> str:
-    """The dotted key that names a role's or a tier's provider."""
-    role, _, tier = label.partition(".model_tiers.")
-    if tier:
-        tiers = (loaded.data.get(role) or {}).get("model_tiers") or {}
-        entry = tiers.get(tier) if isinstance(tiers, dict) else None
-        if isinstance(entry, dict) and entry.get("provider"):
-            return "%s.model_tiers.%s.provider" % (role, tier)
-    return "%s.provider" % role
 
 
 def _all_refused(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
@@ -376,12 +351,11 @@ def _enforcement_warned_seats(
 ) -> List[Tuple[str, str, str]]:
     """``(label, reviewer id, line)`` for every warned read-only seat.
 
-    The seats ``doctor`` reports enforcement for: the read-only roles, their
-    tiers that change provider, and every reviewer of either panel.
+    The seats ``doctor`` reports enforcement for: the read-only roles and
+    every reviewer of either panel.
     """
-    seats = [seat for seat in read_only_seats(data, design_origins) if not seat.same_provider]
     found: List[Tuple[str, str, str]] = []
-    for seat in seats:
+    for seat in read_only_seats(data, design_origins):
         if seat.label in refused:
             continue
         name = str(seat.spec.get("provider") or "")
@@ -425,24 +399,14 @@ def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
     value, nor any raw argument, whatever it is. No flag spelling is looked
     at, so none can slip past.
 
-    The 1.x write roles and their tiers are looked at. A writing role
-    ``roles:`` names (``roles.implementer``, ``roles.fixer``) has no options
-    to look at: an entry there is only ``{provider, model}``
-    (``ROLES_ENTRY_KEYS``), and its seat carries none (``config_v2``).
+    The 1.x write roles are looked at. A writing role ``roles:`` names
+    (``roles.implementer``, ``roles.fixer``) has no options to look at: an
+    entry there is only ``{provider, model}`` (``ROLES_ENTRY_KEYS``), and its
+    seat carries none (``config_v2``).
     """
     name = os.path.basename(loaded.project_path or "") or "the project file"
     refused: Dict[str, str] = {}
     for seat in role_seats(loaded.data, WRITE_ROLES):
-        if seat.kind == "role":
-            options_path: List[Any] = [seat.role, "options"]
-        # A tier's ``options`` replaces the role's whole; one that changes
-        # provider without any has none at all.
-        elif "options" in (seat.entry or {}):
-            options_path = [seat.role, "model_tiers", seat.tier, "options"]
-        elif not seat.same_provider:
-            continue
-        else:
-            options_path = [seat.role, "options"]
         provider = str(seat.spec.get("provider") or "")
         try:
             local_only = list(get_provider(provider).local_only_options) if provider else []
@@ -450,8 +414,9 @@ def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
             continue  # an unknown provider or a broken adapter is validate's to report
         if not local_only:
             continue
-        named = [key for key in local_only if loaded.layer_of([*options_path, key]) == "project"]
-        args = loaded.layer_of([*options_path, "args"]) == "project" and bool(_string_args(seat.spec))
+        options = [seat.role, "options"]
+        named = [key for key in local_only if loaded.layer_of([*options, key]) == "project"]
+        args = loaded.layer_of([*options, "args"]) == "project" and bool(_string_args(seat.spec))
         if not named and not args:
             continue
         keys = " / ".join(["options.%s" % key for key in local_only] + ["options.args"])
@@ -732,18 +697,6 @@ def _lower(read: Callable[[LoadedConfig], Any]) -> Callable[[LoadedConfig, Loade
     return looser
 
 
-def _higher(read: Callable[[LoadedConfig], Any]) -> Callable[[LoadedConfig, LoadedConfig], str]:
-    """A threshold that lets more through as it goes up."""
-
-    def looser(now: LoadedConfig, before: LoadedConfig) -> str:
-        new, old = _int(read(now)), _int(read(before))
-        if new is None or old is None or new <= old:
-            return ""
-        return "raises it to %d from %d" % (new, old)
-
-    return looser
-
-
 def _severities(loaded: LoadedConfig) -> List[str]:
     """As ``review status`` reads them: in lower case, the default pair for anything unusable."""
     return list(loaded.blocking_severities())
@@ -807,18 +760,6 @@ def _level(now: LoadedConfig, before: LoadedConfig) -> str:
     return "lowers it to %s from %s" % (new, old)
 
 
-def _skips(now: LoadedConfig, before: LoadedConfig) -> str:
-    new = now.optimization_settings().get("skip_unneeded_roles") is not False
-    old = before.optimization_settings().get("skip_unneeded_roles") is not False
-    return "turns it on" if new and not old else ""
-
-
-def _narrows(now: LoadedConfig, before: LoadedConfig) -> str:
-    new = now.optimization_settings().get("narrow_re_reviews") is not False
-    old = before.optimization_settings().get("narrow_re_reviews") is not False
-    return "turns it on" if new and not old else ""
-
-
 #: Every review gate a project file may still set, and how it gets looser.
 #: Read through the accessors the runs read it through, so a value no run
 #: would take as written (a string count, an unknown level) is compared as
@@ -848,18 +789,6 @@ _GATES = (
         _lower(lambda loaded: loaded.design_settings().get("max_question_rounds")),
     ),
     _Gate("optimization.level", ("optimization.level",), _level),
-    _Gate(
-        "optimization.low_risk_max_files",
-        ("optimization.low_risk_max_files",),
-        _higher(lambda loaded: loaded.optimization_settings().get("low_risk_max_files")),
-    ),
-    _Gate(
-        "optimization.low_risk_max_lines",
-        ("optimization.low_risk_max_lines",),
-        _higher(lambda loaded: loaded.optimization_settings().get("low_risk_max_lines")),
-    ),
-    _Gate("optimization.skip_unneeded_roles", ("optimization.skip_unneeded_roles",), _skips),
-    _Gate("optimization.narrow_re_reviews", ("optimization.narrow_re_reviews",), _narrows),
 )
 
 

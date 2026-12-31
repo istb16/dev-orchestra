@@ -40,9 +40,12 @@ after the full seats are dealt, so a skipped seat moves no other one.
 A seat may name a vendor. A Claude seat sits on Claude whenever Claude is in
 the seat pool and is dealt with the untagged seats otherwise; a Codex seat
 sits on Codex, else on the first other provider of the seat pool, else it is
-not added. Vendor seats do not rotate with the implementer. A seat's
-``high_risk_model`` is kept on Claude only, the one provider whose second
-model can be named offline.
+not added. Vendor seats do not rotate with the implementer.
+
+A seat's ``when`` and ``high_risk_family`` only help to place it: which seats
+are dealt round the implementer, and which would repeat another. Neither is
+written into a reviewer. ``casting`` seats security on a dangerous change and
+raises its judging seats to opus.
 """
 
 from __future__ import annotations
@@ -75,7 +78,7 @@ _LIGHT_ROLES = ("orchestrator",)
 #: The family a cheap seat takes on each provider that has one named offline.
 _CHEAP_FAMILY = {CLAUDE: "sonnet"}
 
-#: The providers a seat's ``high_risk_model`` is written on.
+#: The providers a seat's ``high_risk_family`` tells it from another seat on.
 _HIGH_RISK_FAMILY_PROVIDERS = (CLAUDE,)
 
 #: What a fit note adds when a read-only role or a reviewer seat lands on agy.
@@ -118,14 +121,14 @@ class Seat(NamedTuple):
     role: str
     #: The Claude model family; a cheap seat takes ``_CHEAP_FAMILY`` instead.
     family: str
-    #: The condition it runs under.
+    #: ``always``, or ``high-risk`` for a seat meant for a dangerous change; not written out.
     when: str
     #: True for a seat on a provider's cheap model, dealt round those alone.
     #: It takes no ``vendor``: the cheap providers are its placement.
     cheap: bool = False
     #: True for a seat added only where its reviewer can be held to reading.
     held: bool = False
-    #: The Claude family a high-risk change runs it on, kept on Claude only.
+    #: The Claude family it is meant to have on a dangerous change; not written out.
     high_risk_family: Optional[str] = None
     #: ``claude`` or ``codex`` for a seat placed on that vendor; None to deal it.
     vendor: Optional[str] = None
@@ -182,15 +185,14 @@ _STANDARD_DESIGN = (
 
 
 def _standard() -> Preset:
-    """``default_config()`` read back as a preset, so the two cannot drift.
+    """The preset whose expansion on Claude and Codex is ``default_config()``.
 
-    A default seat held by another vendor takes ``sonnet`` when it lands on
-    Claude: a Claude-only machine then gets two models, not two copies of one.
-    A seat with a ``high_risk_model`` is a Claude seat, since only Claude can
-    name a second model offline; a Claude seat on the cheap family without one
-    is a cheap seat; and every seat but a general one is held: only the
-    general seats predate them, and agy keeps exactly those. The heavy Codex
-    effort is the default Codex general seat's.
+    The role families and the heavy Codex effort (the default Codex general
+    seat's) are read from there. The seats are listed, since a configuration
+    does not hold the flags that place them. The second general seat takes
+    ``sonnet`` when it lands on Claude: a Claude-only machine then gets two
+    models, not two copies of one. Every seat but a general one is held: only
+    the general seats predate them, and agy keeps exactly those.
     """
     defaults = config_mod.default_config()
     heavy = next(
@@ -198,28 +200,14 @@ def _standard() -> Preset:
         for reviewer in defaults["reviewers"]
         if reviewer["provider"] == CODEX and reviewer["role"] == "general"
     )
-    seats = []
-    for reviewer in defaults["reviewers"]:
-        role = reviewer.get("role", "general")
-        on_claude = reviewer["provider"] == CLAUDE
-        family = reviewer["model"]["family"] if on_claude else "sonnet"
-        high_risk = reviewer.get("high_risk_model")
-        high_risk_family = high_risk.get("family") if on_claude and isinstance(high_risk, dict) else None
-        cheap = on_claude and family == _CHEAP_FAMILY[CLAUDE] and not high_risk_family
-        seats.append(
-            Seat(
-                role,
-                family,
-                str(reviewer.get("when") or _ALWAYS),
-                cheap=cheap,
-                held=role != "general",
-                high_risk_family=high_risk_family,
-                vendor=CLAUDE if high_risk_family else None,
-            )
-        )
     return Preset(
         {role: defaults[role]["model"]["family"] for role in config_mod.KNOWN_ROLES},
-        tuple(seats),
+        (
+            Seat("general", "opus", _ALWAYS),
+            Seat("general", "sonnet", _ALWAYS),
+            Seat("security", "sonnet", _ALWAYS, held=True, high_risk_family="opus", vendor=CLAUDE),
+            Seat("test", "sonnet", _ALWAYS, cheap=True, held=True),
+        ),
         None,
         None,
         CodexEffort(heavy=heavy, light="medium"),
@@ -422,8 +410,8 @@ def with_preset(layer: Optional[Dict[str, Any]], name: str) -> Dict[str, Any]:
     goes too, as ``prune_layer`` drops one.
 
     A preset sets a role's ``provider`` and ``model`` and nothing else, so only
-    those go: a role that still holds ``options`` or ``model_tiers`` stays set,
-    and ``compose`` notes that it was not fitted.
+    those go: a role that still holds ``options`` stays set, and ``compose``
+    notes that it was not fitted.
     """
     rest = copy.deepcopy(layer or {})
     for role in config_mod.KNOWN_ROLES:
@@ -660,8 +648,6 @@ def _fit_panel(
                 provider,
                 family,
                 role,
-                when=when,
-                high_risk_family=high_risk_family,
                 effort=_effort(provider, role in _LIGHT_REVIEW_ROLES, efforts),
             )
         )
@@ -675,8 +661,6 @@ def _fit_panel(
                 reviewer_id,
                 family,
             )
-            if seat.high_risk_family and not high_risk_family:
-                note += "; no high-risk model on %s" % provider
             if provider == AGY:
                 note += _AGY_SEAT_OPT_OUT % panel_key
             seat_notes.append(note)

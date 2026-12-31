@@ -42,19 +42,19 @@ class TestSparseWriters(IsolatedCase):
         """
         config_mod.write_config_file(config_mod.global_config_path(), {"version": 1})
         moved = config_mod.default_config()
-        moved["optimization"]["low_risk_max_files"] = 99
+        moved["review"]["timeout_seconds"] = 99
         with mock.patch.object(config_mod, "default_config", lambda: copy.deepcopy(moved)):
             loaded = config_mod.load(self.project, validate_result=False)
-        self.assertEqual(loaded.data["optimization"]["low_risk_max_files"], 99)
+        self.assertEqual(loaded.data["review"]["timeout_seconds"], 99)
 
     def test_a_file_written_in_the_old_full_format_pins_the_old_value(self):
         """The contrast that makes the test above mean something."""
         config_mod.write_config_file(config_mod.global_config_path(), config_mod.default_config())
         moved = config_mod.default_config()
-        moved["optimization"]["low_risk_max_files"] = 99
+        moved["review"]["timeout_seconds"] = 99
         with mock.patch.object(config_mod, "default_config", lambda: copy.deepcopy(moved)):
             loaded = config_mod.load(self.project, validate_result=False)
-        self.assertEqual(loaded.data["optimization"]["low_risk_max_files"], 5)
+        self.assertEqual(loaded.data["review"]["timeout_seconds"], 1800)
 
     def test_a_json_file_refuses_an_infinite_or_nan_number(self):
         """`Infinity` and `NaN` are not JSON: refused, and no file is left behind."""

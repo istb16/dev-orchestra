@@ -31,7 +31,6 @@ from orchestra.providers.base import Provider
 DESIGN_DEFAULTS = {
     "ask_questions": False,
     "max_question_rounds": 2,
-    "resume": {"max_age_seconds": 3600, "max_context_tokens": None},
 }
 
 #: Preset standard's panel with Claude alone installed.
@@ -129,88 +128,22 @@ class TestDefaults(IsolatedCase):
         data["design"] = 3
         self.assertIn("design: must be a mapping", config_mod.validate(data))
 
-    def test_the_resume_limits_must_be_integers(self):
-        data = config_mod.default_config()
-        age_problem = "design.resume.max_age_seconds: must be a non-negative integer or null"
-        for age in ("1h", -1, True):
-            data["design"]["resume"] = {"max_age_seconds": age}
-            with self.subTest(max_age_seconds=age):
-                self.assertIn(age_problem, config_mod.validate(data))
-        cap_problem = "design.resume.max_context_tokens: must be a positive integer or null"
-        for cap in ("big", 0, False):
-            data["design"]["resume"] = {"max_context_tokens": cap}
-            with self.subTest(max_context_tokens=cap):
-                self.assertIn(cap_problem, config_mod.validate(data))
-        data["design"]["resume"] = 3
-        self.assertIn("design.resume: must be a mapping", config_mod.validate(data))
-
-    def test_one_resume_limit_keeps_the_other_default(self):
-        self.write(".dev-orchestra.yaml", "version: 1\ndesign:\n  resume:\n    max_context_tokens: 50000\n")
-        loaded = config_mod.load(self.project)
-        self.assertEqual(config_mod.validate(loaded.data), [])
-        self.assertEqual(
-            loaded.design_settings()["resume"], {"max_age_seconds": 3600, "max_context_tokens": 50000}
-        )
-
-    def test_one_design_setting_alone_keeps_the_resume_defaults(self):
+    def test_one_design_setting_alone_keeps_the_other_default(self):
         config_mod.write_config_file(
             config_mod.global_config_path(), {"version": 1, "design": {"ask_questions": True}}
         )
         settings = config_mod.load(self.project).design_settings()
-        self.assertIs(settings["ask_questions"], True)
-        self.assertEqual(settings["resume"], DESIGN_DEFAULTS["resume"])
-
-    def test_the_stale_notice_threshold_must_be_a_non_negative_integer(self):
-        problem = "workspace.stale_notice_days: must be a non-negative integer or null (0 = off)"
-        for value in (-1, "30", True):
-            data = config_mod.default_config()
-            data["workspace"]["stale_notice_days"] = value
-            with self.subTest(stale_notice_days=value):
-                self.assertIn(problem, config_mod.validate(data))
-        for value in (0, 30, 36500, None):
-            data = config_mod.default_config()
-            data["workspace"]["stale_notice_days"] = value
-            with self.subTest(stale_notice_days=value):
-                self.assertEqual([p for p in config_mod.validate(data) if p.startswith("workspace.")], [])
-
-    def test_the_stale_notice_threshold_has_a_ceiling(self):
-        """Commands load unvalidated, so an unbounded number would reach all of them."""
-        self.assertEqual(config_mod.STALE_NOTICE_MAX_DAYS, 36500)
-        problem = "workspace.stale_notice_days: must be 36500 or less (100 years)"
-        for value in (36501, 10**9):
-            data = config_mod.default_config()
-            data["workspace"]["stale_notice_days"] = value
-            with self.subTest(stale_notice_days=value):
-                self.assertIn(problem, config_mod.validate(data))
-        data = config_mod.default_config()
-        data["workspace"]["stale_notice_days"] = 36500
-        self.assertNotIn(problem, config_mod.validate(data))
+        self.assertEqual(settings, {**DESIGN_DEFAULTS, "ask_questions": True})
 
     def test_a_null_workspace_block_is_absent(self):
-        """`workspace:` with no value validated before the setting existed, and still does."""
+        """`workspace:` with no value sets nothing, and validates."""
         self.write(".dev-orchestra.yaml", "version: 1\nworkspace:\n")
         loaded = config_mod.load(self.project, validate_result=False)
         self.assertEqual([p for p in config_mod.validate(loaded.data) if p.startswith("workspace")], [])
         self.assertTrue(loaded.workspace_dir(self.project).endswith(".ai"))
-        default = config_mod.default_config()["workspace"]["stale_notice_days"]
-        self.assertEqual(loaded.stale_notice_days(), default)
         data = config_mod.default_config()
         data["workspace"] = 3
         self.assertIn("workspace: must be a mapping", config_mod.validate(data))
-
-    def test_the_stale_notice_defaults_to_thirty_days(self):
-        default = config_mod.default_config()["workspace"]["stale_notice_days"]
-        self.assertEqual(default, 30)
-        self.assertEqual(config_mod.load(self.project).stale_notice_days(), default)
-        for value in ("null", '"30"', "-1", "36501"):
-            self.write(".dev-orchestra.yaml", "version: 1\nworkspace:\n  stale_notice_days: %s\n" % value)
-            loaded = config_mod.load(self.project, validate_result=False)
-            with self.subTest(stale_notice_days=value):
-                self.assertEqual(loaded.stale_notice_days(), default)
-        for value, expected in (("0", 0), ("36500", 36500)):
-            self.write(".dev-orchestra.yaml", "version: 1\nworkspace:\n  stale_notice_days: %s\n" % value)
-            with self.subTest(stale_notice_days=value):
-                self.assertEqual(config_mod.load(self.project).stale_notice_days(), expected)
 
     def test_the_context_budget_refuses_nothing_anyone_has_recorded(self):
         """400,000 chars is four times the largest prompt this repository has
@@ -434,31 +367,6 @@ class TestReadOnlyRawArgs(IsolatedCase):
             (entry.reviewer_id, entry.display, entry.layer), ("mine", "reviewer mine", "project")
         )
 
-    def test_a_tier_with_options_owns_its_args(self):
-        self.write_global('architect:\n  options:\n    args: ["--add-dir", "g"]\n')
-        self.write_project(
-            "architect:\n  model_tiers:\n"
-            '    light:\n      options:\n        args: ["--add-dir", "p"]\n'
-            "    other:\n      model:\n        family: sonnet\n"
-        )
-        entries = self.entries(config_mod.load(self.project))
-        self.assertEqual(entries["architect.model_tiers.light"].layer, "project")
-        self.assertEqual(entries["architect.model_tiers.light"].display, "architect (tier light)")
-        # No options of its own: it inherits the role's, and their layer.
-        self.assertEqual(entries["architect.model_tiers.other"].layer, "global")
-        self.assertEqual(entries["architect.model_tiers.other"].args, ["--add-dir", "g"])
-        self.assertEqual(entries["architect"].layer, "global")
-
-    def test_a_tier_name_with_a_dot_is_still_the_projects(self):
-        """The name is one key, not a path: splitting it would label the args ``default``."""
-        self.write_project(
-            'architect:\n  model_tiers:\n    light.v2:\n      options:\n        args: ["--add-dir", "p"]\n'
-        )
-        loaded = config_mod.load(self.project)
-        label = "architect.model_tiers.light.v2"
-        self.assertEqual(self.entries(loaded)[label].layer, "project")
-        self.assertEqual(list(policy_mod.project_raw_arg_refusals(loaded)), [label])
-
     def test_project_args_are_refused_whatever_they_are(self):
         self.write_project(
             'architect:\n  options:\n    args: ["--add-dir", "../x"]\n'
@@ -563,9 +471,9 @@ class TestValidation(IsolatedCase):
         disabled = "(disabled by DEV_ORCHESTRA2_NO_USER_PROVIDERS)"
         self.assertTrue(any(disabled in p for p in problems), problems)
 
-    def test_referenced_providers_covers_roles_tiers_and_reviewers(self):
+    def test_referenced_providers_covers_roles_and_reviewers(self):
         data = config_mod.default_config()
-        data["implementer"]["model_tiers"] = {"light": {"provider": "mock"}}
+        data["implementer"]["provider"] = "mock"
         data["reviewers"] = [config_mod.make_reviewer("mycli-general", "mycli", "default")]
         self.assertEqual(config_mod.referenced_providers(data), ["claude", "mock", "mycli"])
 
@@ -1176,70 +1084,6 @@ class TestTheTestsBlock(IsolatedCase):
         self.assertIs(config_trust.without_ignored(kept), kept)
 
 
-class TestAutoTierAndNarrowReReviews(IsolatedCase):
-    """``optimization.auto_tier`` and ``optimization.narrow_re_reviews`` (#384)."""
-
-    KEYS = ("auto_tier", "narrow_re_reviews")
-
-    def setUp(self):
-        super().setUp()
-        self.fake_clis()
-
-    def write_global(self, text):
-        path = config_mod.global_config_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 1\n" + text)
-
-    def notices(self, text):
-        self.write(".dev-orchestra.yaml", "version: 1\n" + text)
-        loaded = config_mod.load(self.project, validate_result=False)
-        return [
-            line
-            for line in policy_mod.project_loosening_notices(loaded)
-            if line.startswith("optimization.narrow_re_reviews: the project config")
-        ]
-
-    def test_both_default_to_on(self):
-        optimization = config_mod.default_config()["optimization"]
-        for key in self.KEYS:
-            self.assertIs(optimization[key], True, key)
-
-    def test_each_must_be_a_boolean(self):
-        for key in self.KEYS:
-            for value in (True, False, None):
-                data = config_mod.default_config()
-                data["optimization"][key] = value
-                self.assertEqual(config_mod.validate(data), [], (key, value))
-            for value in ("yes", "false", 0, 1):
-                data = config_mod.default_config()
-                data["optimization"][key] = value
-                self.assertEqual(
-                    config_mod.validate(data),
-                    ["optimization.%s: must be true or false, or null" % key],
-                    (key, value),
-                )
-
-    def test_turning_narrow_re_reviews_on_is_reported(self):
-        self.write_global("optimization:\n  narrow_re_reviews: false\n")
-        [line] = self.notices("optimization:\n  narrow_re_reviews: true\n")
-        self.assertIn("turns it on", line)
-        self.assertIn("can come with the branch under review", line)
-
-    def test_on_by_default_in_the_global_file_is_not_reported(self):
-        self.assertEqual(self.notices("optimization:\n  narrow_re_reviews: true\n"), [])
-
-    def test_turning_narrow_re_reviews_off_is_not_reported(self):
-        self.assertEqual(self.notices("optimization:\n  narrow_re_reviews: false\n"), [])
-
-    def test_auto_tier_is_not_a_review_gate(self):
-        self.write_global("optimization:\n  auto_tier: false\n")
-        self.write(".dev-orchestra.yaml", "version: 1\noptimization:\n  auto_tier: true\n")
-        loaded = config_mod.load(self.project, validate_result=False)
-        notices = policy_mod.project_loosening_notices(loaded)
-        self.assertFalse([line for line in notices if "auto_tier" in line], notices)
-
-
 class TestValidateOrder(IsolatedCase):
     """The whole list ``validate`` returns, in the order it says it."""
 
@@ -1265,17 +1109,14 @@ class TestValidateOrder(IsolatedCase):
             "require_approval": "yes",
             "ask_questions": "maybe",
             "max_question_rounds": 0,
-            "resume": {"max_age_seconds": -1, "max_context_tokens": 0},
         }
         data["optimization"] = {
             "level": "x",
             "high_risk_paths": "x",
             "extra_high_risk_paths": ["", 3],
-            "low_risk_max_files": -1,
-            "low_risk_max_lines": True,
         }
         data["budgets"] = {"implementer": -1, "test": "2", "architect": None}
-        data["workspace"] = {"stale_notice_days": True}
+        data["workspace"] = {"dir": True}
         self.assertEqual(
             config_mod.validate(data),
             [
@@ -1295,17 +1136,13 @@ class TestValidateOrder(IsolatedCase):
                 config_trust.APPROVAL_REMOVED,
                 "design.ask_questions: must be true, false, auto or grill, or null",
                 "design.max_question_rounds: must be a positive integer or null",
-                "design.resume.max_age_seconds: must be a non-negative integer or null",
-                "design.resume.max_context_tokens: must be a positive integer or null",
                 "optimization.level: must be one of aggressive, balanced, quality, or null",
                 "optimization.high_risk_paths: must be a list of glob patterns or null (use [] for none)",
                 "optimization.extra_high_risk_paths[0]: must be a non-empty string (got '')",
                 "optimization.extra_high_risk_paths[1]: must be a non-empty string (got 3)",
-                "optimization.low_risk_max_files: must be a non-negative integer or null",
-                "optimization.low_risk_max_lines: must be a non-negative integer or null",
                 "budgets.implementer: must be a non-negative integer or null",
                 "budgets.test: must be a non-negative integer or null",
-                "workspace.stale_notice_days: must be a non-negative integer or null (0 = off)",
+                "workspace.dir: must be a non-empty string or null (got True)",
             ],
         )
 
@@ -1364,22 +1201,19 @@ class TestValidateOrder(IsolatedCase):
     def test_a_valid_panel_keeps_its_rules_before_the_extras(self):
         data = config_mod.default_config()
         data["reviewers"] = [
-            {"id": "a", "provider": "mock", "when": "high-risk"},
-            {"id": "a", "provider": "mock", "when": {"paths": ["src/**"]}},
+            {"id": "a", "provider": "mock"},
+            {"id": "a", "provider": "mock"},
         ]
         problems = config_mod.validate(
             data,
-            global_layer={"reviewers_extra": [{"id": "g", "provider": "mock", "when": "sometimes"}]},
+            global_layer={"reviewers_extra": [{"id": "g", "provider": "mock", "role": ""}]},
             project_layer={"reviewers_extra": [{"id": "p"}]},
         )
         self.assertEqual(
             problems,
             [
                 "reviewers[1]: duplicate reviewer id 'a'",
-                "reviewers: at least one reviewer must run always; every reviewer is conditional "
-                "(when: high-risk or when: paths)",
-                "reviewers_extra[0] in the global file: when: must be one of always, high-risk, "
-                "or a mapping with paths",
+                "reviewers_extra[0] in the global file: role must be a non-empty string",
                 "reviewers_extra[0] in the project file: provider is required",
             ],
         )
@@ -1391,11 +1225,8 @@ class TestValidateOrder(IsolatedCase):
         review["code"]["max_iterations"] = 1
         review["design"]["max_iterations"] = 1
         review["context"].update(max_chars=1, inline_chars=1, surrounding_chars=1)
-        data["design"]["resume"] = {"max_age_seconds": 0, "max_context_tokens": 1}
         data["design"]["max_question_rounds"] = 1
-        data["optimization"].update(low_risk_max_files=0, low_risk_max_lines=0)
         data["budgets"] = dict.fromkeys(data["budgets"], 0)
-        data["workspace"]["stale_notice_days"] = 0
         self.assertEqual(config_mod.validate(data), [])
         review.update(idle_timeout_seconds=None, incremental_rounds=None, max_findings=None)
         review["design"].update(enabled=None, max_iterations=None)
@@ -1405,11 +1236,9 @@ class TestValidateOrder(IsolatedCase):
             "require_approval": None,
             "ask_questions": None,
             "max_question_rounds": None,
-            "resume": {"max_age_seconds": None, "max_context_tokens": None},
         }
-        data["optimization"].update(low_risk_max_files=None, low_risk_max_lines=None)
         data["budgets"] = dict.fromkeys(data["budgets"])
-        data["workspace"]["stale_notice_days"] = None
+        data["workspace"]["dir"] = None
         self.assertEqual(config_mod.validate(data), [])
 
     def test_null_is_refused_where_only_a_missing_key_defaults(self):
@@ -1427,23 +1256,6 @@ class TestValidateOrder(IsolatedCase):
         del data["review"]["timeout_seconds"]
         self.assertEqual(config_mod.validate(data), [])
 
-    def test_the_ceiling_follows_the_lower_bound(self):
-        data = config_mod.default_config()
-        data["workspace"]["stale_notice_days"] = 36501
-        self.assertEqual(
-            config_mod.validate(data), ["workspace.stale_notice_days: must be 36500 or less (100 years)"]
-        )
-        data["workspace"]["stale_notice_days"] = 36500
-        self.assertEqual(config_mod.validate(data), [])
-        # Below the floor, or not an integer at all, is the floor's message, not the ceiling's.
-        for days in (-1, True):
-            with self.subTest(days=days):
-                data["workspace"]["stale_notice_days"] = days
-                self.assertEqual(
-                    config_mod.validate(data),
-                    ["workspace.stale_notice_days: must be a non-negative integer or null (0 = off)"],
-                )
-
     def test_every_integer_field_refuses_a_bool_and_a_float(self):
         fields = [
             ("run.timeout_seconds.implementer", "must be a positive integer"),
@@ -1456,12 +1268,7 @@ class TestValidateOrder(IsolatedCase):
             ("review.context.inline_chars", "must be a positive integer or null"),
             ("review.context.surrounding_chars", "must be a positive integer or null"),
             ("design.max_question_rounds", "must be a positive integer or null"),
-            ("design.resume.max_age_seconds", "must be a non-negative integer or null"),
-            ("design.resume.max_context_tokens", "must be a positive integer or null"),
-            ("optimization.low_risk_max_files", "must be a non-negative integer or null"),
-            ("optimization.low_risk_max_lines", "must be a non-negative integer or null"),
             ("budgets.implementer", "must be a non-negative integer or null"),
-            ("workspace.stale_notice_days", "must be a non-negative integer or null (0 = off)"),
         ]
         for path, message in fields:
             for value in (True, 1.5):
@@ -1505,7 +1312,6 @@ class TestValueRules(IsolatedCase):
         ("review.re_review_severities", "high"),
         ("review.context.surrounding", True),
         ("workspace.dir", ""),
-        ("workspace.stale_notice_days", -1),
         ("optimization.level", "fastest"),
         ("progress.interval_seconds", 1),
         ("progress.quiet_notice_seconds", -1),
@@ -1629,121 +1435,24 @@ class TestValueRules(IsolatedCase):
         self.assertTrue(problem.startswith("implementation.hub_paths[0]: "), problem)
 
 
-class TestReviewerConditions(IsolatedCase):
-    """`reviewers[].when`, and what a panel of conditional reviewers needs."""
+class TestHighRiskPatterns(IsolatedCase):
+    """``optimization.high_risk_paths`` and ``extra_high_risk_paths``."""
 
-    ALWAYS = (
-        "reviewers: at least one reviewer must run always; every reviewer is conditional "
-        "(when: high-risk or when: paths)"
-    )
-    SQL: ClassVar[Dict[str, Any]] = {"paths": ["*.sql"]}
-    NO_PATTERNS = (
-        "optimization.high_risk_paths: no pattern in force, but reviewers[1] is when: high-risk "
-        "and would never run; add patterns to high_risk_paths or extra_high_risk_paths"
-    )
-
-    def with_conditions(self, *conditions, **optimization):
+    def with_patterns(self, **optimization):
         data = config_mod.default_config()
-        # The two general seats: the conditions under test are set on them.
-        data["reviewers"] = data["reviewers"][:2]
-        for reviewer, when in zip(data["reviewers"], conditions, strict=False):
-            if when is not None:
-                reviewer["when"] = when
         data["optimization"].update(optimization)
         return config_mod.validate(data)
 
-    def test_both_conditions_validate(self):
-        self.assertEqual(self.with_conditions("always", "high-risk"), [])
-        self.assertEqual(self.with_conditions(None, "High-Risk "), [])
-
-    def test_an_unknown_condition_is_named(self):
-        for value in ("sometimes", 1, "paths", ["*.sql"]):
-            with self.subTest(value=value):
-                self.assertIn(
-                    "reviewers[1].when: must be one of always, high-risk, or a mapping with paths",
-                    self.with_conditions(None, value),
-                )
-
-    def test_a_paths_mapping_validates(self):
-        self.assertEqual(self.with_conditions(None, {"paths": ["*migrate*/*", "*.sql"]}), [])
-
-    def test_a_mapping_takes_paths_only(self):
-        cases = (
-            ({}, "none"),
-            ({"path": ["*.sql"]}, "path"),
-            ({"paths": ["*.sql"], "x": 1}, "paths, x"),
-        )
-        for value, keys in cases:
-            with self.subTest(value=value):
-                self.assertIn(
-                    "reviewers[1].when: a when mapping takes paths only (got keys: %s)" % keys,
-                    self.with_conditions(None, value),
-                )
-
-    def test_paths_must_be_a_non_empty_list(self):
-        for value in ("*.sql", [], None):
-            with self.subTest(value=value):
-                self.assertIn(
-                    "reviewers[1].when.paths: must be a non-empty list of glob patterns",
-                    self.with_conditions(None, {"paths": value}),
-                )
-
-    def test_every_pattern_must_be_a_non_empty_string(self):
-        problems = self.with_conditions(None, {"paths": ["*.sql", 42, " "]})
-        self.assertIn("reviewers[1].when.paths[1]: must be a non-empty string (got 42)", problems)
-        self.assertIn("reviewers[1].when.paths[2]: must be a non-empty string (got ' ')", problems)
-        self.assertNotIn("reviewers[1].when.paths[0]", " ".join(problems))
-
-    def test_what_validation_refuses_is_what_reads_as_always(self):
-        from orchestra import optimization as opt
-
-        for value in ({}, {"paths": []}, {"paths": [""]}, {"paths": ["*.sql", 42]}, {"paths": "*.sql"}):
-            with self.subTest(value=value):
-                self.assertTrue(self.with_conditions(None, value))
-                self.assertEqual(opt.reviewer_condition({"when": value}), "always")
-
-    def test_a_panel_of_high_risk_and_path_scoped_reviewers_is_refused(self):
-        self.assertIn(self.ALWAYS, self.with_conditions("high-risk", self.SQL))
-        self.assertIn(self.ALWAYS, self.with_conditions(self.SQL, self.SQL))
-
-    def test_a_path_scoped_reviewer_needs_no_high_risk_pattern(self):
-        problems = self.with_conditions(None, self.SQL, high_risk_paths=[], extra_high_risk_paths=[])
-        self.assertEqual(problems, [])
-
-    def test_a_high_risk_reviewer_beside_it_still_needs_one(self):
-        data = config_mod.default_config()
-        data["reviewers"].append(dict(data["reviewers"][0], id="db", when=self.SQL))
-        data["reviewers"][1]["when"] = "high-risk"
-        data["optimization"]["high_risk_paths"] = []
-        self.assertIn(self.NO_PATTERNS, config_mod.validate(data))
-
-    def test_make_reviewer_writes_the_mapping(self):
-        reviewer = config_mod.make_reviewer("db", "mock", None, "database", paths=["*migrate*/*", "*.sql"])
-        self.assertEqual(reviewer["when"], {"paths": ["*migrate*/*", "*.sql"]})
-        self.assertNotIn("when", config_mod.make_reviewer("gen", "mock", None, when="always"))
-
-    def test_every_reviewer_conditional_is_refused(self):
-        self.assertIn(self.ALWAYS, self.with_conditions("high-risk", "high-risk"))
-
-    def test_a_conditional_reviewer_needs_a_pattern(self):
-        self.assertIn(self.NO_PATTERNS, self.with_conditions(None, "high-risk", high_risk_paths=[]))
-
-    def test_an_extra_pattern_is_a_pattern(self):
-        problems = self.with_conditions(
-            None, "high-risk", high_risk_paths=[], extra_high_risk_paths=["*/providers/*"]
-        )
-        self.assertEqual(problems, [])
-
-    def test_no_patterns_without_a_conditional_reviewer_stays_allowed(self):
-        self.assertEqual(self.with_conditions(None, None, high_risk_paths=[]), [])
+    def test_no_patterns_is_allowed(self):
+        self.assertEqual(self.with_patterns(high_risk_paths=[]), [])
 
     def test_extra_high_risk_paths_is_validated_like_high_risk_paths(self):
-        problems = self.with_conditions(extra_high_risk_paths="*/providers/*")
+        problems = self.with_patterns(extra_high_risk_paths="*/providers/*")
         self.assertIn(
             "optimization.extra_high_risk_paths: must be a list of glob patterns or null (use [] for none)",
             problems,
         )
-        problems = self.with_conditions(extra_high_risk_paths=[""])
+        problems = self.with_patterns(extra_high_risk_paths=[""])
         self.assertIn("optimization.extra_high_risk_paths[0]: must be a non-empty string (got '')", problems)
 
     def test_extra_high_risk_paths_ships_empty(self):
@@ -2234,11 +1943,6 @@ class TestRiskJudgeConfig(IsolatedCase):
         self.assertEqual(
             self.problems("record", "claude"), ["risk_judge: must be a mapping with provider and model"]
         )
-        tiered = dict(self.ROLE, model_tiers={"light": {"model": {"family": "sonnet", "version": "latest"}}})
-        self.assertEqual(
-            self.problems("record", tiered),
-            ["risk_judge.model_tiers: not supported; the judge runs one model"],
-        )
 
     def test_the_role_and_its_timeout_are_known_keys(self):
         layer = {
@@ -2307,11 +2011,11 @@ class TestPruneLayer(IsolatedCase):
     saves only what differs from the preset's fit."""
 
     def test_a_leaf_equal_to_the_base_is_dropped(self):
-        base = {"optimization": {"low_risk_max_files": 5, "low_risk_max_lines": 150}}
-        layer = {"version": 1, "optimization": {"low_risk_max_files": 5, "low_risk_max_lines": 50}}
+        base = {"review": {"timeout_seconds": 1800, "max_findings": 6}}
+        layer = {"version": 1, "review": {"timeout_seconds": 1800, "max_findings": 3}}
         pruned, dropped = config_mod.prune_layer(layer, base)
-        self.assertEqual(pruned, {"version": 1, "optimization": {"low_risk_max_lines": 50}})
-        self.assertEqual(dropped, [{"setting": "optimization.low_risk_max_files", "value": 5}])
+        self.assertEqual(pruned, {"version": 1, "review": {"max_findings": 3}})
+        self.assertEqual(dropped, [{"setting": "review.timeout_seconds", "value": 1800}])
 
     def test_a_list_is_dropped_only_when_it_matches_whole(self):
         base = {"review": {"exclude": ["a", "b"]}}
@@ -2418,11 +2122,7 @@ class TestUnitsJudgeConfig(IsolatedCase):
         self.assertIn("units_judge: provider is required", self.problems({"model": self.ROLE["model"]}))
         self.assertEqual(self.problems("claude"), ["units_judge: must be a mapping with provider and model"])
 
-    def test_units_judge_rejects_model_tiers_and_mode(self):
-        tiered = dict(self.ROLE, model_tiers={"light": {"model": {"family": "sonnet", "version": "latest"}}})
-        self.assertEqual(
-            self.problems(tiered), ["units_judge.model_tiers: not supported; the judge runs one model"]
-        )
+    def test_units_judge_rejects_mode(self):
         self.assertEqual(
             self.problems(dict(self.ROLE, mode="record")),
             ["units_judge.mode: not supported; the role block alone turns the judge on"],
@@ -2508,7 +2208,6 @@ class TestTheConfigModulesHoldTheirNames(unittest.TestCase):
 
     def test_the_seat_walk_lives_in_config_seats(self):
         for name, value in (
-            ("merge_tier", config_seats.merge_tier),
             ("SeatRun", config_seats.SeatRun),
             ("role_seats", config_seats.role_seats),
             ("reviewer_seats", config_seats.reviewer_seats),
@@ -2890,7 +2589,7 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
             "reveiw": {"max_review_iterations": 3},
             "review": {"timout_seconds": 60, "context": {"max_char": 5}, "design": {"enabeld": True}},
             "implementer": {"provder": "claude", "model": {"famly": "opus"}},
-            "reviewers_extra": [{"id": "x", "provider": "mock", "relevence": "test"}],
+            "reviewers_extra": [{"id": "x", "provider": "mock", "instrutions": "test"}],
             "workspace": {"zzz": 1},
         }
         self.assertEqual(
@@ -2902,14 +2601,14 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
                 ("review.design.enabeld", "review.design.enabled"),
                 ("implementer.provder", "implementer.provider"),
                 ("implementer.model.famly", "implementer.model.family"),
-                ("reviewers_extra[0].relevence", "reviewers_extra[0].relevance"),
+                ("reviewers_extra[0].instrutions", "reviewers_extra[0].instructions"),
                 ("workspace.zzz", None),
             ],
         )
 
     def test_keys_that_are_the_users_own_are_not_unknown(self):
-        """Provider options belong to the adapter, user adapters' included; tier
-        names and run timeouts are checked by validate, or free."""
+        """Provider options belong to the adapter, user adapters' included; run
+        timeouts are checked by validate."""
         layer = {
             "version": 1,
             "preset": "fast",
@@ -2917,7 +2616,6 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
                 "provider": "mycli",
                 "model": {"family": "big", "version": "pinned", "id": "big-1"},
                 "options": {"my_knob": 1, "args": ["--x"]},
-                "model_tiers": {"light": {"provider": "mock", "options": {"anything": True}}},
             },
             "budgets": {"session_idle_reset_seconds": 60},
             "run": {"timeout_seconds": {"implementer": 60}},
@@ -2928,50 +2626,37 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
                     "model": {"family": "x"},
                     "options": {"temperature": 0},
                     "role": "security",
-                    "high_risk_model": {"family": "y"},
-                    "when": {"paths": ["src/**"]},
-                    "relevance": "security",
                 }
             ],
             "review": {
                 "design": {"reviewers": [], "reviewers_extra": []},
                 "context": {"surrounding": "none"},
             },
-            "design": {"resume": {"max_age_seconds": 1}},
             "optimization": {"extra_security_paths": []},
             "language": {"reply": "ja", "rewrite": True},
         }
         self.assertEqual(config_mod.unknown_keys(layer), [])
         self.assertEqual(config_mod.unknown_keys(config_mod.default_config()), [])
 
-    def test_an_unknown_key_in_high_risk_model_is_found(self):
-        """`high_risk_model` is a model block: a misspelt family would otherwise be ignored."""
-        seat = {"id": "a", "provider": "claude", "high_risk_model": {"famly": "opus", "provider": "codex"}}
+    def test_an_unknown_key_in_a_reviewers_model_is_found(self):
+        """A misspelt family would otherwise be ignored."""
+        seat = {"id": "a", "provider": "claude", "model": {"famly": "opus"}}
         layer = {"reviewers": [seat], "review": {"design": {"reviewers": [dict(seat)]}}}
         self.assertEqual(
             config_mod.unknown_keys(layer),
             [
-                ("reviewers[0].high_risk_model.famly", "reviewers[0].high_risk_model.family"),
-                (
-                    "review.design.reviewers[0].high_risk_model.famly",
-                    "review.design.reviewers[0].high_risk_model.family",
-                ),
+                ("reviewers[0].model.famly", "reviewers[0].model.family"),
+                ("review.design.reviewers[0].model.famly", "review.design.reviewers[0].model.family"),
             ],
         )
-        # The provider in it is validate's to refuse, so it is not also an unknown key.
-        problems = config_mod.validate(dict(config_mod.default_config(), reviewers=[seat]))
-        self.assertTrue(any("high_risk_model.provider: not allowed" in p for p in problems), problems)
-        project = {
-            "reviewers_extra": [{"id": "x", "provider": "claude", "high_risk_model": {"famly": "opus"}}]
-        }
         self.assertIn(
-            "reviewers_extra[0].high_risk_model.famly in the project file: unknown key, ignored "
-            "(did you mean reviewers_extra[0].high_risk_model.family?)",
-            config_mod.unknown_key_warnings({}, project),
+            "reviewers_extra[0].model.famly in the project file: unknown key, ignored "
+            "(did you mean reviewers_extra[0].model.family?)",
+            config_mod.unknown_key_warnings({}, {"reviewers_extra": [seat]}),
         )
 
     def test_effort_is_a_level_the_provider_takes(self):
-        """In a role, a reviewer and its ``high_risk_model``, read off the adapter with no CLI started."""
+        """In a role and a reviewer, read off the adapter with no CLI started."""
         known = "(known: low, medium, high, xhigh, max)"
         with mock.patch.object(Provider, "_capture", side_effect=AssertionError("a CLI was started")):
             for provider, effort, said in (
@@ -2986,7 +2671,7 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
                 ("nope", 3, "model.effort must be a string (got 3)"),
             ):
                 model = {"family": "default", "effort": effort}
-                seat = {"id": "a", "provider": provider, "model": model, "high_risk_model": model}
+                seat = {"id": "a", "provider": provider, "model": model}
                 data = dict(
                     config_mod.default_config(),
                     architect={"provider": provider, "model": model},
@@ -2998,10 +2683,9 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
                     if said is None:
                         self.assertEqual(found, [])
                         continue
-                    self.assertEqual(len(found), 3, found)
+                    self.assertEqual(len(found), 2, found)
                     self.assertEqual(found[0], "architect: " + said)
                     self.assertTrue(found[1].endswith(": " + said), found)
-                    self.assertTrue(found[2].endswith(": high_risk_" + said), found)
 
     def test_a_block_that_cannot_be_read_names_the_key(self):
         """An alias or a tab in the indentation: an error naming the key, not a traceback."""

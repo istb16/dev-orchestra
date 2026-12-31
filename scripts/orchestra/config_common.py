@@ -75,9 +75,6 @@ ROLES_ENTRY_KEYS = ("provider", "model")
 #: The ``roles.<role>`` entries held strictly, as ``STRICT_READ_ONLY_BLOCKS``:
 #: a provider whose read-only runs are only warned about is refused there.
 STRICT_V2_ROLES = ("judge_units",)
-#: Ceiling on ``workspace.stale_notice_days`` (100 years). Commands load the
-#: configuration unvalidated, so an unbounded integer would reach every one.
-STALE_NOTICE_MAX_DAYS = 36500
 
 #: Bounds on ``progress.interval_seconds``: how often the orchestrator reports
 #: on a long run, and so the default wait of ``jobs wait``. They bound
@@ -309,8 +306,8 @@ def progress_seconds(value: Any, maximum: int = PROGRESS_INTERVAL_MAX) -> Option
 def progress_settings_of(data: Dict[str, Any]) -> Progress:
     """The ``progress`` block of ``data``, each value the default where it is absent or unusable.
 
-    Read leniently, as ``stale_notice_days`` is: commands load unvalidated,
-    and what the user is told must not hang on a value ``validate`` refuses.
+    Read leniently: commands load unvalidated, and what the user is told must
+    not hang on a value ``validate`` refuses.
     """
     defaults = default_config()["progress"]
     configured = data.get("progress")
@@ -570,7 +567,6 @@ def default_config() -> Dict[str, Any]:
                 "id": "claude-security",
                 "provider": "claude",
                 "model": {"family": "sonnet", "version": "latest"},
-                "high_risk_model": {"family": "opus", "version": "latest"},
                 "role": "security",
             },
             {
@@ -668,16 +664,10 @@ def default_config() -> Dict[str, Any]:
             # give the design round a panel of its own with `reviewers` here,
             # or add to the one it inherits with `reviewers_extra`; with
             # neither, a design round runs the preset's fitted design panel,
-            # or the code panel with `when` ignored where a file lists one.
+            # or the code panel where a file lists one.
             "design": {"enabled": True, "max_iterations": 2},
         },
         # Who approves a plan is `gates.level`'s to say, not this block's.
-        #
-        # ``resume`` bounds `run architect --resume`, which continues the
-        # architect's last session to revise the plan. An hour is how long the
-        # CLI kept the prompt cache when this was measured; past it, a resumed
-        # run pays to rebuild the context anyway. No context cap until one is
-        # measured to hurt a revision.
         #
         # ``ask_questions`` puts the user's answers in front of the plan: the
         # orchestrator asks its own questions, then `run architect --questions`
@@ -688,7 +678,6 @@ def default_config() -> Dict[str, Any]:
         "design": {
             "ask_questions": False,
             "max_question_rounds": 2,
-            "resume": {"max_age_seconds": 3600, "max_context_tokens": None},
         },
         # How hard to try to be cheap. See orchestra/optimization.py: the
         # level gates a review of a tree whose tests are recorded as failing,
@@ -703,16 +692,6 @@ def default_config() -> Dict[str, Any]:
             # repository can name the one path the defaults miss. Its hits
             # escalate exactly as the others do.
             "extra_high_risk_paths": [],
-            "low_risk_max_files": opt_mod.DEFAULT_LOW_RISK_MAX_FILES,
-            "low_risk_max_lines": opt_mod.DEFAULT_LOW_RISK_MAX_LINES,
-            # A security, test or architecture reviewer sits out a round with
-            # nothing for it, in both stages and at every level -- see
-            # optimization.relevance_records. false runs every seat as before.
-            "skip_unneeded_roles": True,
-            # run picks a role's light tier itself when no --tier is given.
-            "auto_tier": True,
-            # A fix-only re-review round runs only the seats with open findings.
-            "narrow_re_reviews": True,
             # What the security and architecture rules look for. Replaced whole
             # by a list, or added to by the extra_ keys, as high_risk_paths is.
             "security_paths": list(opt_mod.DEFAULT_SECURITY_PATHS),
@@ -767,12 +746,7 @@ def default_config() -> Dict[str, Any]:
         # default, and `start` refuses a workflow with none. ``guard: false``
         # runs them without the push guard's environment, and is recorded so.
         "tests": {"commands": [], "guard": True},
-        "workspace": {
-            "dir": ".ai",
-            # The first command of a new workflow notes the others quiet for
-            # this many days or more. Nothing is deleted; 0 turns it off.
-            "stale_notice_days": 30,
-        },
+        "workspace": {"dir": ".ai"},
         # The language the orchestrator answers the user in, as a BCP 47 tag
         # (`ja`, `zh-TW`, `ko`, `en`). Null leaves it to SKILL.md rule 11 and
         # keeps the Claude Code hooks silent. ``rewrite: false`` keeps

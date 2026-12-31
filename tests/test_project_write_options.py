@@ -83,78 +83,24 @@ class TestClaude(_Case):
         self.write_project("implementer:\n  options:\n    permission_mode: bypassPermissions\n")
         self.assertEqual(list(self.refusals()), ["implementer"])
 
-    def test_a_project_tier_option_is_refused_too(self):
-        self.write_project(
-            "implementer:\n"
-            + CLAUDE_ROLE
-            + "  model_tiers:\n    light:\n      model:\n        family: sonnet\n"
-            "      options:\n        permission_mode: bypassPermissions\n"
-        )
-        self.assertEqual(list(self.refusals()), ["implementer.model_tiers.light"])
-
     def test_the_write_walk_in_order(self):
-        # ``away`` switches to agy without options of its own: were it read
-        # through the role's options, the project skip_permissions would
-        # refuse it.
         self.write_project(
-            "implementer:\n"
-            + CLAUDE_ROLE
-            + "  options:\n    permission_mode: acceptEdits\n    skip_permissions: true\n"
-            "  model_tiers:\n"
-            "    own:\n      model:\n        family: sonnet\n"
-            "      options:\n        permission_mode: plan\n"
-            "    away:\n      provider: agy\n      model:\n        family: default\n"
-            "    0:\n      model:\n        family: sonnet\n"
-            "    a.b:\n      provider: codex\n      model:\n        family: recommended-coding\n"
-            "      options:\n        sandbox: read-only\n"
-            "    broken: 3\n"
+            "review_fixer:\n" + CODEX_ROLE + "  options:\n    sandbox: read-only\n"
+            "implementer:\n" + CLAUDE_ROLE + "  options:\n    permission_mode: acceptEdits\n"
         )
-        refusals = policy_mod.project_write_refusals(config_mod.load(self.project, validate_result=False))
+        refusal = (
+            "%s is set in the project config (.dev-orchestra.yaml); on %s the permission bypass and raw "
+            "arguments are taken only from the global config or from --extra"
+        )
+        claude = "implementer: options.permission_mode / options.tools / options.args"
+        codex = "review_fixer: options.sandbox / options.approve / options.args"
         self.assertEqual(
-            list(refusals),
+            list(self.refusals().items()),
             [
-                "implementer",
-                "implementer.model_tiers.own",
-                "implementer.model_tiers.0",
-                "implementer.model_tiers.a.b",
+                ("implementer", refusal % (claude, "claude")),
+                ("review_fixer", refusal % (codex, "codex")),
             ],
         )
-        claude = (
-            "%s: options.permission_mode / options.tools / options.args is set in the project config "
-            "(.dev-orchestra.yaml); on claude the permission bypass and raw arguments are taken only "
-            "from the global config or from --extra"
-        )
-        self.assertEqual(refusals["implementer.model_tiers.own"], claude % "implementer (tier own)")
-        self.assertEqual(refusals["implementer.model_tiers.0"], claude % "implementer (tier 0)")
-        self.assertEqual(
-            refusals["implementer.model_tiers.a.b"],
-            "implementer (tier a.b): options.sandbox / options.approve / options.args is set in the "
-            "project config (.dev-orchestra.yaml); on codex the permission bypass and raw arguments are "
-            "taken only from the global config or from --extra",
-        )
-
-    def test_a_tier_inherits_the_project_permission_mode_of_its_role(self):
-        self.write_project(
-            "implementer:\n" + CLAUDE_ROLE + "  options:\n    permission_mode: bypassPermissions\n"
-            "  model_tiers:\n    light:\n      model:\n        family: sonnet\n"
-        )
-        self.assertEqual(sorted(self.refusals()), ["implementer", "implementer.model_tiers.light"])
-
-    def test_a_tier_that_switches_to_codex_without_options_takes_none_of_the_role(self):
-        self.write_project(
-            "implementer:\n" + CLAUDE_ROLE + "  options:\n    permission_mode: bypassPermissions\n"
-            "  model_tiers:\n    light:\n      provider: codex\n      model:\n"
-            "        family: recommended-coding\n"
-        )
-        self.assertEqual(list(self.refusals()), ["implementer"])
-
-    def test_a_project_tier_option_on_a_global_role_is_refused(self):
-        self.write_global("implementer:\n" + CLAUDE_ROLE)
-        self.write_project(
-            "implementer:\n  model_tiers:\n    light:\n      model:\n        family: sonnet\n"
-            "      options:\n        permission_mode: bypassPermissions\n"
-        )
-        self.assertEqual(list(self.refusals()), ["implementer.model_tiers.light"])
 
     def test_a_read_only_role_is_not_refused_over_a_project_permission_mode(self):
         self.write_project(
@@ -200,22 +146,6 @@ class TestCodex(_Case):
     def test_a_project_sandbox_over_a_global_one_is_refused(self):
         self.write_global("implementer:\n" + CODEX_ROLE + "  options:\n    sandbox: workspace-write\n")
         self.write_project("implementer:\n  options:\n    sandbox: danger-full-access\n")
-        self.assertEqual(list(self.refusals()), ["implementer"])
-
-    def test_a_project_tier_sandbox_is_refused(self):
-        self.write_project(
-            "implementer:\n"
-            + CODEX_ROLE
-            + "  model_tiers:\n    light:\n      model:\n        family: recommended-coding\n"
-            "      options:\n        sandbox: danger-full-access\n"
-        )
-        self.assertEqual(list(self.refusals()), ["implementer.model_tiers.light"])
-
-    def test_a_tier_that_switches_to_claude_without_options_takes_none_of_the_role(self):
-        self.write_project(
-            "implementer:\n" + CODEX_ROLE + "  options:\n    sandbox: danger-full-access\n"
-            "  model_tiers:\n    light:\n      provider: claude\n      model:\n        family: sonnet\n"
-        )
         self.assertEqual(list(self.refusals()), ["implementer"])
 
 

@@ -32,7 +32,6 @@ from orchestra import (
     handoffs,
     home_state,
     interventions,
-    optimization,
     pipeline,
     records,
     stages_build,
@@ -1113,19 +1112,18 @@ class TestWriting(LoadCase):
 
 class TestLabels(unittest.TestCase):
     def test_the_effort_follows_the_model(self):
-        for model, label, note in (
-            (None, "codex/default", "default"),
-            ({"family": "astra"}, "codex/astra", "astra"),
-            ({"family": "astra", "effort": None}, "codex/astra", "astra"),
-            ({"family": "astra", "effort": "medium"}, "codex/astra medium", "astra medium"),
-            ({"version": "pinned", "id": "m-1", "effort": "low"}, "codex/m-1 low", "m-1 low"),
+        for model, label in (
+            (None, "codex/default"),
+            ({"family": "astra"}, "codex/astra"),
+            ({"family": "astra", "effort": None}, "codex/astra"),
+            ({"family": "astra", "effort": "medium"}, "codex/astra medium"),
+            ({"version": "pinned", "id": "m-1", "effort": "low"}, "codex/m-1 low"),
         ):
             with self.subTest(model=model):
                 seat = {"provider": "codex", "model": model}
                 self.assertEqual(cast_mod.seat_label(seat), label)
                 named = dict(seat, name="correctness")
                 self.assertEqual(cast_mod.seat_label(named), label + " (correctness)")
-                self.assertEqual(optimization.model_label(model), note)
 
 
 class CutOff(Exception):

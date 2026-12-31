@@ -202,24 +202,6 @@ class TestTheRolesBlock(V2Case):
                         loaded.global_layer, {"version": 2, **layered({"provider": "claude", "model": high})}
                     )
 
-    def test_a_tier_moved_to_another_provider_leaves_the_effort_behind(self):
-        """Whether the tier or its role is moved, and whether or not the global tier names a provider."""
-        high = {"model": {"family": "opus", "effort": "high"}}
-        to_codex = {"provider": "codex", "model": {"family": "sol"}}
-        for tier in (high, {"provider": "claude", **high}):
-            self.write_global({"architect": {"provider": "claude", "model_tiers": {"deep": tier}}})
-            for project, effort in (
-                ({"model_tiers": {"deep": to_codex}}, None),
-                ({"model_tiers": {"deep": {**to_codex, "model": {"effort": "low"}}}}, "low"),
-                ({"model_tiers": {"deep": {"model": {"family": "fable"}}}}, "high"),
-                (to_codex, "high" if "provider" in tier else None),
-                ({**to_codex, "model_tiers": {"deep": to_codex}}, None),
-            ):
-                with self.subTest(tier=tier, project=project):
-                    self.write_project({"architect": project})
-                    model = self.load(validate=False).role("architect", "deep")["model"]
-                    self.assertEqual(model.get("effort"), effort)
-
     def test_a_block_that_is_not_a_mapping(self):
         self.assertIn(
             "roles: must be a mapping of role to {provider, model}", self.problems_of(["architect"])
@@ -364,22 +346,17 @@ class TestTheSeats(V2Case):
         self.assertIn("is set in the project config (.dev-orchestra.yaml); on codex", project[0])
 
     def test_each_1x_writing_seat_gets_the_project_refusal_for_raw_args(self):
-        """F16: the implementer and the fixer, the role and a tier, ``options.args`` alone."""
+        """F16: the implementer and the fixer, ``options.args`` alone."""
         args = {"provider": "codex", "options": {"args": ["--x"]}}
         for role, block in (("implementer", "implementer"), ("fixer", "review_fixer")):
-            for label, spec in (
-                (block, args),
-                ("%s.model_tiers.light" % block, {"provider": "codex", "model_tiers": {"light": args}}),
-            ):
-                with self.subTest(role=role, label=label):
-                    self.write_project({"version": 1, block: spec})
-                    loaded = self.load(validate=False)
-                    refusal = config_policy.project_write_refusals(loaded).get(label)
-                    self.assertIsNotNone(refusal, config_policy.project_write_refusals(loaded))
-                    self.assertIn("options.args is set in the project config", str(refusal))
-                    if label == block:
-                        expected = "%s (%s): %s" % (role, block, refusal)
-                        self.assertIn(expected, config_v2.seats(loaded).problems)
+            with self.subTest(role=role):
+                self.write_project({"version": 1, block: args})
+                loaded = self.load(validate=False)
+                refusal = config_policy.project_write_refusals(loaded).get(block)
+                self.assertIsNotNone(refusal, config_policy.project_write_refusals(loaded))
+                self.assertIn("options.args is set in the project config", str(refusal))
+                expected = "%s (%s): %s" % (role, block, refusal)
+                self.assertIn(expected, config_v2.seats(loaded).problems)
 
     def test_a_roles_entry_carries_no_options_and_gets_no_project_refusal(self):
         """F10: ``roles.<role>`` is ``{provider, model}``; validate refuses the rest, nothing reads it."""
