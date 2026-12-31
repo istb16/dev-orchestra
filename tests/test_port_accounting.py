@@ -105,6 +105,8 @@ class TestTheCommittedFiles(unittest.TestCase):
                     present.append("%s: command %s" % (removal.id, removal.subject))
             elif removal.rule == "f" and pa.repository_has(removal.subject.rstrip("/")):
                 present.append("%s: file %s" % (removal.id, removal.subject))
+            elif removal.rule == "n" and pa.module_defines(*removal.subject.rsplit(".", 1)):
+                present.append("%s: name %s" % (removal.id, removal.subject))
         self.assertEqual(present, [])
 
     def test_every_ported_regression_is_on_main(self):
@@ -284,7 +286,13 @@ def removal(test: str, rule: str, subject: str, retarget: str = "-", line: int =
 
 
 class TestTheRules(unittest.TestCase):
-    def problems(self, removals: List[pa.Removal], on_main=lambda path: False, regressions=()) -> List[str]:
+    def problems(
+        self,
+        removals: List[pa.Removal],
+        on_main=lambda path: False,
+        regressions=(),
+        defines=lambda module, name: False,
+    ) -> List[str]:
         accounting = pa.account(
             {"tests/test_old.py": OLD_TESTS},
             OLD_MODULES,
@@ -294,6 +302,7 @@ class TestTheRules(unittest.TestCase):
             removals,
             list(regressions),
             on_main,
+            defines,
         )
         return accounting.problems
 
@@ -389,6 +398,27 @@ class TestTheRules(unittest.TestCase):
         self.assertFalse(self.only(self.problems(self.full()), "test_moved_away"))
         with self.assertRaises(pa.AccountingError):
             pa.read_removed("tests/test_old.py::TestOld::test_moved_away\tm\tjobs\t-\n")
+
+    def test_rule_n_holds_for_a_name_the_body_reaches_that_its_module_lost(self):
+        test = "test_moved_away"
+        for subject, defined, said in (
+            ("jobs.read", False, ""),
+            ("jobs.read", True, "which is still on main"),
+            ("jobs.write", False, "which it does not reach"),
+            ("doctor.read", False, "which it does not reach"),
+        ):
+            with self.subTest(subject=subject, defined=defined):
+                entries = self.full(**{test: removal(test, "n", subject)})
+                found = self.only(
+                    self.problems(entries, defines=lambda module, name, defined=defined: defined), test
+                )
+                self.assertEqual(bool(found), bool(said))
+                self.assertIn(said, found)
+
+    def test_a_name_is_defined_by_a_function_or_an_assignment(self):
+        self.assertTrue(pa.module_defines("optimization", "findings_cap"))
+        self.assertTrue(pa.module_defines("optimization", "DEFAULT_LEVEL"))
+        self.assertFalse(pa.module_defines("optimization", "not_there"))
 
     def test_a_test_that_disappears_unlisted_is_reported(self):
         entries = [entry for entry in self.full() if not entry.id.endswith("test_moved_away")]

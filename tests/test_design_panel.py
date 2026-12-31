@@ -298,10 +298,14 @@ class TestDesignRisk(unittest.TestCase):
 
     def test_the_risky_plan_hits_and_the_plain_one_does_not(self):
         settings = config_mod.default_config()["optimization"]
-        hits = opt.design_risk(settings, review_mod.plan_tokens(RISKY_PLAN))
-        self.assertIn("src/auth.py", [token for token, _section, _pattern in hits])
-        self.assertEqual(opt.design_risk(settings, review_mod.plan_tokens(PLAIN_PLAN)), [])
-        self.assertEqual(opt.design_risk(settings, None), [])
+        patterns = opt.risk_patterns(settings)
+
+        def risky(text):
+            tokens = [item.token for item in review_mod.plan_tokens(text).tokens]
+            return [token for token, _pattern in opt.token_matches(tokens, patterns)]
+
+        self.assertIn("src/auth.py", risky(RISKY_PLAN))
+        self.assertEqual(risky(PLAIN_PLAN), [])
 
     def test_plan_files_lists_the_code_files(self):
         text = PLAIN_PLAN + "- `src/total.py`\n- `docs/calc.md`\n- `tests/test_calc.py`\n"

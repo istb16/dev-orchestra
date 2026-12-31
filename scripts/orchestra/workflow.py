@@ -26,9 +26,7 @@ identifier out of our paths, it is short, and -- the reason it is preferred
 over the pointer -- it is *deterministic*, so every command from one session
 resolves to the same workflow without two sessions having to agree on a file.
 
-Workflow directories are never pruned; when a new one is created,
-`stale_elsewhere` names the others that have gone quiet so the first command
-can say so.
+Workflow directories are never pruned.
 
 A workflow belongs to one *task* (T3 plan, section 6): what the Epic measures
 is per task -- an issue -- and a task can take several workflows, one after
@@ -46,7 +44,6 @@ import os
 import re
 import time
 import uuid
-from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from . import workspace as ws
@@ -347,27 +344,3 @@ def active_elsewhere(container: str, workflow: str, idle_seconds: float = 900.0)
         if entry["in_flight"] or (last and now - last < idle_seconds):
             names.append(entry["workflow"])
     return names
-
-
-def stale_elsewhere(container: str, workflow: str, days: int, now: Optional[datetime] = None) -> List[str]:
-    """Other workflows here quiet for ``days`` days or more, oldest first.
-
-    Last activity is ``updated_at``, else ``started_at``; a workflow with
-    neither, or with a stage in flight, is not counted -- a date cannot tell a
-    crashed stage from a running one. Seconds are compared rather than a
-    ``timedelta`` built, so any ``days`` is safe.
-    """
-    if days <= 0:
-        return []
-    now = now or datetime.now(timezone.utc)
-    found: List[Tuple[datetime, str]] = []
-    for entry in listing(container):
-        if entry["workflow"] == workflow or entry["in_flight"]:
-            continue
-        last = ws.parse_stamp(entry["updated_at"]) or ws.parse_stamp(entry["started_at"])
-        if last is None:
-            continue
-        if (now - last).total_seconds() >= days * 86400:
-            found.append((last, entry["workflow"]))
-    found.sort()
-    return [name for _, name in found]

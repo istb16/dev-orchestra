@@ -15,7 +15,6 @@ from helpers import IsolatedCase
 from orchestra import config as config_mod
 from orchestra import config_layers, config_validation, presets
 from orchestra import config_policy as policy_mod
-from orchestra import optimization as opt_mod
 
 FITTED = ["claude-general", "claude-general-2", "claude-security", "claude-test"]
 FIT_LABELS = ["fit"] * len(FITTED)
@@ -159,10 +158,6 @@ class TestAnIdANewSeatTook(ExtrasCase):
         self.assertEqual(self.ids(reviewers), [*FITTED, "claude-security-2"])
         self.assertEqual(reviewers[FITTED.index("claude-security")]["model"]["family"], "sonnet")
 
-    def test_a_reduced_round_still_keeps_the_fitted_general_seat(self):
-        self.write_project({"reviewers_extra": [self.extra(), mock("x")]})
-        self.assertEqual(self.ids(opt_mod.choose_reviewers(self.loaded().reviewers(), 1)), ["claude-general"])
-
 
 class TestValidation(ExtrasCase):
     INVALID = (
@@ -297,18 +292,6 @@ class TestProjectRefusals(ExtrasCase):
         self.assertEqual(policy_mod.reviewer_raw_arg_refusals(loaded), {})
         self.assertEqual(policy_mod.reviewer_provider_refusals(loaded), {})
         self.assertEqual(list(policy_mod.reviewer_enforcement_warnings(loaded.data)), ["gem"])
-
-
-class TestReducedRound(ExtrasCase):
-    def test_the_base_general_seat_is_kept(self):
-        self.write_global({"reviewers": [mock("gen"), mock("sec", role="security")]})
-        self.write_project({"reviewers_extra": [mock("extra")]})
-        self.assertEqual(self.ids(opt_mod.choose_reviewers(self.loaded().reviewers(), 1)), ["gen"])
-
-    def test_without_a_general_base_seat_the_first_general_extra_is_kept(self):
-        self.write_global({"reviewers": [mock("sec", role="security")]})
-        self.write_project({"reviewers_extra": [mock("x"), mock("y")]})
-        self.assertEqual(self.ids(opt_mod.choose_reviewers(self.loaded().reviewers(), 1)), ["x"])
 
 
 if __name__ == "__main__":

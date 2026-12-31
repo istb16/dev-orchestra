@@ -14,7 +14,6 @@ keep saying so.
 
 from __future__ import annotations
 
-import json
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -245,14 +244,9 @@ class StaleCase(IsolatedCase):
         super().setUp()
         self.container = os.path.join(self.project, ".ai")
 
-    def seed(self, workflow, updated_at="", started_at="", in_flight=None):
-        """A workflow whose ``state.json`` holds exactly these stamps."""
-        ledger: Dict[str, Any] = {}
-        if started_at:
-            ledger["started_at"] = started_at
-        if in_flight:
-            ledger["in_flight"] = in_flight
-        state: Dict[str, Any] = {"version": 1, "runs": [], "ledger": ledger}
+    def seed(self, workflow, updated_at=""):
+        """A workflow whose ``state.json`` holds exactly this stamp."""
+        state: Dict[str, Any] = {"version": 1, "runs": [], "ledger": {}}
         if updated_at:
             state["updated_at"] = updated_at
         ws.Workspace(self.project, workflow=workflow).ensure().write_state(state)
@@ -265,66 +259,6 @@ class StaleCase(IsolatedCase):
 
 class TestNotingWorkflowsThatWentQuiet(StaleCase):
     """Old workflows pile up by design; they are named, never removed."""
-
-    def stale(self, days=30, workflow="mine"):
-        return wf.stale_elsewhere(self.container, workflow, days, now=NOW)
-
-    def test_nothing_is_named_when_everything_is_recent(self):
-        self.seed("a", updated_at=stamp(1))
-        self.seed("b", updated_at=stamp(1))
-        self.assertEqual(self.stale(), [])
-
-    def test_the_threshold_is_inclusive(self):
-        self.seed("old", updated_at=stamp(31))
-        self.seed("recent", updated_at=stamp(29))
-        self.seed("exact", updated_at=stamp(30))
-        self.assertEqual(self.stale(), ["old", "exact"])
-
-    def test_the_current_workflow_is_left_out(self):
-        self.seed("mine", updated_at=stamp(100))
-        self.assertEqual(self.stale(), [])
-
-    def test_a_workflow_with_a_stage_in_flight_is_left_out(self):
-        """Accepted limitation: an abandoned stage is never cleared from the
-        outside, so a workflow left mid-stage is never named here either. A
-        date cannot tell it from one still running."""
-        self.seed("busy", updated_at=stamp(100), in_flight={"implementer": {"pid": 1}})
-        self.assertEqual(self.stale(), [])
-
-    def test_no_evidence_is_not_staleness(self):
-        ws.Workspace(self.project, workflow="bare").ensure()
-        self.seed("empty")
-        self.seed("vague", updated_at="yesterday")
-        self.assertEqual(self.stale(), [])
-
-    def test_started_at_answers_when_updated_at_is_missing(self):
-        self.seed("started", started_at=stamp(40))
-        self.assertEqual(self.stale(), ["started"])
-
-    def test_a_malformed_sibling_is_skipped_not_raised(self):
-        self.seed_raw("listed", "[1]")
-        self.seed_raw(
-            "garbled",
-            json.dumps({"ledger": {"last_activity_monotonic": "soon", "total_delegated_runs": "many"}}),
-        )
-        self.seed("old", updated_at=stamp(40))
-        self.assertEqual(self.stale(), ["old"])
-
-    def test_the_oldest_comes_first(self):
-        self.seed("b", updated_at=stamp(50))
-        self.seed("a", updated_at=stamp(40))
-        self.seed("c", updated_at=stamp(60))
-        self.assertEqual(self.stale(), ["c", "b", "a"])
-
-    def test_zero_turns_it_off(self):
-        self.seed("old", updated_at=stamp(400))
-        self.assertEqual(self.stale(days=0), [])
-
-    def test_a_huge_threshold_does_not_raise(self):
-        """Seconds are compared; no timedelta is built from the number."""
-        self.seed("old", updated_at=stamp(400))
-        self.assertEqual(self.stale(days=10**12), [])
-        self.assertEqual(self.stale(days=1), ["old"])
 
     def test_create_dir_says_whether_this_call_created_it(self):
         self.assertTrue(wf.create_dir(self.container, "w1"))
@@ -344,14 +278,13 @@ class TestNotingWorkflowsThatWentQuiet(StaleCase):
         self.assertTrue(os.path.isfile(marker))
 
     def test_the_listing_the_note_sends_the_user_to_names_the_quiet_ones(self):
-        """`workflow list` printed no note of its own: it is where the note
-        sends the user, and it lists every quiet workflow with its date. From
-        test_workflow_list_says_nothing, whose CLI left with 1.x (#461)."""
+        """The listing names every quiet workflow with its date; no other command does.
+
+        From test_workflow_list_says_nothing, whose CLI left with 1.x (#461)."""
         self.seed("old", updated_at=stamp(40))
         self.seed("older", updated_at=stamp(80))
         listed = {entry["workflow"]: entry["updated_at"] for entry in wf.listing(self.container)}
         self.assertEqual(listed, {"old": stamp(40), "older": stamp(80)})
-        self.assertEqual(self.stale(), ["older", "old"])
 
     def test_listing_reads_a_malformed_state_as_nothing_recorded(self):
         """A behaviour change for `workflow list`: a row, not a traceback."""

@@ -16,9 +16,12 @@ is in the revision and not on main must be covered by a line of
   skill, an installer, a manifest, a reference): the subject is that path,
   which a string of the body names (the string parts of an ``os.path.join``
   read as one ``/``-separated path);
-- rule ``m``: the test moved; the retargeted id is where it went.
+- rule ``m``: the test moved; the retargeted id is where it went;
+- rule ``n``: the body reaches a name of a module that moved, and the module
+  no longer defines it: the subject is ``<module>.<name>``. Nothing on main
+  does what the test checked, so it needs no retargeted id.
 
-Whatever the rule, a body that also imports or patches a module that moved
+Whatever the other rules, a body that also imports or patches a module that moved
 needs a retargeted id, and that id must be a test (or a class, or a file) on
 main. A module of ``REUSED`` has only its name in common with the 1.x one, so
 it counts as deleted. The body is the test, everything of its class and of the file it calls
@@ -53,7 +56,7 @@ COMMAND_SUBJECTS = os.path.join(TESTS_DIR, "command_subjects.txt")
 REMOVED = os.path.join(TESTS_DIR, "removed_from_main.txt")
 REGRESSIONS = os.path.join(TESTS_DIR, "ported_regressions.txt")
 
-RULES = ("a", "b", "ab", "f", "m")
+RULES = ("a", "b", "ab", "f", "m", "n")
 
 #: The tests that are about the port itself, which never count as a module's kept test.
 INFRASTRUCTURE_TESTS = (
@@ -372,6 +375,8 @@ class Body(NamedTuple):
     used: Set[str]
     #: Every string constant it holds, for rule f.
     strings: FrozenSet[str] = frozenset()
+    #: Every name and attribute it reads, for rule n.
+    names: FrozenSet[str] = frozenset()
 
 
 def _words(nodes: Iterable[ast.AST]) -> List[Optional[str]]:
@@ -586,6 +591,7 @@ def analyse(test_file: TestFile, class_name: Optional[str], test: str, all_modul
     imported: Set[str] = set()
     used: Set[str] = set()
     strings: Set[str] = set()
+    names: Set[str] = set()
     dotted = re.compile(r"\b%s((?:\.\w+)+)" % re.escape(test_file.package))
     path_form = re.compile(r"scripts/%s/(\w+)\.py" % re.escape(test_file.package))
 
@@ -618,6 +624,10 @@ def analyse(test_file: TestFile, class_name: Optional[str], test: str, all_modul
                 parts = _trailing_constants(node.args)
                 if len(parts) > 1:
                     strings.add("/".join(parts))
+            if isinstance(node, ast.Attribute):
+                names.add(node.attr)
+            elif isinstance(node, ast.Name):
+                names.add(node.id)
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 for target in import_aliases(node, test_file.package).values():
                     found = module_of(target, all_modules)
@@ -651,7 +661,7 @@ def analyse(test_file: TestFile, class_name: Optional[str], test: str, all_modul
                 for match in path_form.finditer(node.value):
                     if match.group(1) in all_modules:
                         used.add(match.group(1))
-    return Body(commands, imported | used, used, frozenset(strings))
+    return Body(commands, imported | used, used, frozenset(strings), frozenset(names))
 
 
 # --------------------------------------------------------------------------- reading the two trees
@@ -704,6 +714,18 @@ def repository_has(path: str) -> bool:
     return os.path.lexists(os.path.join(REPO_ROOT, *path.split("/")))
 
 
+def module_defines(module: str, name: str) -> bool:
+    """Whether the package module ``module`` defines ``name`` at its top level."""
+    tree = ast.parse(read_file(os.path.join(PACKAGE_DIR, *module.split(".")) + ".py"))
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
+            return True
+        targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+        if any(isinstance(target, ast.Name) and target.id == name for target in targets):
+            return True
+    return False
+
+
 def exists_on_main(test_id: str, main_ids: Iterable[str], main_files: Iterable[str]) -> bool:
     """A test, a class or a file on main."""
     if test_id in main_files:
@@ -736,13 +758,16 @@ def account(
     removals: Sequence[Removal],
     regressions: Sequence[str],
     on_main: Optional[Callable[[str], bool]] = None,
+    defines: Optional[Callable[[str, str], bool]] = None,
 ) -> Accounting:
     """Check ``removals`` against the 1.x tests; count kept and removed tests per moved module.
 
     ``on_main`` says whether a repository path is on main, for rule f: the
-    working tree by default.
+    working tree by default. ``defines`` says whether a module on main defines
+    a name, for rule n: its file by default.
     """
     on_main = on_main or repository_has
+    defines = defines or module_defines
     problems: List[str] = []
     moved = (old_modules & new_modules) - REUSED
     deleted = old_modules - moved
@@ -762,7 +787,9 @@ def account(
         body = analyse(old_parsed[relative], class_name, test, old_modules)
         for module in body.modules & moved:
             removed[module] += 1
-        problems += _judge(test_id, removal, body, subjects, deleted, moved, new_ids, new_files, on_main)
+        problems += _judge(
+            test_id, removal, body, subjects, deleted, moved, new_ids, new_files, on_main, defines
+        )
 
     for removal in removals:
         if removal.id not in used:
@@ -794,6 +821,7 @@ def _judge(
     new_ids: Dict[str, Tuple[str, Optional[str], str]],
     new_files: Dict[str, str],
     on_main: Callable[[str], bool],
+    defines: Callable[[str, str], bool],
 ) -> List[str]:
     where = "%s (removed_from_main.txt:%d)" % (test_id, removal.line)
     problems: List[str] = []
@@ -803,6 +831,13 @@ def _judge(
             problems.append("%s: rule f names %r, which it does not read" % (where, removal.subject))
         elif on_main(path):
             problems.append("%s: rule f names %r, which is still on main" % (where, removal.subject))
+    if removal.rule == "n":
+        module, _, name = removal.subject.rpartition(".")
+        if module not in body.modules & moved or name not in body.names:
+            problems.append("%s: rule n names %r, which it does not reach" % (where, removal.subject))
+        elif defines(module, name):
+            problems.append("%s: rule n names %r, which is still on main" % (where, removal.subject))
+        return problems
     found_commands = []
     for words in body.commands:
         command = command_of(words, subjects)
