@@ -4,14 +4,26 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import stat
+import subprocess
 import unittest
-from typing import Any, ClassVar, Dict, List, Optional
+from typing import Any, Callable, ClassVar, Dict, List, Optional
 from unittest import mock
 
-from helpers import TEST_WORKFLOW, CliCase, IsolatedCase, has_git, run_cli
+from helpers import (
+    TEST_WORKFLOW,
+    CliCase,
+    IsolatedCase,
+    has_git,
+    make_dir_link,
+    read_file,
+    remove_link,
+    run_cli,
+)
 
+from orchestra import atomic_file, config_cmd, config_common, config_paths, home_state, miniyaml
 from orchestra import config as config_mod
-from orchestra import config_paths, home_state, miniyaml
 from orchestra import config_policy as policy_mod
 from orchestra import workspace as ws
 
@@ -240,14 +252,31 @@ class TestStart(CliCase):
         self.configure(tests={"commands": []})
         code, _out, err = run_cli("start", "--request", self.request_file)
         self.assertEqual(code, 2, err)
+        tests = self.printed(err)
+        self.assertEqual(tests["commands"], [GENERAL])
+        self.configure(tests={"repositories": tests["repositories"]})
+        self.assertEqual(self.load_commands(), [GENERAL])
+
+    @unittest.skipUnless(has_git(), "git is required")
+    def test_a_linked_worktree_is_told_its_main_checkouts_path(self):
+        self.write("a.txt", "x\n")
+        self.commit_all("init")
+        linked = os.path.join(self.tmp, "linked")
+        self.git("worktree", "add", "-q", linked)
+        self.configure(tests={"commands": []})
+        os.chdir(linked)
+        code, _out, err = run_cli("start", "--request", self.request_file)
+        self.assertEqual(code, 2, err)
+        [path] = self.printed(err)["repositories"]
+        self.assertEqual(config_common.repository_key(path), config_common.repository_key(self.project))
+
+    def printed(self, err: str) -> Dict[str, Any]:
+        """The ``tests`` block of the YAML a refused ``start`` prints."""
         lines = err.splitlines()
         first = next(index for index, line in enumerate(lines) if line.strip() == "tests:")
         block = [line for line in lines[first:] if line.startswith("  ")]
         with mock.patch.object(miniyaml, "_pyyaml", None):
-            tests = miniyaml.loads("\n".join(block))["tests"]
-        self.assertEqual(tests["commands"], [GENERAL])
-        self.configure(tests={"repositories": tests["repositories"]})
-        self.assertEqual(self.load_commands(), [GENERAL])
+            return miniyaml.loads("\n".join(block))["tests"]
 
     def load_commands(self) -> List[List[str]]:
         loaded = config_mod.load(self.project)
@@ -296,6 +325,13 @@ class ConfigCase(IsolatedCase):
         self.assertEqual(self.log(), logged)
         self.assertNotIn("Traceback", err)
         return err
+
+    def symlink(self, target: str, link: str) -> None:
+        """A link to a file, there or not; the test is skipped where none can be made."""
+        try:
+            os.symlink(target, link)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest("cannot make a file symlink here: %s" % exc)
 
     def shown(self) -> Dict[str, Any]:
         code, out, err = run_cli("config", "show", "--json")
@@ -370,6 +406,30 @@ class TestShow(ConfigCase):
         code, _out, err = run_cli("config", "show")
         self.assertEqual(code, 2)
         self.assertIn(self.global_path, err)
+
+    def test_show_has_the_fix_checkers_old_options(self):
+        """Only the 1.x block holds them, so the composed configuration does not."""
+        self.write_file("global", orchestrator={"options": {"args": ["--api-key", "hunter2secret"]}})
+        self.assertEqual(self.rows()["orchestrator.options.args"], (["--api-key", "[redacted]"], "global"))
+
+    def test_a_secret_in_an_ignored_or_a_wrong_value_is_masked(self):
+        """After ``--api-key`` nothing but its place in the list says that a word is a secret."""
+        argv = ["x", "--api-key", "hunter2secret"]
+        self.write_file("global", tests={"commands": [[*argv, 3]]})
+        entry = {self.project: {"commands": [argv]}}
+        self.write_file("project", tests={"commands": [argv], "repositories": entry})
+        code, out, err = run_cli("config", "show")
+        self.assertEqual(code, 0, err)
+        self.assertIn("problem: tests.commands[0]: every word must be", out)
+        self.assertIn('ignored: tests.commands: [["x", "--api-key", "[redacted]"]] is set', out)
+        self.assertIn("ignored: tests.repositories: ", out)
+        request = self.write("request.md", "Do it.\n")
+        said = [out, err]
+        for command in (("config", "show", "--json"), ("doctor",), ("start", "--request", request)):
+            _code, out, err = run_cli(*command)
+            self.assertIn("--api-key", out + err, command)
+            said += [out, err]
+        self.assertNotIn("hunter2secret", "".join(said))
 
     def test_show_is_free(self):
         self.write_file("global", gates={"level": "B"})
@@ -464,12 +524,214 @@ class TestSet(ConfigCase):
         with mock.patch.object(home_state, "record_config_change", side_effect=OSError("full")):
             self.assertIn("nothing is changed", self.refused("gates.level", "B", "--note", NOTE))
         before = self.files()
-        with mock.patch.object(config_mod, "write_config_file", side_effect=OSError("read-only")):
-            code, _out, err = run_cli("config", "set", "gates.level", "B", "--note", NOTE)
-        self.assertEqual(code, 2)
+        for failure in (OSError("read-only"), config_mod.ConfigError("no such value")):
+            with mock.patch.object(config_mod, "write_config_text", side_effect=failure):
+                code, _out, err = run_cli("config", "set", "gates.level", "B", "--note", NOTE)
+            self.assertEqual(code, 2)
+            self.assertIn("could not be written", err)
+            self.assertEqual(self.files(), before)
+        failed = [entry.get("failed") for entry in self.log()]
+        self.assertEqual(failed, [None, None, "read-only", None, "no such value"])
+
+    def test_a_secret_named_by_the_entry_before_it_is_masked(self):
+        args = ["--api-key", "hunter2secret"]
+        self.write_file("global", architect={"provider": "claude", "options": {"args": args}})
+        key = "architect.options.args[1]"
+        found = self.set_(key, "hunter3secret")
+        self.assertEqual((found["old"], found["new"]), ("[redacted]", "[redacted]"))
+        said = [json.dumps(found)]
+        whole = ("architect.options.args", '["--api-key", "hunter5secret"]')
+        for change in ((key, "hunter4secret"), whole):
+            code, out, err = run_cli("config", "set", *change, "--note", NOTE)
+            self.assertEqual(code, 0, err)
+            self.assertIn("[redacted]", out)
+            said += [out, err]
+        said.append(json.dumps(self.log()))
+        self.assertNotRegex("".join(said), r"hunter\dsecret")
+        layer = config_mod.read_config_file(self.global_path)
+        self.assertEqual(layer["architect"]["options"]["args"], ["--api-key", "hunter5secret"])
+
+    def test_a_refusal_shows_no_secret(self):
+        argv = '["x", "--api-key", "hunter2secret"'
+        for value, scope in (
+            ("[%s, 3]]" % argv, "global"),
+            ("[%s]" % argv, "global"),  # neither YAML nor JSON
+            ("[%s]]" % argv, "project"),
+        ):
+            with self.subTest(value=value, scope=scope):
+                err = self.refused("tests.commands", value, "--scope", scope, "--note", NOTE)
+                self.assertIn("tests.commands", err)
+                self.assertNotIn("hunter2secret", err)
+
+    def test_a_write_cut_short_leaves_the_old_file(self):
+        self.set_("gates.level", "B")
+        before, names = self.files(), sorted(os.listdir(self.config_home))
+        full = OSError(28, "No space left on device")
+        with mock.patch.object(atomic_file, "replace_with_retry", side_effect=full):
+            code, _out, err = run_cli("config", "set", "gates.level", "C", "--note", NOTE)
+        self.assertEqual(code, 2, err)
         self.assertIn("could not be written", err)
         self.assertEqual(self.files(), before)
-        self.assertEqual([entry.get("failed") for entry in self.log()], [None, None, "read-only"])
+        self.assertEqual(sorted(os.listdir(self.config_home)), names, "no temporary file is left")
+        self.assertIn("No space left", self.log()[-1]["failed"])
+
+    def test_a_linked_global_file_stays_a_link(self):
+        dotfiles = os.path.join(self.tmp, "dotfiles")
+        os.makedirs(dotfiles)
+        real = os.path.join(dotfiles, "config.yaml")
+        config_mod.write_config_file(real, {"version": 2, "gates": {"level": "B"}}, "global")
+        self.symlink(real, self.global_path)
+        self.set_("gates.level", "C")
+        self.assertTrue(os.path.islink(self.global_path))
+        self.assertEqual(config_mod.read_config_file(real)["gates"], {"level": "C"})
+        self.assertEqual(os.listdir(dotfiles), ["config.yaml"])
+
+    @unittest.skipUnless(os.name == "posix", "Windows has no such modes")
+    def test_a_file_keeps_its_mode(self):
+        self.write_file("project", review={"max_findings": 3})
+        os.chmod(self.project_path, 0o644)
+        self.set_("review.max_findings", "4", "--scope", "project")
+        self.assertEqual(stat.S_IMODE(os.stat(self.project_path).st_mode), 0o644)
+
+    def test_one_change_of_a_file_at_a_time(self):
+        self.write_file("global", gates={"level": "B"})
+        path = home_state.config_lock_path(self.store(), self.global_path)
+        other = home_state.Store(self.store().home, "another-repository")
+        self.assertEqual(home_state.config_lock_path(other, self.global_path), path)
+        with ws.file_lock(path), mock.patch.object(config_cmd, "_LOCK_SECONDS", 0.0):
+            self.assertIn("another `config set`", self.refused("gates.level", "C", "--note", NOTE))
+            self.set_("review.max_findings", "4", "--scope", "project")  # another file, another lock
+
+        held: List[str] = []
+
+        def spy(name: str, original: Callable[..., Any]) -> Callable[..., Any]:
+            def call(*args: Any) -> Any:
+                if os.path.exists(path + ".lock"):
+                    held.append(name)
+                return original(*args)
+
+            return call
+
+        with (
+            mock.patch.object(config_cmd, "_text", spy("read", config_cmd._text)),
+            mock.patch.object(
+                home_state, "record_config_change", spy("record", home_state.record_config_change)
+            ),
+            mock.patch.object(config_mod, "write_config_text", spy("write", config_mod.write_config_text)),
+        ):
+            self.set_("gates.level", "C")
+        self.assertEqual(held, ["read", "record", "write"])
+        self.assertFalse(os.path.exists(path + ".lock"))
+        self.assertEqual([name for name in os.listdir(self.project) if name.endswith(".lock")], [])
+
+    def test_a_project_file_linked_out_of_the_repository_is_refused(self):
+        self.write_file("global", gates={"level": "B"})
+        there = os.path.join(self.tmp, "there.yaml")
+        config_mod.write_config_file(there, {"version": 2}, "project")
+        missing = os.path.join(self.tmp, "missing.yaml")
+        change = ("review.max_findings", "4", "--scope", "project", "--note", NOTE)
+        for target in (there, missing, self.global_path):
+            with self.subTest(target=target):
+                self.symlink(target, self.project_path)
+                self.assertIn("is a link out of the repository", self.refused(*change))
+                os.unlink(self.project_path)
+        self.assertFalse(os.path.exists(missing))
+        self.assertEqual(config_mod.read_config_file(there), {"version": 2})
+
+    def test_a_project_file_linked_inside_the_repository_works(self):
+        real = self.write("conf/orchestra.yaml", "version: 2\n")
+        self.symlink(real, self.project_path)
+        self.set_("review.max_findings", "4", "--scope", "project")
+        self.assertTrue(os.path.islink(self.project_path))
+        self.assertEqual(config_mod.read_config_file(real), {"version": 2, "review": {"max_findings": 4}})
+
+    def test_a_linked_workspace_is_refused_in_a_project_file(self):
+        outside, link = os.path.join(self.tmp, "outside"), os.path.join(self.project, "out")
+        os.makedirs(outside)
+        try:
+            make_dir_link(link, outside)
+        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
+            self.skipTest("cannot make a link here: %s" % exc)
+        self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
+        err = self.refused("workspace.dir", "out", "--scope", "project", "--note", NOTE)
+        self.assertIn("a link takes this directory out", err)
+
+    def test_a_global_write_is_checked_with_the_project_file(self):
+        self.write_file("global", architect={"provider": "claude"})
+        effort = {"model": {"effort": "high"}}
+        self.write_file("project", architect=effort)
+        err = self.refused("architect.provider", "agy", "--note", NOTE)
+        self.assertIn("effort", err)
+        self.assertIn("(with this repository's project file, .dev-orchestra.yaml)", err)
+        # What was wrong with the project file before stops nothing, on the same key either.
+        self.write_file("project", architect=effort, review={"max_findings": "many"})
+        self.set_("gates.level", "B")
+        self.set_("review.max_findings", "4")
+        self.refused("architect.provider", "agy", "--note", NOTE)
+
+    def test_a_new_name_replaces_the_old_one(self):
+        self.write_file("global", review={"max_review_iterations": 3})
+        self.set_("review.code.max_iterations", "4")
+        self.assertEqual(
+            config_mod.read_config_file(self.global_path),
+            {"version": 2, "review": {"code": {"max_iterations": 4}}},
+        )
+
+    def test_the_version_a_write_leaves(self):
+        config_mod.write_config_file(self.global_path, {"version": 1, "gates": {"level": "B"}}, "global")
+        self.set_("roles.architect.provider", "claude")
+        self.assertEqual(
+            config_mod.read_config_file(self.global_path),
+            {"version": 2, "gates": {"level": "B"}, "roles": {"architect": {"provider": "claude"}}},
+        )
+        self.assertFalse(os.path.exists(self.project_path))
+        self.set_("review.max_findings", "4", "--scope", "project")
+        self.assertEqual(
+            read_file(self.project_path),
+            config_mod.file_header("project")
+            + "review:\n  max_findings: 4\nversion: %d\n" % config_mod.WRITE_VERSION,
+        )
+
+    def test_set_warns_of_what_the_write_brought(self):
+        self.write_file("global", nope=1)
+        self.assertTrue(any("nope in the global file" in line for line in self.shown()["warnings"]))
+        code, _out, err = run_cli(
+            "config", "set", "review.max_findings", "2", "--scope", "project", "--note", NOTE
+        )
+        self.assertEqual(code, 0, err)
+        [line] = err.splitlines()
+        self.assertTrue(line.startswith("warning: review.max_findings: the project config"), line)
+
+    def test_set_says_when_this_repositorys_own_tests_win(self):
+        entry = {self.project: {"guard": False}}
+        self.write_file("global", tests={"commands": [GENERAL], "repositories": entry})
+        said = "%s: this repository's entry in tests.repositories sets it too, which has the last word here"
+        self.assertEqual(self.set_("tests.guard", "true")["warnings"], [said % "tests.guard"])
+        self.assertEqual(self.set_("tests.commands", json.dumps([OTHER]))["warnings"], [])
+        whole = {"commands": [GENERAL], "repositories": {self.project: {"commands": [OWN]}}}
+        self.assertEqual(self.set_("tests", json.dumps(whole))["warnings"], [said % "tests.commands"])
+
+    def test_the_command_a_refusal_names_works(self):
+        project = ("--scope", "project", "--note", NOTE)
+        commands = [["echo", "it's a b", 'say "x"'], OTHER]
+        for key, value in (("tests.commands", commands), ("tests.guard", False), ("gates.level", "C")):
+            text = value if isinstance(value, str) else json.dumps(value)
+            with self.subTest(key=key):
+                self.paste(self.refused(key, text, *project))
+                self.assertEqual(
+                    config_mod.get_path(config_mod.read_config_file(self.global_path), key), value
+                )
+        self.write_file("project", workspace={"dir": "../a b"})
+        [line] = self.shown()["ignored"]
+        self.paste(line)
+        self.assertEqual(config_mod.read_config_file(self.global_path)["workspace"], {"dir": "../a b"})
+
+    def paste(self, line: str) -> None:
+        """Run the command ``line`` names between backquotes, with the human's words for the note."""
+        argv = shlex.split(line.split("`")[1])
+        self.assertEqual(argv[-2:], ["--note", "WORDS"])
+        code, _out, err = run_cli(*argv[1:-1], NOTE)
+        self.assertEqual(code, 0, err)
 
     def test_set_needs_a_repository_and_a_store(self):
         self.write_file("global", gates={"level": "B"})
@@ -556,6 +818,21 @@ class TestSet(ConfigCase):
             text = handle.read()
         self.assertNotIn("# mine", text)
         self.assertIn("level: B", text)
+
+    def test_the_header_of_another_version_is_the_tools_too(self):
+        body = "version: 2\n"
+        for scope in ("global", "project", ""):
+            with self.subTest(scope):
+                self.assertEqual(config_mod.strip_tool_header(config_mod.file_header(scope) + body), body)
+        old = config_mod.file_header("global").replace("the built-in defaults", "what an old version said")
+        self.assertNotIn(old, [config_mod.file_header(scope) for scope in ("global", "project", "")])
+        with open(self.global_path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(old + body)
+        self.set_("gates.level", "B")
+        # A comment right below the header is the user's.
+        with open(self.global_path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(old + "# mine\n" + body)
+        self.assertIn("--drop-comments", self.refused("gates.level", "C", "--note", NOTE))
 
 
 if __name__ == "__main__":

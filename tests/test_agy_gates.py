@@ -56,7 +56,9 @@ class TestProjectSeatRefusals(_GateCase):
         refusals = policy_mod.project_raw_arg_refusals(loaded)
         self.assertEqual(list(refusals), ["architect"])
         self.assertIn("taken only from the global config", refusals["architect"])
-        self.assertIn("config set --scope global architect.provider agy", refusals["architect"])
+        self.assertIn(
+            "config set --scope global architect.provider agy --note 'WORDS'`", refusals["architect"]
+        )
         warnings = policy_mod.read_only_enforcement_warnings(loaded.data, list(refusals))
         self.assertEqual([line for line in warnings if line.startswith("architect:")], [])
 
@@ -173,6 +175,14 @@ class TestSeatWalks(_GateCase):
             policy_mod._enforcement_warned_seats(loaded.data, list(refusals)),
             [("architect", "", "architect: " + unenforced)],
         )
+
+    def test_a_design_seat_is_sent_to_the_design_panels_extras(self):
+        design = "".join("    " + line + "\n" for line in AGY_REVIEWER.splitlines())
+        self.write_project("review:\n  design:\n    reviewers:\n" + design)
+        loaded = config_mod.load(self.project, validate_result=False)
+        refusals = policy_mod.project_raw_arg_refusals(loaded)
+        self.assertEqual(list(refusals), ["review.design.reviewers[0]"])
+        self.assertIn("set review.design.reviewers_extra there", refusals["review.design.reviewers[0]"])
 
     def test_a_broken_role_in_scratch_data_is_skipped(self):
         data = {"roles": {"fix_checker": 3}, "architect": {"provider": "agy"}}

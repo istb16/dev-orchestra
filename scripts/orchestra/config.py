@@ -16,12 +16,16 @@ keeps following whatever the CLI currently considers "latest".
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
+import re
+import stat
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
-from . import miniyaml
+from . import atomic_file, miniyaml
+from . import workspace as ws
 from .config_common import (  # noqa: F401 - re-exported
     ACCEPTED_VERSIONS,
     ASK_QUESTIONS_MODES,
@@ -202,14 +206,37 @@ def layer_below(scope: str = "") -> str:
     return "the layer below"
 
 
+#: The first line of every header the tool ever wrote: never reworded.
+_HEADER_FIRST = "# dev-orchestra configuration"
+
+#: Every line the tool wrote under it, in any version. A reworded header adds
+#: its lines here and keeps these: files written with the old ones stay.
+_HEADER_LINES = re.compile(
+    r"# Only what you set is stored; everything else follows .+\."
+    r"|# Model families \+ a version policy are stored here on purpose: concrete"
+    r"|# model ids are resolved by the provider adapters at run time\."
+)
+
+
 def file_header(scope: str = "") -> str:
     """The comment ``write_config_file`` opens a YAML file with, for ``scope`` as ``layer_below`` takes it."""
     return (
-        "# dev-orchestra configuration\n"
+        _HEADER_FIRST + "\n"
         "# Only what you set is stored; everything else follows %s.\n"
         "# Model families + a version policy are stored here on purpose: concrete\n"
         "# model ids are resolved by the provider adapters at run time.\n" % layer_below(scope)
     )
+
+
+def strip_tool_header(text: str) -> str:
+    """A file's text less the comment the tool itself opens one with; any other comment stays."""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip() != _HEADER_FIRST:
+        return text
+    end = 1
+    while end < len(lines) and _HEADER_LINES.fullmatch(lines[end].rstrip()):
+        end += 1
+    return "".join(lines[end:])
 
 
 def _no_json_type(path: str) -> Callable[[Any], Any]:
@@ -224,20 +251,17 @@ def _no_json_type(path: str) -> Callable[[Any], Any]:
     return refuse
 
 
-def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:
-    parent = os.path.dirname(os.path.abspath(path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
+def render_config_file(path: str, data: Dict[str, Any], scope: str = "") -> str:
+    """The text the file at ``path`` holds for ``data``; ``ConfigError`` for a value it cannot hold."""
     if path.lower().endswith(".json"):
         # A `.dev-orchestra.json` is also read by editors, jq and CI checks,
         # none of which take YAML or a comment; so JSON, and no header.
         # Strict JSON: `Infinity` and `NaN` are Python's, and jq, editors and
-        # this tool's own reader would refuse the file. Checked before the
-        # file is opened, so a refusal leaves it as it was. Nor a date, which
+        # this tool's own reader would refuse the file. Nor a date, which
         # PyYAML reads `2026-10-06` in a block value as: JSON has no type for it.
         refuse = _no_json_type(path)
         try:
-            text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False, default=refuse)
+            text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False, default=refuse) + "\n"
         except ConfigError:
             raise  # `refuse`'s own, which names the value
         except ValueError:
@@ -248,12 +272,35 @@ def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:
         except TypeError as exc:  # a key JSON cannot hold, which `default` is not asked about
             shown = shown_location(path)
             raise ConfigError("%s: %s; keep the setting in a YAML file" % (shown, exc)) from None
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text + "\n")
-        return
-    text = miniyaml.dumps(data)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(file_header(scope) + text)
+    else:
+        text = file_header(scope) + miniyaml.dumps(data)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ConfigError("%s cannot hold this value: %s" % (shown_location(path), exc)) from None
+    return text
+
+
+def write_config_text(path: str, text: str) -> None:
+    """Replace the file at ``path`` with ``text`` (:func:`render_config_file`) in one rename.
+
+    A write that fails leaves the old content. A file that is a link -- a
+    dotfile manager's, say -- stays one: its target is replaced. The file
+    keeps its mode, which the temporary file does not have.
+    """
+    target = atomic_file.write_target(path)
+    try:
+        mode: Optional[int] = stat.S_IMODE(os.stat(target).st_mode)
+    except OSError:
+        mode = None  # a new file
+    ws.write_text(target, text)
+    if mode is not None:
+        with contextlib.suppress(OSError):
+            os.chmod(target, mode)
+
+
+def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:
+    write_config_text(path, render_config_file(path, data, scope))
 
 
 # --------------------------------------------------------------------------- merge

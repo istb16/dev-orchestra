@@ -184,6 +184,8 @@ ADDED: Tuple[str, ...] = (
     "delegated_history",
     # #506: the runs by the model version and effort their CLI reported.
     "run_models",
+    # #470: what shows and writes the settings.
+    "config_cmd",
 )
 
 

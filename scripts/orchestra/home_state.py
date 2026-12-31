@@ -25,7 +25,8 @@ is the one owner of that state (T2 plan, section 4a):
 
 all under ``repos/<repo_id>/``, where ``repo_id`` is derived from git's
 common directory, so the main tree and every linked worktree of one
-repository share a store. A home that lies inside the workspace, a writable
+repository share a store. Beside ``repos/``, ``config-locks/`` holds the lock
+of each configuration file ``config set`` is changing. A home that lies inside the workspace, a writable
 root or the main tree is refused, by the check the clearance records use
 (``verified.record_outside``): a role could write it there.
 
@@ -464,6 +465,18 @@ def gate_problem(store: Store, workflow: str, name: str, value: Any) -> str:
 
 
 # --------------------------------------------------------------------------- settings
+
+
+def config_lock_path(store: Store, path: str) -> str:
+    """What ``config set`` locks (``ws.file_lock`` adds ``.lock``) while it changes the file at ``path``.
+
+    In the home and not under ``repos/<repo_id>``: every repository shares the
+    global file, and a lock beside a project file would be in its tree. Named
+    by the file links lead to, so each way to write one file has one lock.
+    """
+    key = os.path.normcase(os.path.realpath(path))
+    name = hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
+    return os.path.join(store.home, "config-locks", name)
 
 
 def record_config_change(store: Store, entry: Dict[str, Any]) -> None:

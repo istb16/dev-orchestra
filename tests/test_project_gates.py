@@ -276,13 +276,13 @@ class TestWorkspaceDir(_Case):
             "workspace.dir: ../elsewhere is set in the project config (.dev-orchestra.yaml) and is "
             "ignored; a workspace outside the repository is taken only from the global config, so .ai "
             "is used -- if this is intended, run `dev-orchestra2 config set --scope global workspace.dir "
-            "../elsewhere` and remove it from .dev-orchestra.yaml"
+            "../elsewhere --note 'WORDS'` and remove it from .dev-orchestra.yaml"
         )
         self.assertEqual(self.ignored(), [line])
         refusal = (
             "a workspace.dir outside the repository is taken only from the global config: the project "
             "config (the project file) can come with the branch under review -- run `dev-orchestra2 "
-            "config set --scope global workspace.dir ../elsewhere` instead"
+            "config set --scope global workspace.dir ../elsewhere --note 'WORDS'` instead"
         )
         self.assertEqual(policy_mod.global_only_write("workspace.dir", "../elsewhere"), refusal)
 

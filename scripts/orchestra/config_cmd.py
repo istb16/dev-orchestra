@@ -5,15 +5,15 @@
 delegation, drop the test guard or widen where code is sent. It checks
 everything before it writes, so a refusal leaves the file as it was, and it
 records the change in the 2.0 home (``home_state.record_config_change``)
-before it replaces the file. Neither belongs to a workflow: they are never
+before it replaces the file, all under one lock of that file. Neither belongs to a workflow: they are never
 observed and leave ``next.json`` alone.
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
-import math
 import os
 import re
 from typing import Any, Dict, Iterator, List, NamedTuple, Sequence
@@ -36,24 +36,8 @@ _MISSING = object()
 #: The path lists a project file can only add to (``LoadedConfig.casting_patterns``).
 _PATTERNS = ("high_risk_paths", "security_paths", "architecture_paths")
 
-
-def _redacted(value: Any, name: str = "") -> Any:
-    """``value`` as JSON can hold it, every credential-shaped string in it masked.
-
-    ``name`` is the key it is set at, or the option before it in an argv:
-    ``ws.redact`` knows some secrets only by the name in front of them.
-    """
-    if isinstance(value, dict):
-        return {ws.redact(str(key)): _redacted(item, str(key)) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        before = [name, *(item if isinstance(item, str) and item.startswith("-") else name for item in value)]
-        return [_redacted(item, label) for item, label in zip(value, before, strict=False)]
-    if value is None or isinstance(value, (bool, int)) or (isinstance(value, float) and math.isfinite(value)):
-        return value
-    text = ws.redact(str(value))
-    prefix = name + ": "
-    labelled = ws.redact(prefix + text)
-    return labelled[len(prefix) :] if labelled.startswith(prefix) else text
+#: How long ``config set`` waits for another one that is changing the same file.
+_LOCK_SECONDS = 5.0
 
 
 def _line(text: str) -> str:
@@ -176,7 +160,7 @@ def show(ctx: Context) -> int:
     rows = [
         {
             "key": ws.redact(row.key),
-            "value": _redacted(row.value, row.key.rpartition(".")[2]),
+            "value": ws.redact_value(row.value, row.key.rpartition(".")[2]),
             "origin": row.origin,
         }
         for row in settings(loaded)
@@ -216,10 +200,10 @@ class _Refused(Exception):
 
 
 class _Change(NamedTuple):
-    """A checked write: the file, what it will hold, and the value before and after."""
+    """A checked write: the file, the text it will hold, and the value before and after, secrets masked."""
 
     path: str
-    layer: Dict[str, Any]
+    text: str
     old: Any
     new: Any
 
@@ -237,9 +221,11 @@ def set_(ctx: Context, key: str, text: str, note: Any, scope: str, drop_comments
         for name, given in (("the key", key), ("--note", note)):
             if any("\ud800" <= char <= "\udfff" for char in given):
                 raise _Refused("%s is not valid UTF-8 on the command line" % name)
-        change = _checked(ctx, key, text, scope, drop_comments)
-        entry = _record(store, change, key, note, scope)
-        _write(store, change, entry, scope)
+        path = _target(ctx, scope)
+        with _locked(store, path):
+            change = _checked(ctx, path, key, text, scope, drop_comments)
+            entry = _record(store, change, key, note, scope)
+            _write(store, change, entry)
     except (_Refused, config_mod.ConfigError) as exc:
         lines = [_line(line) for line in str(exc).splitlines()]
         return refuse(stage_gate.Refusal(EXIT_REFUSED, "\n".join(lines)))
@@ -255,7 +241,38 @@ def set_(ctx: Context, key: str, text: str, note: Any, scope: str, drop_comments
     return EXIT_OK
 
 
-def _checked(ctx: Context, key: str, text: str, scope: str, drop_comments: bool) -> _Change:
+def _target(ctx: Context, scope: str) -> str:
+    """The file to change; ``_Refused`` for a project file a link takes out of the repository.
+
+    A branch can commit such a link, dangling or not, and the write would
+    follow it. The global file is the user's own and may be a link.
+    """
+    if scope == "global":
+        return config_mod.global_config_path()
+    path = ctx.loaded.project_path or config_mod.project_config_path(ctx.root)
+    if not config_trust.within(os.path.realpath(ctx.root), os.path.realpath(path)):
+        raise _Refused("%s is a link out of the repository, so it is not written: make it a file" % path)
+    return path
+
+
+@contextlib.contextmanager
+def _locked(store: home_state.Store, path: str) -> Iterator[None]:
+    """Hold the lock of the file at ``path``, so no other ``config set`` changes it between read and write."""
+    name = home_state.config_lock_path(store, path)
+    try:
+        os.makedirs(os.path.dirname(name), exist_ok=True)
+    except OSError as exc:
+        raise _Refused("%s cannot be locked, so nothing is changed: %s" % (path, exc)) from None
+    with ws.file_lock(name, timeout=_LOCK_SECONDS) as lock:
+        if not lock.acquired:
+            raise _Refused(
+                "another `config set` is changing %s: nothing is changed. Try again (lock: %s)"
+                % (path, lock.path)
+            )
+        yield
+
+
+def _checked(ctx: Context, path: str, key: str, text: str, scope: str, drop_comments: bool) -> _Change:
     """The write ``config set`` asks for, once nothing speaks against it; ``_Refused`` otherwise."""
     parts = config_mod.split_path(key)
     if _dotted(parts) != key:
@@ -272,10 +289,7 @@ def _checked(ctx: Context, key: str, text: str, scope: str, drop_comments: bool)
     if problems:
         raise _Refused("\n".join(problems))
 
-    if scope == "global":
-        path = config_mod.global_config_path()
-    else:
-        path = ctx.loaded.project_path or config_mod.project_config_path(ctx.root)
+    if scope == "project":
         problems = _global_only(fragment, ctx.root, os.path.basename(path))
         if problems:
             raise _Refused("\n".join(problems))
@@ -301,15 +315,51 @@ def _checked(ctx: Context, key: str, text: str, scope: str, drop_comments: bool)
     known = set(config_layers.validate_draft(scope, layer).problems)
     found = config_layers.validate_draft(scope, after).problems
     problems = [problem for problem in found if problem not in known or _is_about(problem, key)]
+    if not problems and scope == "global":
+        problems = _problems_here(ctx.loaded, layer, after)
     if problems:
         raise _Refused("\n".join(problems))
-    _check_writable(path, after)
-    if not drop_comments and miniyaml.has_comments(_without_header(written)):
+    # Before the change is recorded: what the file cannot hold is refused here.
+    rendered = config_mod.render_config_file(path, after, scope)
+    if not drop_comments and miniyaml.has_comments(config_mod.strip_tool_header(written)):
         raise _Refused(
             "%s has comments, which this command cannot keep: nothing is changed. Edit the file by hand, "
             "or add --drop-comments to lose them" % path
         )
-    return _Change(path, after, config_mod.get_parts(layer, parts, None), value)
+    return _Change(path, rendered, _masked(layer, parts), _masked(after, parts))
+
+
+def _problems_here(
+    loaded: config_mod.LoadedConfig, layer: Dict[str, Any], after: Dict[str, Any]
+) -> List[str]:
+    """The problems a global write brings only under this repository's project file.
+
+    One that is there without the write is not its own, whatever key it is
+    about: the project file is wrong, and stops no write of the global one.
+    """
+    project = loaded.project_written
+    if not project:
+        return []
+    known = set(config_layers.validate_draft("global", layer, project).problems)
+    name = os.path.basename(loaded.project_path or "")
+    return [
+        "%s (with this repository's project file, %s)" % (problem, name)
+        for problem in config_layers.validate_draft("global", after, project).problems
+        if problem not in known
+    ]
+
+
+def _masked(layer: Dict[str, Any], parts: Sequence[Any]) -> Any:
+    """The value at ``parts`` with its secrets masked; None when there is none.
+
+    A list entry is masked with its whole list: the option before it may be
+    all that says it is a secret.
+    """
+    end = len(parts)
+    while end > 1 and isinstance(parts[end - 1], int):
+        end -= 1
+    whole = config_mod.get_parts(layer, parts[:end], None)
+    return config_mod.get_parts(ws.redact_value(whole, str(parts[end - 1])), parts[end:], None)
 
 
 def _dotted(parts: Sequence[Any]) -> str:
@@ -331,14 +381,19 @@ def _value(text: str, key: str) -> Any:
     """
     try:
         return config_mod.coerce_scalar(text, key)
-    except config_mod.ConfigError as exc:
+    except config_mod.ConfigError:
+        why = "not a list or a mapping"
         try:
             found = json.loads(text)
-        except (ValueError, RecursionError):  # not JSON, or nested past what Python reads
-            found = None
+        except (ValueError, RecursionError) as exc:  # not JSON, or nested past what Python reads
+            found, why = None, str(exc)
         if isinstance(found, (list, dict)):
             return found
-        raise _Refused("%s -- a nested list or a mapping is given as JSON" % exc) from None
+        # Not the YAML reader's words, which quote the value: it may hold a secret nothing can tell.
+        raise _Refused(
+            "%s: the value cannot be read -- a nested list or a mapping is given as JSON (read as JSON: %s)"
+            % (key, why)
+        ) from None
 
 
 def _fragment(parts: Sequence[Any], value: Any) -> Dict[str, Any]:
@@ -399,33 +454,13 @@ def _is_about(problem: str, key: str) -> bool:
     return problem.startswith(tuple(key + end for end in (":", ".", "[", " ")))
 
 
-def _check_writable(path: str, layer: Dict[str, Any]) -> None:
-    """Refuse what ``write_config_file`` would fail on once the change is recorded."""
-    strict = path.lower().endswith(".json")
-    try:
-        text = json.dumps(layer, ensure_ascii=False, allow_nan=not strict, default=None if strict else str)
-        text.encode("utf-8")
-    except (TypeError, ValueError) as exc:
-        raise _Refused("%s cannot hold this value: %s" % (path, exc)) from None
-
-
 def _text(path: str) -> str:
     with open(path, encoding="utf-8-sig") as handle:
         return handle.read()
 
 
-def _without_header(text: str) -> str:
-    """A file's text less the comment the tool itself opens one with."""
-    for scope in (*SCOPES, ""):
-        header = config_mod.file_header(scope)
-        if text.startswith(header):
-            return text[len(header) :]
-    return text
-
-
 def _record(store: home_state.Store, change: _Change, key: str, note: str, scope: str) -> Dict[str, Any]:
     """The change's line in the home, written before the file is: no change goes unrecorded."""
-    last = key.rpartition(".")[2]
     entry = {
         "schema": home_state.SCHEMA,
         "ts": ws.utcnow(),
@@ -433,8 +468,8 @@ def _record(store: home_state.Store, change: _Change, key: str, note: str, scope
         "scope": scope,
         "file": plain(change.path),
         "key": ws.redact(key),
-        "old": _redacted(change.old, last),
-        "new": _redacted(change.new, last),
+        "old": change.old,
+        "new": change.new,
         "note": note,
     }
     try:
@@ -444,11 +479,11 @@ def _record(store: home_state.Store, change: _Change, key: str, note: str, scope
     return entry
 
 
-def _write(store: home_state.Store, change: _Change, entry: Dict[str, Any], scope: str) -> None:
+def _write(store: home_state.Store, change: _Change, entry: Dict[str, Any]) -> None:
     """Replace the file; a write that fails is recorded too, as the line before it says it was made."""
     try:
-        config_mod.write_config_file(change.path, change.layer, scope)
-    except OSError as exc:
+        config_mod.write_config_text(change.path, change.text)
+    except Exception as exc:  # whatever stopped it, the record must say so
         try:
             home_state.record_config_change(store, dict(entry, failed=_line(str(exc))))
         except OSError:
@@ -458,7 +493,7 @@ def _write(store: home_state.Store, change: _Change, entry: Dict[str, Any], scop
 
 def _after(ctx: Context, key: str, scope: str) -> List[str]:
     """What the human should know of the configuration as it is now: warnings the write brought, and whether
-    the project file has the last word on the key here."""
+    the project file, or this repository's ``tests.repositories`` entry, has the last word on the key here."""
     before = [*config_policy.file_warnings(ctx.loaded), *config_policy.read_only_arg_warnings(ctx.loaded)]
     loaded = config_mod.load(ctx.loaded.start, validate_result=False)
     now = [*config_policy.file_warnings(loaded), *config_policy.read_only_arg_warnings(loaded)]
@@ -468,4 +503,21 @@ def _after(ctx: Context, key: str, scope: str) -> List[str]:
         if config_mod.get_path(vetted, key) is not None:
             name = os.path.basename(loaded.project_path or "")
             found.append("%s is set in the project file (%s) too, which has the last word here" % (key, name))
+        found.extend(
+            "%s: this repository's entry in %s sets it too, which has the last word here"
+            % (name, config_trust.TESTS_REPOSITORIES)
+            for name in _own_tests_keys(loaded)
+            if key.partition("[")[0] in (name, config_trust.TESTS)
+        )
     return [_line(line) for line in found]
+
+
+def _own_tests_keys(loaded: config_mod.LoadedConfig) -> List[str]:
+    """``tests.commands`` and ``tests.guard``, each when a ``tests.repositories`` entry changes it here."""
+    own, general = loaded.tests_settings(), tests_settings_of(loaded.data)
+    keys = []
+    if own.commands != general.commands:
+        keys.append(config_trust.TESTS_COMMANDS)
+    if own.guard != general.guard:
+        keys.append(config_trust.TESTS_GUARD)
+    return keys

@@ -115,7 +115,7 @@ def _check_value(check: _Check, value: Any, path: str) -> List[str]:
         if not isinstance(value, list):
             return ["%s: %s" % (path, check.message)]
         return [
-            "%s[%d]: must be a non-empty string (got %r)" % (path, index, pattern)
+            "%s[%d]: must be a non-empty string (got %r)" % (path, index, ws.redact_value(pattern))
             for index, pattern in enumerate(value)
             if not isinstance(pattern, str) or not pattern.strip()
         ]
@@ -514,11 +514,17 @@ def layer_version_problems(layer: Dict[str, Any], label: str) -> List[str]:
         return []
     problems: List[str] = []
     if "version" in layer and not _accepted_version(layer["version"]):
-        problems.append("version in %s must be %s (got %r)" % (label, _ACCEPTED_SHOWN, layer["version"]))
+        got = ws.redact_value(layer["version"])
+        problems.append("version in %s must be %s (got %r)" % (label, _ACCEPTED_SHOWN, got))
     if without_removed(layer).get(ROLES_KEY) is not None and layer.get("version") != ROLES_VERSION:
         problems.append(
             "%s: needs version: %d in %s, the file that sets it (it says %s)"
-            % (ROLES_KEY, ROLES_VERSION, label, repr(layer["version"]) if "version" in layer else "none")
+            % (
+                ROLES_KEY,
+                ROLES_VERSION,
+                label,
+                repr(ws.redact_value(layer["version"])) if "version" in layer else "none",
+            )
         )
     return problems
 
@@ -535,7 +541,7 @@ def _validate_version_and_preset(
     if project_layer is None and global_layer is None:
         version = data.get("version")
         if not _accepted_version(version):
-            problems.append("version must be %s (got %r)" % (_ACCEPTED_SHOWN, version))
+            problems.append("version must be %s (got %r)" % (_ACCEPTED_SHOWN, ws.redact_value(version)))
         elif _sets_roles(data) and version != ROLES_VERSION:
             problems.append("%s: needs version: %d (got %r)" % (ROLES_KEY, ROLES_VERSION, version))
     else:
@@ -547,7 +553,8 @@ def _validate_version_and_preset(
 
     preset = data.get("preset")
     if preset is not None and not (isinstance(preset, str) and preset in preset_names):
-        problems.append("preset: unknown %r (known: %s)" % (preset, ", ".join(preset_names)))
+        known = ", ".join(preset_names)
+        problems.append("preset: unknown %r (known: %s)" % (ws.redact_value(preset), known))
     if project_layer and project_layer.get("preset") is not None:
         problems.append("preset: only the global file can name a preset for now")
     return problems
@@ -656,7 +663,8 @@ def _entry_identity(reviewer: Any, label: str, seen: Set[str], own: bool = True)
     rid = reviewer.get("id")
     if not is_valid_reviewer_id(rid):
         if own:
-            problems.append("%s: id must match [a-z0-9][a-z0-9._-]* (got %r)" % (label, rid))
+            got = ws.redact_value(rid)
+            problems.append("%s: id must match [a-z0-9][a-z0-9._-]* (got %r)" % (label, got))
     elif rid in seen:
         problems.append("%s: duplicate reviewer id %r" % (label, rid))
     else:
@@ -775,11 +783,13 @@ def _validate_severities(severities: Any) -> List[str]:
         return []
     choices = ", ".join(SEVERITIES)
     if not isinstance(severities, list):
-        return ["review.re_review_severities: must be a list of %s, or null (got %r)" % (choices, severities)]
+        got = ws.redact_value(severities)
+        return ["review.re_review_severities: must be a list of %s, or null (got %r)" % (choices, got)]
     if not severities:
         return ["review.re_review_severities: must name at least one severity; [] would block nothing"]
     return [
-        "review.re_review_severities[%d]: must be one of %s (got %r)" % (index, choices, name)
+        "review.re_review_severities[%d]: must be one of %s (got %r)"
+        % (index, choices, ws.redact_value(name))
         for index, name in enumerate(severities)
         if not isinstance(name, str) or name.strip().lower() not in SEVERITIES
     ]
@@ -866,7 +876,7 @@ def _validate_workspace(workspace: Any) -> List[str]:
     directory = workspace.get("dir")
     if directory is None or (isinstance(directory, str) and directory.strip()):
         return []
-    return ["workspace.dir: must be a non-empty string or null (got %r)" % (directory,)]
+    return ["workspace.dir: must be a non-empty string or null (got %r)" % (ws.redact_value(directory),)]
 
 
 def _validate_language(language: Any) -> List[str]:
@@ -925,7 +935,8 @@ def _validate_implementation(implementation: Any) -> List[str]:
         for index, path in enumerate(files):
             problem = _worktree_file_problem(path)
             if problem:
-                problems.append("implementation.worktree_files[%d]: %s (got %r)" % (index, problem, path))
+                got = ws.redact_value(path)
+                problems.append("implementation.worktree_files[%d]: %s (got %r)" % (index, problem, got))
     return problems
 
 
@@ -953,7 +964,7 @@ def _test_commands_problems(commands: Any, path: str) -> List[str]:
     for index, command in enumerate(commands):
         problem = test_command_problem(command)
         if problem:
-            problems.append("%s[%d]: %s (got %r)" % (path, index, problem, command))
+            problems.append("%s[%d]: %s (got %r)" % (path, index, problem, ws.redact_value(command)))
     return problems
 
 
@@ -1108,7 +1119,8 @@ def _validate_model(model: Dict[str, Any], provider: Any, providers: List[str]) 
         problems.append("model.family must be a non-empty string")
     version = model.get("version", "latest")
     if not isinstance(version, str) or version not in ("latest", "pinned"):
-        problems.append("model.version must be 'latest' or 'pinned' (got %r)" % (version,))
+        got = ws.redact_value(version)
+        problems.append("model.version must be 'latest' or 'pinned' (got %r)" % (got,))
     if version == "pinned" and not model.get("id"):
         problems.append("model.version is 'pinned' but model.id is missing")
     problems.extend(_validate_effort(model.get("effort"), provider, providers))
@@ -1120,7 +1132,8 @@ def _validate_effort(effort: Any, provider: Any, providers: List[str]) -> List[s
     if effort is None:
         return []
     if not isinstance(provider, str) or provider not in providers:
-        return [] if isinstance(effort, str) else ["model.effort must be a string (got %r)" % (effort,)]
+        got = ws.redact_value(effort)
+        return [] if isinstance(effort, str) else ["model.effort must be a string (got %r)" % (got,)]
     # lazy: the provider registry; see the note at the top of this module
     from .providers import get_provider
 

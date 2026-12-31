@@ -57,6 +57,26 @@ def redact(text: str) -> str:
     return cleaned
 
 
+def redact_value(value: Any, name: str = "") -> Any:
+    """``value`` as JSON can hold it, every credential-shaped string in it masked.
+
+    ``name`` is the key it is set at, or the option before it in an argv:
+    :func:`redact` knows some secrets only by the name in front of them, so a
+    list or a mapping is masked here, before it is formatted into a message.
+    """
+    if isinstance(value, dict):
+        return {redact(str(key)): redact_value(item, str(key)) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        before = [name, *(item if isinstance(item, str) and item.startswith("-") else name for item in value)]
+        return [redact_value(item, label) for item, label in zip(value, before, strict=False)]
+    if value is None or isinstance(value, (bool, int)) or (isinstance(value, float) and math.isfinite(value)):
+        return value
+    text = redact(str(value))
+    prefix = name + ": "
+    labelled = redact(prefix + text)
+    return labelled[len(prefix) :] if labelled.startswith(prefix) else text
+
+
 def utcnow() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
