@@ -76,6 +76,7 @@ from . import (
     handoffs,
     home_state,
     host,
+    miniyaml,
     next_steps,
     pipeline,
     review_tests,
@@ -90,8 +91,16 @@ from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .config import LoadedConfig, validate_loaded
+from .config_paths import global_config_path, shown_location
 from .config_policy import file_warnings, project_ignored_warnings
-from .config_trust import APPROVAL, APPROVAL_REMOVED, TESTS, TESTS_COMMANDS, setting_at
+from .config_trust import (
+    APPROVAL,
+    APPROVAL_REMOVED,
+    TESTS,
+    TESTS_COMMANDS,
+    TESTS_REPOSITORIES,
+    setting_at,
+)
 from .console import plain
 from .review_common import OUTSIDE_RANGE, TRIAGE_STATUSES, accepted_findings
 from .review_consolidation import next_iteration, review_lineage, unresolved_blocking
@@ -1781,8 +1790,9 @@ def start_refusal(
 
     The workflow already has a cast; no request; the removed
     ``design.require_approval`` in the global config; a configuration that is
-    not valid, every problem named; no global ``tests.commands`` (a project
-    value is ignored and named), after those two so that it hides neither; a
+    not valid, every problem named; no test command, from ``tests.commands``
+    or the repository's ``tests.repositories`` entry in the global config (a
+    project value is ignored and named), after those two so that it hides neither; a
     seat problem, or a stage with no available seat (``resolution``, from
     ``cast.resolve``). The two about the configuration carry its warnings
     too. A home inside the workspace is refused before this, by
@@ -1802,14 +1812,34 @@ def start_refusal(
         lines = ["the configuration is not valid:", *("  - %s" % plain(line) for line in problems)]
         return _config_refusal(loaded, lines)
     if not loaded.tests_settings().commands:
-        lines = ["no tests.commands in the global config: `test` would have nothing to run"]
-        lines += [
-            w for w in project_ignored_warnings(loaded) if w.startswith((TESTS_COMMANDS + ":", TESTS + ":"))
-        ]
+        lines = _no_test_commands(loaded)
+        named = tuple(key + ":" for key in (TESTS_COMMANDS, TESTS_REPOSITORIES, TESTS))
+        lines += [w for w in project_ignored_warnings(loaded) if w.startswith(named)]
         return Refusal(EXIT_REFUSED, "\n".join(lines))
     if resolution is not None and resolution.problems:
         return Refusal(EXIT_REFUSED, "the cast cannot be resolved:\n" + "\n".join(resolution.problems))
     return None
+
+
+def _no_test_commands(loaded: LoadedConfig) -> List[str]:
+    """Why ``test`` has nothing to run, and the two keys that would give it a command, as YAML to write.
+
+    A linked worktree is told its main checkout's path: that entry serves every worktree.
+    """
+    checkout = home_state.main_checkout(loaded.root) or loaded.root
+    return [
+        "no tests.commands in the global config, and no command for this repository in tests.repositories: "
+        "`test` would have nothing to run",
+        "set one of them in %s, for every repository or for this one:"
+        % shown_location(loaded.global_path or global_config_path()),
+        "  tests:",
+        "    commands:",
+        "      - [python, -m, pytest]",
+        "    repositories:",
+        "      %s:" % miniyaml.dumps(checkout).strip(),
+        "        commands:",
+        "          - [python, -m, pytest]",
+    ]
 
 
 def _config_refusal(loaded: LoadedConfig, lines: List[str]) -> Refusal:

@@ -334,6 +334,7 @@ Every change is made under one lock per Project; a busy lock is refused (exit 2)
 | Release defer of a critical/high finding | human | human | human |
 | Task acceptance: `task accept`, or `accept` outside a Project and for a follow-up | human | human | human |
 | Ending a Project's task that is not accepted: `task reject` | human | human | human |
+| Changing a setting: `config set`, whatever the key (8.5) | human | human | human |
 | **Push** (and merge) | human, every time | human, every time | human, every time |
 
 ### 6.0 What a human gate record is
@@ -345,9 +346,10 @@ As with 1.x `design approve`, a CLI gate record is **attribution, not authentica
   - the human's words **verbatim** in `--note` (required);
   - the host session id;
   - the conversation turn the words came from, where the host exposes it.
+- **`config set` belongs to no workflow**, so its record is a line of `config-log.jsonl` in the repository's part of the 2.0 home, where no role can write: the time, the session, the scope, the file, the key, the old and the new value with secrets masked, and the note. It is written before the file is replaced, so no change goes unrecorded; a write that then fails, however it does, adds a second line with `failed`. The file is replaced by one rename, so a failed write leaves the old content. The old value is the one the write replaces, also when the file had it under an old name. One lock in the 2.0 home, `config-set.lock`, serves every `config set` of every repository, whichever file it writes. It is held from the read of both files to the write, and is never taken from a holder that still lives; while another `config set` holds it, the command is refused (exit 2) and nothing is changed.
 - **Answers to design questions.** `questions answer` is mirrored in `approvals.jsonl` too. Its words are the `--text`, or the key of the `--option` chosen, whose text is kept apart from them. `--delegate`, which leaves the question to the architect, needs `--text` with the words the human said so in; they go to the mirror only, and `decisions.md` says that the answer is left to the architect.
 - **What is not the human's never says so.** A delegated approval has `by: delegated`, `confirmed_by: approver` and no note. A line the CLI computed has `confirmed_by: null`.
-- **It waits for live runs.** A gate is refused (exit 2) while a role run is live, because that run could have asked for it. `triage --confirm`, `stop clear`, `release defer`, `task confirm` and `task reject` wait for every run in the repository. `design approve`, `accept` and `task accept` concern one worktree, so in a Project they pass over the runs of its other tasks (8.3).
+- **It waits for live runs.** A gate is refused (exit 2) while a role run is live, because that run could have asked for it. `triage --confirm`, `stop clear`, `release defer`, `task confirm`, `task reject` and `config set` wait for every run in the repository. `design approve`, `accept` and `task accept` concern one worktree, so in a Project they pass over the runs of its other tasks (8.3).
 - **Self-recording is an intervention.** The skill's rule is that these commands run only on the human's explicit words in the conversation. Recording one without them counts as an intervention (7.3) once a human disputes it.
 - **Push and merge are outside the CLI entirely.** No CLI command and no role runs them. The host runs them, and Claude Code's own permission prompt asks the human each time. That prompt is the only authenticated gate, and it is the one the Epic requires. The skill keeps `git push` and `gh pr merge` out of any allow rules it suggests.
 
@@ -609,6 +611,38 @@ The project file is merged over the global one:
 - **Null.** A null keeps the value below it. `language.reply: null` and `effort: null` in a `model` are the exceptions: they undo it. A role's block that holds nothing but nulls names nobody, in either spelling, unless one of them is that `effort`: the role is seated, and fitted, as if the block were not there.
 - **The fix checker.** An entry that names a provider replaces the default seat whole, and a project's entry that changes the provider drops the global one's model and options, so the seat takes nothing chosen for another provider. A preset does not fit the seat once a file sets any field of it.
 - **Two spellings.** The architect, the implementer, the fixer and the fix checker can be named under `roles:` or by the 1.x blocks `architect`, `implementer`, `review_fixer` and `orchestrator`. The last one's provider and model are read as `roles.fix_checker`. Its `options` still reach the fix checker, unless the entry in force is written as `roles.fix_checker`, which takes none. One file that names a role both ways is refused. Between the two files the project's entry wins whichever way it is spelled, and the global one is dropped whole. The project's entry still meets every rule for a project file.
+
+**Test commands per repository.** `tests.commands` and `tests.guard` in the global file hold for every repository. `tests.repositories`, also global only, gives one repository its own, by the path of its checkout:
+
+```yaml
+tests:
+  commands:
+    - [python, -m, pytest]
+  repositories:
+    C:/Projects/dev-orchestra:
+      commands:
+        - [python, tests/run_parallel.py]
+      guard: null
+```
+
+- **Keys.** A key is an absolute path or starts with `~`. Paths are compared with links resolved, and with case and separators folded where the system does. A relative path, or two keys for one directory, is an error.
+- **What an entry leaves out**, or sets to null, comes from the general `commands` or `guard`.
+- **A linked worktree** uses the entry of its own path first, then its main checkout's. It gets the second one only when git's pointers agree both ways: the worktree's git dir lies directly under the main repository's `.git/worktrees/`, and the `gitdir` file there points back to the worktree. A `.git` file is text anyone can write, so alone it would let a copied directory run under another repository's entry. Everything else, a submodule included, matches only its own path.
+- **With no command from either key** `start` refuses, and names both.
+
+**`config show`** prints each setting in force with where it comes from (`default`, `preset <name>`, `global` or `project`), then what is ignored, wrong or doubtful. It writes nothing and masks secrets. It needs no note, and works outside a repository, without a 2.0 home and under a scope stop.
+
+**`config set KEY VALUE --note 'WORDS'`** writes one setting, to the global file unless `--scope project`. It is a human gate for every key (6.0), since a setting can open the delegation, drop the test guard or widen where code goes.
+
+- **The value** is read as in the YAML file. A list of lists or a mapping is given as JSON: `config set tests.commands '[["python", "-m", "pytest"]]'`.
+- **What it refuses**, with the file left as it was: a key that is unknown, removed or old (it names the key to use instead), a key only the global file may set, and any problem the write would bring to the composed configuration. Problems the file already had do not stop it, unless they are of the key being set.
+- **What is composed for that check.** A project write is composed on the global file. A global write is composed twice: alone, and under the project file of the repository the command runs in. The second time only a problem the write itself brings is refused; one the project file already had does not stop the write. Problems are compared by their wording: one whose wording changes with the write, as it names a value the write sets, counts as brought by it, and the write is refused. The project files of other repositories are not looked at.
+- **Links.** A project file that is a link is refused before anything is recorded or written, wherever it leads and also when it dangles: a branch can commit one, into `.git` too. So is a project file that a linked parent directory takes out of the repository. A global file that is a link stays one, and its target is replaced.
+- **What it warns about** after a write: each warning the write brought, a project file that sets the same key, and a `tests.repositories` entry that overrides the `tests.commands` or `tests.guard` just set.
+- **One repository** cannot be named by a dotted key, as its path may hold dots: `tests.repositories` is set whole.
+- **Comments** other than the tool's own header, in the wording of any version, would be lost, so a file with any is refused unless `--drop-comments` is given.
+- **It needs a repository and a 2.0 home.** Without them neither the check for live runs nor the record is possible. The check sees the runs of this repository only, though the global file serves all of them. Editing the file by hand stays possible.
+- **A workflow already started** keeps what `start` recorded, its test commands included.
 
 ## 9. Port vs rewrite
 

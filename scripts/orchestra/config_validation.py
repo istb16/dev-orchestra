@@ -31,6 +31,7 @@ from .config_common import (
     is_valid_reviewer_id,
     normalise_language_tag,
     progress_seconds,
+    repository_key,
     test_command_problem,
     whole_seconds,
 )
@@ -114,7 +115,7 @@ def _check_value(check: _Check, value: Any, path: str) -> List[str]:
         if not isinstance(value, list):
             return ["%s: %s" % (path, check.message)]
         return [
-            "%s[%d]: must be a non-empty string (got %r)" % (path, index, pattern)
+            "%s[%d]: must be a non-empty string (got %r)" % (path, index, ws.redact_value(pattern))
             for index, pattern in enumerate(value)
             if not isinstance(pattern, str) or not pattern.strip()
         ]
@@ -310,6 +311,13 @@ def _validate_providers(block: Any, providers: List[str]) -> List[str]:
 #: checks as roles.
 _FREE = "free"
 
+
+class _ByUser(NamedTuple):
+    """A mapping whose keys are the user's own, each value a mapping of the ``entry`` schema."""
+
+    entry: Dict[str, Any]
+
+
 #: The ``budgets`` keys the ledger reads (``ledger.DEFAULT_BUDGETS``) that ``default_config`` leaves out.
 _UNLISTED_BUDGETS = ("session_idle_reset_seconds",)
 
@@ -317,8 +325,9 @@ _UNLISTED_BUDGETS = ("session_idle_reset_seconds",)
 def _key_schema() -> Dict[str, Any]:
     """The keys a file may hold, as nested mappings; None is a leaf, ``_FREE`` any keys.
 
-    A list of reviewer entries is ``[schema]``. Built from ``default_config``,
-    so a key added there is known here without a second list to keep.
+    A list of reviewer entries is ``[schema]``, and ``tests.repositories`` a
+    ``_ByUser``. Built from ``default_config``, so a key added there is known
+    here without a second list to keep.
     ``instructions`` is not in the defaults, so nothing merges it; it is added by hand.
     """
 
@@ -340,6 +349,7 @@ def _key_schema() -> Dict[str, Any]:
     schema.update({"preset": None, "reviewers": [reviewer], "reviewers_extra": [reviewer]})
     schema["budgets"].update(dict.fromkeys(_UNLISTED_BUDGETS))
     schema["run"]["timeout_seconds"] = _FREE
+    schema["tests"]["repositories"] = _ByUser({"commands": None, "guard": None})
     schema["review"]["design"].update({"reviewers": [reviewer], "reviewers_extra": [reviewer]})
     # Old names are still read, so not unknown; rename_notes reports them.
     for old, _new in (*RENAMED_KEYS, *MOVED_KEYS):
@@ -370,6 +380,10 @@ def unknown_keys(layer: Dict[str, Any]) -> List[Tuple[str, Optional[str]]]:
         if isinstance(schema, list) and isinstance(node, list):
             for index, entry in enumerate(node):
                 walk(entry, schema[0], "%s[%d]" % (path, index))
+            return
+        if isinstance(schema, _ByUser) and isinstance(node, dict):
+            for key, entry in node.items():
+                walk(entry, schema.entry, "%s[%s]" % (path, key))
             return
         if not isinstance(schema, dict) or not isinstance(node, dict):
             return
@@ -500,11 +514,17 @@ def layer_version_problems(layer: Dict[str, Any], label: str) -> List[str]:
         return []
     problems: List[str] = []
     if "version" in layer and not _accepted_version(layer["version"]):
-        problems.append("version in %s must be %s (got %r)" % (label, _ACCEPTED_SHOWN, layer["version"]))
+        got = ws.redact_value(layer["version"])
+        problems.append("version in %s must be %s (got %r)" % (label, _ACCEPTED_SHOWN, got))
     if without_removed(layer).get(ROLES_KEY) is not None and layer.get("version") != ROLES_VERSION:
         problems.append(
             "%s: needs version: %d in %s, the file that sets it (it says %s)"
-            % (ROLES_KEY, ROLES_VERSION, label, repr(layer["version"]) if "version" in layer else "none")
+            % (
+                ROLES_KEY,
+                ROLES_VERSION,
+                label,
+                repr(ws.redact_value(layer["version"])) if "version" in layer else "none",
+            )
         )
     return problems
 
@@ -521,7 +541,7 @@ def _validate_version_and_preset(
     if project_layer is None and global_layer is None:
         version = data.get("version")
         if not _accepted_version(version):
-            problems.append("version must be %s (got %r)" % (_ACCEPTED_SHOWN, version))
+            problems.append("version must be %s (got %r)" % (_ACCEPTED_SHOWN, ws.redact_value(version)))
         elif _sets_roles(data) and version != ROLES_VERSION:
             problems.append("%s: needs version: %d (got %r)" % (ROLES_KEY, ROLES_VERSION, version))
     else:
@@ -533,7 +553,8 @@ def _validate_version_and_preset(
 
     preset = data.get("preset")
     if preset is not None and not (isinstance(preset, str) and preset in preset_names):
-        problems.append("preset: unknown %r (known: %s)" % (preset, ", ".join(preset_names)))
+        known = ", ".join(preset_names)
+        problems.append("preset: unknown %r (known: %s)" % (ws.redact_value(preset), known))
     if project_layer and project_layer.get("preset") is not None:
         problems.append("preset: only the global file can name a preset for now")
     return problems
@@ -642,7 +663,8 @@ def _entry_identity(reviewer: Any, label: str, seen: Set[str], own: bool = True)
     rid = reviewer.get("id")
     if not is_valid_reviewer_id(rid):
         if own:
-            problems.append("%s: id must match [a-z0-9][a-z0-9._-]* (got %r)" % (label, rid))
+            got = ws.redact_value(rid)
+            problems.append("%s: id must match [a-z0-9][a-z0-9._-]* (got %r)" % (label, got))
     elif rid in seen:
         problems.append("%s: duplicate reviewer id %r" % (label, rid))
     else:
@@ -761,11 +783,13 @@ def _validate_severities(severities: Any) -> List[str]:
         return []
     choices = ", ".join(SEVERITIES)
     if not isinstance(severities, list):
-        return ["review.re_review_severities: must be a list of %s, or null (got %r)" % (choices, severities)]
+        got = ws.redact_value(severities)
+        return ["review.re_review_severities: must be a list of %s, or null (got %r)" % (choices, got)]
     if not severities:
         return ["review.re_review_severities: must name at least one severity; [] would block nothing"]
     return [
-        "review.re_review_severities[%d]: must be one of %s (got %r)" % (index, choices, name)
+        "review.re_review_severities[%d]: must be one of %s (got %r)"
+        % (index, choices, ws.redact_value(name))
         for index, name in enumerate(severities)
         if not isinstance(name, str) or name.strip().lower() not in SEVERITIES
     ]
@@ -852,7 +876,7 @@ def _validate_workspace(workspace: Any) -> List[str]:
     directory = workspace.get("dir")
     if directory is None or (isinstance(directory, str) and directory.strip()):
         return []
-    return ["workspace.dir: must be a non-empty string or null (got %r)" % (directory,)]
+    return ["workspace.dir: must be a non-empty string or null (got %r)" % (ws.redact_value(directory),)]
 
 
 def _validate_language(language: Any) -> List[str]:
@@ -911,12 +935,13 @@ def _validate_implementation(implementation: Any) -> List[str]:
         for index, path in enumerate(files):
             problem = _worktree_file_problem(path)
             if problem:
-                problems.append("implementation.worktree_files[%d]: %s (got %r)" % (index, problem, path))
+                got = ws.redact_value(path)
+                problems.append("implementation.worktree_files[%d]: %s (got %r)" % (index, problem, got))
     return problems
 
 
 def _validate_tests(tests: Any) -> List[str]:
-    """``tests.commands``, a list of argv lists, and ``tests.guard``, true or false.
+    """``tests.commands``, a list of argv lists, ``tests.guard``, true or false, and both per repository.
 
     Checked in whichever file sets them; a project file's are then left out
     (``config_trust``) and reported as such, not as invalid.
@@ -924,14 +949,53 @@ def _validate_tests(tests: Any) -> List[str]:
     if not isinstance(tests, dict):
         return ["tests: must be a mapping"]
     problems = _check(tests, _TESTS_RULES)
-    commands = tests.get("commands")
-    if commands is not None and not isinstance(commands, list):
-        problems.append("tests.commands: must be a list of argv lists or null (use [] for none)")
-    elif commands is not None:
-        for index, command in enumerate(commands):
-            problem = test_command_problem(command)
-            if problem:
-                problems.append("tests.commands[%d]: %s (got %r)" % (index, problem, command))
+    problems.extend(_test_commands_problems(tests.get("commands"), "tests.commands"))
+    problems.extend(_test_repositories_problems(tests.get("repositories")))
+    return problems
+
+
+def _test_commands_problems(commands: Any, path: str) -> List[str]:
+    """What is wrong with the ``commands`` at ``path``: null, or a list of argv lists."""
+    if commands is None:
+        return []
+    if not isinstance(commands, list):
+        return ["%s: must be a list of argv lists or null (use [] for none)" % path]
+    problems: List[str] = []
+    for index, command in enumerate(commands):
+        problem = test_command_problem(command)
+        if problem:
+            problems.append("%s[%d]: %s (got %r)" % (path, index, problem, ws.redact_value(command)))
+    return problems
+
+
+def _test_repositories_problems(repositories: Any) -> List[str]:
+    """``tests.repositories``: a checkout's path to ``commands`` and ``guard``.
+
+    A relative path would name another directory for each place a command runs
+    in, and of two keys for one directory only the first would count.
+    """
+    if repositories is None:
+        return []
+    if not isinstance(repositories, dict):
+        return ["tests.repositories: must be a mapping of a repository's path to commands and guard, or null"]
+    problems: List[str] = []
+    seen: Dict[str, str] = {}
+    for path, entry in repositories.items():
+        label = "tests.repositories[%s]" % path
+        key = repository_key(path)
+        if key is None:
+            problems.append("%s: the key must be an absolute path, or one that starts with ~" % label)
+        elif key in seen:
+            problems.append("%s: names the same directory as %s: keep one" % (label, seen[key]))
+        else:
+            seen[key] = label
+        if entry is None:
+            continue
+        if not isinstance(entry, dict):
+            problems.append("%s: must be a mapping with commands and guard, or null" % label)
+            continue
+        problems.extend(_check_value(_TRUE_OR_FALSE, entry.get("guard"), label + ".guard"))
+        problems.extend(_test_commands_problems(entry.get("commands"), label + ".commands"))
     return problems
 
 
@@ -1055,7 +1119,8 @@ def _validate_model(model: Dict[str, Any], provider: Any, providers: List[str]) 
         problems.append("model.family must be a non-empty string")
     version = model.get("version", "latest")
     if not isinstance(version, str) or version not in ("latest", "pinned"):
-        problems.append("model.version must be 'latest' or 'pinned' (got %r)" % (version,))
+        got = ws.redact_value(version)
+        problems.append("model.version must be 'latest' or 'pinned' (got %r)" % (got,))
     if version == "pinned" and not model.get("id"):
         problems.append("model.version is 'pinned' but model.id is missing")
     problems.extend(_validate_effort(model.get("effort"), provider, providers))
@@ -1067,7 +1132,8 @@ def _validate_effort(effort: Any, provider: Any, providers: List[str]) -> List[s
     if effort is None:
         return []
     if not isinstance(provider, str) or provider not in providers:
-        return [] if isinstance(effort, str) else ["model.effort must be a string (got %r)" % (effort,)]
+        got = ws.redact_value(effort)
+        return [] if isinstance(effort, str) else ["model.effort must be a string (got %r)" % (got,)]
     # lazy: the provider registry; see the note at the top of this module
     from .providers import get_provider
 

@@ -11,12 +11,15 @@ from __future__ import annotations
 import json
 import math
 import os
+import shlex
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import PROGRAM, config_trust, instructions
 from . import optimization as opt_mod
 from .config import (
     ASK_QUESTIONS_MODES,
+    CODE_PANEL,
+    DESIGN_PANEL,
     FIX_CHECKER_KEY,
     ROLES_KEY,
     WRITE_ROLES,
@@ -40,7 +43,7 @@ from .providers import (
     unenforced_warning,
     warned_enforcement,
 )
-from .workspace import is_int
+from .workspace import is_int, redact_value
 
 # --------------------------------------------------------------------------- read-only raw arguments
 
@@ -157,7 +160,8 @@ def _project_provider_seats(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
         if entry.provider_layer != "project":
             continue
         if entry.reviewer_id or entry.label.startswith(("reviewers[", "review.design.reviewers[")):
-            message = project_reviewer_refusal(entry.display, entry.provider, name)
+            panel = DESIGN_PANEL if entry.panel == "design" else CODE_PANEL
+            message = project_reviewer_refusal(entry.display, entry.provider, name, panel.extras)
         else:
             path = "%s.provider" % entry.label
             message = project_seat_refusal(entry.display, entry.provider, name, path)
@@ -206,19 +210,18 @@ def project_seat_refusal(display: str, provider: str, file_name: str, provider_p
     """Why a read-only role on ``provider`` is not taken from the project file."""
     return (
         "%s: provider %s is set in the project config (%s); a read-only seat on %s is taken "
-        "only from the global config -- if this is intended, run `%s config set "
-        "--scope global %s %s` and remove it from %s"
-        % (display, provider, file_name, provider, PROGRAM, provider_path, provider, file_name)
+        "only from the global config -- if this is intended, run `%s` and remove it from %s"
+        % (display, provider, file_name, provider, _set_command(provider_path, provider), file_name)
     )
 
 
-def project_reviewer_refusal(display: str, provider: str, file_name: str) -> str:
-    """Why a reviewer on ``provider`` is not taken from the project file."""
+def project_reviewer_refusal(display: str, provider: str, file_name: str, key: str) -> str:
+    """Why a reviewer on ``provider`` is not taken from the project file; ``key`` would add it globally."""
     return (
         "%s: the reviewers list comes from the project config (%s) and this reviewer is on %s; "
-        "reviewers on %s are taken only from the global config -- if this is intended, add it "
-        "there with `%s reviewer add --scope global --provider %s` and remove it from %s"
-        % (display, file_name, provider, provider, PROGRAM, provider, file_name)
+        "reviewers on %s are taken only from the global config -- if this is intended, set %s "
+        "there, with this reviewer in the list, and remove it from %s"
+        % (display, file_name, provider, provider, key, file_name)
     )
 
 
@@ -456,6 +459,31 @@ def _shown(value: Any) -> str:
     return str(value).lower() if isinstance(value, bool) else str(value)
 
 
+def _flow(key: str, value: Any) -> str:
+    """The value of ``key`` for a message, in flow form, its secrets masked.
+
+    Masked before it is formatted: once it is text, nothing tells that the
+    word after ``--api-key`` is a secret.
+    """
+    masked = redact_value(value, key.rpartition(".")[2])
+    return json.dumps(masked) if isinstance(masked, (list, dict, str)) else _shown(masked)
+
+
+def _set_command(key: str, value: Any) -> str:
+    """The ``config set`` that writes ``value`` to the global file, to paste with the human's words in it.
+
+    A list or a mapping is JSON, as ``config set`` reads it, and quoted for
+    the shell. A value with a secret in it is not repeated: ``VALUE`` stands for it.
+    """
+    if redact_value(value, key.rpartition(".")[2]) != value:
+        shown = "VALUE"
+    elif isinstance(value, (list, dict)):
+        shown = json.dumps(value, ensure_ascii=False)
+    else:
+        shown = _shown(value)
+    return "%s config set --scope global %s %s --note 'WORDS'" % (PROGRAM, key, shlex.quote(shown))
+
+
 class Ignored(NamedTuple):
     """A setting the project file makes that only the global config may, as reported."""
 
@@ -508,8 +536,8 @@ def project_ignored(loaded: LoadedConfig) -> List[Ignored]:
         entries.append(
             Ignored(
                 "%s: %s is set in the project config (%s)%s and is ignored; %s -- if this is intended, run "
-                "`%s config set --scope global %s %s` and remove it from %s"
-                % (key, _shown(value), name, how, why, PROGRAM, key, _shown(value), name),
+                "`%s` and remove it from %s"
+                % (key, _shown(value), name, how, why, _set_command(key, value), name),
                 value != used,
                 key,
             )
@@ -541,10 +569,13 @@ def _tests_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) -> Ign
     elif key == config_trust.TESTS:
         in_force = None
         kept = "the global tests block is used (%s)" % commands_kept
+    elif key == config_trust.TESTS_REPOSITORIES:
+        in_force = config_trust.setting_at(loaded.data, key)
+        kept = "a repository cannot give itself test commands or turn its guard off (%s)" % commands_kept
     else:
         in_force = settings.guard
         kept = "the guard stays %s" % ("on" if in_force else "off")
-    shown = json.dumps(value) if isinstance(value, (list, dict, str)) else _shown(value)
+    shown = _flow(key, value)
     return Ignored(
         "%s: %s is set in the project config (%s) and is ignored; what `test` runs is taken only from "
         "the global config, so %s -- the value came with the branch and is not to be run or copied as it "
@@ -562,7 +593,7 @@ def _held_blocks(parent: str) -> str:
 
 def _parent_ignored(key: str, value: Any, name: str) -> Ignored:
     """The entry for a project ``config_trust.PARENT_BLOCKS`` block that is not a mapping: left out whole."""
-    shown = json.dumps(value) if isinstance(value, (list, dict, str)) else _shown(value)
+    shown = _flow(key, value)
     return Ignored(
         "%s: %s is set in the project config (%s) and is ignored; it is not a mapping, and would "
         "replace %s, which is taken only from the global config -- make it a mapping, or remove it "
@@ -582,7 +613,7 @@ def _global_only_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) 
     would have replaced the global block, so it always loosens.
     """
     in_force = config_trust.setting_at(loaded.global_layer, key)
-    shown = json.dumps(value) if isinstance(value, (list, dict, str)) else _shown(value)
+    shown = _flow(key, value)
     if key in config_trust.GLOBAL_ONLY_BLOCKS:
         kept = "the global %s block is used" % key if in_force is not None else "the defaults are used"
         loosens = True
@@ -629,8 +660,7 @@ def global_only_write(dotted: str, value: Any, file_name: str = "the project fil
     what = key if plain else "a %s outside the repository" % key
     return (
         "%s is taken only from the global config: the project config (%s) can come with the branch "
-        "under review -- run `%s config set --scope global %s %s` instead"
-        % (what, file_name, PROGRAM, key, _shown(ignored_value))
+        "under review -- run `%s` instead" % (what, file_name, _set_command(key, ignored_value))
     )
 
 

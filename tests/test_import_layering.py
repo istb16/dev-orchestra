@@ -81,6 +81,8 @@ _ALLOWED = {
     ("config.py", "root", ".workspace"),
     ("config.py", "load", ".presets"),
     ("config.py", "without_project", ".presets"),
+    # home_state reaches the registry; only a file with ``tests.repositories`` needs it.
+    ("config.py", "tests_settings", ".home_state"),
     ("config_validation.py", "validate", ".presets"),
     ("config_validation.py", "validate", ".providers"),
     ("config_validation.py", "_validate_role_options", ".providers"),
@@ -142,6 +144,8 @@ _ALLOWED = {
     # Only ``cast set`` changes a cast by hand, and only a judge run loads the scorecard (T6).
     ("commands.py", "_handle", ".cast_cmd"),
     ("cast_judge.py", "_stats", ".perspective_stats"),
+    # Only ``config`` loads what shows and writes the settings.
+    ("commands.py", "_handle", ".config_cmd"),
     # Only ``project`` and ``task`` load their handlers (T7); the guard loads ``project_store`` too.
     ("commands.py", "_handle", ".project_commands"),
     ("commands.py", "_end_task", ".project_accept"),

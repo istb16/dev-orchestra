@@ -49,8 +49,9 @@ than in this one:
   skill has `disable-model-invocation: true`, so it runs only when you type
   `/dev-orchestra2`. It is not in this repository's `.claude/skills/`, so a
   session here never loads it, and no manifest ships it until 2.0 does.
-- The global 2.0 config must set `tests.commands`, the argv lists `test` runs;
-  `start` refuses without it, and a project file's value is ignored.
+- The global 2.0 config must give the argv lists `test` runs: `tests.commands`
+  for every repository, or an entry of `tests.repositories` for one. `start`
+  refuses without either, and a project file's value is ignored.
 - The writing stages, `implement` (each of its units included) and `fix`, run
   only under WSL, Linux or macOS. On native Windows they refuse.
 - `tests.guard: false`, also global only, runs the test commands with the full

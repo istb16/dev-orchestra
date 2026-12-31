@@ -116,6 +116,9 @@ class TestTheClassTable(IsolatedCase):
         self.assertEqual(interventions.command_class("cast set"), interventions.OVERRIDE)
         self.assertNotIn(interventions.OVERRIDE, interventions.WRITES_NEXT)
         self.assertEqual(interventions.command_class("task accept"), interventions.GATE)
+        # A setting is no step of a workflow: neither command proposes one.
+        self.assertEqual(interventions.command_class("config show"), interventions.READ_ONLY)
+        self.assertEqual(interventions.command_class("config set"), interventions.OVERRIDE)
         # T5: a range and a sweep make workflows of their own; a deferral is the human's.
         for command, klass in (
             ("review range", interventions.GENESIS),
@@ -413,6 +416,12 @@ class TestWhatConcludeWrites(InterventionsCase):
         self.assertNotIn(TOKEN, json.dumps(self.next()))
         with open(self.workspace.chain_path, encoding="utf-8") as handle:
             self.assertNotIn(TOKEN, handle.read())
+
+    def test_an_arg_named_by_the_word_before_it_is_redacted(self):
+        self.seed("test", 0)
+        self.run_command("triage", 0, ids=["--api-key", "hunter2secret"])
+        self.assertEqual(self.found()[0]["detail"]["args"]["ids"], ["--api-key", "[redacted]"])
+        self.assertNotIn("hunter2secret", json.dumps(self.next()))
 
 
 class TestTheLockBusy(InterventionsCase):

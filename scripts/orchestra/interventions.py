@@ -112,6 +112,9 @@ CLASSES: Dict[str, str] = {
     "hooks status": OUTSIDE,
     # Added now for the tiers that bring them: never off-path.
     "cast set": OVERRIDE,
+    # A setting belongs to no workflow: neither is observed, and ``next.json`` stays as it is.
+    "config show": READ_ONLY,
+    "config set": OVERRIDE,
     # T5: a range and a release sweep make workflows of their own.
     "review range": GENESIS,
     "release sweep": GENESIS,

@@ -91,6 +91,13 @@ def _strip_comment(raw: str) -> str:
     return raw.rstrip()
 
 
+def has_comments(text: str) -> bool:
+    """Whether a document ``loads`` reads holds a comment, which ``dumps`` would lose; JSON has none."""
+    if text.lstrip().startswith(("{", "[")):
+        return False
+    return any(_strip_comment(line) != line.rstrip() for line in text.splitlines())
+
+
 def _read_lines(text: str) -> List[_Line]:
     lines: List[_Line] = []
     started = ended = False

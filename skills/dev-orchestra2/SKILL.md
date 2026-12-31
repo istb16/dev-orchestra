@@ -20,7 +20,7 @@ the human, and triage findings. You never write the code or the plan yourself.
   `dev-orchestra2` (`bin/dev-orchestra2`, or `bin/dev-orchestra2.ps1` on
   Windows, which runs `scripts/dev_orchestra2.py`). Check with
   `dev-orchestra2 --version`.
-- The global 2.0 config sets `tests.commands`: `start` refuses without it.
+- The global 2.0 config sets `tests.commands`, or this repository's own under `tests.repositories`: `start` refuses without either.
 - The writing roles are cleared in that 2.0 home: `implement` refuses with
   "no role clearance record" until the human runs the role probe of
   `scripts/smoke_live.py` for each provider of the cast (CONTRIBUTING gives
@@ -55,7 +55,7 @@ The exit codes, as `orchestra/commands.py` names them:
 On every exit: 2, read the reason it prints and fix the order or the argument,
 never retry blindly; 3, report what is still open to the human and do not
 retry; 10, rule (d). While a stop is recorded, every command except `status`,
-`jobs`, `hooks`, `intervene`, `doctor`, `drive status` and `stop clear` exits 10 before it does anything.
+`jobs`, `hooks`, `intervene`, `doctor`, `drive status`, `config show` and `stop clear` exits 10 before it does anything.
 
 | Command | Exits | Your next step |
 | --- | --- | --- |
@@ -99,6 +99,8 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 | `task update [PROJECT.TASK] [--pr URL]… [--left TEXT]… [--done L1]…` | 0, 2, 10 | Adds pull requests and leftover work, or marks leftover work done. No ID: the task this worktree runs. |
 | `task reject [PROJECT.TASK] --note 'WORDS'` | 0, 2, 10 | A human gate: rule (b). Ends a task that is not accepted and frees its place; it starts again only after `task confirm`. |
 | `doctor` | 0, 1 | Writes only the home's merged cache, any time, a stop included. 1: show the human each `problem` line; never fix the records yourself (rule (a)). |
+| `config show` | 0, 2 | Read-only, any time, a stop included: each setting in force and where it comes from (the default, the preset, the global or the project file), then what is ignored, wrong or doubtful. |
+| `config set KEY VALUE --note 'WORDS' [--scope global\|project] [--drop-comments]` | 0, 2, 10 | A human gate for every key: rule (b). Writes one setting, to the global file unless `--scope project`; a list of lists or a mapping is given as JSON. A workflow already started keeps what `start` recorded. 0: tell the human what changed and any warning. 2: nothing was changed; read the reason. When the file has comments, ask the human before `--drop-comments`. |
 
 `S` is `accepted`, `rejected`, `duplicate` or `needs-investigation`.
 `--detach` starts the stage as a job and prints its id; nothing else
@@ -112,7 +114,7 @@ move or delete anything under `.ai/` (the workflow directory, `state.json`,
 refusal.
 
 **(b)** Run `design approve`, `triage --confirm`, `accept`, `task confirm`,
-`task accept`, `task reject` and `stop clear` only after the human says so
+`task accept`, `task reject`, `config set` and `stop clear` only after the human says so
 explicitly in this conversation, and pass their words verbatim, on one line, as
 `--note`: never words of your own or the approver's, a summary or a translation.
 Pass the words as ONE single-quoted shell argument (`WORDS` in the table),
@@ -209,7 +211,7 @@ if runs in the main checkout are needed meanwhile: they are refused while a task
 works below it, or elsewhere inside the main checkout in a directory git does
 not ignore. Never nest one task's worktree in another's: `start` refuses it.
 Use one 2.0 home for the whole Project. A worktree has no test
-environment: name one by absolute path in `tests.commands`, or make one there.
+environment: name one by absolute path in `tests.commands`, or make one there. It uses the main checkout's `tests.repositories` entry unless it has its own.
 In later commands pass a follow-up's id as `--workflow`. Of the human gates only
 `design approve` and `task accept` pass over the runs of other tasks. A commit
 on a running task's own branch passes; while a guarded run is live anywhere,

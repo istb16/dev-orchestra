@@ -16,12 +16,14 @@ keeps following whatever the CLI currently considers "latest".
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
+import re
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
-from . import miniyaml
+from . import atomic_file, miniyaml
 from .config_common import (  # noqa: F401 - re-exported
     ACCEPTED_VERSIONS,
     ASK_QUESTIONS_MODES,
@@ -58,6 +60,7 @@ from .config_common import (  # noqa: F401 - re-exported
     language_settings_of,
     normalise_language_tag,
     progress_settings_of,
+    repository_entry,
     stamp_version,
     test_command_problem,
     tests_settings_of,
@@ -128,6 +131,7 @@ from .config_seats import (  # noqa: F401 - re-exported
     same_run,
     v2_role_seats,
 )
+from .config_trust import TESTS_REPOSITORIES
 from .config_validation import (  # noqa: F401 - re-exported
     file_label,
     layer_version_problems,
@@ -200,6 +204,39 @@ def layer_below(scope: str = "") -> str:
     return "the layer below"
 
 
+#: The first line of every header the tool ever wrote: never reworded.
+_HEADER_FIRST = "# dev-orchestra configuration"
+
+#: Every line the tool wrote under it, in any version. A reworded header adds
+#: its lines here and keeps these: files written with the old ones stay.
+_HEADER_LINES = re.compile(
+    r"# Only what you set is stored; everything else follows .+\."
+    r"|# Model families \+ a version policy are stored here on purpose: concrete"
+    r"|# model ids are resolved by the provider adapters at run time\."
+)
+
+
+def file_header(scope: str = "") -> str:
+    """The comment ``write_config_file`` opens a YAML file with, for ``scope`` as ``layer_below`` takes it."""
+    return (
+        _HEADER_FIRST + "\n"
+        "# Only what you set is stored; everything else follows %s.\n"
+        "# Model families + a version policy are stored here on purpose: concrete\n"
+        "# model ids are resolved by the provider adapters at run time.\n" % layer_below(scope)
+    )
+
+
+def strip_tool_header(text: str) -> str:
+    """A file's text less the comment the tool itself opens one with; any other comment stays."""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip() != _HEADER_FIRST:
+        return text
+    end = 1
+    while end < len(lines) and _HEADER_LINES.fullmatch(lines[end].rstrip()):
+        end += 1
+    return "".join(lines[end:])
+
+
 def _no_json_type(path: str) -> Callable[[Any], Any]:
     """``json.dumps``' ``default``: refuse a value JSON has no type for, naming it."""
 
@@ -212,20 +249,17 @@ def _no_json_type(path: str) -> Callable[[Any], Any]:
     return refuse
 
 
-def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:
-    parent = os.path.dirname(os.path.abspath(path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
+def render_config_file(path: str, data: Dict[str, Any], scope: str = "") -> str:
+    """The text the file at ``path`` holds for ``data``; ``ConfigError`` for a value it cannot hold."""
     if path.lower().endswith(".json"):
         # A `.dev-orchestra.json` is also read by editors, jq and CI checks,
         # none of which take YAML or a comment; so JSON, and no header.
         # Strict JSON: `Infinity` and `NaN` are Python's, and jq, editors and
-        # this tool's own reader would refuse the file. Checked before the
-        # file is opened, so a refusal leaves it as it was. Nor a date, which
+        # this tool's own reader would refuse the file. Nor a date, which
         # PyYAML reads `2026-10-06` in a block value as: JSON has no type for it.
         refuse = _no_json_type(path)
         try:
-            text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False, default=refuse)
+            text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False, default=refuse) + "\n"
         except ConfigError:
             raise  # `refuse`'s own, which names the value
         except ValueError:
@@ -236,18 +270,37 @@ def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:
         except TypeError as exc:  # a key JSON cannot hold, which `default` is not asked about
             shown = shown_location(path)
             raise ConfigError("%s: %s; keep the setting in a YAML file" % (shown, exc)) from None
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text + "\n")
-        return
-    text = miniyaml.dumps(data)
-    header = (
-        "# dev-orchestra configuration\n"
-        "# Only what you set is stored; everything else follows %s.\n"
-        "# Model families + a version policy are stored here on purpose: concrete\n"
-        "# model ids are resolved by the provider adapters at run time.\n" % layer_below(scope)
-    )
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(header + text)
+    else:
+        text = file_header(scope) + miniyaml.dumps(data)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ConfigError("%s cannot hold this value: %s" % (shown_location(path), exc)) from None
+    return text
+
+
+def write_config_text(path: str, text: str) -> None:
+    """Replace the file at ``path`` with ``text`` (:func:`render_config_file`) in one rename.
+
+    A write that fails leaves the old content. A file that is a link -- a
+    dotfile manager's, say -- stays one: its target is replaced. The file
+    keeps its mode, and a new one gets what the umask gives.
+    """
+    atomic_file.write(path, text, durable=True, keep_mode=True, follow_link=True, replace=_replace)
+
+
+def _replace(temporary: str, target: str) -> None:
+    """Move ``temporary`` over ``target``, never writing in place: a failed write leaves the old content."""
+    if not os.path.exists(target):
+        umask = os.umask(0o077)  # it can only be read by setting it
+        os.umask(umask)
+        with contextlib.suppress(OSError):
+            os.chmod(temporary, 0o666 & ~umask)  # mkstemp made it 0600
+    atomic_file.replace_with_retry(temporary, target, fallback=False)
+
+
+def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:
+    write_config_text(path, render_config_file(path, data, scope))
 
 
 # --------------------------------------------------------------------------- merge
@@ -880,8 +933,22 @@ class LoadedConfig:
         return implementation_settings_of(self.data)
 
     def tests_settings(self) -> TestsSettings:
-        """``tests_settings_of`` the composed data, which holds no project ``tests`` value."""
-        return tests_settings_of(self.data)
+        """``tests_settings_of`` the composed data, which holds no project ``tests`` value.
+
+        With the ``tests.repositories`` entry of ``root``, or else the one of
+        the main checkout ``root`` is a linked worktree of.
+        """
+        repositories = get_path(self.data, TESTS_REPOSITORIES)
+        if not isinstance(repositories, dict) or not repositories:
+            return tests_settings_of(self.data)
+        entry = repository_entry(repositories, self.root)
+        if entry is None:
+            # lazy: home_state reaches the provider registry; see the note at the top of this module
+            from . import home_state
+
+            main = home_state.main_checkout(self.root)
+            entry = repository_entry(repositories, main) if main else None
+        return tests_settings_of(self.data, entry)
 
     def without_project(self) -> Optional["LoadedConfig"]:
         """The configuration the global file, its preset's fit and the defaults give alone.

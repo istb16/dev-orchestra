@@ -20,13 +20,16 @@ is the one owner of that state (T2 plan, section 4a):
 ``ranges/<sha12>.json``     the inert worktree a range review is running in (T5)
 ``projects/<hash>.json``    a Project's decision digests, and the sha of its record (T7)
 ``worktrees/<hash>.json``   the Project task a worktree is running (T7)
+``config-log.jsonl``        what ``config set`` changed, and the human's words for it
 ==========================  ============================================
 
 all under ``repos/<repo_id>/``, where ``repo_id`` is derived from git's
 common directory, so the main tree and every linked worktree of one
-repository share a store. A home that lies inside the workspace, a writable
-root or the main tree is refused, by the check the clearance records use
-(``verified.record_outside``): a role could write it there.
+repository share a store. Beside ``repos/``, ``config-set.lock`` is the one
+lock every ``config set`` holds, whichever file it changes. A home that lies
+inside the workspace, a writable root or the main tree is refused, by the
+check the clearance records use (``verified.record_outside``): a role could
+write it there.
 
 A workflow is run under one home. Native Windows and WSL are two homes, and
 a workflow started under one has no digest under the other, which
@@ -112,6 +115,52 @@ def common_dir(root: str, may_open: Optional[Callable[[str], bool]] = None) -> s
     marker = os.path.join(current, ".git")
     if os.path.isdir(marker):
         return marker
+    git_dir = _pointed_git_dir(marker, may_open)
+    try:
+        with open(os.path.join(git_dir, "commondir"), encoding="utf-8", errors="surrogateescape") as handle:
+            shared = handle.readline().strip()
+    except OSError:
+        return git_dir  # a submodule's git dir, or a worktree git dir without one: its own
+    return _named_dir(git_dir, shared, os.path.join(git_dir, "commondir"), may_open)
+
+
+def main_checkout(root: str) -> Optional[str]:
+    """The main checkout ``root`` is a linked worktree of; None unless git's pointers say so both ways.
+
+    ``root``'s ``.git`` file is no proof of belonging: anyone can write one
+    that names a trusted repository. So its git dir must lie directly under
+    the common directory's ``worktrees/``, where only that repository's owner
+    writes, and the ``gitdir`` file there must point back to ``root``. A
+    relative path in it, as ``worktree.useRelativePaths`` writes, is read
+    from the git dir. A ``.git`` that is a link is refused: resolved, it would
+    be the worktree it was linked to. None too for a main checkout, a
+    submodule, and a worktree of a repository whose git dir is not a ``.git``.
+    """
+    marker = os.path.join(root, ".git")
+    if os.path.islink(marker) or not os.path.isfile(marker):
+        return None
+    try:
+        git_dir = os.path.realpath(_pointed_git_dir(marker, None))
+        common = os.path.realpath(common_dir(root))
+        with open(os.path.join(git_dir, "gitdir"), encoding="utf-8", errors="surrogateescape") as handle:
+            back = os.path.normpath(os.path.join(git_dir, handle.readline().strip()))
+        agree = (
+            os.path.normcase(os.path.basename(common)) == ".git"
+            and _same_dir(os.path.dirname(git_dir), os.path.join(common, "worktrees"))
+            and os.path.normcase(os.path.basename(back)) == ".git"
+            and _same_dir(os.path.dirname(back), root)
+        )
+    except (HomeStateError, OSError, ValueError):  # ValueError: a path with a NUL in it
+        return None
+    return os.path.dirname(common) if agree else None
+
+
+def _same_dir(one: str, other: str) -> bool:
+    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
+
+
+def _pointed_git_dir(marker: str, may_open: Optional[Callable[[str], bool]]) -> str:
+    """The git dir the ``gitdir:`` file ``marker`` names; ``HomeStateError`` when it is no such file."""
     try:
         with open(marker, encoding="utf-8", errors="surrogateescape") as handle:
             first = handle.readline().strip()
@@ -119,13 +168,7 @@ def common_dir(root: str, may_open: Optional[Callable[[str], bool]] = None) -> s
         raise HomeStateError("%s cannot be read: %s" % (marker, exc)) from exc
     if not first.startswith("gitdir:"):
         raise HomeStateError("%s is neither a git directory nor a gitdir file" % marker)
-    git_dir = _named_dir(current, first[len("gitdir:") :].strip(), marker, may_open)
-    try:
-        with open(os.path.join(git_dir, "commondir"), encoding="utf-8", errors="surrogateescape") as handle:
-            shared = handle.readline().strip()
-    except OSError:
-        return git_dir  # a submodule's git dir, or a worktree git dir without one: its own
-    return _named_dir(git_dir, shared, os.path.join(git_dir, "commondir"), may_open)
+    return _named_dir(os.path.dirname(marker), first[len("gitdir:") :].strip(), marker, may_open)
 
 
 def _named_dir(base: str, name: str, file: str, may_open: Optional[Callable[[str], bool]]) -> str:
@@ -173,6 +216,10 @@ class Store(NamedTuple):
     @property
     def stop_path(self) -> str:
         return os.path.join(self.base, "stop.json")
+
+    @property
+    def config_log_path(self) -> str:
+        return os.path.join(self.base, "config-log.jsonl")
 
     @property
     def live_dir(self) -> str:
@@ -416,6 +463,30 @@ def gate_problem(store: Store, workflow: str, name: str, value: Any) -> str:
     if digest_of(value) != recorded:
         return "gate record edited: %s in state.json differs from the digest in the 2.0 home" % name
     return ""
+
+
+# --------------------------------------------------------------------------- settings
+
+
+def config_lock_path(store: Store) -> str:
+    """What every ``config set`` locks (``ws.owned_lock`` adds ``.lock``), whichever file it changes.
+
+    One lock for both files, as a write of one is checked with the other. In
+    the home and not under ``repos/<repo_id>``: every repository shares the
+    global file.
+    """
+    return os.path.join(store.home, "config-set")
+
+
+def record_config_change(store: Store, entry: Dict[str, Any]) -> None:
+    """Append one change of a configuration file, already redacted, to ``config-log.jsonl``.
+
+    ``config set`` calls it before it replaces the file, so no change goes
+    unrecorded. ``OSError`` when it cannot be written.
+    """
+    line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
+    with ws.file_lock(store.config_log_path):
+        ws.append_jsonl(store.config_log_path, line)
 
 
 # --------------------------------------------------------------------------- projects

@@ -226,6 +226,18 @@ authors can find it.
   CLI's default, with no warning. `efforts` is empty by default: then
   `effort_problem`, which checks a level, refuses every `effort`, when the
   config is read and in `resolve_model`. An adapter that takes none needs no change.
+- **2.0 takes test commands per repository** (#470). `tests.repositories`, in
+  the global file only, maps a checkout's path to `commands` and `guard` of its
+  own; what an entry leaves out comes from `tests.commands` and `tests.guard`.
+  A linked worktree uses its main checkout's entry when git's pointers agree
+  both ways.
+- **2.0 shows and writes settings: `config show` and `config set`** (#470).
+  `config show` prints every setting in force and whether the default, the
+  preset, the global or the project file gives it. `config set KEY VALUE
+  --note 'WORDS'` writes one setting, to the global file unless `--scope
+  project`. It is a human gate for every key, refuses a value that would make
+  the configuration invalid, keeps a file with comments unless
+  `--drop-comments` is given, and records each change in the 2.0 home.
 
 ### Changed
 

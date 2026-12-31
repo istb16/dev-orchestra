@@ -568,6 +568,8 @@ class TestTrackedRule(unittest.TestCase):
         self.assertEqual(records.redaction_refusal("token %s" % token), records.REDACTION_REFUSAL)
         self.assertEqual(records.redaction_refusal("Approved: wrap keeps long words whole."), "")
         self.assertEqual(records.redact_value({"ids": ["F1", token]}), {"ids": ["F1", "[redacted]"]})
+        argv = ["x", "--api-key", "hunter2secret"]
+        self.assertEqual(records.redact_value({"args": argv}), {"args": ["x", "--api-key", "[redacted]"]})
 
 
 _CHILD = textwrap.dedent(

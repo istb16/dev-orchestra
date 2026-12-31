@@ -109,11 +109,16 @@ def seed_list(layer: Dict[str, Any], list_path: str, base: Dict[str, Any]) -> bo
     return False
 
 
-def compose_preview(scope: str, layer: Dict[str, Any]) -> Tuple[Any, ...]:
-    """``config.compose`` of this layer as it would be saved: ``(data, fit, preset, source)``."""
+def compose_preview(
+    scope: str, layer: Dict[str, Any], project: Optional[Dict[str, Any]] = None
+) -> Tuple[Any, ...]:
+    """``config.compose`` of this layer as it would be saved: ``(data, fit, preset, source)``.
+
+    A global layer is composed alone, or under ``project``, a project file as written.
+    """
     installed = presets_mod.installed_providers()
     if scope == "global":
-        return config_mod.compose(layer, {}, installed)
+        return config_mod.compose(layer, project or {}, installed)
     return config_mod.compose(global_file(), layer, installed)
 
 
@@ -125,10 +130,16 @@ class Draft(NamedTuple):
     problems: List[str]
 
 
-def validate_draft(scope: str, layer: Dict[str, Any]) -> Draft:
-    """``compose_preview`` of this layer, validated with both files as they would be on disk."""
-    data, fit, _preset, _source = compose_preview(scope, layer)
-    written = {"global": layer} if scope == "global" else {"global": global_file(), "project": layer}
+def validate_draft(scope: str, layer: Dict[str, Any], project: Optional[Dict[str, Any]] = None) -> Draft:
+    """``compose_preview`` of this layer, validated with both files as they would be on disk.
+
+    A global layer is validated without a project file unless ``project`` gives one.
+    """
+    data, fit, _preset, _source = compose_preview(scope, layer, project)
+    if scope != "global":
+        written = {"global": global_file(), "project": layer}
+    else:
+        written = {"global": layer, "project": project} if project else {"global": layer}
     read = {name: config_mod.normalised(file) for name, file in written.items()}
     problems = config_mod.validate(
         data,

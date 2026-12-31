@@ -156,14 +156,8 @@ def redaction_refusal(text: Optional[str]) -> str:
 
 
 def redact_value(value: Any) -> Any:
-    """``value`` with every string in it passed through ``ws.redact``: a record's ``detail`` and ``args``."""
-    if isinstance(value, str):
-        return ws.redact(value)
-    if isinstance(value, Mapping):
-        return {str(key): redact_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [redact_value(item) for item in value]
-    return value
+    """``ws.redact_value``, for a record's ``detail`` and ``args``."""
+    return ws.redact_value(value)
 
 
 def is_record_file(relative: str) -> bool:
