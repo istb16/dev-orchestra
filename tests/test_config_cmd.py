@@ -845,6 +845,8 @@ class TestSet(ConfigCase):
             (("tests.commands", "[[a, b"), "tests.commands: must be"),
             (("review.exclude", "a: [\n"), "is given as JSON"),
             (("review.exclude", "[" * 20000 + "]" * 20000), "review.exclude"),
+            # Shallow enough to read and too deep to copy, as 20000 is on some systems.
+            (("review.exclude", "[" * 900 + "1" + "]" * 900), "nests more than 20 deep"),
             (("tests.commands", "make test"), "tests.commands: must be"),
             (("tests", "3"), "tests"),
             (("reviewers", '[{"id": "x"}]'), "reviewers[0]"),

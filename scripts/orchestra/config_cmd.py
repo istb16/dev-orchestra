@@ -37,6 +37,9 @@ _MISSING = object()
 #: The path lists a project file can only add to (``LoadedConfig.casting_patterns``).
 _PATTERNS = ("high_risk_paths", "security_paths", "architecture_paths")
 
+#: How deep a value may nest: far past any setting, far short of what copying it can take.
+_MAX_DEPTH = 20
+
 #: How long ``config set`` waits for another one.
 _LOCK_SECONDS = 5.0
 
@@ -416,12 +419,29 @@ def _value(text: str, key: str) -> Any:
         except (ValueError, RecursionError) as exc:  # not JSON, or nested past what Python reads
             found, why = None, str(exc)
         if isinstance(found, (list, dict)):
+            if _too_deep(found):
+                raise _Refused("%s: the value nests more than %d deep" % (key, _MAX_DEPTH)) from None
             return found
         # Not the YAML reader's words, which quote the value: it may hold a secret nothing can tell.
         raise _Refused(
             "%s: the value cannot be read -- a nested list or a mapping is given as JSON (read as JSON: %s)"
             % (key, why)
         ) from None
+
+
+def _too_deep(value: Any) -> bool:
+    """Whether ``value`` nests past ``_MAX_DEPTH``, found without recursion."""
+    level = [value]
+    for _depth in range(_MAX_DEPTH + 1):
+        level = [
+            item
+            for node in level
+            if isinstance(node, (list, dict))
+            for item in (node.values() if isinstance(node, dict) else node)
+        ]
+        if not level:
+            return False
+    return True
 
 
 def _fragment(parts: Sequence[Any], value: Any) -> Dict[str, Any]:
