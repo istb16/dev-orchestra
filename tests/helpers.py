@@ -120,6 +120,44 @@ def _load_cli_guard() -> ModuleType:
     return module
 
 
+def direct_git_directory(found: Optional[str]) -> Optional[str]:
+    """Where Git for Windows keeps the git that ``found``, its launcher, starts; None when it is no launcher.
+
+    ``Git\\cmd\\git.exe`` and ``Git\\bin\\git.exe`` only start the real one as a second process.
+    """
+    if not found:
+        return None
+    directory = os.path.dirname(os.path.abspath(found))
+    if os.path.basename(directory).lower() not in ("cmd", "bin"):
+        return None
+    for system in ("ucrt64", "mingw64", "clangarm64"):
+        real = os.path.join(os.path.dirname(directory), system, "bin")
+        if os.path.isfile(os.path.join(real, "git.exe")):
+            return real
+    return None
+
+
+def _skip_git_launcher() -> None:
+    """Put the real git right before its launcher on ``PATH``, here and in every process the tests start.
+
+    The suite starts git tens of thousands of times, and through the launcher
+    each start is two processes. Nothing changes where no launcher is found.
+    """
+    found = shutil.which("git")
+    real = direct_git_directory(found)
+    if found is None or real is None:
+        return
+    launcher = os.path.normcase(os.path.dirname(os.path.abspath(found)))
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    for index, entry in enumerate(entries):
+        if entry and os.path.normcase(os.path.abspath(entry.strip('"'))) == launcher:
+            os.environ["PATH"] = os.pathsep.join([*entries[:index], real, *entries[index:]])
+            return
+
+
+if os.name == "nt":
+    _skip_git_launcher()
+
 cli_guard = _load_cli_guard()
 if CLI_GUARD_DIR not in os.environ.get("PYTHONPATH", "").split(os.pathsep):
     os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [CLI_GUARD_DIR, os.environ.get("PYTHONPATH")]))

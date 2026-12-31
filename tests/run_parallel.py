@@ -97,13 +97,22 @@ SPLIT_CLASSES: Tuple[str, ...] = ()
 #: quick class gains nothing by being here.
 PORTABLE_CLASSES: Tuple[str, ...] = (
     "test_baseline_scope.BaselineCallers",
+    "test_cast_points.TestALockedCast",
+    "test_cast_points.TestAnOldCast",
+    "test_cast_points.TestDesignPoints",
+    "test_cast_points.TestOverTheCeiling",
+    "test_cast_points.TestTheRealDiff",
     "test_commands.TestARoundNoSeatReviewed",
     "test_commands.TestQuestionsCommands",
     "test_commands.TestTheDesignRoundCap",
     "test_conflicts.TestConflicts",
+    "test_delegation.TestBar",
     "test_design_review.TestRounds",
     "test_design_review.TestRunningIt",
     "test_design_review.TestTheFinalRevision",
+    "test_design_setting.TestAfterTheSkip",
+    "test_design_setting.TestTheApproval",
+    "test_design_setting.TestTheState",
     "test_drive.DriveEndToEnd",
     "test_drive.DriverTable",
     "test_drive.RerunAfterStop",
@@ -126,6 +135,7 @@ PORTABLE_CLASSES: Tuple[str, ...] = (
     "test_fix_handoff.Carry",
     "test_fix_handoff.Issue451Case",
     "test_instruction_precedence.TaskStartInstructions",
+    "test_level_a.TestTheCast",
     "test_level_a.TestTheOtherLevels",
     "test_metrics.TestMerged",
     "test_metrics.TestPerspectiveStats",
@@ -166,6 +176,9 @@ PORTABLE_CLASSES: Tuple[str, ...] = (
 )
 
 JOBS_ENV = "DEV_ORCHESTRA_TEST_JOBS"
+
+#: Workers without ``-j``, at most. Windows starts processes no faster past about this many.
+MAX_DEFAULT_JOBS = 8
 
 #: Where the seconds each task took are kept; ``--write-timings`` makes it.
 TIMINGS_FILE = os.path.join(TESTS_DIR, "timings.json")
@@ -245,7 +258,7 @@ def _default_jobs() -> int:
     configured = os.environ.get(JOBS_ENV)
     if configured:
         return int(configured)
-    return min(os.cpu_count() or 1, 4)
+    return min(os.cpu_count() or 1, MAX_DEFAULT_JOBS)
 
 
 def _shard(text: str) -> Tuple[int, int]:
@@ -263,7 +276,7 @@ def _parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
         "--jobs",
         type=int,
         default=None,
-        help="worker processes (default: $%s, else the CPU count up to 4)" % JOBS_ENV,
+        help="worker processes (default: $%s, else the CPU count up to %d)" % (JOBS_ENV, MAX_DEFAULT_JOBS),
     )
     parser.add_argument(
         "--timeout",

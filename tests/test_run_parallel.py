@@ -18,6 +18,7 @@ import tempfile
 import textwrap
 import unittest
 
+import helpers
 import run_parallel
 
 RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_parallel.py")
@@ -490,6 +491,7 @@ class TestShards(RunnerCase):
 WITH_DEFAULTS = """\
 import sys
 sys.path.insert(0, %r)
+import helpers
 import run_parallel
 run_parallel.SERIAL_CLASSES = %r
 run_parallel.SPLIT_CLASSES = %r
@@ -579,6 +581,34 @@ class TestPatterns(RunnerCase):
         code, stderr = self.run_with_defaults([], hangs, "-p", "test_hangs.py", "--timeout", "3")
         self.assertEqual(code, 1, stderr)
         self.assertIn("ERROR: test_hangs.TestHangs.test_sleeps\n", stderr)
+
+
+class TestTheGitLauncher(unittest.TestCase):
+    """``helpers.direct_git_directory``: the git a launcher of Git for Windows starts."""
+
+    def setUp(self) -> None:
+        self.root = tempfile.mkdtemp(prefix="devorchestra-git-")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def git_in(self, *parts: str) -> str:
+        directory = os.path.join(self.root, *parts)
+        os.makedirs(directory)
+        path = os.path.join(directory, "git.exe")
+        with open(path, "w", encoding="utf-8"):
+            pass
+        return path
+
+    def test_a_launcher_gives_the_directory_of_the_real_git(self):
+        real = os.path.dirname(self.git_in("mingw64", "bin"))
+        for name in ("cmd", "bin"):
+            with self.subTest(launcher=name):
+                self.assertEqual(helpers.direct_git_directory(self.git_in(name)), real)
+
+    def test_any_other_git_is_left_as_it_is(self):
+        real = self.git_in("ucrt64", "bin")
+        self.assertIsNone(helpers.direct_git_directory(real))
+        self.assertIsNone(helpers.direct_git_directory(self.git_in("elsewhere", "bin")))
+        self.assertIsNone(helpers.direct_git_directory(None))
 
 
 class TestSkipPortable(RunnerCase):
