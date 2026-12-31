@@ -81,7 +81,7 @@ from . import tasks as tasks_mod
 from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
-from .config_policy import project_ignored
+from .config_policy import project_ignored, setting_warnings
 from .config_trust import GLOBAL_ONLY_BLOCKS, GLOBAL_ONLY_KEYS, PARENT_BLOCKS
 from .console import emit_json, err, out, plain
 from .providers import MODE_PLAN, MODE_REVIEW
@@ -337,6 +337,9 @@ def _start(
     for entry in project_ignored(loaded):
         if entry.key in GLOBAL_ONLY_KEYS + GLOBAL_ONLY_BLOCKS + PARENT_BLOCKS:
             err("warning: %s" % entry.line)
+    settings = setting_warnings(loaded)
+    for line in settings:
+        err("warning: %s" % plain(line))
     refusals = cast_mod.bench_refusals(cast, loaded.gate_level())
     for line in refusals:
         err("note: %s" % line)
@@ -348,7 +351,7 @@ def _start(
                 "workflow": workspace.workflow,
                 "cast": workspace.relative(cast_mod.cast_path(workspace)),
                 "digests": digests,
-                "warnings": list(resolution.warnings),
+                "warnings": [*resolution.warnings, *settings],
                 "seats": {stage: cast_mod.seats(cast, stage) for stage in cast_mod.stages_of(cast)},
                 "task": link,
                 "fallback_allow": cast_mod.fallback_allow(loaded),

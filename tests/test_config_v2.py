@@ -177,7 +177,7 @@ class TestTheRolesBlock(V2Case):
         self.assertEqual(view.of("code_reviewer")[0].model, model)
 
     def test_a_project_can_leave_the_global_effort_behind(self):
-        """In a 1.x block and in ``roles.<name>``: by moving the role to another provider."""
+        """In a 1.x block and in ``roles.<name>``: by a null, or by moving the role to another provider."""
         high = {"family": "opus", "effort": "high"}
         for layered in (lambda entry: {"architect": entry}, lambda entry: {"roles": {"architect": entry}}):
             self.write_global({"version": 2, **layered({"provider": "claude", "model": high})})
@@ -186,7 +186,7 @@ class TestTheRolesBlock(V2Case):
                 ({"provider": "agy"}, None),
                 ({"provider": "codex", "model": {"family": "sol"}}, None),
                 ({"provider": "codex", "model": {"family": "sol", "effort": "low"}}, "low"),
-                ({"model": {"effort": None}}, "high"),
+                ({"model": {"effort": None}}, None),
                 ({"provider": "claude", "model": {"family": "fable"}}, "high"),
                 ({"model": {"family": "fable"}}, "high"),
                 ({"provider": None, "model": None}, "high"),

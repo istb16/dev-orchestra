@@ -60,7 +60,8 @@ def _config(ctx: Any, found: Findings) -> None:
     errors = config_mod.validate_loaded(ctx.loaded)
     for line in errors:
         found.problem("config", line)
-    for line in config_policy.project_ignored_warnings(ctx.loaded):
+    warnings = config_policy.project_ignored_warnings(ctx.loaded) + config_policy.setting_warnings(ctx.loaded)
+    for line in warnings:
         found.note("config", line)
     if not errors:
         found.ok("config", "the configuration is valid")

@@ -26,9 +26,11 @@ from .config import (
     design_review_mode,
     get_path,
     read_only_seats,
+    removed_key_warnings,
+    rename_notes,
     reviewer_seats,
     role_seats,
-    with_current_names,
+    unknown_key_warnings,
     workspace_dir_in,
 )
 from .providers import (
@@ -805,16 +807,6 @@ def _level(now: LoadedConfig, before: LoadedConfig) -> str:
     return "lowers it to %s from %s" % (new, old)
 
 
-def _patterns(read: Callable[[Dict[str, Any]], List[str]]) -> Callable[[LoadedConfig, LoadedConfig], str]:
-    """A pattern list, with its ``extra_`` list, that catches less as it loses entries."""
-
-    def looser(now: LoadedConfig, before: LoadedConfig) -> str:
-        dropped = _dropped(read(now.optimization_settings()), read(before.optimization_settings()))
-        return "drops the patterns %s" % _listed(dropped) if dropped else ""
-
-    return looser
-
-
 def _skips(now: LoadedConfig, before: LoadedConfig) -> str:
     new = now.optimization_settings().get("skip_unneeded_roles") is not False
     old = before.optimization_settings().get("skip_unneeded_roles") is not False
@@ -857,11 +849,6 @@ _GATES = (
     ),
     _Gate("optimization.level", ("optimization.level",), _level),
     _Gate(
-        "optimization.high_risk_paths",
-        ("optimization.high_risk_paths", "optimization.extra_high_risk_paths"),
-        _patterns(opt_mod.risk_patterns),
-    ),
-    _Gate(
         "optimization.low_risk_max_files",
         ("optimization.low_risk_max_files",),
         _higher(lambda loaded: loaded.optimization_settings().get("low_risk_max_files")),
@@ -873,16 +860,6 @@ _GATES = (
     ),
     _Gate("optimization.skip_unneeded_roles", ("optimization.skip_unneeded_roles",), _skips),
     _Gate("optimization.narrow_re_reviews", ("optimization.narrow_re_reviews",), _narrows),
-    _Gate(
-        "optimization.security_paths",
-        ("optimization.security_paths", "optimization.extra_security_paths"),
-        _patterns(opt_mod.security_patterns),
-    ),
-    _Gate(
-        "optimization.architecture_paths",
-        ("optimization.architecture_paths", "optimization.extra_architecture_paths"),
-        _patterns(opt_mod.architecture_patterns),
-    ),
 )
 
 
@@ -894,17 +871,45 @@ def project_loosening_notices(loaded: LoadedConfig) -> List[str]:
     file writes is compared, so a panel dealt differently around a project's
     implementer is not one. These still take effect -- a repository may
     review less on purpose -- but the file can come with the branch under
-    review, so ``doctor``, ``config validate`` and ``review run`` say so.
+    review, so ``start`` and ``doctor`` say so (:func:`setting_warnings`).
     A reviewer instruction the project file writes is said the same way.
     """
     return _gate_notices(loaded) + instructions.project_notices(loaded)
 
 
+def setting_warnings(loaded: LoadedConfig) -> List[str]:
+    """What ``start`` and ``doctor`` say of settings that load but may not do what was meant.
+
+    Unknown and removed keys, old names, an ``auto`` design review, and each
+    gate the project file loosens. What a project file may not set at all is
+    ``project_ignored``'s.
+    """
+    written = (loaded.global_written, loaded.project_written)
+    return [
+        *unknown_key_warnings(*written),
+        *removed_key_warnings(*written),
+        *rename_notes(*written),
+        *_auto_warnings(loaded),
+        *project_loosening_notices(loaded),
+    ]
+
+
+def _auto_warnings(loaded: LoadedConfig) -> List[str]:
+    """``review.design.enabled: auto``, which each file may still say and which means ``true``."""
+    key = "review.design.enabled"
+    layers = (("global", loaded.global_layer), ("project", loaded.project_layer))
+    return [
+        "%s in the %s file: auto reads as true -- write true" % (key, name)
+        for name, layer in layers
+        if str(get_path(layer, key)).strip().lower() == "auto"
+    ]
+
+
 def _gate_notices(loaded: LoadedConfig) -> List[str]:
     """``project_loosening_notices`` for the review and approval gates."""
-    # Under the current names, so a gate lists only those and a file that
-    # still writes an old one (config_keys.RENAMED_KEYS) is caught as well.
-    project = with_current_names(loaded.project_layer)
+    # The layer is normalised, so a gate lists only the current names and a file
+    # that still writes an old one (config_keys.RENAMED_KEYS) is caught as well.
+    project = loaded.project_layer
     written = {key for gate in _GATES for key in gate.written if get_path(project, key) is not None}
     if not written:
         return []

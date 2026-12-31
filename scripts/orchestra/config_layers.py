@@ -128,13 +128,15 @@ class Draft(NamedTuple):
 def validate_draft(scope: str, layer: Dict[str, Any]) -> Draft:
     """``compose_preview`` of this layer, validated with both files as they would be on disk."""
     data, fit, _preset, _source = compose_preview(scope, layer)
-    global_layer, project_layer = (layer, None) if scope == "global" else (global_file(), layer)
+    written = {"global": layer} if scope == "global" else {"global": global_file(), "project": layer}
+    read = {name: config_mod.normalised(file) for name, file in written.items()}
     problems = config_mod.validate(
         data,
-        project_layer=project_layer,
-        global_layer=global_layer,
+        project_layer=read.get("project"),
+        global_layer=read["global"],
         origins=fit.origins,
         design_origins=fit.design_origins,
+        written_layers=written,
     )
     return Draft(data, fit, problems)
 

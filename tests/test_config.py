@@ -827,16 +827,17 @@ class TestCodeMaxIterationsRename(IsolatedCase):
                 self.assertEqual(loaded.code_max_iterations(), 5)
                 self.assertNotIn("max_review_iterations", loaded.data["review"])
 
-    def test_old_name_zero_still_disables_re_review(self):
+    def test_old_name_zero_is_refused_under_the_new_one(self):
         self.write_project("review:\n  max_review_iterations: 0\n")
-        self.assertEqual(self.load().code_max_iterations(), 0)
+        problems = config_mod.validate_loaded(self.load())
+        self.assertEqual(problems, ["%s: must be a positive integer" % self.NEW])
 
     def test_new_name_wins(self):
         self.write_global("review:\n  max_review_iterations: 5\n  code:\n    max_iterations: 3\n")
         loaded = self.load()
         self.assertEqual(loaded.code_max_iterations(), 3)
         self.assertEqual(
-            config_mod.rename_notes(loaded.global_layer, loaded.project_layer),
+            config_mod.rename_notes(loaded.global_written, loaded.project_written),
             [
                 "%s in the global file: renamed %s; ignored -- %s is set in the same file"
                 % (self.OLD, self.NEW, self.NEW)
@@ -847,9 +848,9 @@ class TestCodeMaxIterationsRename(IsolatedCase):
         self.write_project("review:\n  max_review_iterations: 4\n")
         loaded = self.load()
         self.assertEqual(
-            config_mod.rename_notes(loaded.global_layer, loaded.project_layer),
+            config_mod.rename_notes(loaded.global_written, loaded.project_written),
             [
-                "%s in the project file: renamed %s; still read -- run `config set %s N` to switch"
+                "%s in the project file: renamed %s; still read -- write %s in that file instead"
                 % (self.OLD, self.NEW, self.NEW)
             ],
         )
@@ -877,7 +878,7 @@ class TestCodeMaxIterationsRename(IsolatedCase):
     def test_validation_names_new_key(self):
         self.write_project("review:\n  max_review_iterations: -1\n")
         problems = config_mod.validate_loaded(self.load())
-        self.assertEqual(problems, ["%s: must be a non-negative integer" % self.NEW])
+        self.assertEqual(problems, ["%s: must be a positive integer" % self.NEW])
 
     def test_invalid_ignored_old_name_is_not_a_problem(self):
         """The new name wins, so an invalid old value beside it is only the "ignored" note."""
@@ -889,7 +890,7 @@ class TestCodeMaxIterationsRename(IsolatedCase):
                 loaded = self.load()
                 self.assertEqual(config_mod.validate_loaded(loaded), [])
                 self.assertEqual(loaded.code_max_iterations(), 3)
-                notes = config_mod.rename_notes(loaded.global_layer, loaded.project_layer)
+                notes = config_mod.rename_notes(loaded.global_written, loaded.project_written)
                 self.assertEqual(len(notes), 1)
                 self.assertIn("ignored", notes[0])
 
@@ -900,7 +901,7 @@ class TestCodeMaxIterationsRename(IsolatedCase):
                     "review:\n  max_review_iterations: 3\n  code:\n    max_iterations: %s\n" % new
                 )
                 problems = config_mod.validate_loaded(self.load())
-                self.assertEqual(problems, ["%s: must be a non-negative integer" % self.NEW])
+                self.assertEqual(problems, ["%s: must be a positive integer" % self.NEW])
 
     def test_explicit_null_new_name_wins_over_old(self):
         """A null new name is still the new name set: the old value is not copied in."""
@@ -958,7 +959,7 @@ class TestCodeMaxIterationsRename(IsolatedCase):
         self.write_project("review:\n  code: 3\n  max_review_iterations: 4\n")
         loaded = self.load()
         self.assertEqual(config_mod.validate_loaded(loaded), ["review.code: must be a mapping"])
-        self.assertEqual(config_mod.rename_notes(loaded.global_layer, loaded.project_layer), [])
+        self.assertEqual(config_mod.rename_notes(loaded.global_written, loaded.project_written), [])
 
     def test_with_current_names_leaves_its_argument(self):
         layer = {"review": {"max_review_iterations": 3}}
@@ -1278,13 +1279,13 @@ class TestValidateOrder(IsolatedCase):
         self.assertEqual(
             config_mod.validate(data),
             [
-                "review.code.max_iterations: must be a non-negative integer",
+                "review.code.max_iterations: must be a positive integer",
                 "review.timeout_seconds: must be a positive integer",
                 "review.idle_timeout_seconds: must be a positive integer or null",
                 "review.incremental_rounds: must be true or false, or null",
                 "review.max_findings: must be a non-negative integer or null (0 = no cap)",
                 "review.design.enabled: must be true, false or auto, or null",
-                "review.design.max_iterations: must be a non-negative integer or null",
+                "review.design.max_iterations: must be a positive integer or null",
                 "review.context.max_chars: must be a positive integer or null",
                 "review.context.inline_chars: must be a positive integer or null",
                 "review.context.surrounding_chars: must be a positive integer or null",
@@ -1387,8 +1388,8 @@ class TestValidateOrder(IsolatedCase):
         data = config_mod.default_config()
         review = data["review"]
         review.update(timeout_seconds=1, idle_timeout_seconds=1, max_findings=0)
-        review["code"]["max_iterations"] = 0
-        review["design"]["max_iterations"] = 0
+        review["code"]["max_iterations"] = 1
+        review["design"]["max_iterations"] = 1
         review["context"].update(max_chars=1, inline_chars=1, surrounding_chars=1)
         data["design"]["resume"] = {"max_age_seconds": 0, "max_context_tokens": 1}
         data["design"]["max_question_rounds"] = 1
@@ -1418,7 +1419,7 @@ class TestValidateOrder(IsolatedCase):
         self.assertEqual(
             config_mod.validate(data),
             [
-                "review.code.max_iterations: must be a non-negative integer",
+                "review.code.max_iterations: must be a positive integer",
                 "review.timeout_seconds: must be a positive integer",
             ],
         )
@@ -1446,11 +1447,11 @@ class TestValidateOrder(IsolatedCase):
     def test_every_integer_field_refuses_a_bool_and_a_float(self):
         fields = [
             ("run.timeout_seconds.implementer", "must be a positive integer"),
-            ("review.code.max_iterations", "must be a non-negative integer"),
+            ("review.code.max_iterations", "must be a positive integer"),
             ("review.timeout_seconds", "must be a positive integer"),
             ("review.idle_timeout_seconds", "must be a positive integer or null"),
             ("review.max_findings", "must be a non-negative integer or null (0 = no cap)"),
-            ("review.design.max_iterations", "must be a non-negative integer or null"),
+            ("review.design.max_iterations", "must be a positive integer or null"),
             ("review.context.max_chars", "must be a positive integer or null"),
             ("review.context.inline_chars", "must be a positive integer or null"),
             ("review.context.surrounding_chars", "must be a positive integer or null"),
@@ -1597,7 +1598,7 @@ class TestValueRules(IsolatedCase):
 
     def test_null_is_refused_where_the_check_says_so(self):
         for path, message in (
-            ("review.code.max_iterations", "must be a non-negative integer"),
+            ("review.code.max_iterations", "must be a positive integer"),
             ("review.timeout_seconds", "must be a positive integer"),
             ("run.timeout_seconds.implementer", "must be a positive integer"),
         ):
@@ -2908,7 +2909,7 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
 
     def test_keys_that_are_the_users_own_are_not_unknown(self):
         """Provider options belong to the adapter, user adapters' included; tier
-        names, budgets and run timeouts are checked by validate, or free."""
+        names and run timeouts are checked by validate, or free."""
         layer = {
             "version": 1,
             "preset": "fast",
@@ -2918,7 +2919,7 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
                 "options": {"my_knob": 1, "args": ["--x"]},
                 "model_tiers": {"light": {"provider": "mock", "options": {"anything": True}}},
             },
-            "budgets": {"session_idle_reset_seconds": 60, "made_up": 1},
+            "budgets": {"session_idle_reset_seconds": 60},
             "run": {"timeout_seconds": {"implementer": 60}},
             "reviewers": [
                 {

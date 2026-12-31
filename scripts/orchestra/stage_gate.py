@@ -89,7 +89,7 @@ from . import questions as questions_mod
 from . import units as units_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
-from .config import LoadedConfig
+from .config import LoadedConfig, validate_loaded
 from .config_policy import project_ignored_warnings
 from .config_trust import APPROVAL, APPROVAL_REMOVED, TESTS, TESTS_COMMANDS, setting_at
 from .console import plain
@@ -1779,7 +1779,8 @@ def start_refusal(
 
     The workflow already has a cast; no request; no global ``tests.commands``
     (a project value is ignored and named); the removed
-    ``design.require_approval`` in the global config; a seat problem, or a
+    ``design.require_approval`` in the global config; a configuration that is
+    not valid, every problem named; a seat problem, or a
     stage with no available seat (``resolution``, from ``cast.resolve``). A
     home inside the workspace is refused before this, by
     ``home_state.open_store``.
@@ -1799,6 +1800,10 @@ def start_refusal(
         return Refusal(EXIT_REFUSED, "\n".join(lines))
     if setting_at(loaded.global_layer, APPROVAL) is not None:
         return Refusal(EXIT_REFUSED, APPROVAL_REMOVED)
+    problems = validate_loaded(loaded)
+    if problems:
+        lines = ["the configuration is not valid:", *("  - %s" % plain(line) for line in problems)]
+        return Refusal(EXIT_REFUSED, "\n".join(lines))
     if resolution is not None and resolution.problems:
         return Refusal(EXIT_REFUSED, "the cast cannot be resolved:\n" + "\n".join(resolution.problems))
     return None

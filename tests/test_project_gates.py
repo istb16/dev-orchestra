@@ -3,7 +3,7 @@
 The project file can come with the branch under review. A workspace outside
 the repository -- where the approval is recorded -- is taken from the global
 config alone; the other gates still take effect from
-the project file, and `doctor`, `config validate` and `review run` say when
+the project file, and `start` and `doctor` say when
 the project file makes one looser than the global config and the defaults.
 """
 
@@ -324,22 +324,11 @@ class TestLoosened(_Case):
                 "lowers it to 1 from 2",
             ),
             ("optimization:\n  level: aggressive\n", "optimization.level", "to aggressive from balanced"),
-            (
-                "optimization:\n  high_risk_paths: []\n",
-                "optimization.high_risk_paths",
-                "drops the patterns *auth*",
-            ),
             ("optimization:\n  low_risk_max_files: 50\n", "optimization.low_risk_max_files", "to 50 from 5"),
             (
                 "optimization:\n  low_risk_max_lines: 900\n",
                 "optimization.low_risk_max_lines",
                 "to 900 from 150",
-            ),
-            ("optimization:\n  security_paths: []\n", "optimization.security_paths", "drops the patterns"),
-            (
-                "optimization:\n  architecture_paths: []\n",
-                "optimization.architecture_paths",
-                "drops the patterns",
             ),
         ]
         for text, key, detail in cases:
@@ -380,11 +369,6 @@ class TestLoosened(_Case):
         self.write_global("optimization:\n  skip_unneeded_roles: false\n")
         self.write_project("optimization:\n  skip_unneeded_roles: true\n")
         self.assert_notice("optimization.skip_unneeded_roles", "turns it on")
-
-    def test_a_global_extra_dropped_by_the_project(self):
-        self.write_global('optimization:\n  extra_high_risk_paths: ["billing/*"]\n')
-        self.write_project("optimization:\n  extra_high_risk_paths: []\n")
-        self.assert_notice("optimization.high_risk_paths", "drops the patterns billing/*")
 
     def test_a_design_panel_shrunk_by_the_project(self):
         self.write_global(

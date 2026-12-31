@@ -18,10 +18,13 @@ role                                                       seated from
 =========================================================  =======================
 
 A role ``roles:`` names is taken from there, whole, and the 1.x block is not
-read for it. The 1.x policy applies to every seat, from either source: a
-reading seat whose provider came with the project file and cannot be held
-to reading is refused, and ``judge_units`` refuses such a provider from any
-file; a writing seat whose local-only options or raw arguments came with the
+read for it -- unless the project file names the role by its 1.x block: a
+global ``roles:`` entry is then left out when the files are merged
+(``config.compose``), so the project's spelling wins either way. The 1.x
+policy applies to every seat, from either source: a reading seat whose
+provider came with the project file and cannot be held to reading is
+refused, and ``judge_units`` refuses such a provider from any file; a
+writing seat whose local-only options or raw arguments came with the
 project file is refused (``config_policy.project_write_refusals``, which
 looks at the 1.x blocks: a ``roles:`` entry has no options). A writing seat
 (the implementer, the fixer) is also held to the adapter's writing-role

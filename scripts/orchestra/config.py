@@ -80,13 +80,18 @@ from .config_common import (  # noqa: F401 - re-exported
     workspace_dir_origin,
 )
 from .config_keys import (  # noqa: F401 - re-exported
+    REMOVED_KEYS,
     RENAMED_KEYS,
+    ROLE_SPELLINGS,
     coerce_scalar,
     current_name,
     drop_old_names,
     get_parts,
     get_path,
+    names_role,
+    normalised,
     pop_path,
+    removed_in,
     renamed_in,
     set_path,
     split_path,
@@ -133,6 +138,7 @@ from .config_seats import (  # noqa: F401 - re-exported
 from .config_validation import (  # noqa: F401 - re-exported
     file_label,
     layer_version_problems,
+    removed_key_warnings,
     rename_notes,
     unknown_key_warnings,
     unknown_keys,
@@ -173,7 +179,7 @@ def read_config_file(path: str) -> Dict[str, Any]:
 
 
 def read_layer_file(path: str, name: str) -> Dict[str, Any]:
-    """One layer file (``global`` or ``project``), its version checked on its own.
+    """One layer file (``global`` or ``project``) as written, its version checked on its own.
 
     Checked when it is read, validated or not (T1 plan section 9): a version
     outside ``ACCEPTED_VERSIONS``, or ``roles:`` in a file that does not say
@@ -261,6 +267,15 @@ def write_config_file(path: str, data: Dict[str, Any], scope: str = "") -> None:
 _NULL_REPLACES = frozenset({("language", "reply")})
 
 
+def _null_replaces(path: Sequence[Any]) -> bool:
+    """Whether a null at ``path`` undoes the value below: a key of ``_NULL_REPLACES``, or a model's effort.
+
+    ``effort: null`` is how a file asks for the CLI's own level again, in a
+    role, in either of its spellings, and in a tier or a reviewer.
+    """
+    return tuple(path) in _NULL_REPLACES or tuple(path[-2:]) == ("model", "effort")
+
+
 def _is_role_entry(path: Tuple[Any, ...]) -> bool:
     """Whether ``path`` is a 1.x role block or a ``roles.<name>`` entry."""
     return (len(path) == 1 and path[0] in ROLE_BLOCKS) or (len(path) == 2 and path[0] == ROLES_KEY)
@@ -302,20 +317,38 @@ def deep_merge(base: Any, override: Any, _path: Tuple[str, ...] = ()) -> Any:
 
     Mappings merge key-by-key. Lists (notably ``reviewers``) replace wholesale,
     so a project override can define a completely different review panel. A
-    null keeps ``base``, except at a key in ``_NULL_REPLACES``. A role moved to
-    another provider does not keep the ``model.effort`` set for the old one.
+    null keeps ``base``, except where ``_null_replaces``: a null effort drops
+    the key. A role moved to another provider does not keep the
+    ``model.effort`` set for the old one.
     """
     if isinstance(base, dict) and isinstance(override, dict):
         merged = dict(base)
         for key, value in override.items():
-            if key in base:
+            if value is None and key == "effort" and _null_replaces((*_path, key)):
+                merged.pop(key, None)
+            elif key in base:
                 merged[key] = deep_merge(base.get(key), value, (*_path, key))
             else:
                 merged[key] = copy.deepcopy(value)
         return _without_stale_efforts(merged, base, override) if _is_role_entry(_path) else merged
     if override is None:
-        return None if _path in _NULL_REPLACES else copy.deepcopy(base)
+        return None if _null_replaces(_path) else copy.deepcopy(base)
     return copy.deepcopy(override)
+
+
+def _with_project(base: Dict[str, Any], project_layer: Dict[str, Any]) -> Dict[str, Any]:
+    """``project_layer`` merged onto ``base``; its spelling of a role displaces the global file's.
+
+    ``roles.<role>`` is read before the 1.x block, so a project's
+    ``architect:`` would lose to a global ``roles.architect``. That entry is
+    dropped instead, whole: what it says was not written for the block.
+    """
+    data = deep_merge(base, project_layer)
+    for block, role in ROLE_SPELLINGS:
+        named = "%s.%s" % (ROLES_KEY, role)
+        if names_role(project_layer, block) and not names_role(project_layer, named):
+            pop_path(data, named)
+    return data
 
 
 def fold_extras(
@@ -531,15 +564,21 @@ class LoadedConfig:
         design_reviewer_origins: Optional[Sequence[ReviewerOrigin]] = None,
         installed: Optional[Sequence[str]] = None,
         start: Optional[str] = None,
+        global_written: Optional[Dict[str, Any]] = None,
+        project_written: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.data = data
         self.global_path = global_path
         self.project_path = project_path
         self.used_defaults = used_defaults
-        #: Each file as it was read, before merging -- kept to say where a
-        #: merged value came from.
+        #: Each file before merging, ``normalised`` (old names moved, removed
+        #: keys left out) -- kept to say where a merged value came from.
         self.global_layer = global_layer or {}
         self.project_layer = project_layer or {}
+        #: Each file as it was written: what its version is checked on, and
+        #: what a warning about an old or an unknown key reads.
+        self.global_written = self.global_layer if global_written is None else global_written
+        self.project_written = self.project_layer if project_written is None else project_written
         #: The preset in force, or None when the global file names an unknown
         #: one; ``global``, ``implicit`` (it names none) or ``invalid``.
         self.preset = preset
@@ -959,7 +998,7 @@ class LoadedConfig:
 
         installed = self.installed if self.installed is not None else presets.installed_providers()
         try:
-            return compose_loaded(self.global_layer, {}, installed, self.global_path, None, self.start)
+            return compose_loaded(self.global_written, {}, installed, self.global_path, None, self.start)
         except Exception:
             return None
 
@@ -973,6 +1012,7 @@ def validate_loaded(loaded: LoadedConfig) -> List[str]:
         origins=loaded.reviewer_origins,
         design_origins=loaded.design_reviewer_origins,
         layer_paths={"global": loaded.global_path, "project": loaded.project_path},
+        written_layers={"global": loaded.global_written, "project": loaded.project_written},
     )
 
 
@@ -1137,12 +1177,13 @@ def compose(
     # lazy: presets; see the note at the top of this module
     from . import presets
 
-    # Every effective configuration is built here, so a renamed key is read
-    # under its new name from this point on (config_keys.RENAMED_KEYS).
-    global_layer = with_current_names(global_layer)
-    project_layer = with_current_names(project_layer)
+    # Every effective configuration is built here, so from this point on a
+    # renamed key is read under its new name and a removed one not at all
+    # (config_keys.RENAMED_KEYS, REMOVED_KEYS).
+    global_layer = normalised(global_layer)
+    project_layer = normalised(project_layer)
     if around is not None:
-        around = with_current_names(around)
+        around = normalised(around)
     named = global_layer.get("preset")
     if named is None:
         name: Optional[str] = presets.DEFAULT
@@ -1197,7 +1238,7 @@ def compose(
     # Without what only the global file may set: a project file can come with
     # the branch under review (``config_trust``).
     project_overlay = vetted_project_layer(project_layer)
-    data = deep_merge(deep_merge(deep_merge(defaults, values), global_layer), project_overlay)
+    data = _with_project(deep_merge(deep_merge(defaults, values), global_layer), project_overlay)
     # Each file's extras join the panel it inherits, so every reader of
     # ``reviewers`` sees them; ``origins`` keeps whose each one is.
     reviewers, origins, folded = fold_extras(data.get("reviewers"), global_layer, project_layer)
@@ -1230,26 +1271,28 @@ def compose_loaded(
     """``compose``'s result as a ``LoadedConfig``: the one place one is wired up from layers.
 
     ``load`` builds its result here, and ``config_policy`` the same files
-    without the project one, so a field added to either is in both.
+    without the project one, so a field added to either is in both. The layers
+    are taken as written, and kept both ways.
     """
     data, fit, preset, source = compose(global_layer, project_layer, installed)
+    global_read, project_read = normalised(global_layer), normalised(project_layer)
     return LoadedConfig(
         data,
         global_path,
         project_path,
         not (global_path or project_path),
-        global_layer=copy.deepcopy(global_layer),
-        project_layer=copy.deepcopy(project_layer),
+        global_layer=global_read,
+        project_layer=project_read,
         preset=preset,
         preset_source=source,
         preset_notes=fit.notes,
-        files_data=deep_merge(
-            deep_merge(default_config(), with_current_names(global_layer)), with_current_names(project_layer)
-        ),
+        files_data=_with_project(deep_merge(default_config(), global_read), project_read),
         reviewer_origins=fit.origins,
         design_reviewer_origins=fit.design_origins,
         installed=installed,
         start=start,
+        global_written=copy.deepcopy(global_layer),
+        project_written=copy.deepcopy(project_layer),
     )
 
 
@@ -1284,7 +1327,7 @@ def load(start: Optional[str] = None, validate_result: bool = True) -> LoadedCon
 
 def _names_null(data: Dict[str, Any], parts: Sequence[Any]) -> bool:
     """Whether ``data`` writes a null at ``parts``, for a key whose null replaces."""
-    if tuple(parts) not in _NULL_REPLACES:
+    if not _null_replaces(parts):
         return False
     parent = get_parts(data, parts[:-1], _MISSING)
     return isinstance(parent, dict) and parts[-1] in parent and parent[parts[-1]] is None

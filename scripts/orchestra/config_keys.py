@@ -16,6 +16,18 @@ from .config_common import ConfigError
 #: file, as the new one, whenever the same file does not set the new one.
 RENAMED_KEYS: Tuple[Tuple[str, str], ...] = (("review.max_review_iterations", "review.code.max_iterations"),)
 
+#: ``(key, why)`` for each key that no longer has an effect. A file may still
+#: set one, to any value: it is left out before anything reads the file, and
+#: said. ``reviewers[].x`` is the key ``x`` of every entry of that list.
+REMOVED_KEYS: Tuple[Tuple[str, str], ...] = ()
+
+#: ``(1.x block, role)``: the roles a file may name either way, as a block of its own or under ``roles:``.
+ROLE_SPELLINGS: Tuple[Tuple[str, str], ...] = (
+    ("architect", "architect"),
+    ("implementer", "implementer"),
+    ("review_fixer", "fixer"),
+)
+
 
 def current_name(dotted: str) -> str:
     """``dotted``, or the name it was renamed to."""
@@ -55,6 +67,50 @@ def with_current_names(layer: Dict[str, Any]) -> Dict[str, Any]:
             set_path(result, new, get_path(result, old))
         pop_path(result, old)
     return result
+
+
+def removed_in(layer: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """``(key, why)`` for each removed key ``layer`` still sets, a list entry's with its index."""
+    return [(name, why) for key, why in REMOVED_KEYS for name, _holder in _places(layer, key)]
+
+
+def without_removed(layer: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy of ``layer`` with every key of ``REMOVED_KEYS`` left out."""
+    result = copy.deepcopy(layer)
+    for key, _why in REMOVED_KEYS:
+        for _name, holder in _places(result, key):
+            del holder[key.rpartition(".")[2]]
+    return result
+
+
+def normalised(layer: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy of ``layer`` as everything but the version check reads it.
+
+    Each old name is moved to its new one, and the removed keys are left out.
+    """
+    return without_removed(with_current_names(layer))
+
+
+def _places(layer: Dict[str, Any], key: str) -> List[Tuple[str, Dict[str, Any]]]:
+    """``(name, the mapping that holds it)`` for each place ``layer`` sets ``key``."""
+    *parents, last = key.split(".")
+    nodes: List[Tuple[str, Any]] = [("", layer)]
+    for part in parents:
+        name = part.removesuffix("[]")
+        found: List[Tuple[str, Any]] = []
+        for path, node in nodes:
+            child = node.get(name) if isinstance(node, dict) else None
+            if name == part:
+                found.append((path + name + ".", child))
+            elif isinstance(child, list):
+                found.extend(("%s%s[%d]." % (path, name, i), entry) for i, entry in enumerate(child))
+        nodes = found
+    return [(path + last, node) for path, node in nodes if isinstance(node, dict) and last in node]
+
+
+def names_role(layer: Dict[str, Any], key: str) -> bool:
+    """Whether ``layer`` seats a role at ``key``, one of its spellings; null and ``{}`` seat nobody."""
+    return get_path(layer, key) not in (None, {})
 
 
 def drop_old_names(layer: Dict[str, Any], written: str) -> None:

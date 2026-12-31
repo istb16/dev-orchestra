@@ -584,6 +584,21 @@ See 2.3: one `ROLES` table, prompts generated from it, and a smoke test per prov
 
 Trade-off: two orders, versus one uniform order. One order would either keep lesson 5 or let a branch's project file weaken the checks that 2.0 centres on.
 
+### 8.5 Loading the settings
+
+**`start` refuses a configuration that is not valid** (exit 2) and lists every problem in both files, so no workflow runs on a value the tool would have to guess at. A setting that loads but may not do what was meant is a warning, in `start` (also in `warnings` of `--json`) and in `doctor`:
+
+- an unknown key, or a key by its old name;
+- `review.design.enabled: auto`, which reads as `true`;
+- a project file that loosens a review or a gate. The pattern lists are not among these: a project file can only add to the global ones (3.2).
+
+Each file is kept twice: as written, and with its old names moved to the new ones. The version and `roles:` checks read it as written, so a file is never blamed for a name it did not write. Everything else reads the second form.
+
+The project file is merged over the global one:
+
+- **Null.** A null keeps the value below it. `language.reply: null` and `effort: null` in a `model` are the exceptions: they undo it.
+- **Two spellings.** The architect, the implementer and the fixer can be named under `roles:` or by the 1.x blocks `architect`, `implementer` and `review_fixer`. One file that names a role both ways is refused. Between the two files the project's entry wins whichever way it is spelled, and the global one is dropped whole. The project's entry still meets every rule for a project file.
+
 ## 9. Port vs rewrite
 
 "Owner" is the task that makes the change. T1 moves every row marked † unchanged, as the import base.
