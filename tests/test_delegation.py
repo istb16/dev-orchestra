@@ -630,6 +630,34 @@ class TestBar(DelegateCase):
         self.git("checkout", "--", ".")
         self.delegated()
 
+    def test_a_skipped_review_is_never_delegated(self) -> None:
+        def level(name: str) -> None:
+            self.configure(
+                tests={"commands": [list(command) for command in self.COMMANDS]},
+                gates={"level": name},
+                review={"design": {"enabled": False, "max_iterations": 2}},
+            )
+
+        # The setting is recorded at ``start``, so this needs a workflow of its own.
+        own = ws.Workspace(self.project, workflow="skipped")
+        os.environ["DEV_ORCHESTRA2_WORKFLOW"] = own.workflow
+        with mock.patch.object(type(self), "workspace", lambda _self: own):
+            level("C")
+            self.start()
+            self.reply("architect", PLAN)
+            self.ok("design")
+            self.assertEqual(self.proposed()[0], "design approve")
+            for name in ("A", "B"):
+                with self.subTest(level=name):
+                    level(name)
+                    self.refused_untouched(2, "design", "delegate")
+            level("C")
+            why = "the design review was skipped by review.design.enabled: false (config.yaml)"
+            self.refused("reviewed", why)
+            self.assertEqual(self.left(), {"reviewed": why}, "nothing else is wrong with the plan")
+            self.assertEqual(self.proposed()[0], "design approve")
+            self.assertEqual((self.asked(), self.charged()), (0, 0))
+
     def test_a_rule_that_raises_is_a_failed_condition(self) -> None:
         self.designed(PLAN)
         with mock.patch.object(delegation, "changed_since_head", mock.Mock(side_effect=OSError("gone"))):

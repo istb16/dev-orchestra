@@ -75,11 +75,9 @@ class TestDefaults(IsolatedCase):
         efforts = [(spec["provider"], spec["model"]["effort"]) for spec in specs if "effort" in spec["model"]]
         self.assertEqual(efforts, [("codex", "high")])
 
-    def test_the_design_review_is_auto_by_default(self):
-        """A round costs a reviewer run per panel member plus an architect
-        re-run, so by default only a risky or large plan pays for one."""
+    def test_the_design_review_is_on_by_default(self):
         design = config_mod.default_config()["review"]["design"]
-        self.assertEqual(design, {"enabled": "auto", "max_iterations": 2})
+        self.assertEqual(design, {"enabled": True, "max_iterations": 2})
 
     def test_design_settings_are_filled_in_for_a_config_that_omits_them(self):
         self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  max_review_iterations: 1\n")
@@ -87,18 +85,17 @@ class TestDefaults(IsolatedCase):
         settings = loaded.design_review_settings()
         # The fitted design panel rides along under the same key.
         settings.pop("reviewers")
-        self.assertEqual(settings, {"enabled": "auto", "max_iterations": 2})
+        self.assertEqual(settings, {"enabled": True, "max_iterations": 2})
 
-    def test_the_design_review_mode_keeps_the_old_truth_test(self):
-        """Null is the default; anything else not `auto` reads as the truth
-        test every reader applied before `auto` existed."""
+    def test_the_design_review_mode_is_on_or_off(self):
+        """Null is the default, on, and so is the old `auto`; anything else is a truth test."""
         cases = [
             (True, "on"),
             (False, "off"),
-            ("auto", "auto"),
-            (" Auto", "auto"),
-            ("AUTO ", "auto"),
-            (None, "auto"),
+            ("auto", "on"),
+            (" Auto", "on"),
+            ("AUTO ", "on"),
+            (None, "on"),
             ("true", "on"),
             ("yes", "on"),
             (1, "on"),
@@ -2333,7 +2330,7 @@ class TestPruneLayer(IsolatedCase):
         layer = {"version": 1, "review": {"design": {"enabled": False}}}
         pruned, _ = config_mod.prune_layer(layer, base)
         self.assertEqual(pruned, layer)
-        same, _ = config_mod.prune_layer({"version": 1, "review": {"design": {"enabled": "auto"}}}, base)
+        same, _ = config_mod.prune_layer({"version": 1, "review": {"design": {"enabled": True}}}, base)
         self.assertEqual(same, {"version": 1})
 
     def test_a_key_the_base_does_not_mention_is_kept(self):
@@ -2750,8 +2747,34 @@ class TestPresetLayering(IsolatedCase):
             ],
         )
         self.assertEqual(loaded.optimization_settings()["level"], "quality")
-        self.assertEqual(loaded.design_review_settings()["enabled"], "auto")
+        self.assertIs(loaded.design_review_settings()["enabled"], True)
         self.assertEqual(loaded.design_panel_source, "fit")
+
+    def test_design_skip_names_where_false_was_written(self):
+        """The key, the origin and the file; a null or a value above it sets nothing or wins."""
+        off, on, null, auto = (
+            {"review": {"design": {"enabled": value}}} for value in (False, True, None, "auto")
+        )
+        key = "review.design.enabled"
+        project = {"key": key, "from": "project", "file": ".dev-orchestra.yaml"}
+        global_ = {"key": key, "from": "global", "file": "config.yaml"}
+        preset = {"key": key, "from": "preset fast", "file": None}
+        path = os.path.join(self.project, ".dev-orchestra.yaml")
+        for name, settings, own, expected in (
+            ("the default", {}, {}, None),
+            ("quality", {"preset": "quality"}, {}, None),
+            ("fast", {"preset": "fast"}, {}, preset),
+            ("fast, on in the project", {"preset": "fast"}, on, None),
+            ("fast, auto in the project", {"preset": "fast"}, auto, None),
+            ("fast, null in the project", {"preset": "fast"}, null, preset),
+            ("the global file", off, {}, global_),
+            ("null over the global file", off, null, global_),
+            ("the project's file", on, off, project),
+        ):
+            with self.subTest(name):
+                self.write_global({"version": 1, **settings})
+                config_mod.write_config_file(path, {"version": 1, **own}, "project")
+                self.assertEqual(config_mod.load(self.project).design_skip(), expected)
 
     def test_a_global_override_survives_the_expansion(self):
         self.fake_clis(claude=True, codex=True)

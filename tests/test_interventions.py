@@ -244,6 +244,56 @@ class TestWhatConcludeWrites(InterventionsCase):
         self.assertEqual(self.next_bytes(), before)
         self.assertEqual(self.kinds(), ["artifact-edit"])
 
+    def test_only_a_moved_step_writes_next_at_exit_2(self):
+        gate = {"command": "design approve", "gate": True}
+        owed = {"design_review": {"skip": {"state": "owed", "reason": "required"}}}
+        inv = Invocation("design approve")
+        self.seed("design", 0, [gate])
+        before = self.next_bytes()
+        interventions.observe(self.ctx, inv)
+        self.assertIsNone(interventions.conclude(self.ctx, 2, view=owed))
+        self.assertEqual(self.next_bytes(), before)
+
+        self.addCleanup(interventions.begin, None)
+        interventions.observe(self.ctx, inv)
+        interventions.note_step_moved(self.ctx)
+        found = interventions.conclude(self.ctx, 2, view=owed)
+        assert found is not None
+        self.assertEqual((found["issued_by"]["exit"], found["allowed"]), (2, [{"command": "design review"}]))
+        self.assertEqual(self.kinds(), [])
+
+        interventions.begin(inv)  # the next command starts with nothing moved
+        before = self.next_bytes()
+        interventions.observe(self.ctx, inv)
+        self.assertIsNone(interventions.conclude(self.ctx, 2, view=owed))
+        self.assertEqual(self.next_bytes(), before)
+
+    def test_a_refused_implement_that_moved_the_step_counts_as_nothing(self):
+        self.addCleanup(interventions.begin, None)
+        self.seed("design approve", 0, [{"command": "design review"}])
+        interventions.observe(self.ctx, Invocation("implement"))  # off-path, but its gate refused it
+        interventions.note_step_moved(self.ctx)
+        found = interventions.conclude(self.ctx, 5, view={"review_owed": True})
+        assert found is not None
+        self.assertEqual((found["issued_by"]["exit"], found["allowed"]), (5, [{"command": "design review"}]))
+        self.assertEqual(self.kinds(), [])
+
+    def test_an_override_writes_next_only_when_it_moved_the_step(self):
+        owed = {"design_review": {"skip": {"state": "owed", "reason": "it was asked for"}}}
+        inv = Invocation("cast set", {"stage": "design_review"})
+        self.addCleanup(interventions.begin, None)
+        self.seed("design", 0, [{"command": "design approve", "gate": True}])
+        before = self.next_bytes()
+        interventions.observe(self.ctx, inv)
+        self.assertIsNone(interventions.conclude(self.ctx, 0, view=owed))
+        self.assertEqual(self.next_bytes(), before)
+        interventions.observe(self.ctx, inv)
+        interventions.note_step_moved(self.ctx)
+        found = interventions.conclude(self.ctx, 0, view=owed)
+        assert found is not None
+        self.assertEqual(found["allowed"], [{"command": "design review"}])
+        self.assertEqual(self.kinds(), [])
+
     def test_a_crash_writes_an_empty_allowed(self):
         self.seed("implement", 0)
         found = self.run_command("test", None)

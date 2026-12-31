@@ -249,6 +249,21 @@ authors can find it.
   share of the opus price instead of the whole claude price (`sol` at `low` is
   charged as at `medium`), and `fable` is charged 2.3 times opus instead of
   2.94. What a task has spent is counted as before.
+- **A dangerous change is judged on Opus** (#470). When a high-risk path or
+  the casting judge marks a change dangerous, the correctness, architecture
+  and security seats of the design review and the security seat of the code
+  review move from Claude sonnet or haiku to opus, with their effort kept.
+  Their Claude fallbacks move too. A required one is no longer downgraded to
+  save cost, so a large task that runs on Claude alone can end `infeasible`.
+  A model chosen with `cast set` stays, and there is no setting for it.
+  In a plan the high-risk paths are now looked for in the units' `files` too.
+- **`review.design.enabled: false` skips the design review** (#470). 2.0
+  ignored it, though the `fast` preset sets it. The review still runs when the
+  change is dangerous, when the plan names no file, or when someone asks for
+  it with `design review` or `cast set --stage design_review --add`. A human
+  approves every plan whose review was skipped, at every `gates.level`, and
+  `status`, the approval and `accept` name the setting and its file. The
+  default and `quality` now say `true`; `auto` is read as `true`.
 
 ### Fixed
 

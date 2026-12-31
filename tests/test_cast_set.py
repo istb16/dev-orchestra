@@ -160,6 +160,29 @@ class TestRefusals(SetCase):
             self.refused("", *add, *reason, expected=10)
 
 
+class TestTheDesignReview(PointsCase):
+    def test_a_host_seat_asks_for_the_round(self):
+        """Under ``review.design.enabled: false``: the seat brings the review back, priced."""
+        self.configure(review={"design": {"enabled": False, "max_iterations": 2}})
+        self.start()
+        self.plan("src/app.py")
+        before = self.cast()["est_total"]
+        change = ("cast", "set", "--reason", WHY, "--stage", "design_review")
+        self.step(*change, "--model", "mock-large", "--perspective", "correctness")
+        self.assertEqual(self.cast()["est_total"], before, "another model asks for nothing")
+        self.step(*change, "--add", "security")
+        cast = self.cast()
+        self.assertIs(cast[casting.DESIGN_SKIP]["asked"], True)
+        seats = cast_mod.seats(cast, "design_review")
+        self.assertIn("security", [seat["name"] for seat in seats])
+        self.assertAlmostEqual(cast["est_total"], before + sum(seat["est_cost"] for seat in seats), places=2)
+        approve = ("design", "approve", "--note", "Approved: go ahead.")
+        _out, err = self.step(*approve, expected=2)
+        self.assertIn("it was asked for", err)
+        self.design_round("NO_FINDINGS\n")
+        self.step(*approve)
+
+
 class TestChanges(SetCase):
     def test_model_changes_only_the_family(self):
         before = self.seat("review", "correctness")

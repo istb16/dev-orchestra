@@ -736,6 +736,24 @@ class LoadedConfig:
             settings.update(configured)
         return settings
 
+    def design_skip(self) -> Optional[Dict[str, Optional[str]]]:
+        """The ``key``, ``from`` and ``file`` of a ``review.design.enabled: false``; None when it is on.
+
+        ``from`` is ``project``, ``global`` or ``preset <name>``, and ``file``
+        the name of the file, None for a preset. Not ``layer_of``: a null in a
+        file sets nothing, so the value is the first layer's that writes one.
+        """
+        if design_review_mode(self.design_review_settings().get("enabled")) == "on":
+            return None
+        key = "review.design.enabled"
+        for name, layer, path in (
+            ("project", self.project_layer, self.project_path),
+            ("global", self.global_layer, self.global_path),
+        ):
+            if get_path(layer, key) is not None:
+                return {"key": key, "from": name, "file": os.path.basename(path or "") or None}
+        return {"key": key, "from": "preset %s" % self.preset, "file": None}
+
     def code_review_settings(self) -> Dict[str, Any]:
         """The ``review.code`` block, with anything absent filled in, as ``design_review_settings``."""
         settings = default_config()["review"]["code"]

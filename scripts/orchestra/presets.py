@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Mapping
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import config as config_mod
 
@@ -144,7 +144,7 @@ class Preset(NamedTuple):
     #: The reviewer seats, dealt in this order.
     seats: Tuple[Seat, ...]
     #: ``review.design.enabled``, or None to leave it unset.
-    design_review: Union[bool, str, None]
+    design_review: Optional[bool]
     #: ``optimization.level``, or None to leave it unset.
     level: Optional[str]
     codex_effort: CodexEffort
@@ -238,7 +238,7 @@ PRESETS: Dict[str, Preset] = {
             Seat("architecture", "opus", _ALWAYS, vendor=CLAUDE),
             Seat("test", "opus", _ALWAYS, held=True, vendor=CLAUDE),
         ),
-        "auto",
+        True,
         "quality",
         CodexEffort(heavy="high", light="medium"),
         (

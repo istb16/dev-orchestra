@@ -201,6 +201,15 @@ A design review was made over this plan. Give the whole revised plan, not a list
 {set_aside}
 """
 
+#: The same for a plan whose design review ``review.design.enabled: false`` skipped: it has no findings.
+UNREVIEWED_TEMPLATE = """
+## The plan under revision
+
+This plan had no design review. Give the whole revised plan, not a list of edits.
+
+{plan}
+"""
+
 
 def _book(ctx: Context) -> ledger_mod.Ledger:
     return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
@@ -332,6 +341,7 @@ def _start(
     for line in refusals:
         err("note: %s" % line)
     allowlist = cast_mod.allowlist_line(loaded)
+    skip = stage_gate.design_review_skip(workspace, workspace.read_state(), cast)
     if ctx.as_json:
         emit_json(
             {
@@ -344,6 +354,7 @@ def _start(
                 "fallback_allow": cast_mod.fallback_allow(loaded),
                 "replaced": replaced,
                 "casting": casting.cost_section(cast),
+                "design_review": {"skip": skip._asdict()},
                 "bench_refused": refusals,
                 **(project.payload() if project is not None else {}),
             }
@@ -370,6 +381,8 @@ def _start(
         )
     for line in casting.cost_lines(casting.cost_section(cast)):
         out("  %s" % line)
+    if skip.line:
+        out("  %s" % plain(skip.line))
     out("  tests: %d frozen command(s)" % len(commands))
     out("  %s" % allowlist)
     out("next: questions ask")
@@ -698,12 +711,14 @@ def _finding_line(finding: Dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def architect_prompt(ctx: Context) -> str:
+def architect_prompt(ctx: Context, cast: Mapping[str, Any]) -> str:
     """The architect's prompt body: the request, the decisions, the history, and a revision's inputs.
 
     A revision is a plan on disk with a design round over it: the plan goes
     in whole with the findings the conductor accepted, and those it set
-    aside, so the architect answers the round instead of starting over.
+    aside, so the architect answers the round instead of starting over. Under
+    a recorded ``review.design.enabled: false`` no round is needed for one:
+    the plan goes in alone.
     """
     workspace = ctx.workspace
     state = workspace.read_state()
@@ -721,6 +736,8 @@ def architect_prompt(ctx: Context) -> str:
             accepted="\n".join(accepted) or "None.",
             set_aside="\n".join(set_aside) or "None.",
         )
+    elif plan_text and casting.recorded_skip(cast) is not None:
+        revision = UNREVIEWED_TEMPLATE.format(plan=fenced(plan_text, "markdown"))
     body = ARCHITECT_TEMPLATE.format(
         request=request or "Not recorded.",
         decisions=decisions or "None recorded.",
@@ -774,7 +791,7 @@ def design(ctx: Context, detach: bool = False) -> int:
     workspace, loaded = ctx.workspace, ctx.loaded
     seat = cast_mod.seats(cast, "design")[0]
     timeout, idle = _deadlines(ctx, MODE_PLAN)
-    prompt = architect_prompt(ctx)
+    prompt = architect_prompt(ctx, cast)
     detail = {"provider": seat.get("provider")}
     token = stage_runner.begin(workspace, loaded, "design", detail, timeout, cast=cast)
     ran = stage_runner.run_seat_falling_back(
@@ -833,12 +850,14 @@ def design(ctx: Context, detach: bool = False) -> int:
     view = stage_gate.design_view(workspace, state, level=loaded.gate_level())
     final = stage_gate.design_final_pass(workspace, loaded, state, view)
     approved, marks = plan_checks(ctx, plan_text)
+    skip = stage_gate.design_review_skip(workspace, state, cast, digest)
     if ctx.as_json:
         emit_json(
             {
                 "plan": workspace.relative(workspace.plan_path),
                 "sha256": digest,
                 "final_pass": final.get("state"),
+                "design_review": {"skip": skip._asdict()},
                 "workflow": workspace.workflow,
                 "approved_set": approved.to_dict(),
                 "overrides_instruction": [mark.to_dict() for mark in marks],
@@ -854,7 +873,12 @@ def design(ctx: Context, detach: bool = False) -> int:
             "re-reviewed. Show it to the human and ask for approval."
         )
     elif not ctx.as_json:
-        out("next: design review")
+        if skip.line:
+            out(plain(skip.line))
+        if skip.state == stage_gate.OWED:
+            out("next: design review")
+        else:
+            out("next: show the human the plan, then design approve")
     return EXIT_OK
 
 
@@ -934,6 +958,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     plan_text, request_text, digest = planned.plan_text, planned.request_text, planned.digest
     request_path, decisions, iteration = planned.request_path, planned.decisions, planned.iteration
     try:
+        cast = cast_points.ask_design_review(ctx, cast)
         cast = cast_points.check_spend(ctx, cast, "design_review")
     except cast_points.ERRORS as exc:
         err(str(exc))
@@ -1015,7 +1040,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
             "findings": (counts or {}).get("findings_total"),
             "identical_rounds": repeats,
             # The plan's high-risk matches this round saw (``cast_points``' design gap).
-            "high_risk": cast_points.high_risk(ctx, cast, casting.plan_paths(plan_text)),
+            "high_risk": cast_points.high_risk(ctx, cast, casting.planned_paths(plan_text)),
             **fallbacks.fields(),
         },
         token=token,
@@ -1242,6 +1267,7 @@ def _cast_meaning(cast: Dict[str, Any]) -> Dict[str, Any]:
     unreviewed = (cast_points.NO_ROUND_LEFT, cast_points.APPROVED_UNREVIEWED)
     return {
         "shown": stage_gate.cast_shown(cast),
+        "skipped": casting.skip_of(cast),
         "stages": {
             stage: [
                 [seat.get(key) for key in ("name", "provider", "model", "options")]
@@ -1305,6 +1331,12 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     cast to a plan ``design`` did not write changes what the human was shown,
     nothing is recorded: the new cast is printed, exit 5, and the next
     ``design approve``, with nothing left to change, records their yes to it.
+
+    With ``review.design.enabled: false`` recorded and no design round, only a
+    plan whose review is skipped (``stage_gate.design_review_skip``, asked of
+    the plan as judged again) is approved, and the record says so in
+    ``design_review_skipped``. Where the review is owed the exit is 2 and
+    ``next.json`` is written all the same: the next step is ``design review``.
     """
     cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
     if isinstance(cast, int):
@@ -1321,9 +1353,18 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     except cast_points.ERRORS as exc:
         err(str(exc))
         return EXIT_REFUSED
+    plan_text, digest = approval_mod.read_plan(workspace)
+    skip = stage_gate.approval_skip(workspace, workspace.read_state(), cast, digest)
+    if skip is not None and skip.state != stage_gate.SKIPPED:
+        return _review_first(ctx, skip)
     if with_cast and _another_cast(asked_about, cast):
         return _refuse(stage_gate.Refusal(approval_mod.EXIT_APPROVAL_REQUIRED, _new_cast_text(cast)))
-    plan_text, digest = approval_mod.read_plan(workspace)
+    setting = casting.recorded_skip(cast) if skip is not None else None
+
+    def still_so(held: Dict[str, Any]) -> None:
+        if skip is not None and stage_gate.approval_skip(workspace, held, cast, digest) != skip:
+            raise ValueError("not recording an approval: the answers or the design review changed meanwhile")
+
     data = _design_data(workspace)
     bound = stage_gate.approval_round(workspace, data)
     round_id, unreviewed = bound.round_id, bound.unreviewed
@@ -1362,8 +1403,10 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
                 "approved_set": approved.to_dict(),
                 "overrides_instruction": [mark.to_dict() for mark in marks],
                 **({approval_mod.CAST_SHOWN: stage_gate.cast_shown(cast)} if with_cast else {}),
+                **({approval_mod.REVIEW_SKIPPED: setting} if setting is not None else {}),
             },
             pin_holds=pin_holds,
+            still_so=still_so,
         )
     except questions_mod.QuestionsOpen as exc:
         for line in questions_mod.approval_refusal_lines(exc.ids):
@@ -1407,7 +1450,8 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
             out("approved with it, the cast:")
             for line in casting.shown_lines(cast):
                 out("  %s" % plain(line))
-    for line in approval_notes(reviewed_this, unreviewed, open_findings, of_current_plan):
+    skipped = plain(skip.line) if skip is not None else ""
+    for line in approval_notes(reviewed_this, unreviewed, open_findings, of_current_plan, skipped):
         err(line)
     for line in check_lines(approved, marks):
         err(line)
@@ -1416,12 +1460,40 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     return EXIT_OK
 
 
+def _review_first(ctx: Context, skip: stage_gate.DesignSkip) -> int:
+    """``design approve`` on a plan with no design round whose review is not skipped: exit 2."""
+    if skip.state == stage_gate.OWED:
+        # The step moved on: ``next`` and ``drive`` must not come back to this approval.
+        interventions.note_step_moved(ctx)
+        err(
+            "not recording an approval: the design review is %s. Run `design review`, present its findings, "
+            "and ask again." % plain(skip.reason)
+        )
+    else:
+        err(
+            "not recording an approval: the request was never judged, so whether the plan needs a design "
+            "review cannot be told. Run `design`, or `design review`, and ask again."
+        )
+    return EXIT_REFUSED
+
+
 def approval_notes(
-    reviewed_this: bool, unreviewed: bool, open_findings: List[str], of_current_plan: Optional[bool]
+    reviewed_this: bool,
+    unreviewed: bool,
+    open_findings: List[str],
+    of_current_plan: Optional[bool],
+    skipped: str = "",
 ) -> List[str]:
-    """What ``design approve`` prints on stderr after recording, in this order (1.x ``_approval_notes``)."""
+    """What ``design approve`` prints on stderr after recording, in this order (1.x ``_approval_notes``).
+
+    ``skipped`` is the line of a design review the settings skipped, "" when there was none to skip."""
     notes: List[str] = []
-    if not reviewed_this and not unreviewed:
+    if skipped:
+        notes.append(
+            "note: %s; no panel reviewed this plan (recorded with last_revision_reviewed: false) -- say so "
+            "in the report" % skipped
+        )
+    elif not reviewed_this and not unreviewed:
         notes.append(
             "note: this revision came after the last permitted design round and no panel reviewed it "
             "(recorded with last_revision_reviewed: false) -- say so in the report"
@@ -1678,6 +1750,9 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
 
     if approval_mod.attempt_of(state, digest).get("launched"):
         return ran_before()
+    skip = stage_gate.approval_skip(workspace, state, cast, digest)
+    if skip is not None:  # the row lets one through only while no review is owed
+        return to_human(delegation.bar(ctx, cast))
     try:
         judged: Optional[_Judged] = _judged_on(ctx)
         unread = ""

@@ -6,20 +6,25 @@ result. Every function that changes a cast changes the one it is given, so
 the caller hands in a copy: the cast a stage loaded is never changed under it.
 
 The order at a point: the cuts of the stages still to run are undone
-(:func:`restore`), the rules add and promote (:func:`compose`), the casting
+(:func:`restore`), and so is every raise (:func:`undo_raises`), the rules add
+and promote (:func:`compose`), the casting
 judge adds (:func:`add_judged`), what the host chose is made again
 (:func:`apply_host`), a stage left with no seat gets an old one back
-(:func:`refill`), and the cast is priced and cut afresh (:func:`fit`). A
+(:func:`refill`), a dangerous change raises its judging seats to opus
+(:func:`raise_seats`), and the cast is priced and cut afresh (:func:`fit`). A
 cut takes what costs least to lose first and stops once the cast fits. What
 no cut removes: a required seat, a seat the host added, the last seat of a
 stage, the fix check. What no cut downgrades: the
 architect, the review's correctness seat, the fix check, a seat the host added
-or chose the model of.
+or chose the model of, a required seat of :data:`RAISED_SEATS` on a dangerous
+change.
 """
 
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import re
 from typing import Any, Collection, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
@@ -75,6 +80,19 @@ LIGHT_REVIEWERS: Tuple[Tuple[str, str], ...] = (
 #: The writers that may take it after them, on a small plan only.
 LIGHT_WRITERS: Tuple[str, ...] = ("implement", "fix")
 
+#: The judging seats a dangerous change (:func:`danger`) runs on :data:`RAISED_FAMILY`, their Claude
+#: fallbacks included.
+RAISED_SEATS: Tuple[Tuple[str, str], ...] = (
+    ("design_review", "correctness"),
+    ("design_review", "architecture"),
+    ("design_review", SECURITY_SEAT),
+    ("review", SECURITY_SEAT),
+)
+RAISED_FAMILY = "opus"
+
+#: The Claude families below it, which are the ones raised.
+RAISED_FROM: Tuple[str, ...] = ("sonnet", "haiku")
+
 _PATH_SHAPED = re.compile(r"/|\.[A-Za-z0-9_]+$")
 
 Medians = Mapping[cost_estimate.Key, float]
@@ -119,6 +137,15 @@ def plan_paths(plan_text: str) -> List[str]:
     return list(dict.fromkeys([*shaped, *review_plan.files_entries(plan_text)]))
 
 
+def planned_paths(plan_text: str) -> List[str]:
+    """:func:`plan_paths`, and each unit's ``files``: all the plan lets the implementer change.
+
+    What the high-risk patterns are asked of. The rules that add an optional seat read the section alone.
+    """
+    units = [entry for unit in units_of(plan_text) for entry in unit.files]
+    return list(dict.fromkeys([*plan_paths(plan_text), *units]))
+
+
 def high_risk_matches(paths: Sequence[str], patterns: Dict[str, Any]) -> List[str]:
     """The ``paths`` a high-risk pattern matches, once each."""
     return [path for path, _ in opt_mod.token_matches(paths, opt_mod.risk_patterns(patterns))]
@@ -130,6 +157,15 @@ def units_of(plan_text: str) -> List[units_mod.Unit]:
         return units_mod.parse(plan_text)
     except units_mod.UnitsError:
         return []
+
+
+def units_unreadable(plan_text: str) -> bool:
+    """Whether the plan has a ``## Units`` block whose files cannot be told."""
+    try:
+        units_mod.parse(plan_text)
+    except units_mod.UnitsError:
+        return True
+    return False
 
 
 def rules_at(point: str, patterns: Dict[str, Any], *, text: str = "", paths: Sequence[str] = ()) -> Rules:
@@ -146,7 +182,7 @@ def rules_at(point: str, patterns: Dict[str, Any], *, text: str = "", paths: Seq
         paths = text_paths(text)
     elif point == POST:
         paths = plan_paths(text)
-    risky = high_risk_matches(paths, patterns)
+    risky = high_risk_matches(planned_paths(text) if point == POST else paths, patterns)
     if risky:
         matched.append({"id": HIGH_RISK, "match": risky[0]})
         stages = REVIEWING if point != DIFF else ("review",)
@@ -173,7 +209,7 @@ def rules_at(point: str, patterns: Dict[str, Any], *, text: str = "", paths: Seq
 
 
 def point_of(cast: Mapping[str, Any], point: str) -> Dict[str, Any]:
-    """What the cast records of ``pre`` or ``post``; {} before it was applied."""
+    """What the cast records of ``pre``, ``post`` or ``diff``; {} before it was applied."""
     points = cast.get("judge_points")
     found = points.get(point) if isinstance(points, dict) else None
     return found if isinstance(found, dict) else {}
@@ -186,6 +222,101 @@ def rule_matches(cast: Mapping[str, Any], point: str, rule: str) -> List[Dict[st
         for entry in point_of(cast, point).get("rules") or []
         if isinstance(entry, dict) and entry.get("id") == rule
     ]
+
+
+def danger(cast: Mapping[str, Any], stage: str) -> Optional[str]:
+    """Why the change is dangerous to ``stage``, as text; None when it is not.
+
+    It is when :data:`HIGH_RISK` matched, or the casting judge answered
+    ``risk: high``, at :data:`PRE` or :data:`POST`. A match on a real diff
+    (:data:`DIFF`) counts for the code review alone. A judge that failed or
+    was not asked says nothing.
+    """
+    for point in (*JUDGED, DIFF) if stage == "review" else JUDGED:
+        for entry in rule_matches(cast, point, HIGH_RISK):
+            return "%s (%s): %s" % (HIGH_RISK, point, entry.get("match"))
+        if point_of(cast, point).get("risk") == "high":
+            return "judge (%s): risk high" % point
+    return None
+
+
+#: The stage ``review.design.enabled: false`` can skip, and the cast's key that records the setting.
+DESIGN_REVIEW = "design_review"
+DESIGN_SKIP = "design_skip"
+
+#: What :data:`POST` records of a plan that names no file: whether the change is dangerous cannot be told.
+NO_FILES = "no_files"
+
+#: The same of one whose ``## Units`` block cannot be read: a unit may name a dangerous file.
+UNITS_UNREADABLE = "units_unreadable"
+
+#: The ``status`` of a point whose rules alone were applied, to a plan ``design`` did not write.
+STALE = "stale"
+
+
+def digest(*parts: str) -> str:
+    """The digest of what a point was applied to (its ``inputs_sha256``)."""
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def pre_inputs(request: str, decisions: str) -> str:
+    """The ``inputs_sha256`` of :data:`PRE`."""
+    return digest(request, decisions)
+
+
+def post_inputs(request: str, decisions: str, plan_sha256: str) -> str:
+    """The ``inputs_sha256`` of :data:`POST`."""
+    return digest(request, decisions, plan_sha256)
+
+
+def untold(cast: Mapping[str, Any]) -> Optional[str]:
+    """Why :data:`POST` could not tell whether the plan is dangerous; None when it could."""
+    post = point_of(cast, POST)
+    if post.get(NO_FILES):
+        return "the plan names no file, so whether it is dangerous cannot be told"
+    if post.get(UNITS_UNREADABLE):
+        return "the plan's units cannot be read, so whether it is dangerous cannot be told"
+    return None
+
+
+def recorded_skip(cast: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """What ``start`` recorded of ``review.design.enabled: false``; None when the setting was on, or the
+    cast is older than the record."""
+    found = cast.get(DESIGN_SKIP)
+    return found if isinstance(found, dict) else None
+
+
+def skip_setting(skip: Mapping[str, Any]) -> str:
+    """The setting of a recorded skip and the file, or the preset, it comes from."""
+    return "%s: false (%s)" % (skip.get("key"), skip.get("file") or skip.get("from"))
+
+
+def skip_of(cast: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The recorded skip while the estimate leaves the design review out; None when it counts.
+
+    For :func:`price`, :func:`cut` and what shows them only, which know
+    nothing but the cast. Whether the review is owed is
+    ``stage_gate.design_review_skip``'s to say: a request or answers changed
+    since they were judged are not in the cast, so the estimate follows them
+    only when ``design`` judges them or ``design review`` starts.
+    """
+    skip = recorded_skip(cast)
+    if skip is None or skip.get("asked") or danger(cast, DESIGN_REVIEW) is not None:
+        return None
+    return None if untold(cast) is not None else skip
+
+
+def round_asked(cast: Optional[Mapping[str, Any]]) -> bool:
+    """Whether someone asked for the design review a recorded setting would skip (:func:`ask_round`)."""
+    skip = recorded_skip(cast) if cast is not None else None
+    return skip is not None and bool(skip.get("asked"))
+
+
+def ask_round(cast: Dict[str, Any]) -> None:
+    """Record that someone asked for the design review: a recorded skip is over for this workflow."""
+    skip = recorded_skip(cast)
+    if skip is not None:
+        cast[DESIGN_SKIP] = dict(skip, asked=True)
 
 
 def small_plan(cast: Mapping[str, Any]) -> bool:
@@ -459,6 +590,63 @@ def refill(cast: Dict[str, Any], dropped: Mapping[str, Dict[str, Any]]) -> None:
             seats.append(seat)
 
 
+# --------------------------------------------------------------------------- the raise
+
+
+def _fallbacks(seat: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The seat's own ``fallback[]`` entries, which the functions here change."""
+    return [entry for entry in seat.get("fallback") or [] if isinstance(entry, dict)]
+
+
+def _undo_raise(seat: Dict[str, Any]) -> None:
+    """Put back the model of ``seat``, and of each of its fallbacks, that a raise replaced."""
+    for item in (seat, *_fallbacks(seat)):
+        raised = item.pop("raised", None)
+        if isinstance(raised, dict):
+            item["model"] = raised.get("from")
+
+
+def undo_raises(cast: Dict[str, Any]) -> None:
+    """Put back every model a raise replaced, in every stage."""
+    for stage in cast.get("stages") or {}:
+        for seat in _seats(cast, stage):
+            _undo_raise(seat)
+
+
+def raise_seats(cast: Dict[str, Any]) -> None:
+    """Put the :data:`RAISED_SEATS` of a dangerous change on opus, each keeping its effort.
+
+    Only a Claude seat on a family of :data:`RAISED_FROM` is raised, and each
+    such entry of a listed seat's ``fallback[]``, whatever the seat's own
+    provider. What was replaced and why is recorded in ``raised``. A model the
+    host chose stays: it is for the seat's own provider, so the fallbacks are
+    raised all the same. A seat a cut had put on the light model leaves
+    ``cuts``, and is raised from the model it had before.
+    """
+    for stage, name in RAISED_SEATS:
+        why = danger(cast, stage)
+        seat = seat_of(cast, stage, name)
+        if why is None or seat is None:
+            continue
+        cuts = cast.get("cuts") or []
+        for entry in cuts:
+            if (entry.get("action"), entry.get("stage"), entry.get("perspective")) == ("light", stage, name):
+                _undo_light(seat, entry["before"])
+                cast["cuts"] = [other for other in cuts if other is not entry]
+                break
+        _undo_raise(seat)
+        chosen = host_model(cast, stage, seat) is not None
+        for item in _fallbacks(seat) if chosen else (seat, *_fallbacks(seat)):
+            model = item.get("model")
+            if item.get("provider") != cost_estimate.CLAUDE or not isinstance(model, dict):
+                continue
+            if cost_estimate.family_of(cost_estimate.CLAUDE, model) not in RAISED_FROM:
+                continue
+            effort = model.get("effort")
+            item["model"] = {"family": RAISED_FAMILY, **({"effort": effort} if effort else {})}
+            item["raised"] = {"from": model, "why": why}
+
+
 # --------------------------------------------------------------------------- the estimate
 
 
@@ -472,9 +660,11 @@ def price(cast: Dict[str, Any], units: int, known: Medians) -> float:
 
     The total holds the casting judge's run at each point too, when the cast
     has a judge, and the approver's one run, when the workflow started at the
-    level that has one.
+    level that has one. A design review the settings skip (:func:`skip_of`) keeps
+    its seats, priced, and is left out of the total.
     """
     total = 0.0
+    skipped = skip_of(cast) is not None
     judge = cast_mod.judge_seat(cast)
     if judge.get("provider"):
         usd, basis = cost_estimate.estimate(
@@ -495,7 +685,8 @@ def price(cast: Dict[str, Any], units: int, known: Medians) -> float:
                 pipeline.CAST_EVENTS[stage], seat.get("name"), seat.get("provider"), seat.get("model"), known
             )
             seat["est_cost"], seat["est_basis"] = usd, basis
-            total += usd * _runs(stage, units)
+            if not (skipped and stage == DESIGN_REVIEW):
+                total += usd * _runs(stage, units)
     cast["est_total"] = cost_estimate.cents(total)
     return cast["est_total"]
 
@@ -525,6 +716,16 @@ def light_seat(stage: str, seat: Mapping[str, Any], known: Medians) -> Optional[
     return light
 
 
+def _undo_light(seat: Dict[str, Any], before: Mapping[str, Any]) -> None:
+    """Put back the model ``seat`` had ``before`` a cut to the light one, with the record of its raise.
+
+    What a rule or the host made of the seat since stays.
+    """
+    seat["model"] = copy.deepcopy(before.get("model"))
+    if "raised" in before:
+        seat["raised"] = copy.deepcopy(before["raised"])
+
+
 def restore(cast: Dict[str, Any], ran: Collection[str]) -> None:
     """Undo the cuts of every stage still to run; those of a stage that ran stay."""
     kept: List[Dict[str, Any]] = []
@@ -539,8 +740,7 @@ def restore(cast: Dict[str, Any], ran: Collection[str]) -> None:
         else:
             seat = seat_of(cast, stage, before.get("name"))
             if seat is not None:
-                # What a rule or the host made of the seat since stays; only its model comes back.
-                seat["model"] = copy.deepcopy(before.get("model"))
+                _undo_light(seat, before)
     cast["cuts"] = kept
 
 
@@ -554,12 +754,14 @@ def cut(
 ) -> None:
     """Cut the priced ``cast`` one step at a time until ``est_total`` is within ``limit``.
 
-    A stage in ``ran`` is not cut. ``only`` takes every cut allowed in that
+    A stage in ``ran`` is not cut, nor is a skipped design review (:func:`skip_of`).
+    ``only`` takes every cut allowed in that
     one stage instead, whatever the total: the task has spent its ceiling.
     """
+    skipped = skip_of(cast) is not None
 
     def open_(stage: str) -> bool:
-        return stage not in ran and only in (None, stage)
+        return stage not in ran and only in (None, stage) and not (skipped and stage == DESIGN_REVIEW)
 
     def fits() -> bool:
         return only is None and float(cast["est_total"]) <= limit
@@ -583,10 +785,13 @@ def cut(
             return
         if host_model(cast, stage, seat) is not None:
             return
+        if (stage, name) in RAISED_SEATS and is_required(seat) and danger(cast, stage) is not None:
+            return
         light = light_seat(stage, seat, known)
         if light is not None:
             before = copy.deepcopy(seat)
             seat.update(light)
+            seat.pop("raised", None)  # ``before`` keeps it: the seat is not on opus now
             record(2, "light", stage, name, before)
 
     for name in OPTIONAL_CUTS:
@@ -672,22 +877,44 @@ def awaits_host(cast: Mapping[str, Any]) -> bool:
 
 
 def cost_section(cast: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """The estimate, the cuts and the gaps as ``--json`` carries them; None for a cast with no bench."""
+    """The estimate, what it leaves out, the raises, the cuts and the gaps as ``--json`` carries them;
+    None for a cast with no bench."""
     if not cast_mod.has_bench(cast) or not isinstance(cast.get("ceiling"), dict):
         return None
     kept = ("step", "action", "stage", "perspective", "saved_usd")
+    skip = skip_of(cast)
     return {
         "status": cast.get("status"),
         "ceiling": dict(cast["ceiling"]),
         "est_total": cast.get("est_total"),
+        "skipped": dict(skip, stage=DESIGN_REVIEW) if skip is not None else None,
         "mandatory_est": cast.get("mandatory_est"),
         "over_ceiling": cast.get("over_ceiling"),
+        "raised": _raised(cast),
         "cuts": [{key: entry.get(key) for key in kept} for entry in cast.get("cuts") or []],
         "gaps": [dict(gap) for gap in cast.get("gaps") or [] if isinstance(gap, dict)],
         "infeasible_ack": cast.get("infeasible_ack"),
         "judge": {point: _judged(cast, point) for point in JUDGED},
         "host": [dict(entry) for entry in cast.get("host") or [] if isinstance(entry, dict)],
     }
+
+
+def _raised(cast: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """Each seat, and each fallback of one (``fallback``: whether it is one), on opus for a danger."""
+    return [
+        {
+            "stage": stage,
+            "perspective": name,
+            "fallback": item is not seat,
+            "from": item["raised"].get("from"),
+            "why": item["raised"].get("why"),
+        }
+        for stage, name in RAISED_SEATS
+        for seat in [seat_of(cast, stage, name)]
+        if seat is not None
+        for item in (seat, *_fallbacks(seat))
+        if isinstance(item.get("raised"), dict)
+    ]
 
 
 def _judged(cast: Mapping[str, Any], point: str) -> Optional[Dict[str, Any]]:
@@ -735,8 +962,8 @@ def _usd(value: Any) -> str:
 
 
 def cost_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
-    """:func:`cost_section`'s estimate against the limit, what the judge and the host said, each cut, and
-    an infeasible or overspent cast."""
+    """:func:`cost_section`'s estimate against the limit, what it leaves out, what the judge and the host
+    said, each raise, each cut, and an infeasible or overspent cast."""
     if found is None:
         return []
     ceiling = found["ceiling"]
@@ -747,7 +974,17 @@ def cost_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
         _usd(ceiling.get("issue_usd")),
         _CEILING_FROM.get(str(ceiling.get("source")), "the default budget.issue_usd"),
     )
-    lines = [line, *_judge_lines(found["judge"]), *_host_lines(found["host"])]
+    lines = [line]
+    skip = found["skipped"]
+    if skip is not None:
+        lines.append("not in the estimate: %s, %s" % (skip["stage"], skip_setting(skip)))
+    lines += [*_judge_lines(found["judge"]), *_host_lines(found["host"])]
+    for entry in found["raised"]:
+        what = "the Claude fallback of " if entry["fallback"] else ""
+        lines.append(
+            "raised: %s%s %s to %s, %s"
+            % (what, entry["stage"], entry["perspective"], RAISED_FAMILY, entry["why"])
+        )
     for entry in found["cuts"]:
         seat = "%s %s" % (entry["stage"], entry["perspective"] or "")
         if entry["action"] == "remove":
@@ -794,11 +1031,14 @@ def gap_lines(found: Optional[Mapping[str, Any]]) -> List[str]:
 
 
 def seated_lines(cast: Dict[str, Any]) -> List[str]:
-    """One line per stage of the cast: its seats, in run order."""
-    return [
-        "%-13s %s" % (stage, ", ".join(cast_mod.seat_label(seat) for seat in cast_mod.seats(cast, stage)))
+    """One line per stage of the cast: its seats, in run order; a skipped review (:func:`skip_of`) says so."""
+    lines = {
+        stage: "%-13s %s" % (stage, ", ".join(map(cast_mod.seat_label, cast_mod.seats(cast, stage))))
         for stage in cast_mod.stages_of(cast)
-    ]
+    }
+    if skip_of(cast) is not None:
+        lines[DESIGN_REVIEW] += " (only if the review turns out to be required)"
+    return list(lines.values())
 
 
 def shown_lines(cast: Dict[str, Any]) -> List[str]:

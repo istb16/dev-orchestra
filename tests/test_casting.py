@@ -101,21 +101,33 @@ def plan(files: Sequence[str], units: Sequence[Tuple[str, Sequence[str]]] = ()) 
 
 class CastingCase(CastCase):
     def default(
-        self, architect: Optional[Dict[str, str]] = OPUS, level: str = "B", preset: str = "standard"
+        self,
+        architect: Optional[Dict[str, str]] = OPUS,
+        level: str = "B",
+        preset: str = "standard",
+        vendors: Sequence[str] = ("claude", "codex"),
     ) -> Dict[str, Any]:
         """The default configuration's cast, its architect on ``architect`` (None: the preset's own).
 
         Under ``gates.level: B`` unless ``level`` says otherwise: C adds the approver's run to the price.
+        ``vendors`` are the CLIs installed.
         """
-        self.fake_clis(claude=True, codex=True)  # what the default panels are fitted to
+        # What the default panels are fitted to.
+        self.fake_clis(claude="claude" in vendors, codex="codex" in vendors)
         data: Dict[str, Any] = {"version": 2, "preset": preset, "gates": {"level": level}}
         if architect is not None:
             data["architect"] = {"provider": "claude", "model": architect}
         config_mod.write_config_file(config_mod.global_config_path(), data, "global")
         self.loaded = config_mod.load(self.project, validate_result=False)
-        found = self.resolve(self.loaded, FakeProbe(installed=("claude", "codex")))
+        found = self.resolve(self.loaded, FakeProbe(installed=tuple(vendors)))
         self.assertEqual(found.problems, [])
         return found.cast
+
+    def endanger(self, cast: Dict[str, Any]) -> None:
+        """What ``pre`` makes of ``cast`` on a request that names a high-risk path, but for the raise."""
+        rules = casting.rules_at(casting.PRE, self.loaded.casting_patterns(), text="Change src/auth.py.")
+        casting.compose(cast, rules, ())
+        cast["judge_points"]["pre"] = {"rules": [dict(entry) for entry in rules.matched]}
 
     def fit(self, cast: Dict[str, Any], issue_usd: float = 21.0, units: int = 1, ran: Any = ()) -> None:
         limit = casting.limit_of(issue_usd)
@@ -312,22 +324,28 @@ class TestCuts(CastingCase):
                 self.fit(cast, issue_usd=0.01)
                 for stage, name in (("design", None), ("review", "correctness"), ("fix_check", None)):
                     self.assertEqual(self.family(cast, stage, name), "opus", stage)
-                for stage, name in (("design_review", "correctness"), ("review", "callers")):
-                    self.assertEqual(self.family(cast, stage, name), "sonnet", stage)
+                self.assertEqual(self.family(cast, "review", "callers"), "sonnet")
+                # Judged high, the change is dangerous: the design's correctness seat stays too.
+                design = "opus" if case == "judged high" else "sonnet"
+                self.assertEqual(self.family(cast, "design_review", "correctness"), design)
                 for stage in casting.LIGHT_WRITERS:
                     self.assertEqual(self.family(cast, stage), writers, stage)
 
     def test_a_required_security_seat_takes_the_light_model_last(self):
-        cast = self.default()
-        rules = casting.rules_at(casting.PRE, self.loaded.casting_patterns(), text="Change src/auth.py.")
-        casting.compose(cast, rules, ())
-        self.on_opus(cast, ("design_review", "security"), ("review", "security"))
-        self.fit(cast, issue_usd=0.01)
-        self.assertEqual(
-            [cut[2:4] for cut in self.cuts(cast) if cut[0] == 2],
-            [("review", "callers"), ("design_review", "security"), ("review", "security")],
-        )
-        self.assertTrue(self.seat(cast, "review", "security")["required"])
+        """Once no point records the match any more; while one does, it is not lightened."""
+        security = [("design_review", "security"), ("review", "security")]
+        for case, pre, light in (("the match is recorded", True, []), ("it is gone", False, security)):
+            with self.subTest(case=case):
+                cast = self.default()
+                self.endanger(cast)
+                if not pre:
+                    cast["judge_points"]["pre"] = {"rules": []}
+                self.on_opus(cast, *security)
+                self.fit(cast, issue_usd=0.01)
+                self.assertEqual(
+                    [cut[2:4] for cut in self.cuts(cast) if cut[0] == 2], [("review", "callers"), *light]
+                )
+                self.assertTrue(self.seat(cast, "review", "security")["required"])
 
     def test_a_host_added_seat_outlives_every_cut(self):
         cast = self.default()
@@ -423,6 +441,233 @@ class TestCuts(CastingCase):
         self.assertEqual({cut["stage"] for cut in cast["cuts"]}, {"review"})
 
 
+class TestDanger(CastingCase):
+    """What a dangerous change does to the seats that judge it."""
+
+    def on(self, cast: Dict[str, Any], stage: str, name: str, provider: str, **model: Any) -> Dict[str, Any]:
+        seat = self.seat(cast, stage, name)
+        seat.update(provider=provider, model=model)
+        return seat
+
+    def models(self, cast: Dict[str, Any]) -> Dict[Tuple[str, Any], Any]:
+        """Each seat's provider and model, by stage and name."""
+        return {
+            (stage, seat["name"]): (seat["provider"], seat["model"])
+            for stage, found in cast["stages"].items()
+            for seat in found["perspectives"]
+        }
+
+    def test_danger_causes(self):
+        match = [{"id": casting.HIGH_RISK, "match": "src/auth.py"}]
+        other = [{"id": casting.SECURITY, "match": "src/config.py"}]
+        path, judge = "high-risk-path (%s): src/auth.py", "judge (%s): risk high"
+        cases: List[Tuple[str, str, Dict[str, Any], Optional[str], Optional[str]]] = [
+            ("nothing asked yet", "pre", {}, None, None),
+            ("a path of the request", "pre", {"rules": match}, path % "pre", path % "pre"),
+            ("a path of the plan", "post", {"rules": match}, path % "post", path % "post"),
+            ("the judge on the request", "pre", {"risk": "high"}, judge % "pre", judge % "pre"),
+            ("the judge on the plan", "post", {"risk": "high"}, judge % "post", judge % "post"),
+            ("a path of the diff", "diff", {"rules": match}, None, path % "diff"),
+            ("another rule", "post", {"rules": other}, None, None),
+            ("judged medium", "post", {"risk": "medium"}, None, None),
+            ("a failed judge", "post", {"status": "failed", "risk": None, "error": "x"}, None, None),
+        ]
+        for case, point, entry, design, review in cases:
+            with self.subTest(case=case):
+                cast = self.default()
+                cast["judge_points"][point] = entry
+                self.assertEqual(casting.danger(cast, "design_review"), design)
+                self.assertEqual(casting.danger(cast, "review"), review)
+
+    def test_raise_only_claude_sonnet_and_haiku(self):
+        opus, pinned = {"family": "opus"}, {"version": "pinned", "id": "claude-sonnet-4-6", "effort": "high"}
+        unnamed, sol = {"family": "recommended-coding"}, {"family": "sol", "effort": "high"}
+        cases: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = [
+            ("claude", {"family": "sonnet", "version": "latest"}, opus),
+            ("claude", {"family": "haiku", "effort": "low"}, dict(opus, effort="low")),
+            ("claude", pinned, dict(opus, effort="high")),
+            ("claude", OPUS, OPUS),
+            ("claude", dict(FABLE, effort="high"), dict(FABLE, effort="high")),
+            ("claude", unnamed, unnamed),
+            ("codex", sol, sol),
+        ]
+        for provider, model, expected in cases:
+            with self.subTest(provider=provider, model=model):
+                cast = self.default()
+                self.endanger(cast)
+                for stage, name in casting.RAISED_SEATS:
+                    self.on(cast, stage, name, provider, **model)
+                before = self.models(cast)
+                casting.raise_seats(cast)
+                after = self.models(cast)
+                for key in casting.RAISED_SEATS:
+                    self.assertEqual(after.pop(key), (provider, expected), key)
+                    del before[key]
+                self.assertEqual(after, before, "a seat not listed keeps its model")
+
+    def test_codex_only_raises_nothing(self):
+        for preset in ("fast", "standard", "quality"):
+            with self.subTest(preset=preset):
+                cast = self.default(None, level="C", preset=preset, vendors=("codex",))
+                self.endanger(cast)
+                raised = copy.deepcopy(cast)
+                casting.raise_seats(raised)
+                self.assertEqual(raised, cast)
+                self.assertEqual(casting.price(raised, 1, {}), casting.price(cast, 1, {}))
+
+    def test_the_hosts_model_wins_over_the_raise(self):
+        cast = self.default()
+        self.endanger(cast)
+        seat = self.on(cast, "design_review", "architecture", "claude", family="opus", effort="high")
+        seat["fallback"] = [{"provider": "claude", "model": {"family": "haiku"}, "from": "x"}]
+        chosen = {"action": casting.MODEL, "stage": "design_review", "perspective": "architecture"}
+        cast["host"] = [dict(chosen, provider="claude", family="sonnet")]
+        casting.apply_host(cast, ())
+        casting.raise_seats(cast)
+        self.assertEqual(seat["model"], {"family": "sonnet", "effort": "high"})
+        self.assertNotIn("raised", seat)
+        self.assertEqual(seat["fallback"][0]["model"], {"family": "opus"}, "the choice is for its provider")
+
+    def test_a_seat_the_host_only_added_is_raised(self):
+        cast = self.default()
+        cast["judge_points"]["post"] = {"risk": "high"}
+        self.assertTrue(casting.add_seat(cast, "design_review", "security", casting.HOST, False))
+        self.on(cast, "design_review", "security", "claude", family="sonnet")
+        casting.raise_seats(cast)
+        self.assertEqual(self.family(cast, "design_review", "security"), "opus")
+
+    def test_claude_fallbacks_are_raised_and_undone(self):
+        entries = [
+            {"provider": "claude", "model": {"family": "sonnet", "version": "latest", "effort": "low"}},
+            {"provider": "claude", "model": None},
+            {"provider": "codex", "model": {"family": "sol"}},
+        ]
+        cast = self.default()
+        self.endanger(cast)
+        for stage, name in casting.RAISED_SEATS:
+            self.seat(cast, stage, name)["fallback"] = copy.deepcopy(entries)
+        self.on(cast, "design_review", "correctness", "codex", family="sol", effort="high")
+        self.on(cast, "design_review", "architecture", "claude", family="opus")
+        self.on(cast, "design_review", "security", "claude", family="opus")
+        self.on(cast, "review", "security", "claude", family="opus")
+        before, priced = copy.deepcopy(cast["stages"]), casting.price(copy.deepcopy(cast), 1, {})
+        casting.raise_seats(cast)
+        for stage, name in casting.RAISED_SEATS:
+            first, unnamed, codex = self.seat(cast, stage, name)["fallback"]
+            self.assertEqual(first["model"], {"family": "opus", "effort": "low"}, (stage, name))
+            self.assertEqual([unnamed, codex], entries[1:])
+        self.assertEqual(casting.price(copy.deepcopy(cast), 1, {}), priced)
+        casting.undo_raises(cast)
+        self.assertEqual(cast["stages"], before)
+
+    def test_required_seats_are_not_lightened_on_danger(self):
+        required = [seat for seat in casting.RAISED_SEATS if seat[1] != "architecture"]
+        for only in (None, "design_review", "review"):
+            with self.subTest(only=only):
+                cast = self.default(vendors=("claude",))
+                self.endanger(cast)
+                casting.raise_seats(cast)
+                cast["ceiling"] = {"issue_usd": 0.01, "limit_usd": 0.01, "source": "default"}
+                casting.fit(cast, 1, {}, only=only)
+                for stage, name in required:
+                    self.assertEqual(self.family(cast, stage, name), "opus", (stage, name))
+                self.assertEqual(cast["status"], "infeasible")
+
+    def test_a_required_fable_seat_is_not_lightened_on_danger(self):
+        for dangerous, family in ((True, "fable"), (False, "sonnet")):
+            with self.subTest(dangerous=dangerous):
+                cast = self.default()
+                if dangerous:
+                    self.endanger(cast)
+                self.on(cast, "design_review", "correctness", "claude", **FABLE)
+                casting.raise_seats(cast)
+                self.fit(cast, issue_usd=0.01)
+                self.assertEqual(self.family(cast, "design_review", "correctness"), family)
+
+    def test_an_optional_raised_seat_can_still_be_cut(self):
+        cast = self.default()
+        cast["judge_points"]["post"] = {"risk": "high"}
+        self.assertTrue(casting.add_seat(cast, "review", "security", "judge:post", False))
+        self.on(cast, "review", "security", "claude", family="sonnet")
+        casting.raise_seats(cast)
+        self.assertEqual(self.family(cast, "review", "security"), "opus")
+        self.fit(cast, issue_usd=0.01)
+        self.assertIsNone(casting.seat_of(cast, "review", "security"))
+        # Undone, then raised no more: the seat comes back as it was configured.
+        cast["judge_points"]["post"] = {"risk": "low"}
+        casting.restore(cast, ())
+        casting.undo_raises(cast)
+        self.assertEqual(self.seat(cast, "review", "security")["model"], {"family": "sonnet"})
+
+    def test_an_optional_raised_seat_on_the_light_model_is_undone(self):
+        """The last seat of its stage is not removed, but lightened: the raise is still taken back."""
+        cast = self.default()
+        cast["judge_points"]["post"] = {"risk": "high"}
+        self.assertTrue(casting.add_seat(cast, "design_review", "security", "judge:post", False))
+        seat = self.on(cast, "design_review", "security", "claude", family="haiku", effort="low")
+        cast["stages"]["design_review"]["perspectives"] = [seat]
+        casting.raise_seats(cast)
+        self.fit(cast, issue_usd=0.01)
+        self.assertEqual(seat["model"], {"family": "sonnet"})
+        self.assertNotIn("raised", seat, "it is not on opus")
+        casting.restore(cast, ())
+        self.assertEqual(seat["model"], {"family": "opus", "effort": "low"})
+        casting.undo_raises(cast)
+        self.assertEqual(seat["model"], {"family": "haiku", "effort": "low"})
+        self.assertNotIn("raised", seat)
+
+    def test_dangerous_estimates(self):
+        both, claude = ("claude", "codex"), ("claude",)
+        for vendors, preset, units, est_total, status in (
+            (both, "fast", 1, 7.52, "ok"),
+            (both, "standard", 1, 13.91, "ok"),
+            (both, "standard", 3, 14.02, "ok"),
+            (both, "quality", 1, 14.26, "ok"),
+            (claude, "fast", 1, 12.12, "ok"),
+            (claude, "standard", 1, 13.36, "ok"),
+            (claude, "standard", 3, 15.35, "infeasible"),
+            (claude, "quality", 1, 14.59, "ok"),
+            (claude, "quality", 3, 15.73, "infeasible"),
+        ):
+            with self.subTest(vendors=vendors, preset=preset, units=units):
+                cast = self.default(None, level="C", preset=preset, vendors=vendors)
+                self.endanger(cast)
+                casting.raise_seats(cast)
+                self.fit(cast, units=units)
+                self.assertEqual((cast["est_total"], cast["status"]), (est_total, status))
+
+    def test_raised_seats_are_shown(self):
+        cast = self.default()
+        self.assertEqual((casting.cost_section(self.priced(cast)) or {})["raised"], [])
+        self.endanger(cast)
+        self.on(cast, "design_review", "correctness", "codex", family="sol")
+        self.on(cast, "design_review", "architecture", "claude", family="sonnet")
+        for stage, name in casting.RAISED_SEATS:
+            self.seat(cast, stage, name)["fallback"] = []
+        for stage in casting.REVIEWING:
+            self.on(cast, stage, "security", "claude", family="opus")
+        fallback = {"provider": "claude", "model": {"family": "sonnet"}}
+        self.seat(cast, "design_review", "correctness")["fallback"] = [fallback]
+        casting.raise_seats(cast)
+        section = casting.cost_section(self.priced(cast)) or {}
+        why = "high-risk-path (pre): src/auth.py"
+        found = {"stage": "design_review", "from": {"family": "sonnet"}, "why": why}
+        self.assertEqual(
+            section["raised"],
+            [
+                dict(found, perspective="correctness", fallback=True),
+                dict(found, perspective="architecture", fallback=False),
+            ],
+        )
+        lines = casting.cost_lines(section)
+        self.assertIn("raised: the Claude fallback of design_review correctness to opus, " + why, lines)
+        self.assertIn("raised: design_review architecture to opus, " + why, lines)
+
+    def priced(self, cast: Dict[str, Any]) -> Dict[str, Any]:
+        self.fit(cast, issue_usd=1000.0)
+        return cast
+
+
 class TestRules(CastingCase):
     HIGH: ClassVar[List[Tuple[str, str, str, bool]]] = [
         ("design_review", "security", casting.HIGH_RISK, True),
@@ -471,6 +716,18 @@ class TestRules(CastingCase):
                 (casting.POST, plan(["src/m.py", "src/auth.py"], units)),
                 [*self.HIGH, self.BROAD],
                 ["high-risk-path", "security-path"],
+            ),
+            (
+                "a risky path only a unit names",
+                (casting.POST, plan(["src/m.py"], units)),
+                self.HIGH,
+                ["high-risk-path"],
+            ),
+            (
+                "a broad path only a unit names",
+                (casting.POST, plan(["src/m.py"], [("a", ["src/m.py"]), ("b", ["src/config.py"])])),
+                [],
+                ["small-plan"],
             ),
             (
                 "a risky diff",

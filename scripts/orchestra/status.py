@@ -166,6 +166,10 @@ def report(ctx: Context) -> Dict[str, Any]:
             "final_pass": final.get("state"),
             "unsettled": unsettled,
             "reviewed_current_plan": design.of_current_plan,
+            # Whether this plan needs a design review, and why; None with no cast to say it.
+            "skip": stage_gate.design_review_skip(workspace, state, cast)._asdict()
+            if cast is not None
+            else None,
         },
         "approval": {
             "state": design.approval.get("state"),
@@ -426,6 +430,16 @@ def _range_view(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
     }
 
 
+def _skip_view(ctx: Context) -> Dict[str, Any]:
+    """``design_review.skip`` alone, for an exit whose row reads nothing else; {} where no
+    ``review.design.enabled: false`` is recorded."""
+    cast = _cast_section(ctx)[0]
+    if cast is None or casting.recorded_skip(cast) is None:
+        return {}
+    skip = stage_gate.design_review_skip(ctx.workspace, ctx.workspace.read_state(), cast)
+    return {"design_review": {"skip": skip._asdict()}}
+
+
 def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, Any]:
     """The view ``next_steps.propose`` reads after ``command`` exited ``code``, built before ``conclude``.
 
@@ -439,8 +453,13 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     ``gates.level: A`` alone, ``fix_due`` (``stage_gate.fix_due``) and ``triage_due``
     (``stage_gate.triage_due``), both beside a true ``written``, and
     ``triage_unconfirmed`` (``stage_gate.triage_unconfirmed``; after ``fix``'s exit 5, whether that is why).
+    ``plan_fixed`` is there, and true, only with ``review.design.enabled: false`` recorded and code
+    written: ``design`` refuses to revise the plan then.
     ``stop clear`` reads only ``interrupted`` and what it just cleared, so it
-    asks git nothing; an exit whose row reads no state gets an empty view.
+    asks git nothing; an exit whose row reads no state gets an empty view. After ``design
+    approve``'s exit 2 or 5, and after a ``cast set``, it is ``design_review.skip`` alone
+    (:func:`_skip_view`); after ``implement``'s exit 5, ``review_owed``: whether the plan needs a
+    design review it never had before the human is asked again.
     """
     if command == "stop clear":
         return {
@@ -448,6 +467,9 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
             "fix_stop_cleared": _fix_stop_cleared(ctx.workspace.read_state()),
             "fix_check_owed": fix_check.pending(ctx.workspace) is not None,
         }
+    refused = command == "design approve" and code in (EXIT_REFUSED, approval_mod.EXIT_APPROVAL_REQUIRED)
+    if refused or command == "cast set":
+        return _skip_view(ctx)
     if code not in _VIEW_EXITS:
         return {}
     ranged = _range_view(ctx.workspace)
@@ -459,10 +481,15 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
             cast = _cast_section(ctx)[0]
             unconfirmed = stage_gate.confirmation_refused(ctx.workspace, ctx.loaded, state, cast)
             return {"triage_unconfirmed": True} if unconfirmed else {}
+        if command == "implement":
+            cast = _cast_section(ctx)[0]
+            skip = stage_gate.approval_skip(ctx.workspace, state, cast) if cast is not None else None
+            return {"review_owed": True} if skip is not None and skip.state == stage_gate.OWED else {}
         if command != "design delegate":
             return {}
         digest = approval_mod.read_plan(ctx.workspace)[1]
-        return {"delegation": {"offer": False, "failed": approval_mod.failed_conditions(state, digest)}}
+        failed = approval_mod.failed_conditions(state, digest)
+        return {"delegation": {"offer": False, "failed": failed}, **_skip_view(ctx)}
     view = report(ctx)
     design = stage_gate.design_view(ctx.workspace, state, level=ctx.loaded.gate_level())
     accepted: List[str] = []
@@ -473,12 +500,16 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
             if isinstance(f, dict) and f.get("triage") == "accepted"
         ]
     view["design_review"] = dict(view["design_review"], accepted=accepted)
+    cast = _cast_section(ctx)[0]
+    if cast is not None and casting.recorded_skip(cast) is not None and stage_gate.implement_recorded(state):
+        view["plan_fixed"] = True
     view["whole_change_owed"] = (
         bool(stage_gate.code_report(ctx.workspace).get("snapshot"))
         and command in ("review", "triage")
         and stage_gate.whole_change_owed(ctx.workspace, ctx.loaded)
     )
-    view["delegation"] = {"offer": stage_gate.delegation_open(ctx.loaded, state, design.digest)}
+    needed = (view["design_review"]["skip"] or {}).get("state", stage_gate.OWED)
+    view["delegation"] = {"offer": stage_gate.delegation_open(ctx.loaded, state, design.digest, needed)}
     view["written"] = command == "design approve" and stage_gate.written(ctx.workspace, state)
     if view["written"] and stage_gate.fix_due(ctx.workspace, ctx.loaded, state):
         view["fix_due"] = True
@@ -543,12 +574,16 @@ def render(data: Dict[str, Any]) -> List[str]:
         )
     )
     d = data["design_review"]
-    line = "design review: round %d of %d" % (d["iteration"], d["max_iterations"])
-    if d["final_pass"] and d["final_pass"] != "none":
-        line += ", final pass: %s" % d["final_pass"]
-    if d["unsettled"]:
-        line += "; to triage: %s" % ", ".join(d["unsettled"])
-    lines.append(line)
+    skip = stage_gate.DesignSkip(**d["skip"]) if d.get("skip") else None
+    if skip is not None and skip.line:
+        lines.append(plain(skip.line))
+    if skip is None or skip.state == stage_gate.OWED:
+        line = "design review: round %d of %d" % (d["iteration"], d["max_iterations"])
+        if d["final_pass"] and d["final_pass"] != "none":
+            line += ", final pass: %s" % d["final_pass"]
+        if d["unsettled"]:
+            line += "; to triage: %s" % ", ".join(d["unsettled"])
+        lines.append(line)
     lines.append(_coverage_line("design review", data["coverage"]["design"]))
     a = data["approval"]
     line = "plan approval: %s" % a["state"]

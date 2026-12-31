@@ -268,8 +268,8 @@ class TestExpansion(unittest.TestCase):
                 loaded = config_mod.LoadedConfig(data, None, None, True)
                 self.assertIs(loaded.whole_change_recheck(), expected)
 
-    def test_quality_design_auto(self):
-        self.assertEqual(presets.expand("quality", BOTH).values["review"]["design"]["enabled"], "auto")
+    def test_quality_design_review_on(self):
+        self.assertIs(presets.expand("quality", BOTH).values["review"]["design"]["enabled"], True)
 
     def test_fast_design_review_off(self):
         self.assertIs(presets.expand("fast", BOTH).values["review"]["design"]["enabled"], False)

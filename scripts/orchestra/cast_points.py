@@ -24,8 +24,6 @@ human gates and by ``status``, and never a refusal.
 from __future__ import annotations
 
 import copy
-import hashlib
-import json
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from . import acceptance as acceptance_mod
@@ -128,18 +126,21 @@ def _update(ctx: Context, cast: Dict[str, Any], change: Callable[[Dict[str, Any]
 
 
 def propose(ctx: Context, cast: Dict[str, Any]) -> Dict[str, Any]:
-    """The cast ``start`` writes: the default one with its ceiling, its estimate and its cuts."""
+    """The cast ``start`` writes: the default one with its ceiling, its estimate and its cuts.
+
+    ``review.design.enabled: false`` is recorded here, once (``design_skip``): a setting changed
+    later is for the next workflow.
+    """
     if not cast_mod.has_bench(cast):
         return cast
     proposed = copy.deepcopy(cast)
+    skip = ctx.loaded.design_skip()
+    if skip is not None:
+        proposed[casting.DESIGN_SKIP] = skip
     usd, source = ctx.loaded.issue_budget()
     casting.set_ceiling(proposed, usd, source)
     casting.fit(proposed, 1, _Known(ctx.workspace, store_of(ctx)).medians)
     return proposed
-
-
-def _sha(*parts: str) -> str:
-    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = False) -> Dict[str, Any]:
@@ -150,7 +151,11 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
     passes through). A point already applied to the same input is left as it
     is, and nobody is asked again. ``stale`` marks a ``post`` applied by
     ``design approve`` to a plan ``design`` did not write: the rules are
-    asked, and nothing else is.
+    asked, and nothing else is. A ``risk: high`` the judge answered earlier
+    stays until it answers again: a run that failed, or was not made, lowers
+    nothing. Under a recorded ``review.design.enabled: false`` the judge is
+    asked afresh once ``design`` writes a plan, even when it is the very plan
+    the rules were applied to.
     """
     if not cast_mod.has_bench(cast):
         return cast
@@ -160,11 +165,15 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
     decisions = questions_mod.decisions_text(state)
     if point == casting.PRE:
         text, plan_sha = "%s\n%s" % (request, decisions), ""
-        inputs = _sha(request, decisions)
+        inputs = casting.pre_inputs(request, decisions)
     else:
         text, plan_sha = approval_mod.read_plan(workspace)
-        inputs = _sha(request, decisions, plan_sha)
-    if casting.point_of(cast, point).get("inputs_sha256") == inputs:
+        inputs = casting.post_inputs(request, decisions, plan_sha)
+    recorded = casting.point_of(cast, point)
+    unjudged = (
+        not stale and recorded.get("status") == casting.STALE and casting.recorded_skip(cast) is not None
+    )
+    if recorded.get("inputs_sha256") == inputs and not unjudged:
         return cast
     ran = stages_run(state)
     rules = casting.rules_at(point, ctx.loaded.casting_patterns(), text=text)
@@ -179,6 +188,7 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
 
     def change(changed: Dict[str, Any]) -> None:
         casting.restore(changed, ran)
+        casting.undo_raises(changed)
         dropped = casting.drop_rule_seats(changed, ran, point)
         added = casting.compose(changed, rules, ran)
         ignored: List[str] = []
@@ -187,7 +197,7 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
             added.extend(judged)
             ignored.extend([*answer.ignored, *unseated])
         entry: Dict[str, Any] = {
-            "status": "stale" if stale else verdict.status if verdict is not None else cast_judge.OK,
+            "status": casting.STALE if stale else verdict.status if verdict is not None else cast_judge.OK,
             "inputs_sha256": inputs,
             "risk": answer.risk if answer is not None else None,
             "rules": [dict(found) for found in rules.matched],
@@ -197,8 +207,15 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
         if point == casting.POST:
             risky = [part["unit"] for part in answer.risky_parts] if answer is not None else []
             entry.update(plan_sha256=plan_sha or None, risky_units=risky)
+            if not casting.plan_paths(text):
+                entry[casting.NO_FILES] = True
+            if casting.units_unreadable(text):
+                entry[casting.UNITS_UNREADABLE] = True
         if verdict is not None and verdict.error:
             entry["error"] = verdict.error
+        # Only an answer lowers it: not a hand edit, and not a judge that failed or was not run.
+        if answer is None and casting.point_of(changed, point).get("risk") == "high":
+            entry["risk"] = "high"
         # Recorded first: the host's choices are made under this point's matches, not the last one's.
         changed["judge_points"] = dict(changed.get("judge_points") or {}, **{point: entry})
         casting.apply_host(changed, ran)
@@ -206,6 +223,7 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
         entry["added"] = [
             label for label in added if casting.seat_of(changed, *label.split(":", 1)) is not None
         ]
+        casting.raise_seats(changed)
         casting.fit(changed, units, known.medians, ran)
         _set_gaps(changed, "design_review", _design_gaps(ctx, changed, state, approving=False))
         _set_gaps(changed, "review", _bench_gaps(changed, "review", _design_match(changed)))
@@ -215,13 +233,19 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
 
 def approve_point(ctx: Context, cast: Dict[str, Any]) -> Dict[str, Any]:
     """The cast ``design approve`` leaves: ``post`` again on a plan it was not applied to, and the
-    design review's gaps, now that no round will follow."""
+    design review's gaps, now that no round will follow.
+
+    No gap is written where the approval is refused for the round it lacks: that round will follow.
+    """
     if not cast_mod.has_bench(cast):
         return cast
     _, plan_sha = approval_mod.read_plan(ctx.workspace)
     if casting.point_of(cast, casting.POST).get("plan_sha256") != (plan_sha or None):
         cast = apply_point(ctx, cast, casting.POST, stale=True)
     state = ctx.workspace.read_state()
+    skip = stage_gate.approval_skip(ctx.workspace, state, cast)
+    if skip is not None and skip.state != stage_gate.SKIPPED:
+        return cast
 
     def change(changed: Dict[str, Any]) -> None:
         _set_gaps(changed, "design_review", _design_gaps(ctx, changed, state, approving=True))
@@ -238,18 +262,36 @@ def host_change(
     Nothing is stored: the caller records the change first.
     """
     state = ctx.workspace.read_state()
-    ran = stages_run(state)
     changed = copy.deepcopy(cast)
-    casting.restore(changed, ran)
-    choose(changed)
-    casting.apply_host(changed, ran)
-    known = _Known(ctx.workspace, store_of(ctx))
-    casting.fit(changed, _units(ctx.workspace), known.medians, ran)
-    if stage == "design_review":
+    _refit(ctx, changed, state, choose)
+    if stage == casting.DESIGN_REVIEW:
         _set_gaps(changed, stage, _design_gaps(ctx, changed, state, approving=False))
     elif stage == "review":
         _set_gaps(changed, stage, _bench_gaps(changed, stage, _design_match(changed)))
     return changed
+
+
+def _refit(
+    ctx: Context, changed: Dict[str, Any], state: Dict[str, Any], choose: Callable[[Dict[str, Any]], None]
+) -> None:
+    """Make ``choose``'s change to ``changed``, and price and cut it afresh as at a point."""
+    ran = stages_run(state)
+    casting.restore(changed, ran)
+    casting.undo_raises(changed)
+    choose(changed)
+    casting.apply_host(changed, ran)
+    casting.raise_seats(changed)
+    known = _Known(ctx.workspace, store_of(ctx))
+    casting.fit(changed, _units(ctx.workspace), known.medians, ran)
+
+
+def ask_design_review(ctx: Context, cast: Dict[str, Any]) -> Dict[str, Any]:
+    """The cast ``design review`` runs from: a recorded skip is over, and the stage counts in the estimate."""
+    skip = casting.recorded_skip(cast)
+    if skip is None or skip.get("asked"):
+        return cast
+    state = ctx.workspace.read_state()
+    return _update(ctx, cast, lambda changed: _refit(ctx, changed, state, casting.ask_round))
 
 
 def high_risk(ctx: Context, cast: Dict[str, Any], paths: Sequence[str]) -> List[str]:
@@ -261,7 +303,12 @@ def high_risk(ctx: Context, cast: Dict[str, Any], paths: Sequence[str]) -> List[
 
 
 def add_required(ctx: Context, cast: Dict[str, Any], risky: Sequence[str]) -> Dict[str, Any]:
-    """The cast with the security seat the round's ``risky`` paths need. Adds only: nothing is cut."""
+    """The cast with the security seat the round's ``risky`` paths need, raised to opus.
+
+    The first such path is recorded in ``judge_points["diff"]`` and stays for
+    the task: a later plan does not take back what a real diff showed.
+    Nothing is cut.
+    """
     if not cast_mod.has_bench(cast) or not risky:
         return cast
     known = _Known(ctx.workspace, store_of(ctx))
@@ -270,7 +317,14 @@ def add_required(ctx: Context, cast: Dict[str, Any], risky: Sequence[str]) -> Di
     rules = casting.Rules((casting.Add("review", casting.SECURITY_SEAT, casting.HIGH_RISK, True),), ())
 
     def change(changed: Dict[str, Any]) -> None:
-        if casting.compose(changed, rules, ()):
+        before = copy.deepcopy(changed["stages"])
+        if not casting.rule_matches(changed, casting.DIFF, casting.HIGH_RISK):
+            matched = {"rules": [{"id": casting.HIGH_RISK, "match": risky[0]}]}
+            changed["judge_points"] = dict(changed.get("judge_points") or {}, **{casting.DIFF: matched})
+        casting.compose(changed, rules, ())
+        casting.undo_raises(changed)
+        casting.raise_seats(changed)
+        if changed["stages"] != before:
             casting.price(changed, units, known.medians)
             casting.verdict(changed, units, known.medians, ran)
         _set_gaps(changed, "review", _bench_gaps(changed, "review", risky[0]))
@@ -374,7 +428,7 @@ def _design_gaps(
         return []
     reviewed = [event for event in _rounds(state, "design_review") if _reviewed_ok(event)]
     plan_text, _ = approval_mod.read_plan(ctx.workspace)
-    current = high_risk(ctx, cast, casting.plan_paths(plan_text))
+    current = high_risk(ctx, cast, casting.planned_paths(plan_text))
     if current:
         covered = {str(path) for event in reviewed for path in event.get("high_risk") or []}
         match = next((path for path in current if path not in covered), None)

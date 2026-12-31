@@ -71,10 +71,12 @@ from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import (
+    casting,
     fix_states,
     handoffs,
     home_state,
     host,
+    next_steps,
     pipeline,
     review_tests,
     round_state,
@@ -144,6 +146,8 @@ class Refusal(NamedTuple):
 
     exit: int
     message: str
+    #: Whether another command is the next step now, which ``next.json`` must say although nothing ran.
+    moved: bool = False
 
 
 def request_path(workspace: ws.Workspace) -> str:
@@ -395,15 +399,23 @@ def _design(
     level: str,
     cast: Optional[Mapping[str, Any]] = None,
 ) -> _Design:
-    """``level`` is the ``gates.level`` in force, which the approval's state depends on; ``cast``, given
-    by a caller that asks whether the approval still covers it, matters under level A."""
+    """``level`` is the ``gates.level`` in force, which the approval's state depends on; ``cast`` is given
+    by a caller that asks whether the approval still covers it."""
     data = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
     if not isinstance(data, dict):
         data = {}
     plan_text, digest = approval_mod.read_plan(workspace)
     of_current = approval_mod.findings_of_current_plan(workspace, plan_text, state) if plan_text else None
     shown = _shown_under(level, cast)
-    info = approval_mod.current(workspace, True, asking=True, state=state, level=level, cast_shown=shown)
+    info = approval_mod.current(
+        workspace,
+        True,
+        asking=True,
+        state=state,
+        level=level,
+        cast_shown=shown,
+        review_owed=cast is not None and review_first(workspace, state, cast) is not None,
+    )
     return _Design(data, plan_text, digest, of_current, info)
 
 
@@ -662,11 +674,129 @@ def approval_round(workspace: ws.Workspace, data: Dict[str, Any]) -> ApprovalRou
     return ApprovalRound(round_id, False, latest == round_id)
 
 
+# --------------------------------------------------------------------------- the design review skipped
+
+#: The states of :func:`design_review_skip`.
+SKIPPED = next_steps.SKIPPED
+PENDING = next_steps.PENDING
+OWED = next_steps.OWED
+
+#: The reason of a review owed with no ``review.design.enabled: false`` recorded.
+REQUIRED = "required"
+
+
+class DesignSkip(NamedTuple):
+    """Whether this plan needs a design review, and why."""
+
+    state: str
+    #: What follows "design review: " on a screen.
+    reason: str
+
+    @property
+    def line(self) -> str:
+        """The line a screen shows; "" when the setting has no part in it."""
+        return "" if self.reason == REQUIRED else "design review: %s" % self.reason
+
+
+def skipped(skip: Mapping[str, Any]) -> DesignSkip:
+    """The state of a design review the recorded setting ``skip`` skipped."""
+    return DesignSkip(SKIPPED, "skipped by %s" % casting.skip_setting(skip))
+
+
+def design_review_skip(
+    workspace: ws.Workspace,
+    state: Dict[str, Any],
+    cast: Mapping[str, Any],
+    plan_sha256: Optional[str] = None,
+) -> DesignSkip:
+    """Whether ``review.design.enabled: false`` skips the design review of the plan (``plan_sha256``, else
+    the one on disk): the one answer every screen and gate reads.
+
+    :data:`OWED`: the review must run. :data:`PENDING`: the casting points have not judged this request
+    and this plan yet; ``design approve`` applies the plan's again before it asks. :data:`SKIPPED`: no
+    review is needed, and only a human approves the plan.
+    """
+    skip = casting.recorded_skip(cast)
+    if skip is None:
+        return DesignSkip(OWED, REQUIRED)
+    setting = casting.skip_setting(skip)
+
+    def owed(why: str) -> DesignSkip:
+        return DesignSkip(OWED, "required although %s: %s" % (setting, why))
+
+    # The danger first: ``design review`` marks every round it runs as asked for.
+    why = casting.danger(cast, casting.DESIGN_REVIEW)
+    if why is not None:
+        return owed("the change is dangerous, %s" % why)
+    if casting.round_asked(cast):
+        return owed("it was asked for")
+    pre, post = casting.point_of(cast, casting.PRE), casting.point_of(cast, casting.POST)
+    judged = casting.pre_inputs(ws.read_text(request_path(workspace)), questions_mod.decisions_text(state))
+    if pre and pre.get("inputs_sha256") != judged:
+        return owed("the request or its answers changed after they were judged")
+    if plan_sha256 is None:
+        plan_sha256 = approval_mod.read_plan(workspace)[1]
+    if not pre or not post or post.get("plan_sha256") != (plan_sha256 or None):
+        return DesignSkip(PENDING, "not required by %s unless the change turns out dangerous" % setting)
+    unclear = casting.untold(cast)
+    return skipped(skip) if unclear is None else owed(unclear)
+
+
+def approval_skip(
+    workspace: ws.Workspace,
+    state: Dict[str, Any],
+    cast: Mapping[str, Any],
+    plan_sha256: Optional[str] = None,
+) -> Optional[DesignSkip]:
+    """:func:`design_review_skip` where an approval rests on it: the setting is recorded and no design
+    round exists. None otherwise: the round answers, or its lack refuses."""
+    data = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
+    rounds = approval_mod.design_round(workspace) or (isinstance(data, dict) and data.get("snapshot"))
+    if casting.recorded_skip(cast) is None or rounds:
+        return None
+    return design_review_skip(workspace, state, cast, plan_sha256)
+
+
+def review_first(
+    workspace: ws.Workspace, state: Dict[str, Any], cast: Mapping[str, Any]
+) -> Optional[DesignSkip]:
+    """Why the recorded approval, given because the design review was skipped, no longer holds: the plan
+    needs that review after all, whatever the cause. None while it holds.
+
+    Only before code is recorded: after it the plan is no longer revised, and the approval is judged as
+    any other is.
+    """
+    if approval_mod.review_skipped(state) is None or implement_recorded(state):
+        return None
+    skip = approval_skip(workspace, state, cast)
+    return skip if skip is not None and skip.state == OWED else None
+
+
+def design_reviewed(state: Mapping[str, Any]) -> bool:
+    """Whether a design round of this workflow ever came back with a review."""
+    return any(
+        isinstance(run, dict) and run.get("status") in ("ok", "partial")
+        for event in state.get("events") or []
+        if isinstance(event, dict) and event.get("stage") == pipeline.CAST_EVENTS[casting.DESIGN_REVIEW]
+        for run in event.get("reviewers") or []
+    )
+
+
 # --------------------------------------------------------------------------- the rows
 
 
-def _questions_ask(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]) -> Optional[Refusal]:
-    info = approval_mod.current(workspace, True, asking=True, state=state, level=loaded.gate_level())
+def _approval_of(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], cast: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """The approval's state for a stage that leaves level A's cast to :func:`cast_refusal`."""
+    owed, level = review_first(workspace, state, cast) is not None, loaded.gate_level()
+    return approval_mod.current(workspace, True, asking=True, state=state, level=level, review_owed=owed)
+
+
+def _questions_ask(
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], cast: Mapping[str, Any]
+) -> Optional[Refusal]:
+    info = _approval_of(workspace, loaded, state, cast)
     if info["state"] == "approved":
         return Refusal(EXIT_REFUSED, "the plan is approved: no more questions are asked for it")
     rounds = questions_mod.architect_rounds(questions_mod.read(state))
@@ -761,9 +891,12 @@ def _design_approve(
     loaded: LoadedConfig,
     state: Dict[str, Any],
     store: home_state.Store,
+    cast: Mapping[str, Any],
     args: Mapping[str, Any],
     env: Optional[Mapping[str, str]],
 ) -> Optional[Refusal]:
+    """With no design round at all and ``review.design.enabled: false`` recorded, whether one is needed is
+    left to the handler: it judges an edited plan again first (``cast_points.approve_point``)."""
     refusal = human_gate_refusal(store, args.get("note"), env, asking=workspace)
     if refusal:
         return refusal
@@ -771,13 +904,15 @@ def _design_approve(
     if not design.plan_text:
         return Refusal(EXIT_REFUSED, "no plan to approve: run `design` first")
     bound = approval_round(workspace, design.data)
-    if not bound.reported:
+    skip = approval_skip(workspace, state, cast)
+    if not bound.reported or skip is not None:
         if design_round_running(workspace, store):
             return Refusal(
                 EXIT_REFUSED,
                 "not recording an approval: the latest design round has no report yet -- it is still "
                 "running. Wait for it, present its findings, and ask again.",
             )
+    if not bound.reported:
         return Refusal(
             EXIT_REFUSED,
             "not recording an approval: the latest design round has no report yet -- it did not finish. "
@@ -793,7 +928,7 @@ def _design_approve(
     # the last permitted round, and code written under it must not leave them no way to say it again.
     # ``design`` was read without the cast, so any other change since is what its state says.
     again = loaded.gate_level() == approval_mod.CAST_LEVEL and design.approval.get("state") == "approved"
-    if not reviewed and not again and final.get("state") != "done":
+    if skip is None and not reviewed and not again and final.get("state") != "done":
         return Refusal(
             EXIT_REFUSED,
             "no finished, complete design round reviewed this plan: run `design review` (or, after the "
@@ -808,11 +943,15 @@ def _design_approve(
     return _questions_refusal(state, "not recording an approval")
 
 
-def delegation_open(loaded: LoadedConfig, state: Mapping[str, Any], plan_sha256: str) -> bool:
+def delegation_open(
+    loaded: LoadedConfig, state: Mapping[str, Any], plan_sha256: str, review: str = OWED
+) -> bool:
     """Whether ``design delegate`` may still approve this plan, for the proposal: at the level that
-    delegates, with no approver started on the plan and no code written."""
+    delegates, with no approver started on the plan and no code written. Never a plan whose design
+    review is skipped, or may be (``review``, a :class:`DesignSkip` state): a human approves that one."""
     return (
         loaded.gate_level() == approval_mod.DELEGATING_LEVEL
+        and review == OWED
         and bool(plan_sha256)
         and not approval_mod.attempt_of(state, plan_sha256).get("launched")
         and not implement_recorded(state)
@@ -820,9 +959,11 @@ def delegation_open(loaded: LoadedConfig, state: Mapping[str, Any], plan_sha256:
 
 
 def _design_delegate(
-    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any]
+    workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], cast: Mapping[str, Any]
 ) -> Optional[Refusal]:
     """What must be done, or is done, before the bar is asked; what the bar itself decides is exit 5.
+
+    A plan whose design review is skipped, or may be, goes on to the bar, which leaves it to the human.
 
     Over an implementer's run or its re-check the handler answers, with exit
     5: the human alone approves a plan code was written under, and a refusal
@@ -837,7 +978,7 @@ def _design_delegate(
             "gates.level is %s: only level %s delegates a design approval; ask the human and run "
             "`design approve`" % (level, approval_mod.DELEGATING_LEVEL),
         )
-    design = _design(workspace, state, level=level)
+    design = _design(workspace, state, level=level, cast=cast)
     if not design.plan_text:
         return Refusal(EXIT_REFUSED, "no plan to approve: run `design` first")
     recheck = stop_kinds.read_recheck(state)
@@ -849,7 +990,9 @@ def _design_delegate(
         return None
     if not approval_round(workspace, design.data).reported:
         return Refusal(EXIT_REFUSED, "the latest design round has no report yet: run `design review`")
-    if not (design.of_current_plan is True and _round_reviewed(design.data)):
+    skip = approval_skip(workspace, state, cast)
+    unowed = skip is not None and skip.state != OWED
+    if not unowed and not (design.of_current_plan is True and _round_reviewed(design.data)):
         if design_final_pass(workspace, loaded, state, design).get("state") != "done":
             return Refusal(
                 EXIT_REFUSED,
@@ -983,10 +1126,19 @@ def _approved_refusal(
 ) -> Optional[Refusal]:
     """Exit 5 unless the approval covers this plan, this design round, these answers and, under level A,
     this cast."""
-    info = approval_mod.current(workspace, True, asking=True, state=state, level=loaded.gate_level())
+    info = _approval_of(workspace, loaded, state, cast)
     if info["state"] == "approved":
         return cast_refusal(loaded, state, cast, what)
     reason = info.get("stale_reason")
+    if reason == approval_mod.REVIEW_OWED:
+        owed = review_first(workspace, state, cast)
+        return Refusal(
+            approval_mod.EXIT_APPROVAL_REQUIRED,
+            "%s: the plan was approved without a design review, and it needs one now (%s): the review is "
+            "%s. Run `design review`, present its findings, and ask the human again"
+            % (what, reason, plain(owed.reason) if owed is not None else OWED),
+            moved=True,
+        )
     shown = "%s, %s" % (info["state"], reason) if reason else str(info["state"])
     return Refusal(
         approval_mod.EXIT_APPROVAL_REQUIRED,
@@ -1584,15 +1736,15 @@ def evaluate(
     if refusal:
         return refusal
     if stage == "questions_ask":
-        return _questions_ask(workspace, loaded, state)
+        return _questions_ask(workspace, loaded, state, cast)
     if stage == "design":
         return _design_run(workspace, loaded, state)
     if stage == "design_review":
         return _design_review(workspace, loaded, state, store)
     if stage == "design_delegate":
-        return _design_delegate(workspace, loaded, state)
+        return _design_delegate(workspace, loaded, state, cast)
     if stage == "design_approve":
-        return _design_approve(workspace, loaded, state, store, args, env)
+        return _design_approve(workspace, loaded, state, store, cast, args, env)
     if stage == "triage_design":
         return _triage_design(workspace, args)
     if stage == "test":

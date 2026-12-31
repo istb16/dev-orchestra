@@ -89,6 +89,24 @@ class TestTheTable(unittest.TestCase):
         for command in ("implement", "test", "review"):
             self.assertEqual(propose(view(), issued(command, 5)), [entry("design approve", gate=True)])
 
+    def test_a_review_owed_comes_before_the_approval(self):
+        self.assertEqual(propose({"review_owed": True}, issued("implement", 5)), [entry("design review")])
+        for state, expected in (("owed", [entry("design review")]), ("skipped", [])):
+            skip = {"skip": {"state": state, "reason": "why"}}
+            self.assertEqual(propose({"design_review": skip}, issued("cast set", 0)), expected, state)
+
+    def test_a_plan_that_is_fixed_is_not_designed_again(self):
+        gate = [entry("design approve", gate=True)]
+        owed = {"skip": {"state": "owed", "reason": "why"}}
+        for command in ("design review", "triage --design"):
+            for ids in ([], ["F2"]):
+                found = view(plan_fixed=True, design_review={"accepted": ids, **owed})
+                self.assertEqual(propose(found, issued(command, 0)), gate)
+        found = view(plan_fixed=True, design_review=owed)
+        self.assertEqual(propose(found, issued("questions answer", 0)), [entry("design review")])
+        found = view(plan_fixed=True, design_review={"skip": {"state": "skipped", "reason": "why"}})
+        self.assertEqual(names(propose(found, issued("questions answer", 0))), ["design approve"])
+
     def test_implement(self):
         self.assertEqual(propose(view(), issued("implement", 0)), [entry("test")])
         self.assertEqual(propose(view(), issued("implement", 7)), [entry("implement", **{"continue": True})])

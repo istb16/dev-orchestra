@@ -593,3 +593,9 @@ tests/test_review_pre_existing.py::TestCli::test_show_accepted_leaves_pre_existi
 tests/test_review_pre_existing.py::TestCli::test_legacy_report_shows_and_triages	a	any	tests/test_review_pipeline2.py::TestPreExistingThroughTheCommands::test_a_report_without_pre_existing_notes_is_triaged_as_before
 tests/test_review_pre_existing.py::TestConsolidateCli::test_consolidate_json	a	any	tests/test_review_pipeline2.py::TestPreExistingThroughTheCommands::test_a_round_sets_the_mild_pre_existing_notes_apart
 tests/test_review_pre_existing.py::TestConsolidateCli::test_configured_blocking_reaches_consolidate	a	any	tests/test_review_pipeline2.py::TestPreExistingThroughTheCommands::test_the_configured_blocking_severities_reach_the_round
+#
+# What a design review that is on or off (#470) replaced.
+tests/test_config.py::TestDefaults::test_the_design_review_is_auto_by_default	m	-	tests/test_config.py::TestDefaults::test_the_design_review_is_on_by_default
+tests/test_config.py::TestDefaults::test_the_design_review_mode_keeps_the_old_truth_test	m	-	tests/test_config.py::TestDefaults::test_the_design_review_mode_is_on_or_off
+tests/test_presets.py::TestExpansion::test_quality_design_auto	m	-	tests/test_presets.py::TestExpansion::test_quality_design_review_on
+tests/test_project_gates.py::TestLoosened::test_design_review_turned_on_from_auto_is_not_reported	m	-	tests/test_project_gates.py::TestLoosened::test_design_review_left_on_is_not_reported

@@ -13,7 +13,9 @@ reads as empty):
 
 * ``questions.open``: the ids of the open questions;
 * ``design_review.final_pass``, ``.unsettled``, ``.accepted`` (the accepted
-  design findings still open; added to the view by T3 PR 1, part B);
+  design findings still open; added to the view by T3 PR 1, part B), and
+  ``.skip`` (``state``, ``reason``): ``stage_gate.design_review_skip``. While no
+  review is owed the ``design approve`` entry carries the reason (``skipped``);
 * ``code_review.final_pass``, ``.unsettled``, ``.accepted``;
 * ``delegation.offer``: whether ``design delegate`` may still approve the plan
   (``stage_gate.delegation_open``), and ``.failed``: after its exit 5, the
@@ -38,6 +40,11 @@ reads as empty):
 * ``triage_unconfirmed``: whether ``gates.level: A`` wants the human's yes to the
   triage before the ``fix`` (``stage_gate.triage_unconfirmed``); after a ``fix``
   that exited 5, whether that is why. Absent under any other level;
+* ``review_owed``: after an ``implement`` that exited 5, whether the plan needs a design review it
+  never had (``stage_gate.approval_skip``), which comes before the human's approval;
+* ``plan_fixed``: whether code was written in a workflow whose settings skip the design review:
+  ``design`` refuses then, so what stands in its place is the review owed, or the human's approval.
+  Absent when not;
 * ``project_task``: whether the workflow is the own one of a Project's task
   (``project_store.own_task``), which ``task accept`` ends instead of ``accept``.
 
@@ -57,6 +64,12 @@ EXIT_NOT_APPROVED = 5
 EXIT_QUESTIONS = 6
 EXIT_CONFLICTS = 7
 EXIT_SCOPE_STOP = 10
+
+#: The states of ``design_review.skip`` (``stage_gate.design_review_skip``, which takes them from here:
+#: this module imports none of the package).
+SKIPPED = "skipped"
+PENDING = "pending"
+OWED = "owed"
 
 #: The ``questions *`` commands, as one row.
 QUESTIONS = ("questions ask", "questions record", "questions answer")
@@ -103,7 +116,11 @@ def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[
     exit 1 and a budget's exit 3. A refusal (exit 2) proposes the refused
     command again, as it was given: it ran nothing, and it is the step the
     pipeline was on. The plan's table has no row for exit 2; only a stage
-    worker refused in ``_checked`` writes ``next.json`` at it.
+    worker refused in ``_checked`` writes ``next.json`` at it, and a ``design
+    approve`` refused because the design review is owed
+    (``interventions.note_step_moved``), whose next step is that review. An
+    ``implement`` its gate refused for the same reason, with exit 5, writes
+    it the same way.
     """
     command = str(issued_by.get("command") or "")
     code = issued_by.get("exit")
@@ -114,7 +131,9 @@ def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[
     if code == EXIT_NOT_APPROVED:
         if command == "fix" and view.get("triage_unconfirmed"):
             return [_fix(view)]
-        gate = entry("design approve", gate=True)
+        if view.get("review_owed"):
+            return [entry("design review")]
+        gate = _human_approval(view)
         failed = _section(view, "delegation").get("failed")
         if isinstance(failed, list) and failed:
             # Beside the arguments, not among them: ``matches`` compares those.
@@ -123,6 +142,8 @@ def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[
     if code == EXIT_FAILED:
         return []
     if code == EXIT_REFUSED:
+        if command == "design approve" and _skip(view).get("state") == OWED:
+            return [entry("design review")]
         args = issued_by.get("args")
         return [entry(command, **(dict(args) if isinstance(args, Mapping) else {}))] if command else []
     if code == EXIT_QUESTIONS and command in QUESTIONS:
@@ -156,11 +177,26 @@ def _fix(view: Mapping[str, Any]) -> Dict[str, Any]:
     return entry("triage --confirm", gate=True) if view.get("triage_unconfirmed") else entry("fix")
 
 
+def _skip(view: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``design_review.skip``: whether the plan needs its design review (``stage_gate.DesignSkip``)."""
+    return _section(_section(view, "design_review"), "skip")
+
+
+def _human_approval(view: Mapping[str, Any]) -> Dict[str, Any]:
+    """The human's gate on the plan, with why no design review came before it when none is owed."""
+    gate = entry("design approve", gate=True)
+    skip = _skip(view)
+    if skip.get("state") in (SKIPPED, PENDING):
+        # Beside the arguments, as ``failed`` is.
+        gate["skipped"] = "design review: %s" % skip.get("reason")
+    return gate
+
+
 def _approval(view: Mapping[str, Any]) -> Dict[str, Any]:
     """What approves the plan: ``design delegate`` while an approver may still be asked, else the human."""
     if _section(view, "delegation").get("offer"):
         return entry("design delegate")
-    return entry("design approve", gate=True)
+    return _human_approval(view)
 
 
 def _after_range(found: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -186,8 +222,12 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
     if command == "start":
         return [entry("questions ask"), entry("questions record"), entry("design")]
     if command in QUESTIONS:
+        if view.get("plan_fixed"):  # an answer changed under the code: no plan follows from it
+            return [entry("design review") if _skip(view).get("state") == OWED else _human_approval(view)]
         return [entry("design")]
     if command == "design":
+        if _skip(view).get("state") in (SKIPPED, PENDING):
+            return [_human_approval(view), entry("design review"), entry("design")]
         found = [entry("design review")]
         if design.get("final_pass") == "done":
             found.append(_approval(view))
@@ -196,9 +236,13 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
         unsettled = _ids(design, "unsettled")
         if unsettled:
             return [entry("triage --design", ids=unsettled)]
+        if view.get("plan_fixed"):  # accepted findings included: approving over them is the human's call
+            return [_human_approval(view)]
         if _ids(design, "accepted"):
             return [entry("design")]
         return [_approval(view), entry("design")]
+    if command == "cast set":  # asked only where it moved the step: it asked for the review
+        return [entry("design review")] if _skip(view).get("state") == OWED else []
     if command == "design delegate":
         return [entry("implement")]
     if command == "design approve":

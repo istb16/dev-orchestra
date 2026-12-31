@@ -60,6 +60,20 @@ The "Default cast" column is the fixed `source: default` cast that the base pipe
 | Acceptance | human (every level) | none | none |
 | Release sweep *(new)* | panel over a range | all, including `cross-change` | 2 vendors × correctness, callers, cross-change, security, docs |
 
+**`review.design.enabled: false` skips the design review** (the `fast` preset sets it). `start` records the setting and its file in `cast.json` (`design_skip`), so a later edit is for the next workflow. A value of `true` records nothing, and the review always runs; `auto` and null read as `true`. One function gives the state every screen and gate uses:
+
+| State | When | What follows |
+| --- | --- | --- |
+| `owed` | the change is dangerous (3.2), the plan names no file or its `## Units` block cannot be read, the request or its answers changed since they were judged, or someone asked for the review | `design approve` exits 2 without a round, and `next` proposes `design review` |
+| `pending` | the request or this plan is not judged yet | `design approve` applies the rules to the plan first |
+| `skipped` | none of these | a human approves the plan, at every level (6.1) |
+
+- **Asking for it.** Running `design review`, or adding a seat with `cast set --stage design_review --add`, ends the skip for the workflow: rounds, triage and approval are then as with `true`. `next` then proposes `design review` in place of the approval or `implement`.
+- **An approval that rested on the skip.** Until code is written it is stale (`review-owed`) as soon as the review is owed, for any cause in the table. `implement` then exits 5 and, unlike any other refusal of its gate, writes `next.json`: the next step is `design review`.
+- **After code is written.** Once `implement` has run, `design` no longer revises the plan. `cast set` refuses a new `design_review` seat, but `design review` still runs with the seats it has: a changed answer can make the review owed, and the human needs it before approving again. Where `next` would propose `design`, it proposes `design review` while that is owed, then `design approve`, accepted findings or not.
+- **Cost.** While the review is skipped its seats stay in the cast and the estimate leaves them out. When the cast shows that it is owed (a danger, a plan that cannot be told, a review asked for), the cast is priced and cut again with it. A request or answers changed since they were judged are not in the cast: the estimate still leaves the review out until `design` judges them again or `design review` starts, which prices and cuts the cast before any seat runs.
+- **After it.** A path that only the real diff shows to be dangerous brings no design review back: the code review gets its security seat (3.2), and `accept` names the skip and the path, unless a design round reviewed the plan after all.
+
 ### 2.3 What each role may read, write and run (lesson 3)
 
 | Role | Reads | Writes | Runs | How it is enforced |
@@ -87,7 +101,7 @@ Per stage it lists:
 - `est_cost`, and `est_basis`: whether it comes from past runs or from the built-in table.
 
 At the top it has:
-- `judge_points`: the `pre` and `post` records (3.2);
+- `judge_points`: the `pre` and `post` records (3.2), and `diff`, the first high-risk path a review round's real diff held;
 - `ceiling`, `est_total`, the `cuts[]` made to fit the ceiling, and `status` (`ok | infeasible`, 3.3);
 - `mandatory_est`: what an infeasible cast costs after every cut; `infeasible_ack`: the host's word to go on with it; `over_ceiling`: when spending passed the ceiling (3.3);
 - `bench`: the casting judge's seat, the approver's (6.1) and every seat that may still be added, resolved at `start`, so that no later change brings in a new vendor;
@@ -96,7 +110,7 @@ At the top it has:
 
 ### 3.2 Who decides
 
-1. **Rules (deterministic, run first).** They port 1.x's path patterns (`high_risk_paths`, `security_paths`, `architecture_paths`), the size and directory tests, the docs-only test, the `light`-tier rule and the units rules. Only a match on `high_risk_paths` marks `security` as `required`; a match on the broad lists adds an optional seat. A project file can only widen the lists. The high-risk rule is asked again on each review round's diff, and at `accept`, where a missing security review is shown as a gap.
+1. **Rules (deterministic, run first).** They port 1.x's path patterns (`high_risk_paths`, `security_paths`, `architecture_paths`), the size and directory tests, the docs-only test, the `light`-tier rule and the units rules. Only a match on `high_risk_paths` marks `security` as `required`; a match on the broad lists adds an optional seat. A project file can only widen the lists. In a plan, the high-risk rule reads Files to Modify and the `files` of every unit; the broad lists read Files to Modify alone. The high-risk rule is asked again on each review round's diff, and at `accept`, where a missing security review is shown as a gap.
 2. **The cast judge** (a cheap model) takes over and widens the work of 1.x's `risk_judge` and `units_judge`. It runs at two points, both inside `design`, and does not see the rules' output. When the plan was changed since, `design approve` applies the rules again, without the judge:
 
    | Point | Reads | Decides |
@@ -111,6 +125,13 @@ At the top it has:
    - Every override is appended to `cast-log.jsonl` with the before and after state.
    - Removing a `required` perspective also needs `--force-required` and counts as an intervention (7.3).
 
+**A dangerous change is judged on Opus.** A change is dangerous when the high-risk rule matched, or the cast judge answered `risk: high`, at `pre` or `post`. For the code review, a high-risk path in a round's real diff counts too, and keeps counting for the rest of the task. A judge that failed says nothing: the rule still decides, and an earlier `risk: high` at that point stays until the judge answers again. It stays too when `design approve` applies the rules again to a changed plan, which asks no judge; under `review.design.enabled: false` the next `design` asks the judge afresh, even when it writes that same plan.
+- **Raised seats:** `correctness`, `architecture` and `security` of the design review, and `security` of the code review. Only seats already in the cast are raised; none is added for it. A Claude seat on sonnet or haiku moves to opus and keeps its effort. A seat on another family or another vendor keeps its model.
+- **Fallbacks** of those seats are raised by the same test, those of a Codex seat included, so the run that judges is on Opus whichever seat failed first.
+- **The host wins.** A model chosen with `cast set --model` stays. The choice is for the seat's own vendor, so its Claude fallbacks are raised all the same. There is no setting for the raise.
+- **Worked out again** at each point, at each `cast set`, and when a real diff adds the rule, also for the next round of a stage that ran. A raise whose cause is gone after a redesign is undone.
+- `cast.json` records `raised` (`from`, `why`) on each raised seat and fallback. `status` and the approval screen show it.
+
 Trade-off: the judge acts but can only add, versus 1.x's record-only judge. A record-only judge never changed a cast, so its value could not be measured. Add-only limits the harm to cost, and the ceiling caps cost.
 
 ### 3.3 Cost ceiling
@@ -122,6 +143,7 @@ Trade-off: the judge acts but can only add, versus 1.x's record-only judge. A re
   1. perspectives that are not `required`, lowest priority first (performance, refactoring, docs, architecture, data, tests, security);
   2. downgrading seats to the light model, except the `correctness` seat named below: reviewers first, then the implementer and the fixer, but only on a small plan the judge did not mark risky. Never the architect.
 - **Never cut:** one `correctness` seat from a different vendor than the implementer's, `callers` on code review, the fix check, and any `required` perspective.
+- **Never downgraded on a dangerous change (3.2):** a `required` seat among the raised ones, whatever family it is on, also once spending has passed the ceiling. An optional one may still be cut. A large task that runs on Claude alone can end `infeasible` for it.
 - **Infeasible.** If every allowed cut is made and the never-cut set still exceeds 70%, the CLI writes `status: infeasible` with `mandatory_est` and keeps the mandatory cast. Coverage is never traded away. The proposal is not silently trimmed.
   - At level A, `drive` stops (`cast-infeasible`) for the host to raise the ceiling with `cast set --ceiling --reason`, or to proceed with a recorded reason.
   - At levels B and C, the run proceeds.
@@ -334,6 +356,7 @@ Trade-off: attribution plus the host's permission prompt, versus a tty prompt or
 ### 6.1 Delegated approval (level C)
 
 - **Command.** `design delegate`, which `next` proposes in place of the human gate. It exits 0 once the plan is approved, 5 whenever the human is to approve it, whatever the reason, and 2 when a step before it is missing. Conditions 1–5 come first; when one fails, no approver runs and nothing is spent.
+- **Never a plan with no design review.** When `review.design.enabled: false` skipped the review (2.2), `next` proposes the human gate, and `design delegate` exits 5 naming the setting and its file, with no approver run. The human's record keeps `design_review_skipped` and `last_revision_reviewed: false`.
 - **Approver.** A fresh session with no resume and no conversation, in an empty directory. Its seat is `roles.approver` of the global config. Otherwise it is the first seat of the global config on another model than the architect's, design reviewers first, on a vendor the cast already uses; without one, the global config's own architect seat, when that is on such a vendor too. The record says when it is on the architect's model. With no such seat no approver runs, and the human is asked. A project's config has no say in it. The seat is frozen in `cast.json` at `start`.
 - **One run.** One per plan sha, with no retry and no other model. The attempt is written before the launch, so a killed run is not made again. `budgets.approver` (default 3, global only) limits the runs, and their cost counts in the task's.
 - **What it judged must still be so.** Before the approval is written, under the lock on the workflow's state, the plan, the request, the decisions, the findings, the working tree and the level are compared with what they were, and conditions 1–5 are computed again; `state.json` is then read once more, as the lock is best effort. Any difference sends the plan to the human.
@@ -354,7 +377,7 @@ Trade-off: attribution plus the host's permission prompt, versus a tty prompt or
 
 **Conditions 1–5 are computed by the CLI from rules and records, and they decide.** If any of them fails, approval goes to the human, whatever the approver says. Model output can only veto; it never makes a condition pass.
 
-1. A design review ran on **this** plan sha, every reviewer finished, and none was `partial`. The project's config, which can come with the branch under review, did not weaken that review: it may add reviewers, but not replace, remove or re-model one, change another `review.design` setting, or give the reviewers instructions. A revision made after the last permitted round has no review of its own, so it goes to the human.
+1. A design review ran on **this** plan sha, every reviewer finished, and none was `partial`. The project's config, which can come with the branch under review, did not weaken that review: it may add reviewers, but not replace, remove or re-model one, change another `review.design` setting, or give the reviewers instructions. A revision made after the last permitted round has no review of its own, so it goes to the human. So does a plan whose review was skipped (2.2).
 2. No design finding above Low is open (accepted but not folded in, untriaged, or `needs-investigation`), and no `Category: decision` finding is open.
 3. **Risk is not high.** It passes on rules only: no high-risk rule fired on the request, the decisions or the plan. The `post` cast judge's `risk: high` is a veto. Its `low`, or a failed judge, never helps.
 4. **The design is delegable.** The plan's Files to Modify, its units' files, the approved set and the uncommitted changes of the working tree touch no never-delegable path: logins, permissions, secrets, payments, database changes, deployment, any configuration or dependency file, the approval gate itself, the push guard, adapter flags, instruction files, hooks, CI. The list in `delegation.py` names these classes by file name and cannot be complete; the high-risk patterns in force are added to it. A project may add to it, never take away. `security_paths` is not part of it. A file list that is empty, or that has a directory, glob or unresolved name, fails, and so does a tree git cannot list.
@@ -421,7 +444,7 @@ Nothing here applies at levels B and C.
 | `plan.md`, `decisions.md`, `history.md` | design history (1.x kept), plus the attached git history | none |
 | `reviews/…`, `reviews/design/…`, `rounds/` | review history (1.x shape) | snapshot sha, findings, triage, notes |
 | `reviews/review-scope.json` | the callers and connected set | symbol, terms, site, why, cut[] |
-| `cast.json` | the proposal | judge_points{pre, post}, stage → perspectives{provider, model, count, required, source}, fallback, est_cost, ceiling, cuts, status, mandatory_est |
+| `cast.json` | the proposal | judge_points{pre, post, diff}, stage → perspectives{provider, model, count, required, source}, fallback, est_cost, ceiling, cuts, status, mandatory_est |
 | `cast-log.jsonl` | overrides | ts, stage, before, after, reason, by |
 | `approvals.jsonl` | design approvals and other human gate records, and the re-checks of delegated approvals | 6.0, 6.2; `by`, `confirmed_by`, `gate_basis`, note, `approver`, `approver_answer`, `conditions`, `fallback_reason`, `recheck` |
 | `handoffs/<stage>.md` | every generated brief (fix, revise, implement) | the triage notes verbatim, the precedence block |
@@ -486,6 +509,7 @@ The 1.6.0 baseline list is fixed in T3 under this definition, in `docs/v2/baseli
 ### 8.1 Fallback model (lesson 4)
 
 - **Where fallbacks come from.** Every seat in `cast.json` has an ordered `fallback[]`, drawn **only** from `providers.fallback_allow`, an explicit config allowlist. By default it holds the core vendors the user has enabled, meaning those configured for some role. A vendor the user has not enabled is never a fallback target.
+- **On a dangerous change** the Claude fallbacks of the judging seats are raised to opus with them (3.2). The estimate prices no fallback, a raised one included; what it costs counts once it is spent.
 - **Recorded.** Each switch is recorded in `fallbacks.jsonl` with what was sent: the snapshot sha, whether the scope and history were included, and the byte count.
 - **Failure classes** come from the adapters: `auth`, `missing`, `quota`, `timeout/stall`, `unparsed`, `crash`.
   - `auth`, `missing` and `quota` switch to the fallback at once.
