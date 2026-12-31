@@ -165,7 +165,7 @@ absence locally.
 CI runs the same tests with `python tests/run_parallel.py -v`, which hands one
 test class at a time to a pool of worker processes (`-j N` or
 `DEV_ORCHESTRA_TEST_JOBS` sets how many; the default is the CPU count up to
-4). It is optional locally and the command above stays the reference. Classes
+8). It is optional locally and the command above stays the reference. Classes
 from different modules run at the same time, so a test class that does not
 derive from `IsolatedCase` must not write outside its own temporary
 directory, change the working directory, or leave the environment changed.
