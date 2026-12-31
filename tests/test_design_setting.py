@@ -636,6 +636,20 @@ class TestTheApproval(SkipCase):
         self.assertEqual((post["status"], post["risk"]), ("ok", "low"))
         self.approve()
 
+    def test_a_failed_judge_does_not_erase_a_judged_high(self):
+        """After a refused approval ``design`` asks afresh: only an answer lowers the risk."""
+        self.reply("judge_cast", '{"risk": "high"}')
+        self.plan("src/app.py")
+        self.recast(lambda cast: cast["judge_points"]["pre"].update(risk="low"))
+        self.write_plan("src/app.py")
+        self.refused("judge (post): risk high")
+        self.reply("judge_cast", "I cannot say.")
+        self.plan("src/app.py", change="Print another thing.")
+        post = self.cast()["judge_points"]["post"]
+        self.assertEqual((post["status"], post["risk"]), ("failed", "high"))
+        self.assertEqual(self.skip().state, stage_gate.OWED)
+        self.refused("judge (post): risk high")
+
     def test_a_running_round_with_no_report_refuses_the_approval(self):
         self.plan("src/app.py")
         workspace = self.workspace()
@@ -718,7 +732,10 @@ class TestTheApproval(SkipCase):
         self.assertIn("it was asked for", self.approve(expected=2))
         self.assertEqual(self.entry(), kept)
         self.assertEqual(self.proposed(), ["design review"])
-        self.step("implement", expected=5)
+        self.assertIn(approval_mod.REVIEW_OWED, self.step("implement", expected=5)[1])
+        self.assertEqual(self.proposed(), ["design review"])
+        status = json.loads(self.step("status", "--json")[0])
+        self.assertEqual(status["approval"]["stale_reason"], approval_mod.REVIEW_OWED, "before cast-changed")
 
     def test_level_a_shows_the_skip_with_a_cast_that_changed(self):
         self.fresh("level-a", gates={"level": "A"})
@@ -746,16 +763,69 @@ class TestTheApproval(SkipCase):
     def test_a_review_asked_for_after_the_approval_comes_first(self):
         self.plan("src/app.py")
         self.approve()
+        self.assertIn("the plan is approved", self.step("questions", "ask", expected=2)[1])
         self.ask_review()
         self.assertEqual(self.proposed(), ["design review"])
         self.assertIn("plan approval: stale", self.step("status")[0])
+        self.reply("questioner", questions_mod.NO_QUESTIONS + "\n")
+        self.step("questions", "ask")  # the approval is over, so there may be more to ask
+        self.assertEqual(self.proposed(), ["design"])
         _, err = self.step("implement", expected=5)
-        self.assertIn(approval_mod.REVIEW_ASKED, err)
+        self.assertIn(approval_mod.REVIEW_OWED, err)
+        self.assertIn("it was asked for", err)
         self.assertEqual(self.events("implementer"), [])
         self.assertEqual(self.proposed(), ["design review"], "the approval alone would be refused")
         self.design_round(CLEAN)
         self.approve()
         self.implemented_as({"src/app.py": "KEY = 1\n"})
+
+    def test_a_change_after_the_approval_makes_the_review_come_first(self):
+        """A request edited, or an answer revised, since a skipped plan was approved."""
+
+        def request() -> None:
+            ws.write_text(stage_gate.request_path(self.workspace()), "Change src/auth.py too.\n")
+
+        def answer() -> None:
+            self.step("questions", "answer", "Q1", "--text", "Backfill them.", "--revise")
+
+        for name, change in (("request", request), ("answer", answer)):
+            with self.subTest(change=name):
+                self.fresh("changed-" + name)
+                self.answered()
+                self.plan("src/app.py")
+                self.approve()
+                kinds = ws.read_jsonl(self.workspace().interventions_path)
+                change()
+                self.assertNotEqual(self.proposed(), ["design review"])
+                _, err = self.step("implement", expected=5)
+                self.assertIn(approval_mod.REVIEW_OWED, err)
+                self.assertIn("the request or its answers changed after they were judged", err)
+                self.assertEqual(self.events("implementer"), [])
+                found = ws.read_json(self.workspace().next_path)
+                self.assertEqual(
+                    (found["issued_by"]["command"], found["issued_by"]["exit"]), ("implement", 5)
+                )
+                self.assertEqual(found["allowed"], [{"command": "design review"}])
+                off_path = [
+                    line
+                    for line in ws.read_jsonl(self.workspace().interventions_path)[len(kinds) :]
+                    if line["kind"] == "off-path-command"
+                ]
+                self.assertEqual(off_path, [], "it ran nothing")
+                self.design_round(CLEAN)
+                self.approve()
+                self.implemented_as({"src/app.py": "print('%s')\n" % name})
+
+    def test_any_other_refused_implement_leaves_the_next_step(self):
+        self.plan("src/app.py")
+        before = ws.read_text(self.workspace().next_path)
+        self.step("implement", expected=5)
+        self.assertEqual(ws.read_text(self.workspace().next_path), before, "never approved")
+        self.approve()
+        self.write_plan("src/app.py")
+        before = ws.read_text(self.workspace().next_path)
+        self.assertIn("plan-changed", self.step("implement", expected=5)[1])
+        self.assertEqual(ws.read_text(self.workspace().next_path), before)
 
     def test_a_round_run_anyway_counts(self):
         self.plan("src/app.py")
@@ -841,6 +911,56 @@ class TestAfterTheSkip(SkipCase):
         self.assertEqual(self.skip().state, stage_gate.OWED)
         _, err = self.step("accept", "--note", NOTE)
         self.assertIn("note: %s; no panel reviewed the plan" % SKIPPED, err)
+
+    def test_accept_does_not_deny_a_review_made_after_the_code(self):
+        self.finished("src/auth.py")
+        self.design_round(CLEAN)
+        self.assertIn(approval_mod.REVIEW_SKIPPED, self.entry(), "the approval was not given again")
+        _, err = self.step("accept", "--note", NOTE)
+        self.assertNotIn("no panel reviewed the plan", err)
+        self.assertNotIn("its design had no review", err)
+
+    def test_accept_says_so_when_every_reviewer_failed(self):
+        self.finished("src/auth.py")
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+            self.step("design", "review", expected=1)
+        _, err = self.step("accept", "--note", NOTE)
+        self.assertIn("no panel reviewed the plan", err)
+        self.assertIn("its design had no review", err)
+
+    def test_next_leads_from_a_revised_answer_to_a_new_approval(self):
+        """After a failed ``implement`` the plan is no longer revised: ``next`` never proposes ``design``."""
+        self.answered()
+        self.plan("src/app.py")
+        self.approve()
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+            self.step("implement", expected=1)
+        self.assertTrue(stage_gate.implement_recorded(self.state()))
+        self.step("questions", "answer", "Q1", "--text", "Backfill them.", "--revise")
+        self.assertEqual(self.proposed(), ["design review"])
+        self.step("implement", expected=5)
+        self.assertEqual(self.proposed(), ["design review"])
+        self.reply("design_reviewer", DESIGN_FINDING)
+        self.step("design", "review")
+        (triage,) = self.allowed()
+        self.assertEqual(triage["command"], "triage --design")
+        ids = triage["args"]["ids"]
+        self.step("triage", "--design", *ids, "--status", "accepted", "--note", "Do it.")
+        self.assertEqual(self.allowed(), [{"command": "design approve", "gate": True}])
+        self.approve()
+        self.assertNotIn(approval_mod.REVIEW_SKIPPED, self.entry())
+        self.assertEqual(self.proposed(), ["implement"])
+        self.implemented_as({"src/app.py": "KEY = 1\n"})
+
+    def test_with_the_review_on_next_stays_as_it_was(self):
+        self.fresh("on", review={"design": {"enabled": True}})
+        self.answered()
+        self.plan("src/app.py")
+        self.design_round(CLEAN)
+        self.approve()
+        self.implemented_as({"src/app.py": "KEY = 1\n"})
+        self.step("questions", "answer", "Q1", "--text", "Backfill them.", "--revise")
+        self.assertEqual(self.proposed(), ["design"])
 
     def test_every_screen_names_setting_and_file(self):
         project = os.path.join(self.project, ".dev-orchestra.yaml")

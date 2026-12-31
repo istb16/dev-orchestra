@@ -42,6 +42,9 @@ reads as empty):
   that exited 5, whether that is why. Absent under any other level;
 * ``review_owed``: after an ``implement`` that exited 5, whether the plan needs a design review it
   never had (``stage_gate.approval_skip``), which comes before the human's approval;
+* ``plan_fixed``: whether code was written in a workflow whose settings skip the design review:
+  ``design`` refuses then, so what stands in its place is the review owed, or the human's approval.
+  Absent when not;
 * ``project_task``: whether the workflow is the own one of a Project's task
   (``project_store.own_task``), which ``task accept`` ends instead of ``accept``.
 
@@ -115,7 +118,9 @@ def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[
     pipeline was on. The plan's table has no row for exit 2; only a stage
     worker refused in ``_checked`` writes ``next.json`` at it, and a ``design
     approve`` refused because the design review is owed
-    (``interventions.note_step_moved``), whose next step is that review.
+    (``interventions.note_step_moved``), whose next step is that review. An
+    ``implement`` its gate refused for the same reason, with exit 5, writes
+    it the same way.
     """
     command = str(issued_by.get("command") or "")
     code = issued_by.get("exit")
@@ -217,6 +222,8 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
     if command == "start":
         return [entry("questions ask"), entry("questions record"), entry("design")]
     if command in QUESTIONS:
+        if view.get("plan_fixed"):  # an answer changed under the code: no plan follows from it
+            return [entry("design review") if _skip(view).get("state") == OWED else _human_approval(view)]
         return [entry("design")]
     if command == "design":
         if _skip(view).get("state") in (SKIPPED, PENDING):
@@ -229,6 +236,8 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
         unsettled = _ids(design, "unsettled")
         if unsettled:
             return [entry("triage --design", ids=unsettled)]
+        if view.get("plan_fixed"):  # accepted findings included: approving over them is the human's call
+            return [_human_approval(view)]
         if _ids(design, "accepted"):
             return [entry("design")]
         return [_approval(view), entry("design")]

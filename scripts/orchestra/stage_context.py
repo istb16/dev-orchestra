@@ -278,6 +278,9 @@ def cast_and_checked(
         return refused_by_gate(ctx, stage_gate.EXIT_REFUSED)
     found = stage_gate.evaluate(gate, ctx.workspace, cast, ctx.loaded, store, args or {}, env)
     if isinstance(found, stage_gate.Refusal):
+        if found.moved:  # the observation stays: ``conclude`` writes the step that comes first now
+            interventions.note_step_moved(ctx)
+            return refuse(found)
         return refused_by_gate(ctx, refuse(found))
     return cast, found
 
@@ -287,7 +290,8 @@ def refused_by_gate(ctx: Context, code: int) -> int:
 
     Whatever its exit (2, 3, 5, 6, 10), a command the cast or the gate refused
     ran nothing, so neither its kinds nor a new ``next.json`` are written
-    (T3 plan, P3b and N6); what ``observe``'s verify found is kept.
+    (T3 plan, P3b and N6); what ``observe``'s verify found is kept. The one
+    refusal that does not come here is a ``Refusal`` marked ``moved``.
     """
     try:
         interventions.discard(ctx)

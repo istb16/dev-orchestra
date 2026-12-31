@@ -453,6 +453,8 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     ``gates.level: A`` alone, ``fix_due`` (``stage_gate.fix_due``) and ``triage_due``
     (``stage_gate.triage_due``), both beside a true ``written``, and
     ``triage_unconfirmed`` (``stage_gate.triage_unconfirmed``; after ``fix``'s exit 5, whether that is why).
+    ``plan_fixed`` is there, and true, only with ``review.design.enabled: false`` recorded and code
+    written: ``design`` refuses to revise the plan then.
     ``stop clear`` reads only ``interrupted`` and what it just cleared, so it
     asks git nothing; an exit whose row reads no state gets an empty view. After ``design
     approve``'s exit 2 or 5, and after a ``cast set``, it is ``design_review.skip`` alone
@@ -498,6 +500,9 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
             if isinstance(f, dict) and f.get("triage") == "accepted"
         ]
     view["design_review"] = dict(view["design_review"], accepted=accepted)
+    cast = _cast_section(ctx)[0]
+    if cast is not None and casting.recorded_skip(cast) is not None and stage_gate.implement_recorded(state):
+        view["plan_fixed"] = True
     view["whole_change_owed"] = (
         bool(stage_gate.code_report(ctx.workspace).get("snapshot"))
         and command in ("review", "triage")

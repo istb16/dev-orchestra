@@ -151,10 +151,11 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
     passes through). A point already applied to the same input is left as it
     is, and nobody is asked again. ``stale`` marks a ``post`` applied by
     ``design approve`` to a plan ``design`` did not write: the rules are
-    asked, and nothing else is. A ``risk: high`` the judge answered on the
-    earlier plan stays, until ``design`` writes a plan: under a recorded
-    ``review.design.enabled: false`` the judge is then asked afresh, even
-    when it is the very plan the rules were applied to.
+    asked, and nothing else is. A ``risk: high`` the judge answered earlier
+    stays until it answers again: a run that failed, or was not made, lowers
+    nothing. Under a recorded ``review.design.enabled: false`` the judge is
+    asked afresh once ``design`` writes a plan, even when it is the very plan
+    the rules were applied to.
     """
     if not cast_mod.has_bench(cast):
         return cast
@@ -212,7 +213,8 @@ def apply_point(ctx: Context, cast: Dict[str, Any], point: str, stale: bool = Fa
                 entry[casting.UNITS_UNREADABLE] = True
         if verdict is not None and verdict.error:
             entry["error"] = verdict.error
-        if stale and casting.point_of(changed, point).get("risk") == "high":
+        # Only an answer lowers it: not a hand edit, and not a judge that failed or was not run.
+        if answer is None and casting.point_of(changed, point).get("risk") == "high":
             entry["risk"] = "high"
         # Recorded first: the host's choices are made under this point's matches, not the last one's.
         changed["judge_points"] = dict(changed.get("judge_points") or {}, **{point: entry})

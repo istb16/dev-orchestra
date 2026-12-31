@@ -423,8 +423,8 @@ def note_detached(ctx: Any, job_id: str) -> None:
 
 
 def note_step_moved(ctx: Any) -> None:
-    """The running command would leave ``next.json`` as it is -- it is refused with exit 2, or it is an
-    override -- but what must run next is another command now: ``conclude`` writes it all the same."""
+    """The running command would leave ``next.json`` as it is -- it is refused, or it is an override --
+    but what must run next is another command now: ``conclude`` writes it all the same."""
     _moved.add(_key(_workspace(ctx)))
 
 
@@ -495,7 +495,9 @@ def conclude(
 
     * Exit 2 writes no kinds and no ``next.json`` (byte-identical). After
       :func:`note_step_moved` it writes ``next.json``, and still no kinds;
-      so does an override (``cast set``), which writes none without it.
+      so does an override (``cast set``), which writes none without it, and
+      the exit 5 of an ``implement`` the gate refused because the design
+      review is owed.
     * ``worker``: a stage worker; ``next.json`` is written at every exit,
       its refusals' included, and no kinds (the foreground counted them).
     * A detached foreground writes no ``next.json`` when it already carries
@@ -514,8 +516,9 @@ def conclude(
     inv = invocation or (observation.invocation if observation else None)
     late = records.take_late(workspace)
     klass = command_class(inv.command) if inv is not None else None
-    refused = not worker and code == next_steps.EXIT_REFUSED
-    moved_on = step_moved(workspace) and not no_view
+    step_noted = step_moved(workspace)
+    refused = not worker and (code == next_steps.EXIT_REFUSED or step_noted)
+    moved_on = step_noted and not no_view
     writes_next = inv is not None and (moved_on or (klass in WRITES_NEXT and not refused))
     if not writes_next:
         if late:

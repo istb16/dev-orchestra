@@ -72,8 +72,8 @@ CAST_CHANGED = "cast-changed"
 #: The entry's record of the setting that skipped the design review: ``key``, ``from``, ``file``.
 REVIEW_SKIPPED = "design_review_skipped"
 
-#: Why such an approval is stale once someone asked for that review.
-REVIEW_ASKED = "review-asked"
+#: Why such an approval is stale once the plan needs that review after all.
+REVIEW_OWED = "review-owed"
 
 
 def review_skipped(state: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
@@ -279,7 +279,7 @@ def current(
     *,
     level: str,
     cast_shown: Optional[str] = None,
-    review_asked: bool = False,
+    review_owed: bool = False,
 ) -> Dict[str, Any]:
     """The approval state `status` prints and `run implementer` gates on.
 
@@ -294,9 +294,10 @@ def current(
     and is stale (``level-changed``) under any other. A human's holds at every level.
     ``cast_shown`` is the digest of the cast in force, given under
     :data:`CAST_LEVEL` only: an approval that recorded another one, or none,
-    is stale (``cast-changed``). ``review_asked`` is ``casting.round_asked`` of
-    that cast: an approval given because the review was skipped
-    (:data:`REVIEW_SKIPPED`) is then stale (``review-asked``).
+    is stale (``cast-changed``). ``review_owed`` is whether the approval was
+    given because the review was skipped and the plan needs it after all
+    (``stage_gate.review_first``): it is then stale (``review-owed``), whatever
+    else changed, since no other approval can be given before that review.
     """
     _, digest = read_plan(workspace)
     if state is None:
@@ -329,6 +330,8 @@ def current(
         # keeps a workflow finished before the gate existed from being told to
         # ask at every later stage.
         name = "implemented-unapproved" if implemented_since_plan(workspace, events) else "pending"
+    elif review_owed:
+        name, stale_reason = "stale", REVIEW_OWED
     elif not matches:
         name, stale_reason = "stale", "plan-changed"
     elif reviewed_since:
@@ -337,8 +340,6 @@ def current(
         name, stale_reason = "stale", "decisions-changed"
     elif delegated(approved) and level != DELEGATING_LEVEL:
         name, stale_reason = "stale", "level-changed"
-    elif review_asked and review_skipped(state) is not None:
-        name, stale_reason = "stale", REVIEW_ASKED
     elif cast_shown is not None and approved.get(CAST_SHOWN) != cast_shown:
         name, stale_reason = "stale", CAST_CHANGED
     else:

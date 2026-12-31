@@ -268,6 +268,16 @@ class TestWhatConcludeWrites(InterventionsCase):
         self.assertIsNone(interventions.conclude(self.ctx, 2, view=owed))
         self.assertEqual(self.next_bytes(), before)
 
+    def test_a_refused_implement_that_moved_the_step_counts_as_nothing(self):
+        self.addCleanup(interventions.begin, None)
+        self.seed("design approve", 0, [{"command": "design review"}])
+        interventions.observe(self.ctx, Invocation("implement"))  # off-path, but its gate refused it
+        interventions.note_step_moved(self.ctx)
+        found = interventions.conclude(self.ctx, 5, view={"review_owed": True})
+        assert found is not None
+        self.assertEqual((found["issued_by"]["exit"], found["allowed"]), (5, [{"command": "design review"}]))
+        self.assertEqual(self.kinds(), [])
+
     def test_an_override_writes_next_only_when_it_moved_the_step(self):
         owed = {"design_review": {"skip": {"state": "owed", "reason": "it was asked for"}}}
         inv = Invocation("cast set", {"stage": "design_review"})

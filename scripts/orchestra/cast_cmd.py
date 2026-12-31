@@ -16,7 +16,8 @@ not happen, never a change nobody recorded.
 ``next.json`` stays as it is, but for one change. A seat added to a design
 review that ``review.design.enabled: false`` would skip asks for that review
 (``casting.ask_round``): where the approval or ``implement`` was proposed,
-``design review`` is now. Once code was written it can no longer be asked for.
+``design review`` is now. Once code was written that seat is refused: the plan
+is no longer revised. ``design review`` itself still runs, with the seats it has.
 """
 
 from __future__ import annotations
@@ -114,7 +115,10 @@ def _busy(ctx: Context, stage: Optional[str], asks_review: bool = False) -> str:
     if stage and stage in cast_points.stages_run(state):
         return "%s has run: its seats stay as they are" % stage
     if asks_review and stage_gate.implement_recorded(state):
-        return "implement is recorded for this workflow: a design review of its plan comes too late"
+        return (
+            "implement is recorded for this workflow: another seat for the design review of its plan comes "
+            "too late (`design review` still runs, with the seats it has)"
+        )
     return ""
 
 

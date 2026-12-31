@@ -146,6 +146,8 @@ class Refusal(NamedTuple):
 
     exit: int
     message: str
+    #: Whether another command is the next step now, which ``next.json`` must say although nothing ran.
+    moved: bool = False
 
 
 def request_path(workspace: ws.Workspace) -> str:
@@ -412,7 +414,7 @@ def _design(
         state=state,
         level=level,
         cast_shown=shown,
-        review_asked=casting.round_asked(cast),
+        review_owed=cast is not None and review_first(workspace, state, cast) is not None,
     )
     return _Design(data, plan_text, digest, of_current, info)
 
@@ -755,6 +757,31 @@ def approval_skip(
     return design_review_skip(workspace, state, cast, plan_sha256)
 
 
+def review_first(
+    workspace: ws.Workspace, state: Dict[str, Any], cast: Mapping[str, Any]
+) -> Optional[DesignSkip]:
+    """Why the recorded approval, given because the design review was skipped, no longer holds: the plan
+    needs that review after all, whatever the cause. None while it holds.
+
+    Only before code is recorded: after it the plan is no longer revised, and the approval is judged as
+    any other is.
+    """
+    if approval_mod.review_skipped(state) is None or implement_recorded(state):
+        return None
+    skip = approval_skip(workspace, state, cast)
+    return skip if skip is not None and skip.state == OWED else None
+
+
+def design_reviewed(state: Mapping[str, Any]) -> bool:
+    """Whether a design round of this workflow ever came back with a review."""
+    return any(
+        isinstance(run, dict) and run.get("status") in ("ok", "partial")
+        for event in state.get("events") or []
+        if isinstance(event, dict) and event.get("stage") == pipeline.CAST_EVENTS[casting.DESIGN_REVIEW]
+        for run in event.get("reviewers") or []
+    )
+
+
 # --------------------------------------------------------------------------- the rows
 
 
@@ -762,8 +789,8 @@ def _approval_of(
     workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], cast: Mapping[str, Any]
 ) -> Dict[str, Any]:
     """The approval's state for a stage that leaves level A's cast to :func:`cast_refusal`."""
-    asked, level = casting.round_asked(cast), loaded.gate_level()
-    return approval_mod.current(workspace, True, asking=True, state=state, level=level, review_asked=asked)
+    owed, level = review_first(workspace, state, cast) is not None, loaded.gate_level()
+    return approval_mod.current(workspace, True, asking=True, state=state, level=level, review_owed=owed)
 
 
 def _questions_ask(
@@ -1103,11 +1130,14 @@ def _approved_refusal(
     if info["state"] == "approved":
         return cast_refusal(loaded, state, cast, what)
     reason = info.get("stale_reason")
-    if reason == approval_mod.REVIEW_ASKED:
+    if reason == approval_mod.REVIEW_OWED:
+        owed = review_first(workspace, state, cast)
         return Refusal(
             approval_mod.EXIT_APPROVAL_REQUIRED,
-            "%s: the plan was approved without a design review, and one was asked for since (%s): run "
-            "`design review`, present its findings, and ask the human again" % (what, reason),
+            "%s: the plan was approved without a design review, and it needs one now (%s): the review is "
+            "%s. Run `design review`, present its findings, and ask the human again"
+            % (what, reason, plain(owed.reason) if owed is not None else OWED),
+            moved=True,
         )
     shown = "%s, %s" % (info["state"], reason) if reason else str(info["state"])
     return Refusal(
