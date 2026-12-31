@@ -934,7 +934,9 @@ class TestTheTestsBlock(IsolatedCase):
         return config_mod.load(self.project, validate_result=False)
 
     def test_the_default_is_no_command_and_the_guard_on(self):
-        self.assertEqual(config_mod.default_config()["tests"], {"commands": [], "guard": True})
+        self.assertEqual(
+            config_mod.default_config()["tests"], {"commands": [], "guard": True, "repositories": {}}
+        )
         self.assertEqual(self.load().tests_settings(), config_mod.TestsSettings((), True))
 
     def test_the_global_value_is_used(self):

@@ -58,6 +58,7 @@ from .config_common import (  # noqa: F401 - re-exported
     language_settings_of,
     normalise_language_tag,
     progress_settings_of,
+    repository_entry,
     stamp_version,
     test_command_problem,
     tests_settings_of,
@@ -128,6 +129,7 @@ from .config_seats import (  # noqa: F401 - re-exported
     same_run,
     v2_role_seats,
 )
+from .config_trust import TESTS_REPOSITORIES
 from .config_validation import (  # noqa: F401 - re-exported
     file_label,
     layer_version_problems,
@@ -880,8 +882,22 @@ class LoadedConfig:
         return implementation_settings_of(self.data)
 
     def tests_settings(self) -> TestsSettings:
-        """``tests_settings_of`` the composed data, which holds no project ``tests`` value."""
-        return tests_settings_of(self.data)
+        """``tests_settings_of`` the composed data, which holds no project ``tests`` value.
+
+        With the ``tests.repositories`` entry of ``root``, or else the one of
+        the main checkout ``root`` is a linked worktree of.
+        """
+        repositories = get_path(self.data, TESTS_REPOSITORIES)
+        if not isinstance(repositories, dict) or not repositories:
+            return tests_settings_of(self.data)
+        entry = repository_entry(repositories, self.root)
+        if entry is None:
+            # lazy: home_state reaches the provider registry; see the note at the top of this module
+            from . import home_state
+
+            main = home_state.main_checkout(self.root)
+            entry = repository_entry(repositories, main) if main else None
+        return tests_settings_of(self.data, entry)
 
     def without_project(self) -> Optional["LoadedConfig"]:
         """The configuration the global file, its preset's fit and the defaults give alone.

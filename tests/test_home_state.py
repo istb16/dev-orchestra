@@ -105,6 +105,81 @@ class TestTheRepoId(HomeCase):
                 self.assertEqual(asked, expected)
 
 
+@unittest.skipUnless(has_git(), "git is required")
+class TestTheMainCheckout(HomeCase):
+    """``main_checkout``: a linked worktree's main checkout, only when git's pointers agree both ways."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("a.txt", "x\n")
+        self.commit_all("init")
+        self.linked = os.path.join(self.tmp, "linked")
+        self.git("worktree", "add", "-q", self.linked)
+        self.git_dir = os.path.join(self.project, ".git", "worktrees", "linked")
+
+    def forged(self, name: str, pointer: str) -> str:
+        """A directory whose ``.git`` file names ``pointer``."""
+        path = os.path.join(self.tmp, name)
+        os.makedirs(path)
+        ws.write_text(os.path.join(path, ".git"), "gitdir: %s\n" % pointer)
+        return path
+
+    def test_a_linked_worktree_has_one_and_a_main_checkout_none(self):
+        self.assertEqual(real(home_state.main_checkout(self.linked) or ""), real(self.project))
+        self.assertIsNone(home_state.main_checkout(self.project))
+        self.assertIsNone(home_state.main_checkout(self.tmp))
+
+    def test_a_forged_pointer_borrows_nothing(self):
+        made_up = os.path.join(self.tmp, "made-up", "worktrees", "x")
+        inside = self.forged("inside", os.path.join("own", "worktrees", "x"))
+        for git_dir, owner in (
+            (made_up, os.path.join(self.tmp, "a-made-up-git-dir")),
+            (os.path.join(inside, "own", "worktrees", "x"), inside),
+        ):
+            # It says the trusted repository's is its common directory, and points back to its owner.
+            os.makedirs(git_dir)
+            ws.write_text(os.path.join(git_dir, "commondir"), os.path.join(self.project, ".git") + "\n")
+            ws.write_text(os.path.join(git_dir, "gitdir"), os.path.join(owner, ".git") + "\n")
+        rows = {
+            "the trusted .git": self.forged("the-git", os.path.join(self.project, ".git")),
+            "one of its worktrees": self.forged("a-worktree", self.git_dir),
+            "a git dir that is not there": self.forged("nothing", os.path.join(self.git_dir, "no")),
+            "a made-up git dir": self.forged("a-made-up-git-dir", made_up),
+            "a made-up git dir inside it": inside,
+        }
+        for what, path in rows.items():
+            with self.subTest(what):
+                self.assertIsNone(home_state.main_checkout(path))
+
+    def test_a_link_to_a_worktrees_git_file_borrows_nothing(self):
+        path = os.path.join(self.tmp, "link")
+        os.makedirs(path)
+        try:
+            os.symlink(os.path.join(self.linked, ".git"), os.path.join(path, ".git"))
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are not available here")
+        self.assertIsNone(home_state.main_checkout(path))
+
+    def test_a_submodule_and_a_bare_repositorys_worktree_have_none(self):
+        module = os.path.join(self.project, ".git", "modules", "sub")
+        os.makedirs(module)
+        self.assertIsNone(home_state.main_checkout(self.forged("sub", module)))
+        bare = os.path.join(self.tmp, "bare.git")
+        self.git("clone", "-q", "--bare", self.project, bare)
+        tree = os.path.join(self.tmp, "bare-tree")
+        self.git("--git-dir", bare, "worktree", "add", "-q", "--detach", tree)
+        self.assertIsNone(home_state.main_checkout(tree))
+
+    def test_a_relative_gitdir_still_works(self):
+        """As ``worktree.useRelativePaths`` writes both files; not every git here has the setting."""
+        # Of resolved paths: a link in the temp path would make `..` lead elsewhere.
+        tree, git_dir = os.path.realpath(self.linked), os.path.realpath(self.git_dir)
+        ws.write_text(os.path.join(tree, ".git"), "gitdir: %s\n" % os.path.relpath(git_dir, tree))
+        back = os.path.relpath(os.path.join(tree, ".git"), git_dir)
+        ws.write_text(os.path.join(git_dir, "gitdir"), back + "\n")
+        self.assertEqual(real(home_state.main_checkout(tree) or ""), real(self.project))
+
+
 class TestTheHomeIsOutsideTheRepository(HomeCase):
     """T2-N22: a home a role could write is refused."""
 

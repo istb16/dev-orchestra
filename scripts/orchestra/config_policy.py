@@ -541,6 +541,9 @@ def _tests_ignored(loaded: LoadedConfig, key: str, value: Any, name: str) -> Ign
     elif key == config_trust.TESTS:
         in_force = None
         kept = "the global tests block is used (%s)" % commands_kept
+    elif key == config_trust.TESTS_REPOSITORIES:
+        in_force = config_trust.setting_at(loaded.data, key)
+        kept = "a repository cannot give itself test commands or turn its guard off (%s)" % commands_kept
     else:
         in_force = settings.guard
         kept = "the guard stays %s" % ("on" if in_force else "off")

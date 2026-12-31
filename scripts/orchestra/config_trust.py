@@ -13,7 +13,8 @@ is dropped only where one is given (``ignored``'s ``root``).
 ``tests.*`` is the second: ``tests.commands`` is the code 2.0's ``test``
 stage runs, and ``tests.guard`` whether it runs inside the push guard's
 environment, so a branch that set either would choose what runs, and how,
-on the machine of whoever tests it. Any project value is left out.
+on the machine of whoever tests it. ``tests.repositories`` gives both for one
+repository. Any project value is left out.
 
 ``design.require_approval`` was removed (T8). A global one is refused; a
 project one is left out with a warning, so a branch cannot block a run by
@@ -40,8 +41,10 @@ WORKSPACE_DIR = "workspace.dir"
 #: What the ``test`` stage runs, and whether inside the guard's environment.
 TESTS_COMMANDS = "tests.commands"
 TESTS_GUARD = "tests.guard"
+#: The same two for one repository each, by the path of its checkout.
+TESTS_REPOSITORIES = "tests.repositories"
 #: Every ``tests.*`` key, each taken from the global config alone.
-TESTS_KEYS = (TESTS_COMMANDS, TESTS_GUARD)
+TESTS_KEYS = (TESTS_COMMANDS, TESTS_GUARD, TESTS_REPOSITORIES)
 #: A project ``tests`` that is not a mapping at all: the whole block is left out.
 TESTS = "tests"
 #: Which vendors a failed run may be handed to, whether ``start`` probes

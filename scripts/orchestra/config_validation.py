@@ -31,6 +31,7 @@ from .config_common import (
     is_valid_reviewer_id,
     normalise_language_tag,
     progress_seconds,
+    repository_key,
     test_command_problem,
     whole_seconds,
 )
@@ -310,6 +311,13 @@ def _validate_providers(block: Any, providers: List[str]) -> List[str]:
 #: checks as roles.
 _FREE = "free"
 
+
+class _ByUser(NamedTuple):
+    """A mapping whose keys are the user's own, each value a mapping of the ``entry`` schema."""
+
+    entry: Dict[str, Any]
+
+
 #: The ``budgets`` keys the ledger reads (``ledger.DEFAULT_BUDGETS``) that ``default_config`` leaves out.
 _UNLISTED_BUDGETS = ("session_idle_reset_seconds",)
 
@@ -317,8 +325,9 @@ _UNLISTED_BUDGETS = ("session_idle_reset_seconds",)
 def _key_schema() -> Dict[str, Any]:
     """The keys a file may hold, as nested mappings; None is a leaf, ``_FREE`` any keys.
 
-    A list of reviewer entries is ``[schema]``. Built from ``default_config``,
-    so a key added there is known here without a second list to keep.
+    A list of reviewer entries is ``[schema]``, and ``tests.repositories`` a
+    ``_ByUser``. Built from ``default_config``, so a key added there is known
+    here without a second list to keep.
     ``instructions`` is not in the defaults, so nothing merges it; it is added by hand.
     """
 
@@ -340,6 +349,7 @@ def _key_schema() -> Dict[str, Any]:
     schema.update({"preset": None, "reviewers": [reviewer], "reviewers_extra": [reviewer]})
     schema["budgets"].update(dict.fromkeys(_UNLISTED_BUDGETS))
     schema["run"]["timeout_seconds"] = _FREE
+    schema["tests"]["repositories"] = _ByUser({"commands": None, "guard": None})
     schema["review"]["design"].update({"reviewers": [reviewer], "reviewers_extra": [reviewer]})
     # Old names are still read, so not unknown; rename_notes reports them.
     for old, _new in (*RENAMED_KEYS, *MOVED_KEYS):
@@ -370,6 +380,10 @@ def unknown_keys(layer: Dict[str, Any]) -> List[Tuple[str, Optional[str]]]:
         if isinstance(schema, list) and isinstance(node, list):
             for index, entry in enumerate(node):
                 walk(entry, schema[0], "%s[%d]" % (path, index))
+            return
+        if isinstance(schema, _ByUser) and isinstance(node, dict):
+            for key, entry in node.items():
+                walk(entry, schema.entry, "%s[%s]" % (path, key))
             return
         if not isinstance(schema, dict) or not isinstance(node, dict):
             return
@@ -916,7 +930,7 @@ def _validate_implementation(implementation: Any) -> List[str]:
 
 
 def _validate_tests(tests: Any) -> List[str]:
-    """``tests.commands``, a list of argv lists, and ``tests.guard``, true or false.
+    """``tests.commands``, a list of argv lists, ``tests.guard``, true or false, and both per repository.
 
     Checked in whichever file sets them; a project file's are then left out
     (``config_trust``) and reported as such, not as invalid.
@@ -924,14 +938,53 @@ def _validate_tests(tests: Any) -> List[str]:
     if not isinstance(tests, dict):
         return ["tests: must be a mapping"]
     problems = _check(tests, _TESTS_RULES)
-    commands = tests.get("commands")
-    if commands is not None and not isinstance(commands, list):
-        problems.append("tests.commands: must be a list of argv lists or null (use [] for none)")
-    elif commands is not None:
-        for index, command in enumerate(commands):
-            problem = test_command_problem(command)
-            if problem:
-                problems.append("tests.commands[%d]: %s (got %r)" % (index, problem, command))
+    problems.extend(_test_commands_problems(tests.get("commands"), "tests.commands"))
+    problems.extend(_test_repositories_problems(tests.get("repositories")))
+    return problems
+
+
+def _test_commands_problems(commands: Any, path: str) -> List[str]:
+    """What is wrong with the ``commands`` at ``path``: null, or a list of argv lists."""
+    if commands is None:
+        return []
+    if not isinstance(commands, list):
+        return ["%s: must be a list of argv lists or null (use [] for none)" % path]
+    problems: List[str] = []
+    for index, command in enumerate(commands):
+        problem = test_command_problem(command)
+        if problem:
+            problems.append("%s[%d]: %s (got %r)" % (path, index, problem, command))
+    return problems
+
+
+def _test_repositories_problems(repositories: Any) -> List[str]:
+    """``tests.repositories``: a checkout's path to ``commands`` and ``guard``.
+
+    A relative path would name another directory for each place a command runs
+    in, and of two keys for one directory only the first would count.
+    """
+    if repositories is None:
+        return []
+    if not isinstance(repositories, dict):
+        return ["tests.repositories: must be a mapping of a repository's path to commands and guard, or null"]
+    problems: List[str] = []
+    seen: Dict[str, str] = {}
+    for path, entry in repositories.items():
+        label = "tests.repositories[%s]" % path
+        key = repository_key(path)
+        if key is None:
+            problems.append("%s: the key must be an absolute path, or one that starts with ~" % label)
+        elif key in seen:
+            problems.append("%s: names the same directory as %s: keep one" % (label, seen[key]))
+        else:
+            seen[key] = label
+        if entry is None:
+            continue
+        if not isinstance(entry, dict):
+            problems.append("%s: must be a mapping with commands and guard, or null" % label)
+            continue
+        problems.extend(_check_value(_TRUE_OR_FALSE, entry.get("guard"), label + ".guard"))
+        problems.extend(_test_commands_problems(entry.get("commands"), label + ".commands"))
     return problems
 
 

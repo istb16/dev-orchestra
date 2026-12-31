@@ -610,6 +610,24 @@ The project file is merged over the global one:
 - **The fix checker.** An entry that names a provider replaces the default seat whole, and a project's entry that changes the provider drops the global one's model and options, so the seat takes nothing chosen for another provider. A preset does not fit the seat once a file sets any field of it.
 - **Two spellings.** The architect, the implementer, the fixer and the fix checker can be named under `roles:` or by the 1.x blocks `architect`, `implementer`, `review_fixer` and `orchestrator`. The last one's provider and model are read as `roles.fix_checker`. Its `options` still reach the fix checker, unless the entry in force is written as `roles.fix_checker`, which takes none. One file that names a role both ways is refused. Between the two files the project's entry wins whichever way it is spelled, and the global one is dropped whole. The project's entry still meets every rule for a project file.
 
+**Test commands per repository.** `tests.commands` and `tests.guard` in the global file hold for every repository. `tests.repositories`, also global only, gives one repository its own, by the path of its checkout:
+
+```yaml
+tests:
+  commands:
+    - [python, -m, pytest]
+  repositories:
+    C:/Projects/dev-orchestra:
+      commands:
+        - [python, tests/run_parallel.py]
+      guard: null
+```
+
+- **Keys.** A key is an absolute path or starts with `~`. Paths are compared with links resolved, and with case and separators folded where the system does. A relative path, or two keys for one directory, is an error.
+- **What an entry leaves out**, or sets to null, comes from the general `commands` or `guard`.
+- **A linked worktree** uses the entry of its own path first, then its main checkout's. It gets the second one only when git's pointers agree both ways: the worktree's git dir lies directly under the main repository's `.git/worktrees/`, and the `gitdir` file there points back to the worktree. A `.git` file is text anyone can write, so alone it would let a copied directory run under another repository's entry. Everything else, a submodule included, matches only its own path.
+- **With no command from either key** `start` refuses, and names both.
+
 ## 9. Port vs rewrite
 
 "Owner" is the task that makes the change. T1 moves every row marked † unchanged, as the import base.

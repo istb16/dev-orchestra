@@ -304,21 +304,55 @@ def test_command_problem(command: Any) -> str:
     return ""
 
 
-def tests_settings_of(data: Dict[str, Any]) -> TestsSettings:
+def tests_settings_of(data: Dict[str, Any], entry: Any = None) -> TestsSettings:
     """The ``tests`` block of ``data``, read leniently and failing closed.
 
     A ``commands`` value with any unusable entry reads as no commands at all,
     which ``start`` refuses, rather than as the entries that happen to parse:
     running part of the suite and calling it tested is the worse answer.
     Anything but ``guard: false`` keeps the guard.
+
+    ``entry`` is the repository's own ``tests.repositories`` entry. Each of
+    ``commands`` and ``guard`` it gives replaces the general one, an unusable
+    value included; a null or a missing one does not. An entry that is no
+    mapping gives no commands and the guard.
     """
     configured = data.get("tests")
     block = configured if isinstance(configured, dict) else {}
+    if entry is not None:
+        own = entry if isinstance(entry, dict) else {"commands": [], "guard": True}
+        block = {**block, **{key: value for key, value in own.items() if value is not None}}
     commands = block.get("commands")
     usable: Tuple[Tuple[str, ...], ...] = ()
     if isinstance(commands, list) and not any(test_command_problem(command) for command in commands):
         usable = tuple(tuple(command) for command in commands)
     return TestsSettings(usable, block.get("guard") is not False)
+
+
+def repository_key(path: Any) -> Optional[str]:
+    """``path`` in the form ``tests.repositories`` keys are compared in; None when it is not absolute.
+
+    ``~`` is expanded, links are resolved, and case and separators are folded
+    where the system does. A Windows path needs its drive: without one it
+    would name another directory on each.
+    """
+    if not isinstance(path, str):
+        return None
+    expanded = os.path.expanduser(path)
+    if not os.path.isabs(expanded) or (os.name == "nt" and not os.path.splitdrive(expanded)[0]):
+        return None
+    try:
+        return os.path.normcase(os.path.realpath(expanded))
+    except (OSError, ValueError):  # a character no path can hold
+        return None
+
+
+def repository_entry(repositories: Dict[Any, Any], checkout: str) -> Any:
+    """The ``tests.repositories`` entry whose key names ``checkout``; None when there is none."""
+    wanted = repository_key(checkout)
+    if wanted is None:
+        return None
+    return next((entry for path, entry in repositories.items() if repository_key(path) == wanted), None)
 
 
 #: A BCP 47 language tag, loosely: a primary subtag of two or three letters
@@ -626,7 +660,9 @@ def default_config() -> Dict[str, Any]:
         # review, and would then choose the code `test` runs. Empty by
         # default, and `start` refuses a workflow with none. ``guard: false``
         # runs them without the push guard's environment, and is recorded so.
-        "tests": {"commands": [], "guard": True},
+        # ``repositories`` maps a checkout's path to ``commands`` and
+        # ``guard`` of its own, for a machine with more than one repository.
+        "tests": {"commands": [], "guard": True, "repositories": {}},
         "workspace": {"dir": ".ai"},
         # The language the orchestrator answers the user in, as a BCP 47 tag
         # (`ja`, `zh-TW`, `ko`, `en`). Null leaves it to SKILL.md rule 11 and

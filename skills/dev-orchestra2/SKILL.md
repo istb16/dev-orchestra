@@ -20,7 +20,7 @@ the human, and triage findings. You never write the code or the plan yourself.
   `dev-orchestra2` (`bin/dev-orchestra2`, or `bin/dev-orchestra2.ps1` on
   Windows, which runs `scripts/dev_orchestra2.py`). Check with
   `dev-orchestra2 --version`.
-- The global 2.0 config sets `tests.commands`: `start` refuses without it.
+- The global 2.0 config sets `tests.commands`, or this repository's own under `tests.repositories`: `start` refuses without either.
 - The writing roles are cleared in that 2.0 home: `implement` refuses with
   "no role clearance record" until the human runs the role probe of
   `scripts/smoke_live.py` for each provider of the cast (CONTRIBUTING gives
@@ -209,7 +209,7 @@ if runs in the main checkout are needed meanwhile: they are refused while a task
 works below it, or elsewhere inside the main checkout in a directory git does
 not ignore. Never nest one task's worktree in another's: `start` refuses it.
 Use one 2.0 home for the whole Project. A worktree has no test
-environment: name one by absolute path in `tests.commands`, or make one there.
+environment: name one by absolute path in `tests.commands`, or make one there. It uses the main checkout's `tests.repositories` entry unless it has its own.
 In later commands pass a follow-up's id as `--workflow`. Of the human gates only
 `design approve` and `task accept` pass over the runs of other tasks. A commit
 on a running task's own branch passes; while a guarded run is live anywhere,

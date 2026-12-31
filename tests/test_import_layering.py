@@ -81,6 +81,8 @@ _ALLOWED = {
     ("config.py", "root", ".workspace"),
     ("config.py", "load", ".presets"),
     ("config.py", "without_project", ".presets"),
+    # home_state reaches the registry; only a file with ``tests.repositories`` needs it.
+    ("config.py", "tests_settings", ".home_state"),
     ("config_validation.py", "validate", ".presets"),
     ("config_validation.py", "validate", ".providers"),
     ("config_validation.py", "_validate_role_options", ".providers"),
