@@ -691,3 +691,4 @@ tests/test_config.py::TestDefaults::test_the_design_review_mode_keeps_the_old_tr
 tests/test_presets.py::TestExpansion::test_quality_design_auto	m	-	tests/test_presets.py::TestExpansion::test_quality_design_review_on
 tests/test_project_gates.py::TestLoosened::test_a_global_extra_dropped_by_the_project	m	-	tests/test_project_gates.py::TestLoosened
 tests/test_project_gates.py::TestLoosened::test_design_review_turned_on_from_auto_is_not_reported	m	-	tests/test_project_gates.py::TestLoosened::test_design_review_left_on_is_not_reported
+tests/test_prompt_limits.py::TestConfiguringTheCap::test_the_config_ships_the_cap_unset_so_the_level_decides	m	-	tests/test_prompt_limits.py::TestConfiguringTheCap::test_the_config_ships_the_default_cap
