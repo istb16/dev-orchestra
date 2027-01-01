@@ -26,7 +26,17 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from . import config as config_mod
-from . import config_paths, containment, home_state, host, peers, project_file, project_store, worktrees
+from . import (
+    config_paths,
+    containment,
+    git_pointers,
+    home_state,
+    host,
+    peers,
+    project_file,
+    project_store,
+    worktrees,
+)
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .config_common import is_valid_id
@@ -126,7 +136,7 @@ def find_task(start: str, root: str, store: home_state.Store, task_arg: Optional
     project_id, dot, _task = text.partition(".")
     if not dot or not is_valid_id(text) or project_file.id_problem(project_id, "project"):
         return None
-    if os.path.basename(home_state.common_dir(root)) != ".git":
+    if git_pointers.main_of(home_state.common_dir(root)) is None:
         return None  # no main checkout, so no Project
     place = project_store.locate(root)
     if not project_store.is_project(place, project_id):

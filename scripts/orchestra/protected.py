@@ -18,7 +18,7 @@ Names are compared case-folded: on a filesystem that folds case (Windows,
 macOS) ``.CLAUDE/x`` written in a worktree lands in the main tree's
 ``.claude/``.
 
-:data:`TEST_INFRA` is skill rule (g)'s list of the files a test run executes
+:func:`is_test_infra` is skill rule (g)'s list of the files a test run executes
 before any test: ``conftest.py`` and ``Makefile`` anywhere, the build and test
 runner configs, ``**/fixtures/**`` and the repository files ``tests.commands``
 names. They are **not** protected -- they are ordinary code a role is asked to
@@ -101,7 +101,6 @@ TEST_INFRA_GLOBS: Tuple[str, ...] = (
 )
 #: Any path with a ``fixtures`` directory on it.
 TEST_INFRA_DIR = "fixtures"
-TEST_INFRA: Tuple[str, ...] = (*TEST_INFRA_NAMES, *TEST_INFRA_GLOBS, "**/%s/**" % TEST_INFRA_DIR)
 
 
 def _fold(path: str) -> str:
@@ -220,7 +219,7 @@ class ProtectedSet:
 
 
 def is_test_infra(path: str, commands: Iterable[Sequence[str]] = ()) -> bool:
-    """Whether ``path`` (repository-relative) is on :data:`TEST_INFRA`, or a file ``tests.commands`` names."""
+    """Whether ``path`` (repository-relative) is test infrastructure, or a file ``tests.commands`` names."""
     text = path.replace("\\", "/").strip("/")
     if not text:
         return False

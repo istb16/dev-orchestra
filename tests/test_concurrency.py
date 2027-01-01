@@ -537,7 +537,7 @@ class TestSharedOpenErrors(ReaderCase):
 
         kernel32 = mock.MagicMock()
         kernel32.CreateFileW.side_effect = create_file
-        self.enterContext(mock.patch.object(atomic_file, "_kernel32", return_value=kernel32))
+        self.enterContext(mock.patch.object(atomic_file, "load_kernel32", return_value=kernel32))
 
     def test_access_denied_on_a_file_is_refused_and_retried(self):
         """Error 5 means a directory only when the path is one; on a file it

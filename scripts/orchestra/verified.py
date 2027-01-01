@@ -54,18 +54,9 @@ class VerifiedRecordError(RuntimeError):
     """Raised instead of writing a record that would land inside the workspace."""
 
 
-def _real(path: str) -> str:
-    return os.path.normcase(os.path.realpath(os.path.abspath(path)))
-
-
 def outside(path: str, root: str) -> bool:
     """True when ``path`` does not resolve to ``root`` or anything under it."""
-    record, base = _real(path), _real(root)
-    try:
-        return os.path.commonpath([record, base]) != base
-    except ValueError:
-        # Different drives: nothing on one is inside the other.
-        return True
+    return not ws.within(root, path)
 
 
 _UNREAD = object()

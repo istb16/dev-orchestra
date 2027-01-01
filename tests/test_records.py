@@ -824,7 +824,7 @@ class TestOneReadPerSection(RecordsCase):
     def test_a_commit_by_another_process_is_replayed(self):
         """The last artifacts this process wrote are older than the node before the commit."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
-        key = records._key(self.workspace.artifacts_path)
+        key = records.path_key(self.workspace.artifacts_path)
         older = records._artifacts_memo[key]
         with open(self.workspace.artifacts_path, "rb") as handle:
             older_bytes = handle.read()

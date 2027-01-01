@@ -67,6 +67,8 @@ class WorkerCase(IsolatedCase):
             "prompt_file": prompt_file,
             "output_file": jobs_mod.output_path(self.workspace, job_id),
             "cwd": self.workspace.root,
+            "container": self.workspace.container,
+            "workflow": self.workspace.workflow,
         }
         job.update(fields)
         jobs_mod.write_job(self.workspace, job)
@@ -280,7 +282,9 @@ class TestRefusals(WorkerCase):
             for mode in ("plan", "implement"):
                 with self.subTest(role=role, mode=mode):
                     job, argv = self.with_role(role, mode)
-                    said = "writes; writing roles are refused" if mode == "plan" else "is refused"
+                    said = (
+                        "writes: a writing role runs only through a stage" if mode == "plan" else "is refused"
+                    )
                     self.assert_refused(job, argv, said)
 
     def test_the_conductor_and_an_unknown_role_are_refused(self):

@@ -123,7 +123,7 @@ than in this one:
   2.0 home under `repos/<id>/drive/<workflow>/`; `drive status` reads them,
   and `jobs cancel` on the job it names stops the running step. Its stop
   before `test` (14) covers the listed test-infrastructure files only
-  (`protected.TEST_INFRA`): code reached any other way, `tests/*.py` or a
+  (`protected.is_test_infra`): code reached any other way, `tests/*.py` or a
   `sitecustomize.py`, runs with no look first, and `test` is not sandboxed.
   `jobs wait` with no `--timeout` waits until the job's own deadline, which a
   detached stage writes on its job (`deadline_seconds`): every run it may make

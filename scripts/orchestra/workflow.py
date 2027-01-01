@@ -1,10 +1,10 @@
 """Which workflow a command belongs to, and where its artifacts live.
 
-`.ai/` used to be one directory per project, so two sessions working in the
-same checkout shared `plan.md`, the review reports, the budgets and the round
-counter. Reported from real use: a second session does not announce itself, so
-the first one's plan is simply overwritten and its budget spent by someone
-else. Artifacts now live in `.ai/workflows/<id>/`, one directory per workflow.
+Artifacts live in `.ai/workflows/<id>/`, one directory per workflow. In one
+directory per project, two sessions working in the same checkout would share
+`plan.md`, the review reports, the budgets and the round counter: a second
+session does not announce itself, so it would overwrite the first one's plan
+and spend its budget.
 
 **This separates the bookkeeping, not the work.** The implementer edits the
 working tree and the reviewers read `git diff` of that same working tree, and
@@ -67,7 +67,7 @@ POINTER = "current.json"
 #: (`--workflow auth-fix`); nothing that could escape the container is.
 #: The longest workflow id; ``project_store`` builds its ids to fit it.
 ID_MAX = 64
-_VALID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,%d}$" % (ID_MAX - 1))
+VALID_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,%d}$" % (ID_MAX - 1))
 
 
 class WorkflowError(ValueError):
@@ -79,7 +79,7 @@ def normalise(value: str) -> str:
     value = (value or "").strip()
     if not value:
         raise WorkflowError("workflow id is empty")
-    if not _VALID.match(value) or value in (".", ".."):
+    if not VALID_ID.match(value) or value in (".", ".."):
         raise WorkflowError("invalid workflow id %r: use letters, digits, dot, dash or underscore" % value)
     return value
 

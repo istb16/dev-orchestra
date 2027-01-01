@@ -252,7 +252,6 @@ class TestJobs(CliCase):
             ({"status": "succeeded", "stage_exit": 0}, 0),
             ({"status": "succeeded"}, 0),
             ({"status": "failed"}, 1),
-            ({"status": "succeeded", "output_written": False}, 1),
         )
         for job, expected in rows:
             with self.subTest(job=job):

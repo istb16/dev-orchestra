@@ -300,6 +300,22 @@ def _record(
     )
 
 
+def _run_fields(provider: Any, role: str, result: RunResult, cast: Mapping[str, Any]) -> Dict[str, Any]:
+    """What the event of one reading run keeps of it, whether it is a stage's or a judge's."""
+    fields: Dict[str, Any] = {
+        "provider": provider,
+        "model": result.resolved.display if result.resolved else "",
+        "role": role,
+        "duration_seconds": round(result.duration, 2),
+        "invoked": result.invoked,
+        "usage": result.usage.to_dict() if result.usage is not None else {},
+        "cast_sha256": cast_mod.sha_of(cast),
+    }
+    if result.ran is not None:
+        fields["ran"] = result.ran
+    return fields
+
+
 def finish(
     workspace: ws.Workspace,
     loaded: LoadedConfig,
@@ -320,33 +336,20 @@ def finish(
     :func:`begin` the in-flight entry is closed and the run's measured time,
     less its sleep, charged to the runtime budget. ``earlier`` are the runs a
     retry or a fallback made before this one (``SeatRun.earlier``): each is
-    charged under its own provider, and its time with this one's. ``role`` is
+    charged under its own provider, and its time with this one's. A run whose
+    CLI never started is not charged. ``role`` is
     the stage's in ``cast``, whose sha the event keeps: the cast the stage
     loaded, whatever replaced it since. Returns the event.
     """
     row = _reading_role(stage, cast)
     event_stage = EVENT_STAGES[stage]
-    for before_seat, before in earlier:
-        if not before.invoked:  # a run whose CLI never started cost nothing, and is no run
-            continue
-        spent = before.usage.to_dict() if before.usage is not None else {}
-        _charge(workspace, loaded, event_stage, spent, str(before_seat.get("provider") or ""))
-    usage = result.usage.to_dict() if result.usage is not None else {}
-    _charge(workspace, loaded, event_stage, usage, str(seat.get("provider") or ""))
-    fields: Dict[str, Any] = {
-        "provider": seat.get("provider"),
-        "model": result.resolved.display if result.resolved else "",
-        "role": row.name,
-        "duration_seconds": round(result.duration, 2),
-        "invoked": result.invoked,
-        "usage": usage,
-        "cast_sha256": cast_mod.sha_of(cast),
-    }
-    if result.ran is not None:
-        fields["ran"] = result.ran
+    for ran_seat, run in [*earlier, (seat, result)]:
+        if run.invoked:  # a run whose CLI never started cost nothing, and is no run
+            spent = run.usage.to_dict() if run.usage is not None else {}
+            _charge(workspace, loaded, event_stage, spent, str(ran_seat.get("provider") or ""))
+    fields = _run_fields(seat.get("provider"), row.name, result, cast)
     if not result.ok:
-        lines = (result.stderr or result.stdout or "").strip().splitlines()
-        fields["error"] = lines[-1] if lines else "exit code %s" % result.exit_code
+        fields["error"] = fallback_mod.error_of(result.stderr, result.stdout, result.exit_code)
     fields.update(detail or {})
     runs = [*(before for _seat, before in earlier), result]
     suspended = sum(float(run.suspended or 0.0) for run in runs)
@@ -429,20 +432,10 @@ def run_judge(
     usage = result.usage.to_dict() if result.usage is not None else {}
     if result.invoked:
         _charge(workspace, loaded, event, usage, name)
-    model = result.resolved.display if result.resolved else ""
-    fields: Dict[str, Any] = {
-        "provider": name,
-        "model": model,
-        "role": row.name,
-        "duration_seconds": round(result.duration, 2),
-        "invoked": result.invoked,
-        "usage": usage,
-        "cast_sha256": cast_mod.sha_of(cast),
-        **detail,
-        **(answer._asdict() if answer is not None else {"error": error}),
-    }
-    if result.ran is not None:
-        fields["ran"] = result.ran
+    fields = _run_fields(name, row.name, result, cast)
+    model = fields["model"]
+    fields.update(detail)
+    fields.update(answer._asdict() if answer is not None else {"error": error})
     suspended = float(result.suspended or 0.0)
     charged = max(float(result.duration) - suspended, 0.0)
     status = "ok" if answer is not None else "failed"
@@ -881,7 +874,6 @@ def _check(
     cwd: str,
     before: _Before,
     value: Any,
-    ignore: Sequence[str],
     links: Sequence[str],
     skip: Sequence[str],
     sets: _Sets,
@@ -895,7 +887,7 @@ def _check(
     hit = _check_without_git(workspace, cwd, before, value, skip)
     if hit is not None:
         return ResultCheck(hit, (), "")
-    moved, peer_refs = peers.compare(before.refs, push_guard.RefState.capture(cwd), ignore, before.beside)
+    moved, peer_refs = peers.compare(before.refs, push_guard.RefState.capture(cwd), before.beside)
     if moved:
         return ResultCheck(("ref", list(moved)), (), "")
     checked = result_check(
@@ -1038,7 +1030,6 @@ def guarded(
     *,
     stage: str,
     loaded: LoadedConfig,
-    ignore: Sequence[str] = (),
     batch: Optional[str] = None,
     links: Sequence[str] = (),
     provider: Optional[Provider] = None,
@@ -1054,8 +1045,7 @@ def guarded(
     ``kind`` is one of :data:`GUARDED_KINDS`; a writing kind names the
     ``provider`` and ``role`` it launches (and the seat's ``options``), which
     ``launch_problems`` is asked about against ``cwd`` first. ``stage`` is
-    the live marker's. ``ignore`` are the refs the caller itself moves
-    (``RefState.compare``), ``links`` the names ``worktrees.create`` linked
+    the live marker's. ``links`` are the names ``worktrees.create`` linked
     into ``cwd``, ``skip`` files of the workflow directory the caller writes
     while the run runs (the test log), ``job`` the id of the detached job
     this process runs ("" in the foreground), whose files are written while
@@ -1109,22 +1099,20 @@ def guarded(
         broken = chain_hit(workspace, mark)
         if broken is not None:
             entry = record_scope_stop(workspace, store, broken[0], broken[1], batch, stage)
-            return Guarded(value, entry, (), None, before.tree)
+            return Guarded(value, entry, base_tree=before.tree)
         # A batch's other jobs are started, claimed and finished while this one
         # runs: the files of theirs that were not there before are theirs, not a change.
         late = [p for p in _own_job_files(workspace, batch, store, job) if os.path.basename(p) not in existed]
         own = [*own, *late]
         if kind == "unit":
-            hit, elsewhere, peer_refs = _check_unit(
-                workspace, store, str(batch), cwd, before, value, ignore, own
-            )
+            hit, elsewhere, peer_refs = _check_unit(workspace, store, str(batch), cwd, before, value, own)
             if elsewhere is not None:
-                return Guarded(value, None, (), elsewhere, before.tree)
+                return Guarded(value, None, elsewhere=elsewhere, base_tree=before.tree)
             if hit is None:
-                return Guarded(value, None, (), None, before.tree, peer_refs=peer_refs)
+                return Guarded(value, None, base_tree=before.tree, peer_refs=peer_refs)
         else:
             sets = _Sets(kind, allowed, approved)
-            checked = _check(workspace, cwd, before, value, ignore, links, own, sets)
+            checked = _check(workspace, cwd, before, value, links, own, sets)
             hit = checked.hit
             clean = (
                 hit is None
@@ -1138,16 +1126,15 @@ def guarded(
                 return Guarded(
                     value,
                     None,
-                    checked.changed,
-                    None,
-                    before.tree,
-                    checked.tree,
-                    checked.rejected,
-                    clean,
-                    checked.peer_refs,
+                    changed=checked.changed,
+                    base_tree=before.tree,
+                    result_tree=checked.tree,
+                    rejected=checked.rejected,
+                    clean=clean,
+                    peer_refs=checked.peer_refs,
                 )
         entry = record_scope_stop(workspace, store, hit[0], hit[1], batch, stage)
-    return Guarded(value, entry, (), None, before.tree)
+    return Guarded(value, entry, base_tree=before.tree)
 
 
 def chain_hit(workspace: ws.Workspace, mark: Optional[records.Mark]) -> "Optional[tuple[str, Any]]":
@@ -1185,7 +1172,6 @@ def _check_unit(
     cwd: str,
     before: _Before,
     value: Any,
-    ignore: Sequence[str],
     skip: Sequence[str],
 ) -> "tuple[Optional[tuple[str, Any]], Optional[Dict[str, Any]], Tuple[peers.Move, ...]]":
     """A unit's step 5: the checks without git, then its compare under the batch lock.
@@ -1201,7 +1187,7 @@ def _check_unit(
         if flag is not None:
             return None, flag, ()
         after = push_guard.RefState.capture(cwd)
-        moved, peer_refs = peers.compare(before.refs, after, ignore, before.beside)
+        moved, peer_refs = peers.compare(before.refs, after, before.beside)
         if moved:
             home_state.set_batch_stop_held(directory, batch, "ref", list(moved))
             return ("ref", list(moved)), None, ()
@@ -1264,7 +1250,7 @@ def check_refs(
     move forward, as in :func:`_check_unit`.
     """
     after = push_guard.RefState.capture(workspace.root)
-    moved, _moves = peers.compare(before, after, (), beside)
+    moved, _moves = peers.compare(before, after, beside)
     if not moved:
         return None
     return record_scope_stop(workspace, store, "ref", list(moved), batch)
@@ -1295,49 +1281,55 @@ def check_units(
     else; or None and each unit's change set (from its ``base_tree``) and
     result tree. After a stop no git call is made.
     """
-    hit: Optional["tuple[str, Any]"] = None
-    results: Dict[str, "tuple[Tuple[str, ...], str]"] = {}
     with home_state.batch_lock(store, batch) as directory:
         flag = home_state.batch_stopped(store, batch)
         if flag is not None:
             return flag, {}
-        for place in places:
-            now = protected_baseline(workspace, place.cwd, hooks, place.paths)
-            changed = _differences(place.protected, now)
-            if changed:
-                hit = ("protected", _tagged(place.name, changed))
-                break
-        if hit is None:
-            for place in places:
-                excludes = worktrees.excludes(workspace, list(place.links))
-                found = result_check(
-                    workspace,
-                    place.cwd,
-                    place.check_tree or place.base_tree,
-                    excludes,
-                    place.links,
-                    kind="unit",
-                    approved=approved,
-                    paths=place.paths,
-                )
-                if found.hit is not None:
-                    hit = (found.hit[0], _tagged(place.name, found.hit[1]))
-                    break
-                changed_paths = found.changed
-                if place.check_tree:
-                    # What an earlier run left is part of the unit's change all the same.
-                    try:
-                        changed_paths = tuple(
-                            units_merge.changed_paths(place.cwd, place.base_tree, found.tree, excludes)
-                        )
-                    except units_merge.MergeError as exc:
-                        hit = ("unreadable", _tagged(place.name, str(exc)))
-                        break
-                results[place.name] = (changed_paths, found.tree)
+        hit, results = _first_hit(workspace, places, hooks, approved)
         if hit is not None:
             home_state.set_batch_stop_held(directory, batch, hit[0], hit[1])
     if hit is not None:
         return record_scope_stop(workspace, store, hit[0], hit[1]), {}
+    return None, results
+
+
+def _first_hit(
+    workspace: ws.Workspace,
+    places: Sequence[UnitPlace],
+    hooks: Sequence[str],
+    approved: Optional[changeset.PathSet],
+) -> "tuple[Optional[tuple[str, Any]], Dict[str, tuple[Tuple[str, ...], str]]]":
+    """:func:`check_units`'s checks, in order: the first hit, or None and each unit's results."""
+    for place in places:
+        now = protected_baseline(workspace, place.cwd, hooks, place.paths)
+        changed = _differences(place.protected, now)
+        if changed:
+            return ("protected", _tagged(place.name, changed)), {}
+    results: Dict[str, "tuple[Tuple[str, ...], str]"] = {}
+    for place in places:
+        excludes = worktrees.excludes(workspace, list(place.links))
+        found = result_check(
+            workspace,
+            place.cwd,
+            place.check_tree or place.base_tree,
+            excludes,
+            place.links,
+            kind="unit",
+            approved=approved,
+            paths=place.paths,
+        )
+        if found.hit is not None:
+            return (found.hit[0], _tagged(place.name, found.hit[1])), {}
+        changed_paths = found.changed
+        if place.check_tree:
+            # What an earlier run left is part of the unit's change all the same.
+            try:
+                changed_paths = tuple(
+                    units_merge.changed_paths(place.cwd, place.base_tree, found.tree, excludes)
+                )
+            except units_merge.MergeError as exc:
+                return ("unreadable", _tagged(place.name, str(exc))), {}
+        results[place.name] = (changed_paths, found.tree)
     return None, results
 
 
@@ -1360,8 +1352,7 @@ def run_summary(seat: Dict[str, Any], result: Optional[RunResult]) -> Dict[str, 
     if result is not None and result.ran is not None:
         summary["ran"] = result.ran
     if result is not None and not result.ok:
-        lines = (result.stderr or result.stdout or "").strip().splitlines()
-        summary["error"] = lines[-1] if lines else "exit code %s" % result.exit_code
+        summary["error"] = fallback_mod.error_of(result.stderr, result.stdout, result.exit_code)
     return summary
 
 

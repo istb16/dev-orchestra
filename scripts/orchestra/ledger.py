@@ -1,20 +1,18 @@
 """The run ledger: what is in flight, what has been spent, and whether to stop.
 
-Three failure modes this exists to catch, none of which the pipeline could
-detect before:
+Three failure modes this exists to catch:
 
-**A stage that stalled without anyone noticing.** Stages were only recorded on
-completion, so a run that died — or is still wedged — left no trace. Stages are
-now written down *before* they start, with a deadline and a pid, so a stall is
+**A stage that stalled without anyone noticing.** Recorded only on completion,
+a run that died — or is still wedged — would leave no trace. Stages are
+written down *before* they start, with a deadline and a pid, so a stall is
 visible from outside the blocked process and survives a crash.
 
-**A loop that never ends.** The review budget used to be advertised by a query
-command and enforced nowhere, which is a guard in name only. Budgets now live
-here and are consumed by the actions themselves, so exhausting one refuses the
-next attempt instead of advising against it. The runtime budget is charged from
-what ``execute()`` measured for each delegated run, so a run nobody measured --
-one whose wrapper died before ``end()`` -- costs nothing, and time spent not
-delegating costs nothing either.
+**A loop that never ends.** A budget a query command only advertises is a guard
+in name only. Budgets live here and are consumed by the actions themselves, so
+exhausting one refuses the next attempt instead of advising against it. The
+runtime budget is charged from what ``execute()`` measured for each delegated
+run, so a run nobody measured -- one whose wrapper died before ``end()`` --
+costs nothing, and time spent not delegating costs nothing either.
 
 **A loop that ends but achieves nothing.** Repeating a stage is only progress if
 something changed. A stage can register a signature — the set of findings, a
@@ -160,7 +158,7 @@ def _accumulate(account: Dict[str, Any], usage: Dict[str, Any]) -> Dict[str, Any
                     merged[str(name)] = int(merged.get(str(name)) or 0) + int(count)
             account["tool_uses_by_name"] = merged
     cost = usage.get("cost_usd")
-    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+    if ws.is_number(cost, finite=False):
         account["cost_usd"] = round(float(account.get("cost_usd") or 0.0) + float(cost), 6)
         if float(cost) > 0:
             account["priced_runs"] = int(account.get("priced_runs") or 0) + 1
@@ -224,21 +222,17 @@ def _carried_account(previous: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """The token account a reset hands on to the ledger that replaces it.
 
     A reset resets the budgets; it does not reset the account. The account
-    answers what this *workflow* has cost and refuses nothing, so there was
-    never a reason to clear it. It was cleared anyway, and since every writer
-    goes through ``load`` the first write after a six-hour idle gap erased the
-    account of a workflow still running: issue #33 lost the architect's
-    462,124 and the implementer's 351,701, recoverable only because the event
-    log in `.ai/state.json` happened to survive.
+    answers what this *workflow* has cost and refuses nothing. Every writer
+    goes through ``load``, so clearing it would let the first write after a
+    six-hour idle gap erase the account of a workflow still running.
 
     Deep-copied rather than shared: the result is written to disk and mutated
     by ``record_usage``, while the ledger it came from is still in the hands
     of whoever passed it in.
 
-    A ledger written before the account existed -- or one whose ``tokens`` is
-    ``None`` or not a dict -- resets to a blank account rather than raising, and
-    so does a single mangled section, or a single mangled entry within one, of
-    an otherwise usable account.
+    A ledger whose ``tokens`` is missing or not a dict resets to a blank
+    account rather than raising, and so does a single mangled section, or a
+    single mangled entry within one, of an otherwise usable account.
     """
     tokens = (previous or {}).get("tokens")
     if not isinstance(tokens, dict):
@@ -246,9 +240,8 @@ def _carried_account(previous: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     carried = copy.deepcopy(tokens)
     for section in ("by_stage", "by_label"):
         # Replaced, not filled in behind a missing key: a section that is
-        # present and mangled -- ``{"tokens": {"by_stage": "oops"}}`` -- used
-        # to be healed by the reset blanking the account, and is now carried
-        # into every ledger that follows. ``record_usage`` promises never to
+        # present and mangled -- ``{"tokens": {"by_stage": "oops"}}`` -- would
+        # be carried into every ledger that follows. ``record_usage`` promises never to
         # raise on a malformed report; left as found, the next one does.
         entries = carried.get(section)
         if not isinstance(entries, dict):
@@ -389,35 +382,29 @@ class Ledger:
     def workflow_id(self) -> str:
         """The current budget epoch: a value that changes when the budgets do.
 
-        Named ``epoch`` on disk rather than ``workflow``, which it was called
-        until 0.4.2. A workflow is now a directory under `.ai/workflows/`, and
-        two identifiers sharing one word cost a real analysis an hour: a
-        ledger whose ``workflow`` did not match the directory holding it read
-        as a ledger carried between directories, when it was only the other
-        namespace.
+        Named ``epoch`` on disk, since a workflow is a directory under
+        `.ai/workflows/` and this is not its id.
 
-        Which is what the idle reset does. Anything counting *per workflow* has
+        The idle reset changes it. Anything counting *per workflow* has
         to be keyed on this, or the reset says it happened without having
         happened.
 
         An id rather than the start time: ``utcnow`` has second granularity,
-        so resetting within a second of the last reset produced the same
-        string and the reset silently did nothing. A ledger written before
-        this field existed falls back to the timestamp, which is what it has.
+        so two resets within a second would give the same string, and the
+        second would silently do nothing.
 
         Settled on disk here when it has not been already. ``load`` mints a
         fresh ledger for a workflow that has not started, or one that has gone
         stale, and does not write it -- so reading the identity without
-        recording it returned a different answer every time, and a counter
-        keyed on it reset continuously. That turns a budget into no budget,
-        which is worse than the bug this field exists to fix.
+        recording it would return a different answer every time, and a counter
+        keyed on it would reset continuously: no budget at all.
         """
         with self._locked():
             stored = self._read() or {}
             ledger = self.load()
             if _epoch(ledger) != _epoch(stored):
                 self._write(ledger)
-            return _epoch(ledger) or str(ledger.get("started_at") or "")
+            return _epoch(ledger)
 
     def _fresh(self, previous: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Fresh budgets, carrying ``previous``'s token account across.
@@ -436,8 +423,7 @@ class Ledger:
             "started_at": ws.utcnow(),
             # When this epoch began. Kept because it is part of the published
             # format -- and used in no budget calculation: the runtime budget
-            # measures delegated work, not how long the ledger has existed,
-            # which is the whole of issue #40.
+            # measures delegated work, not how long the ledger has existed.
             #
             # Both ``*_monotonic`` keys hold ``time.time()``, wall-clock seconds:
             # another process compares them, which a monotonic clock cannot be
@@ -757,20 +743,14 @@ class Ledger:
           not go through ``_fresh``. There is no such writer today; the stamp
           is here so that adding one cannot quietly reintroduce the first case.
 
-        An entry written before the stamp existed is read as belonging to the
-        current epoch: it is in *this* ledger, and every reset path goes through
-        ``_fresh``, which drops in-flight entries -- so its presence is itself
-        the evidence that no reset has happened since it was written.
-
         The event always says what was charged, including when that is zero and
         why, so a run that happened but could not be billed leaves a record of
         both facts rather than looking free.
         """
         # The charge and its event are written together, under one hold of the
-        # lock. Appending afterwards through ``record_event`` meant reading the
-        # whole state back after releasing it, so a charge another process had
-        # committed in between was overwritten by this copy: measured at eight
-        # concurrent charges, seven landed.
+        # lock. Appending afterwards through ``record_event`` would read the
+        # whole state back after releasing it, and overwrite a charge another
+        # process committed in between.
         with self._locked():
             state = self.workspace.read_state()
             ledger = self._ledger_of(state)
@@ -780,7 +760,7 @@ class Ledger:
             suspended = _seconds(suspended_seconds)
             if entry is None:
                 skipped = "no in-flight entry for this token"
-            elif entry.get("epoch", current) != current:
+            elif entry.get("epoch") != current:
                 skipped = "entry began in epoch %s; the ledger is epoch %s" % (
                     entry.get("epoch"),
                     current,

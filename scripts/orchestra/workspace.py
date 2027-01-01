@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import functools
+import hashlib
 import json
 import math
 import os
@@ -121,6 +122,16 @@ def is_int(value: Any) -> TypeGuard[int]:
 
 #: A full git object id: SHA-1, or SHA-256 in a repository that uses it.
 HEX_ID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
+
+
+def is_pid(value: Any) -> TypeGuard[int]:
+    """Whether a recorded value can be the pid of a process."""
+    return is_int(value) and value > 0
+
+
+def short_hash(text: str, length: int = 16) -> str:
+    """The first ``length`` hex digits of ``text``'s sha256: a file name that shows nothing of it."""
+    return hashlib.sha256(text.encode("utf-8", errors="surrogateescape")).hexdigest()[:length]
 
 
 def is_tree_id(value: Any) -> bool:
@@ -448,7 +459,7 @@ def _seed_index(root: str, index: str, env: Dict[str, str]) -> bool:
 
     False, with ``index`` absent, when that cannot be done: no index yet, no
     commits yet, or an index git will not read. The caller then starts from
-    an empty index, as every tree was written before #443.
+    an empty index, which gives the same tree and only takes longer.
 
     The copy keeps the original's modification time. git compares each
     entry's time with it to tell a file changed in the same second the index
@@ -990,7 +1001,7 @@ def _read_shared(path: str) -> str:
     INVALID_HANDLE = ctypes.c_void_p(-1).value
     FILE_TYPE_DISK = 1
 
-    kernel32 = atomic_file._kernel32()
+    kernel32 = atomic_file.load_kernel32()
     handle = kernel32.CreateFileW(
         path,
         GENERIC_READ,
@@ -1173,7 +1184,7 @@ def _atomic_write(path: str, text: str) -> None:
     The move is one ``atomic_file.rename_over``, so a reader sees either
     the old content or the new one, never a partial write. Detached workers and
     their parent share these files, and a reader landing in a truncate window
-    used to get a parse error indistinguishable from "the file is not there".
+    would get a parse error indistinguishable from "the file is not there".
     """
     target = os.path.abspath(path)
     hook = _write_hook
@@ -1222,21 +1233,20 @@ class file_lock:  # lowercase: it is used as a context manager, not a value
     """A best-effort exclusive lock for read-modify-write on a shared file.
 
     Atomic writes stop a reader seeing half a file; they do not stop two writers
-    from each reading, editing and writing back, losing one of the edits. That
-    became reachable once detached workers started sharing the run state with
-    their parent.
+    from each reading, editing and writing back, losing one of the edits, as
+    detached workers and their parent would on the run state they share.
 
     Deliberately simple: an O_EXCL lock file, a bounded wait, and a stale-lock
     break. Failing to acquire is not fatal -- proceeding unlocked keeps the tool
     working at the cost of the guarantee, which beats deadlocking.
 
-    **The wait is bounded per holder, not per caller.** It used to be five
-    seconds in total, which silently made the guarantee depend on how many
-    writers were queued ahead: measured at twelve contenders holding for half a
-    second each, two of them gave up and clobbered each other's edit. A
-    deadline is there to survive a holder that died, and a queue moving along
-    is not that -- so every time the lock visibly changes hands the deadline is
-    pushed out again, and only a lock that sits unchanged runs it down.
+    **The wait is bounded per holder, not per caller.** A bound on the whole
+    wait would make the guarantee depend on how many writers are queued ahead:
+    with five seconds in total and twelve contenders holding for half a second
+    each, two gave up and clobbered each other's edit. A deadline is there to
+    survive a holder that died, and a queue moving along is not that -- so
+    every time the lock visibly changes hands the deadline is pushed out
+    again, and only a lock that sits unchanged runs it down.
     ``max_wait`` is the backstop for the case that is neither: a holder alive
     enough to keep the file fresh and stuck enough never to release it.
 
@@ -1522,6 +1532,15 @@ def real_key(path: str) -> str:
 def same_path(one: str, other: str) -> bool:
     """Whether two paths are one place: links resolved, and case folded where the OS folds it."""
     return real_key(one) == real_key(other)
+
+
+def within(base: str, path: str) -> bool:
+    """Whether ``path`` is ``base`` or below it, every link resolved; never for another drive."""
+    real_base, real = real_key(base), real_key(path)
+    try:
+        return os.path.commonpath([real_base, real]) == real_base
+    except ValueError:
+        return False
 
 
 def is_link(path: str) -> bool:

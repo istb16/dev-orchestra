@@ -397,7 +397,7 @@ class DriverTable(DriveCase):
         self.assertEqual((ended["name"], ended["exit"], ended["detail"]), ("fix-check", 10, note))
 
     def test_test_infra_table(self):
-        """The paths changed since the last test, against ``TEST_INFRA`` (the listed files only)."""
+        """The paths changed since the last test, against ``is_test_infra`` (the listed files only)."""
 
         def wrote(stage: str, *paths: str) -> Dict[str, Any]:
             return {"stage": stage, "status": "ok", "changed": list(paths)}

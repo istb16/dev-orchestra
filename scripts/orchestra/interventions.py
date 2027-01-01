@@ -339,7 +339,7 @@ _observed: Dict[str, Observation] = {}
 
 
 def _key(workspace: ws.Workspace) -> str:
-    return records._key(workspace.dir)
+    return records.path_key(workspace.dir)
 
 
 def observe(ctx: Any, invocation: Invocation) -> Observation:

@@ -39,9 +39,9 @@ longer names this driver stops with 13), ``status.json`` and
 **Choosing the next step**, from ``next.json``'s ``allowed[]``
 (:func:`choose`): a ``triage`` entry stops with 11; a gate stops with its
 row; a pick of ``test`` stops with 14 when a file changed since the last test
-is on ``protected.TEST_INFRA`` -- **the listed files only**: code reached any
+is one of ``protected.is_test_infra`` -- **the listed files only**: code reached any
 other way (``tests/*.py``, ``sitecustomize.py``, helper scripts) runs with no
-human look first (decision 7); otherwise the first entry by
+human look first; otherwise the first entry by
 :data:`PRECEDENCE`. Arguments are held to :data:`ARGS`. Under ``gates.level:
 A`` a cast whose required seats do not fit the ceiling stops with 15 before
 any step, until the host answers with ``cast set``; ``next.json`` still
@@ -279,7 +279,7 @@ def changed_since_test(state: Mapping[str, Any]) -> List[str]:
 
 
 def test_infra(changed: Sequence[str], commands: Sequence[Sequence[str]]) -> List[str]:
-    """The paths of ``changed`` on ``protected.TEST_INFRA`` or named by ``tests.commands``."""
+    """The paths of ``changed`` that ``protected.is_test_infra`` names, given ``tests.commands``."""
     return [path for path in changed if protected_mod.is_test_infra(path, commands)]
 
 
@@ -470,12 +470,9 @@ def lock_state(paths: Paths, lock: Optional[Mapping[str, Any]], now: Optional[fl
     heartbeat under :data:`STALE_HEARTBEAT_SECONDS` old too.
     """
     pid = (lock or {}).get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not execution_tree.pid_alive(pid):
-        return ORPHANED
-    recorded = (lock or {}).get("pid_started")
-    current = execution_tree.process_started(pid)
-    if recorded and current:
-        return RUNNING if recorded == current else ORPHANED
+    same = execution_tree.same_process(pid, (lock or {}).get("pid_started")) if ws.is_pid(pid) else False
+    if same is not None:
+        return RUNNING if same else ORPHANED
     beat = ws.read_object(paths.heartbeat) or {}
     at = ws.epoch_of(beat.get("ts"))
     if driver_of(beat) != driver_of(lock) or at is None:
@@ -515,12 +512,8 @@ def _claim_stale(claim: str, seen: Optional[Mapping[str, Any]]) -> bool:
     once it is :data:`CLAIM_GRACE_SECONDS` old.
     """
     pid = (seen or {}).get("pid")
-    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
-        if not execution_tree.pid_alive(pid):
-            return True
-        recorded = (seen or {}).get("pid_started")
-        current = execution_tree.process_started(pid)
-        return bool(recorded and current and recorded != current)
+    if ws.is_pid(pid):
+        return execution_tree.same_process(pid, (seen or {}).get("pid_started")) is False
     try:
         age = time.time() - os.path.getmtime(claim)
     except OSError:

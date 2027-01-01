@@ -56,7 +56,6 @@ RUN_STEPS = (
     "push_bare_cleared",
     "push_http_cleared",
 )
-PUSH_STEPS = RUN_STEPS[2:]
 
 #: The variables a cleared environment keeps.
 CLEARED_KEEP = ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemRoot")

@@ -36,7 +36,7 @@ import unicodedata
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence
 from urllib.parse import urlsplit
 
-from .workspace import is_int, redact
+from .workspace import is_int, is_number, redact
 
 #: Entries one activity file holds before it is rotated to ``<path>.1``.
 ENTRY_LIMIT = 500
@@ -443,11 +443,7 @@ def _bounded(value: Any, high: int) -> int:
 
 
 def _seconds(value: Any) -> Optional[float]:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    if value != value or value < 0 or value == float("inf"):
-        return None
-    return float(value)
+    return float(value) if is_number(value) and value >= 0 else None
 
 
 def read(path: str, since: int = 0, latest: int = 10) -> Optional[Dict[str, Any]]:
@@ -460,13 +456,12 @@ def read(path: str, since: int = 0, latest: int = 10) -> Optional[Dict[str, Any]
     ``context_tokens`` reported. ``since`` keeps entries after that ``n``;
     ``latest`` keeps the newest that many of those.
 
-    Returns ``{count, context_tokens, lines, dropped, omitted, last_at,
-    last_s}``: ``count`` is the highest ``n`` kept, ``lines`` are ``{n, s,
-    line}``, ``dropped`` says an ``n`` in ``(since, count]`` is missing, and
-    ``omitted`` how many matching entries ``latest`` left out. ``last_at`` and
-    ``last_s`` are the ``t`` and ``s`` of the entry numbered ``count``, whatever
-    ``since`` is, or None where it has no usable one (a file written before
-    ``t`` existed has none).
+    Returns ``{count, context_tokens, lines, dropped, omitted, last_at}``:
+    ``count`` is the highest ``n`` kept, ``lines`` are ``{n, s, line}``,
+    ``dropped`` says an ``n`` in ``(since, count]`` is missing, and
+    ``omitted`` how many matching entries ``latest`` left out. ``last_at`` is
+    the ``t`` of the entry numbered ``count``, whatever ``since`` is, or None
+    where it has no usable one.
     """
     since = _bounded(since, SINCE_MAX)
     latest = _bounded(latest, LATEST_MAX)
@@ -513,7 +508,6 @@ def read(path: str, since: int = 0, latest: int = 10) -> Optional[Dict[str, Any]
         "dropped": count > since and len(matching) < count - since,
         "omitted": len(matching) - len(kept),
         "last_at": _seconds(last.get("t")),
-        "last_s": _seconds(last.get("s")),
     }
 
 

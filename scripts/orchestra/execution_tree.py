@@ -14,7 +14,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Any, Callable, Iterator, List, Optional, Sequence
 
-from .execution_common import _POLL_SECONDS, IS_WINDOWS
+from .execution_common import IS_WINDOWS, POLL_SECONDS
 
 #: How long to let a killed group settle before abandoning its reader threads.
 KILL_GRACE_SECONDS = 5.0
@@ -46,12 +46,12 @@ class _StopState:
         self.note_path: Optional[str] = None
 
 
-_stop = _StopState()
-#: The worker's own budget for its CLI. ``_stop_group`` spends at most this
+stop_state = _StopState()
+#: The worker's own budget for its CLI. ``stop_group`` spends at most this
 #: plus one poll interval for each of its two steps, about 1s for the default
 #: 5s grace: well inside kill_tree's SIGTERM window (grace/2, 2.5s), so the
 #: worker exits on SIGTERM, not SIGKILL.
-_STOP_GRACE_SECONDS = KILL_GRACE_SECONDS / 8
+STOP_GRACE_SECONDS = KILL_GRACE_SECONDS / 8
 
 
 def end_children_on_sigterm(note_path: Optional[str] = None) -> None:
@@ -66,7 +66,7 @@ def end_children_on_sigterm(note_path: Optional[str] = None) -> None:
     """
     if IS_WINDOWS:
         return
-    _stop.note_path = note_path
+    stop_state.note_path = note_path
     signal.signal(signal.SIGTERM, _on_sigterm)
 
 
@@ -100,7 +100,7 @@ def interrupt_on_stop() -> Iterator[None]:
     finally:
         for number, handler in previous.items():
             signal.signal(number, signal.SIG_DFL if handler is None else handler)
-        _stop.interrupted = False
+        stop_state.interrupted = False
 
 
 #: How often :func:`wait_all` looks up from its wait, so a signal is handled soon.
@@ -122,15 +122,15 @@ def interruptible_pool(workers: int) -> Iterator[ThreadPoolExecutor]:
                 yield pool
             except KeyboardInterrupt:
                 # First: a run ended below is followed by no other.
-                ended, _stop.interrupted = not _stop.interrupted, True
+                ended, stop_state.interrupted = not stop_state.interrupted, True
                 pool.shutdown(wait=False, cancel_futures=True)
-                for proc in _stop.active[:]:
+                for proc in stop_state.active[:]:
                     if proc.returncode is None:
-                        terminate_tree(proc, _STOP_GRACE_SECONDS)
+                        terminate_tree(proc, STOP_GRACE_SECONDS)
                 raise
     finally:
         if ended:
-            _stop.interrupted = False
+            stop_state.interrupted = False
 
 
 def wait_all(futures: "Sequence[Future[Any]]") -> None:
@@ -143,7 +143,7 @@ def wait_all(futures: "Sequence[Future[Any]]") -> None:
 def interrupted() -> bool:
     """Whether :func:`interrupt_on_stop`'s handler ran, or Ctrl-C ended an
     :func:`interruptible_pool`, and that block is still being left."""
-    return _stop.interrupted
+    return stop_state.interrupted
 
 
 def _interrupt(signum: int, frame: Any) -> None:
@@ -153,30 +153,30 @@ def _interrupt(signum: int, frame: Any) -> None:
         if number is not None:
             signal.signal(number, signal.SIG_IGN)
     # First: a run ended below is followed by no other.
-    _stop.interrupted = True
-    for proc in _stop.active[:]:
+    stop_state.interrupted = True
+    for proc in stop_state.active[:]:
         if proc.returncode is None:
-            terminate_tree(proc, _STOP_GRACE_SECONDS)
+            terminate_tree(proc, STOP_GRACE_SECONDS)
     raise KeyboardInterrupt
 
 
 def _on_sigterm(signum: int, frame: Any) -> None:
-    _stop.requested = True
-    if _stop.spawning:
+    stop_state.requested = True
+    if stop_state.spawning:
         # The last _spawn() to register its CLI honours the request.
         return
     _stop_now()
 
 
-def _honour_stop() -> None:
+def honour_stop() -> None:
     """Act on a SIGTERM that arrived while a CLI was being started."""
-    if _stop.requested and not _stop.spawning:
+    if stop_state.requested and not stop_state.spawning:
         _stop_now()
 
 
 def _stop_now() -> None:
     # Already reaped: taken as gone, as terminate_tree does.
-    running = [proc for proc in _stop.active[:] if proc.returncode is None]
+    running = [proc for proc in stop_state.active[:] if proc.returncode is None]
     if len(running) > 1:
         # All at once, and the grace shared: one after another, the CLIs of a parallel round
         # could take longer than kill_tree gives this process before SIGKILL.
@@ -185,13 +185,13 @@ def _stop_now() -> None:
                 with contextlib.suppress(OSError):
                     os.killpg(proc.pid, signal.SIGTERM)
     for proc in running:
-        if not _stop_group(proc.pid, _STOP_GRACE_SECONDS / len(running)):
+        if not stop_group(proc.pid, STOP_GRACE_SECONDS / len(running)):
             _note("warning: the CLI's process group (pid %d) may still be running\n" % proc.pid)
     # As the default action would: no cleanup, no record written.
     os._exit(128 + signal.SIGTERM)
 
 
-def _stop_group(pgid: int, grace: float) -> bool:
+def stop_group(pgid: int, grace: float) -> bool:
     """End group ``pgid`` from the SIGTERM handler. True once it is confirmed
     gone.
 
@@ -205,7 +205,7 @@ def _stop_group(pgid: int, grace: float) -> bool:
         return False
     for sig in (signal.SIGTERM, signal.SIGKILL):
         # An emptied id may be reused: signal it only while it has members.
-        if sig == signal.SIGKILL and not _group_alive(pgid):
+        if sig == signal.SIGKILL and not group_alive(pgid):
             return True
         try:
             os.killpg(pgid, sig)
@@ -227,10 +227,10 @@ def _note(text: str) -> None:
         os.write(2, data)
     except OSError:
         pass
-    if not _stop.note_path:
+    if not stop_state.note_path:
         return
     try:
-        fd = os.open(_stop.note_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        fd = os.open(stop_state.note_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
             os.write(fd, data)
         finally:
@@ -297,7 +297,7 @@ def kill_tree(pid: int, grace: float = KILL_GRACE_SECONDS, verified: bool = True
             # reused while it has members, so ESRCH proves it gone; one that is
             # still there was never seen being led by our worker, so it is not
             # signalled.
-            return not _group_alive(pid)
+            return not group_alive(pid)
         except OSError:
             return False
 
@@ -309,7 +309,7 @@ def kill_tree(pid: int, grace: float = KILL_GRACE_SECONDS, verified: bool = True
                 return True
             if time.monotonic() >= deadline:
                 return False
-            time.sleep(_POLL_SECONDS)
+            time.sleep(POLL_SECONDS)
 
     def kill() -> None:
         try:
@@ -350,7 +350,7 @@ def _end_tree(pid: int, grace: float, exited: Callable[[float], bool], kill: Cal
         for sig in (signal.SIGTERM, signal.SIGKILL):
             # Once the leader has exited, signal its group only while that
             # group is still there: an emptied id may be reused.
-            if leader_gone and not _group_alive(pid):
+            if leader_gone and not group_alive(pid):
                 return True
             try:
                 os.killpg(pid, sig)
@@ -371,7 +371,7 @@ def _end_tree(pid: int, grace: float, exited: Callable[[float], bool], kill: Cal
 def _tree_gone(pid: int) -> bool:
     """Whether the group ``pid`` led is confirmed gone; taskkill already
     waited for the tree on Windows."""
-    return IS_WINDOWS or not _group_alive(pid)
+    return IS_WINDOWS or not group_alive(pid)
 
 
 def _reap(pid: int) -> None:
@@ -385,7 +385,7 @@ def _reap(pid: int) -> None:
         pass
 
 
-def _group_alive(pgid: int) -> bool:
+def group_alive(pgid: int) -> bool:
     """Whether process group ``pgid`` is *not confirmed gone*.
 
     Only ESRCH proves the group has no members. A zombie member counts as
@@ -401,11 +401,11 @@ def _group_alive(pgid: int) -> bool:
     return True
 
 
-def _group_running(pgid: int) -> bool:
+def group_running(pgid: int) -> bool:
     """Whether process group ``pgid`` is *confirmed* to have a member that is
     still running.
 
-    The opposite leaning to :func:`_group_alive`: a group confirmed gone, one
+    The opposite leaning to :func:`group_alive`: a group confirmed gone, one
     whose members are all zombies, and an answer that proves nothing (EPERM,
     which macOS gives for a group of zombies, or any other error) are all
     False. Where ``/proc`` lists the processes, a member counts only if it is
@@ -448,11 +448,11 @@ def _group_ends(pgid: int, deadline: float, reap: bool = False) -> bool:
     while True:
         if reap:
             _reap(pgid)
-        if not _group_alive(pgid):
+        if not group_alive(pgid):
             return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(_POLL_SECONDS)
+        time.sleep(POLL_SECONDS)
 
 
 def pid_alive(pid: int) -> bool:
@@ -492,6 +492,20 @@ def pid_alive(pid: int) -> bool:
     except OSError:
         return False
     return True
+
+
+def same_process(pid: int, started: Any) -> Optional[bool]:
+    """Whether ``pid`` still is the process recorded as started at ``started``.
+
+    False once it is gone, or is another process that was given the pid. None
+    when it is alive and nothing says whose it is: no start was recorded, or
+    none can be read now (macOS; on Windows, when opening the process is
+    denied). What None means is the caller's to decide.
+    """
+    if not pid_alive(pid):
+        return False
+    now = process_started(pid) if started else None
+    return None if now is None else now == str(started)
 
 
 def process_started(pid: int) -> Optional[str]:

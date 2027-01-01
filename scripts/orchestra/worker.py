@@ -154,7 +154,7 @@ def check_single_run(args: argparse.Namespace) -> None:
     """
     if args.mode not in READ_ONLY_MODES:
         raise Refusal(
-            "mode %r is refused: the worker runs only %s until the stage runner"
+            "mode %r is refused: the worker runs only %s outside a stage"
             % (args.mode, " and ".join(READ_ONLY_MODES))
         )
     _check_role(args.role, args.mode)
@@ -181,7 +181,7 @@ def _check_role(name: Optional[str], mode: str) -> None:
     except roles.RoleError as exc:
         raise Refusal(str(exc)) from None
     if row.writes:
-        raise Refusal("role %r writes; writing roles are refused until the stage runner" % name)
+        raise Refusal("role %r writes: a writing role runs only through a stage" % name)
     if row.mode != mode:
         raise Refusal("role %r runs in %s mode, not %s" % (name, row.mode, mode))
 

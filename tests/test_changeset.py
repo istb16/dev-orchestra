@@ -255,7 +255,6 @@ class TestStopKinds(unittest.TestCase):
         self.assertEqual(
             home_state.STOP_KINDS, ("ref", "workflow", "survivor", *changeset.KINDS, home_state.PARTIAL_APPLY)
         )
-        self.assertNotIn("denied", home_state.STOP_KINDS)
         # ``partial-apply`` is the fix's stop: ``classify`` never returns it.
         self.assertNotIn(home_state.PARTIAL_APPLY, changeset.KINDS)
 

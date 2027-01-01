@@ -70,7 +70,7 @@ marker and call a gate command, or leave a process behind that acts after the
 run. The guarded run catches what it does to the repository while it runs, not
 what it does elsewhere. ``drive`` stops before ``test`` (exit 14) only when the
 change since the last test touches a listed test-infrastructure file
-(``protected.TEST_INFRA``): code reached by any other route -- ``tests/*.py``,
+(``protected.is_test_infra``): code reached by any other route -- ``tests/*.py``,
 ``sitecustomize.py``, helper scripts -- runs with no human look first.
 
 What a fix applied is then looked at by the ``fix_check`` seat

@@ -47,7 +47,16 @@ import re
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple, TypeVar
 
 from . import acceptance as acceptance_mod
-from . import approval, atomic_file, config_convert, home_state, pipeline, project_file, protected
+from . import (
+    approval,
+    atomic_file,
+    config_convert,
+    git_pointers,
+    home_state,
+    pipeline,
+    project_file,
+    protected,
+)
 from . import config as config_mod
 from . import records as records_mod
 from . import workflow as workflow_mod
@@ -163,11 +172,11 @@ def locate(root: str) -> Place:
         common = home_state.common_dir(root)
     except home_state.HomeStateError as exc:
         raise ProjectError(str(exc)) from None
-    if os.path.basename(common) != ".git":
+    main = git_pointers.main_of(common)
+    if main is None:
         raise ProjectError(
             "a Project is kept in the main checkout, and the git directory here (%s) is in none" % common
         )
-    main = os.path.dirname(common)
     try:
         loaded = config_mod.load(main, validate_result=False)
         loaded._root = main  # known already, so `root` asks git nothing
@@ -259,7 +268,7 @@ def live_run(place: Place, store: home_state.Store) -> str:
 
     A guarded run watches its checkout and its workspace container
     (``stage_runner.protected_baseline``), and its live marker names both. A
-    marker that lacks either, as an older version wrote it, may be such a run.
+    marker that lacks either, as one that cannot be read does, may be such a run.
     """
     main, ours = os.path.realpath(place.root), os.path.realpath(place.container)
     for marker in home_state.live_markers(store):

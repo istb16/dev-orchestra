@@ -458,7 +458,7 @@ class Cleanup(RangeCase):
 
         def look(_cwd: str, prompt: str) -> None:
             started.append(prompt)
-            execution_tree._stop.interrupted = True  # as the handler does, before it ends the CLIs
+            execution_tree.stop_state.interrupted = True  # as the handler does, before it ends the CLIs
 
         with self.failing_in_parallel(), self.looking(look):
             self.range(expected=1)
@@ -488,7 +488,7 @@ class Cleanup(RangeCase):
 
         def send() -> None:
             limit = time.monotonic() + DEADLINE / 2
-            while len(execution_tree._stop.active) < 2 and time.monotonic() < limit:
+            while len(execution_tree.stop_state.active) < 2 and time.monotonic() < limit:
                 time.sleep(0.05)
             stop()
 
