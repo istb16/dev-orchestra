@@ -39,7 +39,7 @@ longer names this driver stops with 13), ``status.json`` and
 **Choosing the next step**, from ``next.json``'s ``allowed[]``
 (:func:`choose`): a ``triage`` entry stops with 11; a gate stops with its
 row; a pick of ``test`` stops with 14 when a file changed since the last test
-is on ``protected.TEST_INFRA`` -- **the listed files only**: code reached any
+is one of ``protected.is_test_infra`` -- **the listed files only**: code reached any
 other way (``tests/*.py``, ``sitecustomize.py``, helper scripts) runs with no
 human look first (decision 7); otherwise the first entry by
 :data:`PRECEDENCE`. Arguments are held to :data:`ARGS`. Under ``gates.level:
@@ -279,7 +279,7 @@ def changed_since_test(state: Mapping[str, Any]) -> List[str]:
 
 
 def test_infra(changed: Sequence[str], commands: Sequence[Sequence[str]]) -> List[str]:
-    """The paths of ``changed`` on ``protected.TEST_INFRA`` or named by ``tests.commands``."""
+    """The paths of ``changed`` that ``protected.is_test_infra`` names, given ``tests.commands``."""
     return [path for path in changed if protected_mod.is_test_infra(path, commands)]
 
 

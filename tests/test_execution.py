@@ -816,7 +816,7 @@ class TestProcessTree(IsolatedCase):
         proc.stdin.close.assert_called_once_with()
 
     def test_terminate_tree_reports_whether_everything_exited(self):
-        proc = subprocess.Popen(python_code(SILENT_HANG), **execution_launch._spawn_kwargs())
+        proc = subprocess.Popen(python_code(SILENT_HANG), **execution_launch.spawn_kwargs())
         try:
             self.assertTrue(execution_tree.terminate_tree(proc))
             self.assertIsNotNone(proc.poll())
@@ -825,7 +825,7 @@ class TestProcessTree(IsolatedCase):
                 proc.kill()
 
     def test_terminate_tree_on_an_already_dead_process_is_fine(self):
-        proc = subprocess.Popen(python_code("pass"), **execution_launch._spawn_kwargs())
+        proc = subprocess.Popen(python_code("pass"), **execution_launch.spawn_kwargs())
         proc.wait(timeout=30)
         self.assertTrue(execution_tree.terminate_tree(proc))
 
@@ -1774,7 +1774,7 @@ class TestPidLiveness(IsolatedCase):
         # Its own process group, like every other terminate_tree test here:
         # on POSIX terminate_tree signals the whole group, and a child sharing
         # the runner's group kills the test run itself.
-        proc = subprocess.Popen(python_code(SILENT_HANG), **execution_launch._spawn_kwargs())
+        proc = subprocess.Popen(python_code(SILENT_HANG), **execution_launch.spawn_kwargs())
         # A handle of our own keeps the pid from being handed to another
         # process once Popen lets go of its own, and makes this the case that
         # matters: a dead process someone still holds open.

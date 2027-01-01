@@ -278,7 +278,7 @@ class TestCancel(JobCase):
 
         child = subprocess.Popen(
             [sys.executable, "-c", "import time\nwhile True: time.sleep(0.05)"],
-            **execution_launch._spawn_kwargs(),
+            **execution_launch.spawn_kwargs(),
         )
         try:
             self.record(
