@@ -214,18 +214,18 @@ class View(CheckCase):
                     self.assertIn(text, prompt)
 
 
-class OldBlock(CheckCase):
-    """The fix checker seated by the older ``orchestrator`` block of the global file."""
+class CheckerOptions(CheckCase):
+    """The options of ``roles.fix_checker`` in the global file."""
 
     OPTIONS: ClassVar[Dict[str, Any]] = {"args": ["--add-dir", "../docs"]}
 
     def configure(
         self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
     ) -> None:
-        old = {"provider": "mock", "options": self.OPTIONS}
-        super().configure(roles, (*drop, "fix_checker"), orchestrator=old, **blocks)
+        checker = {"provider": "mock", "options": self.OPTIONS}
+        super().configure({"fix_checker": checker, **(roles or {})}, drop, **blocks)
 
-    def test_orchestrator_options_reach_the_provider(self):
+    def test_they_reach_the_provider(self):
         self.accepted()
         self.retries(5)
         given: List[Any] = []

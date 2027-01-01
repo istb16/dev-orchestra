@@ -977,15 +977,17 @@ class TestStructuredRefusals(CastCase):
     def refused_implementer(self) -> config_mod.LoadedConfig:
         data: Dict[str, Any] = {
             "version": 2,
-            "roles": {name: spec for name, spec in WRITERS_AND_PLANNERS.items() if name != "implementer"},
-            "implementer": {"provider": "codex", "options": {"sandbox": "danger-full-access"}},
+            "roles": {
+                **WRITERS_AND_PLANNERS,
+                "implementer": {"provider": "codex", "options": {"sandbox": "danger-full-access"}},
+            },
         }
         config_mod.write_config_file(config_mod.global_config_path(), data, "global")
         return config_mod.load(self.project, validate_result=False)
 
     def test_a_refused_seat_is_in_the_set_and_no_fallback(self):
         view = config_v2.seats(self.refused_implementer())
-        self.assertIn(("implementer", "implementer"), view.refused)
+        self.assertIn(("implementer", "roles.implementer"), view.refused)
         seat = view.of("implementer")[0]
         self.assertTrue(view.is_refused(seat))
         self.assertFalse(view.is_refused(view.of("fixer")[0]))

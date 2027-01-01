@@ -32,10 +32,10 @@ class _Case(IsolatedCase):
         path = config_mod.global_config_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 1\n" + text)
+            handle.write("version: 2\n" + text)
 
     def write_project(self, text):
-        self.write(".dev-orchestra.yaml", "version: 1\n" + text)
+        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
 
     def loaded(self):
         return config_mod.load(self.project, validate_result=False)
@@ -87,39 +87,26 @@ class TestOutsideTheRepository(unittest.TestCase):
                 self.assertFalse(config_trust.outside_repository(value))
 
     def test_a_layer_with_nothing_to_drop_is_returned_as_it_is(self):
-        layer = {"design": {"require_approval": None}, "workspace": {"dir": ".agent-work"}}
+        layer = {"tests": {"guard": None}, "workspace": {"dir": ".agent-work"}}
         self.assertIs(config_trust.without_ignored(layer), layer)
 
     def test_only_the_ignored_keys_are_dropped(self):
         layer = {
-            "design": {"require_approval": False, "max_question_rounds": 1},
+            "tests": {"guard": False, "kept": 1},
             "workspace": {"dir": "/elsewhere", "kept": 7},
         }
         kept = config_trust.without_ignored(layer)
         self.assertEqual(
             kept,
-            {"design": {"max_question_rounds": 1}, "workspace": {"kept": 7}},
+            {"tests": {"kept": 1}, "workspace": {"kept": 7}},
         )
         # The layer as read is left alone: it is what the warnings are made from.
-        self.assertIs(layer["design"]["require_approval"], False)
+        self.assertIs(layer["tests"]["guard"], False)
 
 
 class TestGlobalOnly(_Case):
-    def test_the_removed_approval_setting_in_a_project_file_is_ignored(self):
-        for value in ("true", "false", "auto"):
-            with self.subTest(value=value):
-                self.write_project("design:\n  require_approval: %s\n" % value)
-                loaded = self.loaded()
-                self.assertNotIn("require_approval", loaded.design_settings())
-                [line] = policy_mod.project_ignored_warnings(loaded)
-                self.assertIn("design.require_approval is set in the project config", line)
-                self.assertIn(config_trust.APPROVAL_REMOVED, line)
-        self.assertEqual(
-            policy_mod.global_only_write("design.require_approval", False), config_trust.APPROVAL_REMOVED
-        )
-
     def test_a_project_null_is_not_reported(self):
-        self.write_project("design:\n  require_approval: null\n")
+        self.write_project("tests:\n  guard: null\n")
         self.assertEqual(self.ignored(), [])
 
     def test_a_project_workspace_outside_the_repository_is_ignored(self):
@@ -323,8 +310,7 @@ class TestLoosened(_Case):
                 "review.design.max_iterations",
                 "lowers it to 1 from 2",
             ),
-            # The old key, compared under the one it moved to.
-            ("optimization:\n  level: aggressive\n", "review.max_findings", "at most 4 findings, not 6"),
+            ("review:\n  max_findings: 4\n", "review.max_findings", "at most 4 findings, not 6"),
         ]
         for text, key, detail in cases:
             with self.subTest(key=key, text=text):
@@ -332,33 +318,10 @@ class TestLoosened(_Case):
                 self.assert_notice(key, detail)
 
     def test_the_baseline_is_the_global_file(self):
-        self.write_global("review:\n  max_review_iterations: 4\n  exclude: []\n")
-        self.write_project("review:\n  max_review_iterations: 3\n  exclude: []\n")
+        self.write_global("review:\n  code:\n    max_iterations: 4\n  exclude: []\n")
+        self.write_project("review:\n  code:\n    max_iterations: 3\n  exclude: []\n")
         self.assert_notice("review.code.max_iterations", "lowers it to 3 from 4")
         self.assertEqual(len(self.notices()), 1)
-
-    def test_old_name_loosening_caught(self):
-        self.write_global("review:\n  code:\n    max_iterations: 2\n")
-        self.write_project("review:\n  max_review_iterations: 1\n")
-        self.assert_notice("review.code.max_iterations", "lowers it to 1 from 2")
-
-    def test_mixed_names_compare(self):
-        self.write_global("review:\n  max_review_iterations: 3\n")
-        self.write_project("review:\n  code:\n    max_iterations: 2\n")
-        self.assert_notice("review.code.max_iterations", "lowers it to 2 from 3")
-        self.write_global("review:\n  code:\n    max_iterations: 1\n")
-        self.write_project("review:\n  max_review_iterations: 2\n")
-        self.assertEqual(self.notices(), [])
-
-    def test_the_new_name_wins_over_a_looser_old_name(self):
-        """With both names set, only the new one counts: an old 0 beside 3 loosens nothing."""
-        self.write_project("review:\n  max_review_iterations: 0\n  code:\n    max_iterations: 3\n")
-        self.assertEqual(self.notices(), [])
-
-    def test_a_null_new_name_hides_the_old_name(self):
-        """A null new name is the default, so the old 0 beside it loosens nothing."""
-        self.write_project("review:\n  max_review_iterations: 0\n  code:\n    max_iterations: null\n")
-        self.assertEqual(self.notices(), [])
 
     def test_a_design_panel_shrunk_by_the_project(self):
         self.write_global(
@@ -374,10 +337,9 @@ class TestLoosened(_Case):
 
     def test_stricter_or_equal_values_are_not_reported(self):
         self.write_project(
-            "review:\n  max_review_iterations: 5\n  re_review_severities: [critical, high, medium]\n"
+            "review:\n  code:\n    max_iterations: 5\n  re_review_severities: [critical, high, medium]\n"
             "  exclude: []\n  max_findings: 0\n  design:\n    enabled: true\n    max_iterations: 2\n"
-            "optimization:\n  level: quality\n"
-            '  extra_high_risk_paths: ["billing/*"]\n'
+            'optimization:\n  extra_high_risk_paths: ["billing/*"]\n'
             "reviewers_extra:\n  - id: extra\n    provider: claude\n    model:\n      family: sonnet\n"
         )
         self.assertEqual(self.notices(), [])
@@ -394,12 +356,9 @@ class TestLoosened(_Case):
         self.assertEqual(self.notices(), [])
 
     def test_design_review_left_on_is_not_reported(self):
-        """`auto` reads as on, so it loosens nothing."""
         self.write_global("review:\n  design:\n    enabled: true\n")
-        for value in ("true", "auto"):
-            with self.subTest(value=value):
-                self.write_project("review:\n  design:\n    enabled: %s\n" % value)
-                self.assertEqual(self.notices(), [])
+        self.write_project("review:\n  design:\n    enabled: true\n")
+        self.assertEqual(self.notices(), [])
 
     def test_a_code_panel_that_takes_out_the_fitted_design_panel(self):
         """Listing `reviewers` puts design rounds on a copy of them, so the fit's design seats go."""
@@ -439,7 +398,7 @@ class TestLoosened(_Case):
         self.assertIn("over high findings", line)
 
     def test_no_project_file_reports_nothing(self):
-        self.write_global("review:\n  max_review_iterations: 0\n")
+        self.write_global("review:\n  code:\n    max_iterations: 0\n")
         self.assertEqual(self.notices(), [])
 
 

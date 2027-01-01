@@ -566,7 +566,7 @@ class HookCase(IsolatedCase):
             path = config_mod.global_config_path()
         else:
             path = os.path.join(self.project, ".dev-orchestra.yaml")
-        config_mod.write_config_file(path, {"version": 1, "language": language}, scope)
+        config_mod.write_config_file(path, {"version": 2, "language": language}, scope)
 
     def set_transcript(self, entries: List[Dict[str, Any]]) -> None:
         with open(self.transcript, "w", encoding="utf-8", newline="\n") as handle:
@@ -669,7 +669,7 @@ class TestScope(HookCase):
     def test_workflow_dir_follows_workspace_dir(self):
         config_mod.write_config_file(
             os.path.join(self.project, ".dev-orchestra.yaml"),
-            {"version": 1, "language": {"reply": "ja"}, "workspace": {"dir": "work"}},
+            {"version": 2, "language": {"reply": "ja"}, "workspace": {"dir": "work"}},
             "project",
         )
         self.mark_workflow()  # under .ai/, which is no longer the container

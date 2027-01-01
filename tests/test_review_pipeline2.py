@@ -38,7 +38,7 @@ from orchestra import config as config_mod
 from orchestra import ledger as ledger_mod
 from orchestra import optimization as opt_mod
 from orchestra import workspace as ws
-from orchestra.config_common import KNOWN_ROLES
+from orchestra.config_common import RUN_ROLES
 from orchestra.providers.mock import MockProvider
 from orchestra.review_common import DESIGN_ROLE_GUIDANCE, ROLE_GUIDANCE
 
@@ -709,9 +709,7 @@ class TestWhatTheCodeSeatsAreRunWith(PipelineCase):
 
     def test_the_round_deadline_ignores_the_run_timeouts(self):
         """``run.timeout_seconds`` is a single run's deadline; a review round keeps its own (#258)."""
-        self.settings(
-            timeout_seconds=900, _blocks={"run": {"timeout_seconds": dict.fromkeys(KNOWN_ROLES, 60)}}
-        )
+        self.settings(timeout_seconds=900, _blocks={"run": {"timeout_seconds": dict.fromkeys(RUN_ROLES, 60)}})
         captured = self.captured()
         self.assertEqual(captured["arguments"]["timeout"], 900)
         self.assertEqual(captured["in_flight"]["deadline_seconds"], 900)

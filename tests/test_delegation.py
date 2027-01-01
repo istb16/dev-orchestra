@@ -105,7 +105,7 @@ class DelegationCase(IsolatedCase):
         self.workspace = self.cli_workspace()
 
     def loaded(self, global_: Any = None, project: Any = None) -> config_mod.LoadedConfig:
-        layers = (global_ or {"version": 1}, project or {"version": 1})  # an empty file cannot be read back
+        layers = (global_ or {"version": 2}, project or {"version": 2})  # an empty file cannot be read back
         config_mod.write_config_file(config_mod.global_config_path(), layers[0], "global")
         config_mod.write_config_file(config_paths.project_config_path(self.project), layers[1], "project")
         return config_mod.load(self.project, validate_result=False)

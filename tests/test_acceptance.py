@@ -176,7 +176,7 @@ class TestReviewedRelation(AcceptanceCase):
 
     def test_only_the_project_config_changed_is_orchestrator_only(self):
         self.snapshot()
-        self.write(CONFIG, "version: 1\n")
+        self.write(CONFIG, "version: 2\n")
         info = self.reviewed()
         self.assertEqual(info["state"], "orchestrator-only")
         self.assertEqual(info["files"], [])
@@ -186,7 +186,7 @@ class TestReviewedRelation(AcceptanceCase):
 
     def test_a_config_file_and_a_real_file_is_changed_with_them_apart(self):
         self.snapshot()
-        self.write(CONFIG, "version: 1\n")
+        self.write(CONFIG, "version: 2\n")
         self.write("app.py", "def add(a, b):\n    return a * b\n")
         info = self.reviewed()
         self.assertEqual(info["state"], "changed")
@@ -231,7 +231,7 @@ class TestTestedRelation(AcceptanceCase):
 
     def test_only_a_config_file_is_orchestrator_only(self):
         self.record_test(self.tree())
-        self.write(CONFIG, "version: 1\n")
+        self.write(CONFIG, "version: 2\n")
         info = self.relation_to_tested(self.tree())
         self.assertEqual(info["state"], "orchestrator-only")
         self.assertEqual((info["files"], info["orchestrator_files"]), ([], [CONFIG]))
@@ -381,7 +381,7 @@ class TestCheck(AcceptanceCase):
     def test_a_project_config_change_is_not_a_match(self):
         self.track_the_workspace()
         entry, _ = self.accept()
-        self.write(CONFIG, "version: 1\n")
+        self.write(CONFIG, "version: 2\n")
         self.commit_all("config")
         head = acceptance.resolve_tree(self.root, "HEAD")
         self.assertEqual(acceptance.check(self.workspace, entry, head), {"matches": False, "files": [CONFIG]})

@@ -1,35 +1,25 @@
-"""The 2.0 view of a configuration: who sits in each launched role.
+"""Who sits in each launched role of a configuration.
 
-2.0 names every seat a role (``roles.ROLES``); a configuration names them in
-``roles:`` (``roles.<role>: {provider, model}``, T1 plan section 9). Until a
-file does, each role is seated from the 1.x block that did its job:
+Every seat is a role (``roles.ROLES``), and ``roles.<role>: {provider, model,
+options}`` names who takes it. The defaults and every preset fill
+``config_common.SEATED_ROLES``; a role ``roles:`` does not name is seated from:
 
-=========================================================  =======================
-role                                                       seated from
-=========================================================  =======================
-``architect``, ``questioner``                              ``architect``
-``implementer``                                            ``implementer``
-``fixer``                                                  ``review_fixer``
-``code_reviewer``, ``sweep_reviewer``                      the code panel (``reviewers``)
-``design_reviewer``                                        the design panel
-=========================================================  =======================
+======================================  =================================
+role                                    seated from
+======================================  =================================
+``questioner``                          ``roles.architect``
+``code_reviewer``, ``sweep_reviewer``   the code panel (``reviewers``)
+``design_reviewer``                     the design panel
+======================================  =================================
 
-``fix_checker`` is always seated from ``roles:``, which the defaults and every
-preset fill. A file's 1.x ``orchestrator`` block is read as that entry
-(``config_keys.normalised_layers``), and its ``options``, which an entry there
-cannot hold, are put on the seat from ``LoadedConfig.fix_checker_options``.
 ``judge_cast`` and ``approver`` have a seat only where ``roles:`` names one;
 ``cast`` chooses the others.
 
-A role ``roles:`` names is taken from there, whole, and the 1.x block is not
-read for it -- unless the project file names the role by its 1.x block: a
-global ``roles:`` entry is then left out when the files are merged
-(``config.compose``), so the project's spelling wins either way. The 1.x
-policy applies to every seat, from either source: a reading seat whose
-provider came with the project file and cannot be held to reading is
-refused; a writing seat whose local-only options or raw arguments came with the
-project file is refused (``config_policy.project_write_refusals``, which
-looks at the 1.x blocks: a ``roles:`` entry has no options). A writing seat
+The project-file policy applies to every seat: a reading seat whose provider
+came with the project file and cannot be held to reading is refused, and so is
+one whose raw arguments did; a writing seat whose local-only options or raw
+arguments came with the project file is refused
+(``config_policy.project_write_refusals``). A writing seat
 (the implementer, the fixer) is also held to the adapter's writing-role
 allowlist when it is built, by the check the run makes
 (``providers.base.static_writing_problems``): an adapter with no
@@ -46,22 +36,15 @@ from types import MappingProxyType
 from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from . import roles as roles_mod
-from .config import FIX_CHECKER_KEY, ROLES_KEY, LoadedConfig
+from .config import ROLES_KEY, LoadedConfig, role_key
 from .config_policy import project_raw_arg_refusals, project_write_refusals, reviewer_raw_arg_refusals
 from .providers import get_provider
 from .providers.base import static_writing_problems
 
-#: The 1.x block each role is seated from when ``roles:`` does not name it.
-DERIVED_FROM: Mapping[str, str] = MappingProxyType(
-    {
-        "architect": "architect",
-        "questioner": "architect",
-        "implementer": "implementer",
-        "fixer": "review_fixer",
-    }
-)
+#: The role whose entry a role takes when ``roles:`` does not name it.
+DERIVED_FROM: Mapping[str, str] = MappingProxyType({"questioner": "architect"})
 
-#: The 1.x panel each reviewer role is seated from: ``code`` or ``design``.
+#: The panel each reviewer role is seated from: ``code`` or ``design``.
 REVIEWER_PANELS: Mapping[str, str] = MappingProxyType(
     {"code_reviewer": "code", "sweep_reviewer": "code", "design_reviewer": "design"}
 )
@@ -75,12 +58,11 @@ class Seat(NamedTuple):
 
     role: str
     provider: str
-    #: The 1.x model spec shape, or None to let the CLI pick.
+    #: The entry's ``model``, or None to let the CLI pick.
     model: Optional[Dict[str, Any]]
-    #: The 1.x block's options; a ``roles:`` entry has none, but for the fix
-    #: checker's, which its 1.x block may still hold.
+    #: The entry's options.
     options: Dict[str, Any]
-    #: Where it was written: ``roles.code_reviewer``, ``architect``, ``reviewers[0]``.
+    #: Where it was written: ``roles.architect`` or ``reviewers[0]``.
     source: str
     #: The file the provider came from: ``project``, ``global`` or ``default``.
     layer: str
@@ -150,26 +132,18 @@ def _derived(loaded: LoadedConfig, role: str) -> List[Seat]:
     panel = REVIEWER_PANELS.get(role)
     if panel is not None:
         return _reviewer_seats(loaded, role, panel)
-    block = DERIVED_FROM.get(role)
-    spec = loaded.data.get(block) if block else None
-    if not isinstance(spec, dict):
-        return []
-    return [_spec_seat(role, spec, block or "", loaded.layer_of([block, "provider"]))]
+    source = DERIVED_FROM.get(role)
+    found = _entry(loaded, role, source) if source else None
+    return [found] if found is not None else []
 
 
-def _named(loaded: LoadedConfig, role: str) -> Optional[Seat]:
-    """``role``'s seat from ``roles:``, or None when it names none."""
+def _entry(loaded: LoadedConfig, role: str, name: str) -> Optional[Seat]:
+    """``role``'s seat from ``roles.<name>``, or None when ``roles:`` does not name it."""
     block = loaded.data.get(ROLES_KEY)
-    spec = block.get(role) if isinstance(block, dict) else None
+    spec = block.get(name) if isinstance(block, dict) else None
     if not isinstance(spec, dict):
         return None
-    label = "%s.%s" % (ROLES_KEY, role)
-    # An entry is only ``{provider, model}`` (``ROLES_ENTRY_KEYS``): anything
-    # else is validate's to refuse, not a seat's to carry.
-    entry = {key: value for key, value in spec.items() if key != "options"}
-    if label == FIX_CHECKER_KEY:
-        entry["options"] = loaded.fix_checker_options.values
-    seat = _spec_seat(role, entry, label, loaded.layer_of([ROLES_KEY, role, "provider"]))
+    seat = _spec_seat(role, spec, role_key(name), loaded.layer_of([ROLES_KEY, name, "provider"]))
     return seat._replace(perspective=GENERAL_PERSPECTIVE if role in REVIEWER_PANELS else "")
 
 
@@ -207,7 +181,7 @@ def seats(loaded: LoadedConfig) -> SeatView:
     write_refused = project_write_refusals(loaded)
     by_panel = {panel: reviewer_raw_arg_refusals(loaded, panel) for panel in ("code", "design")}
     for role in roles_mod.LAUNCHED:
-        named = _named(loaded, role)
+        named = _entry(loaded, role, role)
         role_seats = [named] if named is not None else _derived(loaded, role)
         row = roles_mod.role(role)
         for seat in role_seats:

@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
 from . import roles as roles_mod
-from .config_common import READ_ONLY_ROLES, ROLES_KEY
+from .config_common import ROLES_KEY, role_key
 from .config_keys import get_path
 from .config_reviewers import DESIGN_PANEL, ReviewerOrigin
 
@@ -16,17 +16,17 @@ from .config_reviewers import DESIGN_PANEL, ReviewerOrigin
 class SeatRun(NamedTuple):
     """One run a role or a reviewer would make."""
 
-    #: ``role``, ``reviewer`` or ``v2_role``: what every consumer dispatches on.
+    #: ``role`` or ``reviewer``: what every consumer dispatches on.
     kind: str
-    #: ``architect``, ``reviewers[0]`` or ``roles.code_reviewer``.
+    #: ``roles.architect`` or ``reviewers[0]``.
     label: str
-    #: ``architect``, ``reviewer <id>`` or ``role code_reviewer``.
+    #: ``role architect`` or ``reviewer <id>``.
     display: str
     #: Set for a reviewer only.
     reviewer_id: str
     #: The role's spec, or the reviewer.
     spec: Dict[str, Any]
-    #: For a role; for a ``v2_role``, its ``roles.ROLES`` name.
+    #: For a role: its ``roles.ROLES`` name.
     role: str = ""
     #: A reviewer's place in the panel, non-mappings counted.
     position: int = -1
@@ -34,16 +34,18 @@ class SeatRun(NamedTuple):
     panel: str = "code"
 
 
-def role_seats(data: Dict[str, Any], roles: Sequence[str]) -> List[SeatRun]:
-    """One seat for each role in ``roles``.
+def role_seats(data: Dict[str, Any], writes: bool) -> List[SeatRun]:
+    """One seat per mapping entry of ``roles:`` that names a launched role that writes, or that only reads.
 
-    Broken entries are skipped: ``validate`` reports those already.
+    Broken entries and unknown names are skipped: ``validate`` reports those.
     """
+    block = data.get(ROLES_KEY)
     seats: List[SeatRun] = []
-    for role in roles:
-        spec = data.get(role)
-        if isinstance(spec, dict):
-            seats.append(SeatRun("role", role, role, "", spec, role=role))
+    for name, spec in block.items() if isinstance(block, dict) else ():
+        row = roles_mod.ROLES.get(name) if isinstance(name, str) else None
+        if row is None or not row.launched or bool(row.writes) != writes or not isinstance(spec, dict):
+            continue
+        seats.append(SeatRun("role", role_key(name), "role %s" % name, "", spec, role=name))
     return seats
 
 
@@ -99,26 +101,8 @@ def same_run(reviewer: Any, other: Any) -> bool:
     return same_provider and reviewer.get("options") == other.get("options")
 
 
-def v2_role_seats(data: Dict[str, Any]) -> List[SeatRun]:
-    """One ``v2_role`` seat per mapping entry of ``roles:`` that names a
-    launched reading role (``read_only_seats``). A writing role there has
-    no options for the project-file policy to look at (``ROLES_ENTRY_KEYS``).
-
-    Broken entries and unknown names are skipped: ``validate`` reports those.
-    """
-    block = data.get(ROLES_KEY)
-    seats: List[SeatRun] = []
-    for name, spec in block.items() if isinstance(block, dict) else ():
-        row = roles_mod.ROLES.get(name) if isinstance(name, str) else None
-        if row is None or not row.launched or row.writes or not isinstance(spec, dict):
-            continue
-        seats.append(SeatRun("v2_role", "%s.%s" % (ROLES_KEY, name), "role %s" % name, "", spec, role=name))
-    return seats
-
-
 def read_only_seats(
     data: Dict[str, Any], design_origins: Optional[Sequence[ReviewerOrigin]] = None
 ) -> List[SeatRun]:
-    """The read-only roles, every reviewer (``reviewer_seats``), then each
-    reading role under ``roles:`` (``v2_role``)."""
-    return role_seats(data, READ_ONLY_ROLES) + reviewer_seats(data, design_origins) + v2_role_seats(data)
+    """Each reading role under ``roles:``, then every reviewer (``reviewer_seats``)."""
+    return role_seats(data, writes=False) + reviewer_seats(data, design_origins)

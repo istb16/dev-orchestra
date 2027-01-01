@@ -554,7 +554,7 @@ class TestRelay(HooksCase):
 
     def write_project_language(self, tag: str) -> None:
         path = os.path.join(self.project, ".dev-orchestra.yaml")
-        config_mod.write_config_file(path, {"version": 1, "language": {"reply": tag}}, "project")
+        config_mod.write_config_file(path, {"version": 2, "language": {"reply": tag}}, "project")
 
     def write_record(self, record: Any) -> None:
         with open(ch.record_path(), "w", encoding="utf-8") as handle:
@@ -605,7 +605,7 @@ class TestRelay(HooksCase):
         ch.write_relay(REPO_ROOT)
         other = os.path.join(self.tmp, "other-home")
         config_mod.write_config_file(
-            os.path.join(other, "config.yaml"), {"version": 1, "language": {"reply": "ko"}}, "global"
+            os.path.join(other, "config.yaml"), {"version": 2, "language": {"reply": "ko"}}, "global"
         )
         home = slashes(other)
         self.write_record(dict(ch.desired_record(REPO_ROOT), home=home, config=home + "/config.yaml"))

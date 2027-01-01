@@ -40,7 +40,7 @@ class TestSparseWriters(IsolatedCase):
         every call, so patching a returned value would pass whether or not the
         writer is sparse.
         """
-        config_mod.write_config_file(config_mod.global_config_path(), {"version": 1})
+        config_mod.write_config_file(config_mod.global_config_path(), {"version": 2})
         moved = config_mod.default_config()
         moved["review"]["timeout_seconds"] = 99
         with mock.patch.object(config_mod, "default_config", lambda: copy.deepcopy(moved)):
@@ -69,14 +69,14 @@ class TestSparseWriters(IsolatedCase):
     def test_a_json_file_is_written_over_in_place(self):
         """Editors, jq and CI read it too, and none of them take YAML or a comment (#280)."""
         path = os.path.join(self.project, ".dev-orchestra.json")
-        write_raw(path, '{"version": 1, "review": {"max_review_iterations": 3}}\n')
+        write_raw(path, '{"version": 2, "review": {"timeout_seconds": 3}}\n')
         data = config_mod.read_config_file(path)
         data["review"]["max_findings"] = 5
         config_mod.write_config_file(path, data)
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
         self.assertNotIn("#", text)
-        self.assertEqual(json.loads(text)["review"], {"max_review_iterations": 3, "max_findings": 5})
+        self.assertEqual(json.loads(text)["review"], {"timeout_seconds": 3, "max_findings": 5})
         self.assertFalse(os.path.exists(os.path.join(self.project, ".dev-orchestra.yaml")))
 
     def test_a_json_file_refuses_a_value_json_has_no_type_for(self):
@@ -99,7 +99,7 @@ class TestSparseWriters(IsolatedCase):
 
     def test_a_json_file_keeps_text_that_is_not_ascii(self):
         path = os.path.join(self.tmp, "config.json")
-        config_mod.write_config_file(path, {"version": 1, "review": {"exclude": ["文書/*.md"]}})
+        config_mod.write_config_file(path, {"version": 2, "review": {"exclude": ["文書/*.md"]}})
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
         self.assertIn("文書/*.md", text)

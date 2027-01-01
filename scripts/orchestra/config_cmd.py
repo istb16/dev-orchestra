@@ -20,7 +20,7 @@ import re
 from typing import Any, Dict, Iterator, List, NamedTuple, Sequence
 
 from . import config as config_mod
-from . import config_keys, config_layers, config_policy, config_trust, home_state, miniyaml, stage_gate
+from . import config_layers, config_policy, config_trust, home_state, miniyaml, stage_gate
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .config_common import tests_settings_of
@@ -68,9 +68,9 @@ def settings(loaded: config_mod.LoadedConfig) -> List[Setting]:
     """Every value in force, in the order of the composed configuration.
 
     ``version`` is left out: it says how a file is written, not what is in
-    force. So is a key nothing reads, which a warning names.
+    force. So is a key nothing reads, which a problem names.
     """
-    fit = config_mod.compose(loaded.global_written, loaded.project_written, loaded.installed or ())[1].values
+    fit = config_mod.compose(loaded.global_layer, loaded.project_layer, loaded.installed or ())[1].values
     vetted = config_mod.vetted_project_layer(loaded.project_layer, loaded.root)
     unknown = {name for name, _close in config_mod.unknown_keys(loaded.data)}
     preset = "preset %s" % loaded.preset
@@ -114,12 +114,6 @@ def settings(loaded: config_mod.LoadedConfig) -> List[Setting]:
     rows = [Setting("preset", loaded.data.get("preset") or loaded.preset, named)]
     for key, item in data.items():
         rows.extend(walk(item, [key]))
-    # ``roles.fix_checker`` cannot hold these, so the composed data does not.
-    options = loaded.fix_checker_options
-    if isinstance(options.values, dict):
-        for key, item in options.values.items():
-            name = "%s.options.%s" % (config_mod.OLD_FIX_CHECKER, key)
-            rows.append(Setting(name, item, options.layers.get(key, "default")))
     return rows
 
 
@@ -151,7 +145,7 @@ def _own_tests(loaded: config_mod.LoadedConfig) -> bool:
 
 
 def _warnings(loaded: config_mod.LoadedConfig) -> List[str]:
-    return [*config_policy.setting_warnings(loaded), *config_policy.read_only_arg_warnings(loaded)]
+    return [*config_policy.project_loosening_notices(loaded), *config_policy.read_only_arg_warnings(loaded)]
 
 
 def show(ctx: Context) -> int:
@@ -299,7 +293,7 @@ def _checked(
         )
     value = _value(text, key)
     fragment = _fragment(parts, value)
-    problems = _name_problems(key, fragment)
+    problems = _name_problems(fragment)
     if problems:
         raise _Refused("\n".join(problems))
 
@@ -322,7 +316,6 @@ def _checked(
     except (config_mod.ConfigError, IndexError, TypeError) as exc:
         hint = " -- set the whole list first" if any(isinstance(part, int) for part in parts) else ""
         raise _Refused("%s cannot be set in %s: %s%s" % (key, path, exc, hint)) from None
-    config_mod.drop_old_names(after, key)
     if key != "version":  # a version the human names is theirs, for validation to judge
         config_layers.finish_layer(after)
 
@@ -340,7 +333,7 @@ def _checked(
             "%s has comments, which this command cannot keep: nothing is changed. Edit the file by hand, "
             "or add --drop-comments to lose them" % path
         )
-    return _Change(path, rendered, _replaced(layer, key), _masked(after, parts))
+    return _Change(path, rendered, _masked(layer, parts), _masked(after, parts))
 
 
 def _problems_here(
@@ -352,7 +345,7 @@ def _problems_here(
     whatever key it is about. One whose words change with the write, as they
     name a value it sets, counts as brought by it.
     """
-    project = loaded.project_written
+    project = loaded.project_layer
     if not project:
         return []
     known = set(config_layers.validate_draft("global", layer, project).problems)
@@ -362,21 +355,6 @@ def _problems_here(
         for problem in config_layers.validate_draft("global", after, project).problems
         if problem not in known
     ]
-
-
-def _replaced(layer: Dict[str, Any], key: str) -> Any:
-    """The value a write of ``key`` replaces, masked, also when ``layer`` has it under an old name.
-
-    An old name that meant something else (``MOVED_KEYS``) gives its value as
-    written there.
-    """
-    if not any(old.startswith(key + ".") for old, _new in config_mod.RENAMED_KEYS):
-        layer = config_mod.with_current_names(layer)
-    found = _masked(layer, config_mod.split_path(key))
-    moved = config_keys.settle_moved(layer, {}).get(key)
-    if found is None and moved is not None and moved.old:
-        return _masked(layer, config_mod.split_path(moved.old))
-    return found
 
 
 def _masked(layer: Dict[str, Any], parts: Sequence[Any]) -> Any:
@@ -451,8 +429,8 @@ def _fragment(parts: Sequence[Any], value: Any) -> Dict[str, Any]:
     return node if isinstance(node, dict) else {}
 
 
-def _name_problems(key: str, fragment: Dict[str, Any]) -> List[str]:
-    """Each name the write uses that a file may still hold but nobody should write anew, or that is unknown.
+def _name_problems(fragment: Dict[str, Any]) -> List[str]:
+    """Each name the write uses that nothing reads.
 
     ``fragment`` is the write alone (:func:`_fragment`), so nothing else in the file is blamed on it.
     """
@@ -460,27 +438,8 @@ def _name_problems(key: str, fragment: Dict[str, Any]) -> List[str]:
     def any_entry(name: str) -> str:
         return re.sub(r"\[\d+\]", "[]", name)
 
-    found = ["%s was removed: %s" % (any_entry(name), why) for name, why in config_keys.removed_in(fragment)]
-    kept = config_keys.without_removed(fragment)
-    for old, new, _both in config_keys.renamed_in(kept):
-        found.append("%s is now %s: set that instead" % (old, new))
-    moved = config_keys.settle_moved(kept, {})
-    for old, new in config_keys.moved_in(kept):
-        same = " (%d is what this value meant)" % moved[new].value if moved[new].old == old else ""
-        found.append("%s is now %s: set that instead%s" % (old, new, same))
-    block = kept.get(config_keys.OLD_FIX_CHECKER, _MISSING)
-    if isinstance(block, dict) and "options" in block:
-        found.append(
-            "%s is now %s, which takes no options: only this old block, edited by hand, holds them"
-            % (config_keys.OLD_FIX_CHECKER, config_mod.FIX_CHECKER_KEY)
-        )
-    elif block is not _MISSING:
-        new = config_mod.FIX_CHECKER_KEY + key[len(config_keys.OLD_FIX_CHECKER) :]
-        found.append("%s is now %s: set that instead" % (key, new))
-    design = kept.get("design")
-    if isinstance(design, dict) and "require_approval" in design:
-        found.append(config_trust.APPROVAL_REMOVED)
-    for name, close in config_mod.unknown_keys(kept):
+    found = []
+    for name, close in config_mod.unknown_keys(fragment):
         hint = " (did you mean %s?)" % any_entry(close) if close else ""
         found.append("%s: unknown key%s" % (any_entry(name), hint))
     return found
@@ -499,7 +458,7 @@ def _global_only(fragment: Dict[str, Any], root: str, file_name: str) -> List[st
 def _is_about(problem: str, key: str, scope: str) -> bool:
     """Whether ``problem`` is of the value at ``key``: the write's own, even when the old value had it too.
 
-    A problem of a role or a reviewer names its seat first, as ``architect:
+    A problem of a role or a reviewer names its seat first, as ``roles.architect:
     model.family must be ...``, and an extra reviewer's the file it is in too.
     """
     names = [key]

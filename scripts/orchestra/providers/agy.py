@@ -56,7 +56,7 @@ What was measured, and what this adapter rests on:
   warning, refused from the project file.
 * Without ``--dangerously-skip-permissions`` file edits ran and shell commands
   were refused in headless mode; with it, a command ran. The flag is
-  ``options.skip_permissions``, taken only from the global config or --extra.
+  ``options.skip_permissions``, taken only from the global config.
 * From agy 1.5.7 a session with no saved mode, headless ``-p`` runs included,
   starts in Auto mode, where agy's own reviewer lets shell commands run
   without the bypass: on 1.5.11 ``echo true`` ran with no denied action. So
@@ -663,8 +663,7 @@ def _denied_warning(result: Dict[str, Any]) -> Optional[str]:
             named.append(str(item))
     return DENIED_PREFIX + (
         "%d action(s): %s; set options.skip_permissions: true in the global config, "
-        "or pass --extra --dangerously-skip-permissions, for the implementer to run commands"
-        % (len(denied), ", ".join(named))
+        "for the implementer to run commands" % (len(denied), ", ".join(named))
     )
 
 

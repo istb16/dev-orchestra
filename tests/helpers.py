@@ -79,6 +79,11 @@ os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(
     tempfile.gettempdir(), "devorchestra-test-no-claude-%d" % os.getpid()
 )
 
+# Likewise the user's configuration directory: 1.x's global file is looked for
+# there, whatever DEV_ORCHESTRA2_HOME says.
+NO_USER_CONFIG = os.path.join(tempfile.gettempdir(), "devorchestra-test-no-config-%d" % os.getpid())
+os.environ["APPDATA"] = os.environ["XDG_CONFIG_HOME"] = NO_USER_CONFIG
+
 #: Once the switch that hid the provider CLIs, as CI has none installed. They
 #: are hidden whether it is set or not now; it is still accepted so an old
 #: command line keeps working, and changes nothing.
@@ -351,6 +356,9 @@ class IsolatedCase(unittest.TestCase):
         for key in ENV_KEYS:
             os.environ.pop(key, None)
         os.environ["DEV_ORCHESTRA2_HOME"] = self.config_home
+        # Where 1.x's global file would be: named, not created.
+        self.user_config = os.path.join(self.tmp, "user-config")
+        os.environ["APPDATA"] = os.environ["XDG_CONFIG_HOME"] = self.user_config
         # Claude Code's user settings: named, not created, so the hooks are
         # installed only where a test makes the directory first.
         self.claude_dir = os.path.join(self.tmp, "claude")

@@ -140,8 +140,8 @@ class TestComposition(ExtrasCase):
         self.assertEqual(ids(loaded.design_reviewers()), ["d1", "mock-security"])
         self.assertIn(
             "review.design.reviewers_extra[0] in the project file: id d1 is taken by the global "
-            "file's design reviewers; it runs as mock-security (reviewer set mock-security --id <name> "
-            "keeps a name)",
+            "file's design reviewers; it runs as mock-security (change its id there to "
+            "name it yourself)",
             loaded.preset_notes,
         )
 

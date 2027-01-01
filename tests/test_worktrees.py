@@ -294,13 +294,13 @@ class TestCreate(WorktreeCase):
 
     def test_worktrees_copies_settings_local_and_config(self):
         self.write(".claude/settings.local.json", '{"permissions": {}}\n')
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         ws.write_text(self.workspace.plan_path, "# Plan\n")
         record = self.create()
         tree = record["worktree"]
         settings = os.path.join(tree, ".claude", "settings.local.json")
         self.assertEqual(read_file(settings), '{"permissions": {}}\n')
-        self.assertEqual(read_file(os.path.join(tree, ".dev-orchestra.yaml")), "version: 1\n")
+        self.assertEqual(read_file(os.path.join(tree, ".dev-orchestra.yaml")), "version: 2\n")
         plan = os.path.join(tree, os.path.relpath(self.workspace.plan_path, self.project))
         self.assertEqual(read_file(plan), "# Plan\n")
 

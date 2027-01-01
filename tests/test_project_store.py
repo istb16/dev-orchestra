@@ -108,9 +108,9 @@ class TestWhere(StoreCase):
         self.commit_all("init")
         linked = os.path.join(self.tmp, "linked")
         self.git("worktree", "add", "-q", linked)
-        self.write(".dev-orchestra.yaml", "version: 1\nworkspace:\n  dir: .work\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nworkspace:\n  dir: .work\n")
         with open(os.path.join(linked, ".dev-orchestra.yaml"), "w", encoding="utf-8") as handle:
-            handle.write("version: 1\nworkspace:\n  dir: .other\n")
+            handle.write("version: 2\nworkspace:\n  dir: .other\n")
         expected = real(os.path.join(self.project, ".work", "projects"))
         for root in (self.project, linked):
             with self.subTest(root=root):

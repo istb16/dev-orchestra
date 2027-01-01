@@ -6,6 +6,7 @@
 .dev-orchestra.yaml
 .dev-orchestra.yml
 .dev-orchestra.json
+.dev-orchestra.1x.*
 .tmpcfg/
 
 # Python

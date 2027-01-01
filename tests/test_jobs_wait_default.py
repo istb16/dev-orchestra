@@ -19,29 +19,18 @@ from orchestra import workspace as ws
 
 
 def settings(block: Dict[str, Any]) -> config_common.Progress:
-    """What ``block`` in a file comes to: its old keys are moved before anything reads it."""
-    return config_common.progress_settings_of(config_mod.normalised({"progress": block}))
+    """What ``block`` in a file comes to."""
+    return config_common.progress_settings_of({"progress": block})
 
 
 class TestDefaultWait(IsolatedCase):
     """The default wait a caller of ``jobs.wait`` reads from the ``progress`` block."""
 
-    def test_off_defaults_to_540(self):
-        self.assertEqual(settings({"updates": False}).wait_seconds, 540)
-
-    def test_auto_keeps_interval(self):
+    def test_the_default(self):
         self.assertEqual(settings({}).wait_seconds, 180)
-        self.assertEqual(settings({"interval_seconds": 60}).wait_seconds, 60)
-        self.assertEqual(settings({"interval_seconds": 60, "updates": True}).wait_seconds, 60)
 
     def test_wait_seconds_wins_and_timeout_wins_over_it(self):
         self.assertEqual(settings({"wait_seconds": 300}).wait_seconds, 300)
-        self.assertEqual(settings({"wait_seconds": 300, "updates": False}).wait_seconds, 300)
-
-    def test_several_jobs_use_it_too(self):
-        """One default for one job or several: the block has a single wait."""
-        self.assertEqual(settings({"updates": False}).wait_seconds, 540)
-        self.assertEqual(settings({"updates": False, "quiet_notice_seconds": 0}).wait_seconds, 540)
 
     def test_no_stuck_notice_hands_no_until(self):
         off = settings({"quiet_notice_seconds": 0})
@@ -66,10 +55,8 @@ class TestSettings(IsolatedCase):
     def test_unusable_values_read_as_null(self):
         self.assertEqual(settings({}).wait_seconds, 180)
         self.assertEqual(settings({"wait_seconds": 29}).wait_seconds, 180)
-        # Set, so no old key decides, and refused by ``validate``.
-        self.assertEqual(settings({"updates": False, "wait_seconds": "x"}).wait_seconds, 180)
-        self.assertEqual(settings({"updates": False, "wait_seconds": 60}).wait_seconds, 60)
-        self.assertEqual(settings({"interval_seconds": 90, "wait_seconds": None}).wait_seconds, 90)
+        self.assertEqual(settings({"wait_seconds": "x"}).wait_seconds, 180)
+        self.assertEqual(settings({"wait_seconds": None}).wait_seconds, 180)
 
 
 class TestUntil(IsolatedCase):

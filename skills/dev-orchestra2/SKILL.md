@@ -18,9 +18,8 @@ the human, and triage findings. You never write the code or the plan yourself.
   1.x (`/dev-orchestra`) is the release, and this skill is not it.
 - `bin/` of a dev-orchestra checkout is on `PATH`, so the entry is
   `dev-orchestra2` (`bin/dev-orchestra2`, or `bin/dev-orchestra2.ps1` on
-  Windows, which runs `scripts/dev_orchestra2.py`). Check with
-  `dev-orchestra2 --version`.
-- The global 2.0 config sets `tests.commands`, or this repository's own under `tests.repositories`: `start` refuses without either.
+  Windows, which runs `scripts/dev_orchestra2.py`). Check with `dev-orchestra2 --version`.
+- The global 2.0 config sets `tests.commands`, or this repository's own under `tests.repositories`: `start` refuses without either. A 1.x configuration file is converted by the first command that would load it; what changed and what was not taken over is on stderr: tell the human.
 - The writing roles are cleared in that 2.0 home: `implement` refuses with
   "no role clearance record" until the human runs the role probe of
   `scripts/smoke_live.py` for each provider of the cast (CONTRIBUTING gives
@@ -59,7 +58,7 @@ retry; 10, rule (d). While a stop is recorded, every command except `status`,
 
 | Command | Exits | Your next step |
 | --- | --- | --- |
-| `start --request FILE [--task ID]` | 0, 2, 10 | Write the human's task to a file (or `-` for stdin); `--task` is the issue it is for (`#463` or `463`), or a Project's confirmed task to run in this worktree (`PROJECT.TASK`; its request comes from the Project, so `--request` only adds to it). An accepted task starts again as a follow-up: `--request` is needed, and every later command takes the `--workflow` it prints. 0: `questions ask`. It says where code may be sent on a failure, and warns when only one vendor is available and of each setting that is unknown, out of date or looser in the project file: tell the human. 2 also lists every problem of the configuration files: they are the human's to fix. |
+| `start --request FILE [--task ID]` | 0, 2, 10 | Write the human's task to a file (or `-` for stdin); `--task` is the issue it is for (`#463` or `463`), or a Project's confirmed task to run in this worktree (`PROJECT.TASK`; its request comes from the Project, so `--request` only adds to it). An accepted task starts again as a follow-up: `--request` is needed, and every later command takes the `--workflow` it prints. 0: `questions ask`. It says where code may be sent on a failure, and warns when only one vendor is available and of each setting of the project file that is ignored or looser: tell the human. 2 also lists every problem of the configuration files: they are the human's to fix. |
 | `status` | 0, 2 | Read-only, any time. Its `next` is what to run next: rule (k). |
 | `questions ask [--detach]` | 0, 1, 2, 3, 6, 10 | 6: show the human every open question, with its options. 0: `design`. 1: the reply is kept; report. |
 | `questions record --file F` | 0, 2, 6, 10 | Questions of your own, in the same blocks; all or none is recorded. 6 as above. |

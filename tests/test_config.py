@@ -36,6 +36,10 @@ DESIGN_DEFAULTS = {
 CLAUDE_FIT = ["claude-general", "claude-general-2", "claude-security", "claude-test"]
 
 
+#: A reviewer with raw arguments, as a file writes one.
+REVIEWER_ARGS = 'reviewers:\n  - id: mine\n    provider: mock\n    options:\n      args: ["--add-dir", "x"]\n'
+
+
 class TestDefaults(IsolatedCase):
     def test_no_config_falls_back_to_builtin_defaults(self):
         loaded = config_mod.load(self.project)
@@ -44,14 +48,14 @@ class TestDefaults(IsolatedCase):
         self.assertEqual(loaded.data["roles"]["fix_checker"]["model"]["family"], "sonnet")
         self.assertEqual(loaded.role("architect")["model"]["family"], "opus")
         self.assertEqual(loaded.role("implementer")["model"]["family"], "opus")
-        self.assertEqual(loaded.role("review_fixer")["model"]["family"], "opus")
+        self.assertEqual(loaded.role("fixer")["model"]["family"], "opus")
         self.assertEqual(len(loaded.reviewers()), 4)
 
     def test_defaults_never_pin_a_dated_model_id(self):
         from orchestra import presets
 
         text = str(config_mod.default_config())
-        self.assertNotIn("id", config_mod.default_config()["implementer"]["model"])
+        self.assertNotIn("id", config_mod.default_config()["roles"]["implementer"]["model"])
         for name in presets.NAMES:
             for installed in ([], ["claude"], ["codex"], ["claude", "codex"]):
                 values = presets.expand(name, installed).values
@@ -79,7 +83,7 @@ class TestDefaults(IsolatedCase):
         self.assertEqual(design, {"enabled": True, "max_iterations": 2})
 
     def test_design_settings_are_filled_in_for_a_config_that_omits_them(self):
-        self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  max_review_iterations: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  code:\n    max_iterations: 1\n")
         loaded = config_mod.load(self.project)
         settings = loaded.design_review_settings()
         # The fitted design panel rides along under the same key.
@@ -87,13 +91,10 @@ class TestDefaults(IsolatedCase):
         self.assertEqual(settings, {"enabled": True, "max_iterations": 2})
 
     def test_the_design_review_mode_is_on_or_off(self):
-        """Null is the default, on, and so is the old `auto`; anything else is a truth test."""
+        """Null is the default, on; anything else is a truth test."""
         cases = [
             (True, "on"),
             (False, "off"),
-            ("auto", "on"),
-            (" Auto", "on"),
-            ("AUTO ", "on"),
             (None, "on"),
             ("true", "on"),
             ("yes", "on"),
@@ -106,38 +107,19 @@ class TestDefaults(IsolatedCase):
                 self.assertEqual(config_mod.design_review_mode(value), mode)
 
     def test_the_design_settings_are_filled_in_for_a_config_that_omits_them(self):
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.assertEqual(config_mod.load(self.project).design_settings(), DESIGN_DEFAULTS)
-
-    def test_an_empty_removed_approval_setting_is_no_problem(self):
-        """`require_approval:` with no value parses as null, which sets nothing."""
-        self.write(".dev-orchestra.yaml", "version: 1\ndesign:\n  require_approval:\n")
-        loaded = config_mod.load(self.project)
-        self.assertEqual(config_mod.validate(loaded.data), [])
-        self.assertEqual(loaded.design_settings(), DESIGN_DEFAULTS)
-
-    def test_the_removed_approval_setting_is_refused(self):
-        data = config_mod.default_config()
-        for value in (True, False, "auto"):
-            data["design"] = {"require_approval": value}
-            with self.subTest(value=value):
-                self.assertEqual(config_mod.validate(data), [config_trust.APPROVAL_REMOVED])
-        # Said once, not as an unknown key too.
-        layer = {"design": {"require_approval": True}}
-        self.assertEqual(config_mod.unknown_key_warnings(layer, layer), [])
-        data["design"] = 3
-        self.assertIn("design: must be a mapping", config_mod.validate(data))
 
     def test_one_design_setting_alone_keeps_the_other_default(self):
         config_mod.write_config_file(
-            config_mod.global_config_path(), {"version": 1, "design": {"ask_questions": True}}
+            config_mod.global_config_path(), {"version": 2, "design": {"ask_questions": True}}
         )
         settings = config_mod.load(self.project).design_settings()
         self.assertEqual(settings, {**DESIGN_DEFAULTS, "ask_questions": True})
 
     def test_a_null_workspace_block_is_absent(self):
         """`workspace:` with no value sets nothing, and validates."""
-        self.write(".dev-orchestra.yaml", "version: 1\nworkspace:\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nworkspace:\n")
         loaded = config_mod.load(self.project, validate_result=False)
         self.assertEqual([p for p in config_mod.validate(loaded.data) if p.startswith("workspace")], [])
         self.assertTrue(loaded.workspace_dir(self.project).endswith(".ai"))
@@ -185,7 +167,7 @@ class TestDefaults(IsolatedCase):
         self.assertFalse(any("review.context.surrounding_chars" in p for p in config_mod.validate(data)))
 
     def test_context_settings_are_filled_in_for_a_config_that_omits_them(self):
-        self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  max_review_iterations: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  code:\n    max_iterations: 1\n")
         loaded = config_mod.load(self.project)
         self.assertEqual(loaded.context_settings()["max_chars"], 400_000)
         self.assertEqual(loaded.context_settings()["inline_chars"], 400_000)
@@ -195,17 +177,17 @@ class TestDefaults(IsolatedCase):
         on every setting next door. What it must not mean is "no
         limit": that reading is for a config written before the setting
         existed, and a file naming the key is not one."""
-        self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  context:\n    max_chars: null\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  context:\n    max_chars: null\n")
         loaded = config_mod.load(self.project)
         self.assertEqual(loaded.context_settings()["max_chars"], 400_000)
 
     def test_an_explicit_null_inline_limit_means_the_default_too(self):
-        self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  context:\n    inline_chars: null\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  context:\n    inline_chars: null\n")
         loaded = config_mod.load(self.project)
         self.assertEqual(loaded.context_settings()["inline_chars"], 400_000)
 
     def test_naming_one_context_limit_keeps_the_other(self):
-        self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  context:\n    inline_chars: 50000\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  context:\n    inline_chars: 50000\n")
         settings = config_mod.load(self.project).context_settings()
         self.assertEqual(settings["inline_chars"], 50_000)
         self.assertEqual(settings["max_chars"], 400_000)
@@ -213,7 +195,7 @@ class TestDefaults(IsolatedCase):
     def test_naming_one_design_setting_keeps_the_other(self):
         """`review_settings` updates shallowly, which would drop
         `max_iterations` and refuse the first round."""
-        self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  design:\n    enabled: true\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  design:\n    enabled: true\n")
         settings = config_mod.load(self.project).design_review_settings()
         self.assertTrue(settings["enabled"])
         self.assertEqual(settings["max_iterations"], 2)
@@ -223,7 +205,7 @@ class TestLayering(IsolatedCase):
     def test_global_config_is_used(self):
         path = config_mod.global_config_path()
         data = config_mod.default_config()
-        data["implementer"]["model"]["family"] = "sonnet"
+        data["roles"]["implementer"]["model"]["family"] = "sonnet"
         config_mod.write_config_file(path, data)
 
         loaded = config_mod.load(self.project)
@@ -234,8 +216,8 @@ class TestLayering(IsolatedCase):
         config_mod.write_config_file(config_mod.global_config_path(), config_mod.default_config())
         self.write(
             ".dev-orchestra.yaml",
-            "version: 1\nimplementer:\n  provider: codex\n"
-            "  model:\n    family: recommended-coding\n    version: latest\n",
+            "version: 2\nroles:\n  implementer:\n    provider: codex\n"
+            "    model:\n      family: recommended-coding\n      version: latest\n",
         )
         loaded = config_mod.load(self.project)
         self.assertIsNotNone(loaded.project_path)
@@ -246,7 +228,7 @@ class TestLayering(IsolatedCase):
     def test_project_override_replaces_the_whole_reviewer_list(self):
         self.write(
             ".dev-orchestra.yaml",
-            "version: 1\nreviewers:\n  - id: only-one\n    provider: mock\n    role: security\n",
+            "version: 2\nreviewers:\n  - id: only-one\n    provider: mock\n    role: security\n",
         )
         loaded = config_mod.load(self.project)
         self.assertEqual([r["id"] for r in loaded.reviewers()], ["only-one"])
@@ -254,8 +236,8 @@ class TestLayering(IsolatedCase):
     def test_a_file_saved_with_a_bom_keeps_its_first_key(self):
         """Notepad and PowerShell 5 start a UTF-8 file with a BOM (#276)."""
         for name, text in (
-            (".dev-orchestra.yaml", "review:\n  max_review_iterations: 5\nversion: 1\n"),
-            (".dev-orchestra.json", '{"review": {"max_review_iterations": 5}, "version": 1}\n'),
+            (".dev-orchestra.yaml", "review:\n  max_findings: 5\nversion: 2\n"),
+            (".dev-orchestra.json", '{"review": {"max_findings": 5}, "version": 2}\n'),
         ):
             with self.subTest(name=name):
                 path = os.path.join(self.project, name)
@@ -264,15 +246,15 @@ class TestLayering(IsolatedCase):
                 try:
                     self.assertEqual(
                         config_mod.read_config_file(path),
-                        {"review": {"max_review_iterations": 5}, "version": 1},
+                        {"review": {"max_findings": 5}, "version": 2},
                     )
                     loaded = config_mod.load(self.project)
-                    self.assertEqual(loaded.code_max_iterations(), 5)
+                    self.assertEqual(loaded.review_settings()["max_findings"], 5)
                 finally:
                     os.remove(path)
 
     def test_project_config_is_found_from_a_subdirectory(self):
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         nested = os.path.join(self.project, "a", "b")
         os.makedirs(nested)
         self.assertEqual(os.path.dirname(present(config_mod.find_project_config(nested))), self.project)
@@ -281,7 +263,7 @@ class TestLayering(IsolatedCase):
         self.init_git_repo()
         outside = os.path.join(self.tmp, ".dev-orchestra.yaml")
         with open(outside, "w", encoding="utf-8") as handle:
-            handle.write("version: 1\n")
+            handle.write("version: 2\n")
         self.assertIsNone(config_mod.find_project_config(self.project))
 
     def test_search_stops_at_a_worktree_or_submodule_root(self):
@@ -290,11 +272,11 @@ class TestLayering(IsolatedCase):
             handle.write("gitdir: /elsewhere/.git/worktrees/project\n")
         outside = os.path.join(self.tmp, ".dev-orchestra.yaml")
         with open(outside, "w", encoding="utf-8") as handle:
-            handle.write("version: 1\n")
+            handle.write("version: 2\n")
         nested = os.path.join(self.project, "src")
         os.makedirs(nested)
         self.assertIsNone(config_mod.find_project_config(nested))
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.assertEqual(os.path.dirname(present(config_mod.find_project_config(nested))), self.project)
         # The same walk names the repository root, which the reply-language hooks use.
         self.assertEqual(config_mod.repository_root(nested), self.project)
@@ -314,7 +296,7 @@ class TestLayering(IsolatedCase):
             self.skipTest("symlinks are unavailable here: %s" % exc)
         outside = os.path.join(self.tmp, ".dev-orchestra.yaml")
         with open(outside, "w", encoding="utf-8") as handle:
-            handle.write("version: 1\n")
+            handle.write("version: 2\n")
         nested = os.path.join(self.project, "src")
         os.makedirs(nested)
         self.assertIsNone(config_mod.find_project_config(nested))
@@ -332,29 +314,21 @@ class TestReadOnlyRawArgs(IsolatedCase):
         path = config_mod.global_config_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 1\n" + text)
+            handle.write("version: 2\n" + text)
 
     def write_project(self, text):
-        self.write(".dev-orchestra.yaml", "version: 1\n" + text)
+        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
 
     def entries(self, loaded):
         return {entry.label: entry for entry in policy_mod.read_only_raw_args(loaded)}
 
-    def test_layer_of_names_the_file_that_set_the_key(self):
-        self.write_global('architect:\n  options:\n    args: ["--add-dir", "g"]\n')
-        self.write_project('orchestrator:\n  options:\n    args: ["--add-dir", "p"]\n')
-        loaded = config_mod.load(self.project)
-        self.assertEqual(loaded.fix_checker_options.layers, {"args": "project"})
-        self.assertEqual(loaded.layer_of("architect.options.args"), "global")
-        self.assertEqual(loaded.layer_of("implementer.options.args"), "default")
-
     def test_a_project_mapping_without_args_leaves_them_global(self):
         """Mappings merge key by key, so the args are still the global file's."""
-        self.write_global('architect:\n  options:\n    args: ["--add-dir", "g"]\n')
-        self.write_project("architect:\n  options:\n    permission_mode: plan\n")
+        self.write_global('roles:\n  architect:\n    options:\n      args: ["--add-dir", "g"]\n')
+        self.write_project("roles:\n  architect:\n    options:\n      permission_mode: plan\n")
         loaded = config_mod.load(self.project, validate_result=False)
-        self.assertEqual(loaded.layer_of("architect.options.args"), "global")
-        self.assertEqual(self.entries(loaded)["architect"].args, ["--add-dir", "g"])
+        self.assertEqual(loaded.layer_of("roles.architect.options.args"), "global")
+        self.assertEqual(self.entries(loaded)["roles.architect"].args, ["--add-dir", "g"])
 
     def test_reviewer_paths_are_understood(self):
         self.write_project(
@@ -369,61 +343,62 @@ class TestReadOnlyRawArgs(IsolatedCase):
 
     def test_project_args_are_refused_whatever_they_are(self):
         self.write_project(
-            'architect:\n  options:\n    args: ["--add-dir", "../x"]\n'
-            'implementer:\n  options:\n    args: ["--tools", "default"]\n'
+            'roles:\n  architect:\n    options:\n      args: ["--add-dir", "../x"]\n'
+            '  implementer:\n    options:\n      args: ["--tools", "default"]\n'
             'reviewers:\n  - id: mine\n    provider: claude\n    options:\n      args: ["--add-dir", "x"]\n'
         )
         loaded = config_mod.load(self.project)
         refusals = policy_mod.project_raw_arg_refusals(loaded)
-        self.assertEqual(sorted(refusals), ["architect", "reviewers[0]"])
-        self.assertIn("set in the project config (.dev-orchestra.yaml)", refusals["architect"])
-        self.assertNotIn("../x", refusals["architect"])
+        self.assertEqual(sorted(refusals), ["reviewers[0]", "roles.architect"])
+        self.assertIn("set in the project config (.dev-orchestra.yaml)", refusals["roles.architect"])
+        self.assertNotIn("../x", refusals["roles.architect"])
         self.assertEqual(list(policy_mod.reviewer_raw_arg_refusals(loaded)), ["mine"])
 
     def test_global_args_are_allowed_when_the_adapter_accepts_them(self):
-        self.write_global('architect:\n  options:\n    args: ["--add-dir", "../x"]\n')
+        self.write_global('roles:\n  architect:\n    options:\n      args: ["--add-dir", "../x"]\n')
         loaded = config_mod.load(self.project)
         self.assertEqual(policy_mod.project_raw_arg_refusals(loaded), {})
         self.assertEqual(policy_mod.read_only_arg_warnings(loaded), [])
 
     def test_warnings_cover_both_layers_and_skip_implement_roles(self):
         self.write_global(
-            'architect:\n  options:\n    args: ["--permission-mode", "acceptEdits"]\n'
-            'implementer:\n  options:\n    args: ["--tools", "default"]\n'
+            'roles:\n  architect:\n    options:\n      args: ["--permission-mode", "acceptEdits"]\n'
+            '  implementer:\n    options:\n      args: ["--tools", "default"]\n'
         )
-        self.write_project('orchestrator:\n  options:\n    args: ["--add-dir", "x"]\n')
+        self.write_project(REVIEWER_ARGS)
         warnings = policy_mod.read_only_arg_warnings(config_mod.load(self.project))
         self.assertEqual(len(warnings), 3, warnings)
         self.assertTrue(
-            warnings[0].startswith("role fix_checker: options.args is set in the project config"), warnings
+            warnings[0].startswith("reviewer mine: options.args is set in the project config"), warnings
         )
-        expected = "architect: read-only run: '--permission-mode' (token 1 of 2 in options.args)"
+        expected = "role architect: read-only run: '--permission-mode' (token 1 of 2 in options.args)"
         self.assertIn(expected, warnings[1])
         self.assertNotIn("acceptEdits", " ".join(warnings))
-        self.assertFalse(any(w.startswith("implementer") for w in warnings))
+        self.assertFalse(any(w.startswith("role implementer") for w in warnings))
 
     def test_warnings_come_in_a_fixed_order(self):
         """Seat-walk refusals, then write refusals, then each global entry's problems."""
-        self.write_global('architect:\n  options:\n    args: ["--permission-mode", "acceptEdits"]\n')
+        self.write_global(
+            'roles:\n  architect:\n    options:\n      args: ["--permission-mode", "acceptEdits"]\n'
+        )
         self.write_project(
-            'orchestrator:\n  options:\n    args: ["--add-dir", "x"]\n'
-            "implementer:\n  provider: claude\n  model:\n    family: opus\n"
-            "  options:\n    permission_mode: acceptEdits\n"
+            REVIEWER_ARGS + "roles:\n  implementer:\n    provider: claude\n    model:\n      family: opus\n"
+            "    options:\n      permission_mode: acceptEdits\n"
         )
         warnings = policy_mod.read_only_arg_warnings(config_mod.load(self.project))
         # The global args are two tokens, so the architect has two problems.
         raw = (
-            "architect: read-only run: %s (token %d of 2 in options.args) is not accepted; "
+            "role architect: read-only run: %s (token %d of 2 in options.args) is not accepted; "
             "read-only claude runs accept only --add-dir <path>"
         )
         self.assertEqual(
             warnings,
             [
-                "role fix_checker: options.args is set in the project config (.dev-orchestra.yaml); "
-                "read-only roles take raw arguments only from the global config or from --extra",
-                "implementer: options.permission_mode / options.tools / options.args is set in the project "
-                "config (.dev-orchestra.yaml); on claude the permission bypass and raw arguments are taken "
-                "only from the global config or from --extra",
+                "reviewer mine: options.args is set in the project config (.dev-orchestra.yaml); "
+                "read-only roles take raw arguments only from the global config",
+                "role implementer: options.permission_mode / options.tools / options.args is set in the "
+                "project config (.dev-orchestra.yaml); on claude the permission bypass and raw arguments are "
+                "taken only from the global config",
                 raw % ("'--permission-mode'", 1),
                 raw % ("a bare value", 2),
             ],
@@ -433,19 +408,21 @@ class TestReadOnlyRawArgs(IsolatedCase):
         """A test replaces ``config_policy.get_provider``, as it does
         ``review_fanout.get_provider``, and the refusal follows it."""
         self.write_project(
-            "implementer:\n  provider: claude\n  model:\n    family: opus\n"
-            "  options:\n    permission_mode: acceptEdits\n"
+            "roles:\n  implementer:\n    provider: claude\n    model:\n      family: opus\n"
+            "    options:\n      permission_mode: acceptEdits\n"
         )
         loaded = config_mod.load(self.project)
-        self.assertEqual(list(policy_mod.project_write_refusals(loaded)), ["implementer"])
+        self.assertEqual(list(policy_mod.project_write_refusals(loaded)), ["roles.implementer"])
         with mock.patch.object(
             policy_mod, "get_provider", return_value=SimpleNamespace(local_only_options=())
         ):
             self.assertEqual(policy_mod.project_write_refusals(loaded), {})
 
     def test_none_of_this_makes_load_raise_or_validate_complain(self):
-        self.write_global('architect:\n  options:\n    args: ["--permission-mode", "acceptEdits"]\n')
-        self.write_project('orchestrator:\n  options:\n    args: ["--add-dir", "x"]\n')
+        self.write_global(
+            'roles:\n  architect:\n    options:\n      args: ["--permission-mode", "acceptEdits"]\n'
+        )
+        self.write_project(REVIEWER_ARGS)
         loaded = config_mod.load(self.project)
         self.assertEqual(config_mod.validate(loaded.data), [])
 
@@ -453,13 +430,13 @@ class TestReadOnlyRawArgs(IsolatedCase):
 class TestValidation(IsolatedCase):
     def test_invalid_provider_is_rejected(self):
         data = config_mod.default_config()
-        data["implementer"]["provider"] = "nonexistent"
+        data["roles"]["implementer"]["provider"] = "nonexistent"
         problems = config_mod.validate(data)
         self.assertTrue(any("unknown provider" in p for p in problems))
 
     def test_an_unknown_provider_points_at_the_user_adapter_directory(self):
         data = config_mod.default_config()
-        data["implementer"]["provider"] = "mycli"
+        data["roles"]["implementer"]["provider"] = "mycli"
         problems = config_mod.validate(data)
         expected = "user adapters load from %s" % os.path.join(self.config_home, "providers")
         self.assertTrue(any(expected in p for p in problems), problems)
@@ -467,7 +444,7 @@ class TestValidation(IsolatedCase):
 
     def test_an_unknown_provider_says_when_user_adapters_are_switched_off(self):
         data = config_mod.default_config()
-        data["implementer"]["provider"] = "mycli"
+        data["roles"]["implementer"]["provider"] = "mycli"
         os.environ["DEV_ORCHESTRA2_NO_USER_PROVIDERS"] = "1"
         problems = config_mod.validate(data)
         disabled = "(disabled by DEV_ORCHESTRA2_NO_USER_PROVIDERS)"
@@ -547,7 +524,7 @@ class TestValidation(IsolatedCase):
                 self.assertEqual(loaded.design_max_iterations(), 2)
 
     def test_the_iteration_limits_of_a_file_naming_only_design_enabled(self):
-        self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  design:\n    enabled: true\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  design:\n    enabled: true\n")
         loaded = config_mod.load(self.project)
         self.assertEqual(loaded.code_max_iterations(), 2)
         self.assertEqual(loaded.design_max_iterations(), 2)
@@ -566,31 +543,29 @@ class TestValidation(IsolatedCase):
 
     def test_pinned_model_without_id_is_rejected(self):
         data = config_mod.default_config()
-        data["implementer"]["model"] = {"family": "opus", "version": "pinned"}
+        data["roles"]["implementer"]["model"] = {"family": "opus", "version": "pinned"}
         problems = config_mod.validate(data)
         self.assertTrue(any("model.id is missing" in p for p in problems))
 
     def test_unknown_version_policy_is_rejected(self):
         data = config_mod.default_config()
-        data["implementer"]["model"]["version"] = "newest"
+        data["roles"]["implementer"]["model"]["version"] = "newest"
         self.assertTrue(any("model.version" in p for p in config_mod.validate(data)))
 
     def test_wrong_version_is_rejected(self):
         data = config_mod.default_config()
         data["version"] = 99
-        self.assertIn("version must be 1 or 2 (got 99)", config_mod.validate(data))
-        for accepted in config_mod.ACCEPTED_VERSIONS:
-            data["version"] = accepted
-            self.assertEqual(config_mod.validate(data), [])
+        self.assertIn("version must be 2 (got 99)", config_mod.validate(data))
+        data["version"] = config_mod.CONFIG_VERSION
+        self.assertEqual(config_mod.validate(data), [])
 
     def test_the_version_of_data_validated_without_layers(self):
-        roles_block = {"architect": {"provider": "mock"}}
         cases = (
-            ({"version": True}, ["version must be 1 or 2 (got True)"]),
-            ({"version": "2"}, ["version must be 1 or 2 (got '2')"]),
-            ({"version": None}, ["version must be 1 or 2 (got None)"]),
-            ({"version": 1, "roles": roles_block}, ["roles: needs version: 2 (got 1)"]),
-            ({"version": 2, "roles": roles_block}, []),
+            ({"version": True}, ["version must be 2 (got True)"]),
+            ({"version": "2"}, ["version must be 2 (got '2')"]),
+            ({"version": None}, ["version must be 2 (got None)"]),
+            ({"version": 1}, ["version must be 2 (got 1)"]),
+            ({"version": 2}, []),
         )
         for changes, expected in cases:
             with self.subTest(changes=changes):
@@ -607,12 +582,10 @@ class TestValidation(IsolatedCase):
             data["review"]["design"]["enabled"] = value
             return [p for p in config_mod.validate(data) if p.startswith("review.design")]
 
-        for value in ("yes", "true", 1):
+        for value in ("yes", "true", "auto", 1):
             with self.subTest(value=value):
-                self.assertEqual(
-                    problems(value), ["review.design.enabled: must be true, false or auto, or null"]
-                )
-        for value in ("auto", "AUTO ", True, False, None):
+                self.assertEqual(problems(value), ["review.design.enabled: must be true or false, or null"])
+        for value in (True, False, None):
             with self.subTest(value=value):
                 self.assertEqual(problems(value), [])
 
@@ -665,7 +638,7 @@ class TestValidation(IsolatedCase):
 
     def test_load_raises_on_invalid_config(self):
         data = config_mod.default_config()
-        data["implementer"]["provider"] = "nope"
+        data["roles"]["implementer"]["provider"] = "nope"
         config_mod.write_config_file(config_mod.global_config_path(), data)
         with self.assertRaises(config_mod.ConfigError):
             config_mod.load(self.project)
@@ -701,176 +674,6 @@ class TestWholeChangeRecheckValidated(IsolatedCase):
         self.assertIs(broken.whole_change_recheck(), True)
 
 
-class TestCodeMaxIterationsRename(IsolatedCase):
-    """``review.max_review_iterations`` is still read, as ``review.code.max_iterations`` (#402)."""
-
-    OLD = "review.max_review_iterations"
-    NEW = "review.code.max_iterations"
-
-    def setUp(self):
-        super().setUp()
-        self.fake_clis()
-
-    def write_global(self, text):
-        path = config_mod.global_config_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 1\n" + text)
-
-    def write_project(self, text):
-        self.write(".dev-orchestra.yaml", "version: 1\n" + text)
-
-    def load(self):
-        return config_mod.load(self.project, validate_result=False)
-
-    def test_old_name_read(self):
-        for write in (self.write_global, self.write_project):
-            with self.subTest(file=write.__name__):
-                write("review:\n  max_review_iterations: 5\n")
-                loaded = self.load()
-                self.assertEqual(loaded.code_max_iterations(), 5)
-                self.assertNotIn("max_review_iterations", loaded.data["review"])
-
-    def test_old_name_zero_is_refused_under_the_new_one(self):
-        self.write_project("review:\n  max_review_iterations: 0\n")
-        problems = config_mod.validate_loaded(self.load())
-        self.assertEqual(problems, ["%s: must be a positive integer" % self.NEW])
-
-    def test_new_name_wins(self):
-        self.write_global("review:\n  max_review_iterations: 5\n  code:\n    max_iterations: 3\n")
-        loaded = self.load()
-        self.assertEqual(loaded.code_max_iterations(), 3)
-        self.assertEqual(
-            config_mod.rename_notes(loaded.global_written, loaded.project_written),
-            [
-                "%s in the global file: renamed %s; ignored -- %s is set in the same file"
-                % (self.OLD, self.NEW, self.NEW)
-            ],
-        )
-
-    def test_old_name_alone_is_a_note(self):
-        self.write_project("review:\n  max_review_iterations: 4\n")
-        loaded = self.load()
-        self.assertEqual(
-            config_mod.rename_notes(loaded.global_written, loaded.project_written),
-            [
-                "%s in the project file: renamed %s; still read -- write %s in that file instead"
-                % (self.OLD, self.NEW, self.NEW)
-            ],
-        )
-
-    def test_code_block_keeps_defaults(self):
-        self.write_project("review:\n  code:\n    max_iterations: 3\n")
-        loaded = self.load()
-        self.assertEqual(loaded.code_review_settings(), {"max_iterations": 3})
-        self.assertEqual(loaded.code_max_iterations(), 3)
-        defaults = config_mod.default_config()["review"]
-        review = loaded.review_settings()
-        for key in ("parallel", "timeout_seconds", "context", "whole_change_recheck"):
-            self.assertEqual(review[key], defaults[key], key)
-
-    def test_cross_layer_mix(self):
-        for global_text, project_text in (
-            ("review:\n  max_review_iterations: 3\n", "review:\n  code:\n    max_iterations: 1\n"),
-            ("review:\n  code:\n    max_iterations: 3\n", "review:\n  max_review_iterations: 1\n"),
-        ):
-            with self.subTest(global_text=global_text):
-                self.write_global(global_text)
-                self.write_project(project_text)
-                self.assertEqual(self.load().code_max_iterations(), 1)
-
-    def test_validation_names_new_key(self):
-        self.write_project("review:\n  max_review_iterations: -1\n")
-        problems = config_mod.validate_loaded(self.load())
-        self.assertEqual(problems, ["%s: must be a positive integer" % self.NEW])
-
-    def test_invalid_ignored_old_name_is_not_a_problem(self):
-        """The new name wins, so an invalid old value beside it is only the "ignored" note."""
-        for old in ("-1", '"abc"'):
-            with self.subTest(old=old):
-                self.write_project(
-                    "review:\n  max_review_iterations: %s\n  code:\n    max_iterations: 3\n" % old
-                )
-                loaded = self.load()
-                self.assertEqual(config_mod.validate_loaded(loaded), [])
-                self.assertEqual(loaded.code_max_iterations(), 3)
-                notes = config_mod.rename_notes(loaded.global_written, loaded.project_written)
-                self.assertEqual(len(notes), 1)
-                self.assertIn("ignored", notes[0])
-
-    def test_invalid_new_name_beside_a_valid_old_one_is_refused(self):
-        for new in ("-1", '"abc"'):
-            with self.subTest(new=new):
-                self.write_project(
-                    "review:\n  max_review_iterations: 3\n  code:\n    max_iterations: %s\n" % new
-                )
-                problems = config_mod.validate_loaded(self.load())
-                self.assertEqual(problems, ["%s: must be a positive integer" % self.NEW])
-
-    def test_explicit_null_new_name_wins_over_old(self):
-        """A null new name is still the new name set: the old value is not copied in."""
-        layer = {"review": {"max_review_iterations": 0, "code": {"max_iterations": None}}}
-        self.assertEqual(config_mod.with_current_names(layer), {"review": {"code": {"max_iterations": None}}})
-        self.assertEqual(config_mod.renamed_in(layer), [(self.OLD, self.NEW, True)])
-        self.write_project("review:\n  max_review_iterations: 0\n  code:\n    max_iterations: null\n")
-        self.assertEqual(
-            self.load().code_max_iterations(), config_mod.default_config()["review"]["code"]["max_iterations"]
-        )
-
-    def test_drop_old_names(self):
-        for written, layer, expected in (
-            (
-                self.NEW,
-                {"review": {"max_review_iterations": 2, "code": {"max_iterations": 3}}},
-                {"review": {"code": {"max_iterations": 3}}},
-            ),
-            (
-                "review.code",
-                {"review": {"max_review_iterations": 2, "code": {"max_iterations": 3}}},
-                {"review": {"code": {"max_iterations": 3}}},
-            ),
-            (
-                "review.code",
-                {"review": {"max_review_iterations": 2, "code": {}}},
-                {"review": {"max_review_iterations": 2, "code": {}}},
-            ),
-            (
-                "review.parallel",
-                {"review": {"max_review_iterations": 2, "parallel": True}},
-                {"review": {"max_review_iterations": 2, "parallel": True}},
-            ),
-            (
-                "review.cod",
-                {"review": {"max_review_iterations": 2, "code": {"max_iterations": 3}}},
-                {"review": {"max_review_iterations": 2, "code": {"max_iterations": 3}}},
-            ),
-        ):
-            with self.subTest(written=written, layer=layer):
-                config_mod.drop_old_names(layer, written)
-                self.assertEqual(layer, expected)
-
-    def test_unknown_keys_silent(self):
-        layer = {"version": 1, "review": {"max_review_iterations": 3, "code": {"max_iterations": 2}}}
-        self.assertEqual(config_mod.unknown_keys(layer), [])
-
-    def test_null_code_block_reads_the_old_name(self):
-        self.write_project("review:\n  code: null\n  max_review_iterations: 4\n")
-        loaded = self.load()
-        self.assertEqual(loaded.code_max_iterations(), 4)
-        self.assertEqual(config_mod.validate_loaded(loaded), [])
-
-    def test_code_that_is_not_a_mapping_is_refused(self):
-        self.write_project("review:\n  code: 3\n  max_review_iterations: 4\n")
-        loaded = self.load()
-        self.assertEqual(config_mod.validate_loaded(loaded), ["review.code: must be a mapping"])
-        self.assertEqual(config_mod.rename_notes(loaded.global_written, loaded.project_written), [])
-
-    def test_with_current_names_leaves_its_argument(self):
-        layer = {"review": {"max_review_iterations": 3}}
-        self.assertEqual(config_mod.with_current_names(layer), {"review": {"code": {"max_iterations": 3}}})
-        self.assertEqual(layer, {"review": {"max_review_iterations": 3}})
-
-
 class TestProjectGateTurnOff(IsolatedCase):
     """A project file turning ``review.whole_change_recheck`` off loosens review."""
 
@@ -882,10 +685,10 @@ class TestProjectGateTurnOff(IsolatedCase):
         path = config_mod.global_config_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 1\n" + text)
+            handle.write("version: 2\n" + text)
 
     def notices(self, text):
-        self.write(".dev-orchestra.yaml", "version: 1\n" + text)
+        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
         loaded = config_mod.load(self.project, validate_result=False)
         return [
             line
@@ -1102,7 +905,6 @@ class TestValidateOrder(IsolatedCase):
             "exclude": ["", 3],
         }
         data["design"] = {
-            "require_approval": "yes",
             "ask_questions": "maybe",
             "max_question_rounds": 0,
         }
@@ -1120,7 +922,7 @@ class TestValidateOrder(IsolatedCase):
                 "review.idle_timeout_seconds: must be a positive integer or null",
                 "review.incremental_rounds: must be true or false, or null",
                 "review.max_findings: must be a non-negative integer or null (0 = no cap)",
-                "review.design.enabled: must be true, false or auto, or null",
+                "review.design.enabled: must be true or false, or null",
                 "review.design.max_iterations: must be a positive integer or null",
                 "review.context.max_chars: must be a positive integer or null",
                 "review.context.inline_chars: must be a positive integer or null",
@@ -1128,7 +930,6 @@ class TestValidateOrder(IsolatedCase):
                 "review.context.surrounding: must be one of enclosing, none, or null",
                 "review.exclude[0]: must be a non-empty string (got '')",
                 "review.exclude[1]: must be a non-empty string (got 3)",
-                config_trust.APPROVAL_REMOVED,
                 "design.ask_questions: must be true, false, auto or grill, or null",
                 "design.max_question_rounds: must be a positive integer or null",
                 "optimization.high_risk_paths: must be a list of glob patterns or null (use [] for none)",
@@ -1146,7 +947,7 @@ class TestValidateOrder(IsolatedCase):
         data = config_mod.default_config()
         data["version"] = 3  # the merged version is no file's, and is not checked
         data["preset"] = "nope"
-        del data["architect"]
+        del data["roles"]["architect"]
         data["reviewers"] = "x"
         for key in ("review", "design", "optimization", "budgets", "workspace"):
             data[key] = 3
@@ -1158,10 +959,10 @@ class TestValidateOrder(IsolatedCase):
         self.assertEqual(
             problems,
             [
-                "version in the project file must be 1 or 2 (got 3)",
+                "version in the project file must be 2 (got 3)",
                 "preset: unknown 'nope' (known: %s)" % ", ".join(presets.NAMES),
                 "preset: only the global file can name a preset for now",
-                "architect: missing role definition",
+                "roles.architect: missing role definition",
                 "reviewers: must be a list (use [] for none)",
                 "reviewers_extra in the global file: must be a list (use [] for none)",
                 "reviewers_extra in the project file: must be a list (use [] for none)",
@@ -1174,7 +975,7 @@ class TestValidateOrder(IsolatedCase):
         )
 
     def test_a_panel_that_is_not_a_list_of_mappings_is_named(self):
-        """What `review consolidate` refused a panel for in 1.x, from validate."""
+        """A panel no round could run with, from validate."""
         for panel, problem in (
             ([3, {"id": "ok", "provider": "mock"}], "reviewers[0]: must be a mapping"),
             ([3], "reviewers[0]: must be a mapping"),
@@ -1227,7 +1028,6 @@ class TestValidateOrder(IsolatedCase):
         review["context"].update(max_chars=None, inline_chars=None, surrounding_chars=None)
         review["context"]["surrounding"] = None
         data["design"] = {
-            "require_approval": None,
             "ask_questions": None,
             "max_question_rounds": None,
         }
@@ -1469,7 +1269,7 @@ class TestHighRiskPatterns(IsolatedCase):
         config_mod.write_config_file(config_mod.global_config_path(), data)
         self.write(
             ".dev-orchestra.yaml",
-            'version: 1\noptimization:\n  extra_high_risk_paths: ["*/providers/*"]\n',
+            'version: 2\noptimization:\n  extra_high_risk_paths: ["*/providers/*"]\n',
         )
         loaded = config_mod.load(self.project)
         self.assertEqual(loaded.data["optimization"]["extra_high_risk_paths"], ["*/providers/*"])
@@ -1478,18 +1278,18 @@ class TestHighRiskPatterns(IsolatedCase):
 class TestRoleOptions(IsolatedCase):
     def test_valid_options_pass(self):
         data = config_mod.default_config()
-        data["implementer"]["options"] = {"permission_mode": "bypassPermissions"}
+        data["roles"]["implementer"]["options"] = {"permission_mode": "bypassPermissions"}
         problems = [p for p in config_mod.validate(data) if "options" in p]
         self.assertEqual(problems, [])
 
     def test_options_are_validated_against_the_provider(self):
         data = config_mod.default_config()
-        data["implementer"]["options"] = {"sandbox": "workspace-write"}  # a codex key
+        data["roles"]["implementer"]["options"] = {"sandbox": "workspace-write"}  # a codex key
         self.assertTrue(any("not understood by the claude provider" in p for p in config_mod.validate(data)))
 
     def test_non_mapping_options_are_rejected(self):
         data = config_mod.default_config()
-        data["implementer"]["options"] = ["--permission-mode"]
+        data["roles"]["implementer"]["options"] = ["--permission-mode"]
         self.assertTrue(any("options must be a mapping" in p for p in config_mod.validate(data)))
 
     def test_options_are_validated_on_a_role_that_names_no_model(self):
@@ -1498,7 +1298,7 @@ class TestRoleOptions(IsolatedCase):
         A typo in a sandbox policy passed `config validate` and was found at
         run time instead."""
         data = config_mod.default_config()
-        data["implementer"] = {"provider": "codex", "options": {"sandbox": "nonsense"}}
+        data["roles"]["implementer"] = {"provider": "codex", "options": {"sandbox": "nonsense"}}
         self.assertTrue(any("options.sandbox" in p for p in config_mod.validate(data)))
 
     def test_reviewer_options_are_validated_too(self):
@@ -1603,8 +1403,8 @@ class TestLanguage(IsolatedCase):
     def test_a_project_null_undoes_a_global_reply_language(self):
         global_path = config_mod.global_config_path()
         os.makedirs(os.path.dirname(global_path), exist_ok=True)
-        config_mod.write_config_file(global_path, {"version": 1, "language": {"reply": "ja"}}, "global")
-        self.write(".dev-orchestra.yaml", "version: 1\nlanguage:\n  reply: null\n")
+        config_mod.write_config_file(global_path, {"version": 2, "language": {"reply": "ja"}}, "global")
+        self.write(".dev-orchestra.yaml", "version: 2\nlanguage:\n  reply: null\n")
         loaded = config_mod.load(self.project)
         self.assertIsNone(config_mod.language_settings_of(loaded.data)["reply"])
         self.assertEqual(loaded.layer_of("language.reply"), "project")
@@ -1617,7 +1417,7 @@ class TestLanguage(IsolatedCase):
 
 
 class TestProgress(IsolatedCase):
-    """``progress.wait_seconds`` and ``quiet_notice_seconds`` (#330), and the old keys as read."""
+    """``progress.wait_seconds`` and ``quiet_notice_seconds`` (#330)."""
 
     def problems(self, progress):
         data = config_mod.default_config()
@@ -1651,29 +1451,25 @@ class TestProgress(IsolatedCase):
         for text in (
             "progress:\n",
             "progress: 3\n",
-            "progress:\n  updates: maybe\n  interval_seconds: 29\n  quiet_notice_seconds: -1\n",
-            "progress:\n  interval_seconds: 3601\n  quiet_notice_seconds: true\n",
-            'progress:\n  interval_seconds: "60"\n  quiet_notice_seconds: 1000000001\n',
+            "progress:\n  wait_seconds: 29\n  quiet_notice_seconds: -1\n",
+            "progress:\n  wait_seconds: 571\n  quiet_notice_seconds: true\n",
+            'progress:\n  wait_seconds: "60"\n  quiet_notice_seconds: 1000000001\n',
         ):
-            self.write(".dev-orchestra.yaml", "version: 1\n" + text)
+            self.write(".dev-orchestra.yaml", "version: 2\n" + text)
             loaded = config_mod.load(self.project, validate_result=False)
             with self.subTest(text=text):
                 self.assertEqual(loaded.progress_settings(), config_mod.Progress(600, 180))
         self.write(
             ".dev-orchestra.yaml",
-            "version: 1\nprogress:\n  updates: false\n  interval_seconds: 30\n  quiet_notice_seconds: 0\n",
+            "version: 2\nprogress:\n  wait_seconds: 540\n  quiet_notice_seconds: 0\n",
         )
         self.assertEqual(config_mod.load(self.project).progress_settings(), config_mod.Progress(0, 540))
-        self.write(
-            ".dev-orchestra.yaml", "version: 1\nprogress:\n  updates: true\n  interval_seconds: 3600\n"
-        )
-        self.assertEqual(config_mod.load(self.project).progress_settings(), config_mod.Progress(600, 570))
 
     def test_a_project_block_merges_over_the_global_one(self):
         global_path = config_mod.global_config_path()
         os.makedirs(os.path.dirname(global_path), exist_ok=True)
-        config_mod.write_config_file(global_path, {"version": 1, "progress": {"wait_seconds": 60}}, "global")
-        self.write(".dev-orchestra.yaml", "version: 1\nprogress:\n  quiet_notice_seconds: 30\n")
+        config_mod.write_config_file(global_path, {"version": 2, "progress": {"wait_seconds": 60}}, "global")
+        self.write(".dev-orchestra.yaml", "version: 2\nprogress:\n  quiet_notice_seconds: 30\n")
         self.assertEqual(
             config_mod.read_config_file(os.path.join(self.project, ".dev-orchestra.yaml"))["progress"],
             {"quiet_notice_seconds": 30},
@@ -1708,12 +1504,12 @@ class TestImplementationSettings(IsolatedCase):
     def test_the_loaded_config_reads_the_same(self):
         self.write(
             ".dev-orchestra.yaml",
-            "version: 1\nimplementation:\n  max_parallel: 3\n  hub_paths: [docs/index.md]\n",
+            "version: 2\nimplementation:\n  max_parallel: 3\n  hub_paths: [docs/index.md]\n",
         )
         loaded = config_mod.load(self.project)
         self.assertEqual(loaded.implementation_settings(), config_mod.Implementation(3, ["docs/index.md"]))
         self.assertEqual(loaded.implementation_settings(), config_mod.implementation_settings_of(loaded.data))
-        self.write(".dev-orchestra.yaml", "version: 1\nimplementation:\n  max_parallel: 99\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nimplementation:\n  max_parallel: 99\n")
         loaded = config_mod.load(self.project, validate_result=False)
         self.assertEqual(loaded.implementation_settings(), self.DEFAULT)
 
@@ -1725,7 +1521,7 @@ class TestRunTimeout(IsolatedCase):
         path = config_mod.global_config_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 1\n" + text)
+            handle.write("version: 2\n" + text)
 
     def problems(self, run):
         data = config_mod.default_config()
@@ -1734,14 +1530,14 @@ class TestRunTimeout(IsolatedCase):
 
     def test_run_timeout_defaults_per_role(self):
         loaded = config_mod.load(self.project)
-        for role in config_mod.KNOWN_ROLES:
+        for role in config_mod.RUN_ROLES:
             expected = 3600 if role == "implementer" else 1800
             self.assertEqual(config_mod.run_timeout(loaded, role), (expected, "default"), role)
         self.assertEqual(loaded.review_settings()["timeout_seconds"], 1800)
 
     def test_run_timeout_project_overrides_global(self):
         self.write_global("run:\n  timeout_seconds:\n    implementer: 5000\n    architect: 900\n")
-        self.write(".dev-orchestra.yaml", "version: 1\nrun:\n  timeout_seconds:\n    implementer: 4000\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nrun:\n  timeout_seconds:\n    implementer: 4000\n")
         loaded = config_mod.load(self.project)
         self.assertEqual(config_mod.run_timeout(loaded, "implementer"), (4000, "project"))
         self.assertEqual(config_mod.run_timeout(loaded, "architect"), (900, "global"))
@@ -1749,7 +1545,7 @@ class TestRunTimeout(IsolatedCase):
         self.assertEqual(loaded.layer_of("run.timeout_seconds.implementer"), "project")
         self.assertEqual(loaded.layer_of("run.timeout_seconds.architect"), "global")
         # A null in a file keeps what is below it, and reads as that.
-        self.write(".dev-orchestra.yaml", "version: 1\nrun:\n  timeout_seconds:\n    architect: null\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nrun:\n  timeout_seconds:\n    architect: null\n")
         loaded = config_mod.load(self.project)
         self.assertEqual(config_mod.run_timeout(loaded, "architect"), (900, "global"))
 
@@ -1758,7 +1554,7 @@ class TestRunTimeout(IsolatedCase):
         for value in (0, -1, True, 1.5, "900", None):
             with self.subTest(value=value):
                 self.assertEqual(self.problems({"timeout_seconds": {"architect": value}}), [message])
-        unknown = "run.timeout_seconds.reviewer: unknown role (known: architect, implementer, review_fixer)"
+        unknown = "run.timeout_seconds.reviewer: unknown key (did you mean run.timeout_seconds.review_fixer?)"
         self.assertEqual(self.problems({"timeout_seconds": {"reviewer": 900}}), [unknown])
         self.assertEqual(self.problems(3), ["run: must be a mapping"])
         for timeouts in (900, None):
@@ -1768,14 +1564,14 @@ class TestRunTimeout(IsolatedCase):
                     ["run.timeout_seconds: must be a mapping of role to seconds"],
                 )
         # An invalid value the files hold reads as the default where nothing validates.
-        self.write(".dev-orchestra.yaml", "version: 1\nrun:\n  timeout_seconds:\n    architect: 0\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nrun:\n  timeout_seconds:\n    architect: 0\n")
         loaded = config_mod.load(self.project, validate_result=False)
         self.assertEqual(config_mod.run_timeout(loaded, "architect"), (1800, "default"))
         with self.assertRaises(config_mod.ConfigError):
             config_mod.load(self.project)
 
     def test_run_timeout_lowest_accepted_value_passes(self):
-        self.assertEqual(self.problems({"timeout_seconds": dict.fromkeys(config_mod.KNOWN_ROLES, 1)}), [])
+        self.assertEqual(self.problems({"timeout_seconds": dict.fromkeys(config_mod.RUN_ROLES, 1)}), [])
         self.assertEqual(self.problems({"timeout_seconds": {}}), [])
         self.assertEqual(self.problems({}), [])
 
@@ -1827,7 +1623,7 @@ class TestPaths(IsolatedCase):
 
 
 class TestWithin(unittest.TestCase):
-    """Moved from test_project_store.py, which left with 1.x (#461)."""
+    """What a project file may set."""
 
     def test_a_sibling_with_a_longer_name_is_outside(self):
         base = os.path.join(os.sep, "r", "repo")
@@ -1841,11 +1637,7 @@ class TestWithin(unittest.TestCase):
 
 
 class TestTheConfigModulesHoldTheirNames(unittest.TestCase):
-    """``config`` re-exports what its helper modules define, and each name has one home.
-
-    From test_skill.py's test_moved_names_live_in_their_new_home, which left
-    with 1.x (#461): the configuration part of it, called on the modules.
-    """
+    """``config`` re-exports what its helper modules define, and each name has one home."""
 
     def test_the_seat_walk_lives_in_config_seats(self):
         for name, value in (
@@ -1856,7 +1648,7 @@ class TestTheConfigModulesHoldTheirNames(unittest.TestCase):
         ):
             self.assertEqual(value.__module__, "orchestra.config_seats", name)
             self.assertIs(getattr(config_mod, name), value, name)
-        self.assertEqual(config_mod.WRITE_ROLES, ("implementer", "review_fixer"))
+        self.assertEqual(config_mod.WRITE_RUN_ROLES, ("implementer", "review_fixer"))
 
     def test_the_reviewer_helpers_live_in_config_reviewers(self):
         self.assertEqual(config_reviewers.make_reviewer.__module__, "orchestra.config_reviewers")
@@ -2064,7 +1856,7 @@ class TestPresetLayering(IsolatedCase):
 
     def test_the_global_preset_is_expanded(self):
         self.fake_clis(claude=True, codex=True)
-        self.write_global({"version": 1, "preset": "quality"})
+        self.write_global({"version": 2, "preset": "quality"})
         loaded = config_mod.load(self.project)
         self.assertEqual((loaded.preset, loaded.preset_source), ("quality", "global"))
         self.assertEqual(
@@ -2086,9 +1878,7 @@ class TestPresetLayering(IsolatedCase):
 
     def test_design_skip_names_where_false_was_written(self):
         """The key, the origin and the file; a null or a value above it sets nothing or wins."""
-        off, on, null, auto = (
-            {"review": {"design": {"enabled": value}}} for value in (False, True, None, "auto")
-        )
+        off, on, null = ({"review": {"design": {"enabled": value}}} for value in (False, True, None))
         key = "review.design.enabled"
         project = {"key": key, "from": "project", "file": ".dev-orchestra.yaml"}
         global_ = {"key": key, "from": "global", "file": "config.yaml"}
@@ -2099,20 +1889,19 @@ class TestPresetLayering(IsolatedCase):
             ("quality", {"preset": "quality"}, {}, None),
             ("fast", {"preset": "fast"}, {}, preset),
             ("fast, on in the project", {"preset": "fast"}, on, None),
-            ("fast, auto in the project", {"preset": "fast"}, auto, None),
             ("fast, null in the project", {"preset": "fast"}, null, preset),
             ("the global file", off, {}, global_),
             ("null over the global file", off, null, global_),
             ("the project's file", on, off, project),
         ):
             with self.subTest(name):
-                self.write_global({"version": 1, **settings})
-                config_mod.write_config_file(path, {"version": 1, **own}, "project")
+                self.write_global({"version": 2, **settings})
+                config_mod.write_config_file(path, {"version": 2, **own}, "project")
                 self.assertEqual(config_mod.load(self.project).design_skip(), expected)
 
     def test_a_global_override_survives_the_expansion(self):
         self.fake_clis(claude=True, codex=True)
-        self.write_global({"version": 1, "preset": "fast", "review": {"parallel": False}})
+        self.write_global({"version": 2, "preset": "fast", "review": {"parallel": False}})
         loaded = config_mod.load(self.project)
         self.assertIs(loaded.review_settings()["parallel"], False)
         self.assertEqual(loaded.review_settings()["max_findings"], 4)
@@ -2120,14 +1909,14 @@ class TestPresetLayering(IsolatedCase):
     def test_a_listed_panel_replaces_the_fit_and_its_notes(self):
         self.fake_clis(claude=True)
         panel = [config_mod.make_reviewer("mine", "mock", "small")]
-        self.write_global({"version": 1, "preset": "standard", "reviewers": panel})
+        self.write_global({"version": 2, "preset": "standard", "reviewers": panel})
         loaded = config_mod.load(self.project)
         self.assertEqual(self.ids(loaded), ["mine"])
         self.assertFalse(any("reviewer seat" in note for note in loaded.preset_notes), loaded.preset_notes)
 
     def test_an_unknown_preset_is_a_problem_and_expands_nothing(self):
         self.fake_clis(claude=True)
-        self.write_global({"version": 1, "preset": "bogus"})
+        self.write_global({"version": 2, "preset": "bogus"})
         loaded = config_mod.load(self.project, validate_result=False)
         self.assertEqual((loaded.preset, loaded.preset_source), (None, "invalid"))
         self.assertEqual(self.ids(loaded), [r["id"] for r in config_mod.default_config()["reviewers"]])
@@ -2139,8 +1928,8 @@ class TestPresetLayering(IsolatedCase):
 
     def test_a_project_file_cannot_name_a_preset(self):
         self.fake_clis(claude=True, codex=True)
-        self.write_global({"version": 1, "preset": "fast"})
-        self.write(".dev-orchestra.yaml", "version: 1\npreset: quality\n")
+        self.write_global({"version": 2, "preset": "fast"})
+        self.write(".dev-orchestra.yaml", "version: 2\npreset: quality\n")
         with self.assertRaises(config_mod.ConfigError) as caught:
             config_mod.load(self.project)
         self.assertIn("preset: only the global file can name a preset for now", str(caught.exception))
@@ -2157,7 +1946,7 @@ class TestPresetLayering(IsolatedCase):
 
     def test_standard_is_implicit_in_a_file_that_names_none(self):
         self.fake_clis(claude=True)
-        for layer in ({"version": 1}, {"version": 1, "review": {"parallel": False}}):
+        for layer in ({"version": 2}, {"version": 2, "review": {"parallel": False}}):
             with self.subTest(layer=layer):
                 self.write_global(layer)
                 loaded = config_mod.load(self.project)
@@ -2172,7 +1961,7 @@ class TestPresetLayering(IsolatedCase):
             {"options": {"permission_mode": "acceptEdits"}},
         ):
             with self.subTest(implementer=role_layer):
-                self.write_global({"version": 1, "implementer": role_layer})
+                self.write_global({"version": 2, "roles": {"implementer": role_layer}})
                 loaded = config_mod.load(self.project, validate_result=False)
                 implementer = loaded.role("implementer")
                 self.assertEqual(implementer["provider"], "claude")
@@ -2180,15 +1969,15 @@ class TestPresetLayering(IsolatedCase):
                 self.assertEqual(implementer["model"]["family"], family)
                 self.assertEqual(loaded.data["roles"]["fix_checker"]["provider"], "codex")
                 notes = loaded.preset_notes
-                self.assertIn("implementer is set by the global file and was not fitted", notes)
-                self.assertFalse(any("implementer went to" in note for note in notes))
+                self.assertIn("roles.implementer is set by the global file and was not fitted", notes)
+                self.assertFalse(any("roles.implementer went to" in note for note in notes))
 
     def test_a_codex_role_a_file_sets_takes_no_preset_effort(self):
         self.fake_clis(codex=True)
         role = {"provider": "codex", "model": {"family": "recommended-coding"}}
         for name in presets_mod.NAMES:
             with self.subTest(preset=name):
-                self.write_global({"version": 1, "preset": name, "implementer": role})
+                self.write_global({"version": 2, "preset": name, "roles": {"implementer": role}})
                 loaded = config_mod.load(self.project)
                 self.assertNotIn("effort", loaded.role("implementer")["model"])
                 self.assertIn("effort", loaded.role("architect")["model"])
@@ -2219,10 +2008,10 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
 
     def test_unknown_keys_are_found_with_the_key_they_resemble(self):
         layer = {
-            "version": 1,
-            "reveiw": {"max_review_iterations": 3},
+            "version": 2,
+            "reveiw": {"max_findings": 3},
             "review": {"timout_seconds": 60, "context": {"max_char": 5}, "design": {"enabeld": True}},
-            "implementer": {"provder": "claude", "model": {"famly": "opus"}},
+            "roles": {"implementer": {"provder": "claude", "model": {"famly": "opus"}}},
             "reviewers_extra": [{"id": "x", "provider": "mock", "instrutions": "test"}],
             "workspace": {"zzz": 1},
         }
@@ -2233,23 +2022,24 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
                 ("review.timout_seconds", "review.timeout_seconds"),
                 ("review.context.max_char", "review.context.max_chars"),
                 ("review.design.enabeld", "review.design.enabled"),
-                ("implementer.provder", "implementer.provider"),
-                ("implementer.model.famly", "implementer.model.family"),
+                ("roles.implementer.provder", "roles.implementer.provider"),
+                ("roles.implementer.model.famly", "roles.implementer.model.family"),
                 ("reviewers_extra[0].instrutions", "reviewers_extra[0].instructions"),
                 ("workspace.zzz", None),
             ],
         )
 
     def test_keys_that_are_the_users_own_are_not_unknown(self):
-        """Provider options belong to the adapter, user adapters' included; run
-        timeouts are checked by validate."""
+        """Provider options belong to the adapter, user adapters' included."""
         layer = {
-            "version": 1,
+            "version": 2,
             "preset": "fast",
-            "implementer": {
-                "provider": "mycli",
-                "model": {"family": "big", "version": "pinned", "id": "big-1"},
-                "options": {"my_knob": 1, "args": ["--x"]},
+            "roles": {
+                "implementer": {
+                    "provider": "mycli",
+                    "model": {"family": "big", "version": "pinned", "id": "big-1"},
+                    "options": {"my_knob": 1, "args": ["--x"]},
+                }
             },
             "budgets": {"session_idle_reset_seconds": 60},
             "run": {"timeout_seconds": {"implementer": 60}},
@@ -2284,9 +2074,9 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
             ],
         )
         self.assertIn(
-            "reviewers_extra[0].model.famly in the project file: unknown key, ignored "
+            "reviewers_extra[0].model.famly in the project file: unknown key "
             "(did you mean reviewers_extra[0].model.family?)",
-            config_mod.unknown_key_warnings({}, {"reviewers_extra": [seat]}),
+            config_mod.validate(config_mod.default_config(), project_layer={"reviewers_extra": [seat]}),
         )
 
     def test_effort_is_a_level_the_provider_takes(self):
@@ -2306,11 +2096,8 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
             ):
                 model = {"family": "default", "effort": effort}
                 seat = {"id": "a", "provider": provider, "model": model}
-                data = dict(
-                    config_mod.default_config(),
-                    architect={"provider": provider, "model": model},
-                    reviewers=[seat],
-                )
+                data = dict(config_mod.default_config(), reviewers=[seat])
+                data["roles"]["architect"] = {"provider": provider, "model": model}
                 with self.subTest(provider=provider, effort=effort):
                     self.assertEqual(config_mod.unknown_keys(data), [])
                     found = [p for p in config_mod.validate(data) if "effort" in p]
@@ -2318,7 +2105,7 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
                         self.assertEqual(found, [])
                         continue
                     self.assertEqual(len(found), 2, found)
-                    self.assertEqual(found[0], "architect: " + said)
+                    self.assertEqual(found[0], "roles.architect: " + said)
                     self.assertTrue(found[1].endswith(": " + said), found)
 
     def test_a_block_that_cannot_be_read_names_the_key(self):

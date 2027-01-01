@@ -172,15 +172,11 @@ class TestDoctor(DoctorCase):
 
     def test_doctor_lists_setting_warnings(self):
         """The same lines as ``start``'s, each a note: the exit stays 0."""
-        self.configure(budgets={"implementor": 1}, review={"max_review_iterations": 3})
-        self.write(
-            ".dev-orchestra.yaml", "version: 1\nreview:\n  design:\n    enabled: auto\n  max_findings: 1\n"
-        )
+        self.configure()
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  max_findings: 1\ntests:\n  guard: false\n")
         out = self.doctor(0)
         for said in (
-            "budgets.implementor in the global file: unknown key",
-            "review.max_review_iterations in the global file: renamed review.code.max_iterations",
-            "review.design.enabled in the project file: auto reads as true",
+            "tests.guard: false is set in the project config",
             "review.max_findings: the project config (.dev-orchestra.yaml)",
         ):
             with self.subTest(said=said):

@@ -134,16 +134,6 @@ class TestTheReviewedFileList(unittest.TestCase):
         self.assertEqual(self.reviewed(tracked, untracked=["app.py"]), ["app.py"])
 
 
-class TestLevels(unittest.TestCase):
-    def test_unknown_levels_fall_back_to_the_middle(self):
-        for value in ("", None, "fast", 7, "QUALITY "):
-            self.assertIn(opt.normalise_level(value), opt.LEVELS)
-        self.assertEqual(opt.normalise_level("nonsense"), opt.DEFAULT_LEVEL)
-
-    def test_a_level_is_read_case_insensitively(self):
-        self.assertEqual(opt.normalise_level(" Quality "), "quality")
-
-
 # --------------------------------------------------------------------------- cap
 
 
@@ -261,7 +251,7 @@ class TestWhatTheSnapshotReportsAsChanged(IsolatedCase):
         self.assertIn("brand_new.py", meta["files"])
 
     def test_the_orchestrators_own_files_are_not_counted(self):
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.write("app/main.py", "x = 2\n")
         meta = self.snapshot()
         self.assertNotIn(".dev-orchestra.yaml", meta["files"])
@@ -287,10 +277,10 @@ class TestWhatTheSnapshotReportsAsChanged(IsolatedCase):
             self.assertIn(name, meta["condition_paths"], name)
 
     def test_on_a_first_round_the_membership_list_is_the_whole_change(self):
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.git("add", ".dev-orchestra.yaml")
         self.git("commit", "-qm", "config")
-        self.write(".dev-orchestra.yaml", "version: 1\n# touched\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n# touched\n")
         self.write("app/main.py", "x = 2\n")
         meta = self.snapshot()
         self.assertEqual(meta["condition_paths"], meta["changed_paths"])
@@ -338,6 +328,5 @@ class TestSnapshotLineCounts(IsolatedCase):
 # --------------------------------------------------------------------------- what the module holds
 
 
-#: What ``optimization`` defines, so what nothing uses is not added back unseen.
 if __name__ == "__main__":
     unittest.main()

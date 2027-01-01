@@ -91,12 +91,9 @@ from .config import LoadedConfig, validate_loaded
 from .config_paths import global_config_path, shown_location
 from .config_policy import file_warnings, project_ignored_warnings
 from .config_trust import (
-    APPROVAL,
-    APPROVAL_REMOVED,
     TESTS,
     TESTS_COMMANDS,
     TESTS_REPOSITORIES,
-    setting_at,
 )
 from .console import plain
 from .review_common import OUTSIDE_RANGE, TRIAGE_STATUSES, accepted_findings
@@ -1807,8 +1804,7 @@ def start_refusal(
 ) -> Optional[Refusal]:
     """``start``'s rows, after :func:`check`'s scope stop: each exit 2.
 
-    The workflow already has a cast; no request; the removed
-    ``design.require_approval`` in the global config; a configuration that is
+    The workflow already has a cast; no request; a configuration that is
     not valid, every problem named; no test command, from ``tests.commands``
     or the repository's ``tests.repositories`` entry in the global config (a
     project value is ignored and named), after those two so that it hides neither; a
@@ -1824,8 +1820,6 @@ def start_refusal(
         return Refusal(EXIT_REFUSED, "the workflow already has %s" % cast_mod.FILE)
     if not request_text.strip():
         return Refusal(EXIT_REFUSED, "no request: give the task with --request FILE (or - for stdin)")
-    if setting_at(loaded.global_layer, APPROVAL) is not None:
-        return _config_refusal(loaded, [APPROVAL_REMOVED])
     problems = validate_loaded(loaded)
     if problems:
         lines = ["the configuration is not valid:", *("  - %s" % plain(line) for line in problems)]

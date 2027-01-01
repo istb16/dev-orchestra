@@ -34,13 +34,13 @@ class _GateCase(IsolatedCase):
         path = config_mod.global_config_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 1\n" + text)
+            handle.write("version: 2\n" + text)
 
     def write_project(self, text):
-        self.write(".dev-orchestra.yaml", "version: 1\n" + text)
+        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
 
 
-AGY_ROLE = "  provider: agy\n  model:\n    family: default\n"
+AGY_ROLE = "    provider: agy\n    model:\n      family: default\n"
 AGY_REVIEWER = "  - id: gem\n    provider: agy\n    role: general\n    model:\n      family: default\n"
 
 
@@ -48,17 +48,18 @@ class TestProjectSeatRefusals(_GateCase):
     """Roles and reviewers, from the project file and from the global one."""
 
     def test_a_role_on_agy_from_the_project_is_refused(self):
-        self.write_project("architect:\n" + AGY_ROLE)
+        self.write_project("roles:\n  architect:\n" + AGY_ROLE)
         loaded = config_mod.load(self.project)
         refusals = policy_mod.project_raw_arg_refusals(loaded)
-        self.assertEqual(list(refusals), ["architect"])
-        self.assertIn("taken only from the global config", refusals["architect"])
+        self.assertEqual(list(refusals), ["roles.architect"])
+        self.assertIn("taken only from the global config", refusals["roles.architect"])
         self.assertIn(
-            "config set --scope global architect.provider agy --note 'WORDS'`", refusals["architect"]
+            "config set --scope global roles.architect.provider agy --note 'WORDS'`",
+            refusals["roles.architect"],
         )
 
     def test_the_same_role_from_the_global_file_is_not_refused(self):
-        self.write_global("architect:\n" + AGY_ROLE)
+        self.write_global("roles:\n  architect:\n" + AGY_ROLE)
         loaded = config_mod.load(self.project)
         self.assertEqual(policy_mod.project_raw_arg_refusals(loaded), {})
 
@@ -77,12 +78,10 @@ class TestProjectSeatRefusals(_GateCase):
 
 #: Every kind of read-only seat at once: a role of each file, reviewers with
 #: and without options, and a broken entry that is skipped.
-SEAT_WALK_GLOBAL = "architect:\n" + AGY_ROLE
+SEAT_WALK_GLOBAL = "roles:\n  architect:\n" + AGY_ROLE
 SEAT_WALK_NOPE = "  - nope\n"
 SEAT_WALK_PROJECT = (
-    "orchestrator:\n"
-    "  provider: mock\n"
-    '  options:\n    args: ["--add-dir", "o"]\n'
+    "roles:\n  fix_checker:\n    provider: mock\n"
     "reviewers:\n"
     "%s"
     "  - id: r-args\n    provider: mock\n    role: general\n"
@@ -91,11 +90,10 @@ SEAT_WALK_PROJECT = (
 )
 PROJECT_ARGS = (
     "%s: options.args is set in the project config (.dev-orchestra.yaml); read-only roles take raw "
-    "arguments only from the global config or from --extra"
+    "arguments only from the global config"
 )
 SEAT_WALK_REFUSALS = [
     ("reviewers[1]", PROJECT_ARGS % "reviewer r-args"),
-    ("roles.fix_checker", PROJECT_ARGS % "role fix_checker"),
     (
         "reviewers[2]",
         "reviewer r-agy: the reviewers list comes from the project config (.dev-orchestra.yaml) and "
@@ -119,7 +117,16 @@ class TestSeatWalks(_GateCase):
         self.assertEqual(
             [tuple(entry)[:7] for entry in policy_mod.read_only_raw_args(loaded)],
             [
-                ("architect", "architect", "", "agy", [], "default", "global"),
+                (
+                    "roles.fix_checker",
+                    "role fix_checker",
+                    "",
+                    "mock",
+                    [],
+                    "default",
+                    "project",
+                ),
+                ("roles.architect", "role architect", "", "agy", [], "default", "global"),
                 (
                     "reviewers[1]",
                     "reviewer r-args",
@@ -130,15 +137,6 @@ class TestSeatWalks(_GateCase):
                     "project",
                 ),
                 ("reviewers[2]", "reviewer r-agy", "r-agy", "agy", [], "default", "project"),
-                (
-                    "roles.fix_checker",
-                    "role fix_checker",
-                    "",
-                    "mock",
-                    ["--add-dir", "o"],
-                    "project",
-                    "project",
-                ),
             ],
         )
         refusals = policy_mod.project_raw_arg_refusals(loaded)
@@ -198,19 +196,21 @@ class TestSeatWalks(_GateCase):
 
 class TestProjectWriteRefusals(_GateCase):
     def test_the_bypass_from_the_project_is_refused(self):
-        self.write_project("implementer:\n" + AGY_ROLE + "  options:\n    skip_permissions: false\n")
+        self.write_project(
+            "roles:\n  implementer:\n" + AGY_ROLE + "    options:\n      skip_permissions: false\n"
+        )
         refusals = policy_mod.project_write_refusals(config_mod.load(self.project))
-        self.assertEqual(list(refusals), ["implementer"])
-        self.assertIn("taken only from the global config or from --extra", refusals["implementer"])
+        self.assertEqual(list(refusals), ["roles.implementer"])
+        self.assertIn("taken only from the global config", refusals["roles.implementer"])
 
     def test_raw_arguments_from_the_project_are_refused_on_agy(self):
-        self.write_project("review_fixer:\n" + AGY_ROLE + '  options:\n    args: ["--x"]\n')
+        self.write_project("roles:\n  fixer:\n" + AGY_ROLE + '    options:\n      args: ["--x"]\n')
         refusals = policy_mod.project_write_refusals(config_mod.load(self.project))
-        self.assertEqual(list(refusals), ["review_fixer"])
+        self.assertEqual(list(refusals), ["roles.fixer"])
 
     def test_agy_itself_and_the_global_bypass_are_allowed(self):
-        self.write_global("implementer:\n  options:\n    skip_permissions: true\n")
-        self.write_project("implementer:\n" + AGY_ROLE)
+        self.write_global("roles:\n  implementer:\n    options:\n      skip_permissions: true\n")
+        self.write_project("roles:\n  implementer:\n" + AGY_ROLE)
         self.assertEqual(policy_mod.project_write_refusals(config_mod.load(self.project)), {})
 
 
@@ -218,12 +218,14 @@ class TestTheFitOnAgyAlone(_GateCase):
     """No file at all: the read-only seats are fitted to agy."""
 
     def test_a_project_role_on_agy_is_still_refused_beside_the_fitted_fix_checker(self):
-        self.write_project("architect:\n" + AGY_ROLE)
+        self.write_project("roles:\n  architect:\n" + AGY_ROLE)
         loaded = config_mod.load(self.project)
         self.assertEqual(loaded.data["roles"]["fix_checker"]["provider"], "agy")
         refusals = policy_mod.project_raw_arg_refusals(loaded)
-        self.assertEqual(list(refusals), ["architect"])
-        self.assertIn("architect: provider agy is set in the project config", refusals["architect"])
+        self.assertEqual(list(refusals), ["roles.architect"])
+        self.assertIn(
+            "role architect: provider agy is set in the project config", refusals["roles.architect"]
+        )
 
 
 #: (id, role) of the panel each preset gets from agy alone.
@@ -261,7 +263,7 @@ class TestPresetsWithAgy(unittest.TestCase):
                 fit = presets.expand(name, ["agy"])
                 for role in presets.FITTED_ROLES:
                     note = "claude, codex not found on PATH: %s went to agy (default)" % role
-                    if role not in config_mod.WRITE_ROLES:
+                    if role not in ("roles.implementer", "roles.fixer"):
                         note += ROLE_OPT_OUT % role
                     self.assertIn(note, fit.notes)
                 for subject, word, opt_out in (

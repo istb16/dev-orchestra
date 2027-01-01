@@ -13,7 +13,7 @@ Inputs: Epic #458, `grill-v2.md`, #459, #456, and the 1.x references (`architect
 What 1.x does well stays: history, grill, parallel units, cheap judges, tiers and budgets.
 
 **Non-goals.**
-- Compatibility with 1.x config, `.ai/` records, commands or `--json`, and any migration tool.
+- Compatibility with 1.x `.ai/` records, commands or `--json`. A 1.x configuration file is converted once (8.5) and never read as it is.
 - Codex or agy as the host. Claude Code is the only host.
 - agy as a core provider. It is used only when it works.
 - Japanese translations, and promises about formats, while 2.0 is being built.
@@ -590,27 +590,25 @@ Trade-off: two orders, versus one uniform order. One order would either keep les
 
 **`start` refuses a configuration that is not valid** (exit 2) and lists every problem in both files, with the warnings below, so no workflow runs on a value the tool would have to guess at. A setting that loads but may not do what was meant is a warning, the same in `doctor` and in `start`, on stderr (a `start` that is not refused also gives it in `warnings` of `--json`):
 
-- an unknown key, or a key by its old name;
-- a key 2.0 no longer has. It is left out whatever its value, and never refuses a file;
-- `review.design.enabled: auto`, which reads as `true`;
 - a setting in a project file that only the global file may make. It is ignored;
 - a project file that loosens a review or a gate. The pattern lists are not among these: a project file can only add to the global ones (3.2).
 
-Each file is kept twice: as written, and with its old names moved to the new ones and the removed keys left out. The version and `roles:` checks read it as written, less the removed keys, so a file is never blamed for a name it did not write. Everything else reads the second form.
+A key 2.0 does not know is such a problem: it is refused with the file and the key named, at every level, a reviewer's entry included. A file says `version: 2` or no version; any other is refused when the file is read, which names the file.
 
-Three old keys are worked out over both files together, the project's before the global one's, and only when neither file sets the new key:
+**A 1.x file is converted once** (`config_convert.py`), by the first command run by hand that would load it. The loader itself knows only 2.0's names.
 
-| Old key | New key | Value |
-| --- | --- | --- |
-| `optimization.level` | `review.max_findings` | 4 for `aggressive`, 6 for `balanced`, 10 for `quality` |
-| `progress.updates: false` | `progress.wait_seconds` | 540, whatever the interval says |
-| `progress.interval_seconds` | `progress.wait_seconds` | the same seconds, at most 570 |
+- **The project file** is rewritten where it is when it says `version: 1`, or says none and uses a name only 1.x had. Its original is kept beside it first as `.dev-orchestra.1x.yaml`, which the guards, the snapshot and the protected paths treat as they do the project file. Another file of that name stops the command.
+- **The global file** is converted from 1.x's default place (`dev-orchestra/config.yaml`) while 2.0 has none and `DEV_ORCHESTRA2_CONFIG` names none. 1.x's file is not changed.
+- **What cannot be taken over** is left out: a key 2.0 has nothing for, an unknown key, a value the checks refuse. Each is said on stderr with its reason, and written at the top of the new file. The result is checked as any file is, and a project file gains nothing by it.
+- **Not** by a worker, a hook or a role's own process, nor while a guarded run is live in the repository or a scope stop is recorded. With a project file to convert, the command is refused. It takes the lock of `config set`.
+
+Every role is seated under `roles:`, one way only. An entry of `roles.<role>` holds `provider`, `model` and `options`; the defaults and every preset fill the architect, the implementer, the fixer and the fix checker. The questioner takes `roles.architect` until `roles:` names it. `run.timeout_seconds`, `budgets` and `instructions` call the fixer `review_fixer`.
 
 The project file is merged over the global one:
 
-- **Null.** A null keeps the value below it. `language.reply: null` and `effort: null` in a `model` are the exceptions: they undo it. A role's block that holds nothing but nulls names nobody, in either spelling, unless one of them is that `effort`: the role is seated, and fitted, as if the block were not there.
-- **The fix checker.** An entry that names a provider replaces the default seat whole, and a project's entry that changes the provider drops the global one's model and options, so the seat takes nothing chosen for another provider. A preset does not fit the seat once a file sets any field of it.
-- **Two spellings.** The architect, the implementer, the fixer and the fix checker can be named under `roles:` or by the 1.x blocks `architect`, `implementer`, `review_fixer` and `orchestrator`. The last one's provider and model are read as `roles.fix_checker`. Its `options` still reach the fix checker, unless the entry in force is written as `roles.fix_checker`, which takes none. One file that names a role both ways is refused. Between the two files the project's entry wins whichever way it is spelled, and the global one is dropped whole. The project's entry still meets every rule for a project file.
+- **Null.** A null keeps the value below it. `language.reply: null` and `effort: null` in a `model` are the exceptions: they undo it. A role's entry that holds nothing but nulls names nobody, unless one of them is that `effort`: the role is seated, and fitted, as if the entry were not there.
+- **Roles.** An entry is merged key by key onto the one below it. One that names another provider takes neither the model nor the options of the one below, which were written for that provider. A preset does not fit a role once a file sets any field of it.
+- **A project's options.** The project file may not give a reading role raw arguments, or a writing one raw arguments or an option the adapter takes only from the global file: the seat is refused (`config_policy`).
 
 **Test commands per repository.** `tests.commands` and `tests.guard` in the global file hold for every repository. `tests.repositories`, also global only, gives one repository its own, by the path of its checkout:
 
@@ -635,7 +633,7 @@ tests:
 **`config set KEY VALUE --note 'WORDS'`** writes one setting, to the global file unless `--scope project`. It is a human gate for every key (6.0), since a setting can open the delegation, drop the test guard or widen where code goes.
 
 - **The value** is read as in the YAML file. A list of lists or a mapping is given as JSON: `config set tests.commands '[["python", "-m", "pytest"]]'`.
-- **What it refuses**, with the file left as it was: a key that is unknown, removed or old (it names the key to use instead), a key only the global file may set, and any problem the write would bring to the composed configuration. Problems the file already had do not stop it, unless they are of the key being set.
+- **What it refuses**, with the file left as it was: a key that is unknown, a key only the global file may set, and any problem the write would bring to the composed configuration. Problems the file already had do not stop it, unless they are of the key being set.
 - **What is composed for that check.** A project write is composed on the global file. A global write is composed twice: alone, and under the project file of the repository the command runs in. The second time only a problem the write itself brings is refused; one the project file already had does not stop the write. Problems are compared by their wording: one whose wording changes with the write, as it names a value the write sets, counts as brought by it, and the write is refused. The project files of other repositories are not looked at.
 - **Links.** A project file that is a link is refused before anything is recorded or written, wherever it leads and also when it dangles: a branch can commit one, into `.git` too. So is a project file that a linked parent directory takes out of the repository. A global file that is a link stays one, and its target is replaced.
 - **What it warns about** after a write: each warning the write brought, a project file that sets the same key, and a `tests.repositories` entry that overrides the `tests.commands` or `tests.guard` just set.

@@ -539,7 +539,17 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
         return host.hooks_status(as_json, cwd)
 
     # lazy: ``hooks`` loads no workflow
-    from . import interventions, stage_context
+    from . import config_convert, interventions, stage_context
+
+    # Before anything loads the configuration; it asks git nothing.
+    unconverted = config_convert.before_load(cwd)
+    if unconverted:
+        if command == "doctor":
+            # lazy: only ``doctor`` loads its checks
+            from . import health
+
+            return health.doctor_without_context(unconverted, as_json)
+        return stage_context.refuse(stage_gate.Refusal(EXIT_REFUSED, unconverted))
 
     # Asked of every command, before open_context, which asks git for the
     # repository's top: after a scope stop no git call is made. A command the

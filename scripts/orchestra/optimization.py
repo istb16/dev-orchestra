@@ -30,8 +30,8 @@ from .workspace import is_int
 LEVELS = ("aggressive", "balanced", "quality")
 DEFAULT_LEVEL = "balanced"
 
-#: What each level asked a reviewer for: the ``review.max_findings`` a file's old
-#: ``optimization.level`` stands for (``config_keys``), and each preset's own.
+#: The ``review.max_findings`` each level stands for, used by
+#: each preset.
 MAX_FINDINGS_BY_LEVEL = {"aggressive": 4, "balanced": 6, "quality": 10}
 
 #: Paths where a small diff is not a small change.
@@ -225,18 +225,6 @@ DEFAULT_ARCHITECTURE_PATHS = (
 #: A reviewed file with one of these basename suffixes is documentation, as is
 #: one under ``DESIGN_DOCS_PREFIXES``.
 DOC_SUFFIXES = (".md", ".rst", ".txt")
-
-
-def normalise_level(value: Any) -> str:
-    """A level we recognise, or the default. Never raises.
-
-    Validation reports a bad level; a run that reaches this point with one
-    should be careful rather than broken, and the default is the careful-enough
-    middle.
-    """
-    if isinstance(value, str) and value.strip().lower() in LEVELS:
-        return value.strip().lower()
-    return DEFAULT_LEVEL
 
 
 def high_risk_matches(paths: Sequence[str], patterns: Sequence[str]) -> List[Tuple[str, str]]:

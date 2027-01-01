@@ -71,7 +71,7 @@ _ALLOWED = {
     ("providers/__init__.py", "_bootstrap", ".mock"),
     # The registry and presets both need config complete before they load.
     ("config_paths.py", "user_providers_hint", ".providers"),
-    ("config.py", "_compose", ".presets"),
+    ("config.py", "compose", ".presets"),
     ("config.py", "root", ".workspace"),
     ("config.py", "load", ".presets"),
     ("config.py", "without_project", ".presets"),
@@ -144,6 +144,8 @@ _ALLOWED = {
     ("commands.py", "_end_task", ".project_accept"),
     # Cycle: project_cost reaches status, which imports interventions.
     ("interventions.py", "_refresh_project", ".project_cost"),
+    # ``hooks`` converts nothing, and loads no configuration.
+    ("commands.py", "dispatch", ".config_convert"),
     # Only ``start`` asks which Project's task a worktree has.
     ("commands.py", "dispatch", ".project_start"),
     # The stage table stays free of the package but for one read of the configuration.
@@ -359,7 +361,7 @@ _FUTURE = "from __future__ import annotations\n"
 _ADAPTER_IMPORTS = """
 from orchestra import config, optimization, presets, review_common
 
-_USED = (config.KNOWN_ROLES, presets.DEFAULT, optimization.DEFAULT_LEVEL, review_common.SEVERITIES)
+_USED = (config.RUN_ROLES, presets.DEFAULT, optimization.DEFAULT_LEVEL, review_common.SEVERITIES)
 """
 
 #: Run in a child for each entry module, with user adapters enabled.
@@ -381,7 +383,7 @@ presets.expand("standard", ["claude"])
 presets.expand("standard", [])
 presets.expand("standard", ["agy"])
 assert "orchestra.providers" not in sys.modules
-assert presets.expand("standard", ["seated"]).values["implementer"]["provider"] == "seated"
+assert presets.expand("standard", ["seated"]).values["roles"]["implementer"]["provider"] == "seated"
 assert "orchestra.providers" in sys.modules
 assert "orchestra.config_policy" not in sys.modules
 """

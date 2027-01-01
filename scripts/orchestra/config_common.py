@@ -16,65 +16,31 @@ from . import optimization as opt_mod
 from .clocks import MAX_SECONDS, is_seconds
 from .review_common import DEFAULT_EXCLUDE, DEFAULT_MAX_FINDINGS
 
-#: The version of the configuration format this code reads and composes.
-#: Not what a writer stamps: see :data:`WRITE_VERSION`.
+#: The one version of the configuration format: what this code reads, composes and writes.
 CONFIG_VERSION = 2
 
-#: The version a writer stamps on a file that says none, unless that file
-#: sets ``roles:`` (:func:`stamp_version`). 1.x reads the same project file
-#: name and requires version 1, so until T10 no v2 mark goes into a file
-#: that does not need one (T1 plan, Risks R6). A file a writer edits keeps
-#: its own unless the edit gave it ``roles:`` (:func:`finish_layer`).
-WRITE_VERSION = 1
-
-#: The versions a configuration file may say, each file checked on its own
-#: when it is read (T1 plan section 9). Version 1 is read so the configuration
-#: the moved tests write still loads; it is no compatibility promise (T10).
-ACCEPTED_VERSIONS = (1, 2)
-
-#: The 2.0 block that seats a role on a provider: ``roles.<role>`` is
-#: ``{provider, model}`` for a launched ``roles.ROLES`` name.
+#: The block that seats a role on a provider: ``roles.<role>`` is
+#: ``{provider, model, options}`` for a launched ``roles.ROLES`` name.
 ROLES_KEY = "roles"
 
-#: The version a file must say to set :data:`ROLES_KEY`: the file that sets
-#: it, whatever another layer says.
-ROLES_VERSION = 2
+#: The roles the defaults and every preset seat. Any other launched role runs
+#: on one of these, or on a reviewer's seat, until a file names it.
+SEATED_ROLES = ("fix_checker", "architect", "implementer", "fixer")
 
 
-def stamp_version(layer: Dict[str, Any]) -> int:
-    """The version a writer puts on ``layer`` when it says none:
-    :data:`ROLES_VERSION` for a file that sets ``roles:``, else :data:`WRITE_VERSION`."""
-    return ROLES_VERSION if layer.get(ROLES_KEY) is not None else WRITE_VERSION
-
-
-def _is_write_version(version: Any) -> bool:
-    """``version`` is :data:`WRITE_VERSION` itself: an int, not ``True`` or ``"1"``."""
-    return type(version) is int and version == WRITE_VERSION
+def role_key(role: str) -> str:
+    """The key that seats ``role``: ``roles.<role>``."""
+    return "%s.%s" % (ROLES_KEY, role)
 
 
 def finish_layer(layer: Dict[str, Any]) -> Dict[str, Any]:
-    """``layer`` with the version it is saved under, decided after the edit.
+    """``layer`` with the version it is saved under, which every writer calls last.
 
-    Every writer calls this last, on the layer as edited: whether it needs
-    :data:`ROLES_VERSION` depends on whether it sets ``roles:``, which only
-    the edit settles. A file with no version gets :func:`stamp_version`; one
-    at :data:`WRITE_VERSION` that the edit gave ``roles:`` is raised to
-    :data:`ROLES_VERSION`, as validation requires. Any other version is the
-    file's own and is kept, for validation to judge.
+    A version the file says is its own and is kept, for validation to judge.
     """
-    if "version" not in layer:
-        layer["version"] = stamp_version(layer)
-    elif layer.get(ROLES_KEY) is not None and _is_write_version(layer["version"]):
-        layer["version"] = ROLES_VERSION
+    layer.setdefault("version", CONFIG_VERSION)
     return layer
 
-
-#: The keys a ``roles.<role>`` entry may have.
-ROLES_ENTRY_KEYS = ("provider", "model")
-
-#: The seat of the fix checker, which the defaults and every preset fill. A 1.x
-#: file names it by a block of its own (``config_keys.OLD_FIX_CHECKER``).
-FIX_CHECKER_KEY = "%s.fix_checker" % ROLES_KEY
 
 #: Bounds on ``progress.wait_seconds``, the default wait of ``jobs wait``. A
 #: host runs it as one command, and Claude Code's Bash tool stops a command at
@@ -87,18 +53,14 @@ PROGRESS_WAIT_MAX = 570
 #: charges measured to be safe.
 MAX_PARALLEL_UNITS = 8
 
-#: The roles a file seats with a block of their own; any other is under ``roles:``.
-KNOWN_ROLES = ("architect", "implementer", "review_fixer")
+#: What ``run.timeout_seconds`` and ``instructions`` call the roles that plan, build and fix.
+RUN_ROLES = ("architect", "implementer", "review_fixer")
 
-#: Roles whose runs are plan or review, never implement. Reviewers are too.
-READ_ONLY_ROLES = ("architect",)
-
-#: The write roles, which ``project_write_refusals`` looks at.
-WRITE_ROLES = tuple(role for role in KNOWN_ROLES if role not in READ_ONLY_ROLES)
-
+#: The ones of :data:`RUN_ROLES` that write.
+WRITE_RUN_ROLES = ("implementer", "review_fixer")
 
 #: The keys of ``instructions``: the run roles, then the two review panels.
-INSTRUCTION_ROLES = (*KNOWN_ROLES, "reviewers", "design_reviewers")
+INSTRUCTION_ROLES = (*RUN_ROLES, "reviewers", "design_reviewers")
 
 #: The total deadline of one ``run`` of each role, in seconds. The implementer
 #: gets an hour: measured implementer runs went past half an hour, and one was
@@ -140,9 +102,9 @@ def whole_seconds(value: Any) -> bool:
 def design_review_mode(value: Any) -> str:
     """``on`` or ``off`` for a ``review.design.enabled`` value.
 
-    Null means the default, on, and so does the old ``auto``. Anything else is
-    a truth test, so a quoted ``"true"`` or a ``1`` loaded without validation
-    is on and a ``0`` or ``""`` off.
+    Null means the default, on. Anything else is a truth test, so a quoted
+    ``"true"`` or a ``1`` loaded without validation is on and a ``0`` or
+    ``""`` off.
     """
     return "on" if value is None or value else "off"
 
@@ -180,14 +142,14 @@ class Progress(NamedTuple):
     wait_seconds: int
 
 
-def progress_seconds(value: Any, maximum: int = PROGRESS_WAIT_MAX) -> Optional[int]:
-    """``value`` when it is a usable ``wait_seconds``, up to ``maximum``, else None.
+def progress_seconds(value: Any) -> Optional[int]:
+    """``value`` when it is a usable ``wait_seconds``, else None.
 
     The one test both the lenient reader and ``validate`` apply.
     """
-    if isinstance(value, int) and not isinstance(value, bool) and PROGRESS_WAIT_MIN <= value <= maximum:
-        return value
-    return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    return value if PROGRESS_WAIT_MIN <= value <= PROGRESS_WAIT_MAX else None
 
 
 def progress_settings_of(data: Dict[str, Any]) -> Progress:
@@ -447,24 +409,25 @@ def default_config() -> Dict[str, Any]:
     """Recommended out-of-the-box configuration."""
     return {
         "version": CONFIG_VERSION,
-        # A file's entry here that names a provider replaces the whole seat.
+        # An entry that names another provider takes neither the model nor the
+        # options of the one below it (config.deep_merge).
         ROLES_KEY: {
             "fix_checker": {
                 "provider": "claude",
                 "model": {"family": "sonnet", "version": "latest"},
             },
-        },
-        "architect": {
-            "provider": "claude",
-            "model": {"family": "opus", "version": "latest"},
-        },
-        "implementer": {
-            "provider": "claude",
-            "model": {"family": "opus", "version": "latest"},
-        },
-        "review_fixer": {
-            "provider": "claude",
-            "model": {"family": "opus", "version": "latest"},
+            "architect": {
+                "provider": "claude",
+                "model": {"family": "opus", "version": "latest"},
+            },
+            "implementer": {
+                "provider": "claude",
+                "model": {"family": "opus", "version": "latest"},
+            },
+            "fixer": {
+                "provider": "claude",
+                "model": {"family": "opus", "version": "latest"},
+            },
         },
         "reviewers": [
             {
@@ -493,13 +456,11 @@ def default_config() -> Dict[str, Any]:
             },
         ],
         # The total deadline of one `run`, per role. Top-level rather than in
-        # the role's block: a preset owns those blocks whole, and a deadline is
+        # the role's entry: a preset owns those entries whole, and a deadline is
         # not what a preset chooses.
         "run": {"timeout_seconds": dict(RUN_TIMEOUT_DEFAULTS)},
         "review": {
-            # How many code review rounds the budget allows. A file may still
-            # name it review.max_review_iterations, its old name
-            # (config_keys.RENAMED_KEYS).
+            # How many code review rounds the budget allows.
             "code": {"max_iterations": 2},
             "parallel": True,
             "re_review_severities": ["critical", "high"],
@@ -582,7 +543,7 @@ def default_config() -> Dict[str, Any]:
         # Who approves a plan is `gates.level`'s to say, not this block's.
         #
         # ``ask_questions`` puts the user's answers in front of the plan: the
-        # orchestrator asks its own questions, then `run architect --questions`
+        # orchestrator asks its own questions, then `questions ask`
         # asks the architect's, and the run that writes the plan is refused
         # until every one is answered. Off by default, so a workflow runs as it
         # did before; `auto` asks when the orchestrator finds something worth
