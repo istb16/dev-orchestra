@@ -398,7 +398,8 @@ def main_run_problem(store: home_state.Store, workspace: ws.Workspace) -> str:
     if home_state.has_worktree_files(store) is False:
         return ""
     common = home_state.common_dir(workspace.root)
-    if os.path.basename(common) != ".git" or not ws.same_path(os.path.dirname(common), workspace.root):
+    main = git_pointers.main_of(common)
+    if main is None or not ws.same_path(main, workspace.root):
         return ""
     try:
         place = project_store.locate(workspace.root)

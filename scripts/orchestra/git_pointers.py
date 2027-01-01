@@ -48,6 +48,11 @@ def common_dir(root: str, may_open: Optional[Callable[[str], bool]] = None) -> s
     return _named_dir(git_dir, shared, os.path.join(git_dir, "commondir"), may_open)
 
 
+def main_of(common: str) -> Optional[str]:
+    """The main checkout whose ``.git`` directory ``common`` is; None when it is in none, as a bare one is."""
+    return os.path.dirname(common) if os.path.basename(common) == ".git" else None
+
+
 def main_checkout(root: str) -> Optional[str]:
     """The main checkout ``root`` is a linked worktree of; None unless git's pointers say so both ways.
 

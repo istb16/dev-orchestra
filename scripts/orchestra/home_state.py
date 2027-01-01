@@ -194,8 +194,8 @@ def open_store(root: str, home: Optional[str] = None) -> Store:
     """
     common = common_dir(root)
     found = home_dir() if home is None else os.path.abspath(home)
-    main_tree = [os.path.dirname(common)] if os.path.basename(common) == ".git" else []
-    refusal = inside_refusal(found, root, main_tree)
+    main = git_pointers.main_of(common)
+    refusal = inside_refusal(found, root, [main] if main is not None else [])
     if refusal:
         raise HomeStateError(refusal)
     return Store(found, repo_id_of(common))
