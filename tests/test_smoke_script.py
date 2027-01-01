@@ -797,7 +797,7 @@ class TestTheLiveCheckRecord(IsolatedCase):
         self.assertFalse(os.path.exists(smoke_live.verified.smoke_record_path("fake")))
 
     def test_a_record_inside_the_checkout_is_a_failed_check(self):
-        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
+        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".ai", "home")
         checks = self.run_provider(_FakeProvider())
         line = verdict(checks, "live check recorded")
         self.assertFalse(line.ok)
@@ -807,7 +807,7 @@ class TestTheLiveCheckRecord(IsolatedCase):
     def test_a_record_inside_the_checkout_is_refused_from_a_subdirectory(self):
         """Judged against the checkout, as doctor judges it, not the current directory."""
         self.init_git_repo()
-        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
+        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".ai", "home")
         subdirectory = os.path.join(self.project, "src")
         os.makedirs(subdirectory)
         os.chdir(subdirectory)

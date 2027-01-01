@@ -57,7 +57,7 @@ class StartCase(ProjectCase):
         self.git("branch", "-M", "main")
         # The workflow is found as a user's command finds it, not from the variable the tests pin.
         os.environ.pop(workflow_mod.WORKFLOW_ENV)
-        os.environ["DEV_ORCHESTRA2_SESSION"] = SESSION
+        os.environ["DEV_ORCHESTRA_SESSION"] = SESSION
 
     def at(self, root: str, *args: str) -> str:
         done = subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
@@ -177,7 +177,7 @@ class TestStart(StartCase):
         self.begin(root, "orders.schema")
         for session in (SESSION, ""):
             with self.subTest(session=session):
-                os.environ["DEV_ORCHESTRA2_SESSION"] = session
+                os.environ["DEV_ORCHESTRA_SESSION"] = session
                 code, out, err = run_cli("status", "--json")
                 self.assertEqual(code, 0, err)
                 self.assertIn('"orders.schema-1"', out)
@@ -192,7 +192,7 @@ class TestStart(StartCase):
         self.confirmed()
         root = self.worktree("one")
         self.begin(root, "orders.schema")
-        os.environ["DEV_ORCHESTRA2_SESSION"] = "session-two"
+        os.environ["DEV_ORCHESTRA_SESSION"] = "session-two"
         self.assertEqual(self.here(root), "orders.schema-1")
         self.assertEqual(self.here(self.project), workflow_mod.from_session("session-two"))
 
@@ -323,7 +323,7 @@ class TestStart(StartCase):
         self.write(".ai/projects/old/state.json", '{"tasks": {}}\n')
         for number, task in enumerate(("463", "#467", "schema", "other.schema", "old.schema")):
             with self.subTest(task=task):
-                os.environ["DEV_ORCHESTRA2_SESSION"] = "session-%d" % number
+                os.environ["DEV_ORCHESTRA_SESSION"] = "session-%d" % number
                 found = self.begin(self.project, task, "--request", self.request_file)
                 self.assertEqual(found["task"]["task"], task.lstrip("#"))
                 self.assertEqual(found["workflow"], workflow_mod.from_session("session-%d" % number))
@@ -618,7 +618,7 @@ class TestRefused(StartCase):
                 self.assertIn("this worktree runs orders.schema", err)
                 self.assertIn("`task accept` or `task reject`", err)
         with self.subTest("another session in its worktree"):
-            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_SESSION": "session-two"}):
+            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_SESSION": "session-two"}):
                 self.assertIn("this worktree runs orders.schema", self.refused_start(one, *plain))
         self.assertEqual(self.registered(), {"one": "orders.schema-1"})
         self.assertEqual(len(self.runs("schema")), 1)
@@ -631,7 +631,7 @@ class TestRefused(StartCase):
             with project_store.locked(project_store.locate(self.project), "orders"):
                 self.assertIn("another command", self.refused_start(root, *schema))
         for name, value, said in (
-            ("DEV_ORCHESTRA2_DELEGATED", "1", "launched role"),
+            ("DEV_ORCHESTRA_DELEGATED", "1", "launched role"),
             (workflow_mod.WORKFLOW_ENV, "mine", "without %s set" % workflow_mod.WORKFLOW_ENV),
         ):
             with self.subTest(variable=name), mock.patch.dict(os.environ, {name: value}):

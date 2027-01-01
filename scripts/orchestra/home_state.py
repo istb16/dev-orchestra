@@ -5,7 +5,7 @@ A role run, and the code ``test`` runs, can write anything in the repository
 trust after such a run cannot live there: the digests ``start`` took of the
 cast and the frozen test commands, the digests of the human gates, a scope
 stop, and the markers of the runs still live. They live here, under
-``DEV_ORCHESTRA2_HOME`` (``config_paths.global_config_dir``), and this module
+``DEV_ORCHESTRA_HOME`` (``config_paths.global_config_dir``), and this module
 is the one owner of that state:
 
 ==========================  ============================================
@@ -88,7 +88,7 @@ class HomeStateError(RuntimeError):
 
 
 def home_dir() -> str:
-    """The 2.0 home: ``DEV_ORCHESTRA2_HOME``, else the user's config directory."""
+    """The 2.0 home: ``DEV_ORCHESTRA_HOME``, else the user's config directory."""
     return config_paths.global_config_dir()
 
 

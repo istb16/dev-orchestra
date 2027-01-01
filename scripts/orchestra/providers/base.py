@@ -1549,7 +1549,7 @@ class Provider:
         state, detail = self.auth_status()
         if state == "missing":
             return AuthProbe(AUTH_MISSING, detail or "no credential found")
-        directory = tempfile.mkdtemp(prefix="dev-orchestra2-auth-")
+        directory = tempfile.mkdtemp(prefix="dev-orchestra-auth-")
         try:
             model_spec = {"family": self.auth_probe_family} if self.auth_probe_family else None
             result = self.run(

@@ -278,8 +278,8 @@ class TestOtherAdapters(IsolatedCase):
         self.assertEqual(MockProvider().activity_of(line, "/x"), activity.NOTHING)
 
     def test_mock_reports_its_lines_before_failing(self):
-        os.environ["DEV_ORCHESTRA2_MOCK_ACTIVITY"] = "Read a.py|rev-a=>Read only-a.py|rev-b=>Read only-b.py"
-        os.environ["DEV_ORCHESTRA2_MOCK_FAIL"] = "rev-a"
+        os.environ["DEV_ORCHESTRA_MOCK_ACTIVITY"] = "Read a.py|rev-a=>Read only-a.py|rev-b=>Read only-b.py"
+        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "rev-a"
         path = os.path.join(self.tmp, "run.activity")
         with activity.recording(activity.Sink(path)):
             result = MockProvider().run("review for rev-a", "review", self.project)
@@ -287,9 +287,9 @@ class TestOtherAdapters(IsolatedCase):
         self.assertEqual(sink_lines(path), ["Read a.py", "Read only-a.py"])
 
     def test_mock_without_a_sink_or_the_variable_reports_nothing(self):
-        os.environ["DEV_ORCHESTRA2_MOCK_ACTIVITY"] = "Read a.py"
+        os.environ["DEV_ORCHESTRA_MOCK_ACTIVITY"] = "Read a.py"
         self.assertTrue(MockProvider().run("prompt", "review", self.project).ok)
-        os.environ.pop("DEV_ORCHESTRA2_MOCK_ACTIVITY")
+        os.environ.pop("DEV_ORCHESTRA_MOCK_ACTIVITY")
         path = os.path.join(self.tmp, "run.activity")
         with activity.recording(activity.Sink(path)):
             MockProvider().run("prompt", "review", self.project)

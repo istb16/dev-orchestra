@@ -89,6 +89,39 @@ class TestSettingsEditing(HooksCase):
         self.assertEqual(data["hooks"]["PreToolUse"], [user_tool])
         self.assertEqual(data["env"], {"A": "1"})
 
+    def entries_of_1x(self, text: str) -> str:
+        """The settings 1.x left, its relay holding ``text``; the relay's path."""
+        relay = os.path.join(self.tmp, "home-1x", "hooks", "dev_orchestra_hook.py")
+        os.makedirs(os.path.dirname(relay))
+        with open(relay, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        groups = ch.desired_entries(ch.python_command(), slashes(relay))
+        self.write_settings({"hooks": {event: [group] for event, group in groups.items()}})
+        return relay
+
+    def test_install_puts_its_entries_in_the_place_of_those_of_1x(self):
+        relay = self.entries_of_1x("# dev-orchestra hook relay (relay-version: 1).\n")
+        self.assertEqual(ch.status(REPO_ROOT)["status"], ch.STATUS_STALE)
+        ch.install(REPO_ROOT)
+        self.assertEqual(
+            self.read_settings(), {"hooks": {event: [group] for event, group in self.desired().items()}}
+        )
+        self.assertEqual(ch.status(REPO_ROOT)["status"], ch.STATUS_INSTALLED)
+        self.assertTrue(os.path.isfile(relay), "1.x's own file is left")
+
+    def test_uninstall_removes_the_entries_of_1x(self):
+        self.entries_of_1x("# dev-orchestra hook relay (relay-version: 1).\n")
+        ch.uninstall()
+        self.assertFalse(self.read_settings().get("hooks"))
+
+    def test_another_file_of_the_name_of_1x_relay_is_left_alone(self):
+        self.entries_of_1x("# someone else's\n")
+        before = self.read_settings()["hooks"]
+        ch.install(REPO_ROOT)
+        after = self.read_settings()["hooks"]
+        for event, groups in before.items():
+            self.assertEqual(after[event], [*groups, self.desired()[event]])
+
     def test_install_is_idempotent_no_write(self):
         self.write_settings({"theme": "dark"})
         ch.install(REPO_ROOT)
@@ -103,7 +136,7 @@ class TestSettingsEditing(HooksCase):
     def test_install_replaces_stale_entries_from_old_home(self):
         ch.install(REPO_ROOT)
         old_relay = slashes(ch.relay_path())
-        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.tmp, "moved")
+        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.tmp, "moved")
         change = ch.install(REPO_ROOT)
         self.assertTrue(change.changed)
         for event in ("UserPromptSubmit", "SessionStart", "Stop"):
@@ -117,7 +150,7 @@ class TestSettingsEditing(HooksCase):
     def test_uninstall_removes_only_ours_and_empty_containers(self):
         user_hook = {"type": "command", "command": "notify-send done"}
         # This tool's own relay, from an older home.
-        old_relay = "C:\\Old\\Hooks\\Dev_Orchestra2_Hook.py"
+        old_relay = "C:\\Old\\Hooks\\Dev_Orchestra_Hook.py"
         stale = {"type": "command", "command": "py", "args": ["-I", old_relay, "stop"]}
         self.write_settings(
             {"x": 1, "hooks": {"Stop": [{"hooks": [user_hook, stale]}], "Other": [{"hooks": []}]}}
@@ -531,9 +564,9 @@ class TestRelay(HooksCase):
         )
 
     def marked_transcript(self) -> str:
-        """A transcript of a session that ran dev-orchestra2."""
+        """A transcript of a session that ran dev-orchestra."""
         transcript = os.path.join(self.tmp, "session.jsonl")
-        command = {"command": "bin/dev-orchestra2 --version"}
+        command = {"command": "bin/dev-orchestra --version"}
         run = {"type": "tool_use", "id": "t", "name": "Bash", "input": command}
         with open(transcript, "w", encoding="utf-8", newline="\n") as handle:
             for entry in (
@@ -610,7 +643,7 @@ class TestRelay(HooksCase):
         home = slashes(other)
         self.write_record(dict(ch.desired_record(REPO_ROOT), home=home, config=home + "/config.yaml"))
         # The process itself names a config home with no language at all.
-        result = self.run_relay("prompt", self.prompt_payload(), {"DEV_ORCHESTRA2_HOME": self.config_home})
+        result = self.run_relay("prompt", self.prompt_payload(), {"DEV_ORCHESTRA_HOME": self.config_home})
         self.assertEqual(result.returncode, 0, result.stderr)
         context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("language.reply: ko.", context)
@@ -694,10 +727,10 @@ class TestRefresh(HooksCase):
         self.assertEqual(self.read_bytes(ch.relay_path()), ch.RELAY_TEXT.encode("utf-8"))
 
     def test_refresh_keeps_the_recorded_config(self):
-        """A one-off DEV_ORCHESTRA2_CONFIG does not repoint the hooks."""
+        """A one-off DEV_ORCHESTRA_CONFIG does not repoint the hooks."""
         ch.write_relay(self.old)
         recorded = self.record()
-        os.environ["DEV_ORCHESTRA2_CONFIG"] = os.path.join(self.project, "tmp.yaml")
+        os.environ["DEV_ORCHESTRA_CONFIG"] = os.path.join(self.project, "tmp.yaml")
         ch.refresh(self.new, IN_CLAUDE_CODE)
         record = self.record()
         self.assertEqual((record["home"], record["config"]), (recorded["home"], recorded["config"]))
@@ -787,9 +820,9 @@ class TestStatus(HooksCase):
 
     def test_record_differs_is_not_a_plugin_root_difference(self):
         ch.install(REPO_ROOT)
-        os.environ["DEV_ORCHESTRA2_CONFIG"] = os.path.join(self.tmp, "elsewhere.yaml")
+        os.environ["DEV_ORCHESTRA_CONFIG"] = os.path.join(self.tmp, "elsewhere.yaml")
         self.assertEqual(ch.status(REPO_ROOT)["reasons"], ["record-differs"])
-        del os.environ["DEV_ORCHESTRA2_CONFIG"]
+        del os.environ["DEV_ORCHESTRA_CONFIG"]
         os.remove(ch.record_path())
         self.assertEqual(ch.status(REPO_ROOT)["reasons"], ["record-differs"])
 

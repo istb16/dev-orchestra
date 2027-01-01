@@ -1,4 +1,4 @@
-"""The 2.0 skill, ``skills/dev-orchestra2/SKILL.md``, against the real CLI.
+"""The 2.0 skill, ``skills/dev-orchestra/SKILL.md``, against the real CLI.
 
 The skill is what a host follows, so a command, a flag or an exit code it
 names that the parser does not have is a host told to do something that
@@ -22,7 +22,7 @@ from helpers import REPO_ROOT
 from orchestra import PROGRAM, commands, config, home_state, miniyaml, push_guard, stages_build
 from orchestra.review_common import TRIAGE_STATUSES
 
-SKILL = os.path.join(REPO_ROOT, "skills", "dev-orchestra2", "SKILL.md")
+SKILL = os.path.join(REPO_ROOT, "skills", "dev-orchestra", "SKILL.md")
 
 #: What a host is asked to read at once; raise it only for something a host must know.
 MAX_LINES = 232
@@ -214,33 +214,38 @@ class TestFrontmatter(unittest.TestCase):
     def setUp(self):
         self.text = read_skill()
 
-    def test_it_parses_and_keeps_the_model_from_invoking_it(self):
+    def test_it_parses_and_the_model_may_invoke_it(self):
         self.assertTrue(self.text.startswith("---\n"))
         end = self.text.index("\n---\n", 4)
         meta = miniyaml.loads(self.text[4 : end + 1])
         self.assertIsInstance(meta, dict)
-        self.assertEqual(meta.get("name"), "dev-orchestra2")
-        self.assertIs(meta.get("disable-model-invocation"), True)
+        self.assertEqual(meta.get("name"), "dev-orchestra")
+        self.assertNotIn("disable-model-invocation", meta)
         description = meta.get("description")
         self.assertIsInstance(description, str)
         assert isinstance(description, str)
-        self.assertTrue(description.strip())
+        self.assertTrue(0 < len(description.strip()) <= 1024)
 
     def test_it_is_under_the_length_limit(self):
         self.assertLess(len(self.text.splitlines()), MAX_LINES)
 
+    def test_antigravity_loads_all_of_it(self):
+        """``agy plugin validate``: of a skill's body only the first 24000 bytes are loaded."""
+        body = self.text[self.text.index("\n---\n", 4) + 5 :]
+        self.assertLess(len(body.encode("utf-8")), 24000)
+
     def test_it_names_the_entry_bin_puts_on_path(self):
-        self.assertEqual(PROGRAM, "dev-orchestra2")
+        self.assertEqual(PROGRAM, "dev-orchestra")
         for parts in (
             ("bin", PROGRAM),
             ("bin", PROGRAM + ".ps1"),
-            ("scripts", "dev_orchestra2.py"),
+            ("scripts", "dev_orchestra.py"),
             ("scripts", "orchestra", "commands.py"),
         ):
             with self.subTest(path="/".join(parts)):
                 self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, *parts)))
         self.assertIn("`%s --version`" % PROGRAM, self.text)
-        for name in ("bin/dev-orchestra2.ps1", "scripts/dev_orchestra2.py", "orchestra/commands.py"):
+        for name in ("bin/dev-orchestra.ps1", "scripts/dev_orchestra.py", "orchestra/commands.py"):
             self.assertIn(name, self.text)
 
 
@@ -413,7 +418,7 @@ class TestRules(unittest.TestCase):
         phrases = {
             "d": ("touch nothing", "`stop clear`", "start no other session in this repository"),
             "e": ("Do not resolve the conflicts",),
-            "f": ("native\nWindows", "DEV_ORCHESTRA2_HOME"),
+            "f": ("native\nWindows", "DEV_ORCHESTRA_HOME"),
             "g": (
                 "unsandboxed",
                 "scrubbed environment",

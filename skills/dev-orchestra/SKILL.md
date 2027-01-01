@@ -1,33 +1,33 @@
 ---
-name: dev-orchestra2
-description: Take one task through dev-orchestra 2.0's stages (questions, design, design review, approval, implement, test, review, triage, fix, accept) with the dev-orchestra2 command. For development on main only; run it when the human asks for it.
-disable-model-invocation: true
+name: dev-orchestra
+description: Take a development task through questions, design, design review, approval, implementation, tests, independent multi-model code review, triage and fixes across the Claude Code and Codex CLIs, recording every step. Use to implement a feature or issue, investigate and fix a bug, review commits or a release range with several models, run several dependent tasks as one Project, or show and change the dev-orchestra configuration. Not for one-off coding questions, explaining code, or single edits the user asked you to make directly.
 ---
 
-# dev-orchestra 2.0 (development)
+# dev-orchestra
 
 You are the conductor. The CLI runs every role (architect, reviewers,
 implementer, fixer) from the cast `start` writes, keeps the order and records
 everything; you run its commands, read their exits, put what the CLI asks to
 the human, and triage findings. You never write the code or the plan yourself.
 
-## When to use it
+## Before the first command
 
-- The human asks to run a task through dev-orchestra 2.0 in a scratch
-  repository. 2.0 is under development on `main` and is not installable:
-  1.x (`/dev-orchestra`) is the release, and this skill is not it.
-- `bin/` of a dev-orchestra checkout is on `PATH`, so the entry is
-  `dev-orchestra2` (`bin/dev-orchestra2`, or `bin/dev-orchestra2.ps1` on
-  Windows, which runs `scripts/dev_orchestra2.py`). Check with `dev-orchestra2 --version`.
-- The global 2.0 config sets `tests.commands`, or this repository's own under `tests.repositories`: `start` refuses without either. A 1.x configuration file is converted by the first command that would load it; what changed and what was not taken over is on stderr: tell the human.
+- The entry is `dev-orchestra`: a plugin's `bin/` is on the Bash tool's `PATH`.
+  Elsewhere (the PowerShell tool, a terminal, Codex, Antigravity), run
+  `PLUGIN_ROOT/bin/dev-orchestra`, or `bin/dev-orchestra.ps1` there on Windows
+  (both run `scripts/dev_orchestra.py`). `PLUGIN_ROOT` is two levels above this file's directory
+  (`${CLAUDE_PLUGIN_ROOT}` in Claude Code). Check with `dev-orchestra --version`.
+- In Codex and Antigravity run the commands outside the host's sandbox, with the
+  human's approval: the roles need the network, their logins and `.git`.
+  Background Bash below means the host's background command.
+- The global 2.0 config sets `tests.commands`, or this repository's own under `tests.repositories`: `start` refuses without either. A 1.x configuration file is converted by the first command that would load it; tell the human what stderr says of it.
 - The writing roles are cleared in that 2.0 home: `implement` refuses with
   "no role clearance record" until the human runs the role probe of
-  `scripts/smoke_live.py` for each provider of the cast (CONTRIBUTING gives
-  the command), again for every new home.
+  `PLUGIN_ROOT/scripts/smoke_live.py` for each provider of the cast
+  (`PLUGIN_ROOT/CONTRIBUTING.md` gives the command), again for every new home. It spends tokens: ask first.
 
 Run commands from the repository's top. Every command takes
-`[--workflow ID] [--json]`, before or after its name; `--json` is for you,
-the text is for the human. `status` tells where the workflow is at any time.
+`[--workflow ID] [--json]`, before or after its name: JSON for you, the text for the human.
 
 ## The stages
 
@@ -107,7 +107,7 @@ changes. `hooks install|uninstall|status` is the human's setup, not a stage.
 
 ## The rules that do not bend
 
-**(a)** Change a workflow only through `dev-orchestra2` commands. Never edit,
+**(a)** Change a workflow only through `dev-orchestra` commands. Never edit,
 move or delete anything under `.ai/` (the workflow directory, `state.json`,
 `cast.json`, `plan.md`, `execution/`) or the 2.0 home, not even to "fix" a
 refusal.
@@ -132,7 +132,7 @@ marker, not proof. Its known gaps:
 
 **(c)** Never run `git push` or `gh pr merge` without the human's yes for that
 push or that merge, and never put either in an allow rule or suggest one: they
-stay behind Claude Code's permission prompt.
+stay behind the host's permission prompt.
 
 **(d)** On exit 10, from a command or from `jobs wait`, touch nothing: no git command, no file
 edit, no other stage, no clean-up. Report the stop's kind and detail, as printed, to the
@@ -149,7 +149,7 @@ branch nothing in it, until it ends.
 
 **(f)** `implement` and `fix` run only under WSL, Linux or macOS; on native
 Windows they refuse. Run the whole workflow under **one** 2.0 home
-(`DEV_ORCHESTRA2_HOME`): native Windows and WSL are two homes, and a workflow
+(`DEV_ORCHESTRA_HOME`): native Windows and WSL are two homes, and a workflow
 started under one is refused under the other.
 
 **(g)** **`test` runs role-written code unsandboxed**, with the guard's
@@ -175,17 +175,15 @@ human every accepted finding with its note, scope and `--not`.
 job, waits for it itself, and exits only when a step needs you. Never loop on
 `jobs wait`. To stop a running step, `jobs cancel` the job `drive status`
 names, on the human's say-so. Without `drive`, run a long stage in background
-Bash, or with `--detach` and then `jobs wait ID` in background Bash: it waits
-until the job ends or its deadline, and returns the stage's own exit code, so
-read it as the stage's. When `drive` ends with 13 after a delegated approval,
+Bash, or with `--detach` and then `jobs wait ID` in background Bash: it returns
+the stage's own exit code. When `drive` ends with 13 after a delegated approval,
 pass the reason and the scores it prints on to the human and run `drive` again
 at once, without waiting for an answer. On 5, show them the conditions it names.
 
-**(j)** Record every hand action outside `dev-orchestra2` (a git command, a
+**(j)** Record every hand action outside `dev-orchestra` (a git command, a
 worktree, code edited by hand), yours or the human's, with `intervene` before
 the next stage, on one line; that includes one that caused a scope stop
-(`intervene` is not refused by it). The CLI cannot see these; it counts the
-rest itself.
+(`intervene` is not refused by it). The CLI cannot see these.
 
 **(k)** Follow `status`'s `next`. A command it does not propose is counted as
 off the path, the same command again after exit 1 as a manual re-run, and
@@ -204,10 +202,9 @@ or a sweep `triage` also takes `pre-existing`, for a real problem older than the
 range: it needs `--note` with the reason, and the blame hint shown is no reason.
 
 **(n)** The tasks of a Project run at once, each in a worktree of its own. Make
-the worktree first and run `start` in it, outside the main checkout's `.claude`
-if runs in the main checkout are needed meanwhile: they are refused while a task
-works below it, or elsewhere inside the main checkout in a directory git does
-not ignore. Never nest one task's worktree in another's: `start` refuses it.
+the worktree first and run `start` in it, outside the main checkout's `.claude`:
+runs in the main checkout are refused while a task works below that, or in a
+directory of it that git does not ignore. Never nest one task's worktree in another's: `start` refuses it.
 Use one 2.0 home for the whole Project. A worktree has no test
 environment: name one by absolute path in `tests.commands`, or make one there. It uses the main checkout's `tests.repositories` entry unless it has its own.
 In later commands pass a follow-up's id as `--workflow`. Of the human gates only
@@ -224,6 +221,5 @@ these wait:
 ## Reply language
 
 Answer the human in their language, or in `language.reply` when the config
-(global or project) sets it. Keep commands, ids, paths, exit codes and the CLI's output in
-their original form. Never translate the human's words before they go into
-`--note` or `questions answer --text`: they are recorded as given.
+(global or project) sets it. Keep commands, ids, paths, exit codes and the CLI's output as they are. Never
+translate the human's words for `--note` or `questions answer --text`.

@@ -18,10 +18,10 @@ class TestRecordPath(IsolatedCase):
     def test_it_follows_the_config_home_only(self):
         self.assertTrue(verified.smoke_record_path("claude").startswith(config.global_config_dir()))
         other = os.path.join(self.tmp, "elsewhere")
-        os.environ["DEV_ORCHESTRA2_HOME"] = other
+        os.environ["DEV_ORCHESTRA_HOME"] = other
         expected = os.path.join(other, "verified", "claude-smoke.json")
         self.assertEqual(verified.smoke_record_path("claude"), expected)
-        os.environ["DEV_ORCHESTRA2_CONFIG"] = os.path.join(self.project, "config.yaml")
+        os.environ["DEV_ORCHESTRA_CONFIG"] = os.path.join(self.project, "config.yaml")
         os.chdir(self.tmp)
         self.assertEqual(verified.smoke_record_path("claude"), expected)
 
@@ -33,7 +33,7 @@ class TestOutside(IsolatedCase):
         self.assertFalse(verified.outside(os.path.join(self.project, "sub", "x.json"), self.project))
 
     def test_a_relative_home_resolves_inside(self):
-        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(".ai", "home")
+        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(".ai", "home")
         self.assertFalse(verified.outside(verified.smoke_record_path("claude"), self.project))
 
     def test_a_symlink_into_the_workspace_is_inside(self):
@@ -82,7 +82,7 @@ class TestSmokeRecord(IsolatedCase):
         self.assertFalse(self.entry("1.3.0 (Claude Code)")["ok"])
 
     def test_a_record_inside_is_not_written(self):
-        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
+        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".ai", "home")
         with self.assertRaises(verified.VerifiedRecordError):
             self.record(VERSION)
         self.assertFalse(os.path.exists(verified.smoke_record_path("claude")))

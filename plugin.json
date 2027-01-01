@@ -1,0 +1,6 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "dev-orchestra",
+  "version": "2.0.0.dev0",
+  "description": "Take a task through design, review, approval, implementation, tests, independent multi-model review, triage and fix, with Claude Code and Codex CLIs."
+}

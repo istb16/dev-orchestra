@@ -1,0 +1,18 @@
+{
+  "name": "dev-orchestra",
+  "owner": {
+    "name": "Takayuki Hirasawa",
+    "url": "https://github.com/istb16"
+  },
+  "metadata": {
+    "description": "Self-hosted marketplace of dev-orchestra. Not published to any official marketplace."
+  },
+  "plugins": [
+    {
+      "name": "dev-orchestra",
+      "source": "./",
+      "description": "Take a task through design, review, approval, implementation, tests, independent multi-model review, triage and fix, with Claude Code and Codex CLIs.",
+      "category": "development"
+    }
+  ]
+}

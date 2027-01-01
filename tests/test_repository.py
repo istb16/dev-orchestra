@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import unittest
 
 from helpers import REPO_ROOT, IsolatedCase, is_link, make_dir_link, remove_link
+
+from orchestra import PROGRAM, __version__
 
 # Assembled at run time so this file does not trip its own check.
 _LOCAL_PATH_RE = re.compile(r"[Cc]:[\\/]" + "Use" + r"rs[\\/]|/ho" + r"me/[a-z]")
@@ -50,6 +53,50 @@ def section(text: str, heading: str) -> str:
     following = re.compile(r"^#{1,%d} " % level, re.MULTILINE)
     found = following.search(text, start + len(heading))
     return text[start : found.start() if found else len(text)]
+
+
+class TestPluginManifest(unittest.TestCase):
+    """What ``/plugin marketplace add`` and ``/plugin install`` read."""
+
+    def setUp(self):
+        self.plugin = json.loads(read(".claude-plugin/plugin.json"))
+        self.marketplace = json.loads(read(".claude-plugin/marketplace.json"))
+        self.codex = json.loads(read(".codex-plugin/plugin.json"))
+        self.antigravity = json.loads(read("plugin.json"))
+
+    def test_the_version_is_the_one_the_command_prints(self):
+        """A host updates an installed plugin only when this string changes."""
+        self.assertEqual(self.plugin["version"], __version__)
+        self.assertEqual(self.codex["version"], __version__)
+        self.assertEqual(self.antigravity["version"], __version__)
+
+    def test_every_host_is_told_of_the_same_plugin(self):
+        for manifest in (self.codex, self.antigravity):
+            for key in ("name", "description"):
+                self.assertEqual(manifest[key], self.plugin[key])
+
+    def test_the_codex_marketplace_lists_this_checkout(self):
+        (entry,) = json.loads(read(".agents/plugins/marketplace.json"))["plugins"]
+        self.assertEqual(entry["name"], self.codex["name"])
+        self.assertEqual(entry["source"], {"source": "local", "path": "./"})
+        self.assertEqual(self.codex["skills"], "./skills/", "Codex takes one path, not a list")
+
+    def test_antigravity_would_load_nothing_but_the_skill(self):
+        """It loads each of these by itself from a linked checkout."""
+        for entry in ("hooks.json", "hooks", "mcp_config.json", "plugins.json", "rules", "agents"):
+            self.assertFalse(os.path.lexists(os.path.join(REPO_ROOT, entry)), entry)
+
+    def test_the_marketplace_lists_this_checkout_and_gives_no_version_of_its_own(self):
+        (entry,) = self.marketplace["plugins"]
+        self.assertEqual((entry["name"], entry["source"]), (self.plugin["name"], "./"))
+        self.assertNotIn("version", entry)
+        self.assertTrue(self.marketplace["owner"]["name"])
+
+    def test_the_skill_and_the_command_are_where_a_plugin_has_them(self):
+        name = self.plugin["name"]
+        self.assertEqual(name, PROGRAM)
+        for relative in ("skills/%s/SKILL.md" % name, "bin/%s" % name, "bin/%s.ps1" % name):
+            self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, relative)), relative)
 
 
 class TestReadme(IsolatedCase):
@@ -218,9 +265,9 @@ class TestEnvNames(unittest.TestCase):
                 if not name.endswith(".py"):
                     continue
                 with open(os.path.join(dirpath, name), encoding="utf-8") as handle:
-                    found.update(re.findall(r"DEV_ORCHESTRA2_[A-Z0-9_]*[A-Z0-9]", handle.read()))
-        # ``DEV_ORCHESTRA2_MOCK_*`` in prose is the family, not a variable.
-        found.discard("DEV_ORCHESTRA2_MOCK")
+                    found.update(re.findall(r"DEV_ORCHESTRA_[A-Z0-9_]*[A-Z0-9]", handle.read()))
+        # ``DEV_ORCHESTRA_MOCK_*`` in prose is the family, not a variable.
+        found.discard("DEV_ORCHESTRA_MOCK")
         self.assertEqual(found, set(config_paths.ENV_NAMES))
 
     def test_the_list_has_no_repeats(self):

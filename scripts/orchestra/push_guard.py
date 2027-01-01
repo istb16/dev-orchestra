@@ -360,7 +360,7 @@ def _empty_hooks_dir() -> str:
     """An empty directory of this process's own, for ``core.hooksPath``."""
     global _no_hooks_dir
     if _no_hooks_dir is None or not os.path.isdir(_no_hooks_dir):
-        _no_hooks_dir = tempfile.mkdtemp(prefix="dev-orchestra2-no-hooks-")
+        _no_hooks_dir = tempfile.mkdtemp(prefix="dev-orchestra-no-hooks-")
         atexit.register(_remove_empty_dir, _no_hooks_dir)
     return _no_hooks_dir
 

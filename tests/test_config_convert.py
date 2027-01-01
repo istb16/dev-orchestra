@@ -244,8 +244,8 @@ class TestFiles(IsolatedCase):
     def setUp(self) -> None:
         super().setUp()
         self.init_git_repo()
-        self.old_global = os.path.join(self.user_config, "dev-orchestra", "config.yaml")
-        self.new_global = config_mod.global_config_path()
+        self.global_file = config_mod.global_config_path()
+        self.global_kept = os.path.join(os.path.dirname(self.global_file), "config.1x.yaml")
         self.path = os.path.join(self.project, PROJECT)
         self.kept = os.path.join(self.project, KEPT)
 
@@ -310,55 +310,68 @@ class TestFiles(IsolatedCase):
             self.assertEqual(json.load(handle), {"version": 2})
         self.assertEqual(self.read(os.path.join(self.project, ".dev-orchestra.1x.json")), original)
 
-    def test_the_global_file_is_converted_into_2_0s_place(self):
-        original = self.put(self.old_global, self.OLD)
-        self.assertEqual(
-            self.show(),
-            "1.x's global configuration was converted to 2.0's: %s\n  the original is unchanged: %s\n%s"
-            % (self.new_global, self.old_global, self.SAID),
+    def test_the_global_file_is_rewritten_where_it_is(self):
+        original = self.put(self.global_file, self.OLD)
+        err = self.show()
+        self.assertTrue(
+            err.startswith("the global file was converted from 1.x's to 2.0's: %s\n" % self.global_file), err
         )
-        self.assertEqual(self.read(self.old_global), original)
-        written = self.read(self.new_global)
+        self.assertIn("The original is kept as config.1x.yaml", err)
+        self.assertTrue(err.endswith(self.SAID), err)
+        self.assertEqual(self.read(self.global_kept), original)
+        written = self.read(self.global_file)
         self.assertEqual(config_mod.load(self.project).data["review"]["code"]["max_iterations"], 3)
         self.assertEqual(self.show(), "")
-        self.assertEqual(self.read(self.new_global), written)
+        self.assertEqual(self.read(self.global_file), written)
+
+    def test_the_global_file_the_environment_names_is_rewritten(self):
+        named = os.path.join(self.tmp, "mine.yaml")
+        original = self.put(named, self.OLD)
+        os.environ[config_paths.CONFIG_ENV] = named
+        self.assertIn("the global file was converted", self.show())
+        self.assertEqual(self.read(os.path.join(self.tmp, "mine.1x.yaml")), original)
 
     def test_a_global_file_outside_a_repository(self):
-        self.put(self.old_global, self.OLD)
+        self.put(self.global_file, self.OLD)
         outside = os.path.join(self.tmp, "outside")
         original = self.put(os.path.join(outside, PROJECT), self.OLD)
         os.chdir(outside)
         with mock.patch.object(config_convert, "err"):
             self.assertEqual(config_convert.before_load(outside), "")
-        self.assertIsNotNone(self.read(self.new_global))
+        self.assertIsNotNone(self.read(self.global_kept))
         self.assertEqual(self.read(os.path.join(outside, PROJECT)), original)
 
-    def test_no_global_file_is_written_when_one_is_there_or_named(self):
-        self.put(self.old_global, self.OLD)
-        os.environ[config_paths.CONFIG_ENV] = os.path.join(self.tmp, "missing.yaml")
+    def test_a_2_0_global_file_is_left_as_it_is(self):
+        written = self.put(self.global_file, "version: 2\n")
         self.assertEqual(self.show(), "")
-        del os.environ[config_paths.CONFIG_ENV]
-        self.assertIsNone(self.read(self.new_global))
-        written = self.put(self.new_global, "version: 2\n")
-        self.assertEqual(self.show(), "")
-        self.assertEqual(self.read(self.new_global), written)
+        self.assertEqual(self.read(self.global_file), written)
+        self.assertIsNone(self.read(self.global_kept))
 
-    def test_a_global_file_that_cannot_be_read_is_said_and_gone_without(self):
-        self.put(self.old_global, "version: [\n")
-        err = self.show()
-        self.assertIn("is a 1.x configuration file and was not converted: ", err)
-        self.assertIn("Going on without it", err)
-        self.assertIsNone(self.read(self.new_global))
+    def test_a_global_original_already_kept_stops_the_command(self):
+        original = self.put(self.global_file, self.OLD)
+        self.put(self.global_kept, "version: 1\n")
+        self.assertIn("which holds something else: move it away", self.show(code=2))
+        self.assertEqual(self.read(self.global_file), original)
+
+    @unittest.skipIf(os.name == "nt", "symlinks need privileges on Windows")
+    def test_a_linked_global_file_stays_a_link(self):
+        target = os.path.join(self.tmp, "dotfiles.yaml")
+        self.put(target, self.OLD)
+        os.makedirs(os.path.dirname(self.global_file), exist_ok=True)
+        os.symlink(target, self.global_file)
+        self.assertIn("the global file was converted", self.show())
+        self.assertTrue(os.path.islink(self.global_file))
+        self.assertEqual(config_mod.read_config_file(target)["version"], 2)
 
     def test_an_empty_or_missing_file_triggers_nothing(self):
         for text in (None, "", "# nothing\n"):
             with self.subTest(text=text):
                 if text is not None:
                     self.put(self.path, text)
-                    self.put(self.old_global, text)
+                    self.put(self.global_file, text)
                 self.assertEqual(self.show(), "")
                 self.assertIsNone(self.read(self.kept))
-                self.assertIsNone(self.read(self.new_global))
+                self.assertIsNone(self.read(self.global_kept))
 
     def test_an_original_already_kept(self):
         original = self.put(self.path, self.OLD)
@@ -391,11 +404,12 @@ class TestFiles(IsolatedCase):
             os.chmod(self.path, stat.S_IREAD | stat.S_IWRITE)  # Windows removes no read-only file
 
     @unittest.skipIf(os.name == "nt", "a file has no such mode on Windows")
-    def test_the_new_global_file_is_no_more_open_than_the_original(self):
-        self.put(self.old_global, self.OLD)
-        os.chmod(self.old_global, 0o600)
+    def test_neither_global_file_is_more_open_than_the_original(self):
+        self.put(self.global_file, self.OLD)
+        os.chmod(self.global_file, 0o600)
         self.show()
-        self.assertEqual(stat.S_IMODE(os.stat(self.new_global).st_mode), 0o600)
+        for path in (self.global_file, self.global_kept):
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
 
     def test_a_project_file_is_converted_over_the_global_one(self):
         """What beat a project's old key in 1.x still does; what it beat there does not."""
@@ -431,13 +445,13 @@ class TestFiles(IsolatedCase):
             ),
         ):
             with self.subTest(old=old, new=new, project=project):
-                for path in (self.old_global, self.new_global, self.kept):
+                for path in (self.global_file, self.global_kept, self.kept):
                     if os.path.exists(path):
                         os.remove(path)
                 if old:
-                    self.put(self.old_global, "version: 1\n" + old)
+                    self.put(self.global_file, "version: 1\n" + old)
                 if new:
-                    self.put(self.new_global, "version: 2\n" + new)
+                    self.put(self.global_file, "version: 2\n" + new)
                 self.put(self.path, "version: 1\n" + project)
                 err = self.show()
                 self.assertEqual(config_mod.get_path(config_mod.load(self.project).data, key), value)
@@ -445,7 +459,7 @@ class TestFiles(IsolatedCase):
                 self.assertEqual("in the global file, and wins" in err, lost, err)
 
     def test_a_roles_options_are_checked_with_the_provider_of_the_global_file(self):
-        self.put(self.new_global, "version: 2\nroles:\n  architect:\n    provider: codex\n")
+        self.put(self.global_file, "version: 2\nroles:\n  architect:\n    provider: codex\n")
         self.put(self.path, "version: 1\narchitect:\n  options:\n    sandbox: read-only\n    tools: all\n")
         err = self.show()
         self.assertEqual(
@@ -456,7 +470,7 @@ class TestFiles(IsolatedCase):
 
     def test_what_the_global_file_has_wrong_by_itself_drops_nothing_of_the_project_file(self):
         wrong = "review:\n  timeout_seconds: 0\n"
-        self.put(self.new_global, "version: 2\n" + wrong)
+        self.put(self.global_file, "version: 2\n" + wrong)
         self.put(self.path, "version: 1\nlanguage:\n  reply: ja\n")
         self.show()
         self.assertEqual(config_mod.read_config_file(self.path), {"version": 2, "language": {"reply": "ja"}})
@@ -467,8 +481,8 @@ class TestFiles(IsolatedCase):
 
     def test_a_global_file_that_cannot_be_read_stops_the_project_file(self):
         original = self.put(self.path, self.OLD)
-        self.put(self.new_global, "version: [\n")
-        self.assertIn("was not converted: %s: " % self.new_global, self.show(code=2))
+        self.put(self.global_file, "version: [\n")
+        self.assertIn("was not converted: %s: " % self.global_file, self.show(code=2))
         self.untouched(original)
         self.assertIsNone(self.read(self.kept))
 
@@ -484,13 +498,13 @@ class TestFiles(IsolatedCase):
 
     def test_nothing_changes_while_a_run_is_live(self):
         original = self.put(self.path, self.OLD)
-        self.put(self.old_global, self.OLD)
+        global_original = self.put(self.global_file, self.OLD)
         store = home_state.open_store(self.project)
         with home_state.holding_live(store, "implement", "w", self.project, self.project):
             err = self.show(code=2)
             self.assertIn("a run is live in this repository (implement, pid %d)" % os.getpid(), err)
             self.untouched(original)
-            self.assertIsNone(self.read(self.new_global))
+            self.assertEqual(self.read(self.global_file), global_original)
         self.assertIn("the project file was converted", self.show())
 
     def test_nothing_changes_under_a_scope_stop(self):
@@ -501,11 +515,11 @@ class TestFiles(IsolatedCase):
         self.assertIn("a scope stop is recorded", said.call_args[0][0])
         self.untouched(original)
         os.remove(self.path)
-        self.put(self.old_global, self.OLD)
+        original = self.put(self.global_file, self.OLD)
         with stop, mock.patch.object(config_convert, "err") as said:
             self.assertEqual(config_convert.before_load(self.project), "")
-        self.assertIn("%s is a 1.x configuration file" % self.old_global, said.call_args[0][0])
-        self.assertIsNone(self.read(self.new_global))
+        self.assertIn("%s is a 1.x configuration file" % self.global_file, said.call_args[0][0])
+        self.assertEqual(self.read(self.global_file), original)
 
     def test_the_lock_of_config_set_is_taken(self):
         original = self.put(self.path, self.OLD)
@@ -550,7 +564,7 @@ class TestFiles(IsolatedCase):
             with self.subTest(argv=argv):
                 run_cli(*argv)
                 self.untouched(original)
-        os.environ["DEV_ORCHESTRA2_DELEGATED"] = "1"
+        os.environ["DEV_ORCHESTRA_DELEGATED"] = "1"
         self.assertIn("version", self.show(code=2))
         self.untouched(original)
 

@@ -66,7 +66,7 @@ class TestEachModuleImportsAlone(unittest.TestCase):
             input=given,
             capture_output=True,
             text=True,
-            env={**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"},
+            env={**os.environ, "DEV_ORCHESTRA_NO_USER_PROVIDERS": "1"},
             timeout=300,
         )
         if result.returncode != 0 or result.stderr:
@@ -109,7 +109,7 @@ class TestTheReadOnlyCommands(CliCase):
             "if 'orchestra.stages_design' not in sys.modules:\n"
             "    raise SystemExit('the control did not load orchestra.stages_design')\n"
         )
-        env = {**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"}
+        env = {**os.environ, "DEV_ORCHESTRA_NO_USER_PROVIDERS": "1"}
         result = subprocess.run(
             [sys.executable, "-I", "-c", code],
             capture_output=True,

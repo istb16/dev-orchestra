@@ -2994,7 +2994,7 @@ class TestMockAdapter(IsolatedCase):
     def test_targeted_failure(self):
         import os
 
-        os.environ["DEV_ORCHESTRA2_MOCK_FAIL"] = "reviewer-b"
+        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "reviewer-b"
         provider = MockProvider()
         self.assertTrue(provider.run("Reviewer id: reviewer-a", base.MODE_REVIEW, self.project).ok)
         self.assertFalse(provider.run("Reviewer id: reviewer-b", base.MODE_REVIEW, self.project).ok)

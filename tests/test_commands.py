@@ -118,7 +118,7 @@ class TestExits(DesignCase):
     def test_0_and_1(self):
         self.start()
         self.assertEqual(run_cli("questions", "ask")[0], 0)
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "1")
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "1")
         code, _, err = run_cli("design")
         self.assertEqual(code, 1, err)
         self.assertIn("the architect failed", err)
@@ -464,10 +464,10 @@ class TestARoundNoSeatReviewed(DesignCase):
     def failed_round(self) -> None:
         self.start()
         self.ok("design")
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "1")
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "1")
         code, out, err = run_cli("design", "review")
         self.assertEqual(code, 1, out + err)
-        os.environ.pop("DEV_ORCHESTRA2_MOCK_FAIL")
+        os.environ.pop("DEV_ORCHESTRA_MOCK_FAIL")
 
     def iteration(self) -> int:
         data = ws.read_json(self.workspace().design_review().consolidated_json_path, {}) or {}
@@ -897,7 +897,7 @@ def unknown_command(span: str) -> str:
     Judged only when it reads as a command: two words or more, the first in
     lower case. One word alone may be a key or a file.
     """
-    words = re.sub(r"^(%s|dev-orchestra2) ", "", span).split()
+    words = re.sub(r"^(%s|dev-orchestra) ", "", span).split()
     if len(words) < 2 or not re.fullmatch(r"[a-z][a-z-]*", words[0]) or words[0] in OTHER_PROGRAMS:
         return ""
     parser: argparse.ArgumentParser = commands.build_parser()

@@ -299,7 +299,7 @@ class TestApproved(DelegateCase):
 
     def test_delegated_record_fields(self):
         self.designed(PLAN)
-        with mock.patch.dict(os.environ, DEV_ORCHESTRA2_MOCK_SESSION="approver-1"):
+        with mock.patch.dict(os.environ, DEV_ORCHESTRA_MOCK_SESSION="approver-1"):
             shown = self.delegated()
         entry = self.state()[approval.STAGE]
         workflow = self.workspace().workflow
@@ -684,7 +684,7 @@ class TestLeftToTheHuman(DelegateCase):
         self.assertEqual((self.asked(), self.charged()), (0, 0))
 
     def test_budget_and_cost(self):
-        with mock.patch.dict(os.environ, DEV_ORCHESTRA2_MOCK_COST_USD="0.25"):
+        with mock.patch.dict(os.environ, DEV_ORCHESTRA_MOCK_COST_USD="0.25"):
             self.designed(PLAN)
             before = self.cost()
             self.assertEqual(self.delegated()["usage"]["cost_usd"], 0.25)

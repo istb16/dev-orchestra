@@ -625,12 +625,14 @@ class TestProcessTree(IsolatedCase):
         self.assertRegex(outcome.stderr, r"wrote [0-9]+ characters after the CLI exited; they were dropped")
         self.assertEqual(seen, [])
 
-    def run_as_posix_with_a_slow_reader(self, member_stays: bool):
+    def run_as_posix_with_a_slow_reader(self, member_stays: bool, probes_while_exiting: int = 0):
         """Run a CLI that writes 50 lines and a ``result`` as if on POSIX,
         with a faked process group: a member is there when the output's
         cutoff is taken, and either stays or is gone (ESRCH) by the time the
-        readers, held back until then, are done. Runs on every OS."""
+        readers, held back until then, are done -- or a few
+        ``probes_while_exiting`` later. Runs on every OS."""
         group = {"member": True}
+        exiting = iter(range(probes_while_exiting))
         marked = threading.Event()
         original_mark, original_pump, original_spawn = (
             execution_drain.Drain.mark,
@@ -646,7 +648,7 @@ class TestProcessTree(IsolatedCase):
 
         def killpg(pgid, sig):
             self.assertEqual(sig, 0, "only probed, never signalled")
-            if not group["member"]:
+            if not group["member"] and next(exiting, None) is None:
                 raise ProcessLookupError(errno.ESRCH, "no such group")
 
         def mark(drain):
@@ -681,6 +683,12 @@ class TestProcessTree(IsolatedCase):
         self.assertEqual(outcome.stdout, expected)
         self.assertNotIn("dropped", outcome.stderr)
         self.assertEqual("".join(seen), expected)
+
+    def test_a_group_member_on_its_way_out_as_the_readers_end_costs_no_output(self):
+        """A process closes its pipes a little before it is gone."""
+        outcome, _seen = self.run_as_posix_with_a_slow_reader(member_stays=False, probes_while_exiting=2)
+        self.assertTrue(outcome.stdout.endswith("result"), outcome.stderr)
+        self.assertNotIn("dropped", outcome.stderr)
 
     def test_a_group_member_still_there_once_the_slow_readers_are_done_cuts_the_output(self):
         outcome, seen = self.run_as_posix_with_a_slow_reader(member_stays=True)

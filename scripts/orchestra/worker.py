@@ -1,6 +1,6 @@
 """The worker of a single run: one read-only provider run for a job :func:`jobs.start` recorded.
 
-Started as ``dev_orchestra2.py __worker --mode plan|review --provider P --model F
+Started as ``dev_orchestra.py __worker --mode plan|review --provider P --model F
 [--role R] --prompt-file <PROMPT_FILE> --job-file <JOB_FILE>`` in the workspace
 root, the argv the caller handed to :func:`jobs.start`. It runs reading modes
 and reading roles only: a writing role runs in a stage worker (``stage_worker``),

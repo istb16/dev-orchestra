@@ -50,7 +50,7 @@ class RunnerCase(IsolatedCase):
         self.enterContext(
             mock.patch.dict(
                 os.environ,
-                {"DEV_ORCHESTRA2_MOCK_TRACE": self.trace, "DEV_ORCHESTRA2_MOCK_DIR": self.mock_dir},
+                {"DEV_ORCHESTRA_MOCK_TRACE": self.trace, "DEV_ORCHESTRA_MOCK_DIR": self.mock_dir},
             )
         )
         roles = dict(

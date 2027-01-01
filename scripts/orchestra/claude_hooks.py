@@ -33,8 +33,8 @@ CLAUDE_CONFIG_ENV = "CLAUDE_CONFIG_DIR"
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 
 SETTINGS_NAME = "settings.json"
-BACKUP_SUFFIX = ".dev-orchestra2-backup"
-RELAY_NAME = "dev_orchestra2_hook.py"
+BACKUP_SUFFIX = ".dev-orchestra-backup"
+RELAY_NAME = "dev_orchestra_hook.py"
 RECORD_NAME = "plugin.json"
 RECORD_VERSION = 1
 RELAY_VERSION = 2
@@ -49,10 +49,10 @@ HOOK_EVENTS: Tuple[Tuple[str, Optional[str], str], ...] = (
 _ARGUMENTS = frozenset(argument for _event, _matcher, argument in HOOK_EVENTS)
 
 #: The relay's first line starts with this; an entry naming a file that does not is not ours.
-RELAY_HEADER = "# dev-orchestra2 hook relay"
+RELAY_HEADER = "# dev-orchestra hook relay"
 
 RELAY_TEXT = """\
-%s (relay-version: %d). Written by `dev-orchestra2 hooks install`
+%s (relay-version: %d). Written by `dev-orchestra hooks install`
 # and refreshed by dev-orchestra itself: edits are overwritten. Runs the reply-language
 # hook of the plugin checkout named in plugin.json beside it; prints nothing and exits 0
 # when anything is missing or fails.
@@ -267,7 +267,7 @@ def _names_relay(arg: Any) -> bool:
 def is_ours(hook: Any) -> bool:
     """A command hook running ``-I <relay> <event argument>``, wherever the relay lives.
 
-    Not tied to the config directory, so an install after ``DEV_ORCHESTRA2_HOME``
+    Not tied to the config directory, so an install after ``DEV_ORCHESTRA_HOME``
     moved replaces the old entries instead of adding a second set; nor to the
     command, so one naming a Python since removed is replaced too.
     """
@@ -557,7 +557,7 @@ def refresh(plugin_root: str, environ: Mapping[str, str]) -> None:
     a pull request's branch or a clone in a shared directory must not make
     that code the hook of every later session. Only the checkout moves; the
     config home and file stay those the record holds, so a one-off
-    ``DEV_ORCHESTRA2_CONFIG`` does not repoint the hooks. Nothing is created
+    ``DEV_ORCHESTRA_CONFIG`` does not repoint the hooks. Nothing is created
     where nothing is installed, and no error reaches the command.
     """
     if not environ.get(SESSION_ENV) or environ.get(DELEGATED_ENV):

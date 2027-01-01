@@ -14,7 +14,7 @@ What 1.x does well stays: history, grill, parallel units, cheap judges, tiers an
 
 **Non-goals.**
 - Compatibility with 1.x `.ai/` records, commands or `--json`. A 1.x configuration file is converted once (8.5) and never read as it is.
-- Codex or agy as the host. Claude Code is the only host.
+- Codex or agy as a full host. 2.0 installs under both, but Claude Code is the only host it is developed for: the reply-language hooks and the session attribution are Claude Code's.
 - agy as a core provider. It is used only when it works.
 - Japanese translations, and promises about formats, while 2.0 is being built.
 - Making redundant building the center of the design.
@@ -610,9 +610,9 @@ A key 2.0 does not know is such a problem: it is refused with the file and the k
 **A 1.x file is converted once** (`config_convert.py`), by the first command run by hand that would load it. The loader itself knows only 2.0's names.
 
 - **The project file** is rewritten where it is when it says `version: 1`, or says none and uses a name only 1.x had. Its original is kept beside it first as `.dev-orchestra.1x.yaml`, which the guards, the snapshot and the protected paths treat as they do the project file. Another file of that name stops the command, and so does a project file that is read-only.
-- **The global file** is converted from 1.x's default place (`dev-orchestra/config.yaml`) while 2.0 has none and `DEV_ORCHESTRA2_CONFIG` names none. 1.x's file is not changed.
+- **The global file**, `dev-orchestra/config.yaml` or the one `DEV_ORCHESTRA_CONFIG` names, is rewritten where it is in the same way, its original kept as `config.1x.yaml`. It may be a link, as a dotfile manager makes: its target is rewritten. 2.0 has 1.x's directory, variables and hook file for its own.
 - **What cannot be taken over** is left out: a key 2.0 has nothing for, an unknown key, a value the checks refuse. Each is said on stderr with its reason, and written at the top of the new file, where `config set` keeps it. A role whose provider is refused is left out whole. The result is checked as any file is, a project file's over the global one, and a project file gains nothing by it. What an old key of the project file is worked out into is left out too where the global file had the last word in 1.x.
-- **Not** by a worker, a hook or a role's own process, nor while a guarded run is live in the repository or a scope stop is recorded. With a project file to convert, the command is refused. It takes the lock of `config set`.
+- **Not** by a worker, a hook or a role's own process, nor while a guarded run is live in the repository or a scope stop is recorded. With a file to convert, the command is refused. It takes the lock of `config set`.
 
 Every role is seated under `roles:`, one way only. An entry of `roles.<role>` holds `provider`, `model` and `options`; the defaults and every preset fill the architect, the implementer, the fixer and the fix checker. The questioner takes `roles.architect` until `roles:` names it. `run.timeout_seconds`, `budgets` and `instructions` call the fixer `review_fixer`.
 
@@ -703,7 +703,7 @@ T1 also moves `config_layers`, `config_policy` and `instructions`, which config 
 ### How main moves from 1.x to 2.0
 
 1. **Human gate: cut `1.x` from `v1.6.0` and make it the default branch** until 2.0.0. This is a repository setting changed by the owner, not by the CLI or a role. The marketplace source `./` and `claude plugin marketplace add istb16/dev-orchestra` follow the default branch, so all installs, including the conductor's, get 1.x and its blocking fixes. T1 is done only when a fresh install resolves to 1.6.x. Main shows a README banner: *"main is 2.0 under development, not installable; install from the default branch."*
-2. **T1 moves, not copies.** The ported rows and the import base are moved (`git mv`) with their tests into `scripts/orchestra/`, with the entry `bin/dev-orchestra2` during development. The rest of `scripts/orchestrator/` and its suite are deleted from main; they live on `1.x`. The new package name makes a stray `import orchestrator` fail loudly.
+2. **T1 moves, not copies.** The ported rows and the import base are moved (`git mv`) with their tests into `scripts/orchestra/`, with the entry `bin/dev-orchestra` during development. The rest of `scripts/orchestrator/` and its suite are deleted from main; they live on `1.x`. The new package name makes a stray `import orchestrator` fail loudly.
 3. **Blocking fixes go to `1.x`.** Each is ported into the 2.0 module if it exists, with its regression test. That is two places per fix, not three.
 4. **Dogfood before cutover.** 2.0 runs at least one real task end to end before T10.
 5. **Cutover (T10).** T10 renames the entry to `dev-orchestra`, makes main the default branch again, and bumps the version.

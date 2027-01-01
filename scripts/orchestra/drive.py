@@ -7,7 +7,7 @@ step needs someone: its exit says who (:data:`EXITS`). The host runs it in
 its background Bash and is told when it exits; it never polls.
 
 **Each step is an existing detached job.** For each step the driver runs
-``<python> dev_orchestra2.py --workflow <wf> --json <command> [args] --detach``
+``<python> dev_orchestra.py --workflow <wf> --json <command> [args] --detach``
 as a short foreground subprocess (stdin closed, its output to ``drive.log``).
 That foreground observes, concludes and starts the job exactly as a host's
 ``--detach`` would. The driver then waits for the job in-process

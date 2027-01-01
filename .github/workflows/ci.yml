@@ -30,7 +30,7 @@ jobs:
       - name: ruff format --check
         run: ruff format --check .
       - name: Shell scripts parse cleanly
-        run: sh -n bin/dev-orchestra2
+        run: for script in bin/dev-orchestra install/*.sh; do sh -n "$script" || exit 1; done
       - name: PowerShell scripts parse cleanly
         shell: pwsh
         run: |
@@ -129,5 +129,5 @@ jobs:
           python-version: "3.11"
       - name: The entry prints its version
         run: |
-          python scripts/dev_orchestra2.py --version
-          ./bin/dev-orchestra2 --version
+          python scripts/dev_orchestra.py --version
+          ./bin/dev-orchestra --version

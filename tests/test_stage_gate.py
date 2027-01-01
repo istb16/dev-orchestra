@@ -182,7 +182,7 @@ class GateCase(IsolatedCase):
         """No process (git or a CLI) may start, and the mock provider may not be run."""
         trace = os.path.join(self.tmp, "mock-trace.jsonl")
         with (
-            mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_TRACE": trace}),
+            mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_TRACE": trace}),
             mock.patch.object(subprocess, "Popen", side_effect=AssertionError("a process ran")),
         ):
             yield
@@ -419,7 +419,7 @@ class TestTheStageTable(unittest.TestCase):
             "assert 'deploy' not in stages_design.DETACHABLE, stages_design.DETACHABLE\n"
             "assert 'design review' in stages_design.DETACHABLE\n"
         )
-        env = {**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"}
+        env = {**os.environ, "DEV_ORCHESTRA_NO_USER_PROVIDERS": "1"}
         result = subprocess.run(
             [sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env, timeout=120
         )

@@ -330,7 +330,7 @@ class SkipCase(BuildPointsCase):
         """Another workflow, started under ``blocks``."""
         self.configure(**blocks)
         self.flow = flow
-        os.environ["DEV_ORCHESTRA2_WORKFLOW"] = flow
+        os.environ["DEV_ORCHESTRA_WORKFLOW"] = flow
         self.start()
 
     def write_plan(self, *paths: str, change: str = "Print another thing.") -> None:
@@ -496,7 +496,7 @@ class TestTheState(SkipCase):
 
     def test_pending_says_unless_dangerous(self):
         self.flow = "said"
-        os.environ["DEV_ORCHESTRA2_WORKFLOW"] = self.flow
+        os.environ["DEV_ORCHESTRA_WORKFLOW"] = self.flow
         started, _ = self.step("start", "--request", self.request_file)
         for screen in (started, self.step("status")[0]):
             self.assertIn(PENDING, screen)
@@ -922,7 +922,7 @@ class TestAfterTheSkip(SkipCase):
 
     def test_accept_says_so_when_every_reviewer_failed(self):
         self.finished("src/auth.py")
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
             self.step("design", "review", expected=1)
         _, err = self.step("accept", "--note", NOTE)
         self.assertIn("no panel reviewed the plan", err)
@@ -933,7 +933,7 @@ class TestAfterTheSkip(SkipCase):
         self.answered()
         self.plan("src/app.py")
         self.approve()
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
             self.step("implement", expected=1)
         self.assertTrue(stage_gate.implement_recorded(self.state()))
         self.step("questions", "answer", "Q1", "--text", "Backfill them.", "--revise")
@@ -977,7 +977,7 @@ class TestAfterTheSkip(SkipCase):
                     blocks = {"preset": "fast", "review": {"design": {"enabled": None}}}
                 self.configure(**blocks)
                 self.flow = "from-" + origin
-                os.environ["DEV_ORCHESTRA2_WORKFLOW"] = self.flow
+                os.environ["DEV_ORCHESTRA_WORKFLOW"] = self.flow
                 named = "review.design.enabled: false (%s)" % (file or "preset fast")
                 line = "design review: skipped by " + named
                 pending = "design review: not required by %s unless" % named

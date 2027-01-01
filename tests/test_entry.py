@@ -12,7 +12,7 @@ from helpers import SCRIPTS_DIR, IsolatedCase, run_entry, scripts_bootstrap
 
 from orchestra import __version__, commands
 
-ENTRY = os.path.join(SCRIPTS_DIR, "dev_orchestra2.py")
+ENTRY = os.path.join(SCRIPTS_DIR, "dev_orchestra.py")
 
 #: Argv no command takes; each exits 2 from the parser.
 UNKNOWN_COMMANDS = (
@@ -36,7 +36,7 @@ class TestTheEntry(IsolatedCase):
         self.assertEqual(__version__, "2.0.0.dev0")
         code, out, err = run_entry("--version")
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out.strip(), "dev-orchestra2 2.0.0.dev0")
+        self.assertEqual(out.strip(), "dev-orchestra 2.0.0.dev0")
 
     def test_an_unknown_command_exits_2_and_writes_nothing(self):
         before = sorted(os.listdir(self.project))
@@ -102,7 +102,7 @@ class TestAsAProcess(IsolatedCase):
     def test_version_from_a_fresh_interpreter(self):
         result = self.run_script("--version")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "dev-orchestra2 2.0.0.dev0")
+        self.assertEqual(result.stdout.strip(), "dev-orchestra 2.0.0.dev0")
 
     def test_an_unknown_command_exits_2_from_a_fresh_interpreter(self):
         result = self.run_script("summary")

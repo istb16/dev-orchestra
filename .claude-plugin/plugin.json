@@ -1,0 +1,20 @@
+{
+  "name": "dev-orchestra",
+  "displayName": "AI Development Orchestrator",
+  "version": "2.0.0.dev0",
+  "description": "Take a task through design, review, approval, implementation, tests, independent multi-model review, triage and fix, with Claude Code and Codex CLIs.",
+  "author": {
+    "name": "Takayuki Hirasawa",
+    "url": "https://github.com/istb16"
+  },
+  "homepage": "https://github.com/istb16/dev-orchestra",
+  "repository": "https://github.com/istb16/dev-orchestra",
+  "license": "MIT",
+  "keywords": [
+    "orchestration",
+    "code-review",
+    "multi-model",
+    "workflow",
+    "codex"
+  ]
+}

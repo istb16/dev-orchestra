@@ -678,7 +678,7 @@ class TestARequestAloneNamesTheRisk(PointsCase):
         self.assertEqual(self.gaps(), [])
 
     def test_a_failed_security_review_is_a_gap(self):
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "Reviewer: mock-security |")
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "Reviewer: mock-security |")
         self.design_round(CLEAN)
         self.step("design", "approve", "--note", APPROVE)
         self.assertEqual(self.gaps(), [("design_review", "src/auth.py", cast_points.APPROVED_UNREVIEWED)])
@@ -735,7 +735,7 @@ class TestForgedCosts(PointsCase):
 class TestTheTasksOtherWorkflows(PointsCase):
     def test_an_earlier_workflow_of_the_task_counts(self):
         def start_as(workflow: str) -> None:
-            self.set_env("DEV_ORCHESTRA2_WORKFLOW", workflow)
+            self.set_env("DEV_ORCHESTRA_WORKFLOW", workflow)
             self.step("start", "--request", self.request_file, "--task", "7")
 
         current = self.workspace().workflow
@@ -778,7 +778,7 @@ class TestSpentOnAFallback(PointsCase):
         self.start()
         # A cast from before the judge, so the scripted failure is the architect's.
         self.recast(lambda cast: cast["bench"].update(judge={}))
-        self.set_env("DEV_ORCHESTRA2_MOCK_COST_USD", "3")
+        self.set_env("DEV_ORCHESTRA_MOCK_COST_USD", "3")
         script(self, {"mock": ["quota"]})
         self.plan("src/app.py")
         self.assertEqual(script_left(self), {})
@@ -867,7 +867,7 @@ class TestTheRealDiff(BuildPointsCase):
     def test_a_gap_when_the_security_seat_failed(self):
         self.settings(code=1)
         self.changed_and_tested("src/auth.py")
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "Reviewer: mock-security |")
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "Reviewer: mock-security |")
         self.code_round()
         self.accepted_with(("review", "src/auth.py", cast_points.NOT_SEEN))
 
@@ -884,7 +884,7 @@ class TestTheRealDiff(BuildPointsCase):
         self.changed_and_tested("src/auth.py")
         ids = self.code_round(FINDING.replace("src/app.py", "src/auth.py"))
         self.fixed_with(ids, {"src/auth.py": "KEY = 2\n"})
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "Reviewer: mock-security |")
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "Reviewer: mock-security |")
         self.code_round()
         self.assertEqual(self.events("review")[-1]["high_risk"], ["src/auth.py"])
         self.accepted_with(("review", "src/auth.py", cast_points.NOT_SEEN))

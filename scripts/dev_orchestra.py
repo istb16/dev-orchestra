@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Entry point of dev-orchestra 2.0, under development on main.
+"""Entry point of dev-orchestra.
 
-Runnable directly (``python scripts/dev_orchestra2.py --version``) without
+Runnable directly (``python scripts/dev_orchestra.py --version``) without
 installing anything: it puts its own directory on ``sys.path`` first. It
 checks the interpreter, keeps the bytecode cache, fixes the console and
 hardens the CLI's git, then hands the command line to ``orchestra.commands``.

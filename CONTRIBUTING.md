@@ -9,29 +9,30 @@ most of them exist to keep it working as the underlying CLIs change.
 which is what users install, is maintained on its own branch, `1.x`.
 
 The package is `scripts/orchestra/`, the entry is
-`python scripts/dev_orchestra2.py` (or `bin/dev-orchestra2`), and its
+`python scripts/dev_orchestra.py` (or `bin/dev-orchestra`), and its
 commands are the stages of one workflow (see "Trying 2.0 during development"
-below). Its config home is `dev-orchestra2`, moved by `DEV_ORCHESTRA2_HOME`;
-the global file is named by `DEV_ORCHESTRA2_CONFIG`. Every environment variable
-it reads starts with `DEV_ORCHESTRA2_` (`config_paths.ENV_NAMES` lists them);
+below). Its config home is `dev-orchestra`, moved by `DEV_ORCHESTRA_HOME`;
+the global file is named by `DEV_ORCHESTRA_CONFIG`. Every environment variable
+it reads starts with `DEV_ORCHESTRA_` (`config_paths.ENV_NAMES` lists them);
 the test suite's own `DEV_ORCHESTRA_TEST_*` are read by the tests, not by the
-package. A workflow directory holds a `.dev-orchestra2` file, and the
+package. These are 1.x's own places: 2.0 takes them over, and converts a 1.x
+configuration file there on first use. A workflow directory holds a `.dev-orchestra` file, and the
 reply-language hook counts only a directory with that file in it.
 
 ## Trying 2.0 during development
 
-The stage commands and the skill, `skills/dev-orchestra2/SKILL.md`, can be
+The stage commands and the skill, `skills/dev-orchestra/SKILL.md`, can be
 tried from a checkout of `main`, in a scratch repository of your own rather
 than in this one:
 
 - Put the checkout's `bin/` on `PATH` (`export PATH="$PWD/bin:$PATH"` from the
-  checkout); `dev-orchestra2 --version` then answers. On Windows the wrapper is
-  `bin/dev-orchestra2.ps1`.
-- Link `skills/dev-orchestra2` into the scratch repository's
-  `.claude/skills/`, and keep the link untracked (`.git/info/exclude`). The
-  skill has `disable-model-invocation: true`, so it runs only when you type
-  `/dev-orchestra2`. It is not in this repository's `.claude/skills/`, so a
-  session here never loads it, and no manifest ships it until 2.0 does.
+  checkout); `dev-orchestra --version` then answers. On Windows the wrapper is
+  `bin/dev-orchestra.ps1`.
+- Link `skills/dev-orchestra` into the scratch repository's
+  `.claude/skills/`, and keep the link untracked (`.git/info/exclude`). Or
+  start `claude --plugin-dir <checkout>` there, which loads the checkout as a
+  plugin for that session. Turn an installed 1.x plugin off first: its skill
+  and its command have the same names.
 - The global 2.0 config must give the argv lists `test` runs: `tests.commands`
   for every repository, or an entry of `tests.repositories` for one. `start`
   refuses without either, and a project file's value is ignored.
@@ -43,7 +44,7 @@ than in this one:
   event records `guarded: false`. This repository's own suite needs it: it
   runs git itself. Neither setting is a sandbox: `test` runs code a role wrote,
   with your credentials within reach.
-- Run each workflow under one 2.0 home (`DEV_ORCHESTRA2_HOME`). `start` records
+- Run each workflow under one 2.0 home (`DEV_ORCHESTRA_HOME`). `start` records
   the cast's digest there and every later stage checks it, so a workflow
   started under one home is refused under another; native Windows and WSL are
   two homes.
@@ -136,7 +137,7 @@ git clone https://github.com/istb16/dev-orchestra.git
 cd dev-orchestra
 git switch main
 python -m unittest discover -s tests -t tests
-python scripts/dev_orchestra2.py --version
+python scripts/dev_orchestra.py --version
 ```
 
 No dependencies to install. Python 3.11+ and `git` are enough. Commands here
@@ -266,12 +267,12 @@ runs; `DEV_ORCHESTRA_TEST_ASSUME_NO_CLI` is still accepted and changes nothing.
 A test that needs a CLI to answer writes a fake, names it by its path in the
 command, and passes that path to `IsolatedCase.allow_cli()`; a bare `claude`
 stays refused. The `mock` provider has affordances for the awkward paths: always
-"installed", with `DEV_ORCHESTRA2_MOCK_FAIL` for run failures and the
+"installed", with `DEV_ORCHESTRA_MOCK_FAIL` for run failures and the
 `unresolvable` model family for resolution failures. A writing role's built-in
-reply ends with `## Conflicts` / `None.` unless `DEV_ORCHESTRA2_MOCK_NO_CONFLICTS`
+reply ends with `## Conflicts` / `None.` unless `DEV_ORCHESTRA_MOCK_NO_CONFLICTS`
 is set; its reminder run reads `<role>.reminder.txt` first and applies no
 edits; its `<role>.edits.json` can also `delete`, `rename`, `chmod` and
-`symlink`; and `DEV_ORCHESTRA2_MOCK_HOLD` holds a run until the file it names
+`symlink`; and `DEV_ORCHESTRA_MOCK_HOLD` holds a run until the file it names
 exists (60 s at most, then the run raises).
 
 Which leaves a gap, and it is worth naming: **nothing in the suite has ever run
@@ -335,14 +336,15 @@ In `scripts/orchestra/` unless a path says otherwise.
 
 | Change | Location |
 | --- | --- |
-| The entry (`--version`, the worker and the commands) | `scripts/dev_orchestra2.py`; `bin/dev-orchestra2` and `bin/dev-orchestra2.ps1` find a Python and run it |
+| The entry (`--version`, the worker and the commands) | `scripts/dev_orchestra.py`; `bin/dev-orchestra` and `bin/dev-orchestra.ps1` find a Python and run it |
+| What each host installs | `.claude-plugin/`, `.codex-plugin/` and `.agents/plugins/` (Codex), `plugin.json` (Antigravity); from a checkout, the scripts in `install/`, whose `.sh` and `.ps1` do the same |
 | The name 2.0 is run as | `PROGRAM` in `scripts/orchestra/__init__.py`, which the entry, the worker and the hooks print |
 | Detached jobs and what the worker runs | `jobs.py`; the `jobs` commands, in `jobs_cmd.py`; what `--detach` starts and its deadline, in `stage_detach.py`; the worker, whose single runs are of reading modes only, in `worker.py` |
 | What `status` shows, and which command is proposed next | `status.py`; the table of proposals, pure, in `next_steps.py`; what it is given, in `proposal_view.py`; the order itself in `stage_gate.py` |
 | Console output that survives an unencodable character | `console.py` (`out`, `err`, `emit_json`) |
 | A new CLI | `providers/` + `register()` (a user's own adapter goes in `<config dir>/providers/` instead, without a change here) |
 | Config schema | `config_common.py` (defaults) **and** `config_validation.py` (`validate`) |
-| Where the config files are, the variables that move them (`DEV_ORCHESTRA2_HOME`, `DEV_ORCHESTRA2_CONFIG`), and `ENV_NAMES`, the one tuple of every `DEV_ORCHESTRA2_*` variable (a test checks the package against it) | `config_paths.py` |
+| Where the config files are, the variables that move them (`DEV_ORCHESTRA_HOME`, `DEV_ORCHESTRA_CONFIG`), and `ENV_NAMES`, the one tuple of every `DEV_ORCHESTRA_*` variable (a test checks the package against it) | `config_paths.py` |
 | Read-only seat / write-role refusals | `config_policy.py` |
 | The reply-language hooks: the settings entries and relay, and what the hook decides | `claude_hooks.py`, `reply_language.py`; the script the relay runs is `scripts/hooks/orchestra_reply_language.py` |
 | Review snapshot, fan-out, parsing, consolidation, `consolidated.md`, coverage wording | `review_snapshot.py`, `review_fanout.py`, `review_parsing.py`, `review_consolidation.py`, `review_render.py`, `review_coverage.py`, plan tokens in `review_plan.py`, re-review context in `review_round_context.py`; constants and prompt templates in `review_common.py`; what the design and code rounds print, in `round_output.py` |
@@ -406,7 +408,7 @@ gh workflow run ci.yml --ref main
 A macOS job cancelled after 15 minutes with no step run got no runner, which
 says nothing about the code: `gh run rerun <run id> --failed` tries again.
 
-CI also runs the entry from a clean checkout, directly and as `bin/dev-orchestra2`.
+CI also runs the entry from a clean checkout, directly and as `bin/dev-orchestra`.
 
 ## Commit messages
 
@@ -441,7 +443,9 @@ is a major version.
    the reference links at the foot of the file: point `[Unreleased]` at
    `compare/vX.Y.Z...HEAD` and add `[X.Y.Z]: .../compare/vW...vX.Y.Z`. Without
    the definition the new heading renders as literal `[X.Y.Z]` on GitHub.
-4. Bump `__version__` in `scripts/orchestra/__init__.py`.
+4. Bump `__version__` in `scripts/orchestra/__init__.py` and `version` in
+   `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and `plugin.json`;
+   a test holds them equal.
 5. Tag `vX.Y.Z`.
 6. Publish the GitHub release for the tag with notes written in Japanese, as
    every release before it: not the `CHANGELOG.md` section pasted as it is.

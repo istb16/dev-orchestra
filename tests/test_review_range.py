@@ -37,7 +37,7 @@ from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
 from orchestra.providers import mock as mock_module
 
-ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra2.py")
+ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra.py")
 
 #: How long a test waits for a process before it fails.
 DEADLINE = 60.0
@@ -507,7 +507,7 @@ class Cleanup(RangeCase):
         self.assert_removed(self.head)
 
     def test_failure_and_interrupt_remove_worktree(self):
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
             self.range(expected=1)
         self.assert_removed(self.head)
 
@@ -644,7 +644,7 @@ class Cleanup(RangeCase):
 
     @unittest.skipUnless(os.name == "posix", "SIGTERM ends a Windows process with no handler run")
     def test_sigterm_handler_cleans(self):
-        self.set_env("DEV_ORCHESTRA2_MOCK_HOLD", os.path.join(self.tmp, "never-made"))
+        self.set_env("DEV_ORCHESTRA_MOCK_HOLD", os.path.join(self.tmp, "never-made"))
         proc = subprocess.Popen(
             [sys.executable, ENTRY, "review", "range", "v1..HEAD"],
             cwd=self.project,

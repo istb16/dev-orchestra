@@ -205,9 +205,9 @@ class TestEachRefusal(ClearanceCase):
     def test_a_record_inside_the_cwd_or_a_writable_root(self):
         self.record()
         inside = os.path.join(self.project, "home")
-        os.environ["DEV_ORCHESTRA2_HOME"] = inside
+        os.environ["DEV_ORCHESTRA_HOME"] = inside
         self.assert_refused(self.clearance(), "inside the working directory or a writable root")
-        os.environ["DEV_ORCHESTRA2_HOME"] = self.config_home
+        os.environ["DEV_ORCHESTRA_HOME"] = self.config_home
         elsewhere = os.path.join(self.tmp, "elsewhere")
         os.makedirs(elsewhere)
         self.assert_refused(

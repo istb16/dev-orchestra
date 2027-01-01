@@ -3,8 +3,8 @@
 What a CLI version does is a property of the machine it is installed on, not
 of a project, so the records live in the user's config directory and nowhere
 a branch under review can supply: ``.ai/`` is written per workflow, and
-``.dev-orchestra.yaml`` and ``DEV_ORCHESTRA2_CONFIG`` can come from the
-checkout. ``DEV_ORCHESTRA2_HOME`` can point into the checkout too, so a record
+``.dev-orchestra.yaml`` and ``DEV_ORCHESTRA_CONFIG`` can come from the
+checkout. ``DEV_ORCHESTRA_HOME`` can point into the checkout too, so a record
 whose real path lies inside the workspace is neither read nor written.
 
 Only ``scripts/smoke_live.py`` writes here. This module knows no CLI syntax.
@@ -179,7 +179,7 @@ _NATIVE_MAGIC = (
 #: True while the smoke harness probes a writing role. Per thread and per
 #: task, and never inherited by a child process: nothing outside this process
 #: can claim to be probing.
-_PROBING: contextvars.ContextVar[bool] = contextvars.ContextVar("dev_orchestra2_probing", default=False)
+_PROBING: contextvars.ContextVar[bool] = contextvars.ContextVar("dev_orchestra_probing", default=False)
 
 
 @contextlib.contextmanager

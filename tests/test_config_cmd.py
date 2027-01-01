@@ -508,7 +508,7 @@ class TestSet(ConfigCase):
         container = os.path.join(self.project, ".ai")
         with home_state.holding_live(self.store(), "design", "w", self.project, container):
             self.assertIn("a role run is live", self.refused(*change, "--note", NOTE))
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_DELEGATED": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_DELEGATED": "1"}):
             self.assertIn("launched role", self.refused(*change, "--note", NOTE))
         self.assertIn("not valid UTF-8", self.refused(*change, "--note", "Yes \udcff"))
         self.set_(*change)
@@ -523,7 +523,7 @@ class TestSet(ConfigCase):
 
     def test_set_is_recorded(self):
         self.write_file("global", instructions={"architect": "Use %s." % SECRET})
-        os.environ["DEV_ORCHESTRA2_SESSION"] = "s-1"
+        os.environ["DEV_ORCHESTRA_SESSION"] = "s-1"
         self.set_("instructions.architect", "Keep %s out." % SECRET)
         [entry] = self.log()
         self.assertNotIn(SECRET, json.dumps(entry))

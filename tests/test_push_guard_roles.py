@@ -572,8 +572,8 @@ class TestRunGuards(RoleCase):
         refused = MockProvider().run("prompt", base.MODE_IMPLEMENT, self.project)
         self.assert_refused(refused, "role implementer", "mock provider is never cleared")
         trace = os.path.join(self.tmp, "trace.jsonl")
-        os.environ["DEV_ORCHESTRA2_MOCK_TRACE"] = trace
-        self.addCleanup(os.environ.pop, "DEV_ORCHESTRA2_MOCK_TRACE", None)
+        os.environ["DEV_ORCHESTRA_MOCK_TRACE"] = trace
+        self.addCleanup(os.environ.pop, "DEV_ORCHESTRA_MOCK_TRACE", None)
         result = self.probing_run(MockProvider(), None, base.MODE_IMPLEMENT)
         self.assertTrue(result.ok, result.stderr)
         self.assertIn('"role": "implementer"', read_file(trace))

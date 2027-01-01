@@ -2,10 +2,9 @@
 
 Nothing else in the package knows a 1.x name: ``config`` refuses one as a key
 it does not know. ``dispatch`` calls :func:`before_load` before it loads the
-configuration, so what is loaded is already 2.0's. A project file is rewritten
-where it is and its original kept beside it (``config_paths.kept_name``). 1.x's
-global file is only read, and the converted one written to 2.0's place while
-none is there. What could not be taken over is said, and is written at the top
+configuration, so what is loaded is already 2.0's. The global file and a
+project's are each rewritten where they are, the original kept beside them
+(``config_paths.kept_name``). What could not be taken over is said, and is written at the top
 of the new file.
 
 Converting grants nothing: the result is read, checked and refused as any file is.
@@ -18,7 +17,6 @@ import copy
 import os
 import re
 import shutil
-import stat
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from . import atomic_file, config_paths, home_state, miniyaml
@@ -38,8 +36,6 @@ from .console import err, plain
 from .execution import DELEGATED_ENV
 from .roles import LAUNCHED
 
-#: 1.x's config directory, beside 2.0's. Its environment variables are not read.
-OLD_APP_DIR = "dev-orchestra"
 OLD_VERSION = 1
 
 #: How long a command waits for another one that converts, or for a ``config set``.
@@ -467,101 +463,89 @@ class _Refused(Exception):
 
 
 def _global_below() -> Below:
-    """The global file in force, and 1.x's own where that one may have come from it."""
-    path, source = config_paths.global_config_path(), old_global_path()
+    """The global file in force, and the 1.x original it was converted from, if it was."""
+    path = config_paths.global_config_path()
+    source = _kept(path)
     data = config_mod.read_layer_file(path, "global") if os.path.isfile(path) else {}
     old: Dict[str, Any] = {}
-    if data and not os.environ.get(config_paths.CONFIG_ENV) and os.path.isfile(source):
+    if data and os.path.isfile(source):
         with contextlib.suppress(config_mod.ConfigError):
             old = config_mod.read_config_file(source)
     return Below(data, old)
 
 
-def old_global_path() -> str:
-    """Where 1.x keeps its global file when nothing moves it."""
-    return os.path.join(config_paths.user_config_base(), OLD_APP_DIR, "config.yaml")
+def _kept(path: str) -> str:
+    """Where the original of the file at ``path`` is kept, beside it."""
+    return os.path.join(os.path.dirname(path), config_paths.kept_name(os.path.basename(path)))
+
+
+def _pending(path: Optional[str]) -> str:
+    """``path`` when the file there is 1.x's; "" otherwise.
+
+    One that cannot be read is the loader's to report.
+    """
+    try:
+        return path if path and os.path.isfile(path) and is_old(config_mod.read_config_file(path)) else ""
+    except config_mod.ConfigError:
+        return ""
 
 
 def _pending_global() -> str:
-    """1.x's global file when 2.0 has none and looks where it does by default; "" otherwise."""
-    if os.environ.get(config_paths.CONFIG_ENV) or os.path.lexists(config_paths.global_config_path()):
-        return ""
-    path = old_global_path()
-    return path if os.path.isfile(path) and os.path.getsize(path) else ""
+    return _pending(config_paths.global_config_path())
 
 
 def pending_project(start: str) -> str:
     """The project file in force at ``start`` when it is 1.x's; "" otherwise.
 
-    One that cannot be read is the loader's to report. Outside a repository
-    nothing is rewritten: the file found there is no project's.
+    Outside a repository nothing is rewritten: the file found there is no project's.
     """
-    path = config_paths.find_project_config(start) if config_paths.repository_root(start) else None
-    try:
-        return path if path and is_old(config_mod.read_config_file(path)) else ""
-    except config_mod.ConfigError:
-        return ""
+    return _pending(config_paths.find_project_config(start) if config_paths.repository_root(start) else None)
 
 
 def before_load(start: str) -> str:
     """Convert what a command run from ``start`` would load; why it must not go on, or "".
 
-    Only a project file ends the command, as it cannot be loaded as it is. A
-    global file that cannot be converted is said, and the command goes on
-    without one. A role's own process converts nothing, and nothing changes
-    while a guarded run is live in this repository or a scope stop is recorded.
+    A file that cannot be converted ends the command, as it cannot be loaded as
+    it is. A role's own process converts nothing, and nothing changes while a
+    guarded run is live in this repository or a scope stop is recorded.
     """
     if os.environ.get(DELEGATED_ENV):
         return ""
-    project, old_global = pending_project(start), _pending_global()
-    if not project and not old_global:
+    found = _pending_global() or pending_project(start)
+    if not found:
         return ""
     store = home_state.Store(home_state.home_dir(), "")
     if config_paths.repository_root(start):
         try:
             store = home_state.open_store(start)
         except home_state.HomeStateError as exc:
-            return _not_yet(project, str(exc)) if project else ""
+            return _not_yet(found, str(exc))
         if home_state.read_stop(store):
-            if project:
-                err(
-                    _not_yet(project, "a scope stop is recorded")
-                    + ". To clear the stop first, move the file away until then"
-                )
-            else:
-                err(_not_yet(old_global, "a scope stop is recorded"))
+            err(
+                _not_yet(found, "a scope stop is recorded")
+                + ". To clear the stop first, move the file away until then"
+            )
             return ""
         live = home_state.live_markers(store)
         if live:
-            why = "a run is live in this repository (%s, pid %s); it is converted once that ended" % (
-                live[0].get("stage"),
-                live[0].get("pid"),
+            return _not_yet(
+                found,
+                "a run is live in this repository (%s, pid %s); it is converted once that ended"
+                % (live[0].get("stage"), live[0].get("pid")),
             )
-            if project:
-                return _not_yet(project, why)
-            err(_not_yet(old_global, why))
-            return ""
     try:
         with ws.owned_lock(home_state.config_lock_path(store), timeout=_LOCK_SECONDS) as lock:
             if not lock.acquired:
-                return _not_yet(
-                    project or old_global, "another command is changing the configuration: try again"
-                )
+                return _not_yet(found, "another command is changing the configuration: try again")
             # Asked again: another command may have converted either before the lock was held.
-            old_global = _pending_global()
-            if old_global:
-                try:
-                    _convert_global(old_global)
-                except _Refused as exc:
-                    err(_not_yet(old_global, str(exc)))
-            project = pending_project(start)
-            if project:
-                try:
-                    _convert_project(project, str(config_paths.repository_root(start)))
-                except _Refused as exc:
-                    return _not_yet(project, str(exc))
-    except OSError as exc:
-        return _not_yet(project or old_global, str(exc))
+            # The global one first, which a project's is merged over.
+            for pending, scope in ((_pending_global, "global"), (lambda: pending_project(start), "project")):
+                path = pending()
+                if path:
+                    found = path
+                    _convert_file(path, scope, config_paths.repository_root(start))
+    except (_Refused, OSError) as exc:
+        return _not_yet(found, str(exc))
     return ""
 
 
@@ -569,35 +553,14 @@ def _not_yet(path: str, why: str) -> str:
     return _line("%s is a 1.x configuration file and was not converted: %s" % (path, why))
 
 
-def _convert_global(source: str) -> None:
-    target = config_paths.global_config_path()
-    try:
-        data = config_mod.read_config_file(source)
-        if not data:
-            return
-        converted = convert(data, "global")
-        # No more open than the original, which may be the user's alone, at any moment.
-        mode = stat.S_IMODE(os.stat(source).st_mode) & 0o666 | stat.S_IRUSR | stat.S_IWUSR
-        config_mod.write_config_text(target, _rendered(target, converted, "global"), mode=mode)
-    except (config_mod.ConfigError, OSError) as exc:
-        why = str(exc).removeprefix(source + ": ")
-        raise _Refused("%s. Going on without it" % why) from None
-    _say(
-        converted,
-        "1.x's global configuration was converted to 2.0's: %s" % config_mod.shown_location(target),
-        "the original is unchanged: %s" % config_mod.shown_location(source),
-        _comments(source),
-    )
-
-
-def _convert_project(path: str, root: str) -> None:
-    """Rewrite the project file at ``path``, its original kept beside it first."""
-    name = os.path.basename(path)
-    kept = os.path.join(os.path.dirname(path), config_paths.kept_name(name))
-    # A branch can commit a link, and the write would follow it.
-    if os.path.islink(path) or os.path.islink(kept):
-        raise _Refused("%s is a link: make it a file" % (path if os.path.islink(path) else kept))
-    if not ws.inside_root(os.path.realpath(path), os.path.realpath(root)):
+def _convert_file(path: str, scope: str, root: Optional[str]) -> None:
+    """Rewrite the ``scope`` file at ``path``, its original kept beside it first."""
+    kept = _kept(path)
+    # A branch can commit a link, and the write would follow it. The user's own global file may be one.
+    links = [name for name in ((kept,) if scope == "global" else (path, kept)) if os.path.islink(name)]
+    if links:
+        raise _Refused("%s is a link: make it a file" % links[0])
+    if scope == "project" and not ws.inside_root(os.path.realpath(path), os.path.realpath(str(root))):
         raise _Refused("a link takes it out of the repository")
     if not os.access(path, os.W_OK):
         raise _Refused("it is read-only")
@@ -606,13 +569,16 @@ def _convert_project(path: str, root: str) -> None:
     try:
         with open(path, "rb") as handle:
             original = handle.read()
-        converted = convert(config_mod.read_config_file(path), "project", _global_below())
-        text = _rendered(path, converted, "project")
+        converted = convert(
+            config_mod.read_config_file(path), scope, _global_below() if scope == "project" else None
+        )
+        text = _rendered(path, converted, scope)
         comments = _comments(path)
         before = atomic_file.current_bytes(kept)
         if before is not None and before != original:
             raise _Refused("its original goes to %s, which holds something else: move it away" % kept)
         if before is None:
+            # Made readable by the user alone; then no more open than the original.
             atomic_file.write(kept, original, durable=True, expected=None)
             made = True
             shutil.copymode(path, kept)
@@ -627,7 +593,7 @@ def _convert_project(path: str, root: str) -> None:
         raise exc if isinstance(exc, _Refused) else _Refused(str(exc)) from None
     _say(
         converted,
-        "the project file was converted from 1.x's to 2.0's: %s" % path,
+        "the %s file was converted from 1.x's to 2.0's: %s" % (scope, config_mod.shown_location(path)),
         "1.x cannot read it any more. The original is kept as %s; put it back in its place to use 1.x"
         % os.path.basename(kept),
         comments,

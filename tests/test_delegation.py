@@ -759,7 +759,7 @@ class TestBar(DelegateCase):
 
         # The setting is recorded at ``start``, so this needs a workflow of its own.
         own = ws.Workspace(self.project, workflow="skipped")
-        os.environ["DEV_ORCHESTRA2_WORKFLOW"] = own.workflow
+        os.environ["DEV_ORCHESTRA_WORKFLOW"] = own.workflow
         with mock.patch.object(type(self), "workspace", lambda _self: own):
             level("C")
             self.start()

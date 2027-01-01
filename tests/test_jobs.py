@@ -1210,14 +1210,14 @@ class TestDetachedRun(IsolatedCase):
         It ignores the prompt, so a worker that delegated an empty prompt would
         pass every other test here. These two ask the provider what it was
         handed: the mock fails a run whose prompt contains
-        `$DEV_ORCHESTRA2_MOCK_FAIL`, and traces the prompt's length.
+        `$DEV_ORCHESTRA_MOCK_FAIL`, and traces the prompt's length.
         """
-        os.environ["DEV_ORCHESTRA2_MOCK_FAIL"] = "needle"
+        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "needle"
         self.assertEqual(self._wait_for(self.start("a prompt with a needle in it"))["status"], "failed")
 
-        del os.environ["DEV_ORCHESTRA2_MOCK_FAIL"]
+        del os.environ["DEV_ORCHESTRA_MOCK_FAIL"]
         trace = os.path.join(self.tmp, "trace.jsonl")
-        self.set_env("DEV_ORCHESTRA2_MOCK_TRACE", trace)
+        self.set_env("DEV_ORCHESTRA_MOCK_TRACE", trace)
         prompt = "counted to the character"
         self.assertEqual(self._wait_for(self.start(prompt))["status"], "succeeded")
         runs = [json.loads(line) for line in ws.read_text(trace).splitlines()]
@@ -1251,7 +1251,7 @@ class TestDetachedRun(IsolatedCase):
     def test_the_worker_records_into_the_workflow_it_was_started_in(self):
         """The worker finds its workflow from its job file, not from the
         environment or the session."""
-        self.assertNotEqual(os.environ.get("DEV_ORCHESTRA2_WORKFLOW"), "named")
+        self.assertNotEqual(os.environ.get("DEV_ORCHESTRA_WORKFLOW"), "named")
         named = ws.Workspace(self.workspace.root, self.workspace.container, "named").ensure()
         job = self.start(workspace=named)
         self.assertEqual(self._wait_for(job, named)["status"], "succeeded")
@@ -1270,7 +1270,7 @@ class TestDetachedRun(IsolatedCase):
         self.assertEqual(workflow_mod.read_pointer(container), "elsewhere")
 
     def test_cancelling_a_running_worker_stops_it(self):
-        os.environ["DEV_ORCHESTRA2_MOCK_DELAY"] = "30"
+        os.environ["DEV_ORCHESTRA_MOCK_DELAY"] = "30"
         job = self.start()
         deadline = time.monotonic() + 30
         while "claimed_at" not in present(jobs_mod.read_job(self.workspace, job["id"])):
