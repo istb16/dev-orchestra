@@ -384,6 +384,93 @@ def ancestors(units: Sequence[Unit]) -> Dict[str, Set[str]]:
     return found
 
 
+def _name_problems(units: Sequence[Unit], plan_text: Optional[str]) -> List[str]:
+    """Names listed twice, dependencies that name no other unit, and units with no section of the plan."""
+    problems: List[str] = []
+    seen: Set[str] = set()
+    for unit in units:
+        if unit.name in seen:
+            problems.append("duplicate unit name %r" % unit.name)
+        seen.add(unit.name)
+    for unit in units:
+        for dep in unit.depends_on:
+            if dep not in seen:
+                problems.append("%s: depends on unknown unit %r" % (unit.name, dep))
+            elif dep == unit.name:
+                problems.append("%s: depends on itself" % unit.name)
+        if plan_text is not None and not section(plan_text, unit.name):
+            problems.append("%s: the plan has no ### Unit: %s section" % (unit.name, unit.name))
+    return problems
+
+
+#: The repository's files each entry of a unit's ``files`` names, by (unit name, entry).
+_Named = Dict["tuple[str, str]", Set[str]]
+
+
+def _overlap_problems(units: Sequence[Unit], above: Dict[str, Set[str]], named: _Named) -> List[str]:
+    """Units that may run at the same time and list a file in common."""
+    problems: List[str] = []
+    for index, first in enumerate(units):
+        for second in units[index + 1 :]:
+            if first.name in above[second.name] or second.name in above[first.name]:
+                continue
+            for a in first.files:
+                known = named.get((first.name, a), set())
+                clash = [
+                    b for b in second.files if overlaps(a, b) or known & named.get((second.name, b), set())
+                ]
+                if clash:
+                    problems.append(
+                        "%s and %s may run in parallel but both list %s%s"
+                        % (first.name, second.name, a, "" if clash == [a] else " (%s)" % ", ".join(clash))
+                    )
+    return problems
+
+
+def _integration_problems(units: Sequence[Unit], above: Dict[str, Set[str]]) -> List[str]:
+    """More than one integration unit, or one that does not come last."""
+    integration = [unit for unit in units if unit.kind == INTEGRATION]
+    if len(integration) > 1:
+        return ["more than one integration unit: %s" % ", ".join(unit.name for unit in integration)]
+    if not integration:
+        return []
+    last = integration[0]
+    missing = [unit.name for unit in units if unit.name != last.name and unit.name not in above[last.name]]
+    if not missing:
+        return []
+    return [
+        "%s: an integration unit must depend on every other unit, and does not on %s"
+        % (last.name, ", ".join(missing))
+    ]
+
+
+def _hub_problems(units: Sequence[Unit], hub_paths: Sequence[str], named: _Named) -> List[str]:
+    """Hub files listed by a unit that is not the integration unit."""
+    problems: List[str] = []
+    for unit in units:
+        if unit.kind == INTEGRATION:
+            continue
+        for path in unit.files:
+            hubs = [hub for hub in hub_paths if overlaps(path, hub)]
+            if hubs:
+                problems.append(
+                    "%s: %s is a hub file (implementation.hub_paths: %s); "
+                    "only the integration unit may list it" % (unit.name, path, ", ".join(hubs))
+                )
+                continue
+            held = sorted(
+                found
+                for found in named.get((unit.name, path), set())
+                if any(overlaps(found, hub) for hub in hub_paths)
+            )
+            if held:
+                problems.append(
+                    "%s: %s holds hub file %s (implementation.hub_paths); "
+                    "only the integration unit may list it" % (unit.name, path, ", ".join(held))
+                )
+    return problems
+
+
 def validate(
     units: Sequence[Unit],
     hub_paths: Sequence[str],
@@ -398,84 +485,19 @@ def validate(
     overlap, and so does an entry naming a hub file. The text rules still
     apply, for files that do not exist yet.
     """
-    problems: List[str] = []
-    names = [unit.name for unit in units]
-    seen: Set[str] = set()
-    for name in names:
-        if name in seen:
-            problems.append("duplicate unit name %r" % name)
-        seen.add(name)
-    for unit in units:
-        for dep in unit.depends_on:
-            if dep not in seen:
-                problems.append("%s: depends on unknown unit %r" % (unit.name, dep))
-            elif dep == unit.name:
-                problems.append("%s: depends on itself" % unit.name)
-        if plan_text is not None and not section(plan_text, unit.name):
-            problems.append("%s: the plan has no ### Unit: %s section" % (unit.name, unit.name))
+    problems = _name_problems(units, plan_text)
     if problems:
         return problems
     cycle = _cycle(units)
     if cycle:
         return ["dependency cycle: %s" % " -> ".join(cycle)]
-
-    named: Dict["tuple[str, str]", Set[str]] = {}
+    named: _Named = {}
     if known_files is not None:
         named = {(unit.name, path): named_files(path, known_files) for unit in units for path in unit.files}
-
-    def clashes(first: Unit, a: str, second: Unit, b: str) -> bool:
-        if overlaps(a, b):
-            return True
-        return bool(named) and bool(named[(first.name, a)] & named[(second.name, b)])
-
     above = ancestors(units)
-    for index, first in enumerate(units):
-        for second in units[index + 1 :]:
-            if first.name in above[second.name] or second.name in above[first.name]:
-                continue
-            for a in first.files:
-                clash = [b for b in second.files if clashes(first, a, second, b)]
-                if clash:
-                    problems.append(
-                        "%s and %s may run in parallel but both list %s%s"
-                        % (first.name, second.name, a, "" if clash == [a] else " (%s)" % ", ".join(clash))
-                    )
-
-    integration = [unit for unit in units if unit.kind == INTEGRATION]
-    if len(integration) > 1:
-        problems.append("more than one integration unit: %s" % ", ".join(unit.name for unit in integration))
-    elif integration:
-        last = integration[0]
-        missing = [name for name in names if name != last.name and name not in above[last.name]]
-        if missing:
-            problems.append(
-                "%s: an integration unit must depend on every other unit, and does not on %s"
-                % (last.name, ", ".join(missing))
-            )
-
-    if len(units) >= 2:
-        for unit in units:
-            if unit.kind == INTEGRATION:
-                continue
-            for path in unit.files:
-                hubs = [hub for hub in hub_paths if overlaps(path, hub)]
-                if hubs:
-                    problems.append(
-                        "%s: %s is a hub file (implementation.hub_paths: %s); "
-                        "only the integration unit may list it" % (unit.name, path, ", ".join(hubs))
-                    )
-                    continue
-                held = sorted(
-                    found
-                    for found in named.get((unit.name, path), set())
-                    if any(overlaps(found, hub) for hub in hub_paths)
-                )
-                if held:
-                    problems.append(
-                        "%s: %s holds hub file %s (implementation.hub_paths); "
-                        "only the integration unit may list it" % (unit.name, path, ", ".join(held))
-                    )
-    return problems
+    problems = _overlap_problems(units, above, named) + _integration_problems(units, above)
+    # A unit alone has no other to share a hub file with.
+    return problems + (_hub_problems(units, hub_paths, named) if len(units) >= 2 else [])
 
 
 def warnings(units: Sequence[Unit], plan_text: str) -> List[str]:
