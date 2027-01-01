@@ -402,8 +402,7 @@ class Ledger:
 
         An id rather than the start time: ``utcnow`` has second granularity,
         so resetting within a second of the last reset produced the same
-        string and the reset silently did nothing. A ledger written before
-        this field existed falls back to the timestamp, which is what it has.
+        string and the reset silently did nothing.
 
         Settled on disk here when it has not been already. ``load`` mints a
         fresh ledger for a workflow that has not started, or one that has gone
@@ -417,7 +416,7 @@ class Ledger:
             ledger = self.load()
             if _epoch(ledger) != _epoch(stored):
                 self._write(ledger)
-            return _epoch(ledger) or str(ledger.get("started_at") or "")
+            return _epoch(ledger)
 
     def _fresh(self, previous: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Fresh budgets, carrying ``previous``'s token account across.
@@ -757,11 +756,6 @@ class Ledger:
           not go through ``_fresh``. There is no such writer today; the stamp
           is here so that adding one cannot quietly reintroduce the first case.
 
-        An entry written before the stamp existed is read as belonging to the
-        current epoch: it is in *this* ledger, and every reset path goes through
-        ``_fresh``, which drops in-flight entries -- so its presence is itself
-        the evidence that no reset has happened since it was written.
-
         The event always says what was charged, including when that is zero and
         why, so a run that happened but could not be billed leaves a record of
         both facts rather than looking free.
@@ -780,7 +774,7 @@ class Ledger:
             suspended = _seconds(suspended_seconds)
             if entry is None:
                 skipped = "no in-flight entry for this token"
-            elif entry.get("epoch", current) != current:
+            elif entry.get("epoch") != current:
                 skipped = "entry began in epoch %s; the ledger is epoch %s" % (
                     entry.get("epoch"),
                     current,

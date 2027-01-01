@@ -224,17 +224,6 @@ class TestRuntimeBudget(LedgerCase):
         token = book.begin("implementer")
         self.assertEqual(book.in_flight()[token]["epoch"], ledger_mod._epoch(book.load()))
 
-    def test_an_entry_from_before_the_stamp_existed_still_charges(self):
-        """Its presence in *this* ledger is the proof no reset has happened."""
-        book = self.book()
-        token = book.begin("implementer")
-        ledger = book.load()
-        del ledger["in_flight"][token]["epoch"]
-        book._write(ledger)
-        book.end(token, "ok", charged_seconds=50)
-        self.assertEqual(book.runtime_used(), 50)
-        self.assertNotIn("charge_skipped", self.workspace.read_state()["events"][-1])
-
     def test_an_entry_stamped_with_another_epoch_charges_nothing(self):
         book = self.book()
         token = book.begin("implementer")
@@ -467,45 +456,6 @@ class TestInFlightHeartbeat(LedgerCase):
         ws.write_json(self.workspace.state_path, {"version": 1, "runs": []})
         book = self.book()
         self.assertEqual(book.remaining("test"), ledger_mod.DEFAULT_BUDGETS["test"])
-
-    def test_a_ledger_with_neither_key_is_identified_by_its_start_time(self):
-        started = "2026-09-16T00:00:00+00:00"
-        ws.write_json(
-            self.workspace.state_path,
-            {
-                "version": 1,
-                "runs": [],
-                "ledger": {
-                    "started_at": started,
-                    "last_activity_monotonic": time.time(),
-                    "attempts": {"test": 1},
-                },
-            },
-        )
-        book = self.book()
-        self.assertEqual(book.workflow_id(), started)
-        self.assertEqual(book.load()["attempts"], {"test": 1})
-
-    def test_a_ledger_with_only_the_old_workflow_key_is_identified_by_its_start_time(self):
-        """The ``workflow`` key from before 0.4.2 is no longer renamed ``epoch``."""
-        started = "2026-09-16T00:00:00+00:00"
-        ws.write_json(
-            self.workspace.state_path,
-            {
-                "version": 1,
-                "runs": [],
-                "ledger": {
-                    "workflow": "old",
-                    "started_at": started,
-                    "last_activity_monotonic": time.time(),
-                    "attempts": {"test": 1},
-                },
-            },
-        )
-        book = self.book()
-        self.assertEqual(book.workflow_id(), started)
-        self.assertNotEqual(book.workflow_id(), "old")
-        self.assertEqual(book.load()["attempts"], {"test": 1})
 
 
 class TestTokenReportOf(LedgerCase):
