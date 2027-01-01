@@ -141,9 +141,6 @@ GATE_RECORDS = (
     stop_kinds.RECHECK,
 )
 
-#: The writing stages whose ``ok`` event gives ``test`` something to test.
-TESTED_WRITERS = ("implementer", "review_fixer")
-
 #: Findings that block a design approval, a new revision, or a fix.
 UNSETTLED = ("needs-triage", "needs-investigation")
 
@@ -255,9 +252,7 @@ REWRITES: Mapping[str, str] = {
 def recorded_tests(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Every ``test`` and ``re-test`` event of ``state``, in order."""
     return [
-        e
-        for e in state.get("events") or []
-        if isinstance(e, dict) and e.get("stage") in review_tests.TEST_STAGES
+        e for e in state.get("events") or [] if isinstance(e, dict) and e.get("stage") in pipeline.TEST_STAGES
     ]
 
 
@@ -1042,9 +1037,13 @@ def _triage_design(workspace: ws.Workspace, args: Mapping[str, Any]) -> Optional
 
 
 def last_writer(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The latest ``ok`` event of a writing stage (:data:`TESTED_WRITERS`), or None."""
+    """The latest ``ok`` event of a writing stage (:data:`pipeline.WRITING_EVENTS`), or None."""
     for event in reversed(state.get("events") or []):
-        if isinstance(event, dict) and event.get("stage") in TESTED_WRITERS and event.get("status") == "ok":
+        if (
+            isinstance(event, dict)
+            and event.get("stage") in pipeline.WRITING_EVENTS
+            and event.get("status") == "ok"
+        ):
             return event
     return None
 

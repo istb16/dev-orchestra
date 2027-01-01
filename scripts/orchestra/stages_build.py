@@ -322,7 +322,7 @@ def test(ctx: Context, detach: bool = False) -> int:
     guard = ctx.loaded.tests_settings().guard
     env = push_guard.guard_env(os.environ) if guard else dict(os.environ)
     writer = stage_gate.last_writer(workspace.read_state()) or {}
-    event_stage = review_tests.TEST_STAGES[1 if writer.get("stage") == "review_fixer" else 0]
+    event_stage = pipeline.TEST_STAGES[1 if writer.get("stage") == pipeline.FIX_EVENT else 0]
     log = test_log_path(workspace)
 
     def run_all() -> List[execution.ExecOutcome]:

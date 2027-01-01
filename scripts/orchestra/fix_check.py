@@ -337,7 +337,7 @@ def tree_matches(workspace: ws.Workspace) -> Optional[bool]:
     if not checked:
         return None
     for event in events[index + 1 :]:
-        if event.get("stage") in review_tests.TEST_STAGES:
+        if event.get("stage") in pipeline.TEST_STAGES:
             tested = str(event.get("tree") or "")
             return review_tests.same_tree(workspace, checked, tested) if tested else None
     return None

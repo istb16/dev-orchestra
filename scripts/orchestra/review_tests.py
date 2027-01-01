@@ -19,11 +19,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import review_snapshot
+from . import pipeline, review_snapshot
 from . import workspace as ws
-
-#: The stages ``state record`` treats as a test result.
-TEST_STAGES = ("test", "re-test")
 
 
 def tree_detail(root: str) -> Dict[str, Any]:
@@ -37,7 +34,9 @@ def test_events(workspace: ws.Workspace) -> List[Dict[str, Any]]:
     events = workspace.read_state().get("events") or []
     if not isinstance(events, list):
         return []
-    return [event for event in events if isinstance(event, dict) and event.get("stage") in TEST_STAGES]
+    return [
+        event for event in events if isinstance(event, dict) and event.get("stage") in pipeline.TEST_STAGES
+    ]
 
 
 _test_events = test_events

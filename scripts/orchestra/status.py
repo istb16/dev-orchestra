@@ -110,7 +110,7 @@ def kept_fix_worktrees(state: Dict[str, Any]) -> List[Dict[str, str]]:
     found: List[Dict[str, str]] = []
     seen = set()
     for event in state.get("events") or []:
-        if not isinstance(event, dict) or event.get("stage") != "review_fixer":
+        if not isinstance(event, dict) or event.get("stage") != pipeline.FIX_EVENT:
             continue
         path = event.get("worktree_kept")
         if not isinstance(path, str) or not path or path in seen or not os.path.isdir(path):

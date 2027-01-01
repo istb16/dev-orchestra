@@ -91,6 +91,15 @@ CAST_EVENTS: Mapping[str, str] = MappingProxyType(
     {s.cast: s.event for s in TABLE if s.cast is not None and s.event is not None}
 )
 
+#: The run-log stage of the fixer's runs.
+FIX_EVENT = CAST_EVENTS["fix"]
+
+#: The run-log stages of the writing runs, whose events name what each changed.
+WRITING_EVENTS: Tuple[str, ...] = (CAST_EVENTS["implement"], FIX_EVENT)
+
+#: The run-log stages of a test result: ``re-test`` after a fix.
+TEST_STAGES: Tuple[str, ...] = ("test", "re-test")
+
 #: The run-log stage of a casting judge's run (``cast_judge``), which sits in no cast stage: it is made
 #: inside ``design``, and is the key of its budget and its live marker too.
 JUDGE_EVENT = "cast_judge"

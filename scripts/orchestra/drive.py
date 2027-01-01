@@ -192,12 +192,6 @@ FOREGROUND_SECONDS = 600.0
 #: after it (the job is marked finished first).
 NEXT_WAIT_SECONDS = 30.0
 
-#: The events whose ``changed`` field names what a writing run changed.
-WRITING_EVENTS: Tuple[str, ...] = ("implementer", "review_fixer")
-
-#: The test events (``review_tests.TEST_STAGES``).
-TEST_EVENTS: Tuple[str, ...] = ("test", "re-test")
-
 LOCK = "lock.json"
 HEARTBEAT = "heartbeat.json"
 STATUS = "status.json"
@@ -265,17 +259,17 @@ def changed_since_test(state: Mapping[str, Any]) -> List[str]:
     """The paths the writing runs changed after the last test event, or since ``start`` when there is none.
 
     The union of the ``changed`` fields of every writing event
-    (:data:`WRITING_EVENTS`) after the last ``test`` or ``re-test`` event.
+    (:data:`pipeline.WRITING_EVENTS`) after the last ``test`` or ``re-test`` event.
     """
     events = state.get("events")
     found: List[str] = []
     for event in events if isinstance(events, list) else []:
         if not isinstance(event, dict):
             continue
-        if event.get("stage") in TEST_EVENTS:
+        if event.get("stage") in pipeline.TEST_STAGES:
             found = []
             continue
-        if event.get("stage") not in WRITING_EVENTS:
+        if event.get("stage") not in pipeline.WRITING_EVENTS:
             continue
         changed = event.get("changed")
         for path in changed if isinstance(changed, list) else []:
