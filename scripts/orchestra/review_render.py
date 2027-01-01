@@ -16,12 +16,10 @@ def _reviewer_lines(counts: Dict[str, Any]) -> List[str]:
     this snapshot is the report describing two snapshots at once -- on a
     snapshot not every entry ran against, the table's tally is not its own. When
     the totals match, so do the sets: the scoped entries are a subset of the
-    table, so one line says both. A report from before the scoped counts has
-    only the one tally, and gets the line it always had.
+    table, so one line says both.
     """
     lines = ["- Reviewers: %s" % _tally(counts, "")]
-    scoped = counts.get("snapshot_reviewers_total")
-    if scoped is not None and scoped != counts.get("reviewers_total"):
+    if counts.get("snapshot_reviewers_total") != counts.get("reviewers_total"):
         lines.append("- Reviewers of this snapshot: %s" % _tally(counts, "snapshot_"))
     return lines
 
@@ -88,14 +86,12 @@ def _summary_lines(data: Dict[str, Any]) -> List[str]:
         "- Snapshot: %s" % str(data.get("snapshot", {}).get("sha256", ""))[:12],
     ]
     lines += _reviewer_lines(counts)
-    # Left out rather than reported as "none": a report written before this
-    # version recorded no coverage at all, and a line saying so would claim it
-    # had been measured and found empty.
+    # Left out rather than reported as "none", which would claim it had been
+    # measured and found empty.
     coverage = data.get("coverage")
     if isinstance(coverage, dict):
         lines.append(coverage_headline(coverage, counts))
-    # Only when recorded, for the reason coverage is: a report from before the
-    # setting, or with it off, measured nothing about context.
+    # Only when recorded: a round with the setting off measured nothing about context.
     surrounding = data.get("surrounding")
     if isinstance(surrounding, dict):
         lines.append(_surrounding_line(surrounding))
@@ -103,8 +99,6 @@ def _summary_lines(data: Dict[str, Any]) -> List[str]:
         "- Findings: %s (%s duplicate report(s) merged)"
         % (counts.get("findings_total"), counts.get("duplicates_merged"))
     )
-    # Only when there are some: a report from before the category, or a round
-    # without one, has nothing to say about it.
     pre_existing = data.get("pre_existing") or []
     if pre_existing:
         lines.append("- Pre-existing (not triaged): %d" % len(pre_existing))

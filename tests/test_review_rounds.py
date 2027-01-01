@@ -557,7 +557,7 @@ class TestCoverageInTheConsolidatedReport(IsolatedCase):
         self.assertIn("change unverified since round 1", text)
         self.assertIn("a round that inlines the whole change clears it", text)
 
-    def test_a_report_from_before_this_version_gets_no_coverage_line(self):
+    def test_a_report_with_no_coverage_gets_no_coverage_line(self):
         """Saying `round none` would claim it had been measured."""
         self.assertNotIn("Coverage:", review_mod.render_consolidation({"counts": {}, "reviewers": []}))
 

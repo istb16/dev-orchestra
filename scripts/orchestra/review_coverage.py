@@ -8,14 +8,8 @@ from . import workspace as ws
 
 
 def snapshot_reviewers(counts: Dict[str, Any], column: str) -> int:
-    """One reviewer column, counted over this snapshot's entries.
-
-    Falls back to the table's column for a report written before the scoped
-    counts existed: it is the better of the two answers available there, and
-    the alternative is reading every such report as a round nobody ran.
-    """
-    scoped = counts.get("snapshot_reviewers_%s" % column)
-    return int((counts.get("reviewers_%s" % column) if scoped is None else scoped) or 0)
+    """One reviewer column, counted over this snapshot's entries."""
+    return int(counts.get("snapshot_reviewers_%s" % column) or 0)
 
 
 def coverage_state(coverage: Dict[str, Any], counts: Dict[str, Any]) -> str:
