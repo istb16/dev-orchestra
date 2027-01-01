@@ -1364,14 +1364,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     round_id, unreviewed = bound.round_id, bound.unreviewed
     open_findings = [str(f.get("id")) for f in approval_mod.open_findings(data)]
 
-    def pin(entry: Dict[str, Any]) -> None:
-        try:
-            home_state.record_gate(store, workspace.workflow, approval_mod.STAGE, entry)
-        except OSError as exc:
-            raise home_state.HomeStateError(str(exc)) from exc
-
-    def pin_holds(entry: Any) -> bool:
-        return not home_state.gate_problem(store, workspace.workflow, approval_mod.STAGE, entry)
+    pin, pin_holds = home_state.gate_pin(store, workspace.workflow, approval_mod.STAGE)
 
     recheck = _recheck_over_approval(ctx)
     of_plan = approval_mod.findings_of_current_plan(workspace, plan_text)
@@ -1775,14 +1768,7 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
     def still_so(held: Dict[str, Any]) -> None:
         _still_as_judged(ctx, digests, held)
 
-    def pin(entry: Dict[str, Any]) -> None:
-        try:
-            home_state.record_gate(store, workspace.workflow, approval_mod.STAGE, entry)
-        except OSError as exc:
-            raise home_state.HomeStateError(str(exc)) from exc
-
-    def pin_holds(entry: Any) -> bool:
-        return not home_state.gate_problem(store, workspace.workflow, approval_mod.STAGE, entry)
+    pin, pin_holds = home_state.gate_pin(store, workspace.workflow, approval_mod.STAGE)
 
     open_findings = [str(f.get("id")) for f in approval_mod.open_findings(report)]
     approved, marks = plan_checks(ctx, judged.plan)

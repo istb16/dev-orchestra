@@ -465,6 +465,26 @@ def gate_problem(store: Store, workflow: str, name: str, value: Any) -> str:
     return ""
 
 
+def gate_pin(
+    store: Store, workflow: str, name: str
+) -> Tuple[Callable[[Dict[str, Any]], None], Callable[[Any], bool]]:
+    """The ``pin`` and ``pin_holds`` a record's writer takes for the gate record ``name``.
+
+    ``pin`` raises :class:`HomeStateError` when the home cannot be written.
+    """
+
+    def pin(entry: Dict[str, Any]) -> None:
+        try:
+            record_gate(store, workflow, name, entry)
+        except OSError as exc:
+            raise HomeStateError(str(exc)) from exc
+
+    def pin_holds(entry: Any) -> bool:
+        return not gate_problem(store, workflow, name, entry)
+
+    return pin, pin_holds
+
+
 # --------------------------------------------------------------------------- settings
 
 

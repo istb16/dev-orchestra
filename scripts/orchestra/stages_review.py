@@ -705,11 +705,7 @@ def accept(
     if unstored:
         err("warning: the review gaps could not be stored, so status will not show them: %s" % unstored)
 
-    def pin(entry: Dict[str, Any]) -> None:
-        try:
-            home_state.record_gate(store, workspace.workflow, acceptance_mod.STAGE, entry)
-        except OSError as exc:
-            raise home_state.HomeStateError(str(exc)) from exc
+    pin, _ = home_state.gate_pin(store, workspace.workflow, acceptance_mod.STAGE)
 
     try:
         entry, previous = acceptance_mod.record(
