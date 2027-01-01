@@ -142,7 +142,7 @@ def create_snapshot(
         # The names as they are on disk, as the diff names them: ``meta``
         # records them escaped.
         reviewed = _reviewed_files(tracked)
-        _freeze_surrounding(workspace, root, frozen_tree, diff, reviewed, previous_tree, meta)
+        _freeze_surrounding(workspace, root, frozen_tree, diff, reviewed, meta)
     elif os.path.isfile(workspace.surrounding_path):
         # A snapshot taken with the setting off has no context, and an older
         # file left beside it would describe a diff that is no longer there.
@@ -284,10 +284,10 @@ def create_range_snapshot(
     # No ``tree``: a range has one round, and nothing narrows from it.
     meta = _snapshot_meta(diff, strategy, base, head, base, "", "", "", tracked, withheld, [], patterns)
     reviewed = _reviewed_files(tracked)
-    # ``base`` is passed as the tree diffed from: both sides are objects.
     if context_mod.surrounding_mode(surrounding) == "enclosing":
-        _freeze_surrounding(workspace, root, head_tree, diff, reviewed, base, meta)
+        _freeze_surrounding(workspace, root, head_tree, diff, reviewed, meta)
     if scope is not None:
+        # ``base`` stands as the tree diffed from: both sides are objects.
         _freeze_scope(workspace, root, head_tree, diff, reviewed, base, meta, scope)
     ws.write_json(workspace.snapshot_meta_path, meta)
     return meta
@@ -597,7 +597,6 @@ def _freeze_surrounding(
     frozen_tree: str,
     diff: str,
     reviewed: List[str],
-    previous_tree: str,
     meta: Dict[str, Any],
 ) -> None:
     """Freeze the symbol around every hunk of ``reviewed``, read from ``frozen_tree``.
@@ -936,17 +935,13 @@ def same_base(root: str, meta: Dict[str, Any], wanted: Optional[str]) -> bool:
     taken against (``base_commit``, or ``head`` for one taken without a base),
     not by the name: ``HEAD`` after a commit, or ``main`` after a pull, is
     another base under the same name, and a sha is the same base as a name
-    for it. A snapshot recorded before ``base_commit`` was kept is compared
-    by name, with no base read as ``HEAD``. Otherwise a name git cannot
-    resolve is never the same base.
+    for it. A name git cannot resolve is never the same base.
     """
     taken = meta.get("base") or None
     if not wanted:
         return taken is None
     recorded = str((meta.get("base_commit") if taken else meta.get("head")) or "")
-    if not recorded:
-        return (taken or "HEAD") == wanted
-    return commit_of(root, wanted) == recorded
+    return bool(recorded) and commit_of(root, wanted) == recorded
 
 
 def _mark_unread_untracked(
