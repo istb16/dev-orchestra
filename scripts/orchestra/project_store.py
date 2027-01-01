@@ -755,7 +755,7 @@ def costs_of(state: Any) -> Dict[str, Any]:
     events = state.get("events")
     kept = []
     for event in events if isinstance(events, list) else []:
-        if not isinstance(event, dict) or event.get("stage") not in pipeline.CAST_EVENTS.values():
+        if not isinstance(event, dict) or event.get("stage") not in pipeline.RUN_EVENTS:
             continue
         found = {**{name: event.get(name) for name in _EVENT_FIELDS}, "usage": _priced(event)["usage"]}
         reviewers = event.get("reviewers")
