@@ -1,6 +1,6 @@
 """The reviewer scorecard: ``scorecard``.
 
-Matching events to rounds, counting a finding once, found alone, the figures, and the model slots.
+Matching events to rounds, counting a finding once, found alone, the figures, and the models.
 """
 
 from __future__ import annotations
@@ -8,21 +8,18 @@ from __future__ import annotations
 import unittest
 from typing import Any, Dict, List, Optional
 
-from orchestra import optimization as opt
 from orchestra import scorecard as opt_report
-from orchestra import scorecard_render as optimization_render
+from orchestra import scorecard_render
 
 # --------------------------------------------------------------------------- scorecard
 
 SHA = "a" * 64
 
 
-def scored_run(reviewer_id, status="ok", billed=100, cost=None, snapshot=SHA[:12], slot=None, model=None):
+def scored_run(reviewer_id, status="ok", billed=100, cost=None, snapshot=SHA[:12], model=None):
     """A reviewer entry as a review event records it."""
     usage = {"billed_tokens": billed, "cost_usd": cost, "measured": bool(billed)}
     run = {"id": reviewer_id, "status": status, "snapshot": snapshot, "usage": usage}
-    if slot:
-        run["model_slot"] = slot
     if model:
         run["model"] = model
     return run
@@ -53,6 +50,15 @@ def scored_round(findings=(), sha=SHA, round_id="r1", iteration=1, live=True, at
         "findings": list(findings),
         "live": live,
     }
+
+
+def scored_rounds(*findings):
+    """One report per round, ``r1`` onwards, the last one live."""
+    last = len(findings)
+    return [
+        scored_round(list(found), round_id="r%d" % number, live=number == last)
+        for number, found in enumerate(findings, 1)
+    ]
 
 
 def scorecard(events, rounds, stage="code"):
@@ -362,216 +368,114 @@ class TestScorecardFigures(unittest.TestCase):
         self.assertEqual(card["total"]["rounds_recorded"], card["code"]["rounds_recorded"])
 
 
-HIGH = opt.HIGH_RISK_SLOT
 SCORE_ROW = "  %-22s %s"
 
 
-def slot_rounds(*findings):
-    """One report per round, ``r1`` onwards, the last one live."""
-    last = len(findings)
-    return [
-        scored_round(list(found), round_id="r%d" % number, live=number == last)
-        for number, found in enumerate(findings, 1)
-    ]
+class TestScorecardModels(unittest.TestCase):
+    """A seat's figures are split by the model each run ran on."""
 
-
-class TestScorecardModelSlots(unittest.TestCase):
-    """A seat's usual and high-risk model are scored apart, so a cheap model on
-    ordinary rounds can be read against an expensive one on risky ones."""
-
-    def two_slots(self):
+    def two_models(self):
         events = [
             scored_event([scored_run("a", billed=100, cost=0.5, model="sonnet")], round_id="r1"),
-            scored_event([scored_run("a", billed=300, cost=1.5, slot=HIGH, model="opus")], round_id="r2"),
+            scored_event([scored_run("a", billed=300, cost=1.5, model="opus")], round_id="r2"),
         ]
-        rounds = slot_rounds(
+        rounds = scored_rounds(
             [scored_finding("F1", "k1", ["a"], "accepted")],
             [scored_finding("F1", "k1", ["a"], "accepted"), scored_finding("F2", "k2", ["a"], "rejected")],
         )
         return scorecard(events, rounds)["code"]
 
-    def test_runs_are_summed_per_slot_and_add_up_to_the_reviewer(self):
-        group = self.two_slots()["reviewers"]["a"]
-        usual, high = group["models"]["usual"], group["models"]["high-risk"]
-        self.assertEqual(list(group["models"]), ["usual", "high-risk"])
-        for field in ("runs", "measured_runs", "priced_runs", "billed_tokens", "reported", "accepted"):
-            self.assertEqual(usual[field] + high[field], group[field], field)
-        self.assertAlmostEqual(usual["cost_usd"] + high["cost_usd"], group["cost_usd"])
-        self.assertEqual(usual["alone"] + high["alone"], group["alone"])
-        self.assertEqual((usual["billed_tokens"], high["billed_tokens"]), (100, 300))
+    def rows(self, card):
+        return scorecard_render._scorecard_rows({"code": card})
 
-    def test_old_records_without_a_slot_count_as_usual(self):
+    def test_the_models_add_up_to_the_reviewer(self):
+        group = self.two_models()["reviewers"]["a"]
+        opus, sonnet = group["per_model"]["opus"], group["per_model"]["sonnet"]
+        for field in (
+            "runs",
+            "measured_runs",
+            "priced_runs",
+            "billed_tokens",
+            "reported",
+            "accepted",
+            "alone",
+        ):
+            self.assertEqual(opus[field] + sonnet[field], group[field], field)
+        self.assertAlmostEqual(opus["cost_usd"] + sonnet["cost_usd"], group["cost_usd"])
+
+    def test_one_model_has_the_reviewer_s_figures(self):
         events = [scored_event([scored_run("a", billed=100, cost=0.5)])]
-        group = scorecard(events, [scored_round([scored_finding("F1", "k1", ["a"], "accepted")])])["code"]
-        group = group["reviewers"]["a"]
-        self.assertEqual(list(group["models"]), ["usual"])
-        usual = group["models"]["usual"]
-        for field, value in group.items():
-            if field != "models":
-                self.assertEqual(usual[field], value, field)
-        self.assertEqual(usual["by_model"], {"?": 1})
-
-    def test_a_finding_is_attributed_to_the_slot_of_the_run_that_first_reported_it(self):
-        models = self.two_slots()["reviewers"]["a"]["models"]
-        self.assertEqual((models["usual"]["reported"], models["usual"]["accepted"]), (1, 1))
-        self.assertEqual((models["high-risk"]["reported"], models["high-risk"]["rejected"]), (1, 1))
-
-    def test_a_seat_that_ran_on_both_slots_across_rounds(self):
-        events = [
-            scored_event([scored_run("a", billed=100, cost=0.5)], round_id="r1"),
-            scored_event([scored_run("a", billed=300, cost=1.5, slot=HIGH)], round_id="r2"),
-            scored_event([scored_run("a", billed=100, cost=0.5)], round_id="r3"),
-        ]
-        first = [scored_finding("F%d" % n, "u%d" % n, ["a"], "accepted") for n in range(10)]
-        risky = [scored_finding("F%d" % n, "h%d" % n, ["a"], "accepted") for n in range(3)]
-        risky.append(scored_finding("F3", "h3", ["a"], "rejected"))
-        rounds = slot_rounds(first, risky, [scored_finding("F1", "u10", ["a"], "accepted")])
+        rounds = [scored_round([scored_finding("F1", "k1", ["a"], "accepted")])]
         group = scorecard(events, rounds)["code"]["reviewers"]["a"]
-        usual, high = group["models"]["usual"], group["models"]["high-risk"]
-        self.assertEqual((usual["runs"], usual["billed_tokens"], usual["cost_usd"]), (2, 200, 1.0))
-        self.assertEqual((high["runs"], high["billed_tokens"], high["cost_usd"]), (1, 300, 1.5))
-        self.assertEqual((usual["reported"], usual["accepted"]), (11, 11))
-        self.assertEqual((usual["alone"], usual["alone_accepted"]), (11, 11))
-        self.assertEqual((high["reported"], high["rejected"]), (4, 1))
-        self.assertEqual((high["alone"], high["alone_accepted"]), (4, 3))
-        # Eleven accepted on the usual slot are enough for its rates; four decided on the other are not.
-        self.assertEqual((usual["rejection_rate"], usual["billed_per_accepted"]), (0.0, 18))
-        self.assertEqual(usual["cost_per_accepted"], 0.0909)
-        self.assertIsNone(high["rejection_rate"])
-        self.assertIsNone(high["billed_per_accepted"])
-        self.assertEqual((group["rejection_rate"], group["billed_per_accepted"]), (0.067, 35))
+        figures = {field: value for field, value in group.items() if field != "per_model"}
+        self.assertEqual(group["per_model"], {"?": figures})
 
-    def test_a_merged_finding_credits_each_reporter_s_own_slot(self):
-        events = [scored_event([scored_run("a"), scored_run("b", slot=HIGH)])]
+    def test_a_merged_finding_credits_each_reporter_s_own_model(self):
+        events = [scored_event([scored_run("a", model="sonnet"), scored_run("b", model="opus")])]
         merged = scored_finding("F1", "k1", ["a", "b"], "accepted")
-        card = scorecard(events, [scored_round([merged])])["code"]
-        a, b = card["reviewers"]["a"]["models"], card["reviewers"]["b"]["models"]
-        self.assertEqual((list(a), list(b)), (["usual"], ["high-risk"]))
-        self.assertEqual((a["usual"]["accepted"], a["usual"]["alone"]), (1, 0))
-        self.assertEqual((b["high-risk"]["accepted"], b["high-risk"]["alone"]), (1, 0))
+        reviewers = scorecard(events, [scored_round([merged])])["code"]["reviewers"]
+        for name, model in (("a", "sonnet"), ("b", "opus")):
+            self.assertEqual(list(reviewers[name]["per_model"]), [model])
+            figures = reviewers[name]["per_model"][model]
+            self.assertEqual((figures["accepted"], figures["alone"]), (1, 0))
 
-    def test_a_reporter_with_no_run_in_the_round_counts_as_usual(self):
+    def test_a_reporter_with_no_run_in_the_round_has_no_known_model(self):
         """A stale report consolidated into a round its reviewer did not run in."""
-        events = [scored_event([scored_run("a", slot=HIGH)])]
         merged = scored_finding("F1", "k1", ["a", "z"], "accepted")
-        card = scorecard(events, [scored_round([merged])])["code"]
-        z = card["reviewers"]["z"]["models"]
-        self.assertEqual(list(z), ["usual"])
-        self.assertEqual((z["usual"]["runs"], z["usual"]["reported"], z["usual"]["by_model"]), (0, 1, {}))
-        self.assertEqual(card["reviewers"]["a"]["models"]["high-risk"]["reported"], 1)
+        card = scorecard([scored_event([scored_run("a", model="opus")])], [scored_round([merged])])["code"]
+        models = card["reviewers"]["z"]["per_model"]
+        self.assertEqual(list(models), ["?"])
+        self.assertEqual((models["?"]["runs"], models["?"]["reported"]), (0, 1))
 
-    def test_a_later_event_of_the_round_decides_the_slot(self):
-        """The high-risk slot on a second run: each run's spend stays with its own slot."""
-        events = [
-            scored_event([scored_run("a", billed=100)]),
-            scored_event([scored_run("a", billed=300, slot=HIGH)]),
-        ]
-        card = scorecard(events, [scored_round([scored_finding("F1", "k1", ["a"], "accepted")])])["code"]
-        models = card["reviewers"]["a"]["models"]
-        self.assertEqual((models["usual"]["runs"], models["usual"]["billed_tokens"]), (1, 100))
-        self.assertEqual((models["high-risk"]["runs"], models["high-risk"]["billed_tokens"]), (1, 300))
-        self.assertEqual((models["usual"]["reported"], models["high-risk"]["reported"]), (0, 1))
-
-    def test_a_later_run_that_did_not_review_does_not_take_the_findings(self):
-        """A failed re-run returned nothing; what was reported came from the run that reviewed."""
-        events = [
-            scored_event([scored_run("a", billed=100)]),
-            scored_event([scored_run("a", status="failed", billed=300, slot=HIGH)]),
-        ]
-        card = scorecard(events, [scored_round([scored_finding("F1", "k1", ["a"], "accepted")])])["code"]
-        models = card["reviewers"]["a"]["models"]
-        self.assertEqual((models["usual"]["reported"], models["high-risk"]["reported"]), (1, 0))
-        self.assertEqual((models["high-risk"]["runs"], models["high-risk"]["failed_runs"]), (1, 1))
-
-    def test_a_later_run_that_reviewed_wins_over_an_earlier_failure(self):
-        events = [
-            scored_event([scored_run("a", status="failed")]),
-            scored_event([scored_run("a", slot=HIGH)]),
-        ]
-        card = scorecard(events, [scored_round([scored_finding("F1", "k1", ["a"], "accepted")])])["code"]
-        models = card["reviewers"]["a"]["models"]
-        self.assertEqual((models["usual"]["reported"], models["high-risk"]["reported"]), (0, 1))
-
-    def test_a_finding_carried_into_a_risky_round_stays_with_its_first_slot(self):
-        """Usual in r1, high-risk in r2: ``k1`` counts once, for the slot that found it."""
-        events = [
-            scored_event([scored_run("a")], round_id="r1"),
-            scored_event([scored_run("a", slot=HIGH), scored_run("b", slot=HIGH)], round_id="r2"),
-        ]
-        rounds = slot_rounds(
-            [scored_finding("F1", "k1", ["a"], "accepted")],
-            [scored_finding("F1", "k1", ["a", "b"], "accepted")],
-        )
-        card = scorecard(events, rounds)["code"]
-        a, b = card["reviewers"]["a"]["models"], card["reviewers"]["b"]["models"]
-        self.assertEqual((a["usual"]["reported"], a["high-risk"]["reported"]), (1, 0))
-        self.assertEqual(a["usual"]["accepted"], 1)
-        self.assertEqual(list(b), ["high-risk"])
-        self.assertEqual((b["high-risk"]["reported"], b["high-risk"]["accepted"]), (1, 1))
-
-    def test_an_unknown_slot_value_counts_as_usual(self):
-        bogus = scored_run("a")
-        bogus["model_slot"] = "bogus"
-        empty = scored_run("a")
-        empty["model_slot"] = None
-        card = scorecard([scored_event([bogus, empty])], [scored_round()])["code"]
-        models = card["reviewers"]["a"]["models"]
-        self.assertEqual(list(models), ["usual"])
-        self.assertEqual(models["usual"]["runs"], 2)
-
-    def test_by_model_counts_runs_per_model_display(self):
-        """Before the presets changed, a usual slot could run opus; the count says so."""
-        events = [
-            scored_event([scored_run("a", model="opus")], round_id="r1"),
-            scored_event([scored_run("a", model="sonnet")], round_id="r2"),
-            scored_event([scored_run("a", model="sonnet")], round_id="r3"),
-        ]
-        card = scorecard(events, slot_rounds([], [], []))["code"]
-        self.assertEqual(card["reviewers"]["a"]["models"]["usual"]["by_model"], {"opus": 1, "sonnet": 2})
+    def test_a_later_run_of_the_round_that_reviewed_takes_the_findings(self):
+        """Whether the earlier one reviewed or failed; each run's spend stays with its own model."""
+        for status in ("ok", "failed"):
+            with self.subTest(status=status):
+                events = [
+                    scored_event([scored_run("a", status=status, billed=100, model="sonnet")]),
+                    scored_event([scored_run("a", billed=300, model="opus")]),
+                ]
+                rounds = [scored_round([scored_finding("F1", "k1", ["a"], "accepted")])]
+                models = scorecard(events, rounds)["code"]["reviewers"]["a"]["per_model"]
+                sonnet, opus = models["sonnet"], models["opus"]
+                self.assertEqual((sonnet["billed_tokens"], sonnet["reported"]), (100, 0))
+                self.assertEqual((opus["billed_tokens"], opus["reported"]), (300, 1))
 
     def test_per_run_figures_are_none_without_a_divisor(self):
         unmeasured = scorecard([scored_event([scored_run("a", billed=0)])], [scored_round()])["code"]
         group = unmeasured["reviewers"]["a"]
-        usual = group["models"]["usual"]
-        self.assertEqual((group["billed_per_run"], group["cost_per_run"]), (None, None))
-        self.assertEqual((usual["billed_per_run"], usual["cost_per_run"]), (None, None))
+        for figures in (group, group["per_model"]["?"]):
+            self.assertEqual((figures["billed_per_run"], figures["cost_per_run"]), (None, None))
         events = [scored_event([scored_run("a", billed=100, cost=0.5), scored_run("a", billed=300)])]
         group = scorecard(events, [scored_round()])["code"]["reviewers"]["a"]
         self.assertEqual((group["billed_per_run"], group["cost_per_run"]), (200, 0.5))
 
     def test_per_run_figures_floor_the_tokens_and_round_the_cost(self):
-        events = [
-            scored_event(
-                [
-                    scored_run("a", billed=100, cost=0.1),
-                    scored_run("a", billed=301, cost=0.2),
-                    scored_run("a", billed=0, cost=0.4),
-                ]
-            )
+        runs = [
+            scored_run("a", billed=100, cost=0.1),
+            scored_run("a", billed=301, cost=0.2),
+            scored_run("a", billed=0, cost=0.4),
         ]
-        group = scorecard(events, [scored_round()])["code"]["reviewers"]["a"]
-        usual = group["models"]["usual"]
-        for figures in (group, usual):
+        group = scorecard([scored_event(runs)], [scored_round()])["code"]["reviewers"]["a"]
+        for figures in (group, group["per_model"]["?"]):
             self.assertEqual(figures["billed_per_run"], 200)
             self.assertIsInstance(figures["billed_per_run"], int)
             self.assertEqual(figures["cost_per_run"], 0.2333)
 
     def test_panel_and_total_carry_no_models(self):
-        events = [scored_event([scored_run("a", slot=HIGH)])]
-        card = scorecard(events, [scored_round()])
-        self.assertNotIn("models", card["code"]["panel"])
-        self.assertNotIn("models", card["total"])
+        card = scorecard([scored_event([scored_run("a", model="opus")])], [scored_round()])
+        self.assertNotIn("per_model", card["code"]["panel"])
+        self.assertNotIn("per_model", card["total"])
         self.assertIn("billed_per_run", card["code"]["panel"])
 
-    def test_render_prints_no_slot_rows_for_a_usual_only_seat(self):
+    def test_render_prints_no_model_row_for_a_seat_with_one_model(self):
+        """It would repeat the seat's own two lines."""
         events = [scored_event([scored_run("a", billed=100, cost=0.5, model="sonnet")])]
-        card = scorecard(events, [scored_round([scored_finding("F1", "k1", ["a"], "accepted")])])["code"]
-        rows = optimization_render._scorecard_rows({"code": card})
-        self.assertFalse(any("usual" in line for line in rows))
-        self.assertFalse(any("per run" in line for line in rows))
+        rows = self.rows(scorecard(events, [scored_round()])["code"])
+        self.assertFalse(any("sonnet" in line or "per run" in line for line in rows))
 
-    def test_render_prints_a_row_per_slot_with_model_label(self):
-        rows = optimization_render._scorecard_rows({"code": self.two_slots()})
+    def test_render_prints_two_lines_per_model(self):
+        rows = self.rows(self.two_models())
         withheld = "; rates withheld under 10 decided"
         counts = "%d reported: %d accepted, %d rejected, 0 duplicate, 0 open; %d found alone (%s)"
         # The fixture's findings carry no severity, so the accepted one is split as other.
@@ -579,78 +483,32 @@ class TestScorecardModelSlots(unittest.TestCase):
         expected = [
             ("a", counts % (2, 1, 1, 2, "1 accepted: 1 other")),
             ("", "2 run(s), 400 billed, $2.00 over 2 priced run(s)" + withheld),
-            ("  usual (sonnet)", counts % (1, 1, 0, 1, "1 accepted: 1 other")),
-            ("", per_run % (100, 100, 0.5, 0.5)),
-            ("  high-risk (opus)", counts % (1, 0, 1, 1, "0 accepted")),
+            ("  opus", counts % (1, 0, 1, 1, "0 accepted")),
             ("", per_run % (300, 300, 1.5, 1.5)),
+            ("  sonnet", counts % (1, 1, 0, 1, "1 accepted: 1 other")),
+            ("", per_run % (100, 100, 0.5, 0.5)),
         ]
         index = rows.index(SCORE_ROW % expected[0])
         self.assertEqual(rows[index : index + 6], [SCORE_ROW % row for row in expected])
-        self.assertTrue(rows[index + 2].startswith("    usual (sonnet)       1 reported"))
-        self.assertIn(optimization_render._SCORECARD_SLOTS.splitlines()[0], rows)
+        self.assertIn(scorecard_render._SCORECARD_MODELS.splitlines()[0], rows)
 
-    def test_render_label_lists_several_models(self):
-        label = optimization_render._slot_label
-        self.assertEqual(label("usual", {"by_model": {"opus": 4, "sonnet": 6}}), "usual (sonnet x6, opus x4)")
-        self.assertEqual(label("high-risk", {"by_model": {"opus": 3}}), "high-risk (opus)")
-        self.assertEqual(label("usual", {"by_model": {}}), "usual")
-
-    def test_render_label_breaks_a_tie_by_model_name(self):
-        label = optimization_render._slot_label
-        for by_model in ({"sonnet": 2, "opus": 2}, {"opus": 2, "sonnet": 2}):
-            self.assertEqual(label("usual", {"by_model": by_model}), "usual (opus x2, sonnet x2)")
-
-    def test_render_prints_slot_rows_for_a_high_risk_only_seat(self):
-        """Every round was risky: the seat never ran its usual model, and its one slot is still shown."""
-        events = [scored_event([scored_run("a", billed=100, slot=HIGH, model="opus")])]
-        card = scorecard(events, [scored_round([scored_finding("F1", "k1", ["a"], "accepted")])])["code"]
-        self.assertEqual(list(card["reviewers"]["a"]["models"]), ["high-risk"])
-        rows = optimization_render._scorecard_rows({"code": card})
-        counts = (
-            "1 reported: 1 accepted, 0 rejected, 0 duplicate, 0 open; 1 found alone (1 accepted: 1 other)"
-        )
-        index = rows.index(SCORE_ROW % ("  high-risk (opus)", counts))
-        spend = "1 run(s), 100 billed, 100 per run, no cost reported; rates withheld under 10 decided"
-        self.assertEqual(rows[index + 1], SCORE_ROW % ("", spend))
-        self.assertIn(optimization_render._SCORECARD_SLOTS.splitlines()[0], rows)
-
-    def test_render_a_slot_with_no_runs_and_only_reported_findings(self):
-        """``z`` ran high-risk in r1 and was only named as a reporter in r2."""
-        events = [
-            scored_event([scored_run("z", slot=HIGH, model="opus")], round_id="r1"),
-            scored_event([scored_run("a")], round_id="r2"),
-        ]
-        carried = scored_finding("F1", "k1", ["z"], "accepted")
-        rounds = slot_rounds([carried], [carried, scored_finding("F2", "k2", ["a", "z"], "accepted")])
-        card = scorecard(events, rounds)["code"]
-        rows = optimization_render._scorecard_rows({"code": card})
-        counts = "1 reported: 1 accepted, 0 rejected, 0 duplicate, 0 open; %d found alone (%s)"
-        index = rows.index(SCORE_ROW % ("  usual", counts % (0, "0 accepted")))
-        spend = "0 run(s), nothing reported; rates withheld under 10 decided"
-        self.assertEqual(rows[index + 1], SCORE_ROW % ("", spend))
-        high = counts % (1, "1 accepted: 1 other")
-        self.assertEqual(rows[index + 2], SCORE_ROW % ("  high-risk (opus)", high))
+    def test_render_hides_an_unknown_model_of_failed_runs_alone(self):
+        for status, shown in (("failed", False), ("ok", True)):
+            with self.subTest(status=status):
+                runs = [scored_run("a", model="opus"), scored_run("a", status=status)]
+                rows = self.rows(scorecard([scored_event(runs)], [scored_round()])["code"])
+                self.assertEqual(any(line.startswith("    ? ") for line in rows), shown)
 
     def test_render_puts_a_label_wider_than_the_column_on_its_own_line(self):
-        events = [
-            scored_event([scored_run("a", model="opus")], round_id="r1"),
-            scored_event([scored_run("a", model="sonnet")], round_id="r2"),
-            scored_event([scored_run("a", slot=HIGH, model="opus")], round_id="r3"),
-        ]
-        card = scorecard(events, slot_rounds([], [], []))["code"]
-        rows = optimization_render._scorecard_rows({"code": card})
-        index = rows.index("    usual (opus x1, sonnet x1)")
+        wide = "claude-opus-5-1-20260901"
+        events = [scored_event([scored_run("a", model=wide), scored_run("a", model="sonnet")])]
+        rows = self.rows(scorecard(events, [scored_round()])["code"])
+        index = rows.index("    " + wide)
         counts = "0 reported: 0 accepted, 0 rejected, 0 duplicate, 0 open; 0 found alone (0 accepted)"
         self.assertEqual(rows[index + 1], SCORE_ROW % ("", counts))
-        # The usual slot ran two models, so their rows sit between it and the
-        # high-risk row: found by label, each after the one before.
-        opus = rows.index(SCORE_ROW % ("    opus", counts), index)
-        sonnet = rows.index(SCORE_ROW % ("    sonnet", counts), opus)
-        high = rows.index(SCORE_ROW % ("  high-risk (opus)", counts), sonnet)
-        self.assertEqual((opus, sonnet, high), (index + 3, index + 5, index + 7))
 
 
-# --------------------------------------------------------------------------- severity and models (#404)
+# --------------------------------------------------------------------------- severity and models
 
 CARD_SHA = "c" * 64
 
@@ -661,9 +519,8 @@ def card_run(
     status: str = "ok",
     billed: int = 100,
     cost: Optional[float] = None,
-    slot: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """A reviewer entry as a review event records it, on the usual slot unless ``slot`` names one."""
+    """A reviewer entry as a review event records it."""
     run: Dict[str, Any] = {
         "id": name,
         "status": status,
@@ -672,8 +529,6 @@ def card_run(
     }
     if model:
         run["model"] = model
-    if slot:
-        run["model_slot"] = slot
     return run
 
 
@@ -714,19 +569,19 @@ def severities(**counts: int) -> Dict[str, int]:
     return dict(dict.fromkeys(("critical", "high", "medium", "low", "other"), 0), **counts)
 
 
-def without_new_keys(value: Any) -> Any:
-    """``value`` with the keys #404 added taken out, at every depth."""
+def without_severities(value: Any) -> Any:
+    """``value`` without the split by severity, at every depth."""
     if isinstance(value, dict):
         return {
-            key: without_new_keys(item)
+            key: without_severities(item)
             for key, item in value.items()
-            if key not in ("alone_accepted_by_severity", "per_model")
+            if key != "alone_accepted_by_severity"
         }
     return value
 
 
 class ScorecardSeverityAndModels(unittest.TestCase):
-    """Found-alone acceptances split by severity, and each slot's figures per model."""
+    """Found-alone acceptances split by severity, and each seat's figures per model."""
 
     def test_alone_accepted_split_by_last_severity(self):
         events = [card_event([card_run("a", "m")], "r1"), card_event([card_run("a", "m")], "r2")]
@@ -735,8 +590,7 @@ class ScorecardSeverityAndModels(unittest.TestCase):
             [card_finding("k1", ["a"], "accepted", "medium")],
         )
         reviewer = card(events, rounds)["reviewers"]["a"]
-        usual = reviewer["models"]["usual"]
-        for figures in (reviewer, usual, usual["per_model"]["m"]):
+        for figures in (reviewer, reviewer["per_model"]["m"]):
             self.assertEqual(figures["alone_accepted"], 1)
             self.assertEqual(figures["alone_accepted_by_severity"], severities(medium=1))
 
@@ -775,11 +629,11 @@ class ScorecardSeverityAndModels(unittest.TestCase):
         reviewers = card(events, card_rounds(findings))["reviewers"]
         reviewer = reviewers["a"]
         self.assertEqual(reviewer["alone_accepted_by_severity"], severities(high=1, other=2))
-        for figures in (reviewer, reviewer["models"]["usual"], reviewers["b"]):
+        for figures in (reviewer, reviewer["per_model"]["m"], reviewers["b"]):
             self.assertEqual(sum(figures["alone_accepted_by_severity"].values()), figures["alone_accepted"])
         self.assertEqual(reviewers["b"]["alone_accepted_by_severity"], severities())
 
-    def test_per_model_rows_split_one_slot(self):
+    def test_per_model_rows_split_one_seat(self):
         events = [
             card_event([card_run("a", "m-a", billed=100, cost=0.1)], "r1"),
             card_event([card_run("a", "m-b", billed=300, cost=0.3)], "r2"),
@@ -790,8 +644,8 @@ class ScorecardSeverityAndModels(unittest.TestCase):
             [card_finding("k2", ["a"], "rejected"), card_finding("k3", ["a"], "accepted", "high")],
             [],
         )
-        slot = card(events, rounds)["reviewers"]["a"]["models"]["usual"]
-        per_model = slot["per_model"]
+        seat = card(events, rounds)["reviewers"]["a"]
+        per_model = seat["per_model"]
         self.assertEqual(list(per_model), ["m-b", "m-a"])
         first, second = per_model["m-a"], per_model["m-b"]
         self.assertEqual((first["runs"], first["billed_tokens"], first["cost_usd"]), (1, 100, 0.1))
@@ -801,9 +655,8 @@ class ScorecardSeverityAndModels(unittest.TestCase):
         self.assertEqual((second["reported"], second["accepted"], second["rejected"]), (2, 1, 1))
         self.assertEqual(second["alone_accepted_by_severity"], severities(high=1))
         for field in opt_report._SCORE_SPEND + opt_report._SCORE_FINDINGS + ("alone", "alone_accepted"):
-            self.assertAlmostEqual(first[field] + second[field], slot[field], msg=field)
+            self.assertAlmostEqual(first[field] + second[field], seat[field], msg=field)
         for entry in per_model.values():
-            self.assertNotIn("by_model", entry)
             self.assertNotIn("per_model", entry)
             self.assertIn("rejection_rate", entry)
 
@@ -818,35 +671,9 @@ class ScorecardSeverityAndModels(unittest.TestCase):
             [card_finding("k2", ["a"], "accepted")],
             [card_finding("k3", ["a"], "accepted")],
         )
-        per_model = card(events, rounds)["reviewers"]["a"]["models"]["usual"]["per_model"]
+        per_model = card(events, rounds)["reviewers"]["a"]["per_model"]
         self.assertEqual(list(per_model), ["m-y", "m-z", "?"])
         self.assertEqual((per_model["?"]["runs"], per_model["?"]["reported"]), (0, 1))
-
-    def test_per_model_stays_inside_its_slot(self):
-        """A high-risk run gives a finding its slot and its model; a model on both slots is two rows."""
-        high_slot = opt.HIGH_RISK_SLOT
-        for high_model in ("m", "m-hr"):
-            with self.subTest(high_model=high_model):
-                events = [
-                    card_event([card_run("a", "m", billed=100)], "r1"),
-                    card_event([card_run("a", high_model, billed=300, slot=high_slot)], "r2"),
-                ]
-                rounds = card_rounds(
-                    [card_finding("k1", ["a"], "accepted", "high")],
-                    [card_finding("k1", ["a"], "accepted", "high"), card_finding("k2", ["a"], "rejected")],
-                )
-                models = card(events, rounds)["reviewers"]["a"]["models"]
-                self.assertEqual(list(models), ["usual", high_slot])
-                usual, high = models["usual"]["per_model"], models[high_slot]["per_model"]
-                self.assertEqual(list(usual), ["m"])
-                self.assertEqual(list(high), [high_model])
-                usual_m, high_m = usual["m"], high[high_model]
-                self.assertEqual((usual_m["runs"], usual_m["billed_tokens"]), (1, 100))
-                self.assertEqual((usual_m["reported"], usual_m["accepted"], usual_m["rejected"]), (1, 1, 0))
-                self.assertEqual(usual_m["alone_accepted_by_severity"], severities(high=1))
-                self.assertEqual((high_m["runs"], high_m["billed_tokens"]), (1, 300))
-                self.assertEqual((high_m["reported"], high_m["accepted"], high_m["rejected"]), (1, 0, 1))
-                self.assertEqual(high_m["alone_accepted_by_severity"], severities())
 
     def test_per_model_thresholds_apply_per_model(self):
         events = [card_event([card_run("a", "m-a")], "r1"), card_event([card_run("a", "m-b")], "r2")]
@@ -854,12 +681,12 @@ class ScorecardSeverityAndModels(unittest.TestCase):
             [card_finding("k%d" % number, ["a"], "accepted") for number in range(10)],
             [card_finding("late", ["a"], "rejected")],
         )
-        slot = card(events, rounds)["reviewers"]["a"]["models"]["usual"]
-        self.assertEqual(slot["rejection_rate"], 0.091)
-        self.assertEqual(slot["per_model"]["m-a"]["rejection_rate"], 0.0)
-        self.assertIsNotNone(slot["per_model"]["m-a"]["billed_per_accepted"])
-        self.assertIsNone(slot["per_model"]["m-b"]["rejection_rate"])
-        self.assertIsNone(slot["per_model"]["m-b"]["billed_per_accepted"])
+        seat = card(events, rounds)["reviewers"]["a"]
+        self.assertEqual(seat["rejection_rate"], 0.091)
+        self.assertEqual(seat["per_model"]["m-a"]["rejection_rate"], 0.0)
+        self.assertIsNotNone(seat["per_model"]["m-a"]["billed_per_accepted"])
+        self.assertIsNone(seat["per_model"]["m-b"]["rejection_rate"])
+        self.assertIsNone(seat["per_model"]["m-b"]["billed_per_accepted"])
 
     def test_finding_counts_for_first_reporting_model(self):
         events = [card_event([card_run("a", "m-a")], "r1"), card_event([card_run("a", "m-b")], "r2")]
@@ -867,7 +694,7 @@ class ScorecardSeverityAndModels(unittest.TestCase):
             [card_finding("k1", ["a"], "accepted")],
             [card_finding("k1", ["a"], "accepted")],
         )
-        per_model = card(events, rounds)["reviewers"]["a"]["models"]["usual"]["per_model"]
+        per_model = card(events, rounds)["reviewers"]["a"]["per_model"]
         self.assertEqual((per_model["m-a"]["reported"], per_model["m-a"]["alone_accepted"]), (1, 1))
         self.assertEqual((per_model["m-b"]["reported"], per_model["m-b"]["runs"]), (0, 1))
 
@@ -876,7 +703,7 @@ class ScorecardSeverityAndModels(unittest.TestCase):
         rounds = card_rounds([card_finding("k1", ["a"], "accepted")], [card_finding("k1", ["a"], "accepted")])
         for first in (card_event([card_run("a")], "r1"), card_event([card_run("b", "m-b")], "r1")):
             with self.subTest(first=first["reviewers"][0]["id"]):
-                per_model = card([first, later], rounds)["reviewers"]["a"]["models"]["usual"]["per_model"]
+                per_model = card([first, later], rounds)["reviewers"]["a"]["per_model"]
                 self.assertEqual(per_model["?"]["reported"], 1)
                 self.assertEqual(per_model["m-x"]["reported"], 0)
 
@@ -886,13 +713,13 @@ class ScorecardSeverityAndModels(unittest.TestCase):
             card_event([card_run("a", "m-b", status="failed", billed=50)], "r1"),
         ]
         rounds = card_rounds([card_finding("k1", ["a"], "accepted")])
-        per_model = card(events, rounds)["reviewers"]["a"]["models"]["usual"]["per_model"]
+        per_model = card(events, rounds)["reviewers"]["a"]["per_model"]
         model_a, model_b = per_model["m-a"], per_model["m-b"]
         self.assertEqual((model_a["reported"], model_a["runs"], model_a["billed_tokens"]), (1, 1, 100))
         self.assertEqual((model_b["reported"], model_b["runs"], model_b["failed_runs"]), (0, 1, 1))
         self.assertEqual(model_b["billed_tokens"], 50)
 
-    def test_existing_scorecard_values_unchanged(self):
+    def test_every_figure_of_a_round(self):
         events = [
             card_event(
                 [card_run("a", "sonnet", billed=100, cost=0.5), card_run("b", "opus", billed=200)], "r1"
@@ -934,10 +761,10 @@ class ScorecardSeverityAndModels(unittest.TestCase):
             alone_accepted=0,
         )
         self.assertEqual(
-            without_new_keys(result["reviewers"]),
+            without_severities(result["reviewers"]),
             {
-                "a": dict(a_figures, models={"usual": dict(a_figures, by_model={"sonnet": 1})}),
-                "b": dict(b_figures, models={"usual": dict(b_figures, by_model={"opus": 1})}),
+                "a": dict(a_figures, per_model={"sonnet": a_figures}),
+                "b": dict(b_figures, per_model={"opus": b_figures}),
             },
         )
         self.assertEqual(

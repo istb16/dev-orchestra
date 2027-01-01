@@ -49,18 +49,11 @@ _SCORECARD_ALONE = (
     "  Rates are printed from %d decided findings; below that the counts stand alone."
 )
 
-#: Under a stage where some seat ran its high-risk model.
-_SCORECARD_SLOTS = (
-    "  A seat that ran its high-risk model gets a row per slot; a finding counts for the slot that\n"
-    "  first reported it, and a record without a slot is the usual one."
-)
-
-#: Under a stage where some slot ran several models.
+#: Under a stage where some seat ran several models.
 _SCORECARD_MODELS = (
-    "  A slot that ran several models gets a row per model under it (directly under the seat when it\n"
-    "  only ran its usual slot); a finding counts for the model of the run that first reported it, and\n"
-    "  ? is a run, or a first-reporting round, with no model recorded. A ? made only of failed runs\n"
-    "  that reported nothing gets no row and is not named in the slot's label; --json keeps it."
+    "  A seat that ran several models gets a row per model under it; a finding counts for the model\n"
+    "  of the run that first reported it, and ? is a run, or a first-reporting round, with no model\n"
+    "  recorded. A ? made only of failed runs that reported nothing gets no row; --json keeps it."
 )
 
 _SCORECARD_EFFORT = (
@@ -99,7 +92,7 @@ def _scorecard_counts(group: Dict[str, Any], alone: bool) -> str:
 def _scorecard_spend(group: Dict[str, Any], panel: bool, per_run: bool = False) -> str:
     """Runs and what they cost; the panel says how many of its runs were priced.
 
-    ``per_run`` adds the figures per run, which only a slot row prints.
+    ``per_run`` adds the figures per run, which only a model row prints.
     """
     runs = int(group.get("runs") or 0)
     row = "%d run(s)" % runs
@@ -120,21 +113,6 @@ def _scorecard_spend(group: Dict[str, Any], panel: bool, per_run: bool = False) 
     if per_run and group.get("cost_per_run") is not None:
         row += ", %s per run" % _usd(group["cost_per_run"])
     return row
-
-
-def _slot_label(slot: str, group: Dict[str, Any]) -> str:
-    """``usual (sonnet)``, or ``usual (sonnet x6, opus x4)`` when the slot ran several models."""
-    by_model = group.get("by_model") or {}
-    # A `?` that gets no model row (failed runs alone) is left out of the label
-    # too, so the label names no model the rows below do not show.
-    if len(by_model) > 1 and "?" in (group.get("per_model") or {}) and "?" not in _shown_models(group):
-        by_model = {model: count for model, count in by_model.items() if model != "?"}
-    if not by_model:
-        return slot
-    if len(by_model) == 1:
-        return "%s (%s)" % (slot, next(iter(by_model)))
-    ranked = sorted(by_model.items(), key=lambda item: (-int(item[1]), item[0]))
-    return "%s (%s)" % (slot, ", ".join("%s x%d" % (model, int(count)) for model, count in ranked))
 
 
 def _scorecard_per_accepted(group: Dict[str, Any]) -> str:
@@ -163,7 +141,7 @@ def _scorecard_cost_row(group: Dict[str, Any], panel: bool) -> str:
 
 
 def _shown_models(figures: Dict[str, Any]) -> Dict[str, Any]:
-    """A slot's ``per_model`` as text shows it.
+    """A reviewer's ``per_model`` as text shows it.
 
     A ``?`` entry made only of failed runs that reported nothing is left out:
     it says nothing about the models. A ``?`` entry with a run that did not
@@ -179,26 +157,20 @@ def _shown_models(figures: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _scorecard_labelled_rows(label: str, figures: Dict[str, Any]) -> List[str]:
-    """The two rows of a slot or a model: its counts, then its spend and rates."""
-    lines: List[str] = []
-    # A label wider than the column goes on a line of its own, so the figures
-    # stay aligned with the rows around them.
-    if len(label) > _OPT_LABEL_WIDTH:
-        lines.append("  " + label)
-        label = ""
-    lines.append(_OPT_ROW % (label, _scorecard_counts(figures, True)))
-    spend = _scorecard_spend(figures, False, per_run=True)
-    lines.append(_OPT_ROW % ("", "%s; %s" % (spend, _scorecard_rates(figures))))
-    return lines
-
-
-def _scorecard_model_rows(figures: Dict[str, Any], indent: str) -> List[str]:
-    """A slot's rows per model, each the two lines a slot row has, labelled at ``indent``."""
+def _scorecard_model_rows(models: Dict[str, Any]) -> List[str]:
+    """A seat's rows per model: its counts, then its spend and rates."""
     lines: List[str] = []
     # Ordered by runs already, as the report writes them.
-    for model, group in _shown_models(figures).items():
-        lines.extend(_scorecard_labelled_rows(indent + model, group))
+    for model, group in models.items():
+        label = "  " + model
+        # A label wider than the column goes on a line of its own, so the figures
+        # stay aligned with the rows around them.
+        if len(label) > _OPT_LABEL_WIDTH:
+            lines.append("  " + label)
+            label = ""
+        lines.append(_OPT_ROW % (label, _scorecard_counts(group, True)))
+        spend = _scorecard_spend(group, False, per_run=True)
+        lines.append(_OPT_ROW % ("", "%s; %s" % (spend, _scorecard_rates(group))))
     return lines
 
 
@@ -221,30 +193,14 @@ def _scorecard_rows(scorecard: Dict[str, Any]) -> List[str]:
         if unreviewed:
             head += "; %d round(s) no reviewer reviewed" % unreviewed
         lines.extend(["", head + "."])
-        slot_rows = False
         model_rows = False
         for name, group in sorted((block.get("reviewers") or {}).items()):
             lines.append(_OPT_ROW % (name, _scorecard_counts(group, True)))
             lines.append(_OPT_ROW % ("", _scorecard_cost_row(group, False)))
-            models = group.get("models") or {}
-            if not models:
-                continue
-            if set(models) == {opt_report.USUAL_SLOT}:
-                # A seat that only ever ran its usual slot adds no slot row,
-                # which would repeat its own two lines; its models, if several,
-                # go directly under it.
-                usual = models[opt_report.USUAL_SLOT]
-                if len(_shown_models(usual)) > 1:
-                    model_rows = True
-                    lines.extend(_scorecard_model_rows(usual, "  "))
-                continue
-            slot_rows = True
-            # In slot order already, as the report writes them.
-            for slot, figures in models.items():
-                lines.extend(_scorecard_labelled_rows("  " + _slot_label(slot, figures), figures))
-                if len(_shown_models(figures)) > 1:
-                    model_rows = True
-                    lines.extend(_scorecard_model_rows(figures, "    "))
+            models = _shown_models(group)
+            if len(models) > 1:
+                model_rows = True
+                lines.extend(_scorecard_model_rows(models))
         panel = block.get("panel") or {}
         lines.append(_OPT_ROW % ("panel", _scorecard_counts(panel, False)))
         lines.append(_OPT_ROW % ("", _scorecard_cost_row(panel, True)))
@@ -252,8 +208,6 @@ def _scorecard_rows(scorecard: Dict[str, Any]) -> List[str]:
             lines.extend((_SCORECARD_BIAS % subject).splitlines())
         lines.extend(_SCORECARD_FLOORS.splitlines())
         lines.extend((_SCORECARD_ALONE % opt_report.SCORECARD_MIN_DECIDED).splitlines())
-        if slot_rows:
-            lines.extend(_SCORECARD_SLOTS.splitlines())
         if model_rows:
             lines.extend(_SCORECARD_MODELS.splitlines())
     if not lines:

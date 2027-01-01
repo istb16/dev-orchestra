@@ -91,11 +91,6 @@ DEFAULT_HIGH_RISK_PATHS = (
     "*/.github/workflows/*",
 )
 
-#: The model slot of a run that took another model because the round was
-#: high-risk. A run record without one is ``usual``.
-HIGH_RISK_SLOT = "high-risk"
-USUAL_SLOT = "usual"
-
 #: Paths a security reviewer has something to read in. Deliberately broad:
 #: the rule only ever leaves the seat out when nothing changed matches, and a
 #: miss there is a missed finding rather than a saving. Same two-form

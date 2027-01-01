@@ -1179,7 +1179,7 @@ class TestTheCommand(CliCase):
         ws.write_json(workspace.consolidated_json_path, report)
         card = self.metrics_json()["perspectives"]["code"]
         self.assertEqual(sorted(card["reviewers"]), ["correctness", "tests"])
-        self.assertEqual(list(card["reviewers"]["correctness"]["models"]["usual"]["per_model"]), ["opus"])
+        self.assertEqual(list(card["reviewers"]["correctness"]["per_model"]), ["opus"])
         # The same figures as the scorecard over the records with the ids replaced by hand.
         rekeyed_runs = [dict(run, id=run["id"].split("-", 1)[1]) for run in runs]
         event = dict(workspace.read_state()["events"][-1], reviewers=rekeyed_runs)
