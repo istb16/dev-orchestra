@@ -77,6 +77,7 @@ from .config_paths import (  # noqa: F401 - re-exported
     APP_DIR_NAME,
     CONFIG_ENV,
     HOME_ENV,
+    KEPT_CONFIG_NAMES,
     PROJECT_CONFIG_NAMES,
     describe_location,
     find_project_config,
@@ -177,12 +178,16 @@ def layer_below(scope: str = "") -> str:
 #: The first line of every header the tool ever wrote: never reworded.
 _HEADER_FIRST = "# dev-orchestra configuration"
 
+#: How a line under it starts that names what a converted file left out (``config_convert``).
+NOT_TAKEN_OVER = "# Not taken over from 1.x: "
+
 #: Every line the tool wrote under it, in any version. A reworded header adds
 #: its lines here and keeps these: files written with the old ones stay.
 _HEADER_LINES = re.compile(
     r"# Only what you set is stored; everything else follows .+\."
     r"|# Model families \+ a version policy are stored here on purpose: concrete"
     r"|# model ids are resolved by the provider adapters at run time\."
+    r"|" + re.escape(NOT_TAKEN_OVER) + r".+"
 )
 
 

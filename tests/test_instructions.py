@@ -20,6 +20,9 @@ from orchestra import instructions
 from orchestra import optimization as opt
 from orchestra import workspace as ws
 
+#: What the project file, and the original of a converted one, may be called at the root.
+ROOT_NAMES = [*config_mod.PROJECT_CONFIG_NAMES, *config_mod.KEPT_CONFIG_NAMES]
+
 
 class _Case(IsolatedCase):
     def setUp(self):
@@ -95,21 +98,19 @@ class ResolveTest(_Case):
         self.write("docs/ai/[review].md", "Look at auth.\n")
         self.write_project("instructions:\n  reviewers:\n    file: docs/ai/[review].md\n")
         loaded = self.loaded()
-        self.assertEqual(
-            instructions.watched_paths(loaded), [*config_mod.PROJECT_CONFIG_NAMES, "docs/ai/[review].md"]
-        )
+        self.assertEqual(instructions.watched_paths(loaded), [*ROOT_NAMES, "docs/ai/[review].md"])
         settings = loaded.data["optimization"]
         patterns = opt.risk_patterns(settings, instructions.watched_paths(loaded))
         self.assertIn("docs/ai/[[]review].md", patterns)
         self.assertNotIn("docs/ai/[[]review].md", settings.get("extra_high_risk_paths") or [])
 
     def test_watched_paths_without_a_project_file(self):
-        self.assertEqual(instructions.watched_paths(self.loaded()), list(config_mod.PROJECT_CONFIG_NAMES))
+        self.assertEqual(instructions.watched_paths(self.loaded()), ROOT_NAMES)
 
     def test_watched_paths_with_the_project_file_elsewhere(self):
         """One in force that is not a root name is added once; one outside the tree is not."""
         loaded = self.loaded()
-        names = list(config_mod.PROJECT_CONFIG_NAMES)
+        names = ROOT_NAMES
         loaded.project_path = os.path.join(self.project, "config", "orchestra.yaml")
         self.assertEqual(instructions.watched_paths(loaded), [*names, "config/orchestra.yaml"])
         loaded.project_path = os.path.join(self.project, names[0])
@@ -128,9 +129,7 @@ class ResolveTest(_Case):
         loaded = self.loaded()
         paths = instructions.watched_paths(loaded)
         notices = instructions.project_notices(loaded)
-        self.assertEqual(
-            paths, [*config_mod.PROJECT_CONFIG_NAMES, "docs/ai/implementer.md", "docs/missing.md"]
-        )
+        self.assertEqual(paths, [*ROOT_NAMES, "docs/ai/implementer.md", "docs/missing.md"])
         with mock.patch.object(instructions, "_read", side_effect=AssertionError("read a file")):
             self.assertEqual(instructions.watched_paths(loaded), paths)
             self.assertEqual(instructions.project_notices(loaded), notices)
@@ -141,7 +140,7 @@ class ResolveTest(_Case):
             "instructions:\n  implementer:\n    file: ../x.md\n  architect:\n    file: /abs.md\n"
             "  review_fixer:\n    file: 5\n  reviewers:\n    file: docs/a/../b.md\n"
         )
-        self.assertEqual(instructions.watched_paths(self.loaded()), list(config_mod.PROJECT_CONFIG_NAMES))
+        self.assertEqual(instructions.watched_paths(self.loaded()), ROOT_NAMES)
 
     def test_sources_report_sizes_and_problems(self):
         """Roles by layer, then seats; each file's size or why it gave nothing."""

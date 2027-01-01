@@ -13,7 +13,7 @@ Inputs: Epic #458, `grill-v2.md`, #459, #456, and the 1.x references (`architect
 What 1.x does well stays: history, grill, parallel units, cheap judges, tiers and budgets.
 
 **Non-goals.**
-- Compatibility with 1.x config, `.ai/` records, commands or `--json`, and any migration tool.
+- Compatibility with 1.x `.ai/` records, commands or `--json`. A 1.x configuration file is converted once (8.5) and never read as it is.
 - Codex or agy as the host. Claude Code is the only host.
 - agy as a core provider. It is used only when it works.
 - Japanese translations, and promises about formats, while 2.0 is being built.
@@ -594,6 +594,13 @@ Trade-off: two orders, versus one uniform order. One order would either keep les
 - a project file that loosens a review or a gate. The pattern lists are not among these: a project file can only add to the global ones (3.2).
 
 A key 2.0 does not know is such a problem: it is refused with the file and the key named, at every level, a reviewer's entry included. A file says `version: 2` or no version; any other is refused when the file is read, which names the file.
+
+**A 1.x file is converted once** (`config_convert.py`), by the first command run by hand that would load it. The loader itself knows only 2.0's names.
+
+- **The project file** is rewritten where it is when it says `version: 1`, or says none and uses a name only 1.x had. Its original is kept beside it first as `.dev-orchestra.1x.yaml`, which the guards, the snapshot and the protected paths treat as they do the project file. Another file of that name stops the command.
+- **The global file** is converted from 1.x's default place (`dev-orchestra/config.yaml`) while 2.0 has none and `DEV_ORCHESTRA2_CONFIG` names none. 1.x's file is not changed.
+- **What cannot be taken over** is left out: a key 2.0 has nothing for, an unknown key, a value the checks refuse. Each is said on stderr with its reason, and written at the top of the new file. The result is checked as any file is, and a project file gains nothing by it.
+- **Not** by a worker, a hook or a role's own process, nor while a guarded run is live in the repository or a scope stop is recorded. With a project file to convert, the command is refused. It takes the lock of `config set`.
 
 Every role is seated under `roles:`, one way only. An entry of `roles.<role>` holds `provider`, `model` and `options`; the defaults and every preset fill the architect, the implementer, the fixer and the fix checker. The questioner takes `roles.architect` until `roles:` names it. `run.timeout_seconds`, `budgets` and `instructions` call the fixer `review_fixer`.
 

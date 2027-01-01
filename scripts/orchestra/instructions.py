@@ -37,7 +37,7 @@ from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tup
 from . import plan_text as plan_text_mod
 from . import units as units_mod
 from . import workspace as ws
-from .config import CODE_PANEL, DESIGN_PANEL, PROJECT_CONFIG_NAMES, LoadedConfig, get_path
+from .config import CODE_PANEL, DESIGN_PANEL, KEPT_CONFIG_NAMES, PROJECT_CONFIG_NAMES, LoadedConfig, get_path
 from .config_common import INSTRUCTION_ROLES as ROLES
 from .config_common import RUN_ROLES, WRITE_RUN_ROLES
 from .console import plain
@@ -283,12 +283,13 @@ def watched_paths(loaded: LoadedConfig) -> List[str]:
     """The repository paths a change to which changes the instructions, or the project file.
 
     Each name the project file could have at the root, whichever is in force:
-    deleting the one in force puts the next in its place. Then the project
+    deleting the one in force puts the next in its place. With them the name
+    each one's 1.x original is kept as. Then the project
     file in force if it is elsewhere, and every ``file:`` path in force that
     names a path inside the repository (``ws.repository_parts``, as ``_read``
     checks it).
     """
-    paths: List[str] = list(PROJECT_CONFIG_NAMES)
+    paths: List[str] = [*PROJECT_CONFIG_NAMES, *KEPT_CONFIG_NAMES]
     project = _relative(loaded.root, loaded.project_path) if loaded.project_path else None
     if project and project not in paths:
         paths.append(project)

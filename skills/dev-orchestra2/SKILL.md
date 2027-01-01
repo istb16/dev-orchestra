@@ -18,9 +18,8 @@ the human, and triage findings. You never write the code or the plan yourself.
   1.x (`/dev-orchestra`) is the release, and this skill is not it.
 - `bin/` of a dev-orchestra checkout is on `PATH`, so the entry is
   `dev-orchestra2` (`bin/dev-orchestra2`, or `bin/dev-orchestra2.ps1` on
-  Windows, which runs `scripts/dev_orchestra2.py`). Check with
-  `dev-orchestra2 --version`.
-- The global 2.0 config sets `tests.commands`, or this repository's own under `tests.repositories`: `start` refuses without either.
+  Windows, which runs `scripts/dev_orchestra2.py`). Check with `dev-orchestra2 --version`.
+- The global 2.0 config sets `tests.commands`, or this repository's own under `tests.repositories`: `start` refuses without either. A 1.x configuration file is converted by the first command that would load it; what changed and what was not taken over is on stderr: tell the human.
 - The writing roles are cleared in that 2.0 home: `implement` refuses with
   "no role clearance record" until the human runs the role probe of
   `scripts/smoke_live.py` for each provider of the cast (CONTRIBUTING gives

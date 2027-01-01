@@ -12,7 +12,7 @@ from . import context as context_mod
 from . import review_scope, units_run
 from . import units as units_mod
 from . import workspace as ws
-from .config import PROJECT_CONFIG_NAMES
+from .config import KEPT_CONFIG_NAMES, PROJECT_CONFIG_NAMES
 from .console import plain
 from .review_common import DEFAULT_EXCLUDE, accepted_findings, withholds
 
@@ -912,7 +912,7 @@ def is_orchestrator_artifact(name: str, workspace: ws.Workspace) -> bool:
     """
     if in_workspace(name, workspace):
         return True
-    return os.path.basename(name.replace("\\", "/")) in PROJECT_CONFIG_NAMES
+    return os.path.basename(name.replace("\\", "/")) in (*PROJECT_CONFIG_NAMES, *KEPT_CONFIG_NAMES)
 
 
 def in_workspace(name: str, workspace: ws.Workspace) -> bool:

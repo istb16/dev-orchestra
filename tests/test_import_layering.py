@@ -150,6 +150,8 @@ _ALLOWED = {
     ("commands.py", "_end_task", ".project_accept"),
     # Cycle: project_cost reaches status, which imports interventions.
     ("interventions.py", "_refresh_project", ".project_cost"),
+    # ``hooks`` converts nothing, and loads no configuration.
+    ("commands.py", "dispatch", ".config_convert"),
     # Only ``start`` asks which Project's task a worktree has.
     ("commands.py", "dispatch", ".project_start"),
     # The stage table stays free of the package but for one read of the configuration.

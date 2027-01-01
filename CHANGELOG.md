@@ -299,8 +299,16 @@ authors can find it.
 - **2.0 moves four settings** (#470): `orchestrator`, which only seated the
   fix checker, is `roles.fix_checker`; `optimization.level` is
   `review.max_findings`; `progress.interval_seconds` and `progress.updates` are
-  `progress.wait_seconds`. Only the new names are read: an old one is refused
-  as a key 2.0 does not know.
+  `progress.wait_seconds`. Only the new names are read: a 1.x file is
+  converted, and in a 2.0 file an old name is refused as a key it does not
+  know.
+- **2.0 converts a 1.x configuration file once, on first use** (#470). The
+  project file is rewritten and its original kept beside it as
+  `.dev-orchestra.1x.yaml`; 1.x cannot read the converted one. 1.x's global
+  file is left as it is, and a converted one written to 2.0's place when 2.0
+  has none. The command names each key it changed and each one it left out,
+  with the reason. The file also lists those left out at its top. Comments are
+  not taken over. Nothing is converted while a run is live in the repository.
 - **Messages name only what 2.0 has** (#470): a clash of reviewer ids no longer
   sends the user to `reviewer set`, nor a refused option to `--extra`.
 - **2.0 no longer resumes a CLI session** (#470): every role starts a fresh one.

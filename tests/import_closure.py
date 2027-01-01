@@ -186,6 +186,8 @@ ADDED: Tuple[str, ...] = (
     "run_models",
     # #470: what shows and writes the settings.
     "config_cmd",
+    # #470: what turns a 1.x configuration file into 2.0's.
+    "config_convert",
 )
 
 

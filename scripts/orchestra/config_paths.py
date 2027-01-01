@@ -58,15 +58,30 @@ PROJECT_CONFIG_NAMES = (
 )
 
 
-def global_config_dir() -> str:
-    override = os.environ.get(HOME_ENV)
-    if override:
-        return os.path.abspath(os.path.expanduser(override))
+def kept_name(name: str) -> str:
+    """What the original of the project file ``name`` is kept as, beside it, once it was converted."""
+    stem, extension = os.path.splitext(name)
+    return stem + ".1x" + extension
+
+
+#: Never read as a configuration, and no more a change of the user's work than the project file is.
+KEPT_CONFIG_NAMES = tuple(map(kept_name, PROJECT_CONFIG_NAMES))
+
+
+def user_config_base() -> str:
+    """The directory the user's applications keep their configuration under."""
     if sys.platform.startswith("win"):
         base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(os.path.abspath(os.path.expanduser(base)), APP_DIR_NAME)
+    return os.path.abspath(os.path.expanduser(base))
+
+
+def global_config_dir() -> str:
+    override = os.environ.get(HOME_ENV)
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    return os.path.join(user_config_base(), APP_DIR_NAME)
 
 
 def user_providers_dir() -> str:
