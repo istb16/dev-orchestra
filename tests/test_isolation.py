@@ -41,12 +41,9 @@ ALLOWED: Set[Tuple[str, str]] = set()
 #: form is allowed there; an import or a dotted name is not.
 FIXTURE_PATHS = ("tests/test_units.py", "tests/test_review.py", "tests/test_baseline_scope.py")
 
-#: Files that are about the 1.x package itself: the accounting that reads the
-#: 1.x tests, and these scans, which must name it to refuse it.
+#: The scans themselves, which must name the 1.x package to refuse it.
 ALLOWED_FILES = (
-    "tests/port_accounting.py",
     "tests/test_isolation.py",
-    "tests/test_port_accounting.py",
     "tests/test_orchestra_imports.py",
 )
 

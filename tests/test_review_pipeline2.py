@@ -7,8 +7,7 @@ checks what a 1.x class checked -- the same behaviour -- through 2.0's
 ``review``, ``triage``, ``fix``, ``test``, ``accept``, ``status --json`` and
 ``design review``, with every seat on ``mock`` and the settings in the global
 configuration (``CliCase.configure``). Each class names the 1.x class it
-answers; ``tests/removed_from_main.txt`` names, for each 1.x test, the test
-here (or elsewhere) that checks its behaviour now, or why 2.0 leaves it out.
+answers.
 
 What 2.0 deliberately does not have is not rewritten: the panel gate and
 order, ``--only``, ``--force``, ``--iteration``, the scorecard, the risk

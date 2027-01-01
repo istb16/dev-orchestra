@@ -1,7 +1,7 @@
 """The reviewer scorecard in words: ``scorecard_render``, copied from 1.x's ``optimization_render``.
 
 The three scorecard tests of 1.x's ``test_value_helpers.TestOptimizationReportFigures``
-moved here unchanged in what they check (rule ``m`` in ``removed_from_main.txt``);
+moved here unchanged in what they check;
 the module's other renderers stayed with 1.x. Beside them: the copied lines
 stand on their own, a stage with nothing to read prints nothing, and the
 notes under a stage follow from its figures.

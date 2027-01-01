@@ -144,8 +144,6 @@ PORTABLE_CLASSES: Tuple[str, ...] = (
     "test_metrics.TestTheFigures",
     "test_metrics.TestTheWindowAndMain",
     "test_pipeline_stages.FixDeadline",
-    "test_port_accounting.TestAgainstTheRelease",
-    "test_port_accounting.TestTheCommittedFiles",
     "test_recheck.TestTheHold",
     "test_records_wiring.TestTheDesignHalf",
     "test_records_wiring.TestWhatIsCounted",

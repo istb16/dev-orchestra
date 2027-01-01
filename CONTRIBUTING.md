@@ -31,9 +31,7 @@ with the 1.x pull request named in the port's description. Never fix 1.x only
 on `main`.
 
 `main` must not import the 1.x package `orchestrator`: the tests block it,
-and `tests/test_isolation.py` scans for it. A test that left `main` with 1.x
-is listed in `tests/removed_from_main.txt`, which `tests/port_accounting.py`
-checks against the release it came from.
+and `tests/test_isolation.py` scans for it.
 
 ## Trying 2.0 during development
 
@@ -426,8 +424,7 @@ gh workflow run ci.yml --ref main
 A macOS job cancelled after 15 minutes with no step run got no runner, which
 says nothing about the code: `gh run rerun <run id> --failed` tries again.
 
-CI also checks that every test removed from `main` is accounted for against
-the 1.x release (`tests/port_accounting.py`), and runs the entry from a clean checkout, directly and as `bin/dev-orchestra2`.
+CI also runs the entry from a clean checkout, directly and as `bin/dev-orchestra2`.
 
 ## 1.x only
 

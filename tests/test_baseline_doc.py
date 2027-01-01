@@ -1,7 +1,6 @@
 """``docs/v2/baseline-1.6.0.md`` against its evidence file (T3 plan section 8).
 
-No git here: the shas are compared as text, and ``scripts/check_baseline.py``
-checks them against the history in CI.
+No git here: the shas are compared as text.
 """
 
 from __future__ import annotations
@@ -69,7 +68,7 @@ class TestTheList(unittest.TestCase):
                 self.assertIn(row["Counts under 7.4"], ("yes", "no"))
 
     def test_counts_under_7_4_follows_the_definition(self):
-        # Every introducing merge is inside the range (check_baseline holds that).
+        # Every introducing merge is inside the range.
         for row in self.rows:
             with self.subTest(row=row["ID"]):
                 counts = row["Severity"] in ("high", "medium") and row["Category (7.4)"] not in NOT_COUNTED

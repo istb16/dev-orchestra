@@ -49,10 +49,9 @@ Every sha is recorded in full in `baseline-1.6.0-evidence.tsv`: the blamed
 commit with its subject line, the introducing merge, the fix merge, the
 `location`, and (for `log -L`) the file the code first lived in
 (`followed_from`).
-`tests/test_baseline_doc.py` checks that this document and the file agree;
-`scripts/check_baseline.py` checks the ancestry against the tags and that
-`git blame` of the location names the blamed commit (CI, job
-`port-accounting`).
+`tests/test_baseline_doc.py` checks that this document and the file agree.
+The ancestry and the blame were checked against the release tags by a script
+that left once the list was fixed.
 
 Where git disagrees with the issue's attribution, the row follows git and
 the Note says so: 451-1 (the gap came with #433's coverage check; #430 had

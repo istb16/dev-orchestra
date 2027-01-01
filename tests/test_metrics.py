@@ -5,7 +5,7 @@ workflows' records by hand, with the dates of commits and of the reflog set
 through ``GIT_COMMITTER_DATE``, so ``merged_at`` and the cost window are
 exact. P13 runs the command; N12 refuses a task id that could name a path.
 ``TestPerspectiveStats`` holds the 1.x ``TestTheScorecardThroughTheCli``
-tests (rule ``m`` in ``removed_from_main.txt``), over 2.0's records: the
+tests, over 2.0's records: the
 reviewer ids ``<provider>-<perspective>`` are scored by perspective.
 """
 

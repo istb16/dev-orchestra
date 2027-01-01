@@ -4,7 +4,7 @@ The scorecard classes of 1.x's ``test_optimization`` (matching events to
 rounds, counting a finding once, found alone, the figures, the rounds a
 conditional reviewer sat out, the model slots) and
 ``test_optimization_report.ScorecardSeverityAndModels`` moved here unchanged
-in what they check (rule ``m`` in ``removed_from_main.txt``): they call the
+in what they check: they call the
 functions, which moved with their bodies byte-identical. Only the imports
 name the new modules, under the names the tests used.
 """

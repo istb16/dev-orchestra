@@ -679,7 +679,7 @@ class CommandCase(ReviewCase):
 
     2.0's ``accept`` is a human gate over a reviewed and tested tree, so each
     case starts where it may run; what 1.x printed for any tree, and 2.0
-    refuses, stays out (``removed_from_main.txt``).
+    refuses, stays out.
     """
 
     def setUp(self) -> None:
