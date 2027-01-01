@@ -353,7 +353,7 @@ In `scripts/orchestra/` unless a path says otherwise.
 | The stages and review perspectives of each kind of workflow | `pipeline.py` (`KIND_STAGES`), read by `cast.py` |
 | What a task's cast becomes after `start`: the rules, the order of the cuts, the ceiling | `casting.py` (pure); when it is asked and re-pinned, in `cast_points.py`; the one way to replace `cast.json`, `cast.replace` |
 | The casting judge: its prompt, how its answer is read, what a failure leaves | `cast_judge.py`; the counts it is told, in `perspective_stats.py` |
-| What may be approved without the human: the never-delegable paths, the conditions | `delegation.py`; the approver's prompt, answer and run, in `approver.py`; `design delegate`, in `stages_design.py`; what `accept` shows of it, in `delegated_history.py` |
+| What may be approved without the human: the never-delegable paths, the conditions | `delegation.py`; the approver's prompt, answer and run, in `approver.py`; `design delegate`, in `stages_delegate.py`; what `accept` shows of it, in `delegated_history.py` |
 | The host's changes of a cast (`cast set`): what is refused, what is recorded first | `cast_cmd.py` |
 | What a run is expected to cost, and what a task has spent | `cost_estimate.py` (the built-in table, the medians); each seat's past runs, in `run_log.py` |
 

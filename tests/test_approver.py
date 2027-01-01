@@ -38,6 +38,7 @@ from orchestra import (
     stage_context,
     stage_gate,
     stage_runner,
+    stages_delegate,
     stages_design,
     status,
     tasks,
@@ -430,7 +431,7 @@ class TestLeftToTheHuman(DelegateCase):
         digest = approval.read_plan(self.workspace())[1]
 
         def launched_elsewhere() -> None:
-            self.assertTrue(stages_design._note_delegation(self.context(), digest, launched=True))
+            self.assertTrue(stages_delegate._note_delegation(self.context(), digest, launched=True))
 
         with self.around_the_bar(1, launched_elsewhere):
             self.assertIn("already ran", self.left()["approver"])
@@ -772,7 +773,7 @@ class TestNextAndDrive(DelegateCase):
         then ``implement``; nothing is run or charged twice."""
         self.designed(PLAN)
         proposing = ws.read_json(self.workspace().next_path)
-        killed = mock.patch.object(stages_design, "mirror_approval", side_effect=KeyboardInterrupt)
+        killed = mock.patch.object(stages_delegate, "mirror_approval", side_effect=KeyboardInterrupt)
         with killed, contextlib.suppress(KeyboardInterrupt):
             run_cli("design", "delegate")
         # A killed process leaves ``next.json`` as it was; a detached start had left it empty.

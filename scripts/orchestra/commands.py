@@ -743,7 +743,10 @@ def _handle(
         if action == "review":
             return stages.design_review(ctx, args.detach)
         if action == "delegate":
-            return stages.design_delegate(ctx, args.detach)
+            # lazy: as ``stages_design`` above
+            from . import stages_delegate
+
+            return stages_delegate.design_delegate(ctx, args.detach)
         return stages.design_approve(ctx, args.note)
     if args.scope or args.not_:
         err("--scope and --not are for code findings: not with triage --design")

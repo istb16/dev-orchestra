@@ -91,6 +91,7 @@ _ALLOWED = {
     ("commands.py", "main", ".worker"),
     ("commands.py", "dispatch", ".stage_context"),
     ("commands.py", "_handle", ".stages_design"),
+    ("commands.py", "_handle", ".stages_delegate"),
     ("commands.py", "_status_or_jobs", ".status"),
     # ``hooks`` and ``--version`` load no records.
     ("commands.py", "main", ".records"),

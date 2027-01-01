@@ -54,6 +54,7 @@ from . import (
     stage_context,
     stage_gate,
     stages_build,
+    stages_delegate,
     stages_design,
     stages_review,
 )
@@ -67,7 +68,7 @@ from .worker import COMMAND, STAGE_FLAG, Refusal, check_job
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
 
 #: The stage modules, each with a ``DETACHABLE`` of its own ``pipeline.DETACHED`` rows.
-STAGE_MODULES: Tuple[ModuleType, ...] = (stages_design, stages_build, stages_review)
+STAGE_MODULES: Tuple[ModuleType, ...] = (stages_design, stages_delegate, stages_build, stages_review)
 
 #: A detached stage's handler: ``handler(ctx, detach, **args)``, ``args`` being the job's.
 Handler = Callable[..., int]
