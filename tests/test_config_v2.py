@@ -42,18 +42,6 @@ class TestTheVersions(V2Case):
                 self.write_global({**layer, "review": {"parallel": False}})
                 self.assertFalse(self.load().review_settings()["parallel"])
 
-    def test_a_writer_stamps_a_file_that_says_no_version(self):
-        for layer in ({}, {"review": {"parallel": False}}, {"version": 2}):
-            with self.subTest(layer=layer):
-                self.assertEqual(config_mod.finish_layer(dict(layer)), {**layer, "version": 2})
-
-    def test_finish_layer_keeps_a_version_it_does_not_own(self):
-        roles_block = {"architect": {"provider": "mock"}}
-        for version in (0, 3, True, "1"):
-            with self.subTest(version=version):
-                layer = config_mod.finish_layer({"version": version, "roles": dict(roles_block)})
-                self.assertIs(layer["version"], version)
-
     def test_another_version_is_refused_when_the_file_is_read(self):
         for version in (1, 3, "2"):
             for name, write in (("global", self.write_global), ("project", self.write_project)):

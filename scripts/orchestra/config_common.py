@@ -33,15 +33,6 @@ def role_key(role: str) -> str:
     return "%s.%s" % (ROLES_KEY, role)
 
 
-def finish_layer(layer: Dict[str, Any]) -> Dict[str, Any]:
-    """``layer`` with the version it is saved under, which every writer calls last.
-
-    A version the file says is its own and is kept, for validation to judge.
-    """
-    layer.setdefault("version", CONFIG_VERSION)
-    return layer
-
-
 #: Bounds on ``progress.wait_seconds``, the default wait of ``jobs wait``. A
 #: host runs it as one command, and Claude Code's Bash tool stops a command at
 #: 600 s, so a longer wait would be cut off before it printed anything.
@@ -341,25 +332,13 @@ def workspace_dir_of(data: Dict[str, Any]) -> str:
     return directory if isinstance(directory, str) and directory.strip() else ".ai"
 
 
-def vetted_project_layer(project_layer: Dict[str, Any], root: Optional[str] = None) -> Dict[str, Any]:
-    """The project layer less what only the global file may set (``config_trust``).
-
-    The one place the rules are applied: ``compose`` merges this, the
-    reply-language hook reads it, and ``config_policy`` reports what it left
-    out. With ``root``, the repository a command runs in, a ``workspace.dir``
-    a link takes out of it goes too; ``compose`` is not given one, so
-    ``workspace_dir_in`` drops that one where the workspace is resolved.
-    """
-    return config_trust.without_ignored(project_layer, root)
-
-
 def workspace_dir_in(
     root: str, data: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any]
 ) -> str:
     """``workspace.dir`` as the commands use it in ``root``, before it is joined to it.
 
     ``workspace_dir_of(data)``, unless that is the project file's value and
-    ``vetted_project_layer`` drops it in ``root``: then the global file's
+    ``config_trust`` drops it in ``root``: then the global file's
     value, or ``.ai``. The global file's value and the default are the user's
     own and are not checked, so a ``.ai`` the user links elsewhere keeps
     working.
@@ -382,7 +361,7 @@ def workspace_dir_origin(
 ) -> str:
     """Which file the ``workspace_dir_in`` value came from: ``project``, ``global`` or ``default``.
 
-    A project value ``vetted_project_layer`` drops in ``root`` is not the
+    A project value ``config_trust`` drops in ``root`` is not the
     project's: the global file's value, or the default, is used instead.
     """
     directory = workspace_dir_in(root, data, global_layer, project_layer)

@@ -5,7 +5,7 @@ come with the branch under review. A ``workspace.dir`` outside the repository
 would let such a branch wave its own plan through: it moves the approval
 record -- ``state.json`` and the plan beside it -- to wherever the file
 points. It is taken from the global config alone:
-``config.vetted_project_layer`` merges the project layer without it, and
+``config.compose`` merges the project layer without it (:func:`without_ignored`), and
 ``config_policy`` says what was left out. A ``workspace.dir`` that leaves
 only through a link in the repository needs the repository to tell, so it
 is dropped only where one is given (``ignored``'s ``root``).
@@ -182,7 +182,12 @@ def ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> List[T
 
 
 def without_ignored(project_layer: Dict[str, Any], root: Optional[str] = None) -> Dict[str, Any]:
-    """``project_layer`` less what ``ignored`` names; the same object when that is nothing."""
+    """``project_layer`` less what ``ignored`` names; the same object when that is nothing.
+
+    What is merged, and what the reply-language hook reads. ``config.compose``
+    gives no ``root``, so ``config_common.workspace_dir_in`` drops a
+    ``workspace.dir`` a link takes out of the repository where it is resolved.
+    """
     keys = {key for key, _value in ignored(project_layer, root)}
     if not keys:
         return project_layer

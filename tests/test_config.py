@@ -43,8 +43,7 @@ REVIEWER_ARGS = 'reviewers:\n  - id: mine\n    provider: mock\n    options:\n   
 class TestDefaults(IsolatedCase):
     def test_no_config_falls_back_to_builtin_defaults(self):
         loaded = config_mod.load(self.project)
-        self.assertFalse(loaded.exists)
-        self.assertTrue(loaded.used_defaults)
+        self.assertEqual((loaded.global_path, loaded.project_path), (None, None))
         self.assertEqual(loaded.data["roles"]["fix_checker"]["model"]["family"], "sonnet")
         self.assertEqual(loaded.role("architect")["model"]["family"], "opus")
         self.assertEqual(loaded.role("implementer")["model"]["family"], "opus")
@@ -508,18 +507,18 @@ class TestValidation(IsolatedCase):
         ):
             data = config_mod.default_config()
             data["review"]["re_review_severities"] = value
-            loaded = config_mod.LoadedConfig(data, None, None, True)
+            loaded = config_mod.LoadedConfig(data, None, None)
             self.assertEqual(loaded.blocking_severities(), expected, value)
             blocking = review_mod.unresolved_blocking({"findings": [finding]}, loaded.blocking_severities())
             self.assertEqual([f["id"] for f in blocking], ["F1"] if "critical" in expected else [], value)
-        loaded = config_mod.LoadedConfig({"review": "broken"}, None, None, True)
+        loaded = config_mod.LoadedConfig({"review": "broken"}, None, None)
         self.assertEqual(loaded.blocking_severities(), ("critical", "high"))
 
     def test_the_iteration_limits_fall_back_to_the_defaults(self):
         """A file naming only ``review.design.enabled``, or no ``review`` at all, keeps both limits."""
         for data in ({"review": {"design": {"enabled": True}}}, {}):
             with self.subTest(data=data):
-                loaded = config_mod.LoadedConfig(data, None, None, True)
+                loaded = config_mod.LoadedConfig(data, None, None)
                 self.assertEqual(loaded.code_max_iterations(), 2)
                 self.assertEqual(loaded.design_max_iterations(), 2)
 
@@ -647,7 +646,7 @@ class TestValidation(IsolatedCase):
 class TestWholeChangeRecheckValidated(IsolatedCase):
     def test_the_default_is_on(self):
         self.assertIs(config_mod.default_config()["review"]["whole_change_recheck"], True)
-        self.assertIs(config_mod.LoadedConfig({}, None, None, True).whole_change_recheck(), True)
+        self.assertIs(config_mod.LoadedConfig({}, None, None).whole_change_recheck(), True)
 
     def test_it_must_be_a_boolean(self):
         for value in (True, False, None):
@@ -668,9 +667,9 @@ class TestWholeChangeRecheckValidated(IsolatedCase):
         for value, expected in ((True, True), (False, False), (None, True), ("false", True), (0, True)):
             data = config_mod.default_config()
             data["review"]["whole_change_recheck"] = value
-            loaded = config_mod.LoadedConfig(data, None, None, True)
+            loaded = config_mod.LoadedConfig(data, None, None)
             self.assertIs(loaded.whole_change_recheck(), expected, value)
-        broken = config_mod.LoadedConfig({"review": "broken"}, None, None, True)
+        broken = config_mod.LoadedConfig({"review": "broken"}, None, None)
         self.assertIs(broken.whole_change_recheck(), True)
 
 
@@ -1940,7 +1939,7 @@ class TestPresetLayering(IsolatedCase):
     def test_standard_is_implicit_with_no_file(self):
         self.fake_clis(claude=True)
         loaded = config_mod.load(self.project)
-        self.assertTrue(loaded.used_defaults)
+        self.assertIsNone(loaded.global_path)
         self.assertEqual((loaded.preset, loaded.preset_source), ("standard", "implicit"))
         self.assertEqual(self.ids(loaded), CLAUDE_FIT)
 
@@ -1950,7 +1949,7 @@ class TestPresetLayering(IsolatedCase):
             with self.subTest(layer=layer):
                 self.write_global(layer)
                 loaded = config_mod.load(self.project)
-                self.assertFalse(loaded.used_defaults)
+                self.assertIsNotNone(loaded.global_path)
                 self.assertEqual((loaded.preset, loaded.preset_source), ("standard", "implicit"))
                 self.assertEqual(self.ids(loaded), CLAUDE_FIT)
 
@@ -2002,7 +2001,7 @@ class TestWhatValidateUsedToMiss(IsolatedCase):
     def test_a_refused_workspace_dir_reads_as_the_default(self):
         """`status` used to crash in os.path.isabs on `dir: 5`."""
         for value, expected in ((5, ".ai"), ("", ".ai"), (None, ".ai"), ("work", "work")):
-            loaded = config_mod.LoadedConfig({"workspace": {"dir": value}}, None, None, True)
+            loaded = config_mod.LoadedConfig({"workspace": {"dir": value}}, None, None)
             self.assertEqual(loaded.workspace_dir(self.project), os.path.join(self.project, expected))
         self.assertEqual(config_mod.workspace_dir_of({"workspace": "broken"}), ".ai")
 

@@ -23,7 +23,7 @@ import os
 import re
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
-from . import atomic_file, git_pointers, miniyaml
+from . import atomic_file, config_trust, git_pointers, miniyaml
 from . import workspace as ws
 from .config_common import (  # noqa: F401 - re-exported
     ASK_QUESTIONS_MODES,
@@ -45,7 +45,6 @@ from .config_common import (  # noqa: F401 - re-exported
     ask_questions_mode_shown,
     default_config,
     design_review_mode,
-    finish_layer,
     gate_level_of,
     implementation_settings_of,
     is_usd,
@@ -58,7 +57,6 @@ from .config_common import (  # noqa: F401 - re-exported
     role_key,
     test_command_problem,
     tests_settings_of,
-    vetted_project_layer,
     whole_seconds,
     workspace_dir_in,
     workspace_dir_of,
@@ -388,13 +386,6 @@ def _seating(layer: Dict[str, Any]) -> Dict[str, Any]:
     return {**layer, ROLES_KEY: {name: entry for name, entry in written.items() if name not in idle}}
 
 
-def _with_files(
-    base: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any]
-) -> Dict[str, Any]:
-    """The two files merged onto ``base``: the project's over the global one."""
-    return deep_merge(deep_merge(base, _seating(global_layer)), _seating(project_layer))
-
-
 def fold_extras(
     base: Any,
     global_layer: Dict[str, Any],
@@ -560,7 +551,6 @@ class LoadedConfig:
         data: Dict[str, Any],
         global_path: Optional[str],
         project_path: Optional[str],
-        used_defaults: bool,
         global_layer: Optional[Dict[str, Any]] = None,
         project_layer: Optional[Dict[str, Any]] = None,
         preset: Optional[str] = None,
@@ -574,7 +564,6 @@ class LoadedConfig:
         self.data = data
         self.global_path = global_path
         self.project_path = project_path
-        self.used_defaults = used_defaults
         #: Each file before merging, kept to say where a merged value came from.
         self.global_layer = global_layer or {}
         self.project_layer = project_layer or {}
@@ -607,9 +596,9 @@ class LoadedConfig:
         return self._root
 
     @property
-    def exists(self) -> bool:
-        """True when at least one config file was found on disk."""
-        return bool(self.global_path or self.project_path)
+    def project_name(self) -> str:
+        """The project file's name, as a message about one of its settings gives it."""
+        return os.path.basename(self.project_path or "") or "the project file"
 
     def layer_of(self, path: Union[str, Sequence[Any]]) -> str:
         """``project``, ``global`` or ``default``: the layer a value came from.
@@ -959,7 +948,6 @@ def compose(
     global_layer: Dict[str, Any],
     project_layer: Dict[str, Any],
     installed: Sequence[str],
-    around: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], Fit, Optional[str], str]:
     """The effective configuration: ``(data, fit, preset, source)``.
 
@@ -974,10 +962,6 @@ def compose(
     file took out of a fit that would have changed it. ``source`` is
     ``global``, ``implicit`` (the file names no preset, so ``standard``) or
     ``invalid`` (an unknown name, so nothing is expanded).
-
-    ``around`` is a layer left out of the result whose implementer still
-    counts when the panel is dealt: a writer's base is composed without the
-    layer it edits, but the panel it copies is the one in force with it.
     """
     # lazy: presets; see the note at the top of this module
     from . import presets
@@ -997,10 +981,8 @@ def compose(
     # dealt around the provider the files put it on.
     implementer = None
     writer = role_key("implementer")
-    if any(names_role(layer, writer) for layer in (project_layer, global_layer, around or {})):
-        files = deep_merge(
-            deep_merge(deep_merge(default_config(), global_layer), project_layer), around or {}
-        )
+    if any(names_role(layer, writer) for layer in (project_layer, global_layer)):
+        files = deep_merge(deep_merge(default_config(), global_layer), project_layer)
         implementer = get_path(files, writer + ".provider")
     fit = presets.expand(name, installed, implementer) if name else presets.Fit({}, [], [])
 
@@ -1037,8 +1019,9 @@ def compose(
     ]
     # Without what only the global file may set: a project file can come with
     # the branch under review (``config_trust``).
-    project_overlay = vetted_project_layer(project_layer)
-    data = _with_files(deep_merge(defaults, values), global_layer, project_overlay)
+    vetted = config_trust.without_ignored(project_layer)
+    fitted_defaults = deep_merge(defaults, values)
+    data = deep_merge(deep_merge(fitted_defaults, _seating(global_layer)), _seating(vetted))
     # Each file's extras join the panel it inherits, so every reader of
     # ``reviewers`` sees them; ``origins`` keeps whose each one is.
     reviewers, origins, folded = fold_extras(data.get("reviewers"), global_layer, project_layer)
@@ -1078,7 +1061,6 @@ def compose_loaded(
         data,
         global_path,
         project_path,
-        not (global_path or project_path),
         global_layer=copy.deepcopy(global_layer),
         project_layer=copy.deepcopy(project_layer),
         preset=preset,

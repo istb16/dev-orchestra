@@ -321,7 +321,7 @@ def project_notices(loaded: LoadedConfig) -> List[str]:
     text, only able to add things to look at, cannot match.
     """
     project = loaded.project_layer
-    name = os.path.basename(loaded.project_path or "") or "the project file"
+    name = loaded.project_name
     found = [
         ("instructions.%s" % role, _notice_what(role))
         for role in ROLES

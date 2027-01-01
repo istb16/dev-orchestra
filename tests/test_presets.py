@@ -254,7 +254,7 @@ class TestExpansion(unittest.TestCase):
         for name, expected in (("quality", True), ("standard", True), ("fast", False)):
             with self.subTest(preset=name):
                 data, _, _, _ = config_mod.compose({"preset": name}, {}, BOTH)
-                loaded = config_mod.LoadedConfig(data, None, None, True)
+                loaded = config_mod.LoadedConfig(data, None, None)
                 self.assertIs(loaded.whole_change_recheck(), expected)
 
     def test_quality_design_review_on(self):
@@ -843,7 +843,6 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
             data,
             None,
             None,
-            False,
             global_layer,
             project_layer,
             design_reviewer_origins=fit.design_origins,

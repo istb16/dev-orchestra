@@ -330,8 +330,9 @@ def _key_schema() -> Dict[str, Any]:
     schema["tests"]["repositories"] = _ByUser({"commands": None, "guard": None})
     schema["review"]["design"].update({"reviewers": [reviewer], "reviewers_extra": [reviewer]})
     schema["instructions"] = dict.fromkeys(INSTRUCTION_ROLES)
-    # Read from the global file only (``config_trust``), as ``providers`` is.
+    # T4: read from the global file only (``stages_build``); a project file's is ignored.
     schema["fix"] = {"keep_rejected_content": None}
+    # T4: the fallback allowlist and preflight, global-only as ``fix`` is (``config_trust``).
     schema["providers"] = {"fallback_allow": None, "preflight": None}
     # A never-launched role is not one of them, and is refused with its own reason.
     schema[ROLES_KEY] = dict.fromkeys(roles_mod.LAUNCHED, role)

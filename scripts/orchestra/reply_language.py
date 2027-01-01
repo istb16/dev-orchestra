@@ -28,7 +28,7 @@ from collections import Counter
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
 from . import config as config_mod
-from . import workflow
+from . import config_trust, workflow
 from . import workspace as ws
 from .execution import DELEGATED_ENV
 
@@ -785,7 +785,7 @@ def file_settings(cwd: str) -> Dict[str, Any]:
     global_layer, project_layer = layers
     # In the repository, so a workspace a link takes out of it is dropped as the commands drop it.
     root = config_mod.repository_root(cwd) or os.path.abspath(cwd)
-    return config_mod.deep_merge(global_layer, config_mod.vetted_project_layer(project_layer, root))
+    return config_mod.deep_merge(global_layer, config_trust.without_ignored(project_layer, root))
 
 
 def layer_paths(cwd: str) -> List[Optional[str]]:

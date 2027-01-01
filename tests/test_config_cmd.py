@@ -725,7 +725,7 @@ class TestSet(ConfigCase):
         self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
         path = os.path.join(link, os.path.basename(self.project_path))
         config_mod.write_config_file(path, {"version": 2}, "project")
-        loaded = config_mod.LoadedConfig({}, None, path, False)
+        loaded = config_mod.LoadedConfig({}, None, path)
         with self.assertRaisesRegex(config_cmd._Refused, "out of the repository"):
             config_cmd._target(self.project, loaded, "project")
 
