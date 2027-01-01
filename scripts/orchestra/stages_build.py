@@ -195,6 +195,9 @@ _TIMEOUT_ROLE = {"implementer": "implementer", "fixer": "review_fixer"}
 #: How much longer than a unit's own deadlines the coordinator waits for its batch.
 BATCH_WAIT_SLACK = 600.0
 
+#: How many runs a writing launch makes at most: the run and its one reminder (:func:`_launcher`).
+LAUNCH_RUNS = 2
+
 _IMPLEMENT = pipeline.by_command("implement")
 _UNIT = pipeline.by_command("unit")
 _FIX = pipeline.by_command("fix")
@@ -1309,7 +1312,9 @@ class _UnitsRun:
         if code is not None:
             return code
         records = self.entries()
-        hooks = stage_runner.repository_hooks(workspace.root)
+        refs = push_guard.RefState.capture(workspace.root)
+        beside = peers.eligible(store, workspace.root, refs)
+        hooks = stage_runner.repository_hooks(workspace.root, refs)
         # Built once for the batch, with the configuration in force: each unit's
         # baseline and the coordinator's check after the batch read this object.
         paths = protected_mod.ProtectedSet.build(workspace, self.ctx.loaded, hooks)
@@ -1324,7 +1329,14 @@ class _UnitsRun:
             links = [str(link) for link in (record.get("links") or [])]
             places.append(
                 stage_runner.unit_place(
-                    workspace, claimed.name, claimed.cwd, str(record["base_tree"]), links, hooks, paths
+                    workspace,
+                    claimed.name,
+                    claimed.cwd,
+                    str(record["base_tree"]),
+                    links,
+                    hooks,
+                    paths,
+                    str(record.get("check_tree") or ""),
                 )
             )
         recheck = _Recheck(self.ctx, paths)
@@ -1346,11 +1358,11 @@ class _UnitsRun:
             coordinator_job=self.ctx.job_id or "",
         )
         started = self.start(batch, claims, job_ids)
-        timeout = (
+        one = (
             config_mod.run_timeout(self.ctx.loaded, "implementer").seconds
             + config_mod.idle_timeout(self.ctx.loaded, MODE_IMPLEMENT).seconds
-            + BATCH_WAIT_SLACK
         )
+        timeout = one * LAUNCH_RUNS + BATCH_WAIT_SLACK
         ended = (
             jobs_mod.wait_many(
                 workspace,
@@ -1370,6 +1382,13 @@ class _UnitsRun:
         late = [str(job.get("id")) for job in ended if job.get("waited_out")]
         if late:
             stage_runner.cancel_batch(workspace, store, batch)
+            # A worker that was ended checked nothing. The refs and git's files first, then the trees.
+            stop = stage_runner.check_refs(workspace, store, batch, refs, beside)
+            if stop is None:
+                stop, _ = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
+            if stop is not None:
+                self.ended_after_moves(moved, batch, "stopped")
+                return _say_stop(stop)
             if not any(claimed.in_place for claimed in claims):
                 recheck.restore()  # nothing of a worktree reaches the user's tree unmerged
             err(
@@ -1395,7 +1414,12 @@ class _UnitsRun:
                 units_mod.update(
                     workspace,
                     claimed.name,
-                    {"status": units_mod.FAILED, "error": CONFLICTS_MISSING, "finished_at": ws.utcnow()},
+                    {
+                        "status": units_mod.FAILED,
+                        "error": CONFLICTS_MISSING,
+                        "result_tree": result_tree,
+                        "finished_at": ws.utcnow(),
+                    },
                 )
                 self.charge(claimed, batch, outcome, units_mod.FAILED, changed, result_tree)
                 continue
