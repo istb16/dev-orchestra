@@ -47,7 +47,7 @@ The "Default cast" column is the fixed `source: default` cast that the base pipe
 
 | Stage | Who acts | Perspectives that may be cast | Default cast (standard tier) |
 | --- | --- | --- | --- |
-| Questions (grill) | conductor + architect `--questions` | none | 1 architect |
+| Questions (grill) | conductor + `questions ask` | none | 1 architect |
 | Design | architect(s) | none (3.4) | 1 architect (claude, top family) |
 | Design review | reviewers | correctness, architecture, security, tests, data, performance, docs | correctness (a different vendor from the architect), architecture; others by rule or judge |
 | Approval | human, or a delegated approver (6) | none | per gate level |
@@ -218,7 +218,7 @@ A finding is named by its chunk and its id there: `c01/F3`, or `x/F1` for the cr
 
 ### 4.4 Triage reaching the fixer verbatim (lessons 2 and 6)
 
-- **Required note.** `review triage --status accepted` requires `--note`. Accepted notes have an optional structured part: `--scope "<files or globs the fix may touch>"` and `--not "<what not to change>"`. Without `--scope`, the allowed set is the files the accepted findings cite.
+- **Required note.** `triage --status accepted` requires `--note`. Accepted notes have an optional structured part: `--scope "<files or globs the fix may touch>"` and `--not "<what not to change>"`. Without `--scope`, the allowed set is the files the accepted findings cite.
 - **The fix brief is generated, never hand-written.** For each finding it contains:
   - the finding;
   - **`Triage decision (verbatim):`** with the note quoted byte for byte;
@@ -488,7 +488,7 @@ Kinds, and how each is recorded:
 | --- | --- | --- |
 | `off-path-command` | auto | a **mutating** CLI command whose command and key arguments are not in `next.json`'s `allowed[]`. Read-only commands never count and never rewrite `next.json` |
 | `artifact-edit` | auto | the sha of a CLI-written artifact differs from `artifacts.json` when the CLI next reads it, or the hash chain breaks. The CLI's own rewrites update `artifacts.json` first, so they never count |
-| `force` | auto | any `--force` / `--force-required` |
+| `force` | auto | `cast set --force-required` |
 | `manual-rerun` | auto | the host re-runs the same stage after a failure that the fallback (8.1) did not handle |
 | `wait-loop` | auto | each `wait` that the host has to call again because a previous one returned without an outcome (should be 0 in 2.0, 8.2) |
 | `required-removed` | auto | a cast override that removes a required perspective |

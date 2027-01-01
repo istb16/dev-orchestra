@@ -434,27 +434,16 @@ is a major version.
 
 1. Run `python scripts/smoke_live.py` against the installed CLIs. The suite
    cannot tell you an adapter has drifted; this can.
-2. If that run recorded a claude or codex version it had not recorded before
-   (it says so on its `resume verified` line and prints the entry), copy the
-   entry into `VERIFIED_RESUME` in that adapter's
-   `scripts/orchestra/providers/<name>.py`: the version string, the date,
-   the read-only mechanism, the check names, and in `source` the date and the
-   environment it was run in. Entries come only from runs on the CLI's default
-   model, the only runs that write a resume pass: a model that declines to read
-   or write passes "not read" and "refused to write" on the filesystem alone.
-   Never add a version that failed. A user on a
-   version older than every entry has every `--resume` run fresh until they run
-   the script themselves; one on a newer version resumes on trust.
-3. Changing a value in `default_config()` is a change to the effective
+2. Changing a value in `default_config()` is a change to the effective
    configuration of everyone who never set it, so record it under `Changed`
    with the old and the new value.
-4. Move `Unreleased` entries under a new version heading with a date, and fix
+3. Move `Unreleased` entries under a new version heading with a date, and fix
    the reference links at the foot of the file: point `[Unreleased]` at
    `compare/vX.Y.Z...HEAD` and add `[X.Y.Z]: .../compare/vW...vX.Y.Z`. Without
    the definition the new heading renders as literal `[X.Y.Z]` on GitHub.
-5. Bump `__version__` in `scripts/orchestra/__init__.py`.
-6. Tag `vX.Y.Z`.
-7. Publish the GitHub release for the tag with notes written in Japanese, as
+4. Bump `__version__` in `scripts/orchestra/__init__.py`.
+5. Tag `vX.Y.Z`.
+6. Publish the GitHub release for the tag with notes written in Japanese, as
    every release before it: not the `CHANGELOG.md` section pasted as it is.
    Open with a `## X.Y.Z` heading and a paragraph on what the release is for,
    group the changes under `## 足したこと`, `## 変えたこと` and `## 直したこと`,
