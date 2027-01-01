@@ -40,7 +40,16 @@ from test_skill2 import parser_commands
 from test_stage_worker import StageWorkerCase, _Spawned
 from test_stages_build import PLAN, ImplementCase, units_plan
 
-from orchestra import commands, home_state, interventions, next_steps, records, stage_runner, worker
+from orchestra import (
+    commands,
+    home_state,
+    interventions,
+    next_steps,
+    proposal_view,
+    records,
+    stage_runner,
+    worker,
+)
 from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
 from orchestra.providers import mock as mock_provider
@@ -472,10 +481,8 @@ class TestWhatIsCounted(PipelineCase):
                 self.assertEqual(interventions._observed, {})
 
     def test_f10_a_view_that_cannot_be_built_proposes_nothing(self):
-        from orchestra import status as status_mod
-
         self.tested()
-        with mock.patch.object(status_mod, "proposal_view", side_effect=ValueError("no view")):
+        with mock.patch.object(proposal_view, "proposal_view", side_effect=ValueError("no view")):
             code, out, err = run_cli("test")
         self.assertEqual(code, 0, out + err)
         self.assertIn("the next step could not be worked out", err)
