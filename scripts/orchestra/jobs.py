@@ -468,8 +468,7 @@ def start(
     the worker never reads a job without them. They cannot replace a key
     this function writes.
 
-    ``force`` is whether the user passed ``--force``: the worker is always
-    started with it, so it cannot tell from its own argv. ``unit`` and
+    ``force`` is kept in the record as given. ``unit`` and
     ``worktree`` are the work unit it runs and where (None: in place), kept so
     ``jobs cancel`` can remove the worktree. ``cwd`` is where the worker runs
     its provider, recorded as an absolute path (the workspace root when unset)

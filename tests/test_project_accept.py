@@ -1,4 +1,4 @@
-"""``task accept``, ``task update`` and ``task reject``, and when an accepted task is merged (T7)."""
+"""``task accept``, ``task update`` and ``task reject``, and when an accepted task is merged."""
 
 from __future__ import annotations
 

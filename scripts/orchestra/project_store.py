@@ -1,4 +1,4 @@
-"""Where a Project is kept, and what its records say (T7).
+"""Where a Project is kept, and what its records say.
 
 A Project is one folder, ``<projects>/<id>/``, shared by every worktree of the
 repository: ``<projects>`` is ``projects/`` in the *main checkout's* workspace
@@ -26,11 +26,11 @@ its word where it matters:
 A task's state is derived from these each time (:func:`derive_state`) and
 never stored.
 
-A folder is a Project only when its ``project.json`` has :data:`SCHEMA`: 1.x
-keeps its own Projects at the same path, and those are never read or changed.
-Nor is anything reached through a link at ``projects/`` or below it, which
-could lead into another repository's Projects; the workspace container itself
-may be one.
+A folder is a Project only when its ``project.json`` has :data:`SCHEMA`: a
+repository may still hold the folders 1.x kept at the same path, and those are
+never read or changed. Nor is anything reached through a link at ``projects/``
+or below it, which could lead into another repository's Projects; the workspace
+container itself may be one.
 
 Every change is made under the Project's lock (:func:`locked`), under git's
 common directory so that every worktree shares it, and writes

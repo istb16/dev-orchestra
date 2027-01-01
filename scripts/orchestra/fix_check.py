@@ -1,4 +1,4 @@
-"""The fix check: one reading seat looks at what a ``fix`` applied, before anyone relies on it (T5 plan, 1.6).
+"""The fix check: one reading seat looks at what a ``fix`` applied, before anyone relies on it.
 
 ``fix`` runs it on every fix it applied, whatever is left of the review
 rounds: it starts no round and spends no fixer attempt, only

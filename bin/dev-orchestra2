@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
-# Development wrapper for dev-orchestra 2.0, so the entry can be put on PATH
-# beside the 1.x `dev-orchestra`. Resolves the repository root relative to this
+# Development wrapper for dev-orchestra 2.0, so the entry can be put on PATH.
+# Resolves the repository root relative to this
 # script, then defers to Python.
 set -eu
 

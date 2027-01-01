@@ -387,12 +387,12 @@ class TestCoverageCarriesAcrossRounds(IsolatedCase):
         self.assertIsNone(coverage["unverified_since"])
 
     def test_the_mark_outlives_a_lineage_change_and_its_number_does_not(self):
-        """`review status` prints `iteration N/M` from `next_iteration` and the
-        mark from here, in one breath. The count restarts on a lineage change,
-        so a round number carried across one names a round that count does not
-        have: `iteration 1/2` beside "change unverified since round 3". The
-        safety property is the mark, not the number, so the mark is stated
-        without a round rather than with one that is not there."""
+        """A reader sees `iteration N/M` from `next_iteration` beside the mark
+        from here. The count restarts on a lineage change, so a round number
+        carried across one names a round that count does not have: `iteration
+        1/2` beside "change unverified since round 3". The safety property is
+        the mark, not the number, so the mark is stated without a round rather
+        than with one that is not there."""
         self.round("file", status="partial", lineage="wf|feature-a|", iteration=3)
         lineage = "wf|feature-a|HEAD~1"
         iteration = review_mod.next_iteration(self.workspace, lineage, "snapshot-two")
@@ -428,15 +428,14 @@ class TestCoverageCarriesAcrossRounds(IsolatedCase):
         self.assertIsNone(coverage["unverified_since"])
 
     def test_an_unkeyed_round_still_continues_the_last_one(self):
-        """`review consolidate` and the older commands pass no lineage, and
-        must not silently start a new review -- the same condition
+        """A report with no lineage must not silently start a new review -- the same condition
         `next_iteration` applies."""
         self.round("file", status="partial", lineage="wf|feature-a|")
         coverage = self.round("inline", iteration=2, incremental=True, chars=400)
         self.assertEqual(coverage["unverified_since"], 1)
 
     def test_a_snapshot_nobody_has_reviewed_clears_nothing(self):
-        """`review snapshot --full` then `review consolidate`. The reviewer
+        """A new whole snapshot, consolidated before a run. The reviewer
         table handed to the consolidation still holds the previous round's
         entries -- that is what keeps the table complete -- and reading them as
         this round's would report a snapshot nobody has opened as reviewed in
@@ -450,7 +449,7 @@ class TestCoverageCarriesAcrossRounds(IsolatedCase):
         self.assertIsNone(data["coverage"]["change_chars"])
 
     def test_one_reviewer_re_run_is_measured_against_this_snapshot(self):
-        """`--only` puts a fresh entry in a table that still holds older ones.
+        """A fresh entry in a table that still holds older ones.
         Both the round's answer and its size come from the entries stamped
         with the snapshot being reported on, wherever in the table they sit."""
         self.round("file", status="partial")
@@ -465,7 +464,7 @@ class TestCoverageCarriesAcrossRounds(IsolatedCase):
         self.assertEqual(data["coverage"]["change"], "complete")
 
     def test_the_pair_comes_off_the_entry_that_handed_the_body_over(self):
-        """The limit is no longer one number per round: `--only` re-runs a
+        """The limit is not one number per round: a second run re-runs a
         reviewer after the setting has changed, and the fresh entry sits ahead
         of the retained one carrying the old limit. Both numbers have to come
         off the entry whose delivery made the round unverified -- 4,001 chars
@@ -509,7 +508,7 @@ class TestCoverageCarriesAcrossRounds(IsolatedCase):
         self.assertEqual(data["coverage"]["round"], "unverified")
 
     def test_consolidating_the_same_round_twice_gives_the_same_answer(self):
-        """`review consolidate` re-runs the derivation over its own output."""
+        """The derivation run again over its own output."""
         first = self.round("file", status="partial")
         again = self.round("file", status="partial")
         self.assertEqual(first, again)
@@ -556,7 +555,7 @@ class TestCoverageInTheConsolidatedReport(IsolatedCase):
         self.render([run("partial", "file", 130_412)])
         text = self.render([run("ok", "inline", 400)], iteration=2, incremental=True)
         self.assertIn("change unverified since round 1", text)
-        self.assertIn("snapshot --full", text)
+        self.assertIn("a round that inlines the whole change clears it", text)
 
     def test_a_report_from_before_this_version_gets_no_coverage_line(self):
         """Saying `round none` would claim it had been measured."""
@@ -615,27 +614,26 @@ class TestTheReportNamesWhatIsMissing(IsolatedCase):
         return review_mod.build_consolidation(self.workspace, runs, [], 2)
 
     def test_a_snapshot_nobody_ran_against_names_the_missing_reviewer(self):
-        """`review snapshot --full` then `review consolidate`: sending the
-        reader to re-snapshot with --full tells them to redo what they just
-        did, and the reviewer they lack goes unmentioned."""
+        """A new whole snapshot nobody reviewed: the
+        line says no reviewer ran, not that the round was the fix only."""
         text = review_mod.render_consolidation(self.round_two([run("ok", "inline", 400)]))
         self.assertIn("no reviewer has run against this snapshot", text)
-        self.assertIn("review run", text)
-        self.assertNotIn("--full", text)
+        self.assertIn("run the round again", text)
+        self.assertNotIn("inlined the fix only", text)
 
     def test_a_round_no_reviewer_came_back_ok_for_names_the_reviewers(self):
         """The whole change was inlined and read by nobody: neither "inlined
-        the fix only" nor --full is true of it."""
+        the fix only" nor "no reviewer has run" is true of it."""
         data = self.round_two([run("failed", "inline", 400, snapshot="snapshot-two")])
         text = review_mod.render_consolidation(data)
         self.assertIn("no reviewer came back ok", text)
-        self.assertIn("re-run the reviewers that did not", text)
-        self.assertNotIn("--full", text)
+        self.assertIn("run the round again", text)
+        self.assertNotIn("inlined the fix only", text)
 
-    def test_a_fix_only_round_names_the_snapshot(self):
+    def test_a_fix_only_round_says_what_clears_the_mark(self):
         data = self.round_two([run("ok", "inline", 400, snapshot="snapshot-two")], incremental=True)
         text = review_mod.render_consolidation(data)
-        self.assertIn("--full", text)
+        self.assertIn("inlined the fix only", text)
         self.assertNotIn("no reviewer", text)
 
 
@@ -680,7 +678,7 @@ class TestTheDesignHeadline(IsolatedCase):
         data = review_mod.build_consolidation(self.workspace, [], [], 2)
         expected = (
             "- Coverage: change unverified since round 1 -- no reviewer has run against this snapshot; "
-            "run the reviewers against it with review run"
+            "run the round again"
         )
         self.assertEqual(self.headline(data), expected)
 
@@ -692,7 +690,7 @@ class TestTheDesignHeadline(IsolatedCase):
         )
         expected = (
             "- Coverage: change unverified since round 1 -- no reviewer came back ok for this snapshot; "
-            "re-run the reviewers that did not"
+            "run the round again"
         )
         self.assertEqual(self.headline(data), expected)
 
@@ -704,7 +702,7 @@ class TestTheDesignHeadline(IsolatedCase):
         data["counts"]["snapshot_reviewers_ok"] = 1
         expected = (
             "- Coverage: change unverified since round 1 -- this round inlined the fix only; "
-            "snapshot --full once the whole change fits inline"
+            "a round that inlines the whole change clears it"
         )
         self.assertEqual(self.headline(data), expected)
 

@@ -1,8 +1,7 @@
 """User adapters as the provider registry loads them.
 
-What 1.x checked through ``doctor`` and the config commands stays on 1.x;
-what the registry itself reports about a loaded module, and how resolving a
-model on it fails, is kept here.
+What the registry reports about a loaded module, and how resolving a model on
+it fails.
 """
 
 from __future__ import annotations

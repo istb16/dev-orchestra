@@ -39,7 +39,7 @@ class _Completed:
         self.returncode = returncode
 
 
-#: Exactly what `run`/`review run` pass. Written out rather than generated
+#: Exactly what the stages pass. Written out rather than generated
 #: from the base signature, so a keyword the orchestrator sends and an
 #: adapter forgets cannot both disappear from the test at once.
 CALL = {
@@ -149,7 +149,7 @@ class TestUserAdaptersPassTheGate(IsolatedCase):
         self.assertNotIn("command", self.seen)
 
     def test_implement_is_refused_without_a_push_guard_sandbox(self):
-        """An implement run is the implementer, a writing role (N8b)."""
+        """An implement run is the implementer, a writing role."""
         result = self.provider.run("prompt", base.MODE_IMPLEMENT, self.project, options={"args": ["--yolo"]})
         self.assertEqual((result.exit_code, result.invoked), (2, False))
         self.assertIn("push_guard_sandbox", result.stderr)
@@ -250,7 +250,7 @@ class TestOptionsReachTheCommand(IsolatedCase):
 
     def test_mock_refuses_options_args_in_review(self):
         """The mock overrides `_launch`, so it passes through the gate too --
-        the path `review run` takes in the suite."""
+        the path `review` takes in the suite."""
         provider = providers.get_provider("mock")
         result = provider.run("prompt", base.MODE_REVIEW, self.project, options={"args": ["x"]})
         self.assertEqual(result.exit_code, 2)

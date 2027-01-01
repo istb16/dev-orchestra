@@ -1,4 +1,4 @@
-"""``protected``: the one list of protected paths (T4 plan, 1.1; T-P1, T-P2)."""
+"""``protected``: the one list of protected paths."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class TestProtectedSet(CliCase):
         return os.path.relpath(path, self.project).replace(os.sep, "/")
 
     def test_matches(self):
-        """T-P1: T2's 18 deny-list paths, CI and the instruction files; test infrastructure is not."""
+        """The deny-list paths, CI and the instruction files; test infrastructure is not."""
         workspace = self.workspace()
         paths = protected.ProtectedSet.build(workspace, None, [os.path.join(self.project, "hooks-dir")])
         hit = [
@@ -38,7 +38,7 @@ class TestProtectedSet(CliCase):
             ".githooks/pre-push",
             self.relative(workspace.container) + "/workflows/x/state.json",
             "hooks-dir/post-commit",
-            # A-F4: the same names in another case.
+            # The same names in another case.
             ".CLAUDE/commands/x.md",
             ".Husky/pre-commit",
             ".GITHOOKS/pre-push",
@@ -46,7 +46,7 @@ class TestProtectedSet(CliCase):
             "claude.md",
             ".Codex/Config.toml",
             "Hooks-Dir/post-commit",
-            # T4: CI.
+            # CI.
             ".github/workflows/ci.yml",
             ".gitlab-ci.yml",
             ".circleci/config.yml",
@@ -85,7 +85,7 @@ class TestProtectedSet(CliCase):
         self.assertTrue(paths.reason("docs/frozen.md"))
 
     def test_baseline_sees_ci_and_instruction_file(self):
-        """T-P2: the filesystem baseline differs after a change to ``ci.yml``, and to the instruction file."""
+        """The filesystem baseline differs after a change to ``ci.yml``, and to the instruction file."""
         self.write("docs/agent-rules.md", "Keep it short.\n")
         self.configure(instructions={"implementer": {"file": "docs/agent-rules.md"}})
         loaded = config_mod.load(self.project)
@@ -125,7 +125,7 @@ class TestTestInfra(unittest.TestCase):
                 self.assertFalse(protected.is_test_infra(path, commands))
 
     def test_none_of_it_is_protected(self):
-        """T2's decision: a file a test runs is ordinary code."""
+        """A file a test runs is ordinary code."""
         paths = protected.ProtectedSet({}, {}, ())
         for path in ("conftest.py", "Makefile", "package.json"):
             with self.subTest(path=path):

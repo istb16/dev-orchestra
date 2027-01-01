@@ -1,9 +1,7 @@
 """What a review round records for each reviewer, pinned.
 
 The order of every key a caller can see in a reviewer's entry, and the error
-it carries for every way its run can end. What `review run` and
-`review run --design` printed around those entries stayed with the 1.x CLI
-(#461).
+it carries for every way its run can end.
 """
 
 from __future__ import annotations

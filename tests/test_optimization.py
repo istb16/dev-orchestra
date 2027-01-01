@@ -3,14 +3,10 @@
 A small and dangerous change is the shape most authorisation bugs arrive in,
 so the patterns err towards matching, and a snapshot has to name every path a
 change touches: the deleted ones, both names of a rename, the withheld ones.
-
-What 1.x decided from them -- the gate, the reduced panel, the conditional and
-the re-review seats -- is not in 2.0, where the cast says who reviews (#470).
 """
 
 from __future__ import annotations
 
-import ast
 import os
 import unittest
 
@@ -191,7 +187,7 @@ class TestRecordingATestResult(IsolatedCase):
         return self.cli_workspace().read_state().get("events") or []
 
     def test_no_caller_can_overwrite_the_event_itself(self):
-        """Refused where the entry is built, not only by `state record`."""
+        """Refused where the entry is built, not only by a caller."""
         for key in ws.RESERVED_EVENT_FIELDS:
             with self.subTest(key=key):
                 with self.assertRaises(ValueError):
@@ -343,95 +339,5 @@ class TestSnapshotLineCounts(IsolatedCase):
 
 
 #: What ``optimization`` defines, so what nothing uses is not added back unseen.
-DECISION_NAMES = {
-    # Constants.
-    "LEVELS",
-    "DEFAULT_LEVEL",
-    "MAX_FINDINGS_BY_LEVEL",
-    "DEFAULT_HIGH_RISK_PATHS",
-    "HIGH_RISK_SLOT",
-    "USUAL_SLOT",
-    "DEFAULT_SECURITY_PATHS",
-    "DEFAULT_ARCHITECTURE_PATHS",
-    "DOC_SUFFIXES",
-    "DESIGN_LARGE_PLAN_FILES",
-    "DESIGN_DOCS_PREFIXES",
-    "DESIGN_TESTS_PREFIXES",
-    "_GLOB_CHARS",
-    "_EXTENSION_RE",
-    # Functions and classes.
-    "normalise_level",
-    "high_risk_matches",
-    "risk_patterns",
-    "security_patterns",
-    "architecture_patterns",
-    "_patterns",
-    "_and_more",
-    # Role relevance.
-    "Evidence",
-    "is_doc",
-    "_top_dirs",
-    "_matches",
-    "_hit_reason",
-    "_security_needed",
-    "_test_needed",
-    "_architecture_needed",
-    "rule_answer",
-    "code_evidence",
-    "_plan_path",
-    "_has_extension",
-    "_risk_candidates",
-    "_folded_patterns",
-    "token_matches",
-    "PlanFiles",
-    "plan_files",
-    "_judge_entries",
-    "findings_cap",
-    "_positive",
-}
-
-
-def _parsed(module):
-    with open(module.__file__, encoding="utf-8") as handle:
-        return ast.parse(handle.read())
-
-
-def _top_level_names(module):
-    """Every name a module's own top level defines, its imports aside."""
-    names = set()
-    for node in _parsed(module).body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-        elif isinstance(node, ast.Assign):
-            names.update(target.id for target in node.targets if isinstance(target, ast.Name))
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            names.add(node.target.id)
-    return names
-
-
-def _imported_names(module):
-    """Every module and name a module imports, at any depth."""
-    imported = set()
-    for node in ast.walk(_parsed(module)):
-        if isinstance(node, ast.Import):
-            imported.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            imported.add(node.module or "")
-            imported.update(alias.name for alias in node.names)
-    return imported
-
-
-class TestTheSplit(unittest.TestCase):
-    """``optimization`` decides. The report and the design round, which were
-    built on it, stayed on 1.x (#461); the deciding half never needed them."""
-
-    def test_the_deciding_half_stands_alone(self):
-        self.assertEqual(len(DECISION_NAMES), 41)
-        self.assertEqual(_top_level_names(opt), DECISION_NAMES)
-        imported = _imported_names(opt)
-        self.assertFalse([name for name in imported if "optimization_report" in name], imported)
-        self.assertFalse([name for name in imported if "optimization_design" in name], imported)
-
-
 if __name__ == "__main__":
     unittest.main()

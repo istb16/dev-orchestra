@@ -1,4 +1,4 @@
-"""``drive``: run the pipeline's next steps until one needs the host or the human (T4 plan, 2.6).
+"""``drive``: run the pipeline's next steps until one needs the host or the human.
 
 Why. Without it the host runs each stage itself and waits on it by looping on
 ``jobs wait`` -- the wait loop lesson 9 of the Epic counts. ``drive`` takes
@@ -34,7 +34,7 @@ The home is outside every sandboxed role's writable root; ``test`` code is
 not sandboxed, so the lock is read again after every step (one that no
 longer names this driver stops with 13), ``status.json`` and
 ``heartbeat.json`` are written from what the driver holds in memory, and a
-``next.json`` changed during the guarded ``test`` is a T3 chain stop.
+``next.json`` changed during the guarded ``test`` is a stop of the records' chain.
 
 **Choosing the next step**, from ``next.json``'s ``allowed[]``
 (:func:`choose`): a ``triage`` entry stops with 11; a gate stops with its
@@ -84,8 +84,8 @@ from .console import emit_json, err, out, plain
 
 SCHEMA = 1
 
-#: The exits ``drive`` gives (T4 plan, "``drive`` stops and exit codes"), each its owner's; 9 is
-#: ``release check``'s, and 8 stays reserved.
+#: The exits ``drive`` gives, each its owner's; 9 is ``release check``'s, and 8
+#: stays reserved.
 EXIT_END = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = stage_gate.EXIT_REFUSED

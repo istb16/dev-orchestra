@@ -1,14 +1,14 @@
 """The questions asked before the plan is written, and the user's answers.
 
-With ``design.ask_questions`` on, the orchestrator asks the user its own
-questions, then ``run architect --questions`` asks the architect's, and the run
+With ``design.ask_questions`` on, ``questions record`` keeps the orchestrator's
+own questions, ``questions ask`` runs the questioner seat for more, and the run
 that writes the plan is refused until every one recorded has an answer. Left
 to prose, the architect settles every open point silently while writing the
 plan and nothing records what it chose; this is the part that cannot be
 skipped.
 
 The record is kept under its own key in ``state.json``, written only by
-``design questions record`` and ``design questions answer``, as the approval is
+``questions ask``, ``questions record`` and ``questions answer``, as the approval is
 by ``design approve``. ``decisions.md`` is rendered from it after every write:
 it is what people and the architect read, never what the gate reads.
 """
@@ -28,7 +28,7 @@ from .config import ROUND_REQUIRED_MODES, LoadedConfig, ask_questions_mode
 #: The state key the questions are kept under, and the stage of their run-log events.
 STAGE = "design_questions"
 
-#: The ledger, budget and event stage of ``run architect --questions``.
+#: The ledger, budget and event stage of ``questions ask``.
 RUN_STAGE = "architect_questions"
 
 #: The plan run refused while a question is open, or a question round refused
@@ -368,7 +368,7 @@ def render(data: Dict[str, Any]) -> str:
     head = [
         "# Decisions",
         "",
-        "Rewritten by `%s design questions` on every change; do not edit." % PROGRAM,
+        "Rewritten whenever a question or an answer is recorded; do not edit.",
         "",
     ]
     if not data["questions"]:
@@ -477,7 +477,7 @@ def _open_question_lines(what: str, ids: List[str]) -> List[str]:
     return [
         "%s: %d design question(s) still open (%s) (design.ask_questions)."
         % (what, len(ids), ", ".join(ids)),
-        "Ask the user and record their answers with `%s design questions answer`; "
+        "Ask the user and record their answers with `%s questions answer`; "
         "revise the plan if an answer changes it, then ask for approval again." % PROGRAM,
         "Never answer for the user. Exit 6.",
     ]

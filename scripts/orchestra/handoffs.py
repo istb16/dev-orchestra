@@ -1,4 +1,4 @@
-"""The generated hand-offs between roles: the fix brief, and the ``## Conflicts`` notes (T4 plan, 1.4, 1.7).
+"""The generated hand-offs between roles: the fix brief, and the ``## Conflicts`` notes.
 
 ``fix`` builds ``handoffs/fix.md`` from ``consolidated.json`` on every run
 (:func:`fix_brief`) and writes it through ``ws.write_text``, so the records
@@ -283,7 +283,7 @@ def write_brief(workspace: ws.Workspace, brief: Brief) -> str:
     return path
 
 
-# --------------------------------------------------------------------------- what a fix left out (1.5)
+# --------------------------------------------------------------------------- what a fix left out
 
 #: The file a fix's rejected entries are recorded in, under ``execution/fix/r<N>/``.
 SCOPE_EXCEEDED = "scope-exceeded.json"

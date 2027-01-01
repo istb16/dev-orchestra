@@ -1,4 +1,4 @@
-"""Fallbacks: what a failed run of a seat does next, and what ``fallbacks.jsonl`` says of it (T4 PR 2).
+"""Fallbacks: what a failed run of a seat does next, and what ``fallbacks.jsonl`` says of it.
 
 The policy (``fallback.decide`` and ``Chain``) is checked on its own first.
 Then the plan's "Expected ``fallbacks.jsonl`` sequences": each row runs a
@@ -240,7 +240,7 @@ def failed(
 
 
 class TestClassify(unittest.TestCase):
-    """F13: ``fallback.classify``, the one classifier of every seat's runs."""
+    """``fallback.classify``, the one classifier of every seat's runs."""
 
     def test_an_answered_run(self):
         ok = provider_base.RunResult(True, 0, "reply", "", ["cli"], 1.0)
@@ -268,7 +268,7 @@ class TestClassify(unittest.TestCase):
 
 
 class TestProviderClassification(unittest.TestCase):
-    """F10 and F20: ``Provider.classify_failure`` per adapter, on its CLI's error lines only."""
+    """``Provider.classify_failure`` per adapter, on its CLI's error lines only."""
 
     def classes(self, name: str) -> Dict[str, str]:
         provider = get_provider(name)
@@ -392,7 +392,7 @@ class TestProviderClassification(unittest.TestCase):
 
 
 class TestIgnoredManifest(CliCase):
-    """F19: ``stage_runner.ignored_manifest`` in each direction, and when it cannot be read."""
+    """``stage_runner.ignored_manifest`` in each direction, and when it cannot be read."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -420,7 +420,7 @@ class TestIgnoredManifest(CliCase):
         self.assertIn("build/c.txt", self.manifest() or {})
 
     def test_a_same_size_rewrite_is_seen_by_its_mtime(self):
-        """F16: the same number of bytes, only the mtime moved: still a change."""
+        """The same number of bytes, only the mtime moved: still a change."""
         path = os.path.join(self.project, "build", "a.txt")
         before = self.manifest()
         assert before is not None
@@ -526,11 +526,11 @@ class MockSequences(FallbackReviewCase):
         before = charged_runs(self)
         code, said = self.round({"mock": ["missing"]})
         self.assert_sequence(code, said, 0, ["mock", OTHER], [("mock", OTHER, "missing", 1, "run")])
-        # F17: the earlier run started no CLI, so it is not charged (the reviewers run in series here).
+        # The earlier run started no CLI, so it is not charged (the reviewers run in series here).
         self.assertEqual(more_runs(before, charged_runs(self)), {OTHER: 1})
 
     def test_a_last_fallback_that_started_nothing_is_not_charged(self):
-        """F12: the chain's last run is a missing CLI: the round still saw the change (the first run
+        """The chain's last run is a missing CLI: the round still saw the change (the first run
         started), but only that first run is charged."""
         before = charged_runs(self)
         code, said = self.round({"mock": ["quota"], OTHER: ["missing"]})
@@ -543,7 +543,7 @@ class MockSequences(FallbackReviewCase):
         before = charged_runs(self)
         code, said = self.round({"mock": ["quota"]})
         self.assert_sequence(code, said, 0, ["mock", OTHER], [("mock", OTHER, "quota", 1, "run")])
-        # F11: the run handed over from is charged too, under its own provider.
+        # The run handed over from is charged too, under its own provider.
         self.assertEqual(more_runs(before, charged_runs(self)), {"mock": 1, OTHER: 1})
 
     def test_row_4_one_timeout_is_retried_on_the_same_seat(self):
@@ -774,7 +774,7 @@ class WritingSequences(FallbackImplementCase):
         return os.path.join(self.project, "build", "out.txt")
 
     def test_row_13c_an_ignored_file_rewritten_is_blocked_dirty(self):
-        """F19: a pre-existing ignored file changed (size and mtime) is no clean tree."""
+        """A pre-existing ignored file changed (size and mtime) is no clean tree."""
         path = self.ignored_build()
         self.approve()
         self.edits("implementer", files={"build/out.txt": "rewritten by the run, longer than before\n"})
@@ -786,7 +786,7 @@ class WritingSequences(FallbackImplementCase):
         self.assertEqual(ws.read_text(path), "rewritten by the run, longer than before\n")
 
     def test_row_13d_an_ignored_file_deleted_is_blocked_dirty(self):
-        """F19: a pre-existing ignored file removed by the run is no clean tree either."""
+        """A pre-existing ignored file removed by the run is no clean tree either."""
         path = self.ignored_build()
         self.approve()
         self.edits("implementer", delete=["build/out.txt"])
@@ -797,7 +797,7 @@ class WritingSequences(FallbackImplementCase):
         self.assertFalse(os.path.exists(path))
 
     def test_a_fallback_that_cannot_launch_ends_the_chain(self):
-        """F18: the fallback's ``launch_problems`` refuses it: exhausted, no line, the tree as it was."""
+        """The fallback's ``launch_problems`` refuses it: exhausted, no line, the tree as it was."""
         self.approve()
         real = stages_build.launch_problems
 
@@ -883,7 +883,7 @@ class FixSequences(FallbackImplementCase):
         self.assertEqual(self.worktree_dirs(), [])
 
     def test_a_fallback_worktree_that_cannot_be_made(self):
-        """F18: the fresh worktree for the fallback fails: the chain ends exhausted, nothing is left."""
+        """The fresh worktree for the fallback fails: the chain ends exhausted, nothing is left."""
         self.fix_ready()
         real = worktrees.create
         made: List[str] = []
@@ -909,7 +909,7 @@ class FixSequences(FallbackImplementCase):
         self.assertEqual(self.worktree_dirs(), [], "the first worktree went before the second was tried")
 
     def test_a_guard_error_on_the_fallback_leaves_no_worktree(self):
-        """F9: the fallback's run cannot be guarded after ``prepare`` made it a fresh worktree: refused,
+        """The fallback's run cannot be guarded after ``prepare`` made it a fresh worktree: refused,
         and that fresh worktree (``held["made"]``) is removed as well."""
         self.fix_ready()
         real = stage_runner.guarded
@@ -957,7 +957,7 @@ class DesignSequence(CliCase):
         super().configure(dict(self.ROLES, **(roles or {})), drop, **blocks)
 
     def start(self) -> None:
-        """A cast without the casting judge (T6), so the scripted failures are the architect's."""
+        """A cast without the casting judge, so the scripted failures are the architect's."""
         super().start()
         store = home_state.open_store(self.project)
         cast = cast_mod.load(self.workspace(), store)
@@ -978,7 +978,7 @@ class DesignSequence(CliCase):
         self.assertEqual((found[0]["stage"], found[0]["seat"]), ("design", "architect"))
         self.assertEqual(ws.read_text(self.workspace().plan_path), plan)
         state = self.workspace().read_state()
-        # The design stage records its event under the 1.x stage name (pipeline.CAST_EVENTS).
+        # The design stage records its event under its role's name (pipeline.CAST_EVENTS).
         events = [e for e in state.get("events") or [] if e.get("stage") == "architect"]
         self.assertEqual(events[-1]["status"], "ok")
         self.assertNotIn("fallbacks_exhausted", events[-1])
@@ -1055,7 +1055,7 @@ class DesignSequence(CliCase):
         self.assertEqual(more_runs(before, charged_runs(self)), {OTHER: 1, "mock": 1})
 
     def test_an_unreadable_question_reply_is_reminded_then_switched(self):
-        """F9: ``questions_unreadable`` refuses a reply with no ``## Question`` block: the same seat
+        """``questions_unreadable`` refuses a reply with no ``## Question`` block: the same seat
         again with the questioner's rule as a reminder; a second unreadable reply moves the seat."""
         self.start()
         self.reply("questioner", "No questions.\n")

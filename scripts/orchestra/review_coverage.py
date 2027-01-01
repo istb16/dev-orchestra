@@ -61,12 +61,10 @@ def unverified_phrase(coverage: Dict[str, Any]) -> str:
 _WORDING: Dict[str, str] = {
     "round_unverified": "- Coverage: round unverified -- the change body (%(size)s chars) was handed over "
     "as a file%(against)s; not a clean review",
-    "no_reviewer": "- Coverage: %(mark)s -- no reviewer has run against this snapshot; run the reviewers "
-    "against it with review run",
-    "none_ok": "- Coverage: %(mark)s -- no reviewer came back ok for this snapshot; re-run the reviewers "
-    "that did not",
-    "fix_only": "- Coverage: %(mark)s -- this round inlined the fix only; snapshot --full once the whole "
-    "change fits inline",
+    "no_reviewer": "- Coverage: %(mark)s -- no reviewer has run against this snapshot; run the round again",
+    "none_ok": "- Coverage: %(mark)s -- no reviewer came back ok for this snapshot; run the round again",
+    "fix_only": "- Coverage: %(mark)s -- this round inlined the fix only; a round that inlines "
+    "the whole change clears it",
 }
 
 

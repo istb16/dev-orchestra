@@ -42,13 +42,6 @@ if "orchestra.providers" in sys.modules:
 ENV_KEYS = (
     "DEV_ORCHESTRA2_HOME",
     "DEV_ORCHESTRA2_CONFIG",
-    # 1.x's; 2.0 never reads them, and a test that sets them is restored.
-    "DEV_ORCHESTRA_HOME",
-    "DEV_ORCHESTRA_CONFIG",
-    "DEV_ORCHESTRA_WORKFLOW",
-    "DEV_ORCHESTRA_SESSION",
-    "DEV_ORCHESTRA_NO_USER_PROVIDERS",
-    "DEV_ORCHESTRA_DELEGATED",
     "DEV_ORCHESTRA2_WORKFLOW",
     "DEV_ORCHESTRA2_SESSION",
     "CLAUDE_CODE_SESSION_ID",
@@ -72,7 +65,6 @@ ENV_KEYS = (
     # What says nobody is watching: a suite run in CI would otherwise differ
     # from one run by hand.
     "DEV_ORCHESTRA2_UNATTENDED",
-    "DEV_ORCHESTRA_UNATTENDED",
     "CI",
     "CLAUDE_CONFIG_DIR",
     "XDG_CONFIG_HOME",
@@ -161,39 +153,10 @@ cli_guard = _load_cli_guard()
 if CLI_GUARD_DIR not in os.environ.get("PYTHONPATH", "").split(os.pathsep):
     os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [CLI_GUARD_DIR, os.environ.get("PYTHONPATH")]))
 
-#: The 1.x package, which no test may import: it stays on `1.x`.
-BLOCKED_PACKAGE = "orchestrator"
 
-
-def _own_cli_guard() -> ModuleType:
-    """This checkout's guard, even when another checkout's was loaded first."""
-    if hasattr(cli_guard, "install_import_blocker") and hasattr(cli_guard, "blocker_bootstrap"):
-        return cli_guard
-    spec = importlib.util.spec_from_file_location(
-        "dev_orchestra_cli_guard_own", os.path.join(CLI_GUARD_DIR, "sitecustomize.py")
-    )
-    if spec is None or spec.loader is None:
-        raise ImportError("cannot load %s" % CLI_GUARD_DIR)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def install_import_blocker() -> None:
-    """Refuse ``import orchestrator`` in this process, whichever guard was loaded.
-
-    The guard installs it too, as this checkout's sitecustomize; another
-    checkout's guard, first on PYTHONPATH, may be one without it.
-    """
-    _own_cli_guard().install_import_blocker()
-
-
-install_import_blocker()
-
-
-def blocker_bootstrap() -> str:
-    """Source for ``python -I -c``: the blocker, and ``scripts/`` first on ``sys.path``."""
-    return _own_cli_guard().blocker_bootstrap(SCRIPTS_DIR)
+def scripts_bootstrap() -> str:
+    """Source for ``python -I -c``, which reads no ``PYTHONPATH``: ``scripts/`` first on ``sys.path``."""
+    return "import sys\nsys.path.insert(0, %r)\n" % SCRIPTS_DIR
 
 
 def refused_cli_launches() -> List[List[str]]:
@@ -296,8 +259,8 @@ CLAUDE_HELP = (
 #: ``--restricted`` description, which must not count as the option.
 CLAUDE_HELP_OLD = CLAUDE_HELP_BEFORE_READ_ONLY + CLAUDE_HELP_RESTRICTED + CLAUDE_HELP_STRICT_MCP
 
-#: The minimal user adapter the 1.x references/providers.md showed, with the
-#: package renamed; the contract test runs this one.
+#: A minimal user adapter, with the package renamed; the contract test runs
+#: this one.
 USER_ADAPTER_SOURCE = '''\
 """Adapter for the ``mycli`` CLI. Verified against mycli 1.2.0."""
 
@@ -613,7 +576,7 @@ def mock_writing():
         yield
 
 
-#: The fake writer's adapter and CLI (T2 plan, 4d): ``fakewriter_cleared`` installs it.
+#: The fake writer's adapter and CLI: ``fakewriter_cleared`` installs it.
 FAKEWRITER = "fakewriter"
 
 

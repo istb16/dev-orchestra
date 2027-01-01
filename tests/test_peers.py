@@ -1,4 +1,4 @@
-"""``peers``: what a guarded run and a human gate let pass for a Project's other tasks, and what not (T7).
+"""``peers``: what a guarded run and a human gate let pass for a Project's other tasks, and what not.
 
 The abuse cases share one repository and ask the check itself
 (:meth:`PeerCase.judged`), each with a baseline of its own; at least one of

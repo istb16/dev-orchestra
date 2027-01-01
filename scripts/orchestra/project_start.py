@@ -1,4 +1,4 @@
-"""``start --task <project>.<task>``: a Project's task started in the current worktree (T7).
+"""``start --task <project>.<task>``: a Project's task started in the current worktree.
 
 ``commands.dispatch`` calls :func:`prepare` for every ``start``, before the
 context is opened: which task it is, whether it may start here, and the files

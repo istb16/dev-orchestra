@@ -1,9 +1,9 @@
 """``stage_runner``, the reading half: seats from the cast, the preamble, ``role=``, the live marker.
 
-Also the two pieces under it that T2 PR 1 changes: the mock's role-keyed
-response (``<role>.txt`` before ``<mode>.txt``) and ``review_fanout``'s
-``preamble_for`` and ``seat_role``, which leave the rest of a prompt -- the
-surrounding context, the instructions, the decisions -- as it was.
+Also two pieces under it: the mock's role-keyed response (``<role>.txt`` before
+``<mode>.txt``) and ``review_fanout``'s ``preamble_for`` and ``seat_role``,
+which leave the rest of a prompt -- the surrounding context, the instructions,
+the decisions -- as it was.
 """
 
 from __future__ import annotations
@@ -127,7 +127,7 @@ class TestRunSeat(RunnerCase):
 
 
 class TestLiveMarkerRoot(RunnerCase):
-    """T7: a marker says which worktree its run is in."""
+    """A marker says which worktree its run is in."""
 
     def test_live_marker_records_root(self):
         """A reading seat and a review round; a guarded run's is in ``TestProjectsDuringAMainRun``."""
@@ -148,7 +148,7 @@ class TestLiveMarkerRoot(RunnerCase):
 
 
 class TestProjectsDuringAMainRun(BuildCase):
-    """T7: what the walk of the main checkout's run makes of a Project's files."""
+    """What the walk of the main checkout's run makes of a Project's files."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -243,7 +243,7 @@ class TestReviewers(RunnerCase):
             stage_runner.reviewers_for(empty, "design_review")
 
     def test_the_stages_and_roles_are_those_of_the_casts_kind(self):
-        """T5 1.0: a range cast only reviews; a sweep's review sits its own role, on two vendors."""
+        """A range cast only reviews; a sweep's review sits its own role, on two vendors."""
         roles = dict(
             WRITERS_AND_PLANNERS,
             code_reviewer={"provider": "mock"},
@@ -356,7 +356,7 @@ class TestFanoutPreamble(RunnerCase):
 
 
 class TestFinish(RunnerCase):
-    def test_a_seat_run_is_charged_then_recorded_as_the_one_x_stage(self):
+    def test_a_seat_run_is_charged_then_recorded_under_its_event_stage(self):
         seat = self.seat("design")
         result = stage_runner.run_seat(self.workspace, self.store, "design", seat, "x", cast=self.cast)
         event = stage_runner.finish(
@@ -370,7 +370,7 @@ class TestFinish(RunnerCase):
         self.assertIn("architect", by_stage)
 
     def test_the_event_names_the_cast_the_stage_loaded(self):
-        """T6: a cast replaced after the stage loaded its own is not the one its event names."""
+        """A cast replaced after the stage loaded its own is not the one its event names."""
         cast_mod.write(self.workspace, self.cast, [["x"]], self.store)
         loaded = cast_mod.load(self.workspace, self.store)
         old = cast_mod.sha_of(loaded)
@@ -421,7 +421,7 @@ class TestFinish(RunnerCase):
         self.assertEqual(event["status"], "failed")
 
     def test_with_a_token_the_event_returned_is_the_one_this_run_appended(self):
-        """F25: not whatever another writer appended after it."""
+        """Not whatever another writer appended after it."""
         seat = self.seat("design")
         token = stage_runner.begin(
             self.workspace, self.loaded, "design", {"provider": "mock"}, cast=self.cast
@@ -483,7 +483,7 @@ class TestCancelBatch(RunnerCase):
         self.assertEqual([c.args[1] for c in cancel.call_args_list], ["unit-recorded"])
 
     def test_the_coordinators_own_recorded_job_is_not_signalled(self):
-        """F3: the coordinator is the record's ``coordinator_job``, whatever its file says."""
+        """The coordinator is the record's ``coordinator_job``, whatever its file says."""
         self._running_job("unit-recorded", "b3")
         self._running_job("coordinator", "b3")
         home_state.record_batch(
@@ -493,7 +493,7 @@ class TestCancelBatch(RunnerCase):
             self.assertEqual(stage_runner.cancel_batch(self.workspace, self.store, "b3"), ["unit-recorded"])
 
     def test_a_recorded_unit_whose_file_names_another_batch_is_still_signalled(self):
-        """F3: a unit that rewrote its own ``stage_run`` is signalled all the same."""
+        """A unit that rewrote its own ``stage_run`` is signalled all the same."""
         self._running_job("unit-rewritten", "another-batch")
         self._running_job("unit-blanked", "")
         home_state.record_batch(

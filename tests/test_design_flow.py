@@ -2,7 +2,7 @@
 
 ``start`` -> ``questions ask`` -> ``questions answer`` -> ``design`` ->
 ``design review`` -> ``triage --design`` -> ``design approve``, in a temporary
-repository with a temporary 2.0 home. Also T2-N16: the questioner's and the
+repository with a temporary 2.0 home. Also: the questioner's and the
 architect's prompt bodies ask for no writing.
 """
 
@@ -114,7 +114,7 @@ class TestTheDesignHalf(CliCase):
         self.assertEqual(home_state.gate_problem(store, workspace.workflow, approval_mod.STAGE, entry), "")
 
         roles = [line.get("role") for line in self.traced()]
-        # T6: ``design`` asks the casting judge before the architect and again on its plan.
+        # ``design`` asks the casting judge before the architect and again on its plan.
         designed = ["judge_cast", "architect", "judge_cast"]
         self.assertEqual(roles, ["questioner", *designed, "design_reviewer", "design_reviewer"])
 
@@ -124,7 +124,7 @@ class TestTheDesignHalf(CliCase):
 
 
 class TestTemplates(unittest.TestCase):
-    """T2-N16: outside the preamble, neither prompt body asks the seat to write anything."""
+    """Outside the preamble, neither prompt body asks the seat to write anything."""
 
     FORBIDDEN = re.compile(r"\b(commit|push|merge|save to|write to)\b", re.IGNORECASE)
 

@@ -80,7 +80,7 @@ import tempfile
 import time
 from typing import Any, Callable, ClassVar, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from .. import PROGRAM, activity, execution_tree
+from .. import activity, execution_tree
 from .base import (
     MODE_IMPLEMENT,
     TOOL_ACTIVITY_CALLS,
@@ -298,9 +298,9 @@ class AgyProvider(Provider):
                     "newest %s listed by `agy models` on this machine" % lowered,
                 )
         raise ModelResolutionError(
-            "agy: the installed Antigravity CLI does not list %r. Run `%s model list "
-            "--provider agy`, use family `default`, `gemini-flash` or `gemini-pro`, or set "
-            "model.version: pinned with model.id." % (family, PROGRAM)
+            "agy: the installed Antigravity CLI does not list %r. Run `agy models` "
+            "to see what it lists, use family `default`, `gemini-flash` or `gemini-pro`, or set "
+            "model.version: pinned with model.id." % family
         )
 
     # -- command -----------------------------------------------------------
@@ -357,7 +357,7 @@ class AgyProvider(Provider):
     ) -> List[str]:
         """The base command, naming the prompt file one run wrote.
 
-        ``role`` changes nothing: a reading role builds the 1.x command, and
+        ``role`` changes nothing: a reading role builds the same command as none, and
         a writing role never gets here -- agy has no sandbox, declares no
         ``push_guard_sandbox``, and ``run`` refuses it (``skip_permissions``
         with it)."""

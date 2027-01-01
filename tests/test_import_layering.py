@@ -1,10 +1,4 @@
-"""Which module of the package may import which, and when.
-
-From test_skill.py's TestImportLayering and TestImportCheckers, which left
-with 1.x (#461): the rules hold for the modules that moved. The entry modules
-1.x checked a user adapter against (``cli``, ``doctor``, ``wizard`` ...)
-stayed with it; the 2.0 worker is the entry here.
-"""
+"""Which module of the package may import which, and when."""
 
 from __future__ import annotations
 
@@ -98,7 +92,7 @@ _ALLOWED = {
     ("commands.py", "dispatch", ".stage_context"),
     ("commands.py", "_handle", ".stages_design"),
     ("commands.py", "_status_or_jobs", ".status"),
-    # ``hooks`` and ``--version`` load no records (T3).
+    # ``hooks`` and ``--version`` load no records.
     ("commands.py", "main", ".records"),
     ("commands.py", "main", ".workspace"),
     ("commands.py", "dispatch", ".interventions"),
@@ -117,7 +111,7 @@ _ALLOWED = {
     ("commands.py", "_build", ".stages_build"),
     ("commands.py", "_review", ".stages_review"),
     # Only ``review range`` and ``release`` load the range engine, and only a
-    # triaged finding of a sweep changes its ``sweep.json`` (T5).
+    # triaged finding of a sweep changes its ``sweep.json``.
     ("commands.py", "_review", ".sweep_file"),
     ("commands.py", "_review", ".release"),
     ("commands.py", "_range_or_release", ".interventions"),
@@ -136,16 +130,16 @@ _ALLOWED = {
     # Only ``drive`` loads the driver; it reads the frozen test commands only for a pick of ``test``.
     ("commands.py", "_handle", ".drive"),
     ("drive.py", "infra", ".cast"),
-    # Only ``gates.level: A`` reads the cast before each step (T6), and shows it at the approval (T8).
+    # Only ``gates.level: A`` reads the cast before each step, and shows it at the approval.
     ("drive.py", "_cast", ".cast"),
     ("drive.py", "_infeasible", ".casting"),
     ("drive.py", "_with_cast", ".casting"),
-    # Only ``cast set`` changes a cast by hand, and only a judge run loads the scorecard (T6).
+    # Only ``cast set`` changes a cast by hand, and only a judge run loads the scorecard.
     ("commands.py", "_handle", ".cast_cmd"),
     ("cast_judge.py", "_stats", ".perspective_stats"),
     # Only ``config`` loads what shows and writes the settings.
     ("commands.py", "_handle", ".config_cmd"),
-    # Only ``project`` and ``task`` load their handlers (T7); the guard loads ``project_store`` too.
+    # Only ``project`` and ``task`` load their handlers; the guard loads ``project_store`` too.
     ("commands.py", "_handle", ".project_commands"),
     ("commands.py", "_end_task", ".project_accept"),
     # Cycle: project_cost reaches status, which imports interventions.

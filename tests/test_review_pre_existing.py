@@ -623,7 +623,6 @@ class TestNotTriageMaterial(unittest.TestCase):
         self.assertEqual(accepted_findings(data), [])
 
     def test_a_p_id_cannot_be_triaged(self):
-        """What `review triage P1` was refused by, from its TestCli, which left with 1.x (#461)."""
         data = build(parsed())
         before = [dict(entry) for entry in data["pre_existing"]]
         with self.assertRaises(review_consolidation.ReviewError) as raised:

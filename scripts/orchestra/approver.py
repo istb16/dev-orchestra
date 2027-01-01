@@ -1,4 +1,4 @@
-"""The approver: one fresh run that may take a delegated approval away, never give one (T8 plan, 2 and 5).
+"""The approver: one fresh run that may take a delegated approval away, never give one.
 
 ``design delegate`` asks it only after the rules of the bar passed
 (``delegation.bar``). It reads the request, the decisions, the plan and the

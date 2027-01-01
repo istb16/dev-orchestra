@@ -1,18 +1,16 @@
 """The one place that decides whether a stage may run now, and with which exit if not.
 
-1.x spread the order of its pipeline over every command: each handler checked
-what it remembered to check, and two handlers could disagree about the same
-state. 2.0's stage commands all ask :func:`check` first -- and a detached
-stage worker asks it again before it runs -- so the order is written once.
-It reads only what the 1.x stages already record (the event stages, the
-approval, the questions, the design review's report), the final-pass rules
-of ``round_state``, ``home_state`` (gate digests, the scope stop, the
-live markers) and the design review's job records. While a run is live,
-``design approve``, ``accept`` and ``task accept`` also read what says whose
-it is (``peers.split_live``): the home's worktree registry, the registered
-Projects' records and the main checkout's configuration. It writes nothing,
-launches nothing and runs no git: a refused stage leaves ``state.json``
-byte-identical.
+Every stage command asks :func:`check` first -- and a detached stage worker
+asks it again before it runs -- so the order of the pipeline is written once,
+and no two handlers can disagree about the same state. It reads only what the
+stages record (the event stages, the approval, the questions, the design
+review's report), the final-pass rules of ``round_state``, ``home_state`` (gate
+digests, the scope stop, the live markers) and the design review's job records.
+While a run is live, ``design approve``, ``accept`` and ``task accept`` also
+read what says whose it is (``peers.split_live``): the home's worktree
+registry, the registered Projects' records and the main checkout's
+configuration. It writes nothing, launches nothing and runs no git: a refused
+stage leaves ``state.json`` as it was.
 
 Every gated stage is refused first, with exit 10, while a scope stop is
 recorded -- in ``state.json`` or in the home, so deleting one of the two by
@@ -32,20 +30,19 @@ digest was taken of; :func:`evaluate` hands the handler the very round the
 row checked, to freeze) and the round an approval is given over
 (:func:`approval_round`).
 
-The rows are the design half (T2 PR 1): ``start``, ``questions *``,
-``design``, ``design review``, ``design delegate`` (no human gate: the rules
-and the approver give it, ``delegation``), ``design approve`` and ``triage --design``;
-and the code half (PR 2): ``implement`` and the ``unit`` a stage worker runs
-for it, ``test``, ``review``, ``triage``, ``triage --confirm``, ``fix``,
-``accept`` and ``stop clear``. ``stop clear`` is the one row a scope stop
-does not refuse -- it is how a human lifts it -- and it shares the human-gate
-checks (:func:`human_gate_refusal`) with ``triage --confirm``, and with
-``design approve`` and ``accept``, which alone do not wait for the runs of a
-Project's other tasks. The test
-events are pinned in the home as the approval is (:data:`TEST_EVENTS`), and
-``test`` is the command that rewrites them; ``accept`` rewrites the
-acceptance. ``cast set`` is refused once the workflow is accepted; the rest
-of its checks are its handler's (``cast_cmd``).
+The rows are the design half: ``start``, ``questions *``, ``design``, ``design
+review``, ``design delegate`` (no human gate: the rules and the approver give
+it, ``delegation``), ``design approve`` and ``triage --design``; and the code
+half: ``implement`` and the ``unit`` a stage worker runs for it, ``test``,
+``review``, ``triage``, ``triage --confirm``, ``fix``, ``accept`` and ``stop
+clear``. ``stop clear`` is the one row a scope stop does not refuse -- it is
+how a human lifts it -- and it shares the human-gate checks
+(:func:`human_gate_refusal`) with ``triage --confirm``, and with ``design
+approve`` and ``accept``, which alone do not wait for the runs of a Project's
+other tasks. The test events are pinned in the home as the approval is
+(:data:`TEST_EVENTS`), and ``test`` is the command that rewrites them;
+``accept`` rewrites the acceptance. ``cast set`` is refused once the workflow
+is accepted; the rest of its checks are its handler's (``cast_cmd``).
 
 Under ``gates.level: A`` alone the human answers for two things more, each
 missing one exit 5: the cast shown with the plan (:func:`cast_refusal`, in
@@ -107,7 +104,7 @@ from .review_consolidation import next_iteration, review_lineage, unresolved_blo
 from .review_loop import LoopDecision
 from .review_snapshot import ReviewError, design_digest, snapshot_stamp
 
-#: Exit codes a refusal carries (T2 plan, command table).
+#: Exit codes a refusal carries.
 EXIT_REFUSED = 2
 EXIT_SCOPE_STOP = 10
 
@@ -267,7 +264,7 @@ def gate_value(state: Dict[str, Any], name: str) -> Any:
     The approval and the acceptance are keys of their own. The test events
     are pinned as their list, so editing a test's status in the run log --
     or adding one by hand -- refuses the later stages as an edited approval
-    does (T2-N12j).
+    does.
     """
     if name == TEST_EVENTS:
         return recorded_tests(state) or None
@@ -337,7 +334,7 @@ def human_gate_refusal(
     env: Optional[Mapping[str, str]] = None,
     asking: Optional[ws.Workspace] = None,
 ) -> Optional[Refusal]:
-    """The checks every human gate makes (T2 plan, 4c), in order.
+    """The checks every human gate makes, in order.
 
     The note is required and one line; a launched role's environment is
     refused -- what marks one is ``host.role_marks``'s to say; any live
@@ -501,11 +498,11 @@ def design_final_pass(
 ) -> Dict[str, Any]:
     """``round_state.design_final_pass_from`` over this workflow's records.
 
-    One addition (T2 plan): after the last permitted round, its one revision
-    is ``done`` -- approved without re-review -- whether or not that round
-    had blocking findings. ``round_state``'s rule, kept as 1.x had it, gives
-    no state at all without one, which left a revision answering only
-    accepted low findings with neither a review nor an approval to go to.
+    One addition: after the last permitted round, its one revision is ``done``
+    -- approved without re-review -- whether or not that round had blocking
+    findings. ``round_state``'s rule gives no state at all without one, which
+    left a revision answering only accepted low findings with neither a review
+    nor an approval to go to.
 
     ``rewriting``: asked by ``design approve``, which writes the approval
     again (:data:`REWRITES`). The approval already recorded for this plan is
@@ -1178,7 +1175,7 @@ def conflicted_units(workspace: ws.Workspace, plan_sha256: str) -> Dict[str, Dic
 
 
 def markers_left(workspace: ws.Workspace, name: str, record: Dict[str, Any]) -> List[str]:
-    """The files of unit ``name``'s conflicts (1.x ``units merge``'s record) that still hold its markers."""
+    """The files of unit ``name``'s conflicts that still hold its markers."""
     recorded = record.get("conflicts")
     paths = [str(path) for path in (recorded if isinstance(recorded, list) else []) if isinstance(path, str)]
     return units_merge.markers_left(workspace.root, name, paths)
@@ -1301,14 +1298,13 @@ def whole_change_owed(workspace: ws.Workspace, loaded: LoadedConfig, lineage: Op
 def code_round(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, Any], tree: str) -> CodeRound:
     """The round ``review`` would run on ``tree``, before any snapshot is taken.
 
-    The same tree as the round the report holds is that round again (a
-    retry, say after every reviewer failed): its iteration. Any other is the
-    next one, or the first of a new review (``review_lineage``). The spare
-    whole-change round is ``round_state.recheck_next``'s, asked of the report
-    and snapshot still on disk, as 1.x asked it before taking the snapshot.
-    That round is owed on the very tree the clean fix-only round reviewed,
-    and takes a snapshot of another scope: the next round, not a retry, as
-    1.x counted it from the snapshot it had just taken.
+    The same tree as the round the report holds is that round again (a retry,
+    say after every reviewer failed): its iteration. Any other is the next one,
+    or the first of a new review (``review_lineage``). The spare whole-change
+    round is ``round_state.recheck_next``'s, asked of the report and snapshot
+    still on disk, before a new one is taken. That round is owed on the very
+    tree the clean fix-only round reviewed, and takes a snapshot of another
+    scope: the next round, not a retry.
     """
     book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
     lineage = review_lineage(workspace, book.workflow_id())
@@ -1579,7 +1575,7 @@ def code_loop(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, Any
 def code_final_pass(
     workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], data: Dict[str, Any]
 ) -> Dict[str, Any]:
-    """``round_state.code_final_pass_from`` over this workflow's records, as 1.x ``review status`` read it.
+    """``round_state.code_final_pass_from`` over this workflow's records.
 
     The loop is decided on the report and the snapshot on disk; the fixer's
     attempts left come from the ledger, read only.

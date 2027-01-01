@@ -1,4 +1,4 @@
-"""``project_file``: a Project's definition read, checked and digested (T7)."""
+"""``project_file``: a Project's definition read, checked and digested."""
 
 from __future__ import annotations
 

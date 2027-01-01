@@ -1,4 +1,4 @@
-"""What a cast becomes: the rules that add seats, the estimate, and the cuts that fit the ceiling (T6).
+"""What a cast becomes: the rules that add seats, the estimate, and the cuts that fit the ceiling.
 
 Pure over the cast's dict and what it is handed: no file, no git, no run.
 ``cast_points`` decides when, reads what the rules match, and re-pins the

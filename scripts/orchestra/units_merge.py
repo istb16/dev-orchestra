@@ -497,11 +497,11 @@ def working_digest(root: str, path: str) -> Optional[str]:
 
 
 def conflict_files(root: str, conflicts: Sequence[FileMerge]) -> List[Dict[str, object]]:
-    """Each conflict as ``units merge`` records it, read after ``apply``.
+    """Each conflict as it is recorded, read after ``apply``.
 
     ``markers`` says the file was written with conflict markers; for one
     without, ``sha256`` is ``working_digest`` of the version the merge kept,
-    which ``--resolved`` compares against.
+    which ``implement --continue`` compares against.
     """
     found: List[Dict[str, object]] = []
     for result in conflicts:

@@ -230,9 +230,9 @@ DOC_SUFFIXES = (".md", ".rst", ".txt")
 def normalise_level(value: Any) -> str:
     """A level we recognise, or the default. Never raises.
 
-    Validation reports a bad level at ``config validate``; a run that reaches
-    this point with one should be careful rather than broken, and the default
-    is the careful-enough middle.
+    Validation reports a bad level; a run that reaches this point with one
+    should be careful rather than broken, and the default is the careful-enough
+    middle.
     """
     if isinstance(value, str) and value.strip().lower() in LEVELS:
         return value.strip().lower()

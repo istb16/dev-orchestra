@@ -692,7 +692,7 @@ class TestOneAttemptPerPass(LedgerCase):
             plain.consume("implementer")
 
     def test_refund_keeps_what_another_process_spent_in_between(self):
-        """F1: only this run's receipts come back; another coordinator's spend in between stays."""
+        """Only this run's receipts come back; another coordinator's spend in between stays."""
         book = self.book(implementer=5)
         book.consume("implementer", piece="z", key=self.PLAN)
         mine = [book.take("implementer", piece="a", key=self.PLAN)]

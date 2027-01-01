@@ -1,4 +1,4 @@
-"""What the guard and the human gates let pass for the other tasks of a Project (T7).
+"""What the guard and the human gates let pass for the other tasks of a Project.
 
 Tasks of one Project run at once, each in a worktree of its own. They share
 the repository's refs and the 2.0 home, so without this module a commit by one

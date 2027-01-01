@@ -1,4 +1,4 @@
-"""What ``gates.level: A`` asks besides: the cast with the plan, the triage before a fix (T8 plan, 7)."""
+"""What ``gates.level: A`` asks besides: the cast with the plan, the triage before a fix."""
 
 from __future__ import annotations
 

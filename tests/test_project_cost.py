@@ -1,4 +1,4 @@
-"""What a Project's tasks cost: the refresh after each command, the budget warnings, both figures (T7)."""
+"""What a Project's tasks cost: the refresh after each command, the budget warnings, both figures."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from test_project_file import DEFINITION, changed
 from test_project_start import APART
 from test_stages_build import BuildCase
 
-from orchestra import home_state, metrics, pipeline, project_cost, project_store
+from orchestra import home_state, pipeline, project_cost, project_store
 from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
 from orchestra.providers import MODE_IMPLEMENT, RunResult, get_provider
@@ -173,7 +173,7 @@ class TestFigures(CostCase):
         self.assertEqual(task["state"], "merged")
         self.assertEqual((task["cost"]["through_merge_usd"], task["cost"]["total_usd"]), (5.0, 8.0))
         out = run_cli("project", "show")[1]
-        self.assertIn("$5.0000 through merge (target %s)" % ws.fmt_usd(metrics.TARGET_USD), out)
+        self.assertIn("$5.0000 through merge", out)
 
     def test_what_cannot_be_read_or_attributed_makes_a_floor(self):
         self.confirmed(APART)

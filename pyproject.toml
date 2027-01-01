@@ -5,7 +5,7 @@
 [tool.ruff]
 line-length = 110
 target-version = "py311"
-# tests/fixtures holds recorded bytes (the 1.x hook relay among them), kept as written.
+# tests/fixtures holds recorded bytes, kept as written.
 extend-exclude = [".ai", ".tmpcfg", "tests/fixtures"]
 
 [tool.ruff.lint]

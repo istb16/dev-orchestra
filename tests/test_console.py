@@ -11,9 +11,6 @@ gives `sys.stdout` the `surrogateescape` handler there, which rescues lone
 surrogates and nothing else. An em dash walked through the guard into exactly
 the same crash, and this file passed the whole time because it built its
 console with `strict`. The console here now matches the real one.
-
-`orchestra.console` is a verbatim copy of what the 1.x CLI used, so these
-are the 1.x tests of it, pointed at the copy and at the 2.0 entry.
 """
 
 from __future__ import annotations
@@ -185,7 +182,7 @@ class TestAWindowsPipeIsWrittenInUtf8(unittest.TestCase):
     def test_the_console_code_page_is_what_garbled_it(self):
         """What this class is worth, stated as the failure: UTF-8 read in the
         console's code page is mojibake. The same cause garbled a piped prompt
-        (#284), from test_stdin_prompt.py, which left with 1.x (#461)."""
+        (#284)."""
         try:
             garbled = self.REPLY.encode("utf-8").decode("cp932")
         except UnicodeDecodeError:

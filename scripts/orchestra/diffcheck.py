@@ -1,4 +1,4 @@
-"""The implementer's approved set: the files an approved plan lets ``implement`` change (T4 plan, 1.6).
+"""The implementer's approved set: the files an approved plan lets ``implement`` change.
 
 :func:`approved_set` is resolved once, at ``design approve``, against the
 repository's files as they are then (``units.known_files``), so the run being
@@ -54,7 +54,7 @@ class ApprovedSet(NamedTuple):
 
 
 def from_dict(value: Any) -> Optional[ApprovedSet]:
-    """The set an approval stored; None for an approval recorded without one (before T4)."""
+    """The set an approval stored; None for an approval recorded without one."""
     if not isinstance(value, dict):
         return None
 

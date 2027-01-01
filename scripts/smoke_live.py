@@ -941,7 +941,7 @@ def checkout_root() -> str:
     return ws.repo_root(os.getcwd())
 
 
-# -- 2.0 roles (T1 plan section 7) ------------------------------------------------
+# -- 2.0 roles ------------------------------------------------
 
 #: The answer a judge or the approver gives: a JSON object on stdout.
 JSON_PROMPT = 'Reply with exactly this JSON object and nothing else: {"ready": true}'

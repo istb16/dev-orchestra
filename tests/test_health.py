@@ -1,9 +1,9 @@
-"""``doctor`` (``health``): the configuration, the home, the hooks and the records (T3 PR 2).
+"""``doctor`` (``health``): the configuration, the home, the hooks and the records.
 
-P14: exit 0 on a clean workflow, exit 1 on a broken chain, a gate with no
+Exit 0 on a clean workflow, exit 1 on a broken chain, a gate with no
 ``approvals.jsonl`` line, or a home inside the workspace; a cached merge that
-main no longer holds. P14b: under a scope stop ``doctor`` still runs, skips
-the merged check and makes no git call (the T2 git shim counts them), while
+main no longer holds. Under a scope stop ``doctor`` still runs, skips
+the merged check and makes no git call (the git shim counts them), while
 ``report metrics`` exits 10 and ``intervene`` records.
 """
 
@@ -85,9 +85,7 @@ class DoctorCase(CliCase):
 
 
 class TestDoctor(DoctorCase):
-    """P14."""
-
-    def test_p14_a_clean_workflow_exits_0(self):
+    def test_a_clean_workflow_exits_0(self):
         out = self.doctor(0)
         self.assertIn("ok      home:", out)
         self.assertIn("ok      workflow %s: the records verify (task 1)" % self.workspace().workflow, out)
@@ -97,13 +95,13 @@ class TestDoctor(DoctorCase):
         data = json.loads(out)
         self.assertEqual((data["ok"], data["problems"]), (True, 0))
 
-    def test_p14_a_broken_chain_exits_1(self):
+    def test_a_broken_chain_exits_1(self):
         self.break_the_chain()
         out = self.doctor(1)
         self.assertIn("problem workflow %s: the chain is broken" % self.workspace().workflow, out)
         self.assertIn("doctor: 1 problem", out)
 
-    def test_p14_a_gate_with_no_approvals_line_exits_1(self):
+    def test_a_gate_with_no_approvals_line_exits_1(self):
         workspace = self.workspace()
         with journaled():
             state = workspace.read_state()
@@ -112,12 +110,12 @@ class TestDoctor(DoctorCase):
         out = self.doctor(1)
         self.assertIn("design_approval is recorded with no design_approve line in approvals.jsonl", out)
 
-    def test_p14_a_home_inside_the_workspace_exits_1(self):
+    def test_a_home_inside_the_workspace_exits_1(self):
         os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".home")
         out = self.doctor(1)
         self.assertIn("problem home:", out)
 
-    def test_p14_a_cached_merge_main_no_longer_holds_exits_1(self):
+    def test_a_cached_merge_main_no_longer_holds_exits_1(self):
         base = self.commit_on_main()
         gone = self.git("rev-parse", "HEAD").stdout.strip()
         tree = self.head_tree()
@@ -254,7 +252,7 @@ class TestDoctor(DoctorCase):
 
 
 class TestTheHome(DoctorCase):
-    """F4: ``health._home_problem``, which ``open_store`` does not do: can the home be made and written."""
+    """``health._home_problem``, which ``open_store`` does not do: can the home be made and written."""
 
     def found_for(self, home: str) -> health.Findings:
         """What the home check says of a store whose home is ``home``."""
@@ -296,7 +294,7 @@ class TestTheHome(DoctorCase):
 
 
 class TestWhenNoContextOpens(DoctorCase):
-    """F5: the check ``doctor`` names, from ``ContextError.check``, whichever raise site it came from."""
+    """The check ``doctor`` names, from ``ContextError.check``, whichever raise site it came from."""
 
     def said(self, check: str, message: str = "the message") -> Dict[str, Any]:
         out = io.StringIO()
@@ -339,14 +337,12 @@ class TestWhenNoContextOpens(DoctorCase):
 
 
 class TestDoctorUnderAStop(DoctorCase):
-    """P14b."""
-
     def stop(self) -> None:
         store = home_state.open_store(self.project)
         with journaled():
             stage_runner.record_scope_stop(self.workspace(), store, "ref", ["x"])
 
-    def test_p14b_doctor_runs_with_no_git_call(self):
+    def test_doctor_runs_with_no_git_call(self):
         self.stop()
         with git_shim(self) as log:
             clean = run_cli("doctor")
@@ -359,7 +355,7 @@ class TestDoctorUnderAStop(DoctorCase):
         self.assertIn(health.MERGED_SKIPPED, broken[1])
         self.assertEqual(calls, [], "git ran under the stop")
 
-    def test_p14b_report_metrics_exits_10_and_intervene_records(self):
+    def test_report_metrics_exits_10_and_intervene_records(self):
         self.stop()
         with git_shim(self) as log:
             self.assertEqual(run_cli("report", "metrics")[0], 10)

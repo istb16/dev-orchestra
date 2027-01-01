@@ -1,4 +1,4 @@
-"""``implement``'s units in processes of their own, on the fake writer (T2 plan, section 5 and 4d).
+"""``implement``'s units in processes of their own, on the fake writer.
 
 Every process here is real: ``implement --detach`` starts the coordinator as
 a stage worker, which starts one ``--stage unit`` worker per unit, each of
@@ -8,15 +8,15 @@ inherit). No in-process spy can see their git calls, so the logging git shim
 (``tests/fixtures/bin/git``, ``helpers.git_shim``) stands in front of git for
 all of them.
 
-* T2-N12 (b), in both orders -- unit A completes before unit B commits, and
-  B commits and stops before A completes -- and (c), unit B writing the
+* A stop, in both orders -- unit A completes before unit B commits, and
+  B commits and stops before A completes -- and unit B writing the
   repository's common config from its worktree: exit 10 through ``jobs
   wait``; the shim logged no git call after the batch's stop flag was
   written; every worktree is still there; HEAD, the refs and the index are
   byte for byte as they were; nothing was merged.
-* P8: a clean detached batch of two units: exit 0, no scope stop anywhere,
+* A clean detached batch of two units: exit 0, no scope stop anywhere,
   both merged.
-* P4: the ``LaunchSpec`` a detached unit on the fake writer is launched with
+* The ``LaunchSpec`` a detached unit on the fake writer is launched with
   hashes as a foreground run's does, and as its clearance's.
 * The batch stop signals the batch's other jobs (``stage_runner``'s
   ``_cancel_batch``), and no job of another batch.
@@ -199,7 +199,7 @@ class FakeWriterCase(ImplementCase):
 
 
 class TestABatchThatStops(FakeWriterCase):
-    """T2-N12 (b) in both orders, and (c)."""
+    """A stop in both orders, and one for the common config."""
 
     def test_b_unit_a_completes_before_unit_b_commits(self):
         self.approve(self.batch_plan)
@@ -246,9 +246,9 @@ class TestABatchThatStops(FakeWriterCase):
 
 
 class TestACleanDetachedBatch(FakeWriterCase):
-    """P8's detached half, and P4."""
+    """A clean batch, and the ``LaunchSpec`` a detached unit is launched with."""
 
-    def test_p8_two_units_merge_with_no_stop_anywhere(self):
+    def test_two_units_merge_with_no_stop_anywhere(self):
         self.approve(self.batch_plan)
         self.places(
             alpha={"files": {"src/app.py": "print('alpha')\n"}},
@@ -269,7 +269,7 @@ class TestACleanDetachedBatch(FakeWriterCase):
         units = [job for job in ran["jobs"] if (job.get("stage_run") or {}).get("stage") == "unit"]
         self.assertEqual(sorted(job.get("stage_exit") for job in units), [0, 0])
 
-    def test_p4_a_detached_unit_launches_as_a_foreground_run_does(self):
+    def test_a_detached_unit_launches_as_a_foreground_run_does(self):
         log = os.path.join(self.tmp, "specs")
         self.set_env("FAKEWRITER_SPEC_LOG", log)
         self.approve(PLAN)

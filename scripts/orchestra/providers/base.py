@@ -65,8 +65,8 @@ TOOL_ACTIVITY_OUTPUT = "calls and output"
 _RAW_ARGUMENT_NAME_LIMIT = 40
 
 
-#: Discovery results are stable for the lifetime of a process, and both the
-#: doctor and the wizard ask for them repeatedly. Keyed by (adapter, executable).
+#: Discovery results are stable for the lifetime of a process, and they
+#: are asked for repeatedly. Keyed by (adapter, executable).
 _DISCOVERY_CACHE: Dict[tuple, Any] = {}
 
 
@@ -477,7 +477,7 @@ class RunResult:
         self.warnings = [redact(str(warning)) for warning in warnings or ()]
         #: ``execution``'s survivors, carried over (``ExecOutcome.lingering``
         #: and ``left_behind``): something the run started outlived it. 2.0's
-        #: guarded run stops on either (T2 plan, 4a); each is also a warning.
+        #: guarded run stops on either; each is also a warning.
         self.lingering = lingering
         self.left_behind = left_behind
         if lingering:
@@ -540,7 +540,7 @@ AUTH_REJECTED = "rejected"
 AUTH_MISSING = "missing"
 AUTH_ERROR = "error"
 
-#: The failure classes of a run (T4 plan, 2.3): :meth:`Provider.classify_failure`
+#: The failure classes of a run: :meth:`Provider.classify_failure`
 #: gives every one but ``unparsed``, which only the reader of a reply can tell.
 FAILURE_MISSING = "missing"
 FAILURE_AUTH = "auth"
@@ -624,7 +624,7 @@ def launch_problems(
     The run guards of :meth:`Provider.run`, and for a writing role layer 2
     and the clearance in ``verified``. Called by :meth:`Provider.run` and
     again by every caller that launches a writing role (the smoke harness,
-    T2's stage runner), with the base class's own checks: an adapter that
+    the stage runner), with the base class's own checks: an adapter that
     overrides ``run`` -- or these methods -- does not skip them.
     ``roles.RoleError`` for a role that is unknown or never launched.
     """
@@ -735,7 +735,7 @@ class Provider:
 
     #: The ``sys.platform`` prefixes a writing role's sandbox exists on; a
     #: writing role elsewhere is refused before anything starts. Measured in
-    #: T1: on native Windows neither claude (no sandbox: every command is
+    #: On native Windows neither claude (no sandbox: every command is
     #: blocked) nor codex (``workspace-write`` runs as ``read-only``) can run
     #: the role, so it runs under WSL, Linux or macOS. None: any platform
     #: (an adapter that starts no process, as the mock).
@@ -906,10 +906,10 @@ class Provider:
             ):
                 problems.append("options.args must be a list of strings")
             elif key == "idle_timeout" and value is not None and not clocks.is_seconds(value):
-                # Checked for every adapter that takes it, because `run` and
-                # `review run` hand it on as it is: 0 or a negative stalled
-                # every run at once, `true` was one second, and a string ended
-                # `run` on a traceback.
+                # Checked for every adapter that takes it, because it is
+                # handed on as it is: 0 or a negative stalls every run at
+                # once, `true` is one second, and a string ends the run on
+                # a traceback.
                 problems.append(
                     "options.idle_timeout must be a number of seconds above 0 and at most %d, or null"
                     % clocks.MAX_SECONDS
@@ -1646,7 +1646,7 @@ class Provider:
         return AuthProbe(AUTH_ERROR, "exit %d%s" % (result.exit_code, ": " + last if last else ""))
 
     def classify_failure(self, result: RunResult) -> str:
-        """The failure class of a run that did not come back ok (T4 plan, 2.3); "" for an ok run.
+        """The failure class of a run that did not come back ok; "" for an ok run.
 
         ``missing`` when no CLI was started for want of one (exit 127, not
         invoked); ``auth`` when a line of :meth:`failure_lines` matches

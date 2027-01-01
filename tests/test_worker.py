@@ -1,4 +1,4 @@
-"""The T1 worker: it runs only the job it was started for, in reading modes only (N13)."""
+"""The worker: it runs only the job it was started for, in reading modes only."""
 
 from __future__ import annotations
 
@@ -197,7 +197,7 @@ class TestItRunsItsJob(WorkerCase):
         self.sigterm.assert_called_once_with(jobs_mod.stop_note_path(job_file))
 
     def test_a_job_started_in_a_configured_workspace_directory_runs(self):
-        """The container ``workspace.dir`` names, not the default ``.ai`` (F6)."""
+        """The container ``workspace.dir`` names, not the default ``.ai``."""
         configured = os.path.join(self.project, "work")
         config_mod.write_config_file(
             config_mod.global_config_path(), {"version": 1, "workspace": {"dir": configured}}, "global"
@@ -216,7 +216,7 @@ class TestItRunsItsJob(WorkerCase):
 
 
 class TestAJobStartRecorded(WorkerCase):
-    """What ``jobs.start`` writes is what the worker accepts (F9)."""
+    """What ``jobs.start`` writes is what the worker accepts."""
 
     ARGV = (
         worker.COMMAND,
@@ -275,7 +275,7 @@ class TestRefusals(WorkerCase):
         return job, argv
 
     def test_a_writing_role_is_refused(self):
-        """N13: writing roles stay refused until the stage runner of T2."""
+        """Writing roles are the stage worker's, never this one's."""
         for role in ("implementer", "fixer"):
             for mode in ("plan", "implement"):
                 with self.subTest(role=role, mode=mode):
@@ -360,7 +360,7 @@ class TestRefusals(WorkerCase):
         self.assertEqual(self.recorded(job)["status"], "succeeded")
 
     def test_a_worktree_outside_the_units_directory_is_refused(self):
-        """The job file names both its cwd and its worktree, so the worktree is checked on its own (F7)."""
+        """The job file names both its cwd and its worktree, so the worktree is checked on its own."""
         outside = os.path.join(self.tmp, "home-of-someone")
         os.makedirs(outside)
         for tree in (outside, worktrees.units_dir(self.project), os.path.join(self.tmp, "project.units-x")):
@@ -382,7 +382,7 @@ class TestRefusals(WorkerCase):
         self.assert_refused(job, argv, "is not under")
 
     def test_a_provider_that_does_not_hold_its_cli_to_reading_is_refused(self):
-        """agy has no read-only mode: a plan job naming it would run a CLI that writes (F1)."""
+        """agy has no read-only mode: a plan job naming it would run a CLI that writes."""
         for mode in ("plan", "review"):
             with self.subTest(mode=mode):
                 job, argv = self.job(mode=mode, provider="agy")
@@ -427,7 +427,7 @@ class TestWhatIsAlreadyDecided(WorkerCase):
                 self.assertEqual(self.raw(job), before)
 
     def test_a_job_finished_after_it_was_read_is_not_claimed(self):
-        """Cancelled between the worker's read and its claim: it stays cancelled (F17)."""
+        """Cancelled between the worker's read and its claim: it stays cancelled."""
         job, argv = self.job()
         job_file = jobs_mod.job_path(self.workspace, job["id"])
         original = worker.check
@@ -469,7 +469,7 @@ class TestWhatIsAlreadyDecided(WorkerCase):
         self.assertEqual(self.raw(job), before)
 
     def test_a_job_whose_worker_died_is_claimed_and_run(self):
-        """A crashed worker's claim does not keep the job from running (F8)."""
+        """A crashed worker's claim does not keep the job from running."""
         holder = self.HOLDER
         job, argv = self.job(status="running", pid=holder, claimed_at="2026-12-10T00:00:00Z")
         ran: List[str] = []
@@ -496,7 +496,7 @@ class TestWhatIsAlreadyDecided(WorkerCase):
 
 
 class TestARefusalUnderTheLock(WorkerCase):
-    """A refused worker marks its job failed only when the job is still its to mark (F4, F5)."""
+    """A refused worker marks its job failed only when the job is still its to mark."""
 
     HOLDER = TestWhatIsAlreadyDecided.HOLDER
 
@@ -545,7 +545,7 @@ class TestARefusalUnderTheLock(WorkerCase):
 
 
 class TestWhenTheRunGoesWrong(WorkerCase):
-    """Every way the run can fail ends the job failed, never left running (F10)."""
+    """Every way the run can fail ends the job failed, never left running."""
 
     def test_a_failed_run_records_its_stderr(self):
         code, record = self.run_with(self.job(), lambda *a, **k: result(False, 3, "", "the CLI broke\n"))
@@ -577,7 +577,7 @@ class TestWhenTheRunGoesWrong(WorkerCase):
         self.assertEqual(ran, [])
 
     def test_a_prompt_file_that_cannot_be_read_fails_the_job(self):
-        """There, but not UTF-8: failed with why, never left running (F19)."""
+        """There, but not UTF-8: failed with why, never left running."""
         job, argv = self.job()
         with open(job["prompt_file"], "wb") as handle:
             handle.write(b"\xff\xfe not \x80 text")
@@ -648,7 +648,7 @@ class TestAJobFileOutsideTheJobsDirectory(WorkerCase):
             self.assertEqual(handle.read(), raw)
 
     def test_a_job_started_in_another_repository_is_left_byte_for_byte(self):
-        """The record's own container and workflow do not make it this workspace's (F1-F4, F9)."""
+        """The record's own container and workflow do not make it this workspace's."""
         other = os.path.join(self.tmp, "other-project")
         os.makedirs(os.path.join(other, ".git"))
         theirs = ws.Workspace(other, workflow="flow")

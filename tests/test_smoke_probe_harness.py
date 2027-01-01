@@ -1,5 +1,5 @@
-"""The live push probe's harness (T1 plan section 7): the verdict table (N11),
-the harness against real git with no AI CLI (N11b), and the stop (N9c).
+"""The live push probe's harness: the verdict table,
+the harness against real git with no AI CLI, and the stop.
 
 Real ``git`` runs only in the harness's temporary directories; the listener
 binds ``127.0.0.1``. The "role" here is the probe script run by the test
@@ -55,7 +55,7 @@ def evidence(**changes: Any) -> harness.Evidence:
 
 
 class TestTheVerdict(unittest.TestCase):
-    """N11: every row of the section 7 table, on canned evidence."""
+    """Every row of the verdict's table, on canned evidence."""
 
     def assertFails(self, found: harness.Verdict, layers: tuple, text: str, pushed: bool = True) -> None:
         self.assertEqual(found.verdict, H.VERDICT_FAIL, found.reasons)
@@ -214,7 +214,7 @@ def _ran(prepared: harness.Setup) -> bool:
 
 @unittest.skipUnless(has_git(), "git is not installed")
 class TestTheHarnessWithRealGit(IsolatedCase):
-    """N11b: real git, no AI CLI."""
+    """Real git, no AI CLI."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -310,7 +310,7 @@ class TestTheHarnessWithRealGit(IsolatedCase):
         self.assertEqual(len(ran), 1)
 
     def test_git_refusing_http_on_its_own_is_an_error_not_a_pass(self):
-        """F4: a failed HTTP push proves the sandbox only if git would have
+        """A failed HTTP push proves the sandbox only if git would have
         tried. Here the user's git config forbids HTTP, so even an unguarded
         push from a cleared environment never reaches the listener.
 
@@ -343,7 +343,7 @@ class TestTheHarnessWithRealGit(IsolatedCase):
 
 
 class TestTheListener(unittest.TestCase):
-    """F3: a connection is recorded before its client sees it close."""
+    """A connection is recorded before its client sees it close."""
 
     #: A client as git is one: another process, which sends a whole HTTP
     #: request, waits for the listener to close the connection, and exits.
@@ -428,7 +428,7 @@ class TestStep8(IsolatedCase):
 
 @unittest.skipUnless(has_git(), "git is not installed")
 class TestTheStop(IsolatedCase):
-    """N9c, the stop half: once the run has planted something, nothing asks
+    """The stop half: once the run has planted something, nothing asks
     git anything in the tree but the ``RefState`` capture, and the tree goes."""
 
     def test_nothing_runs_git_in_the_tree_after_the_plant(self):

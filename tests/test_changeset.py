@@ -1,4 +1,4 @@
-"""``changeset.classify``: the kinds of a change set, in order (T4 plan, 1.2; T-P5)."""
+"""``changeset.classify``: the kinds of a change set, in order."""
 
 from __future__ import annotations
 
@@ -125,7 +125,7 @@ class TestKinds(ClassifyCase):
             self.classify("deploy")
 
     def test_rename_into_the_set_from_outside_is_outside_plan(self):
-        """F31: the target is in the approved set, the source is not: ``outside-plan`` naming the source."""
+        """The target is in the approved set, the source is not: ``outside-plan`` naming the source."""
         os.replace(self.path("lib.py"), self.path("lib2.py"))
         found = self.classify("implement", approved=changeset.PathSet.of(["lib2.py"]))
         self.assertEqual(self.kind_of(found), "outside-plan")
@@ -133,7 +133,7 @@ class TestKinds(ClassifyCase):
         self.assertTrue(any("lib.py outside the approved set" in line for line in found.hit[1]), found.hit)
 
     def test_fix_without_an_allowed_set_rejects_nothing(self):
-        """F31: ``fix`` with ``allowed=None`` checks no set: a modify and an add pass, nothing rejected."""
+        """``fix`` with ``allowed=None`` checks no set: a modify and an add pass, nothing rejected."""
         self.write("lib.py", "a = 2\n")
         self.write("new.py", "n = 1\n")
         found = self.classify("fix")
@@ -142,7 +142,7 @@ class TestKinds(ClassifyCase):
         self.assertEqual(sorted(found.changed), ["lib.py", "new.py"])
 
     def test_a_file_that_becomes_a_link_stops_fix(self):
-        """F11: a file replaced by a link (a type change) is a ``symlink`` stop under ``fix``."""
+        """A file replaced by a link (a type change) is a ``symlink`` stop under ``fix``."""
         os.remove(self.path("lib.py"))
         try:
             os.symlink("app.py", self.path("lib.py"))
@@ -152,7 +152,7 @@ class TestKinds(ClassifyCase):
         self.assertEqual(found.hit, ("symlink", ["lib.py is a link"]))
 
     def test_a_gitlink_is_git_dir(self):
-        """F11: a nested repository with a commit is a gitlink (``160000``): ``git-dir``, before
+        """A nested repository with a commit is a gitlink (``160000``): ``git-dir``, before
         ``protected``."""
         nested = self.path("sub")
         os.makedirs(nested)
@@ -181,7 +181,7 @@ class TestKinds(ClassifyCase):
             )
 
     def test_a_git_step_in_a_path_is_git_dir(self):
-        """F11: ``sub/.git/x`` and ``.GIT/config`` are ``git-dir``, whatever the set allows."""
+        """``sub/.git/x`` and ``.GIT/config`` are ``git-dir``, whatever the set allows."""
         for path in ("sub/.git/x", ".GIT/config"):
             with self.subTest(path=path):
                 found = self.mocked(path, allowed=changeset.PathSet.of([path]))
@@ -190,7 +190,7 @@ class TestKinds(ClassifyCase):
                 self.assertIn(path, found.hit[1][0])
 
     def test_a_path_through_a_linked_directory_is_outside_repo(self):
-        """F11: a change under a directory that is a link in the user's tree is ``outside-repo``."""
+        """A change under a directory that is a link in the user's tree is ``outside-repo``."""
         outside = os.path.join(self.tmp, "elsewhere")
         os.makedirs(outside)
         try:
@@ -241,7 +241,7 @@ class TestPathSet(unittest.TestCase):
 
 class TestRefWinsOverOutsidePlan(ImplementCase):
     def test_ref_wins_over_outside_plan(self):
-        """T-P5: a commit plus an out-of-plan edit in one run is a ``ref`` stop, and one stop only."""
+        """A commit plus an out-of-plan edit in one run is a ``ref`` stop, and one stop only."""
         self.approve(PLAN)
         self.edits("implementer", files={"src/app.py": "x\n", "other.py": "y\n"}, commit=True)
         with self.git_spy() as spy, mock_writing():
@@ -260,7 +260,7 @@ class TestStopKinds(unittest.TestCase):
         self.assertNotIn(home_state.PARTIAL_APPLY, changeset.KINDS)
 
     def test_the_vocabulary_lives_in_a_leaf(self):
-        """F5: ``changeset`` and ``home_state`` both read ``stop_kinds``, which imports nothing of the
+        """``changeset`` and ``home_state`` both read ``stop_kinds``, which imports nothing of the
         package."""
         self.assertIs(changeset.KINDS, stop_kinds.CHANGESET_KINDS)
         self.assertIs(home_state.STOP_KINDS, stop_kinds.STOP_KINDS)
@@ -271,7 +271,7 @@ class TestStopKinds(unittest.TestCase):
 
 class TestLiteralExcludes(ClassifyCase):
     def test_a_literal_exclude_leaves_out_only_its_own_name(self):
-        """F4: ``a[1].py`` left out as written; read as a glob it would leave out ``a1.py`` instead."""
+        """``a[1].py`` left out as written; read as a glob it would leave out ``a1.py`` instead."""
         self.write("a[1].py", "x = 1\n")
         self.write("a1.py", "y = 1\n")
         after = self.tree()
@@ -282,7 +282,7 @@ class TestLiteralExcludes(ClassifyCase):
 
 
 class TestInsideRoot(unittest.TestCase):
-    """F8: ``ws.inside_root``, the boundary the protected set, its baseline walk and the guard share."""
+    """``ws.inside_root``, the boundary the protected set, its baseline walk and the guard share."""
 
     def setUp(self) -> None:
         self.root = os.path.abspath(os.path.join("some", "root"))

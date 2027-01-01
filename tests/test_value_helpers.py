@@ -176,16 +176,14 @@ class TestEveryCoverageHeadline(unittest.TestCase):
                 "file; not a clean review"
             ),
             "no_reviewer": (
-                "- Coverage: %s -- no reviewer has run against this snapshot; run the reviewers against "
-                "it with review run" % SINCE
+                "- Coverage: %s -- no reviewer has run against this snapshot; run the round again" % SINCE
             ),
             "none_ok": (
-                "- Coverage: %s -- no reviewer came back ok for this snapshot; re-run the reviewers that "
-                "did not" % SINCE
+                "- Coverage: %s -- no reviewer came back ok for this snapshot; run the round again" % SINCE
             ),
             "fix_only": (
-                "- Coverage: %s -- this round inlined the fix only; snapshot --full once the whole change "
-                "fits inline" % SINCE
+                "- Coverage: %s -- this round inlined the fix only; a round that inlines the "
+                "whole change clears it" % SINCE
             ),
         }
         for state, line in expected.items():
@@ -204,7 +202,7 @@ class TestEveryCoverageHeadline(unittest.TestCase):
             with self.subTest(since=since):
                 expected = (
                     "- Coverage: change unverified -- no reviewer has run against this snapshot; run the "
-                    "reviewers against it with review run"
+                    "round again"
                 )
                 self.assertEqual(self.line("no_reviewer", unverified_since=since), expected)
 
@@ -426,7 +424,8 @@ class TestTheConsolidatedReport(IsolatedCase):
             "",
             "Different reviewers quoting the same code. Auto-merge stays conservative on",
             "purpose -- collapsing two distinct bugs hides one -- so these are suggestions.",
-            "Mark a confirmed one with `review triage <id> --status duplicate`.",
+            "Mark a confirmed one with `triage <ID> --status duplicate`, a plan's with",
+            "`triage --design <ID> --status duplicate`.",
             "",
             "- F1 ~ F2  (`a.py`, shared: `foo.bar`, `baz_qux`)",
             "",

@@ -1,12 +1,12 @@
 """A user adapter for a writing role that runs on every OS: the tests' stand-in for a cleared CLI.
 
-T2 plan, 4d ("Windows CI coverage"). The mock clears no writing role, ever,
+The mock clears no writing role, ever,
 and probing is a context of one process that a child never inherits, so a
 detached stage or a unit of ``implement`` -- each a worker process of its own
 -- cannot run a writing role on the mock. This adapter can: its clearance is
 recorded under ``verified.probing()`` in the test's temp
 ``DEV_ORCHESTRA2_HOME`` (``helpers.fakewriter_cleared``), which every worker
-inherits, and it is bound to ``sys.executable`` (risk R3), a native binary on
+inherits, and it is bound to ``sys.executable``, a native binary on
 every OS. ``sandbox_platforms = None`` lets it run on native Windows, where
 claude and codex are refused.
 
@@ -32,7 +32,7 @@ of several processes needs:
   linked worktree that writes the repository's *common* config.
 
 ``$FAKEWRITER_SPEC_LOG`` names a directory where the adapter, in the process
-that launches the run, writes the run's ``LaunchSpec`` hash (P4).
+that launches the run, writes the run's ``LaunchSpec`` hash.
 """
 
 from __future__ import annotations
@@ -125,7 +125,7 @@ def cli(argv: list) -> int:
     if data.get("commit"):
         _git(["add", "-A"], cwd)
         _git([*IDENTITY, "commit", "-q", "--no-verify", "-m", "fakewriter %s" % role], cwd)
-    # A writing report ends with this section (T4); without it the run is refused.
+    # A writing report ends with this section; without it the run is refused.
     print("fakewriter %s: done\n\n## Conflicts\n\nNone." % role)
     return 0
 

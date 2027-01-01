@@ -1,22 +1,21 @@
 """``cast.json``: the seats every stage of a workflow runs, read from the configuration once, at ``start``.
 
-1.x read its reviewers and roles from the configuration at every command, so
-a configuration edited mid-workflow -- or a project file arriving with a
-branch -- changed who reviewed what between two rounds of one workflow. 2.0
-reads it once: ``start`` resolves the default cast from it here, writes it
-with its digest in the 2.0 home (``home_state``), and every stage reads its
-seats from it through :func:`load` and nowhere else. A test (T2-N8) fails if
-any other module reads the seat configuration.
+Read at every command, a configuration edited mid-workflow -- or a project file
+arriving with a branch -- would change who reviews what between two rounds of
+one workflow. So it is read once: ``start`` resolves the default cast from it
+here, writes it with its digest in the 2.0 home (``home_state``), and every
+stage reads its seats from it through :func:`load` and nowhere else. A test
+fails if any other module reads the seat configuration.
 
 A task's cast changes after ``start`` only through :func:`replace`, which
-re-pins it (T6): the casting points (``cast_points``) add seats from its
+re-pins it: the casting points (``cast_points``) add seats from its
 ``bench`` -- a seat for every perspective not seated, resolved at ``start``
 too (:func:`_bench`) -- and cut what the ceiling does not allow. A cast with
-no ``bench`` (a range's, a sweep's, or one started before T6) is never
+no ``bench`` (a range's, a sweep's, or one an earlier version started) is never
 changed. :func:`load` refuses a seat whose source is not one the kind may
 hold (:func:`accepted_sources`).
 
-Resolution (T2 plan, "cast.json: shape and resolution"):
+Resolution:
 
 - questions, design, implement, fix: the role's configured seat;
 - design review ``correctness``: the first available ``general`` design
@@ -30,14 +29,14 @@ Resolution (T2 plan, "cast.json: shape and resolution"):
   a ``callers`` seat, and ``tests``: a ``test`` seat, each else the first
   untaken ``general`` one, else the correctness seat's (so one named-role entry fills every perspective, each
   as its own run), ``tests`` run only when the change is not docs-only;
-- fix check (T5): the first available ``fix_checker`` seat, else the review
+- fix check: the first available ``fix_checker`` seat, else the review
   correctness seat. A cast written before the stage existed has none and
   still loads (``pipeline.OPTIONAL_STAGES``, ``fix_check.seat_of``).
 
 A seat is available when its CLI is installed with no detection error, and a
 reviewer only when its read-only enforcement is held. ``authenticated ==
 "missing"`` is a warning, not a refusal; ``start``'s :class:`PreflightProbe`
-(T4) makes a provider whose credential is refused unavailable; a seat that
+makes a provider whose credential is refused unavailable; a seat that
 then moves to a vendor :func:`fallback_allow` does not name refuses the
 cast, as a failed run may not be handed there either. When no seat of
 another vendor is available the correctness seat records ``diversity:
@@ -47,7 +46,7 @@ purpose; ``bench.judge`` holds the seat the casting judge itself runs on
 (:func:`_judge_seat`). A cast's ``kind`` (absent: ``task``) says which stages and review
 perspectives it has (``pipeline.KIND_STAGES``).
 
-Each seat's ``fallback[]`` (T4) lists where a failed run of it may be handed
+Each seat's ``fallback[]`` lists where a failed run of it may be handed
 (``fallback.py``): per vendor of :func:`fallback_allow` other than its own,
 the first available seat of the same role, else of the same mode.
 """
@@ -234,7 +233,7 @@ class PreflightProbe(Probe):
 
     ``auth_probe()`` runs once per provider in ``providers`` that is
     installed with no detection error, all in parallel, each within
-    :data:`PREFLIGHT_TIMEOUT` (T4 plan, 2.5). A provider whose credential is
+    :data:`PREFLIGHT_TIMEOUT`. A provider whose credential is
     ``missing`` or ``rejected`` is then detected unavailable with the reason
     ``preflight: <status>``, so ``resolve`` skips its seats as it skips an
     uninstalled one; ``error`` keeps the provider, with a warning.
@@ -689,7 +688,7 @@ def _bench(
 ) -> Dict[str, Any]:
     """A seat for every perspective of :data:`CASTABLE` that ``stage`` does not seat, by perspective.
 
-    The only seats a later point may add (T6): nothing is probed after
+    The only seats a later point may add: nothing is probed after
     ``start``. Chosen as ``_choose_reviewers`` chooses one, but from the whole
     panel -- the matching role, a general seat, the correctness seat -- and held
     to the allowlist as the cast's own seats are. One that would move to a
@@ -885,7 +884,7 @@ def approver_seat(cast: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def has_bench(cast: Mapping[str, Any]) -> bool:
-    """Whether casting may change ``cast``: a task's, started since T6. Any other finishes as it is."""
+    """Whether casting may change ``cast``: a task's, with a bench. Any other finishes as it is."""
     return kind_of(cast) == pipeline.TASK and isinstance(cast.get("bench"), dict)
 
 
@@ -969,7 +968,7 @@ def allowlist_text(allow: Sequence[str]) -> str:
 def _fallbacks(
     view: config_v2.SeatView, probe: Probe, role: str, provider: str, allow: Sequence[str]
 ) -> List[Dict[str, Any]]:
-    """A seat's ``fallback[]`` (T4 plan, 2.2): per allowed vendor other than its own, in allow order,
+    """A seat's ``fallback[]``: per allowed vendor other than its own, in allow order,
     the first available seat of the same role on it, else the first of the same mode.
 
     A writing role's candidate also passes ``writing_seat_problems`` with no
@@ -1117,7 +1116,7 @@ def replace(
 ) -> str:
     """Replace ``cast.json`` with ``cast`` and re-pin it in the home; the new sha.
 
-    The one way a cast changes after ``start`` (T6). Under the cast lock:
+    The one way a cast changes after ``start``. Under the cast lock:
     the file must still be ``expected_sha`` (:class:`CastMoved`); a replace
     that was cut short is finished; ``before(new_sha)`` may refuse by
     raising; the new sha is recorded as pending, the file replaced through

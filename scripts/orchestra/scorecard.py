@@ -1,15 +1,8 @@
 """What each reviewer found, what the owner kept of it, and what it cost: the reviewer scorecard.
 
-Why a module of its own. 1.x worked the scorecard out in
-``optimization_report``, beside the panel level's figures, the tier choices
-and the risk judge's -- and that module imports ``tier_record``, which 2.0
-does not have, so it cannot move as it is (T3 plan, section 7). ``report
-metrics`` needs only the scorecard, so its functions are copied here from
-``optimization_report.py`` at ``v1.6.0`` with their bodies byte-identical:
-the scorecard block (``SCORECARD_MIN_DECIDED`` to ``_finish_score``) and the
-two helpers it calls, ``_int`` and ``_bump``. Only the imports differ; the 1.x
-module stays where it was. ``metrics`` builds the inputs from 2.0's run log
-and round archive, and ``scorecard_render`` words the result.
+The figures only: ``metrics`` builds the inputs from the run log and the round
+archive (``run_log.scorecard_inputs``), and ``scorecard_render`` words the
+result.
 """
 
 from __future__ import annotations
@@ -130,9 +123,8 @@ def _round_key_of_event(event: Dict[str, Any]) -> Tuple[Any, ...]:
     """The round an event paid for, as far as the event can say.
 
     ``("sha", sha12, round_id)`` when its reviewer entries agree on one
-    snapshot stamp, ``("iteration", n)`` when they carry none or disagree. A
-    re-run with ``--only`` and both runs of a ``--surrounding`` pair share the
-    key, and are one round.
+    snapshot stamp, ``("iteration", n)`` when they carry none or disagree. Two
+    runs over one snapshot share the key, and are one round.
     """
     runs = [run for run in event.get("reviewers") or [] if isinstance(run, dict)]
     stamps = {str(run.get("snapshot") or "") for run in runs} - {"", "unknown"}
@@ -220,7 +212,7 @@ def _match_rounds(events: Sequence[Dict[str, Any]], rounds: Sequence[Dict[str, A
 def _explicit_triage(finding: Dict[str, Any]) -> bool:
     """Whether a finding's triage is a decision rather than a rebuilt default.
 
-    ``triage_set_at`` is written by every ``review triage``, so a finding put
+    ``triage_set_at`` is written by every ``triage``, so a finding put
     back to ``needs-triage`` by its owner is a decision too: it withdraws an
     earlier acceptance. Without the stamp, only a value the rebuild never
     writes says so.
@@ -406,7 +398,7 @@ def _add_left_out(stage: Dict[str, Any], groups: Sequence[Dict[str, Any]]) -> No
     ``groups`` are the rounds whose spend is in, oldest first, so a reviewer's
     runs and the rounds it was left out of are over the same set. A round is
     sat out once however many events it has, and not at all when one of them
-    -- a re-run with ``--only``, say -- ran the reviewer after all. An event
+    -- a second run, say -- ran the reviewer after all. An event
     from before conditional reviewers carries no record, and adds nothing.
 
     The condition shown is the one of the latest record by its event's

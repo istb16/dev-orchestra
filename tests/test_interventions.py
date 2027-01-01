@@ -1,9 +1,7 @@
-"""``observe``, ``conclude`` and the recorders (T3 plan, sections 3-5).
+"""``observe``, ``conclude`` and the recorders.
 
-Library level (T3 PR 1, part A): P2d (the rule), P3b's library half, P4,
-P6, P11 (the writer), N2b's partner N3, N5, N9 (observe and hook halves),
-N10, and the detection rules of section 4. The commands that call these
-are wired, and tested end to end, in part B.
+At the library level, with the detection rules. The commands that call these
+are tested end to end in ``test_records_wiring``.
 """
 
 from __future__ import annotations
@@ -108,18 +106,18 @@ class TestTheClassTable(IsolatedCase):
         }
         self.assertLessEqual(set(interventions.CLASSES.values()), known)
         self.assertEqual(interventions.command_class("jobs cancel"), interventions.MUTATING)
-        # T4: the driver is never observed, and writes nothing; drive status only reads.
+        # The driver is never observed, and writes nothing; drive status only reads.
         self.assertEqual(interventions.command_class("drive"), interventions.DRIVER)
         self.assertEqual(interventions.command_class("drive status"), interventions.READ_ONLY)
         self.assertNotIn(interventions.DRIVER, interventions.WRITES_NEXT)
-        # T6: a change of the cast is recorded, and leaves the proposed step as it is.
+        # A change of the cast is recorded, and leaves the proposed step as it is.
         self.assertEqual(interventions.command_class("cast set"), interventions.OVERRIDE)
         self.assertNotIn(interventions.OVERRIDE, interventions.WRITES_NEXT)
         self.assertEqual(interventions.command_class("task accept"), interventions.GATE)
         # A setting is no step of a workflow: neither command proposes one.
         self.assertEqual(interventions.command_class("config show"), interventions.READ_ONLY)
         self.assertEqual(interventions.command_class("config set"), interventions.OVERRIDE)
-        # T5: a range and a sweep make workflows of their own; a deferral is the human's.
+        # A range and a sweep make workflows of their own; a deferral is the human's.
         for command, klass in (
             ("review range", interventions.GENESIS),
             ("release sweep", interventions.GENESIS),
@@ -130,7 +128,7 @@ class TestTheClassTable(IsolatedCase):
             self.assertEqual(interventions.command_class(command), klass, command)
         for command in ("release defer", "release fix-check"):
             self.assertEqual(interventions.KEY_ARGS[command], ("ids",))
-        # T7: these change a Project and no workflow, so none is observed or proposed.
+        # These change a Project and no workflow, so none is observed or proposed.
         for command, klass in (
             ("project save", interventions.OUTSIDE),
             ("project show", interventions.READ_ONLY),
@@ -182,7 +180,6 @@ class TestOffPathAndReruns(InterventionsCase):
         self.assertEqual(found[0]["detail"]["failed"]["exit"], 1)
 
     def test_after_a_failure_another_command_or_other_key_args_is_off_path(self):
-        """P2c (rule level)."""
         self.seed("review", 1)
         self.run_command("test", 0)
         self.assertEqual(self.kinds(), ["off-path-command"])
@@ -191,13 +188,13 @@ class TestOffPathAndReruns(InterventionsCase):
         self.assertEqual(self.kinds(), ["off-path-command", "off-path-command"])
 
     def test_a_handled_fallback_is_no_rerun(self):
-        """P2d: ``issued_by.fallback = "handled"``, exit 1, the same command: 0 records."""
+        """``issued_by.fallback = "handled"``, exit 1, the same command: 0 records."""
         self.seed("review", 1, fallback="handled")
         self.run_command("review", 0)
         self.assertEqual(self.kinds(), [])
 
     def test_a_job_still_running_makes_a_rerun_off_path(self):
-        """P2d: ``exit: null`` with the job still running, then a re-run: ``off-path-command``."""
+        """``exit: null`` with the job still running, then a re-run: ``off-path-command``."""
         self.write_job("j-run", status="running")
         self.seed("review", None, allowed=[], job="j-run")
         self.run_command("review", 0)
@@ -236,7 +233,7 @@ class TestOffPathAndReruns(InterventionsCase):
 
 class TestWhatConcludeWrites(InterventionsCase):
     def test_exit_2_leaves_next_byte_identical_but_keeps_the_integrity_records(self):
-        """P3b (library half): an edit found at observe is kept; exit 2 writes no kinds, no ``next.json``."""
+        """An edit found at observe is kept; exit 2 writes no kinds, no ``next.json``."""
         ws.write_text(self.workspace.plan_path, "# plan v1\n")
         self.seed("design approve", 0)
         with open(self.workspace.plan_path, "w", encoding="utf-8") as handle:
@@ -331,7 +328,7 @@ class TestWhatConcludeWrites(InterventionsCase):
         self.assertEqual(self.kinds(), [])
 
     def test_a_refused_worker_writes_next_json_and_no_kinds(self):
-        """N6b (library half): exit 2, and exit 10 under a stop: ``next.json`` from ``propose``; no kinds."""
+        """Exit 2, and exit 10 under a stop: ``next.json`` from ``propose``; no kinds."""
         self.seed("review", None, allowed=[], job="j2")
         for code, expected in (
             (2, [{"command": "implement"}]),
@@ -347,7 +344,7 @@ class TestWhatConcludeWrites(InterventionsCase):
         self.assertEqual(self.kinds(), [])
 
     def test_jobs_cancel(self):
-        """P1b and the re-run after a cancel (library half)."""
+        """A cancel, and the re-run after it."""
         self.seed("test", 0)
         interventions.observe(self.ctx, Invocation("jobs cancel", {"job_id": "j3"}))
         found = interventions.conclude(
@@ -387,7 +384,7 @@ class TestWhatConcludeWrites(InterventionsCase):
         self.assertTrue(records.verify(self.workspace).clean)
 
     def test_a_fallback_during_a_stage_counts_nothing(self):
-        """N5: ``records.fallback`` during a stage, then the proposed command: 0 interventions."""
+        """``records.fallback`` during a stage, then the proposed command: 0 interventions."""
         self.seed("implement", 0)
         line = records.fallback(
             self.workspace,
@@ -408,7 +405,7 @@ class TestWhatConcludeWrites(InterventionsCase):
         self.assertTrue(records.verify(self.workspace).clean)
 
     def test_args_are_stored_redacted(self):
-        """N10: ``args`` holding a token: ``detail`` and ``issued_by`` stored redacted."""
+        """``args`` holding a token: ``detail`` and ``issued_by`` stored redacted."""
         self.seed("test", 0)
         self.run_command("triage", 0, ids=["F1", TOKEN])
         record = self.found()[0]
@@ -426,7 +423,7 @@ class TestWhatConcludeWrites(InterventionsCase):
 
 class TestTheLockBusy(InterventionsCase):
     def test_observe_raises_and_writes_nothing(self):
-        """N9 (observe half): nothing written, the command exits 2 before anything runs."""
+        """Nothing written, the command exits 2 before anything runs."""
         self.seed("implement", 0)
         before = (self.next_bytes(), records._read_bytes(self.workspace.chain_path))
         with mock.patch.object(ws.owned_lock, "__enter__", lambda self: self):
@@ -436,7 +433,7 @@ class TestTheLockBusy(InterventionsCase):
         self.assertIsNone(interventions.observed(self.ctx))
 
     def test_a_write_after_a_run_is_journaled_late_at_conclude(self):
-        """N9 (hook half): the file written, a warning, a ``late`` node at ``conclude``, 0 records."""
+        """The file written, a warning, a ``late`` node at ``conclude``, 0 records."""
         self.seed("implement", 0)
         interventions.observe(self.ctx, Invocation("test"))
         stderr = io.StringIO()
@@ -457,21 +454,20 @@ class TestTheLockBusy(InterventionsCase):
 
 class TestRecorders(InterventionsCase):
     def test_force(self):
-        """P4: ``cast_override(forced=True)``: one ``force``."""
+        """``cast_override(forced=True)``: one ``force``."""
         interventions.cast_override(self.ctx, "review", ["correctness"], ["correctness"], "why", False, True)
         found = self.found()
         self.assertEqual([r["kind"] for r in found], ["force"])
         self.assertEqual(found[0]["detail"], {"flag": "--force-required", "command": "cast set"})
 
     def test_force_and_required_removed(self):
-        """P4: with ``removed_required=True`` as well: one ``required-removed`` and one ``force``."""
+        """With ``removed_required=True`` as well: one ``required-removed`` and one ``force``."""
         interventions.cast_override(
             self.ctx, "review", ["correctness", "security"], ["correctness"], "too slow", True, True
         )
         self.assertEqual(sorted(self.kinds()), ["force", "required-removed"])
 
     def test_required_removed_alone(self):
-        """P6."""
         written = interventions.cast_override(
             self.ctx,
             "review",
@@ -489,7 +485,7 @@ class TestRecorders(InterventionsCase):
         )
 
     def test_an_override_with_a_reason_and_no_removal_records_nothing(self):
-        """N3: then a proposed command: 0 records."""
+        """Then a proposed command: 0 records."""
         self.seed("implement", 0)
         self.assertEqual(
             interventions.cast_override(self.ctx, "review", ["a"], ["a", "b"], "added one", False, False), []
@@ -521,7 +517,6 @@ class TestRecorders(InterventionsCase):
         self.assertEqual(self.found()[0]["detail"]["stop_kind"], "protected")
 
     def test_intervene_each_sub_kind(self):
-        """P8 (library half)."""
         for sub_kind in interventions.SUB_KINDS:
             interventions.intervene(self.ctx, sub_kind, "did %s by hand" % sub_kind)
         found = self.found()
@@ -530,7 +525,7 @@ class TestRecorders(InterventionsCase):
         self.assertEqual(found[0]["reason"], "did hand-git by hand")
 
     def test_intervene_refusals(self):
-        """P8 refusals and N10: no reason, a multi-line one, an unknown kind, a secret."""
+        """No reason, a multi-line one, an unknown kind, a secret."""
         for sub_kind, reason in (
             ("other", ""),
             ("other", "   "),
@@ -548,8 +543,6 @@ class TestRecorders(InterventionsCase):
 
 
 class TestApprovals(InterventionsCase):
-    """P11 (writer level)."""
-
     def test_the_four_gates(self):
         approval = {"state": "approved", "plan_sha256": "p" * 64}
         acceptance = {"tree": "a" * 40}

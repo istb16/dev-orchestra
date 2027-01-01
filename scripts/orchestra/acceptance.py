@@ -2,19 +2,15 @@
 
 Nothing else records that the user accepted what a workflow produced, so
 nothing could check before a merge that the merged code is what they were
-shown. ``workflow accept`` records the **git tree id** of the working tree: it
-depends only on file contents, so it stays the same through a commit, and
-``workflow check-accepted <rev>`` passes only when ``<rev>``'s tree is exactly
-that one, apart from this workflow's folder (where the record itself is
-written). A branch updated with main, rebased or changed in any other way
-fails by design; the orchestrator presents the files and asks again.
+shown. ``accept`` records the **git tree id** of the working tree: it
+depends only on file contents, so it stays the same through a commit.
 
 The record is attribution, not authentication. Like ``design approve``
 (``approval.py``, the model for this module), the CLI cannot tell who ran it:
 it records that the orchestrator stated the user said yes, with the user's
 words, and every acceptance stays in the run log. It is kept under its own key
-in ``state.json``, written by :func:`record` alone, so an event that
-``state record`` wrote can never stand in for it.
+in ``state.json``, written by :func:`record` alone, so no run-log event can
+stand in for it.
 
 Every git call runs at the repository root given as ``root``, so ``--cwd`` and
 a subdirectory work.
@@ -42,7 +38,7 @@ CHANGED = "changed"
 UNKNOWN = "unknown"
 
 #: Why the reviewed tree is not known: the last snapshot kept none.
-REVIEWED_UNKNOWN = "unknown (the last snapshot kept no tree: --full or review.incremental_rounds off)"
+REVIEWED_UNKNOWN = "unknown (the last snapshot kept no tree: review.incremental_rounds off)"
 
 #: Why the tested tree is not known: the newest test result carries none.
 TESTED_UNKNOWN = "unknown (the last test result does not say which tree it ran on)"
@@ -286,17 +282,16 @@ def record(
     Returns (entry, previous): the latest acceptance replaces the key, and the
     events keep the history, each naming the tree it replaced.
 
-    The 6.0 fields, as ``approval.record`` writes them (2.0, T2 plan 4c):
-    ``confirmed_by`` (``approval.CONFIRMED_BY`` -- nothing but the human
-    confirms before T8), ``session_id`` (the host session, "" outside one)
-    and ``gate_basis`` (``approval.GATE_BASIS``: what the CLI could check).
-    The note is stored as :func:`check_note` stores it; that it is required
-    and one line is the ``accept`` gate's to refuse before this is called.
-    ``pin`` is given the finished entry under the state lock, before
-    ``state.json`` is written (``accept`` pins its digest in the 2.0 home
-    with it): if it raises, nothing is written, and a process that dies
-    after it leaves a pin with no record, which the later stages refuse --
-    never a record no pin vouches for.
+    The attribution fields, as ``approval.record`` writes them:
+    ``confirmed_by`` (``approval.CONFIRMED_BY`` -- nobody but the human
+    accepts), ``session_id`` (the host session, "" outside one) and
+    ``gate_basis`` (``approval.GATE_BASIS``: what the CLI could check). The
+    note is stored as :func:`check_note` stores it; that it is required and one
+    line is the ``accept`` gate's to refuse before this is called. ``pin`` is
+    given the finished entry under the state lock, before ``state.json`` is
+    written (``accept`` pins its digest in the 2.0 home with it): if it raises,
+    nothing is written, and a process that dies after it leaves a pin with no
+    record, which the later stages refuse -- never a record no pin vouches for.
     """
     if not is_tree_id(tree):
         raise AcceptanceError("not a tree id: %r" % tree)

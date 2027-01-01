@@ -1,4 +1,4 @@
-"""The mock end-to-end test: one task through every stage (T2 plan, section 8).
+"""The mock end-to-end test: one task through every stage.
 
 A temp repository with ``lib.py`` and ``test_lib.py``, a temp
 ``DEV_ORCHESTRA2_HOME`` whose global configuration puts every seat on
@@ -72,7 +72,7 @@ def step_dir(step: str) -> str:
 
 
 class TestPipelineEndToEnd(CliCase):
-    """Section 8's sixteen steps, in one test: each depends on the one before."""
+    """A whole task in sixteen steps, in one test: each depends on the one before."""
 
     REQUEST = REQUEST
 
@@ -156,7 +156,7 @@ class TestPipelineEndToEnd(CliCase):
         self.assert_proposals_allowed(found["allowed"])
 
     def assert_proposals_allowed(self, allowed: List[Dict[str, Any]]) -> None:
-        """T3 P10's property: the gate lets every proposed command run now (``stage_gate.check``)."""
+        """The gate lets every proposed command run now (``stage_gate.check``)."""
         ctx = stage_context.open_context(self.project)
         store = stage_context.store_of(ctx)
         cast = cast_mod.load(ctx.workspace, store)
@@ -197,7 +197,7 @@ class TestPipelineEndToEnd(CliCase):
         seats = [seat for stage in cast_mod.STAGES for seat in cast_mod.seats(cast, stage)]
         self.assertTrue(seats)
         self.assertEqual({seat["source"] for seat in seats}, {"default"})
-        # T5: every code round has a callers seat.
+        # Every code round has a callers seat.
         self.assertEqual(
             [seat.get("name") for seat in cast_mod.seats(cast, "review")], ["correctness", "callers", "tests"]
         )
@@ -228,7 +228,7 @@ class TestPipelineEndToEnd(CliCase):
             architect = handle.read()
         with open(workspace.plan_path, "rb") as handle:
             self.assertEqual(handle.read(), architect)
-        # T6: the casting judge is asked before the architect and on its plan, outside the repository.
+        # The casting judge is asked before the architect and on its plan, outside the repository.
         self.assertEqual(
             [role for role, _, _ in self.prompts[-3:]], ["judge_cast", "architect", "judge_cast"]
         )
@@ -277,7 +277,7 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(home_state.live_markers(store), [])
         implemented = self.events("implementer")[-1]
         self.assertEqual(implemented["status"], "ok")
-        # T4: the report's ## Conflicts is kept with the event, and shown at accept.
+        # The report's ## Conflicts is kept with the event, and shown at accept.
         self.assertIn("Followed the plan.", implemented["report_conflicts"])
         self.assertNotIn("conflicts_reminded", implemented)
         self.assert_next("implement", 0, ["test"])
@@ -298,13 +298,13 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(set(self.roles_run(mark)), {"code_reviewer"})
         self.assertEqual(len(self.roles_run(mark)), len(cast_mod.seats(cast, "review")))
         self.assertEqual([f["id"] for f in self.code_report()["findings"]], ["F1"])
-        # T5: the callers scope of this round was frozen beside its snapshot.
+        # The callers scope of this round was frozen beside its snapshot.
         scope = ws.read_json(workspace.scope_path, {}) or {}
         self.assertEqual((scope["status"], scope["sha256"]), ("ok", meta["sha256"]))
         self.assert_next("review", 0, [("triage", {"ids": ["F1"]})])
 
         # 11. triage
-        # T4: the finding cites lib.py; its test is allowed by --scope.
+        # The finding cites lib.py; its test is allowed by --scope.
         self.step(
             "11-triage",
             "triage",
@@ -331,7 +331,7 @@ class TestPipelineEndToEnd(CliCase):
         fixed = self.events("review_fixer")[-1]
         self.assertEqual((fixed["status"], fixed["findings"]), ("ok", ["F1"]))
         self.assertNotIn("scope_exceeded", fixed)
-        # T5: the checker ran in the user's tree and found F1 fixed; no stop.
+        # The checker ran in the user's tree and found F1 fixed; no stop.
         check = ws.read_json(os.path.join(workspace.execution_dir, "fix", "r1", "fix-check.json"), {}) or {}
         self.assertEqual((check["status"], check["stop"]), ("ok", None))
         self.assertEqual([(v["finding"], v["answer"]) for v in check["verdicts"]], [("F1", "fixed")])
@@ -409,7 +409,7 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(shown["scope"]["status"], "ok")
         self.assertIsNone(shown["scope_stop"])
         self.assertEqual(shown["live_runs"], [])
-        # The records (T3): every step followed the proposal, so nothing is counted; the
+        # The records: every step followed the proposal, so nothing is counted; the
         # chain verifies; the three human gates that ran each left their approvals line.
         self.assertEqual(self.records_of("interventions.jsonl"), [])
         self.assertEqual(shown["records"]["interventions"]["total"], 0)
@@ -448,7 +448,7 @@ class TestPipelineEndToEnd(CliCase):
         self.assertEqual(refused_cli_launches()[refused_before:], [])
 
     def test_a_detached_design_recasts_and_the_review_runs_the_new_cast(self):
-        """T6: the worker re-pins the cast to fit the plan, and the next stage takes it as its own."""
+        """The worker re-pins the cast to fit the plan, and the next stage takes it as its own."""
         store = home_state.open_store(self.project)
         self.reply("architect", "# Plan\n\n## Files to Modify\n- `auth.py`\n")
         self.reply("design_reviewer", "NO_FINDINGS\n")

@@ -1,4 +1,4 @@
-"""``context.changed_symbols``: what a diff did to each Python symbol (T5 PR 1, 1.1)."""
+"""``context.changed_symbols``: what a diff did to each Python symbol."""
 
 from __future__ import annotations
 

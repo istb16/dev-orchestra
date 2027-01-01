@@ -1,4 +1,4 @@
-"""``round_state``, the design half: the final-pass rules copied from 1.6.0's ``round_progress``."""
+"""``round_state``: the final-pass rules, design half and code half."""
 
 from __future__ import annotations
 
@@ -135,7 +135,7 @@ def run(stage: str, status: str = "ok"):
 
 
 class TestCodeFinalPass(unittest.TestCase):
-    """The code half (T2 PR 2): ``_code_final_pass`` and ``code_final_pass_from``, as 1.6.0 had them."""
+    """The code half: ``_code_final_pass`` and ``code_final_pass_from``."""
 
     def state(self, **overrides):
         kwargs: Dict[str, Any] = {

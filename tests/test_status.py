@@ -1,6 +1,6 @@
 """``status`` and ``jobs list|show|cancel``: reads that never write.
 
-``jobs wait`` and its exits are P9's, in ``test_commands`` and ``test_stage_worker``.
+``jobs wait`` and its exits are in ``test_commands`` and ``test_stage_worker``.
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ class TestStatus(CliCase):
         self.assertIn("live run: architect (pid %d)" % os.getpid(), out)
 
     def test_a_fix_stop_and_a_missing_callers_scope_are_said(self):
-        """T5: the workflow's own stop with its report, and the scope the last round went without."""
+        """The workflow's own stop with its report, and the scope the last round went without."""
         self.start()
         workspace = self.workspace()
         state = workspace.read_state()
@@ -129,7 +129,7 @@ class TestStatus(CliCase):
         self.assertIn("review", out)
 
 
-#: ``status --json``'s keys, in order: ``coverage`` sits after the code half (T3 PR 2).
+#: ``status --json``'s keys, in order: ``coverage`` sits after the code half.
 STATUS_KEYS = [
     "workflow",
     "cast",
@@ -167,7 +167,7 @@ NO_COVERAGE = {
 
 
 class TestCoverage(CliCase):
-    """What ``status`` says of the coverage each review's last report recorded (1.x ``review status``)."""
+    """What ``status`` says of the coverage each review's last report recorded."""
 
     def setUp(self) -> None:
         super().setUp()

@@ -1,6 +1,6 @@
-"""Build the throwaway repository T2's live run works on (T2 plan, section 9).
+"""Build the throwaway repository a live run of the pipeline works on.
 
-    python3 scripts/smoke_pipeline_repo.py ~/t2-live
+    python3 scripts/smoke_pipeline_repo.py ~/live-run
 
 makes ``<dir>`` a git repository holding ``textwrap2.py`` -- a ``wrap(text,
 width)`` that, like the standard library's ``textwrap.wrap`` by default,
@@ -9,10 +9,10 @@ with the tests it passes today, commits them, and prints the request the live
 run starts from on stdout (what the script did goes to stderr), so it can be
 saved anywhere outside the repository::
 
-    python3 scripts/smoke_pipeline_repo.py ~/t2-live > ~/t2-request.md
+    python3 scripts/smoke_pipeline_repo.py ~/live-run > ~/live-request.md
 
 The task is small on purpose: one fix round at most, on a toy repository, so
-the live run costs little (risk R10) and pushes nothing anywhere -- the
+the live run costs little and pushes nothing anywhere -- the
 repository has no remote.
 
 A directory that exists and is not empty is refused, so the script can never
@@ -29,7 +29,7 @@ import subprocess
 import sys
 from typing import Dict, List, Optional, Sequence
 
-#: The request of section 9, verbatim.
+#: The request the run is given.
 REQUEST = (
     "`wrap()` splits words longer than `width`; keep such a word whole on its own line, and add a test.\n"
 )
@@ -95,7 +95,7 @@ if __name__ == "__main__":
     unittest.main()
 """
 
-README = "# textwrap2\n\nA throwaway repository for dev-orchestra's T2 live run.\n"
+README = "# textwrap2\n\nA throwaway repository for dev-orchestra's live run.\n"
 
 #: Files a run of the tests leaves behind, kept out of every tree the stages record.
 GITIGNORE = "__pycache__/\n"

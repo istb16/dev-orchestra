@@ -1,4 +1,4 @@
-"""Every human gate keeps the human's words, and nothing else is recorded as theirs (T8 plan, section 8)."""
+"""Every human gate keeps the human's words, and nothing else is recorded as theirs."""
 
 from __future__ import annotations
 

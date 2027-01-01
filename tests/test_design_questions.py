@@ -1,10 +1,9 @@
 """The questions asked before the plan is written, as the questions module keeps them.
 
 With ``design.ask_questions`` on, the orchestrator and then the architect ask
-the user what the plan should not settle silently. The 1.x commands that
-record, answer and gate on them stay on 1.x; what is kept here is the module
-they delegate to: parsing a question block, recording a round, answering,
-leaving questions to the architect, and the state a plan run is gated on.
+the user what the plan should not settle silently. Here: parsing a question
+block, recording a round, answering, leaving questions to the architect, and
+the state a plan run is gated on.
 """
 
 from __future__ import annotations
@@ -262,11 +261,7 @@ class TestParsing(unittest.TestCase):
 
 
 class TestRecordingAndAnswering(IsolatedCase):
-    """``record``, ``answer`` and ``current``, on a workflow of their own.
-
-    What ``design questions record`` and ``answer`` checked through the 1.x
-    CLI (#461): the module is where the records are kept.
-    """
+    """``record``, ``answer`` and ``current``, on a workflow of their own."""
 
     def setUp(self):
         super().setUp()
@@ -456,7 +451,7 @@ class TestRecordingAndAnswering(IsolatedCase):
         )
 
     def test_the_records_show_reads(self):
-        """What `design questions show` listed, and `--open` kept."""
+        """What `questions show` lists, and `--open` keeps."""
         self.asked()
         questions_mod.answer(self.workspace, ["Q1"], "text", text="no")
         data = self.data()

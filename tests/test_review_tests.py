@@ -1,10 +1,4 @@
-"""``review_tests``: a test result tied to the tree it ran on, and a round to the tests on its tree.
-
-Ported from 1.6.0 with ``review_tests`` (T2 PR 1): the module's own classes.
-``TestReviewedTree`` stays where it moved (``test_incremental_rounds.py``),
-and ``TestStartBeforeTests``, which drives the 1.x CLI, comes back retargeted
-to 2.0's ``review`` with the code stages (PR 2).
-"""
+"""``review_tests``: a test result tied to the tree it ran on, and a round to the tests on its tree."""
 
 from __future__ import annotations
 

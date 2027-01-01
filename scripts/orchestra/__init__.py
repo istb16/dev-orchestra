@@ -10,8 +10,7 @@ from __future__ import annotations
 __all__ = ["PROGRAM", "WORKER_COMMAND", "__version__"]
 __version__ = "2.0.0.dev0"
 
-#: The command 2.0 is run as, which the entry, the worker and the hooks name;
-#: 1.x is ``dev-orchestra``, and the two stay apart when both are on PATH.
+#: The command 2.0 is run as, which the entry, the worker and the hooks name.
 PROGRAM = "dev-orchestra2"
 
 #: The first word of a detached job's argv: ``commands`` routes it to

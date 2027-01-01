@@ -1,4 +1,4 @@
-"""Every delegated approval of a task, for ``accept``, ``task accept`` and ``status`` (T8 plan, 10).
+"""Every delegated approval of a task, for ``accept``, ``task accept`` and ``status``.
 
 The human accepts what the approver let through, so they are shown all of it:
 each delegated approval of every workflow of the task, those replaced since

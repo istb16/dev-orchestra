@@ -60,7 +60,6 @@ from .base import (  # noqa: F401 - re-exported as the adapter interface
 ProviderFactory = Callable[[Optional[str]], Provider]
 
 #: Set to anything but "" or "0" to skip the user's adapter directory entirely.
-#: 2.0's own name; 1.x's ``DEV_ORCHESTRA_NO_USER_PROVIDERS`` is not read.
 USER_PROVIDERS_DISABLED_ENV = "DEV_ORCHESTRA2_NO_USER_PROVIDERS"
 
 #: User modules are imported under this prefix, outside the package, so a

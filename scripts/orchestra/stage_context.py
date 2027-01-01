@@ -1,6 +1,6 @@
 """What every 2.0 command runs in, and the one way a stage asks whether it may run.
 
-The stage modules (``stages_design``, and PR 2's code stages), ``status``,
+The stage modules (``stages_design``, ``stages_build``, ``stages_review``), ``status``,
 ``stage_worker`` and ``commands`` all open a :class:`Context` and, for a
 stage, call :func:`cast_and_gate`. They live here rather than in one of the
 stage modules, so a read-only command does not load a stage's prompts,
@@ -47,7 +47,7 @@ class Context(NamedTuple):
 
 
 def _requested(root: str, requested: str) -> str:
-    """``requested``, or the workflow of the Project task the worktree at ``root`` runs (T7).
+    """``requested``, or the workflow of the Project task the worktree at ``root`` runs.
 
     The 2.0 home's registry decides, whatever the session, unless
     ``--workflow`` or the environment names a workflow. "" when neither does
@@ -106,12 +106,12 @@ def open_context_without_git(
 ) -> Context:
     """:func:`open_context` for a command a scope stop does not refuse, found with no git call.
 
-    After a stop no git call may be made (T2 plan, 4a), yet ``status``,
-    ``jobs``, ``intervene`` and ``stop clear`` still run and read or write the
-    records (T3 plan, section 3). The repository's top is the nearest ``.git``
-    entry (``config_paths.repository_root``) and the workflow is resolved
-    there, as :func:`stop_before_git` does; the configuration is told that
-    top, so nothing later asks git for it. ``records`` makes no git call.
+    After a stop no git call may be made, yet ``status``, ``jobs``,
+    ``intervene`` and ``stop clear`` still run and read or write the records.
+    The repository's top is the nearest ``.git`` entry
+    (``config_paths.repository_root``) and the workflow is resolved there, as
+    :func:`stop_before_git` does; the configuration is told that top, so
+    nothing later asks git for it. ``records`` makes no git call.
     """
     top = config_paths.repository_root(start)
     if top is None:
@@ -137,11 +137,11 @@ def open_context_without_git(
 def stop_before_git(start: str, requested: str = "") -> Optional[stage_gate.Refusal]:
     """The scope-stop refusal of the workflow a command run from ``start`` is in, found without git.
 
-    :func:`open_context` asks git for the repository's top; after a scope
-    stop no git call may be made at all (T2 plan, 4a), so the commands a
-    stop refuses ask this first. The home is found from the filesystem
-    (``home_state.open_store``), and so is the top (the nearest ``.git``,
-    as ``config_paths.repository_root`` finds it), from which the workflow's
+    :func:`open_context` asks git for the repository's top; after a scope stop
+    no git call may be made at all, so the commands a stop refuses ask this
+    first. The home is found from the filesystem (``home_state.open_store``),
+    and so is the top (the nearest ``.git``, as
+    ``config_paths.repository_root`` finds it), from which the workflow's
     ``state.json`` is read. None when there is no stop -- or no home or
     workflow to read one from, which :func:`open_context` then reports.
     """
@@ -211,13 +211,12 @@ def cast_and_gate(
 def observe_records(ctx: Context) -> Optional[int]:
     """``interventions.observe`` the command ``commands.dispatch`` named; exit 2 when the records refuse.
 
-    Verifies the records and commits what the verify found, then classifies
-    the command (T3 plan, section 3). Called by :func:`cast_and_checked`
-    before the cast is loaded, and at its entry by a handler that never
-    reaches it (``stop clear``, ``jobs cancel``). A records lock held past its
-    wait, or a workflow with no usable git directory for the head, refuses
-    the command before anything runs. A handler run outside ``dispatch``
-    observes nothing.
+    Verifies the records and commits what the verify found, then classifies the
+    command. Called by :func:`cast_and_checked` before the cast is loaded, and
+    at its entry by a handler that never reaches it (``stop clear``, ``jobs
+    cancel``). A records lock held past its wait, or a workflow with no usable
+    git directory for the head, refuses the command before anything runs. A
+    handler run outside ``dispatch`` observes nothing.
     """
     try:
         interventions.observe_pending(ctx)
@@ -291,9 +290,9 @@ def refused_by_gate(ctx: Context, code: int) -> int:
     """``code``, once the command's observation is let go: a refusal of the gate writes no record.
 
     Whatever its exit (2, 3, 5, 6, 10), a command the cast or the gate refused
-    ran nothing, so neither its kinds nor a new ``next.json`` are written
-    (T3 plan, P3b and N6); what ``observe``'s verify found is kept. The one
-    refusal that does not come here is a ``Refusal`` marked ``moved``.
+    ran nothing, so neither its kinds nor a new ``next.json`` are written; what
+    ``observe``'s verify found is kept. The one refusal that does not come here
+    is a ``Refusal`` marked ``moved``.
     """
     try:
         interventions.discard(ctx)

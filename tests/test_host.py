@@ -1,4 +1,4 @@
-"""``host`` and the ``hooks`` commands (P11).
+"""``host`` and the ``hooks`` commands.
 
 The hooks are installed, reported and removed through the CLI, in Claude
 Code's settings under this test's own ``CLAUDE_CONFIG_DIR``. The relay is

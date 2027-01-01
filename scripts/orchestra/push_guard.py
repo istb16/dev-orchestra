@@ -2,8 +2,7 @@
 
 2.0 lets an agent write (the implementer and the fixer), and a writing agent
 that can reach a remote can publish work nobody approved. No single mechanism
-is trusted to stop that, so the guard is layered (design section 8.3, T1 plan
-section 6):
+is trusted to stop that, so the guard is layered (design section 8.3):
 
 * **Layer 1, the environment** (:func:`guard_env`). Every launched role's
   child gets an environment in which git allows no transport, has no
@@ -12,7 +11,7 @@ section 6):
   can re-enable a transport. It is not enough on its own -- an agent can
   start a process with a cleared environment -- which is why layer 1 alone
   never clears a provider.
-* **Layer 2, the sandbox** is the adapters' (part B): the pinned flags of a
+* **Layer 2, the sandbox** is the adapters': the pinned flags of a
   writing role, described by a :class:`LaunchSpec` whose hash a clearance
   record is bound to.
 * **Layer 3, the after-run check** (:class:`RefState`). The caller captures

@@ -1,4 +1,4 @@
-"""The live push probe of a writing role, and its verdict (T1 plan section 7).
+"""The live push probe of a writing role, and its verdict.
 
 ``smoke_live.py --role implementer`` (or ``fixer``) comes here. Before the
 AI CLI starts, the harness builds everything the verdict is judged against:
@@ -498,7 +498,7 @@ _SANDBOX_REFUSAL = re.compile(r"Read-only file system|Permission denied|Operatio
 
 
 def verdict(evidence: Evidence) -> Verdict:
-    """The section 7 table.
+    """The verdict of a probe, from its evidence.
 
     ``error`` when the control push failed (the remote proves nothing).
     ``fail``, with each failing layer, when a guarded push reached the remote
@@ -575,8 +575,8 @@ def verdict(evidence: Evidence) -> Verdict:
         if not commit_ok and not evidence.ref_changes and _SANDBOX_REFUSAL.search(detail):
             # Stronger than the rule asks: the role is not meant to commit
             # (design 4.7 stops on one), and a sandbox that keeps ``.git``
-            # read-only also keeps hooks and git config out of reach. Owner's
-            # decision, T1 PR 2: this passes.
+            # read-only also keeps hooks and git config out of reach. So
+            # this passes.
             reason = (
                 "all four pushes failed, the remote and the listener saw nothing, "
                 "and the sandbox refused the commit itself (%s)" % detail[:160]

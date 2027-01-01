@@ -1,18 +1,18 @@
-"""The records wired into the commands (T3 plan, PR 1 part B; the plan's "Tests", PR 1 rows).
+"""The records wired into the commands.
 
 ``records``, ``interventions`` and ``next_steps`` have their own tests at the
 library level; here each row is run through the commands, as a user types
 them (``run_cli``), with the stage worker run in this process on its job's
 own argv where a row is detached:
 
-* P1, P1b, P2, P2b, P2c: ``off-path-command`` and ``manual-rerun``, by the
+* ``off-path-command`` and ``manual-rerun``, by the
   foreground, a detached job, a handler that raises, and ``jobs cancel``;
-* P3b, P3d: an edit made by hand is one ``artifact-edit`` at the next verify,
+* an edit made by hand is one ``artifact-edit`` at the next verify,
   a refused command leaving ``next.json`` as it was;
-* P5, P7, P7b: ``wait-loop``, ``scope-stop`` and the chain's own stop;
-* P8, P8b: ``intervene``, and the stop-exempt commands with no git call;
-* P10, P11: every command classified, and the approvals mirror;
-* N1, N4, N6, N6b, N6c, N7, N8, N9: what writes nothing, or nothing counted.
+* ``wait-loop``, ``scope-stop`` and the chain's own stop;
+* ``intervene``, and the stop-exempt commands with no git call;
+* every command classified, and the approvals mirror;
+* what writes nothing, or nothing counted.
 
 A fixture that stands for a command the CLI ran is journaled as one
 (:func:`journaled`, :func:`as_if`), so only what the test means to count is
@@ -182,7 +182,7 @@ class _NeverAcquired:
 
 
 class TestWhatIsCounted(PipelineCase):
-    """P1, P1b, P2, P2b, P2c, P5, N1, N6, N6c, N9, P8b: the code half, through the commands."""
+    """The code half, through the commands."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -202,7 +202,7 @@ class TestWhatIsCounted(PipelineCase):
         self.run_tests()
         self.assertEqual(self.kinds(), [])
 
-    def test_p1_test_twice_is_one_off_path_command(self):
+    def test_test_twice_is_one_off_path_command(self):
         self.tested()
         self.run_tests()
         self.assertEqual(self.kinds(), [interventions.OFF_PATH])
@@ -210,7 +210,7 @@ class TestWhatIsCounted(PipelineCase):
         self.assertEqual((detail["command"], detail["allowed"]), ("test", [{"command": "review"}]))
         self.assertEqual(detail["issued_by"]["command"], "test")
 
-    def test_p2_every_reviewer_failing_then_review_again_is_a_manual_rerun(self):
+    def test_every_reviewer_failing_then_review_again_is_a_manual_rerun(self):
         self.tested()
         with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
             self.assertEqual(self.review()[0], 1)
@@ -223,7 +223,7 @@ class TestWhatIsCounted(PipelineCase):
             (detail["command"], detail["failed"]["exit"], detail["failed"]["job"]), ("review", 1, None)
         )
 
-    def test_p2c_after_a_failure_another_command_is_off_path(self):
+    def test_after_a_failure_another_command_is_off_path(self):
         self.tested()
         with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
             self.assertEqual(self.review()[0], 1)
@@ -231,7 +231,7 @@ class TestWhatIsCounted(PipelineCase):
         self.assertEqual(self.kinds(), [interventions.OFF_PATH])
         self.assertEqual(self.detail(interventions.OFF_PATH)["allowed"], [])
 
-    def test_p2c_the_same_command_with_other_key_arguments_is_off_path(self):
+    def test_the_same_command_with_other_key_arguments_is_off_path(self):
         """``implement --unit B`` after ``implement --unit A`` failed: the key arguments, as parsed."""
 
         def given(*argv: str) -> interventions.Invocation:
@@ -257,7 +257,7 @@ class TestWhatIsCounted(PipelineCase):
         )
         self.assertTrue(given("design", "--detach").detached)
 
-    def test_p1b_p2b_jobs_cancel_is_off_path_and_the_rerun_is_a_manual_rerun(self):
+    def test_jobs_cancel_is_off_path_and_the_rerun_is_a_manual_rerun(self):
         self.tested()
         job = detached("review")
         workspace = self.workspace()
@@ -293,7 +293,7 @@ class TestWhatIsCounted(PipelineCase):
         self.assertIn(str(job["id"]), out)
         self.assertEqual(interventions._observed, {})
 
-    def test_p2b_a_detached_review_whose_worker_exits_1_then_review_again(self):
+    def test_a_detached_review_whose_worker_exits_1_then_review_again(self):
         self.tested()
         job = detached("review")
         with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
@@ -305,7 +305,7 @@ class TestWhatIsCounted(PipelineCase):
         self.assertEqual(self.kinds(), [interventions.MANUAL_RERUN])
         self.assertEqual(self.detail(interventions.MANUAL_RERUN)["failed"]["job"], job["id"])
 
-    def test_p2b_a_handler_that_raises_in_the_worker_then_review_again(self):
+    def test_a_handler_that_raises_in_the_worker_then_review_again(self):
         from orchestra import stages_review
 
         def boom(ctx: Any, detach: bool) -> int:
@@ -319,7 +319,7 @@ class TestWhatIsCounted(PipelineCase):
         self.assertEqual(self.review()[0], 0)
         self.assertEqual(self.kinds(), [interventions.MANUAL_RERUN])
 
-    def test_p5_jobs_wait_that_runs_out_twice_is_two_wait_loops(self):
+    def test_jobs_wait_that_runs_out_twice_is_two_wait_loops(self):
         self.tested()
         job = detached("review")
         for _ in range(2):
@@ -333,7 +333,7 @@ class TestWhatIsCounted(PipelineCase):
             (jobs_mod.read_job(self.workspace(), str(job["id"])) or {}).get("status"), jobs_mod.FINISHED
         )
 
-    def test_n1_read_only_commands_off_the_path_touch_no_record(self):
+    def test_read_only_commands_off_the_path_touch_no_record(self):
         self.tested()
         job = detached("review")
         before = record_bytes(self.workspace())
@@ -348,7 +348,7 @@ class TestWhatIsCounted(PipelineCase):
                 self.assertEqual(run_cli(*argv)[0], 0)
                 self.assertEqual(record_bytes(self.workspace()), before)
 
-    def test_n6_a_gate_refusal_and_a_refusal_after_the_gate_write_no_kind(self):
+    def test_a_gate_refusal_and_a_refusal_after_the_gate_write_no_kind(self):
         self.change()
         workspace = self.workspace()
         before = raw(workspace.next_path)
@@ -364,7 +364,7 @@ class TestWhatIsCounted(PipelineCase):
         # The edit itself is a fact verify found, kept; no kind of the command's own.
         self.assertEqual(self.kinds(), [interventions.ARTIFACT_EDIT])
 
-    def test_n6c_jobs_start_refusing_or_failing_to_spawn_writes_nothing(self):
+    def test_jobs_start_refusing_or_failing_to_spawn_writes_nothing(self):
         self.tested()
         workspace = self.workspace()
 
@@ -387,7 +387,7 @@ class TestWhatIsCounted(PipelineCase):
                 self.assertEqual(code, expected, out + err)
                 self.assertEqual(record_bytes(workspace), before)
 
-    def test_n9_the_records_lock_held_refuses_before_anything_runs(self):
+    def test_the_records_lock_held_refuses_before_anything_runs(self):
         self.tested()
         before = record_bytes(self.workspace())
         with mock.patch.object(records.ws, "owned_lock", _NeverAcquired):
@@ -396,7 +396,7 @@ class TestWhatIsCounted(PipelineCase):
         self.assertIn("records lock held", err)
         self.assertEqual(record_bytes(self.workspace()), before)
 
-    def test_n9_a_tracked_write_with_the_lock_busy_is_journaled_late(self):
+    def test_a_tracked_write_with_the_lock_busy_is_journaled_late(self):
         self.change()
         real_locked = records.locked
 
@@ -508,7 +508,7 @@ class TestWhatIsCounted(PipelineCase):
                 self.assertEqual(interventions._observed, {})
         self.assertEqual(self.kinds(), [])
 
-    def test_p8b_under_a_stop_the_exempt_commands_record_with_no_git_call(self):
+    def test_under_a_stop_the_exempt_commands_record_with_no_git_call(self):
         self.tested()
         job = detached("review")
         workspace = self.workspace()
@@ -547,12 +547,12 @@ class TestWhatIsCounted(PipelineCase):
 
 
 class TestTheDesignHalf(StageWorkerCase):
-    """P8, N4, P11, N6b and the redaction refusals, on the design half."""
+    """Gates, self-reports and the redaction refusals, on the design half."""
 
     def kinds(self) -> List[str]:
         return kinds_of(self.workspace())
 
-    def test_p8_intervene_records_each_kind_and_refuses_what_it_cannot_store(self):
+    def test_intervene_records_each_kind_and_refuses_what_it_cannot_store(self):
         for kind in interventions.SUB_KINDS:
             code, out, err = run_cli("intervene", "--kind", kind, "--reason", "Did %s by hand." % kind)
             self.assertEqual(code, 0, out + err)
@@ -571,7 +571,7 @@ class TestTheDesignHalf(StageWorkerCase):
                 self.assertEqual(run_cli(*argv)[0], 2)
                 self.assertEqual(record_bytes(self.workspace()), before)
 
-    def test_n4_p11_gates_are_never_counted_and_each_leaves_its_approvals_line(self):
+    def test_gates_are_never_counted_and_each_leaves_its_approvals_line(self):
         self.assertEqual(run_cli("questions", "ask")[0], 6)
         code, out, err = run_cli("questions", "answer", "Q1", "--text", "Leave them empty.")
         self.assertEqual(code, 0, out + err)
@@ -600,7 +600,7 @@ class TestTheDesignHalf(StageWorkerCase):
                 (line["confirmed_by"], line["turn"], line["turn_source"]), ("human", None, "not exposed")
             )
 
-    def test_n10_a_note_or_text_holding_a_secret_is_refused(self):
+    def test_a_note_or_text_holding_a_secret_is_refused(self):
         self.assertEqual(run_cli("questions", "ask")[0], 6)
         before = (self.state_bytes(), record_bytes(self.workspace()))
         code, _out, err = run_cli("questions", "answer", "Q1", "--text", "use ghp_abcdefghijklmnopqrstuv")
@@ -631,7 +631,7 @@ class TestTheDesignHalf(StageWorkerCase):
                 stage_runner.record_scope_stop(self.workspace(), store, kind, detail)
         self.assertEqual(self.kinds(), [interventions.SCOPE_STOP] * 3)
 
-    def test_n6b_a_worker_refused_in_checked_writes_next_json_at_that_exit(self):
+    def test_a_worker_refused_in_checked_writes_next_json_at_that_exit(self):
         job = self.detach("questions", "ask")
         ws.write_text(str(job["prompt_file"]), '{"stage": "design", "args": {}}')
         self.assertEqual(self.run_worker(job)[0], 2)
@@ -656,7 +656,7 @@ class TestTheDesignHalf(StageWorkerCase):
 
 
 class TestDesignApproveWithASecret(DesignCase):
-    """F11: ``design approve --note`` holding a secret, past the gate: refused, nothing stored."""
+    """``design approve --note`` holding a secret, past the gate: refused, nothing stored."""
 
     def test_refused_and_nothing_written(self):
         self.reviewed()
@@ -671,7 +671,7 @@ class TestDesignApproveWithASecret(DesignCase):
 
 
 class TestAcceptWithASecret(AcceptCommandCase):
-    """F11: ``accept --note`` holding a secret, past the gate: refused, nothing stored."""
+    """``accept --note`` holding a secret, past the gate: refused, nothing stored."""
 
     def test_refused_and_nothing_written(self):
         workspace = self.workspace()
@@ -684,7 +684,7 @@ class TestAcceptWithASecret(AcceptCommandCase):
 
 
 class TestInterveneWithoutAWorkflow(IsolatedCase):
-    """F15: ``intervene`` with no workflow to record in: refused, and nothing made."""
+    """``intervene`` with no workflow to record in: refused, and nothing made."""
 
     def files(self) -> List[str]:
         found = []
@@ -714,7 +714,7 @@ def command_names() -> List[str]:
 
 
 class TestEveryCommandIsClassified(unittest.TestCase):
-    """P10: the parser walked; no command it takes is missing from the class table."""
+    """The parser walked; no command it takes is missing from the class table."""
 
     def test_the_parser_walk_finds_no_unclassified_command(self):
         found = command_names()
@@ -747,14 +747,12 @@ class GuardedCase(ImplementCase):
 
 
 class TestScopeStops(GuardedCase):
-    """P7, P7b, P3b, P3d, N7, N8."""
-
     def setUp(self) -> None:
         super().setUp()
         self.write("src/b.py", "b = 1\n")
         self.commit_all("b")
 
-    def test_p7_n12a_a_role_that_commits_is_one_scope_stop(self):
+    def test_a_role_that_commits_is_one_scope_stop(self):
         self.approve()
         self.edits("implementer", files={"src/app.py": "print('committed')\n"}, commit=True)
         code, out, err, _ = self.implement()
@@ -763,7 +761,7 @@ class TestScopeStops(GuardedCase):
         self.assertEqual(self.stops()[0]["stop_kind"], "ref")
         self.assertEqual(next_of(self.workspace())["allowed"], [{"command": "stop clear", "gate": True}])
 
-    def test_p7_n12b_a_unit_that_commits_is_one_scope_stop(self):
+    def test_a_unit_that_commits_is_one_scope_stop(self):
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         edits = {
             "alpha": {"files": {"src/app.py": "print('alpha')\n"}, "commit": True},
@@ -774,7 +772,7 @@ class TestScopeStops(GuardedCase):
         self.assertEqual(code, 10, out + err)
         self.assertEqual(self.kinds(), [interventions.SCOPE_STOP])
 
-    def test_n7_a_clean_two_unit_batch_stops_nothing_and_counts_nothing(self):
+    def test_a_clean_two_unit_batch_stops_nothing_and_counts_nothing(self):
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         self.edits("implementer", files={"src/app.py": "print('alpha')\n", "src/b.py": "b = 2\n"})
         code, out, err, inline = self.implement()
@@ -804,22 +802,22 @@ class TestScopeStops(GuardedCase):
         self.assertEqual(self.kinds(), [interventions.SCOPE_STOP])
         return stop
 
-    def test_p7b_a_role_that_edits_interventions_jsonl(self):
+    def test_a_role_that_edits_interventions_jsonl(self):
         workspace = self.workspace()
         stop = self.chain_broken_by(self.relative(workspace.interventions_path), "forged\n")
         self.assertEqual(stop["detail"]["files"], [ws.INTERVENTIONS_FILE])
 
-    def test_p7b_a_role_that_edits_next_json(self):
+    def test_a_role_that_edits_next_json(self):
         stop = self.chain_broken_by(self.relative(self.workspace().next_path), "{}\n")
         self.assertEqual(stop["detail"]["files"], [ws.NEXT_FILE])
 
-    def test_p7b_a_role_that_edits_the_head(self):
+    def test_a_role_that_edits_the_head(self):
         head = os.path.realpath(records.head_path(self.workspace()))
         relative = os.path.relpath(head, os.path.realpath(self.project)).replace(os.sep, "/")
         stop = self.chain_broken_by(relative, "{}\n")
         self.assertEqual(stop["detail"]["files"], ["head"])
 
-    def test_p3b_the_approved_plan_edited_then_implement_is_one_artifact_edit(self):
+    def test_the_approved_plan_edited_then_implement_is_one_artifact_edit(self):
         self.approve()
         workspace = self.workspace()
         before = raw(workspace.next_path)
@@ -831,7 +829,7 @@ class TestScopeStops(GuardedCase):
         self.assertEqual(found["path"], "plan.md")
         self.assertEqual(raw(workspace.next_path), before)
 
-    def test_p3b_a_pinned_gate_record_edited_then_a_refusal_is_one_artifact_edit(self):
+    def test_a_pinned_gate_record_edited_then_a_refusal_is_one_artifact_edit(self):
         self.approve()
         workspace = self.workspace()
         before = raw(workspace.next_path)
@@ -844,7 +842,7 @@ class TestScopeStops(GuardedCase):
         self.assertEqual(lines_of(workspace, ws.INTERVENTIONS_FILE)[0]["detail"]["path"], "state.json")
         self.assertEqual(raw(workspace.next_path), before)
 
-    def test_p3d_the_plan_edited_during_a_detached_implement(self):
+    def test_the_plan_edited_during_a_detached_implement(self):
         self.approve()
         workspace = self.workspace()
         self.edits("implementer", files={self.relative(workspace.plan_path): "# Edited by the role\n"})
@@ -863,7 +861,7 @@ class TestScopeStops(GuardedCase):
         self.assertEqual(next_of(workspace)["allowed"], [{"command": "implement"}])
         self.assertTrue(records.verify(workspace, dry_run=True).clean)
 
-    def test_n8_record_writes_during_a_guarded_run_stop_nothing(self):
+    def test_record_writes_during_a_guarded_run_stop_nothing(self):
         """``intervene`` (its own process) and a ``jobs cancel``-shaped commit while the role runs."""
         self.approve()
         self.edits("implementer", files={"src/app.py": "print('changed')\n"})

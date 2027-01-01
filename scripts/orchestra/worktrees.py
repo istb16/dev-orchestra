@@ -3,7 +3,7 @@
 A unit that could run beside another gets a worktree of its own, made from
 the user's working tree as it is -- uncommitted edits and untracked files
 included -- so the agent sees what the user sees, and nothing it does reaches
-the user's tree until ``units merge`` brings it back.
+the user's tree until its merge (``units_merge``) brings it back.
 
 The worktree is made without touching the user's index, HEAD or branches: the
 tree is written through a throwaway index (``ws.write_tree``), wrapped in an

@@ -24,8 +24,8 @@ from .review_snapshot import ReviewError, snapshot_stamp
 
 # --------------------------------------------------------------------------- consolidation
 
-#: A code finding's triage fields beside ``triage`` and ``triage_note`` (T4,
-#: ``triage --scope/--not``): carried and dropped with them.
+#: A code finding's triage fields beside ``triage`` and ``triage_note``
+#: (``triage --scope/--not``): carried and dropped with them.
 TRIAGE_EXTRA = ("triage_note_sha256", "triage_scope", "triage_not")
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -298,16 +298,14 @@ def review_lineage(workspace: ws.Workspace, workflow: str = "") -> str:
     The round counter lives in the consolidated report, which is per project
     and outlives any one change. On its own that made the counter count
     *snapshots ever taken here*: a second branch, with an unrelated change,
-    opened at round 3 and was refused -- and ``budget reset``, which says in
-    so many words that this is now a fresh workflow, did not help, because the
-    one counter that stopped the work was not in the ledger it resets.
+    would open at round 3 and be refused.
 
     Three things identify the review, and a change in any of them starts the
     count again:
 
-    * the workflow, so ``budget reset`` and the idle reset mean what they say
+    * the workflow, so the idle reset means what it says
     * the branch, because another branch is another change
-    * the base, because ``--base`` is the other way of saying which change
+    * the base, because another base is another way of saying which change
 
     The coverage mark is carried on the first two alone -- the same key is not
     right for both questions, and ``coverage_lineage`` says why.
@@ -321,9 +319,9 @@ def coverage_lineage(lineage: str) -> str:
 
     Everything but the base: the workflow and the branch. The base is "the
     other way of saying which change", which is exactly why it cannot gate the
-    mark. Narrowing the diff with ``--base`` makes the *round* smaller; it does
-    not make the change reviewed, so keying the carry on it would let the mark
-    be dropped by the first thing a reader reaches for when they see one.
+    mark. A narrower base makes the *round* smaller; it does not make the
+    change reviewed, so keying the carry on it would let the mark be dropped by
+    the first thing a reader reaches for when they see one.
 
     The round counter still keys on the base -- a review of a different base is
     a different review to count -- so this takes the full key apart rather than
@@ -332,8 +330,7 @@ def coverage_lineage(lineage: str) -> str:
 
     What that costs, and is accepted: a second, unrelated change on the same
     branch inherits the mark until a non-incremental snapshot is reviewed
-    inline. That is the cautious direction for this to fail in, and
-    ``review snapshot --full`` is the way out of it.
+    inline. That is the cautious direction for this to fail in.
     """
     return "|".join(lineage.split("|")[:2])
 
@@ -431,13 +428,12 @@ def consolidation_from(
     is not one still running either: ``design approve`` may go ahead over it,
     where a running round has to be waited for.
 
-    ``runs`` is the reviewer table, which by design holds entries that did not
-    run this round -- see ``_merge_runs``. Coverage, ``snapshot.budget_chars``
-    and the ``snapshot_`` reviewer counts are all derived from the subset
-    stamped with this snapshot, so that one report describes one snapshot; see
-    ``_coverage`` for what the two coverage values mean, why one round's answer
-    is not the whole change's, and ``coverage_lineage`` for the key the whole
-    change's answer carries on.
+    ``runs`` is the reviewer table, which may hold entries that did not run
+    this round. Coverage, ``snapshot.budget_chars`` and the ``snapshot_``
+    reviewer counts are all derived from the subset stamped with this snapshot,
+    so that one report describes one snapshot; see ``_coverage`` for what the
+    two coverage values mean, why one round's answer is not the whole change's,
+    and ``coverage_lineage`` for the key the whole change's answer carries on.
 
     ``blocking`` is ``review.blocking_severities``: a pre-existing finding at
     one of them stays in triage (``_split_pre_existing``). A design round --
@@ -683,13 +679,13 @@ def _number_pre_existing(merged: Sequence[Dict[str, Any]]) -> List[Dict[str, Any
 def _surrounding(current: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The context this snapshot's reviewers were shown, if any of them were.
 
-    ``shared`` only when every current entry carries the same record: after
-    ``--only`` with a different setting, "shown to every reviewer" would be a
-    claim about reviewers who were shown something else. A ``null`` under
-    ``by_reviewer`` is an entry that built its prompt with the setting off --
-    an entry that fell over before building one has no stamp, is not
-    current, and so is not here at all. None when no entry carries one: a
-    round with the setting off, a design round, a report from before it.
+    ``shared`` only when every current entry carries the same record: where
+    they differ, "shown to every reviewer" would be a claim about reviewers who
+    were shown something else. A ``null`` under ``by_reviewer`` is an entry
+    that built its prompt with the setting off -- an entry that fell over
+    before building one has no stamp, is not current, and so is not here at
+    all. None when no entry carries one: a round with the setting off, a design
+    round, a report from before it.
     """
     records = {str(run.get("id")): run.get("surrounding") for run in current}
     if not any(isinstance(record, dict) for record in records.values()):
@@ -710,11 +706,7 @@ def _coverage(
 ) -> Dict[str, Any]:
     """What was actually put in front of a reviewer -- this round, and overall.
 
-    The definitions below are the ones in the Coverage section of
-    ``references/reviews.md``, in the same words, with the same keys and the
-    same values.
-
-    ``coverage.round`` -- whether **this round's change body**
+        ``coverage.round`` -- whether **this round's change body**
     (``review-target.diff``, or ``review-target.md`` for a design round; on an
     incremental round that diff is the fix alone) was inlined whole into every
     reviewer's prompt this round.
@@ -755,10 +747,8 @@ def _coverage(
     whole change to somebody.
 
     Every value above is derived from the entries stamped with *this*
-    snapshot. The reviewer table is not that set: ``_merge_runs`` keeps a
-    reviewer that did not run this time so the table stays complete, and
-    ``review consolidate`` starts from the previous round's table -- so
-    deriving coverage from all of it would answer for a snapshot nobody has
+    snapshot. The reviewer table may hold a reviewer that did not run
+    this time, so deriving coverage from all of it would answer for a snapshot nobody has
     read. ``read_reports`` already discards a report by its stamp; this is the
     same check on the entry that report came with.
     """
@@ -847,14 +837,12 @@ def _measured_chars(current: Sequence[Dict[str, Any]]) -> Tuple[Optional[int], O
     """``(change_chars, inline_chars)`` of this snapshot's round, or ``(None, None)`` when no run measured it.
 
     Both numbers come off the entry that decided the mark -- the first one
-    handed a file when there is one, any measured entry otherwise. The limit
-    is no longer one number per round: ``--only`` re-runs a reviewer and
-    ``_merge_runs`` puts the fresh entry ahead of the retained ones, so one
-    snapshot's entries can carry limits from two configurations. Reading the
-    pair off one entry, and that the one whose delivery made the round
-    unverified, keeps it one round's two numbers and never one round's size
-    against another's limit -- a line naming a limit the size beside it does
-    not exceed contradicts itself.
+    handed a file when there is one, any measured entry otherwise. The limit is
+    not one number per round: one snapshot's entries can carry limits from two
+    configurations. Reading the pair off one entry, and that the one whose
+    delivery made the round unverified, keeps it one round's two numbers and
+    never one round's size against another's limit -- a line naming a limit the
+    size beside it does not exceed contradicts itself.
     """
     measured = [run for run in current if run.get("delivery")]
     decided = next(
@@ -884,8 +872,7 @@ def _budget_chars(current: Sequence[Dict[str, Any]]) -> Optional[int]:
 def _current_runs(runs: Sequence[Dict[str, Any]], meta: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The entries stamped with this snapshot -- the only ones it is judged on.
 
-    The reviewer table is not that set: ``_merge_runs`` keeps a reviewer that
-    did not run this time so the table stays complete. Coverage and the
+    The reviewer table may hold a reviewer that did not run this time. Coverage and the
     ``snapshot_`` counts both read this subset, so that the coverage line and
     the tally printed beside it describe the same snapshot.
     """
@@ -899,13 +886,12 @@ def _counts(
 ) -> Dict[str, Any]:
     """Finding and reviewer tallies -- the reviewers counted twice, by design.
 
-    ``reviewers_*`` is the whole table, which deliberately outlives the round;
-    ``snapshot_reviewers_*`` is the subset stamped with the snapshot this
-    report is about, the set ``_coverage`` answers from. They differ after
-    ``--only``, and on a snapshot nobody has run against, and quoting one where
-    the other is meant makes one report describe two snapshots. Both are named
-    so neither can be read as the other; ``snapshot_reviewers`` reads the one
-    that goes with a coverage value.
+    ``reviewers_*`` is the whole table; ``snapshot_reviewers_*`` is the subset
+    stamped with the snapshot this report is about, the set ``_coverage``
+    answers from. They differ on a snapshot not every entry ran against, and
+    quoting one where the other is meant makes one report describe two
+    snapshots. Both are named so neither can be read as the other;
+    ``snapshot_reviewers`` reads the one that goes with a coverage value.
     """
     by_severity = dict.fromkeys(SEVERITIES, 0)
     for finding in findings:
@@ -934,9 +920,8 @@ def _reviewer_lines(counts: Dict[str, Any]) -> List[str]:
     """The table's tally, and this snapshot's when the two differ.
 
     A single unnamed "Reviewers: 2 ok / 2 total" beside a coverage line about
-    this snapshot is the report describing two snapshots at once -- the table
-    outlives the round on purpose (``_merge_runs``), so after ``--only``, or on
-    a snapshot nobody has run against, its tally is not this snapshot's. When
+    this snapshot is the report describing two snapshots at once -- on a
+    snapshot not every entry ran against, the table's tally is not its own. When
     the totals match, so do the sets: the scoped entries are a subset of the
     table, so one line says both. A report from before the scoped counts has
     only the one tally, and gets the line it always had.
@@ -1063,7 +1048,8 @@ def _duplicates_section(candidates: Sequence[Dict[str, Any]]) -> List[str]:
         "",
         "Different reviewers quoting the same code. Auto-merge stays conservative on",
         "purpose -- collapsing two distinct bugs hides one -- so these are suggestions.",
-        "Mark a confirmed one with `review triage <id> --status duplicate`.",
+        "Mark a confirmed one with `triage <ID> --status duplicate`, a plan's with",
+        "`triage --design <ID> --status duplicate`.",
         "",
     ]
     for pair in candidates:
@@ -1146,7 +1132,7 @@ def surrounding_records(block: Dict[str, Any]) -> List[Tuple[str, Any]]:
 
     One ``("", block)`` when the block is shared. Otherwise one pair per
     reviewer, whose record is None where that reviewer ran with the setting
-    off. ``consolidated.md`` and ``review status`` both walk a block this way.
+    off. ``consolidated.md`` walks a block this way.
     """
     if block.get("shared") is False:
         return list((block.get("by_reviewer") or {}).items())
@@ -1259,7 +1245,7 @@ def set_triage(
     """Record a triage decision on ``finding_id``.
 
     With ``scope`` or ``not_`` given -- lists, possibly empty; the CLI gives
-    both for an ``accepted`` code finding and neither otherwise (T4) -- the
+    both for an ``accepted`` code finding and neither otherwise -- the
     finding also keeps ``triage_note_sha256`` (of the note's UTF-8 bytes),
     ``triage_scope`` and ``triage_not``. With both None it drops any it had.
     """
@@ -1320,7 +1306,7 @@ def update_consolidation(
     report as it was.
 
     Two writers that each read the report, changed their copy and wrote it
-    back lost whichever decision was written first: two ``review triage``
+    back lost whichever decision was written first: two ``triage``
     calls side by side, or a triage made while a round was being built. The
     lock is not re-entrant, so ``change`` must not call this again.
     """
@@ -1382,7 +1368,7 @@ def recorded_rounds(workspace: ws.Workspace) -> List[Dict[str, Any]]:
     """Every round's report this workspace still has, one per round.
 
     The archived copies and the live report, which wins where both name one
-    round: it is the same record, and the live one is what ``review status``
+    round: it is the same record, and the live one is what ``status``
     shows. A workflow from before the archive existed has only the live
     report, and is read as one round. A live report built for another round
     than its own is no round's, and is left out rather than standing in for

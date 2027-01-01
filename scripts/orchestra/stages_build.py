@@ -21,14 +21,14 @@ jobs are signalled, no worktree is removed, nothing is merged and no git call
 follows. ``--unit NAME`` runs one unit again.
 
 ``fix`` runs the fixer seat on the accepted findings in a worktree of its own
-(``fix-r<N>``), in the T2 plan's 4d order -- the platform checks before
-anything is made, the worktree, ``launch_problems`` against it (refused: the
-worktree goes) -- then the guarded run, and brings the change back into the
-main tree with ``units_merge``. A conflict exits 7 and keeps the worktree,
-which is removed only after a clean apply. The fixer is given the fix brief
+(``fix-r<N>``), in this order -- the platform checks before anything is made,
+the worktree, ``launch_problems`` against it (refused: the worktree goes) --
+then the guarded run, and brings the change back into the main tree with
+``units_merge``. A conflict exits 7 and keeps the worktree, which is removed
+only after a clean apply. The fixer is given the fix brief
 (``handoffs.fix_brief``, written to ``handoffs/fix.md``), and only what its
 allowed set covers is applied: a modify or add outside it is recorded in
-``execution/fix/r<N>/scope-exceeded.json`` and left out (T4 plan, 1.5).
+``execution/fix/r<N>/scope-exceeded.json`` and left out.
 
 Every writing run's prompt is ``prompts.writing_prompt``'s, with the
 instructions ``start`` froze; a report without ``## Conflicts`` as its last
@@ -40,10 +40,10 @@ paths (``delegation``, :class:`_Recheck`); a match exits 5 for the human.
 
 An in-place ``implement`` run, or a fixer run, that failed for want of a
 credential, a CLI or quota is handed to the seat's next allowed fallback
-(``fallback.py``, T4 plan 2.4) only when it left its tree as it found it
+(``fallback.py``) only when it left its tree as it found it
 (``Guarded.clean``); otherwise it fails with ``fallback: blocked-dirty``. A
 fixer's fallback gets a fresh ``fix-r<N>`` worktree. A unit is never handed
-over (T9).
+over.
 
 The writing stages' events and ledger charges are written only after their
 guarded checks passed: before then the CLI writes nothing to the workflow
@@ -63,16 +63,15 @@ lock before the event is written, as the approval is.
 **``test`` runs role-written code unsandboxed.** The child's environment is
 ``push_guard.guard_env``'s -- no ``GIT_*``, no ``*_ASKPASS``, no ``*_TOKEN``,
 no ``SSH_AUTH_SOCK``, git's protocols refused -- unless the global
-``tests.guard: false`` is set, which the event records as ``guarded:
-false``. That is all: the code can still read ``~/.ssh``, the ``gh`` keyring
-and other credential files, and can push or merge with them; it can also
-remove the live marker and call a gate command, or leave a process behind
-that acts after the run (T2 plan, 4c items 2 and 3). The guarded run catches
-what it does to the repository while it runs, not what it does elsewhere.
-``drive`` stops before ``test`` (exit 14) only when the change since the last
-test touches a listed test-infrastructure file (``protected.TEST_INFRA``):
-code reached by any other route -- ``tests/*.py``, ``sitecustomize.py``,
-helper scripts -- runs with no human look first.
+``tests.guard: false`` is set, which the event records as ``guarded: false``.
+That is all: the code can still read ``~/.ssh``, the ``gh`` keyring and other
+credential files, and can push or merge with them; it can also remove the live
+marker and call a gate command, or leave a process behind that acts after the
+run. The guarded run catches what it does to the repository while it runs, not
+what it does elsewhere. ``drive`` stops before ``test`` (exit 14) only when the
+change since the last test touches a listed test-infrastructure file
+(``protected.TEST_INFRA``): code reached by any other route -- ``tests/*.py``,
+``sitecustomize.py``, helper scripts -- runs with no human look first.
 
 What a fix applied is then looked at by the ``fix_check`` seat
 (``fix_check.py``), whatever is left of the review rounds: a check that needs
@@ -530,7 +529,7 @@ def _options(seat: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def platform_problems(provider: Provider, role: str, seat: Dict[str, Any]) -> List[str]:
-    """The T2 plan's 4d step 1: the platform and the seat's static writing checks, before anything is made."""
+    """The platform and the seat's static writing checks, before anything is made."""
     refusal = platform_refusal(provider, role)
     if refusal:
         return [refusal]
@@ -854,7 +853,7 @@ def _summary_with_earlier(ctx: Context, event_stage: str, writing: _Writing) -> 
 
 
 class _Recheck:
-    """The re-check of a delegated approval on what one writing run really changed (T8 plan, 6).
+    """The re-check of a delegated approval on what one writing run really changed.
 
     :meth:`begin` before the run may touch the tree, then :meth:`restore`
     when nothing ran, or :meth:`settle` on what it changed. Whatever ends the
@@ -999,8 +998,8 @@ def _approved_paths(
     """The approval's set (``diffcheck``), or None after saying why ``implement`` refuses (exit 2).
 
     Read from the approval entry, which ``design approve`` pinned; an approval
-    recorded without one (before T4, or with approval not required) is
-    resolved from the plan now, with a warning.
+    recorded without one (with approval not required) is resolved from the plan
+    now, with a warning.
     """
     entry = ctx.workspace.read_state().get(approval_mod.STAGE)
     found = diffcheck.from_dict(entry.get("approved_set") if isinstance(entry, dict) else None)
@@ -1119,7 +1118,7 @@ def _implement_in_place(
 
 
 class _UnitsRun:
-    """One ``implement`` over a plan's units: its waves, each a batch of unit workers (T2 plan, section 5)."""
+    """One ``implement`` over a plan's units: its waves, each a batch of unit workers."""
 
     def __init__(
         self,
@@ -1558,7 +1557,7 @@ class _UnitsRun:
     # -- merging -----------------------------------------------------------
 
     def touched_by(self, name: str, paths: Sequence[str]) -> Dict[str, List[str]]:
-        """Each earlier-merged unit that changed one of ``paths``, and those (1.x ``units merge``)."""
+        """Each earlier-merged unit that changed one of ``paths``, and those."""
         touched: Dict[str, List[str]] = {}
         entries = self.entries()
         for unit in self.found:

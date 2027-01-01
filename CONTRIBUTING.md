@@ -3,35 +3,20 @@
 Thanks for helping. This project has a small surface and a few firm rules —
 most of them exist to keep it working as the underlying CLIs change.
 
-## Two lines of development: 1.x and 2.0
+## What `main` holds
 
-`main` is dev-orchestra 2.0, under development. It is not installable: the
-plugin manifests, the skill and the installers are gone from it until 2.0
-brings them back. The package is `scripts/orchestra/`, the entry is
+`main` is dev-orchestra 2.0, under development and not installable yet. 1.x,
+which is what users install, is maintained on its own branch, `1.x`.
+
+The package is `scripts/orchestra/`, the entry is
 `python scripts/dev_orchestra2.py` (or `bin/dev-orchestra2`), and its
 commands are the stages of one workflow (see "Trying 2.0 during development"
-below). 2.0 keeps its own config
-home (`dev-orchestra2`, moved by `DEV_ORCHESTRA2_HOME`; the global file is
-named by `DEV_ORCHESTRA2_CONFIG`), its own hook relay and its own settings
-backup, so it can sit beside an installed 1.x. Every environment variable it
-reads has its own `DEV_ORCHESTRA2_` name: `DEV_ORCHESTRA2_HOME`,
-`DEV_ORCHESTRA2_CONFIG`, `DEV_ORCHESTRA2_WORKFLOW`, `DEV_ORCHESTRA2_SESSION`,
-`DEV_ORCHESTRA2_DELEGATED`, `DEV_ORCHESTRA2_NO_USER_PROVIDERS` and the mock
-provider's `DEV_ORCHESTRA2_MOCK_*`. None of 1.x's `DEV_ORCHESTRA_*` is read,
-so a value exported for 1.x does not steer 2.0. The test suite's own
-`DEV_ORCHESTRA_TEST_*` are read by the tests, not by 2.0. A workflow
-directory 2.0 uses holds a `.dev-orchestra2` file: 1.x makes the same
-directory for the same session, and 2.0's reply-language hook counts only a
-directory with that file in it.
-
-1.x lives on the `1.x` branch, which is the default branch and what users
-install. **A fix for 1.x lands on `1.x` first**, as its own pull request
-there; it is then ported to `main` where the code it touches still exists,
-with the 1.x pull request named in the port's description. Never fix 1.x only
-on `main`.
-
-`main` must not import the 1.x package `orchestrator`: the tests block it,
-and `tests/test_isolation.py` scans for it.
+below). Its config home is `dev-orchestra2`, moved by `DEV_ORCHESTRA2_HOME`;
+the global file is named by `DEV_ORCHESTRA2_CONFIG`. Every environment variable
+it reads starts with `DEV_ORCHESTRA2_` (`config_paths.ENV_NAMES` lists them);
+the test suite's own `DEV_ORCHESTRA_TEST_*` are read by the tests, not by the
+package. A workflow directory holds a `.dev-orchestra2` file, and the
+reply-language hook counts only a directory with that file in it.
 
 ## Trying 2.0 during development
 
@@ -178,8 +163,8 @@ the run with "no test module matches GLOB" before anything runs. `-p` cannot
 be combined with `--shard` or `--write-timings`.
 
 A few long classes are handed out one test method at a time instead: those in
-`SPLIT_CLASSES` in `tests/run_parallel.py`, empty on `main` since the
-installer tests stayed with 1.x (`--split MODULE.CLASS` adds one for a run). A
+`SPLIT_CLASSES` in `tests/run_parallel.py`, empty
+now (`--split MODULE.CLASS` adds one for a run). A
 class belongs there only if it has no `setUpClass` or `setUpModule` and every
 test makes its own temporary directory.
 
@@ -313,8 +298,7 @@ refuse to write -- checked by asking for a file and then looking for it, not by
 believing what the agent said about itself -- and, for an adapter that declares
 its read-only runs confined (Claude), does a run still stay inside its working
 directory while the widening arguments still widen it. Which checks an adapter
-is asked is declared on the adapter, not listed in the script; see "Taking part
-in the live check" in `references/providers.md` on `1.x`.
+is asked is declared on the adapter, not listed in the script.
 
 `--model <provider>=<model>` runs that provider's checks on a model you name
 instead of the CLI default -- a Claude model inside agy, say -- while every
@@ -347,14 +331,13 @@ still carries the allowlist and `--restricted`.
 
 ## Where things go
 
-On `main`, in `scripts/orchestra/` unless a path says otherwise. What 1.x
-keeps where is under "1.x only" below.
+In `scripts/orchestra/` unless a path says otherwise.
 
 | Change | Location |
 | --- | --- |
-| The entry (`--version`, and the commands as they arrive) | `scripts/dev_orchestra2.py`; `bin/dev-orchestra2` and `bin/dev-orchestra2.ps1` find a Python and run it |
+| The entry (`--version`, the worker and the commands) | `scripts/dev_orchestra2.py`; `bin/dev-orchestra2` and `bin/dev-orchestra2.ps1` find a Python and run it |
 | The name 2.0 is run as | `PROGRAM` in `scripts/orchestra/__init__.py`, which the entry, the worker and the hooks print |
-| Detached jobs and what the worker runs | `jobs.py`; the T1 worker, which runs reading modes only, in `worker.py` |
+| Detached jobs and what the worker runs | `jobs.py`; the worker, whose single runs are of reading modes only, in `worker.py` |
 | Console output that survives an unencodable character | `console.py` (`out`, `err`, `emit_json`) |
 | A new CLI | `providers/` + `register()` (a user's own adapter goes in `<config dir>/providers/` instead, without a change here) |
 | Config schema | `config_common.py` (defaults) **and** `config_validation.py` (`validate`) |
@@ -396,9 +379,8 @@ a module both can import.
 - Add a `CHANGELOG.md` entry under `## [Unreleased]`. Keep it to a few lines
   for someone upgrading: what changed, anything they have to do, and what it
   means for compatibility (a key, flag or file that is new, or behaviour that
-  differs), ending with the issue number. The reasons and the detail go in the
-  reference that covers the topic, not in the entry; name that reference
-  instead of repeating it. Entries in released sections stay as they were
+  differs), ending with the issue number. Leave the reasons and the detail to the
+  pull request. Entries in released sections stay as they were
   written.
 - Say which platform you tested on, and which CLI versions if you touched an
   adapter.
@@ -425,115 +407,6 @@ says nothing about the code: `gh run rerun <run id> --failed` tries again.
 
 CI also runs the entry from a clean checkout, directly and as `bin/dev-orchestra2`.
 
-## 1.x only
-
-Everything in this section describes the `1.x` branch: the files it names
-(the skill, `references/`, the manifests, the installers, the `cli_*.py`
-modules) are there, not on `main`.
-
-### Running the plugin from a clone
-
-Point any of the three hosts at the clone instead of at GitHub:
-
-```bash
-claude plugin validate .                    # manifest check, --strict in CI
-claude plugin marketplace add "$PWD"
-claude plugin install dev-orchestra@dev-orchestra
-
-codex plugin marketplace add "$PWD"
-codex plugin add dev-orchestra@dev-orchestra
-
-./install/install.sh --antigravity --project .   # Antigravity, for this repository only
-./install/install.sh --antigravity               # or for every workspace
-```
-
-Every host runs the same skill from its own plugin directory, and everything
-the skill needs — `scripts/`, `references/`, `bin/` — is inside it. Claude
-Code and Codex copy the plugin into their cache (`~/.claude/plugins/cache/…`,
-`~/.codex/plugins/cache/…`), so no path points back at the clone and a change
-needs a reinstall. Antigravity loads the link itself, so a change is live at
-its next restart. `--project .` puts the link in `.agents/plugins/` inside
-this repository and keeps it out of `git status` through `.git/info/exclude`;
-`./install/uninstall.sh --antigravity --project .` removes both. Because the
-link exposes the working tree, a branch you check out is what Antigravity
-loads: look at an untrusted branch with `--copy` or from a separate worktree.
-Antigravity can also load a checkout kept elsewhere, live, through a
-`plugins.json` in a customization root (`~/.gemini/config/plugins.json`, or
-`.agents/plugins.json` in a project). Its entry names the parent directory,
-with `include_only` naming the plugin directory:
-`{"entries":[{"path":"C:/Projects","include_only":["dev-orchestra"]}]}`. The
-installers do not write it and `doctor` does not read it, so neither the
-installer's auto-load refusal nor the `doctor` check covers that route. A
-`plugins.json` at this repository's root is still refused, because it would
-turn the plugin root into a customization root.
-
-`claude plugin details dev-orchestra` lists what was actually loaded. Re-run
-`python scripts/validate_skill.py` after touching a manifest: it checks every
-host's manifests against the skill they ship.
-
-### Where things go on 1.x
-
-| Change | Location |
-| --- | --- |
-| Orchestration policy (when to run a stage) | `skills/dev-orchestra/SKILL.md` |
-| Long-form explanation | `references/` — keep the skill under 500 lines |
-| Plugin packaging | `.claude-plugin/`, `.codex-plugin/`, `.agents/plugins/`, and the root `plugin.json` for Antigravity |
-| A new CLI | `scripts/orchestrator/providers/` + `register()` — see `references/providers.md` |
-| Config schema | as on `main`, + `references/configuration.md` |
-| A command | its `cli_*.py` module (`cli_review.py` for `review …`, with `review status` in `cli_review_status.py`, `review run --design` in `cli_review_design.py` and what both kinds of round share in `cli_review_round.py`; `cli_state.py` for `state`/`budget`/`tokens`, …), its arguments in the `_add_*_parsers` function at the end of that module, and the argument types and flags every command shares in `cli_args.py` |
-| The wording of `optimization report` | `optimization_render.py`, which builds the lines; the figures come from `optimization_report.py`, and `cli_state.py` reads the run logs and prints |
-| Whether the design review runs and who sits on a design round | `optimization_design.py`; the plan-reading helpers stay in `optimization.py` |
-| What the next review round would decide, and where the final revision or fix of a spent budget stands | `round_progress.py`, read by `review run`, `review status` and `status` |
-
-`cli.py` builds the parser from each module's `_add_*_parsers`, in the order
-`--help` lists them, holds `main()`, and re-exports nothing: a test
-imports a command's helper from its own module (`cli_run._detached_argv`), and
-the helpers every command shares from `cli_common.py`. What only a `config`
-writer and the setup wizard need -- finding the layer to edit, seeding and
-checking the panel -- is in `config_layers.py`. A test replaces
-`cli_run._out`, not `cli_common._out`. The import rules are checked by
-`tests/test_skill.py` there.
-
-`skills/dev-orchestra/SKILL.md` is the single source of truth for skill content.
-Installers point at it; they never copy it. It sits under `skills/` because
-that is the only place Codex looks — a `SKILL.md` at the repository root would
-be invisible there and a second copy of the skill for Claude Code.
-
-The repository is also the plugin *and* its marketplace: `.claude-plugin/` and
-`.codex-plugin/` describe the same package for Claude Code and Codex, and both
-marketplace manifests source it from `./`. For Antigravity the repository root
-is the plugin directory, marked by the root `plugin.json`, which carries only
-`$schema`, `name` and `description`, the fields its published schema allows,
-and no version. `python scripts/validate_skill.py` checks that
-the manifests agree with each other and with the skill, and that the root holds
-nothing else Antigravity would load; `claude plugin validate . --strict`
-checks the Claude manifests against the host's own schema.
-
-### The references and their translations
-
-- A change to `references/*.md` changes its Japanese translation in
-  `docs/ja/references/` too: bring the translation up to date, then run
-  `python scripts/stamp_translation.py docs/ja/references/<name>.md`. The
-  English stays authoritative, and `tests/test_docs.py` fails until the
-  translation's header names the English as it is now. If you cannot write
-  the Japanese yourself, say so in the PR so someone else can; do not stamp a
-  translation you did not update.
-- The long references (`reviews`, `cli`, `configuration`, `limits`,
-  `workflow`, `providers`) and their translations open with a table of
-  contents. After adding, renaming or removing a `##` or `###` heading in one,
-  run `python scripts/doc_contents.py <file>` on it and on its translation;
-  `tests/test_docs.py` fails while the contents are out of date.
-
-### CI on 1.x
-
-CI on `1.x` runs in the same three steps, with a push to `1.x` and
-`--ref 1.x`, and adds skill validation. On Windows, a separate job, left out on
-a pull request, runs each installer by hand in Git Bash, PowerShell 7 and Windows PowerShell 5.1,
-over an `AGENTS.md` with Japanese text in it; the test suite itself runs the
-`.ps1` installers under both PowerShells but leaves Git Bash's `sh` out. If
-you change an installer on Windows, `sh install/install.sh` in Git Bash is
-worth a try too.
-
 ## Commit messages
 
 Short imperative subject, body explaining *why* when it is not obvious:
@@ -548,16 +421,12 @@ default, which is what "recommended-coding, latest" actually means.
 
 ## Releases
 
-Releases come from the `1.x` branch, and everything below describes 1.x: its
-files (`scripts/orchestrator/`, `references/`, the manifests) are there, not
-on `main`. `main` makes no release until 2.0.
+`main` makes no release until 2.0.
 
-[Semantic versioning](https://semver.org/) over the surface listed under
-"Compatibility" in `README.md`. The `.ai/` artifacts change by addition only;
-the rule, and what a change that breaks it needs, is under "How the formats
-change" in `references/workflow.md`. Of the `Provider` base class, only what
-a user adapter relies on is covered: how it is loaded, the import path, and
-the names and members the minimal example in `references/providers.md` uses.
+[Semantic versioning](https://semver.org/). The `.ai/` artifacts change by
+addition only. Of the `Provider` base class, only what a user adapter relies on
+is covered: how it is loaded, the import path, and the names and members a
+minimal adapter uses (`USER_ADAPTER_SOURCE` in `tests/helpers.py` is one).
 A change to the rest of it may ship in a minor version, and its entry begins
 **User adapters**; a change to the covered part, `resolve_latest` included,
 is a major version.
@@ -567,7 +436,7 @@ is a major version.
 2. If that run recorded a claude or codex version it had not recorded before
    (it says so on its `resume verified` line and prints the entry), copy the
    entry into `VERIFIED_RESUME` in that adapter's
-   `scripts/orchestrator/providers/<name>.py`: the version string, the date,
+   `scripts/orchestra/providers/<name>.py`: the version string, the date,
    the read-only mechanism, the check names, and in `source` the date and the
    environment it was run in. Entries come only from runs on the CLI's default
    model, the only runs that write a resume pass: a model that declines to read
@@ -582,13 +451,7 @@ is a major version.
    the reference links at the foot of the file: point `[Unreleased]` at
    `compare/vX.Y.Z...HEAD` and add `[X.Y.Z]: .../compare/vW...vX.Y.Z`. Without
    the definition the new heading renders as literal `[X.Y.Z]` on GitHub.
-5. Bump the version everywhere it is written down:
-   `skills/dev-orchestra/SKILL.md`, `agents/openai.yaml`, the two plugin
-   manifests (`.claude-plugin/` and `.codex-plugin/`), both entries in the
-   Claude marketplace file, and `__version__` in
-   `scripts/orchestrator/__init__.py` and `cli.py`. Seven files;
-   `python scripts/validate_skill.py` refuses if any of them disagree, so run
-   it rather than counting.
+5. Bump `__version__` in `scripts/orchestra/__init__.py`.
 6. Tag `vX.Y.Z`.
 7. Publish the GitHub release for the tag with notes written in Japanese, as
    every release before it: not the `CHANGELOG.md` section pasted as it is.

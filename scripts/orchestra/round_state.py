@@ -1,21 +1,12 @@
 """Where a workflow's review rounds stand: the final-pass rules 2.0's stages read.
 
-1.x kept these in ``round_progress`` beside the panel planning that decided
-which reviewers a round ran. 2.0's rounds run exactly the seats of
-``cast.json``, so the planning half is gone (T6 replaces it), while the rules
-for the one revision or fix the round that reached the iteration limit is
-still owed are unchanged: ``stage_gate`` reads them to allow or refuse
+A round runs exactly the seats of ``cast.json``; what is decided here is where
+the one revision or fix stands that the round which reached the iteration
+limit is still owed. ``stage_gate`` reads these rules to allow or refuse
 ``design approve`` and ``accept``, and ``status`` shows them, so the two
-cannot disagree.
-
-The functions are copied from 1.6.0's ``round_progress`` with their bodies
-byte-identical, but for ``capped_revision_from`` and
-``fixed_since_last_round``, which 2.0 adds beside them, and the
-``rewriting`` argument of ``design_final_pass_from``, which only ``design
-approve`` passes. The design half came with T2 PR 1; the code
-half -- ``code_loop_decision``, ``recheck_next``,
-``_code_final_pass`` and ``code_final_pass_from`` -- with PR 2, which
-``review``, ``fix`` and ``accept`` read.
+cannot disagree. ``review``, ``fix`` and ``accept`` read the code half
+(``code_loop_decision``, ``recheck_next``, ``_code_final_pass``,
+``code_final_pass_from``).
 """
 
 from __future__ import annotations
@@ -111,8 +102,8 @@ def _design_final_pass(
 
     The limit counts reviews, not revisions: the last round's findings are
     folded in once more, and only the re-review of that revision is refused.
-    ``status`` and ``review status --design`` both read this, so they cannot
-    disagree about it. With none of the findings accepted there is nothing to
+    ``status`` and ``stage_gate`` both read this, so they cannot disagree
+    about it. With none of the findings accepted there is nothing to
     fold in, and the spent budget is the stop it always was (``unaccepted``).
     """
     plan_changed = None
@@ -148,8 +139,7 @@ def capped_revision_from(
 ) -> Optional[Dict[str, Any]]:
     """The ``done`` final pass of a revision after the last permitted round; None when it is not one.
 
-    Added in 2.0 beside the 1.x rules above, which it does not change: they
-    give a round without blocking findings no final pass at all, so a
+    The rules above give a round without blocking findings no final pass at all, so a
     revision answering only the accepted lower findings of the last round
     could be neither reviewed (the cap) nor approved. Here the plan is that
     one revision when the round reached the limit, the plan is not the one it
@@ -186,9 +176,7 @@ def design_final_pass_from(
 ) -> Dict[str, Any]:
     """``_design_final_pass`` from the run log and the approval record.
 
-    ``events`` and ``architect_left`` are the caller's: ``status`` reads them
-    after clearing stalls and from its budget summary, ``review status`` from
-    the run log as it is and from the ledger. ``wrote_plan`` says which
+    ``events`` and ``architect_left`` are the caller's. ``wrote_plan`` says which
     architect runs revised the plan. ``rewriting`` (2.0's ``design
     approve``, which writes the approval again) skips only the ``approved``
     exit: the approval it is rewriting is no reason to refuse it.

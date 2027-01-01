@@ -1,9 +1,9 @@
-"""The stage worker: a detached stage runs only as the stage the foreground let start (T2-N11).
+"""The stage worker: a detached stage runs only as the stage the foreground let start.
 
 Each detached command is started through the CLI with the spawn replaced, and
 the worker it would have started is run in this process on the job's own argv.
 A refusal marks the job failed with ``stage_exit`` and runs no seat; a stage
-that ran records its own exit, and ``jobs wait`` exits with it (P9).
+that ran records its own exit, and ``jobs wait`` exits with it.
 """
 
 from __future__ import annotations
@@ -138,7 +138,7 @@ class TestItRunsTheStage(StageWorkerCase):
         self.assertEqual([line.get("role") for line in self.traced()][-2:], ["design_reviewer"] * 2, out)
 
     def test_review_deadline_counts_the_bench_security_seat(self):
-        """T6, with ``review.parallel: false``: the round may add the seat, so the job has time for it."""
+        """With ``review.parallel: false``: the round may add the seat, so the job has time for it."""
         ctx = stage_context.open_context(self.project, self.workspace().workflow)
         store = home_state.open_store(self.project)
         self.assertIs(ctx.loaded.review_settings()["parallel"], False)
@@ -164,8 +164,6 @@ class TestItRunsTheStage(StageWorkerCase):
 
 
 class TestRefusals(StageWorkerCase):
-    """T2-N11 (worker)."""
-
     def test_a_writing_mode_and_role_on_the_single_run_route_is_still_refused(self):
         workspace = self.workspace()
         argv = [
@@ -241,7 +239,7 @@ class TestRefusals(StageWorkerCase):
         self.assert_refused(job, "bad stage worker arguments")
 
     def test_a_stage_that_does_not_run_detached(self):
-        """F30: ``--stage accept``, though the job's own argv says so, is refused."""
+        """``--stage accept``, though the job's own argv says so, is refused."""
         job = self.detach("questions", "ask")
         argv = [worker.COMMAND, worker.STAGE_FLAG, "accept", *job["command"][3:]]
         self.edit_job(job, command=argv)
@@ -249,13 +247,12 @@ class TestRefusals(StageWorkerCase):
 
 
 class TestForgedRecordsOnBothRoutes(StageWorkerCase):
-    """T2-N11: the same forged job records are refused by the stage route and the single-run route.
+    """The same forged job records are refused by the stage route and the single-run route.
 
-    ``worker.check_job`` is what both routes check first (T2 plan, 4b): a
-    record whose command is not the worker's argv, whose prompt file is not
-    the one its argv names, whose output file is outside its own jobs
-    directory, or whose cwd is neither the root nor its worktree runs nothing
-    on either route.
+    ``worker.check_job`` is what both routes check first: a record whose
+    command is not the worker's argv, whose prompt file is not the one its argv
+    names, whose output file is outside its own jobs directory, or whose cwd is
+    neither the root nor its worktree runs nothing on either route.
     """
 
     FORGERIES = (
@@ -319,7 +316,7 @@ class TestForgedRecordsOnBothRoutes(StageWorkerCase):
 
 
 class TestHowTheStageEnded(StageWorkerCase):
-    """F30: the outcomes that are not a refusal are recorded on the job, never left running."""
+    """The outcomes that are not a refusal are recorded on the job, never left running."""
 
     def run_with(self, handler) -> Tuple[int, Dict[str, Any]]:
         job = self.detach("questions", "ask")

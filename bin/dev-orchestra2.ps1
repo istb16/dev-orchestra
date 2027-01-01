@@ -3,8 +3,7 @@
   Windows development wrapper for dev-orchestra 2.0.
 .DESCRIPTION
   Locates the repository root relative to this script and runs the Python entry
-  point with the first Python 3.11+ interpreter found on PATH. Named apart from
-  the 1.x `dev-orchestra.ps1` so both can be on PATH.
+  point with the first Python 3.11+ interpreter found on PATH.
 #>
 [CmdletBinding()]
 param(

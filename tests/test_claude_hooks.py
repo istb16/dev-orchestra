@@ -116,7 +116,7 @@ class TestSettingsEditing(HooksCase):
 
     def test_uninstall_removes_only_ours_and_empty_containers(self):
         user_hook = {"type": "command", "command": "notify-send done"}
-        # 2.0's own relay from an older home; a 1.x relay is not ours (test_hook2).
+        # This tool's own relay, from an older home.
         old_relay = "C:\\Old\\Hooks\\Dev_Orchestra2_Hook.py"
         stale = {"type": "command", "command": "py", "args": ["-I", old_relay, "stop"]}
         self.write_settings(

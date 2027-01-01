@@ -1,13 +1,12 @@
-"""Done criterion 8: the callers scope reaches the 1.6.0 bugs a changed contract caused.
+"""The callers scope keeps the site a changed contract broke, among more than fifty others of the same name.
 
-``tests/fixtures/baseline_scope/<id>/`` holds, per bug, a reduced copy of the
-files at the fix's parent (``base/``) and the change to the contract
-(``change/``), each under its real path with ``.txt`` appended. A line
-``@line N`` in a comment puts the next line at N, so every site keeps the line
-it had (``docs/v2/baseline-1.6.0.md``, "Scope relation").
+``tests/fixtures/scope_ranking/<name>/`` holds, per real bug, a reduced copy of the
+files before the fix (``base/``) and the change to the contract (``change/``),
+each under its path with ``.txt`` appended. A line ``@line N`` in a comment puts
+the next line at N, so every site keeps the line it had.
 
-Each case is searched among more than fifty other sites of the same name: the
-bug's site has to be kept by its rank, not by luck.
+The bug's site has to be kept by its rank, not by luck: the other sites sort
+before it.
 """
 
 from __future__ import annotations
@@ -25,18 +24,18 @@ from orchestra import workspace as ws
 
 _LINE_RE = re.compile(r"\W*@line (\d+)\W*")
 
-SCRIPTS = "scripts/orchestrator/"
+SOURCES = "src/"
 
 
 class Bug(NamedTuple):
-    id: str
+    name: str
     symbol: str
     term: str
     why: str
     #: The line that names the contract, and the function it is in.
     site: str
     enclosing: Optional[str]
-    #: The baseline row's location, and whether the site's entry shows that very line.
+    #: Where the fault was, and whether the site's entry shows that very line.
     location: str
     shows_location: bool
     #: Where the other sites of the name are: ``code``, ``tests`` or ``docs``, and how many.
@@ -45,62 +44,62 @@ class Bug(NamedTuple):
 
 BUGS = (
     Bug(
-        "451-2",
+        "projects_dir",
         "Paths.projects_dir",
         "projects_dir",
         "caller",
-        SCRIPTS + "project_drift.py:78",
+        SOURCES + "project_drift.py:78",
         "_definition_place",
-        SCRIPTS + "project_drift.py:93",
+        SOURCES + "project_drift.py:93",
         True,
         ("code", 60),
     ),
     Bug(
-        "451-8",
+        "read_active",
         "read_active",
         "read_active",
         "caller",
-        SCRIPTS + "cli_project.py:328",
+        SOURCES + "cli_project.py:328",
         "cmd_project_show",
-        SCRIPTS + "cli_project.py:460",
+        SOURCES + "cli_project.py:460",
         False,
         ("code", 60),
     ),
     Bug(
-        "451-10",
+        "release_active",
         "release_active",
         "release_active",
         "caller",
-        SCRIPTS + "cli_project_task.py:404",
+        SOURCES + "cli_project_task.py:404",
         "cmd_project_task_report",
-        SCRIPTS + "cli_project_task.py:404",
+        SOURCES + "cli_project_task.py:404",
         True,
         ("code", 60),
     ),
     Bug(
-        "451-14",
+        "listing",
         "listing",
         "listing",
         "caller",
-        SCRIPTS + "project_run.py:426",
+        SOURCES + "project_run.py:426",
         "live_runs",
-        SCRIPTS + "project_run.py:425",
+        SOURCES + "project_run.py:425",
         True,
         ("code", 60),
     ),
     Bug(
-        "454-2",
+        "untracked_gitlinks",
         "_untracked_gitlinks",
         "_untracked_gitlinks",
         "caller",
-        SCRIPTS + "review_snapshot.py:288",
+        SOURCES + "review_snapshot.py:288",
         "_tracked_diff",
-        SCRIPTS + "review_snapshot.py:287",
+        SOURCES + "review_snapshot.py:287",
         True,
         ("tests", 55),
     ),
     Bug(
-        "451-18",
+        "config_key",
         "projects.dir",
         "projects.dir",
         "doc-mention",
@@ -128,7 +127,7 @@ def expanded(text: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-class BaselineCallers(IsolatedCase):
+class RankedCallers(IsolatedCase):
     def setUp(self) -> None:
         super().setUp()
         if not has_git():
@@ -136,7 +135,7 @@ class BaselineCallers(IsolatedCase):
         self.init_git_repo()
 
     def lay_down(self, bug: Bug, side: str) -> None:
-        top = os.path.join(FIXTURES_DIR, "baseline_scope", bug.id, side)
+        top = os.path.join(FIXTURES_DIR, "scope_ranking", bug.name, side)
         for directory, _, names in os.walk(top):
             for name in names:
                 source = os.path.join(directory, name)
@@ -152,7 +151,7 @@ class BaselineCallers(IsolatedCase):
             return
         for number in range(count):
             name = "a_decoy_%02d" % number
-            path = "tests/test_%s.py" % name if where == "tests" else "%s%s.py" % (SCRIPTS, name)
+            path = "tests/test_%s.py" % name if where == "tests" else "%s%s.py" % (SOURCES, name)
             self.write(path, "def %s(other):\n    return other.%s(%d)\n" % (name, bug.term, number))
 
     def scope(self, bug: Bug) -> Tuple[Dict[str, Any], str]:
@@ -160,7 +159,7 @@ class BaselineCallers(IsolatedCase):
         self.git("rm", "-rfq", "--ignore-unmatch", ".")
         self.lay_down(bug, "base")
         self.lay_decoys(bug)
-        self.commit_all("base %s" % bug.id)
+        self.commit_all("base %s" % bug.name)
         base = self.git("rev-parse", "HEAD").stdout.strip()
         self.lay_down(bug, "change")
         diff = self.git("diff", "HEAD").stdout
@@ -170,7 +169,7 @@ class BaselineCallers(IsolatedCase):
 
     def test_site_in_scope(self):
         for bug in BUGS:
-            with self.subTest(bug=bug.id):
+            with self.subTest(bug=bug.name):
                 found, diff = self.scope(bug)
                 self.assertEqual(found["status"], "ok")
                 entries = [e for e in found["entries"] if e["site"] == bug.site and e["term"] == bug.term]
@@ -195,7 +194,7 @@ class BaselineCallers(IsolatedCase):
         self.assertFalse(any(lo <= int(line) <= hi for lo, hi in ranges), ranges)
 
     def check_location(self, bug: Bug, entry: Dict[str, Any]) -> None:
-        """Whether the entry's text covers the baseline row's own line."""
+        """Whether the entry's text covers the line the fault was on."""
         path, line = bug.location.rsplit(":", 1)
         source = read_file(os.path.join(self.project, *path.split("/"))).split("\n")
         self.assertEqual(path, entry["site"].rsplit(":", 1)[0])

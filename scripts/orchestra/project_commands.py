@@ -1,4 +1,4 @@
-"""``project save``, ``project show`` and ``task confirm`` (T7).
+"""``project save``, ``project show`` and ``task confirm``.
 
 None of them belongs to a workflow: they are never observed, propose nothing
 and leave the records of the workflow they are run from alone. Each exits 0,

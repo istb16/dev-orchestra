@@ -1,12 +1,11 @@
 """The block every launched role's prompt opens with: what this run may do.
 
-1.x told each run what it might do in prose spread over its templates, and
-the prose drifted from what the run was actually allowed: a template could
-say "save the plan to" a file while the run was held to reading. 2.0 keeps
-the answer in one place, ``roles.ROLES``, and this module renders the
-opening block of every prompt from that row, so the words a run is given
+Said in each template, it would drift from what the run is actually allowed: a
+template could say "save the plan to" a file while the run is held to reading.
+So the answer is kept in one place, ``roles.ROLES``, and this module renders
+the opening block of every prompt from that row: the words a run is given
 cannot say more than its role allows. Nothing outside this block may tell a
-role to commit, push, merge or write a file (T2-N16 checks the templates).
+role to commit, push, merge or write a file (``test_prompts`` checks the templates).
 
 One exact sentence per capability that a run can act on:
 
@@ -120,7 +119,7 @@ def with_preamble(role: str, body: str) -> str:
     return "%s\n\n%s" % (preamble(role), body)
 
 
-# --------------------------------------------------------------------------- the writing roles (T4)
+# --------------------------------------------------------------------------- the writing roles
 
 #: The heading a writing role's report must end with (design 8.4).
 CONFLICTS_HEADING = "## Conflicts"
@@ -168,7 +167,7 @@ def writing_prompt(
     header: str = "",
     findings: str = "",
 ) -> str:
-    """A writing role's whole prompt, in design 8.4's order (T4 plan, 1.7).
+    """A writing role's whole prompt, in design 8.4's order.
 
     1. the role's preamble (and ``intro``, what the run is for);
     2. ``## Human decisions``;
@@ -208,7 +207,7 @@ REMINDER_REPORT_HEADING = "## Your report"
 
 
 def reminder_prompt(role: str, prompt: str, report: str) -> str:
-    """The one reminder run's prompt (T4 plan, 1.7).
+    """The one reminder run's prompt.
 
     The preamble, :data:`CONFLICTS_REMINDER`, then the first run's whole
     ``prompt`` -- the human decisions, the frozen instructions and their
