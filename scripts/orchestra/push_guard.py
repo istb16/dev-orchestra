@@ -564,6 +564,15 @@ def _known_hooks(directory: str, label: str) -> Dict[str, str]:
     return found
 
 
+def _names_hooks_path(config_path: str) -> bool:
+    """Whether the config file holds the word ``hooksPath``, in any case; False when it cannot be read."""
+    try:
+        with open(config_path, "rb") as handle:
+            return b"hookspath" in handle.read().lower()
+    except OSError:
+        return False
+
+
 def _inside(path: str, roots: Iterable[str]) -> bool:
     """Whether ``path`` (links resolved) is one of ``roots`` or lies below one."""
     real = os.path.normcase(os.path.realpath(path))
@@ -641,10 +650,13 @@ class RefState:
             sha, _, symref = rest.partition("\t")
             refs[name] = sha + (" -> " + symref if symref else "")
 
-        code, out, _ = _git(["rev-parse", "--verify", "-q", "HEAD"], cwd)
-        head = out.strip() if code == 0 else "unborn"
         code, out, _ = _git(["symbolic-ref", "-q", "HEAD"], cwd)
         head_ref = out.strip() if code == 0 else ""
+        head = refs.get(head_ref, "")
+        if not head or " -> " in head:
+            # Detached, unborn, or on a ref the list above leaves out or gives as a symbolic one.
+            code, out, _ = _git(["rev-parse", "--verify", "-q", "HEAD"], cwd)
+            head = out.strip() if code == 0 else "unborn"
 
         reflogs = _reflog_sizes(common_dir, "common")
         if os.path.normcase(git_dir) != os.path.normcase(common_dir):
@@ -692,7 +704,8 @@ class RefState:
             os.path.join(common_dir, "config.worktree"),
             os.path.join(git_dir, "config.worktree"),
         ):
-            if not os.path.isfile(path):
+            # Git is asked only about a file that names the key: no spelling of it hides the word.
+            if not _names_hooks_path(path):
                 continue
             code, out, _ = _git(["config", "--file", path, "--get-all", "core.hooksPath"], top)
             if code != 0:
