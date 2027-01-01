@@ -16,7 +16,7 @@ from unittest import mock
 
 from helpers import IsolatedCase, has_git
 
-from orchestra import changeset, execution_tree, home_state, verified
+from orchestra import changeset, execution_tree, git_pointers, home_state, verified
 from orchestra import workspace as ws
 
 
@@ -107,7 +107,7 @@ class TestTheRepoId(HomeCase):
 
 @unittest.skipUnless(has_git(), "git is required")
 class TestTheMainCheckout(HomeCase):
-    """``main_checkout``: a linked worktree's main checkout, only when git's pointers agree both ways."""
+    """A linked worktree's main checkout, only when git's pointers agree both ways."""
 
     def setUp(self):
         super().setUp()
@@ -125,9 +125,9 @@ class TestTheMainCheckout(HomeCase):
         return path
 
     def test_a_linked_worktree_has_one_and_a_main_checkout_none(self):
-        self.assertEqual(real(home_state.main_checkout(self.linked) or ""), real(self.project))
-        self.assertIsNone(home_state.main_checkout(self.project))
-        self.assertIsNone(home_state.main_checkout(self.tmp))
+        self.assertEqual(real(git_pointers.main_checkout(self.linked) or ""), real(self.project))
+        self.assertIsNone(git_pointers.main_checkout(self.project))
+        self.assertIsNone(git_pointers.main_checkout(self.tmp))
 
     def test_a_forged_pointer_borrows_nothing(self):
         made_up = os.path.join(self.tmp, "made-up", "worktrees", "x")
@@ -149,7 +149,7 @@ class TestTheMainCheckout(HomeCase):
         }
         for what, path in rows.items():
             with self.subTest(what):
-                self.assertIsNone(home_state.main_checkout(path))
+                self.assertIsNone(git_pointers.main_checkout(path))
 
     def test_a_link_to_a_worktrees_git_file_borrows_nothing(self):
         path = os.path.join(self.tmp, "link")
@@ -158,17 +158,17 @@ class TestTheMainCheckout(HomeCase):
             os.symlink(os.path.join(self.linked, ".git"), os.path.join(path, ".git"))
         except (OSError, NotImplementedError):
             self.skipTest("symlinks are not available here")
-        self.assertIsNone(home_state.main_checkout(path))
+        self.assertIsNone(git_pointers.main_checkout(path))
 
     def test_a_submodule_and_a_bare_repositorys_worktree_have_none(self):
         module = os.path.join(self.project, ".git", "modules", "sub")
         os.makedirs(module)
-        self.assertIsNone(home_state.main_checkout(self.forged("sub", module)))
+        self.assertIsNone(git_pointers.main_checkout(self.forged("sub", module)))
         bare = os.path.join(self.tmp, "bare.git")
         self.git("clone", "-q", "--bare", self.project, bare)
         tree = os.path.join(self.tmp, "bare-tree")
         self.git("--git-dir", bare, "worktree", "add", "-q", "--detach", tree)
-        self.assertIsNone(home_state.main_checkout(tree))
+        self.assertIsNone(git_pointers.main_checkout(tree))
 
     def test_a_relative_gitdir_still_works(self):
         """As ``worktree.useRelativePaths`` writes both files; not every git here has the setting."""
@@ -177,7 +177,7 @@ class TestTheMainCheckout(HomeCase):
         ws.write_text(os.path.join(tree, ".git"), "gitdir: %s\n" % os.path.relpath(git_dir, tree))
         back = os.path.relpath(os.path.join(tree, ".git"), git_dir)
         ws.write_text(os.path.join(git_dir, "gitdir"), back + "\n")
-        self.assertEqual(real(home_state.main_checkout(tree) or ""), real(self.project))
+        self.assertEqual(real(git_pointers.main_checkout(tree) or ""), real(self.project))
 
 
 class TestTheHomeIsOutsideTheRepository(HomeCase):

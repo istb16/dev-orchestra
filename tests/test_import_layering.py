@@ -31,6 +31,7 @@ _REGISTRY_FREE = (
     "config_reviewers",
     "config_seats",
     "config_validation",
+    "git_pointers",
     "execution",
     "execution_common",
     "execution_drain",
@@ -72,11 +73,8 @@ _ALLOWED = {
     # The registry and presets both need config complete before they load.
     ("config_paths.py", "user_providers_hint", ".providers"),
     ("config.py", "compose", ".presets"),
-    ("config.py", "root", ".workspace"),
     ("config.py", "load", ".presets"),
     ("config.py", "without_project", ".presets"),
-    # home_state reaches the registry; only a file with ``tests.repositories`` needs it.
-    ("config.py", "tests_settings", ".home_state"),
     ("config_validation.py", "validate", ".presets"),
     ("config_validation.py", "validate", ".providers"),
     ("config_validation.py", "_validate_role_options", ".providers"),

@@ -23,7 +23,8 @@ import os
 import re
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
-from . import atomic_file, miniyaml
+from . import atomic_file, git_pointers, miniyaml
+from . import workspace as ws
 from .config_common import (  # noqa: F401 - re-exported
     ASK_QUESTIONS_MODES,
     CONFIG_VERSION,
@@ -600,10 +601,7 @@ class LoadedConfig:
         reported against it, so the two cannot disagree.
         """
         if self._root is None:
-            # lazy: only the commands that resolve a workspace pay for git
-            from . import workspace as ws_mod
-
-            self._root = ws_mod.repo_root(self.start)
+            self._root = ws.repo_root(self.start)
         return self._root
 
     @property
@@ -889,10 +887,7 @@ class LoadedConfig:
             return tests_settings_of(self.data)
         entry = repository_entry(repositories, self.root)
         if entry is None:
-            # lazy: home_state reaches the provider registry; see the note at the top of this module
-            from . import home_state
-
-            main = home_state.main_checkout(self.root)
+            main = git_pointers.main_checkout(self.root)
             entry = repository_entry(repositories, main) if main else None
         return tests_settings_of(self.data, entry)
 

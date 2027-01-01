@@ -22,7 +22,7 @@ from helpers import (
     run_cli,
 )
 
-from orchestra import atomic_file, config_cmd, config_common, config_paths, home_state, miniyaml
+from orchestra import atomic_file, config_cmd, config_common, config_paths, git_pointers, home_state, miniyaml
 from orchestra import config as config_mod
 from orchestra import config_policy as policy_mod
 from orchestra import workspace as ws
@@ -127,7 +127,7 @@ class TestWhichEntryIsUsed(RepositoriesCase):
         self.write_global(commands=[GENERAL], guard=False)
         with (
             mock.patch.object(ws, "repo_root", side_effect=AssertionError("git was asked")),
-            mock.patch.object(home_state, "main_checkout", side_effect=AssertionError("looked up")),
+            mock.patch.object(git_pointers, "main_checkout", side_effect=AssertionError("looked up")),
         ):
             settings = self.load().tests_settings()
         self.assertEqual(settings, config_mod.TestsSettings((tuple(GENERAL),), False))
