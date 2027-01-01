@@ -271,6 +271,26 @@ class TestDoctor(DoctorCase):
         self.assertIn("bad \\x1b[2J line\\x0aforged", out)
 
 
+class TestTheAdapters(DoctorCase):
+    def test_one_that_was_not_loaded_is_named_with_its_reason(self):
+        ran = os.path.join(self.tmp, "ran")
+        source = "with open(%r, 'a') as handle:\n    handle.write('x')\n" % ran
+        source += "raise RuntimeError('the\\x1b[31m reason')\n"
+        path = self.write_user_provider("broken", source)
+        self.load_user_providers()
+        said = self.doctor(1)
+        self.assertIn("problem adapters: %s was not loaded: RuntimeError: the" % path, said)
+        self.assertNotIn("\x1b", said)
+        self.assertNotIn("Traceback", said)
+        with open(ran, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "x")  # doctor reads the report of the load, and loads nothing
+
+    def test_one_that_loads_is_not_mentioned(self):
+        self.write_user_provider("mycli")
+        self.load_user_providers()
+        self.assertNotIn("adapters", self.doctor(0))
+
+
 class TestTheHome(DoctorCase):
     """``health._home_problem``, which ``open_store`` does not do: can the home be made and written."""
 

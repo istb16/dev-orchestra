@@ -95,6 +95,9 @@ _EXECUTING_USER_MODULE: Optional[str] = None
 #: ``user`` origin gets in -- so a factory run later cannot add names of its own.
 _LOADER_REGISTERING = False
 
+#: ``{"path", "error"}`` of each user adapter the last load left out.
+_LOAD_ERRORS: List[Dict[str, str]] = []
+
 
 def register(name: str, factory: ProviderFactory, origin: Optional[ProviderOrigin] = None) -> None:
     if _EXECUTING_USER_MODULE is not None or (
@@ -181,6 +184,8 @@ def user_providers_disabled() -> bool:
 
 def unload_user_providers() -> None:
     """Forget every user adapter, so the directory can be read again."""
+    global _LOAD_ERRORS
+    _LOAD_ERRORS = []
     for name in [name for name, origin in _ORIGINS.items() if origin.kind == "user"]:
         _REGISTRY.pop(name, None)
         _ORIGINS.pop(name, None)
@@ -207,10 +212,12 @@ def load_user_providers(directory: Optional[str] = None) -> Dict[str, Any]:
     Never raises for anything a user module does: each file is loaded in its
     own ``try`` and a failure is recorded against its path.
     """
+    global _LOAD_ERRORS
     unload_user_providers()
     if directory is None:
         directory = user_providers_dir()
     report = _empty_report(directory)
+    _LOAD_ERRORS = report["errors"]
     if not report["enabled"] or not report["present"]:
         return copy.deepcopy(report)
     try:
@@ -228,6 +235,11 @@ def load_user_providers(directory: Optional[str] = None) -> Dict[str, Any]:
         else:
             report["errors"].append({"path": path, "error": error})
     return copy.deepcopy(report)
+
+
+def user_provider_errors() -> List[Dict[str, str]]:
+    """``{"path", "error"}`` of each user adapter the last load left out: nothing is loaded to ask."""
+    return copy.deepcopy(_LOAD_ERRORS)
 
 
 def _load_user_module(path: str) -> Tuple[Optional[str], Optional[str]]:
