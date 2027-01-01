@@ -201,8 +201,7 @@ def is_usd(value: Any) -> TypeGuard[float]:
 
 def issue_usd_of(data: Dict[str, Any]) -> float:
     """``budget.issue_usd`` of ``data``, or the default where it is absent or unusable."""
-    block = data.get("budget")
-    value = block.get("issue_usd") if isinstance(block, dict) else None
+    value = config_trust.setting_at(data, "budget.issue_usd")
     return float(value) if is_usd(value) else DEFAULT_ISSUE_USD
 
 
@@ -213,8 +212,7 @@ DEFAULT_GATE_LEVEL = "C"
 
 def gate_level_of(data: Dict[str, Any]) -> str:
     """``gates.level`` of ``data``, or the default where it is absent or unusable."""
-    block = data.get("gates")
-    value = block.get("level") if isinstance(block, dict) else None
+    value = config_trust.setting_at(data, "gates.level")
     return value if isinstance(value, str) and value in GATE_LEVELS else DEFAULT_GATE_LEVEL
 
 
@@ -327,9 +325,13 @@ def workspace_dir_of(data: Dict[str, Any]) -> str:
     Commands and the hooks read the files unvalidated, and a ``dir: 5`` that
     ``validate`` refuses must not reach ``os.path`` and crash them.
     """
-    workspace = data.get("workspace")
-    directory = workspace.get("dir") if isinstance(workspace, dict) else None
-    return directory if isinstance(directory, str) and directory.strip() else ".ai"
+    return _written_dir(data) or ".ai"
+
+
+def _written_dir(data: Dict[str, Any]) -> Optional[str]:
+    """``workspace.dir`` as written when it is a non-empty string, else None."""
+    directory = config_trust.setting_at(data, config_trust.WORKSPACE_DIR)
+    return directory if isinstance(directory, str) and directory.strip() else None
 
 
 def workspace_dir_in(
@@ -349,13 +351,6 @@ def workspace_dir_in(
     return directory
 
 
-def _dir_setting(data: Dict[str, Any], block_name: str) -> Optional[str]:
-    """``<block_name>.dir`` as written when it is a non-empty string, else None."""
-    block = data.get(block_name)
-    directory = block.get("dir") if isinstance(block, dict) else None
-    return directory if isinstance(directory, str) and directory.strip() else None
-
-
 def workspace_dir_origin(
     root: str, data: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any]
 ) -> str:
@@ -365,11 +360,11 @@ def workspace_dir_origin(
     project's: the global file's value, or the default, is used instead.
     """
     directory = workspace_dir_in(root, data, global_layer, project_layer)
-    if _dir_setting(project_layer, "workspace") == directory and (
+    if _written_dir(project_layer) == directory and (
         (config_trust.WORKSPACE_DIR, directory) not in config_trust.ignored(project_layer, root)
     ):
         return "project"
-    if _dir_setting(global_layer, "workspace") == directory:
+    if _written_dir(global_layer) == directory:
         return "global"
     return "default"
 
