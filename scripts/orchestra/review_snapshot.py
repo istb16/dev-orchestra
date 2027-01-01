@@ -848,6 +848,29 @@ def _withheld_size(entry: Mapping[str, Any]) -> str:
     return "+%s -%s" % (added if added is not None else "?", deleted if deleted is not None else "?")
 
 
+def nothing_shown(meta: Mapping[str, Any]) -> bool:
+    """Whether the round of the snapshot ``meta`` had changes, and the contents of every one were withheld."""
+    return bool(meta.get("empty") and meta.get("withheld"))
+
+
+#: The withheld files :func:`nothing_shown_note` names; ``status`` and the report name the rest.
+_NOTE_FILES = 10
+
+
+def nothing_shown_note(meta: Mapping[str, Any]) -> str:
+    """What a human has to know of a round that showed no reviewer any contents; "" for any other."""
+    if not nothing_shown(meta):
+        return ""
+    entries = list(meta["withheld"])
+    named = ["%s (%s)" % (entry.get("path"), _withheld_size(entry)) for entry in entries[:_NOTE_FILES]]
+    if len(entries) > _NOTE_FILES:
+        named.append("and %d more" % (len(entries) - _NOTE_FILES))
+    return (
+        "the contents of every file of the round were withheld (review.exclude, or not read): the "
+        "reviewers were given names and line counts only, for %s" % ", ".join(named)
+    )
+
+
 def _numstat(
     root: str, revisions: Sequence[str], patterns: Sequence[str]
 ) -> "tuple[List[Dict[str, Any]], int, str]":

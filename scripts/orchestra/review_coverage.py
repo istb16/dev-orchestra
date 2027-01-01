@@ -22,6 +22,8 @@ def coverage_state(coverage: Dict[str, Any], counts: Dict[str, Any]) -> str:
     """Which unclean state a report's coverage is in, or ``""`` for none.
 
     * ``round_unverified``: this round handed the change body over as a file.
+    * ``withheld``: reviewers ran, and every file of the round was withheld
+      from them: they saw names and line counts, no contents.
     * ``no_reviewer``: the mark is carried and no reviewer ran against this
       snapshot. Nothing was inlined this round, because nothing ran.
     * ``none_ok``: reviewers ran against this snapshot and none came back
@@ -34,6 +36,8 @@ def coverage_state(coverage: Dict[str, Any], counts: Dict[str, Any]) -> str:
     this_round = str(coverage.get("round") or "none")
     if this_round == "unverified":
         return "round_unverified"
+    if this_round == "withheld":
+        return "withheld"
     if str(coverage.get("change") or "none") != "unverified":
         return ""
     if this_round == "none":
@@ -61,6 +65,8 @@ def unverified_phrase(coverage: Dict[str, Any]) -> str:
 _WORDING: Dict[str, str] = {
     "round_unverified": "- Coverage: round unverified -- the change body (%(size)s chars) was handed over "
     "as a file%(against)s; not a clean review",
+    "withheld": "- Coverage: contents withheld -- no reviewer was shown the contents of any file of this "
+    "round, only names and line counts",
     "no_reviewer": "- Coverage: %(mark)s -- no reviewer has run against this snapshot; run the round again",
     "none_ok": "- Coverage: %(mark)s -- no reviewer came back ok for this snapshot; run the round again",
     "fix_only": "- Coverage: %(mark)s -- this round inlined the fix only; a round that inlines "

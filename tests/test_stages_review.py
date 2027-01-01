@@ -512,6 +512,44 @@ class TestReviewBase(ReviewCase):
         self.assertEqual(sorted(whole["changed_paths"]), ["src/a.py", "src/app.py"])
 
 
+class TestEveryFileWithheld(ReviewCase):
+    """A change whose every file is withheld is reviewed by name and size, and said to be."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        self.change("go.sum", "a v1 h1:x\nb v1 h1:y\n")
+        self.run_tests()
+
+    def test_the_round_runs_and_accept_says_so(self):
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("names and line counts only, for go.sum (+2 -0)", err)
+        coverage = self.report()["coverage"]
+        self.assertEqual((coverage["round"], coverage["change"]), ("withheld", "withheld"))
+        self.assertIn("contents withheld", ws.read_text(self.workspace().consolidated_md_path))
+        self.assertIn("code review coverage: round withheld, change withheld", run_cli("status")[1])
+        code, out, err = run_cli("accept", "--note", NOTE)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("names and line counts only, for go.sum (+2 -0) -- say so in the report", err)
+
+    def test_the_reviewers_are_given_no_contents(self):
+        with mock.patch.object(MockProvider, "run", autospec=True, side_effect=MockProvider.run) as run:
+            self.assertEqual(self.review()[0], 0)
+        self.assertTrue(run.call_args_list)
+        for call in run.call_args_list:
+            self.assertIn("- go.sum (+2 -0)", call.args[1])
+            self.assertNotIn("h1:x", call.args[1])
+
+    def test_a_round_with_contents_is_not_marked(self):
+        self.change()
+        self.run_tests()
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("names and line counts only", err)
+        self.assertEqual(self.report()["coverage"]["change"], "complete")
+
+
 class TestTriage(ReviewCase):
     def test_the_refused_triages(self):
         data = self.reviewed()

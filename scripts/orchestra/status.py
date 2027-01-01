@@ -284,7 +284,7 @@ def _coverage_line(label: str, coverage: Optional[Dict[str, Any]]) -> str:
 
 
 #: What ``coverage.round`` and ``coverage.change`` may be (``review_consolidation``).
-COVERAGE_VALUES = ("complete", "unverified", "none")
+COVERAGE_VALUES = ("complete", "unverified", "withheld", "none")
 
 
 def _coverage_value(value: Any) -> str:

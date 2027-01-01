@@ -335,6 +335,9 @@ def review_round(ctx: Context, detach: bool = False) -> int:
         err(RECHECK_NOTE)
     if base.covers:
         err("note: %s" % base.covers)
+    hidden = review.nothing_shown_note(meta)
+    if hidden:
+        err("warning: %s" % hidden)
     try:
         cast = cast_points.check_spend(ctx, cast, "review")
         risky = cast_points.high_risk(ctx, cast, [str(path) for path in meta.get("changed_paths") or []])
@@ -801,6 +804,9 @@ def accept(
     meta = workspace.read_snapshot_meta()  # the reviewed one: the gate compared it with the report
     if meta.get("covers"):
         err("note: %s" % meta["covers"])
+    hidden = review.nothing_shown_note(meta)
+    if hidden:
+        err("warning: %s -- say so in the report" % hidden)
     if view.final_pass == "done":
         err("note: the last fix was re-tested, not re-reviewed -- say so in the report")
     for line in cast_mod.diversity_notes(cast, workspace):

@@ -193,10 +193,10 @@ class TestSnapshotExclusions(IsolatedCase):
         meta = review_mod.create_snapshot(self.workspace)
         self.assertTrue(meta["empty"])
         self.assertTrue(meta["withheld"])
-        with self.assertRaises(review_mod.ReviewError) as ctx:
-            review_mod.run_reviews([{"id": "r", "provider": "mock"}], self.workspace)
-        self.assertIn("withheld", str(ctx.exception))
-        self.assertIn("review.exclude", str(ctx.exception))
+        prompt = review_mod.build_review_prompt({"id": "r"}, self.workspace, "").text
+        self.assertIn("No diff to show: the contents of every changed file are withheld.", prompt)
+        self.assertIn("- package-lock.json (+", prompt)
+        self.assertIn("package-lock.json (+", review_mod.nothing_shown_note(meta))
 
     def test_a_binary_file_is_withheld_without_inventing_a_line_count(self):
         self.write("logo.min.js", "\x00\x01binary-ish\x00")
@@ -332,27 +332,7 @@ class TestUntrackedFileNames(IsolatedCase):
         note = review_mod.render_withheld(meta["withheld"])
         self.assertIn("big.bin (over 512,000 bytes, not read)", note)
         self.assertNotIn("review.exclude", note)
-        with self.assertRaises(review_mod.ReviewError) as ctx:
-            review_mod.run_reviews([{"id": "r", "provider": "mock"}], self.workspace)
-        self.assertIn(
-            "unread -- review them by hand: big.bin (over 512,000 bytes, not read)", str(ctx.exception)
-        )
-        self.assertNotIn("review.exclude", str(ctx.exception))
-
-    def test_excluded_and_unread_files_get_their_own_advice(self):
-        """Changing ``review.exclude`` brings back what a pattern withheld, never what was not read."""
-        self.write("big.bin", "#" * (review_snapshot.MAX_UNTRACKED_BYTES + 1))
-        self.write("yarn.lock", "# resolved\n" * 3)
-        meta = review_mod.create_snapshot(self.workspace, incremental=False)
-        self.assertEqual(
-            sorted((entry["path"], entry.get("reason", "")) for entry in meta["withheld"]),
-            [("big.bin", "over 512,000 bytes, not read"), ("yarn.lock", "")],
-        )
-        with self.assertRaises(review_mod.ReviewError) as ctx:
-            review_mod.run_reviews([{"id": "r", "provider": "mock"}], self.workspace)
-        message = str(ctx.exception)
-        self.assertIn("as generated or vendored (yarn.lock) -- take them out of review.exclude", message)
-        self.assertIn("unread -- review them by hand: big.bin (over 512,000 bytes, not read)", message)
+        self.assertIn("big.bin (over 512,000 bytes, not read)", review_mod.nothing_shown_note(meta))
 
     def test_an_oversize_file_a_pattern_matches_is_withheld_for_its_size(self):
         """The same order as an incremental round: size first, then patterns."""

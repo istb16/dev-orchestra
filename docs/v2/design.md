@@ -274,6 +274,7 @@ For a **delegated** approval, the list of bar condition 4 (6.2) is also matched 
   - With no shared history, the recorded commit itself is the base. When it is gone from the repository, `review` is refused. A workflow with no recorded commit falls back to `HEAD`, and says so.
   - A Project's task needs nothing more: its `start` runs in its own worktree, so its commit is the narrowest safe base.
 - **Trees, not files.** The working tree is written as a git tree first, and every diff is between two trees with the repository's attributes left aside. An attribute such as `*.py -diff` hides nothing, and an edit made while the round starts is not in it.
+- **Every file withheld.** When `review.exclude` or the size limit withholds all of a round, it still runs: the reviewers get names and line counts. The coverage is `withheld`, and `review` and `accept` name the files.
 
 ## 5. Project and Task
 
