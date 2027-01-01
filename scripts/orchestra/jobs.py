@@ -115,26 +115,17 @@ def placement_refusal(root: str, cwd: Any, worktree: Any) -> str:
     """
     allowed: List[str] = [root]
     if isinstance(worktree, str) and worktree:
-        if not _in_units_dir(worktree, root):
+        units = worktrees.units_dir(root)
+        if ws.same_path(worktree, units) or not ws.within(units, worktree):
             return "the job's worktree %s is not under %s, where this repository's units are made" % (
                 worktree,
-                worktrees.units_dir(root),
+                units,
             )
         allowed.append(worktree)
     absolute = isinstance(cwd, str) and os.path.isabs(cwd)
     if not absolute or not any(ws.same_path(str(cwd), place) for place in allowed):
         return "the job's cwd is neither the workspace root nor the job's worktree"
     return ""
-
-
-def _in_units_dir(path: str, root: str) -> bool:
-    """Whether ``path`` resolves to a directory below the units directory of ``root``."""
-    base = ws.real_key(worktrees.units_dir(root))
-    real = ws.real_key(path)
-    try:
-        return real != base and os.path.commonpath([real, base]) == base
-    except ValueError:  # another drive
-        return False
 
 
 def stop_note_path(job_file: str) -> str:

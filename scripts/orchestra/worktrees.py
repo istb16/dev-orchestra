@@ -137,16 +137,6 @@ class _Checked(NamedTuple):
 _UNTOLD_SKIPS = ("not in the main tree", "outside the repository")
 
 
-def _within(base: str, path: str) -> bool:
-    """Whether ``path``, every link resolved, is ``base`` or below it."""
-    real_base = ws.real_key(base)
-    real = ws.real_key(path)
-    try:
-        return os.path.commonpath([real_base, real]) == real_base
-    except ValueError:
-        return False  # another drive
-
-
 def _check_copy(root: str, worktree: str, relative: str) -> _Checked:
     """A copy of ``relative`` from ``root`` to ``worktree``: its paths, or why it is skipped."""
     parts = ws.repository_parts(relative)
@@ -161,7 +151,7 @@ def _check_copy(root: str, worktree: str, relative: str) -> _Checked:
     if not os.path.isfile(source):
         return _Checked("not a file")
     # Checked again resolved, in case a step became a link after the walk above.
-    if not _within(root, source) or not _within(worktree, target):
+    if not ws.within(root, source) or not ws.within(worktree, target):
         return _Checked("a link")
     return _Checked("", source, target)
 
@@ -517,7 +507,7 @@ def _scrub(root: str, path: str, head: str) -> List[str]:
         parts = name.split("/")
         target = os.path.join(path, *parts)
         steers = ("/" + name.casefold()).endswith(files) or any(p.casefold() in directories for p in parts)
-        leaves = header.startswith(b"120000") and not _within(path, target)
+        leaves = header.startswith(b"120000") and not ws.within(path, target)
         if not steers and not leaves:
             continue
         if ws.linked_on_path(path, parts[:-1]):

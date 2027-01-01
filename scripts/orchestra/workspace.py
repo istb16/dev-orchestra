@@ -1523,6 +1523,15 @@ def same_path(one: str, other: str) -> bool:
     return real_key(one) == real_key(other)
 
 
+def within(base: str, path: str) -> bool:
+    """Whether ``path`` is ``base`` or below it, every link resolved; never for another drive."""
+    real_base, real = real_key(base), real_key(path)
+    try:
+        return os.path.commonpath([real_base, real]) == real_base
+    except ValueError:
+        return False
+
+
 def is_link(path: str) -> bool:
     """A symlink, or on Windows any reparse point, which a junction is.
 
