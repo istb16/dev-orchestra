@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import unittest
 from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
@@ -160,6 +161,18 @@ class TestConvert(IsolatedCase):
                 ["tests.repositories[relative]"],
             ),
             ({"instructions": {"architect": {"file": "../x"}}}, {}, ["instructions.architect"]),
+            (
+                {
+                    "architect": {
+                        "provider": "nobody",
+                        "model": {"family": "big"},
+                        "options": {"args": ["--x"]},
+                    },
+                    "implementer": SEAT,
+                },
+                {"roles": {"implementer": SEAT}},
+                ["roles.architect"],
+            ),
         )
         for old, new, dropped in table:
             with self.subTest(old=old):
@@ -265,6 +278,9 @@ class TestFiles(IsolatedCase):
             "config", "set", "review.code.max_iterations", "2", "--scope", "project", "--note", "yes"
         )
         self.assertEqual(code, 0, out + err)
+        kept = (self.read(self.path) or b"").decode("utf-8")
+        self.assertEqual(config_mod.header_notes(kept), config_mod.header_notes(text))
+        self.assertEqual(kept.count(config_mod.NOT_TAKEN_OVER), 2)
 
     def test_a_json_project_file_stays_json(self):
         path = os.path.join(self.project, ".dev-orchestra.json")
@@ -341,6 +357,85 @@ class TestFiles(IsolatedCase):
         self.untouched(original)
         self.assertIsNone(self.read(self.kept))
 
+    def test_a_read_only_file_is_refused_with_nothing_left_beside_it(self):
+        original = self.put(self.path, self.OLD)
+        os.chmod(self.path, stat.S_IREAD)
+        self.addCleanup(os.chmod, self.path, stat.S_IREAD | stat.S_IWRITE)
+        if os.access(self.path, os.W_OK):
+            self.skipTest("this user writes to read-only files")
+        before = sorted(os.listdir(self.project))
+        self.assertIn("was not converted: it is read-only", self.show(code=2))
+        self.untouched(original)
+        self.assertEqual(sorted(os.listdir(self.project)), before)
+
+    @unittest.skipIf(os.name == "nt", "a file has no such mode on Windows")
+    def test_the_new_global_file_is_no_more_open_than_the_original(self):
+        self.put(self.old_global, self.OLD)
+        os.chmod(self.old_global, 0o600)
+        self.show()
+        self.assertEqual(stat.S_IMODE(os.stat(self.new_global).st_mode), 0o600)
+
+    def test_a_project_file_is_converted_over_the_global_one(self):
+        """What beat a project's old key in 1.x still does; what it beat there does not."""
+        level, interval = "optimization:\n  level: quality\n", "progress:\n  interval_seconds: 60\n"
+        for old, new, project, key, value in (
+            ("review:\n  max_findings: 5\n", "", level, "review.max_findings", 5),
+            ("optimization:\n  level: aggressive\n", "", level, "review.max_findings", 10),
+            ("", "review:\n  max_findings: 5\n", level, "review.max_findings", 5),
+            ("", "", level, "review.max_findings", 10),
+            ("progress:\n  wait_seconds: 300\n", "", interval, "progress.wait_seconds", 300),
+            ("progress:\n  updates: false\n", "", interval, "progress.wait_seconds", 540),
+            (
+                "progress:\n  updates: false\n",
+                "",
+                interval + "  updates: true\n",
+                "progress.wait_seconds",
+                60,
+            ),
+            ("progress:\n  interval_seconds: 90\n", "", interval, "progress.wait_seconds", 60),
+        ):
+            with self.subTest(old=old, new=new, project=project):
+                for path in (self.old_global, self.new_global, self.kept):
+                    if os.path.exists(path):
+                        os.remove(path)
+                if old:
+                    self.put(self.old_global, "version: 1\n" + old)
+                if new:
+                    self.put(self.new_global, "version: 2\n" + new)
+                self.put(self.path, "version: 1\n" + project)
+                err = self.show()
+                self.assertEqual(config_mod.get_path(config_mod.load(self.project).data, key), value)
+                lost = value in (5, 300, 540)
+                self.assertEqual("in the global file, and wins" in err, lost, err)
+
+    def test_a_roles_options_are_checked_with_the_provider_of_the_global_file(self):
+        self.put(self.new_global, "version: 2\nroles:\n  architect:\n    provider: codex\n")
+        self.put(self.path, "version: 1\narchitect:\n  options:\n    sandbox: read-only\n    tools: all\n")
+        err = self.show()
+        self.assertEqual(
+            config_mod.read_config_file(self.path)["roles"],
+            {"architect": {"options": {"sandbox": "read-only"}}},
+        )
+        self.assertIn("options.tools is not understood by the codex provider", err)
+
+    def test_what_the_global_file_has_wrong_by_itself_drops_nothing_of_the_project_file(self):
+        wrong = "review:\n  timeout_seconds: 0\n"
+        self.put(self.new_global, "version: 2\n" + wrong)
+        self.put(self.path, "version: 1\nlanguage:\n  reply: ja\n")
+        self.show()
+        self.assertEqual(config_mod.read_config_file(self.path), {"version": 2, "language": {"reply": "ja"}})
+        os.remove(self.kept)
+        self.put(self.path, "version: 1\n" + wrong)
+        self.show()
+        self.assertEqual(config_mod.read_config_file(self.path), {"version": 2})
+
+    def test_a_global_file_that_cannot_be_read_stops_the_project_file(self):
+        original = self.put(self.path, self.OLD)
+        self.put(self.new_global, "version: [\n")
+        self.assertIn("was not converted: %s: " % self.new_global, self.show(code=2))
+        self.untouched(original)
+        self.assertIsNone(self.read(self.kept))
+
     def test_a_link_is_not_followed(self):
         elsewhere = os.path.join(self.tmp, "elsewhere.yaml")
         original = self.put(elsewhere, self.OLD)
@@ -369,6 +464,12 @@ class TestFiles(IsolatedCase):
             self.assertEqual(config_convert.before_load(self.project), "")
         self.assertIn("a scope stop is recorded", said.call_args[0][0])
         self.untouched(original)
+        os.remove(self.path)
+        self.put(self.old_global, self.OLD)
+        with stop, mock.patch.object(config_convert, "err") as said:
+            self.assertEqual(config_convert.before_load(self.project), "")
+        self.assertIn("%s is a 1.x configuration file" % self.old_global, said.call_args[0][0])
+        self.assertIsNone(self.read(self.new_global))
 
     def test_the_lock_of_config_set_is_taken(self):
         original = self.put(self.path, self.OLD)

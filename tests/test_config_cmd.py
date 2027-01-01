@@ -155,6 +155,21 @@ class TestWhoMaySetIt(RepositoriesCase):
 
 
 class TestValidation(RepositoriesCase):
+    def test_keep_rejected_content_is_true_or_false(self):
+        for value, problem in (
+            (True, ""),
+            (None, ""),
+            ("true", "fix.keep_rejected_content: must be true or false, or null"),
+        ):
+            with self.subTest(value=value):
+                found = config_mod.validate(
+                    {**config_mod.default_config(), "fix": {"keep_rejected_content": value}}
+                )
+                self.assertEqual(found, [problem] if problem else [])
+        self.assertEqual(
+            config_mod.validate({**config_mod.default_config(), "fix": 5}), ["fix: must be a mapping"]
+        )
+
     def problems(self) -> List[str]:
         return config_mod.validate_loaded(self.load())
 

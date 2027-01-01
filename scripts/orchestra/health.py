@@ -106,7 +106,9 @@ def _home_problem(path: str) -> str:
 def _hooks(found: Findings) -> None:
     report = claude_hooks.status(host.PLUGIN_ROOT)
     state = str(report.get("status") or "")
-    if state in (claude_hooks.STATUS_STALE, claude_hooks.STATUS_UNREADABLE):
+    if state == claude_hooks.STATUS_UNREADABLE:
+        found.problem("hooks", "the reply-language hooks cannot be checked: %s" % report.get("error"))
+    elif state == claude_hooks.STATUS_STALE:
         found.problem("hooks", "the reply-language hooks are %s: run `hooks install`" % state)
     else:
         found.ok("hooks", "hooks status: %s" % state)

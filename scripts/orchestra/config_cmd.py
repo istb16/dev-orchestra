@@ -318,7 +318,7 @@ def _checked(
     if problems:
         raise _Refused("\n".join(problems))
     # Before the change is recorded: what the file cannot hold is refused here.
-    rendered = config_mod.render_config_file(path, after, scope)
+    rendered = config_mod.render_config_file(path, after, scope, config_mod.header_notes(written))
     if not drop_comments and miniyaml.has_comments(config_mod.strip_tool_header(written)):
         raise _Refused(
             "%s has comments, which this command cannot keep: nothing is changed. Edit the file by hand, "

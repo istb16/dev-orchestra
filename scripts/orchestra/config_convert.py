@@ -13,10 +13,12 @@ Converting grants nothing: the result is read, checked and refused as any file i
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import os
 import re
 import shutil
+import stat
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from . import atomic_file, config_paths, home_state, miniyaml
@@ -27,6 +29,7 @@ from .config_common import CONFIG_VERSION, PROGRESS_WAIT_MAX, PROGRESS_WAIT_MIN,
 from .config_keys import get_path, names_role, pop_path, set_path
 from .console import err, plain
 from .execution import DELEGATED_ENV
+from .roles import LAUNCHED
 
 #: 1.x's config directory, beside 2.0's. Its environment variables are not read.
 OLD_APP_DIR = "dev-orchestra"
@@ -121,6 +124,34 @@ class Converted(NamedTuple):
     dropped: List[Tuple[str, str]]
 
 
+class Below(NamedTuple):
+    """The global file that a project one is merged over."""
+
+    data: Dict[str, Any]
+    #: 1.x's own, which ``data`` may have been converted from.
+    old: Dict[str, Any]
+
+    def outranks(self, new: str) -> bool:
+        """Whether the global file's own ``new`` beat, in 1.x, what a project file's old key stood for.
+
+        One that conversion itself worked out from an old key did not: of
+        two of those the project's won.
+        """
+        value = get_path(self.data, new)
+        if value is None:
+            return False
+        if get_path(self.old, new) is not None:
+            return True
+        worked_out = copy.deepcopy(self.old)
+        _move(worked_out, [], [], None)
+        return get_path(worked_out, new) != value
+
+    def silent(self) -> bool:
+        """Whether 1.x's ``progress.updates: false``, which beat an interval, is still in force."""
+        in_force = get_path(self.data, "progress.wait_seconds") is not None
+        return in_force and get_path(self.old, "progress.updates") is False
+
+
 def is_old(data: Dict[str, Any]) -> bool:
     """Whether a file is 1.x's: it says so, or gives no version and uses a name only 1.x had."""
     if "version" in data:
@@ -131,11 +162,12 @@ def is_old(data: Dict[str, Any]) -> bool:
     return any(_places(data, name) for name in names) or _design_auto(data)
 
 
-def convert(data: Dict[str, Any], scope: str) -> Converted:
+def convert(data: Dict[str, Any], scope: str, below: Optional[Below] = None) -> Converted:
     """``data``, one file's mapping, as a 2.0 file of ``scope`` (``global`` or ``project``).
 
-    The keys keep their order. Whatever ``validate`` refuses of the file
-    taken alone is left out, so the result is always a valid file.
+    The keys keep their order. Whatever ``validate`` refuses of the file,
+    a project one being taken over ``below``, is left out, so the result adds
+    no problem of its own.
     """
     found = copy.deepcopy(data)
     changed: List[str] = []
@@ -156,7 +188,7 @@ def convert(data: Dict[str, Any], scope: str) -> Converted:
                 set_path(found, new, get_path(found, old))
                 changed.append("%s -> %s" % (old, new))
             pop_path(found, old)
-    _move(found, changed, dropped)
+    _move(found, changed, dropped, below)
     if _design_auto(found):
         set_path(found, "review.design.enabled", True)
         changed.append("review.design.enabled: auto -> true")
@@ -168,7 +200,11 @@ def convert(data: Dict[str, Any], scope: str) -> Converted:
     def whole(rest: Any) -> Dict[str, Any]:
         return {"version": CONFIG_VERSION, **rest}
 
-    rest = _fitted(found, whole, "", scope, dropped)
+    def alone(whole_file: Dict[str, Any]) -> List[str]:
+        return _problems(whole_file, scope)
+
+    problems_of = _project_problems(below.data) if below is not None else alone
+    rest = _fitted(found, whole, "", problems_of, dropped)
     return Converted(whole({} if rest is _LEFT_OUT else rest), changed, dropped)
 
 
@@ -195,7 +231,9 @@ def _seat_roles(found: Dict[str, Any], changed: List[str], dropped: List[Tuple[s
     return result
 
 
-def _move(found: Dict[str, Any], changed: List[str], dropped: List[Tuple[str, str]]) -> None:
+def _move(
+    found: Dict[str, Any], changed: List[str], dropped: List[Tuple[str, str]], below: Optional[Below]
+) -> None:
     """Work ``MOVED_KEYS`` out into the settings that took their place, in ``found``."""
 
     def settle(old: str, new: str, value: Any, why: str = "") -> None:
@@ -207,6 +245,8 @@ def _move(found: Dict[str, Any], changed: List[str], dropped: List[Tuple[str, st
             why = _SETS_NOTHING
         elif not why and get_path(found, new) is not None:
             why = "%s is set too, and wins" % new
+        elif not why and below is not None and below.outranks(new):
+            why = "%s is set in the global file, and wins" % new
         if not why and _blocked(found, new):
             return  # the check names what is wrong with the parent
         pop_path(found, old)
@@ -228,6 +268,8 @@ def _move(found: Dict[str, Any], changed: List[str], dropped: List[Tuple[str, st
     seconds = get_path(found, "progress.interval_seconds")
     usable = type(seconds) is int and PROGRESS_WAIT_MIN <= seconds <= _INTERVAL_MAX
     why = "" if usable else "must be an integer from %d to %d" % (PROGRESS_WAIT_MIN, _INTERVAL_MAX)
+    if not why and updates is None and below is not None and below.silent():
+        why = "progress.updates is false in the global file, and wins"
     wait = min(seconds, PROGRESS_WAIT_MAX) if usable else None
     settle("progress.interval_seconds", "progress.wait_seconds", wait, why)
 
@@ -270,13 +312,33 @@ def _blocked(data: Dict[str, Any], dotted: str) -> bool:
 
 _LEFT_OUT: Any = object()
 
+_ROLE_PATHS = tuple(map(role_key, LAUNCHED))
+
 #: Keys of one mapping that others are checked against, so they are taken first.
 _FIRST = ("id", "provider", "family")
 
 
-def _problems(data: Dict[str, Any], scope: str) -> List[str]:
-    """What ``validate`` refuses of one file of ``scope`` taken alone, whatever CLI is installed."""
-    layers = (data, {}) if scope == "global" else ({}, data)
+def _project_problems(below: Dict[str, Any]) -> Callable[[Dict[str, Any]], List[str]]:
+    """What a project file brings that ``validate`` refuses, over ``below``, the global file.
+
+    What the global file has wrong by itself does not count, unless the project file has it wrong too.
+    """
+    known = set(_problems({}, "project", below))
+
+    def brought(data: Dict[str, Any]) -> List[str]:
+        found = _problems(data, "project", below)
+        alone = _problems(data, "project") if known.intersection(found) else []
+        return [problem for problem in found if problem not in known or problem in alone]
+
+    return brought
+
+
+def _problems(data: Dict[str, Any], scope: str, below: Optional[Dict[str, Any]] = None) -> List[str]:
+    """What ``validate`` refuses of one file of ``scope``, whatever CLI is installed.
+
+    A project file is taken over ``below``, the global one, when it is given.
+    """
+    layers = (data, {}) if scope == "global" else (below or {}, data)
     composed, fit, _preset, _source = config_mod.compose(*layers, installed=())
     return config_mod.validate(
         composed,
@@ -291,7 +353,7 @@ def _fitted(
     value: Any,
     whole: Callable[[Any], Dict[str, Any]],
     path: str,
-    scope: str,
+    problems_of: Callable[[Dict[str, Any]], List[str]],
     dropped: List[Tuple[str, str]],
 ) -> Any:
     """``value`` less what makes ``whole(value)``, the file holding it at ``path``, invalid.
@@ -300,11 +362,17 @@ def _fitted(
     added to what was already taken, and what is refused goes to ``dropped``
     with the reason. ``_LEFT_OUT`` when nothing of ``value`` is left.
     """
-    problems = _problems(whole(value), scope)
+    problems = problems_of(whole(value))
     if not problems:
         return value
-    if isinstance(value, dict) and value and not _problems(whole({}), scope):
-        return _fitted_mapping(value, {}, whole, path, scope, dropped)
+    if isinstance(value, dict) and path in _ROLE_PATHS and value.get("provider") is not None:
+        # The model and the options were written for that provider: none goes to another.
+        refused = problems_of(whole({"provider": value["provider"]}))
+        if refused:
+            dropped.append((path, _reason(refused[0], path)))
+            return _LEFT_OUT
+    if isinstance(value, dict) and value and not problems_of(whole({})):
+        return _fitted_mapping(value, {}, whole, path, problems_of, dropped)
     if isinstance(value, list) and path in REVIEWER_LISTS:
         taken: List[Any] = []
         for index, entry in enumerate(value):
@@ -316,11 +384,11 @@ def _fitted(
             seat = entry
             if isinstance(entry, dict):
                 seat = {key: entry[key] for key in ("id", "provider") if key in entry}
-            refused = _problems(grown(seat), scope)
+            refused = problems_of(grown(seat))
             if refused:
                 dropped.append((name, _reason(refused[0], name)))
             elif isinstance(entry, dict):
-                taken.append(_fitted_mapping(entry, seat, grown, name, scope, dropped))
+                taken.append(_fitted_mapping(entry, seat, grown, name, problems_of, dropped))
         return taken or _LEFT_OUT
     dropped.append((path, _reason(problems[0], path)))
     return _LEFT_OUT
@@ -331,7 +399,7 @@ def _fitted_mapping(
     taken: Dict[Any, Any],
     whole: Callable[[Any], Dict[str, Any]],
     path: str,
-    scope: str,
+    problems_of: Callable[[Dict[str, Any]], List[str]],
     dropped: List[Tuple[str, str]],
 ) -> Any:
     """:func:`_fitted` of a mapping's keys, onto those already ``taken``."""
@@ -346,7 +414,7 @@ def _fitted_mapping(
             name = "%s[%s]" % (path, key)
         else:
             name = "%s.%s" % (path, key) if path else str(key)
-        kept = _fitted(value[key], grown, name, scope, dropped)
+        kept = _fitted(value[key], grown, name, problems_of, dropped)
         if kept is not _LEFT_OUT:
             taken[key] = kept
     return {key: taken[key] for key in value if key in taken} or _LEFT_OUT
@@ -368,6 +436,17 @@ class _Refused(Exception):
     """Why a file is not converted."""
 
 
+def _global_below() -> Below:
+    """The global file in force, and 1.x's own where that one may have come from it."""
+    path, source = config_paths.global_config_path(), old_global_path()
+    data = config_mod.read_layer_file(path, "global") if os.path.isfile(path) else {}
+    old: Dict[str, Any] = {}
+    if data and not os.environ.get(config_paths.CONFIG_ENV) and os.path.isfile(source):
+        with contextlib.suppress(config_mod.ConfigError):
+            old = config_mod.read_config_file(source)
+    return Below(data, old)
+
+
 def old_global_path() -> str:
     """Where 1.x keeps its global file when nothing moves it."""
     return os.path.join(config_paths.user_config_base(), OLD_APP_DIR, "config.yaml")
@@ -381,7 +460,7 @@ def _pending_global() -> str:
     return path if os.path.isfile(path) and os.path.getsize(path) else ""
 
 
-def _pending_project(start: str) -> str:
+def pending_project(start: str) -> str:
     """The project file in force at ``start`` when it is 1.x's; "" otherwise.
 
     One that cannot be read is the loader's to report. Outside a repository
@@ -390,7 +469,7 @@ def _pending_project(start: str) -> str:
     path = config_paths.find_project_config(start) if config_paths.repository_root(start) else None
     try:
         return path if path and is_old(config_mod.read_config_file(path)) else ""
-    except (config_mod.ConfigError, OSError, UnicodeDecodeError):
+    except config_mod.ConfigError:
         return ""
 
 
@@ -404,7 +483,7 @@ def before_load(start: str) -> str:
     """
     if os.environ.get(DELEGATED_ENV):
         return ""
-    project, old_global = _pending_project(start), _pending_global()
+    project, old_global = pending_project(start), _pending_global()
     if not project and not old_global:
         return ""
     store = home_state.Store(home_state.home_dir(), "")
@@ -419,6 +498,8 @@ def before_load(start: str) -> str:
                     _not_yet(project, "a scope stop is recorded")
                     + ". To clear the stop first, move the file away until then"
                 )
+            else:
+                err(_not_yet(old_global, "a scope stop is recorded"))
             return ""
         live = home_state.live_markers(store)
         if live:
@@ -443,7 +524,7 @@ def before_load(start: str) -> str:
                     _convert_global(old_global)
                 except _Refused as exc:
                     err(_not_yet(old_global, str(exc)))
-            project = _pending_project(start)
+            project = pending_project(start)
             if project:
                 try:
                     _convert_project(project, str(config_paths.repository_root(start)))
@@ -466,7 +547,10 @@ def _convert_global(source: str) -> None:
             return
         converted = convert(data, "global")
         config_mod.write_config_text(target, _rendered(target, converted, "global"))
-    except (config_mod.ConfigError, OSError, UnicodeDecodeError) as exc:
+        # No more open than the original, which may be the user's alone.
+        mode = os.stat(target).st_mode & os.stat(source).st_mode
+        os.chmod(target, stat.S_IMODE(mode) | stat.S_IRUSR | stat.S_IWUSR)
+    except (config_mod.ConfigError, OSError) as exc:
         why = str(exc).removeprefix(source + ": ")
         raise _Refused("%s. Going on without it" % why) from None
     _say(
@@ -486,12 +570,14 @@ def _convert_project(path: str, root: str) -> None:
         raise _Refused("%s is a link: make it a file" % (path if os.path.islink(path) else kept))
     if not ws.inside_root(os.path.realpath(path), os.path.realpath(root)):
         raise _Refused("a link takes it out of the repository")
+    if not os.access(path, os.W_OK):
+        raise _Refused("it is read-only")
     made = False
     original: Optional[bytes] = None
     try:
         with open(path, "rb") as handle:
             original = handle.read()
-        converted = convert(config_mod.read_config_file(path), "project")
+        converted = convert(config_mod.read_config_file(path), "project", _global_below())
         text = _rendered(path, converted, "project")
         comments = _comments(path)
         before = atomic_file.current_bytes(kept)
@@ -504,7 +590,7 @@ def _convert_project(path: str, root: str) -> None:
         if atomic_file.current_bytes(path) != original:
             raise _Refused("it changed meanwhile: try again")
         config_mod.write_config_text(path, text)
-    except (_Refused, config_mod.ConfigError, OSError, UnicodeDecodeError, atomic_file.Raced) as exc:
+    except (_Refused, config_mod.ConfigError, OSError, atomic_file.Raced) as exc:
         if made and atomic_file.current_bytes(path) == original:
             os.remove(kept)
         raise exc if isinstance(exc, _Refused) else _Refused(str(exc)) from None
@@ -519,17 +605,13 @@ def _convert_project(path: str, root: str) -> None:
 
 def _rendered(path: str, converted: Converted, scope: str) -> str:
     """The text of the converted file, with what was left out under its header; JSON has no place for it."""
-    text = config_mod.render_config_file(path, converted.data, scope)
-    if path.lower().endswith(".json"):
-        return text
-    header = config_mod.file_header(scope)
     # A project file may be committed: the place of this user's adapters is none of its business.
     private = "; " + config_paths.user_providers_hint()
     notes = "".join(
         "%s%s\n" % (config_mod.NOT_TAKEN_OVER, _line("%s: %s" % (key, why.replace(private, ""))))
         for key, why in converted.dropped
     )
-    return header + notes + text[len(header) :]
+    return config_mod.render_config_file(path, converted.data, scope, notes)
 
 
 def _comments(path: str) -> bool:
