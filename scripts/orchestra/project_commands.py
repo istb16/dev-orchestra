@@ -15,7 +15,7 @@ from . import workspace as ws
 from .console import emit_json, out, plain
 from .project_file import task_name
 from .project_store import ProjectError
-from .stage_context import Context, redaction_refused, refuse, refuse_with, store_of
+from .stage_context import Context, note_refused, redaction_refused, refuse_with, store_of
 
 EXIT_OK = 0
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
@@ -196,14 +196,9 @@ def confirm(ctx: Context, ids: Sequence[str], project_id: Optional[str], note: A
     It fixes each one's budget, and the Project's ``max_parallel``.
     """
     store = store_of(ctx)
-    refusal = stage_gate.human_gate_refusal(store, note)
-    if refusal:
-        return refuse(refusal)
-    refused = redaction_refused(note)
+    refused = note_refused(store, note)
     if refused is not None:
         return refused
-    if any("\ud800" <= char <= "\udfff" for char in note):
-        return refuse_with("--note is not valid UTF-8 on the command line")
     try:
         project_id, tasks = _named(ids, project_id)
         place = project_store.locate(ctx.root)

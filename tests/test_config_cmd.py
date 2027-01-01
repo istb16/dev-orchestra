@@ -510,9 +510,16 @@ class TestSet(ConfigCase):
             self.assertIn("a role run is live", self.refused(*change, "--note", NOTE))
         with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_DELEGATED": "1"}):
             self.assertIn("launched role", self.refused(*change, "--note", NOTE))
+        self.assertIn("not valid UTF-8", self.refused(*change, "--note", "Yes \udcff"))
         self.set_(*change)
         home_state.record_stop(self.store(), home_state.STOP_KINDS[0], TEST_WORKFLOW, "x")
         self.refused("gates.level", "A", "--note", NOTE, code=10)
+
+    def test_a_value_that_utf8_cannot_hold_is_refused(self):
+        for value in ("Use tabs \udcff", '{"architect": "Use tabs \\ud800"}'):
+            with self.subTest(value=ascii(value)):
+                key = "instructions" if value.startswith("{") else "instructions.architect"
+                self.assertIn("UTF-8", self.refused(key, value, "--note", NOTE))
 
     def test_set_is_recorded(self):
         self.write_file("global", instructions={"architect": "Use %s." % SECRET})

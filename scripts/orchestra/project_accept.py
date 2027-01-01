@@ -36,7 +36,7 @@ from . import workspace as ws
 from .console import emit_json, err, out, plain
 from .project_file import task_name
 from .project_store import ProjectError
-from .stage_context import Context, redaction_refused, refuse, refuse_with, store_of
+from .stage_context import Context, note_refused, redaction_refused, refuse_with, store_of
 
 EXIT_OK = 0
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
@@ -77,20 +77,6 @@ def _checked(prs: Sequence[str], left: Sequence[str]) -> Optional[int]:
         if refused is not None:
             return refused
     return None
-
-
-def _checked_note(store: home_state.Store, note: Any, asking: Optional[ws.Workspace] = None) -> Optional[int]:
-    """The refusal every human gate makes of its note, its environment and the live runs, said.
-
-    With ``asking``, the runs of other tasks are passed over; ``accept`` asks once more, and names them.
-    """
-    refusal = stage_gate.human_gate_refusal(store, note, asking=asking)
-    if refusal:
-        return refuse(refusal)
-    refused = redaction_refused(note)
-    if refused is None and any("\ud800" <= char <= "\udfff" for char in note):
-        return refuse_with("--note is not valid UTF-8 on the command line")
-    return refused
 
 
 def _summary(file: str) -> str:
@@ -211,7 +197,8 @@ def accept(
 ) -> int:
     """``task accept``: the workflow and its task accepted together, on one note of the human's."""
     store, workspace = store_of(ctx), ctx.workspace
-    refused = _checked_note(store, note, workspace)
+    # Asked again under the lock by the gate, which then names the runs passed over.
+    refused = note_refused(store, note, asking=workspace)
     if refused is None:
         refused = _checked(prs, left)
     if refused is not None:
@@ -385,7 +372,7 @@ def update(
 def reject(ctx: Context, name: Optional[str], note: Any) -> int:
     """``task reject [ID] --note W``: end a task not accepted, on the human's word; its slot is free."""
     store = store_of(ctx)
-    refused = _checked_note(store, note)
+    refused = note_refused(store, note)
     if refused is not None:
         return refused
 

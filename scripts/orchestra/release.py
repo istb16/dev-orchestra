@@ -53,7 +53,7 @@ from .range_review import Conclude, RangeError, resolve_commit
 from .review_common import OUTSIDE_RANGE, PRE_EXISTING_CATEGORIES
 from .review_consolidation import are_duplicates
 from .review_fanout import fenced
-from .stage_context import Context, redaction_refused, refuse, store_of
+from .stage_context import Context, note_refused, refuse, store_of
 from .sweep_file import (
     BLOCKING,
     CROSS,
@@ -1224,10 +1224,7 @@ def defer(
     since: Optional[str] = None,
 ) -> int:
     """``release defer <chunk>/<ID> --note T``: the human releases with this finding open, in their words."""
-    refusal = stage_gate.human_gate_refusal(store_of(ctx), note)
-    if refusal:
-        return refuse(refusal)
-    refused = redaction_refused(note)
+    refused = note_refused(store_of(ctx), note)
     if refused is not None:
         return refused
 

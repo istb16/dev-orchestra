@@ -149,7 +149,14 @@ def note_problem(note: Any) -> str:
         return "a note in the human's own words is required (--note)"
     if "\n" in note or "\r" in note:
         return "the note must be one line"
+    if not encodable(note):
+        return "the note is not valid UTF-8 on the command line"
     return ""
+
+
+def encodable(text: str) -> bool:
+    """Whether ``text`` can be written down: an argument that is not UTF-8 arrives with lone surrogates."""
+    return not any("\ud800" <= char <= "\udfff" for char in text)
 
 
 def plan_digest(plan_text: str) -> str:
