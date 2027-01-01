@@ -19,7 +19,7 @@ all of them.
 * P4: the ``LaunchSpec`` a detached unit on the fake writer is launched with
   hashes as a foreground run's does, and as its clearance's.
 * The batch stop signals the batch's other jobs (``stage_runner``'s
-  ``_cancel_batch``), and no job of another batch.
+  ``cancel_batch``), and no job of another batch.
 
 Nothing waits on a fixed sleep alone: each wait polls a job record or a file
 with a deadline, and the units are ordered by files the fake writer waits for.

@@ -999,11 +999,11 @@ def record_scope_stop(
             workspace.write_state(state)
     if batch:
         home_state.set_batch_stop(store, batch, kind, detail)
-        _cancel_batch(workspace, store, batch)
+        cancel_batch(workspace, store, batch)
     return entry
 
 
-def _cancel_batch(workspace: ws.Workspace, store: home_state.Store, batch: str) -> List[str]:
+def cancel_batch(workspace: ws.Workspace, store: home_state.Store, batch: str) -> List[str]:
     """Signal every other unfinished job of ``batch`` to stop; the ids signalled.
 
     The batch's jobs are the ids its coordinator recorded in the 2.0 home
@@ -1361,8 +1361,3 @@ def charge_writing(
     charged = max(float(summary.get("duration_seconds") or 0.0) - suspended, 0.0)
     token = book.begin(event_stage, {"provider": summary.get("provider")})
     return book.end(token, status, detail, charged_seconds=charged, suspended_seconds=suspended)
-
-
-def cancel_batch(workspace: ws.Workspace, store: home_state.Store, batch: str) -> List[str]:
-    """Signal every unfinished job of ``batch`` but this process's own to stop (``jobs.cancel``)."""
-    return _cancel_batch(workspace, store, batch)

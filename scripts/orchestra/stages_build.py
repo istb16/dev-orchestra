@@ -1248,9 +1248,7 @@ class _UnitsRun:
         self.spending = _Spending(self.ctx, "implementer")
 
         def refused(code: int) -> "tuple[Optional[int], List[units_run.Claimed]]":
-            self.spending.give_back()
-            for claimed in claims:
-                units_run.release(workspace, claimed.name, claimed.previous)
+            self.abandon(claims)
             return code, []
 
         for name in names:
@@ -1293,6 +1291,12 @@ class _UnitsRun:
                 return refused(spent)
         return None, claims
 
+    def abandon(self, claims: Sequence[units_run.Claimed]) -> None:
+        """Give back what the batch spent, and release every unit it claimed."""
+        self.spending.give_back()
+        for claimed in claims:
+            units_run.release(self.workspace, claimed.name, claimed.previous)
+
     def batch(self, names: Sequence[str]) -> int:
         """Run ``names`` as one batch of unit workers, check it, finish it; 0, 1, 2, 3, 5 or 10.
 
@@ -1312,9 +1316,7 @@ class _UnitsRun:
         for claimed in claims:
             record = records.get(claimed.name) or {}
             if not record.get("base_tree"):
-                self.spending.give_back()
-                for each in claims:
-                    units_run.release(workspace, each.name, each.previous)
+                self.abandon(claims)
                 return _refuse_lines(["unit %s: its base tree could not be recorded" % claimed.name])
             links = [str(link) for link in (record.get("links") or [])]
             places.append(
@@ -1324,9 +1326,7 @@ class _UnitsRun:
             )
         recheck = _Recheck(self.ctx, paths)
         if not recheck.begin():
-            self.spending.give_back()
-            for each in claims:
-                units_run.release(workspace, each.name, each.previous)
+            self.abandon(claims)
             return EXIT_REFUSED
         batch = jobs_mod.new_job_id("batch")
         # Each unit's job id is made, and recorded in the home, before its job's files
