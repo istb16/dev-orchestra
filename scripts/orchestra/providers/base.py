@@ -752,7 +752,8 @@ class Provider:
             return None, "could not execute %s --version" % self.executable
         if completed.returncode != 0:
             return None, (completed.stderr or completed.stdout or "").strip()[:200] or "non-zero exit"
-        return (completed.stdout or completed.stderr or "").strip().splitlines()[0], None
+        lines = (completed.stdout or completed.stderr or "").strip().splitlines()
+        return (lines[0], None) if lines else (None, "--version printed nothing")
 
     def auth_status(self) -> "tuple[str, str]":
         """Report whether credentials appear to exist -- never their values.
