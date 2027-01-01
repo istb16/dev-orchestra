@@ -684,7 +684,7 @@ def cast_override(
 
 
 def check_reason(text: Optional[str]) -> str:
-    """``text`` as one stored line; :class:`InterventionError` when empty, multi-line, not UTF-8 or holding a secret."""
+    """``text`` as one stored line; :class:`InterventionError` for none, several, not UTF-8 or a secret."""
     value = (text or "").strip()
     if not value:
         raise InterventionError("a reason is required: say in one line what was done by hand")
