@@ -21,7 +21,6 @@ what ``range_review`` documents.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
@@ -45,7 +44,7 @@ from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import emit_json, err, out, plain
 from .pipeline import SWEEP, SWEEP_CROSS
-from .range_review import Conclude, RangeError, is_ancestor, resolve_commit
+from .range_review import Conclude, RangeError, resolve_commit
 from .review_common import OUTSIDE_RANGE, PRE_EXISTING_CATEGORIES
 from .review_fanout import fenced
 from .stage_context import Context, redaction_refused, refuse, store_of
@@ -139,7 +138,7 @@ def blame_hint(root: str, base: str, head: str, finding: Mapping[str, Any]) -> O
     commit = text.split(" ", 1)[0] if code == 0 else ""
     if not ws.is_tree_id(commit):
         return None
-    return {"commit": commit, "before_base": is_ancestor(root, commit, base)}
+    return {"commit": commit, "before_base": ws.is_ancestor(root, commit, base)}
 
 
 def _deferrals(workspace: ws.Workspace, data: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -482,7 +481,7 @@ def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) ->
     if refusal:
         return refuse(refusal)
     base, head = resolve_commit(root, since), resolve_commit(root, "HEAD")
-    if not is_ancestor(root, base, head):
+    if not ws.is_ancestor(root, base, head):
         raise RangeError("%s is not an ancestor of HEAD" % since)
     release = _release_name(since, name)
     # Both before any workflow is made: a sweep on one vendor leaves nothing behind.
@@ -764,7 +763,7 @@ class Judge:
             if data is None or data.get("status") != fix_check.OK:
                 continue
             path = os.path.join(fix_check.commit_records_dir(member.workspace), name)
-            if _file_sha256(path) != detail.get("record_sha256"):
+            if home_state.file_sha256(path) != detail.get("record_sha256"):
                 continue
             fix = self._fix(member, data)
             if fix is not None:
@@ -775,7 +774,7 @@ class Judge:
         commit = data.get("commit")
         if data.get("release") != self.data.get("release") or data.get("sweep_head") != self.head:
             return None
-        if not ws.is_tree_id(commit) or not is_ancestor(self.root, str(commit), self.candidate):
+        if not ws.is_tree_id(commit) or not ws.is_ancestor(self.root, str(commit), self.candidate):
             return None
         keys = [str(key) for key in data.get("findings") or []]
         if not keys or any(key not in member.findings() for key in keys):
@@ -825,7 +824,7 @@ class Judge:
         A commit may fix findings of several chunks, each with a check of its
         own: they are judged together, each finding by the last that lists it.
         """
-        if not is_ancestor(self.root, self.head, self.candidate):
+        if not ws.is_ancestor(self.root, self.head, self.candidate):
             return ["the sweep's head %s is not in the candidate" % self.head[:12]]
         code, text, _ = ws.git(
             ["rev-list", "--first-parent", "%s..%s" % (self.head, self.candidate)], self.root
@@ -970,7 +969,7 @@ class Judge:
         for workspace, stop in stage_gate.fix_stopped(self.ctx.workspace, store_of(self.ctx)):
             name = workspace.workflow
             base = workflow_mod.read_task(workspace.dir, name)[1].get("base_sha")
-            if ws.is_tree_id(base) and not is_ancestor(self.root, str(base), self.candidate):
+            if ws.is_tree_id(base) and not ws.is_ancestor(self.root, str(base), self.candidate):
                 continue
             found.append("%s: %s" % (name, stop.note))
         if not found:
@@ -987,14 +986,6 @@ def _ids_in(value: Any) -> List[str]:
         if isinstance(name, str):
             found.append(name)
     return found
-
-
-def _file_sha256(path: str) -> Optional[str]:
-    try:
-        with open(path, "rb") as handle:
-            return hashlib.sha256(handle.read()).hexdigest()
-    except OSError:
-        return None
 
 
 def last_tag(root: str, candidate: str) -> str:
@@ -1021,7 +1012,7 @@ def check(ctx: Context, candidate: Optional[str], since: Optional[str]) -> int:
         head = resolve_commit(root, "HEAD" if candidate is None else candidate)
         tag = last_tag(root, head) if since is None else since
         tag_sha = resolve_commit(root, tag)
-        if not is_ancestor(root, tag_sha, head):
+        if not ws.is_ancestor(root, tag_sha, head):
             raise RangeError("%s is not an ancestor of the candidate" % tag)
         data = sweep_of(ctx.workspace.container, base=tag_sha) or {}
         if data:
@@ -1207,7 +1198,7 @@ def fix_check_commit(
         commit = resolve_commit(root, ref)
         head = str(found.data["head_sha"])
         parent = first_parent(root, commit)
-        if not parent or commit == head or not is_ancestor(root, head, commit):
+        if not parent or commit == head or not ws.is_ancestor(root, head, commit):
             raise RangeError("%s does not come after the sweep's head %s" % (ref, head[:12]))
         tree = snapshot_mod.tree_of(root, commit)
         changed = changed_paths(root, commit)

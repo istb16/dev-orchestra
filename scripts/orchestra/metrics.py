@@ -459,8 +459,7 @@ def cache_holds(root: str, cached: Dict[str, Any], main: str) -> bool:
 
     ``report metrics`` never rechecks a cached finding; ``doctor`` does.
     """
-    code, _, _ = ws.git(["merge-base", "--is-ancestor", str(cached["merged_sha"]), main], root)
-    return code == 0
+    return ws.is_ancestor(root, str(cached["merged_sha"]), main)
 
 
 def write_cache(store: home_state.Store, task: str, merged: Dict[str, Any], ref: Optional[str]) -> bool:

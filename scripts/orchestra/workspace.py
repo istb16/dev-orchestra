@@ -127,6 +127,12 @@ def is_tree_id(value: Any) -> bool:
     return isinstance(value, str) and bool(HEX_ID.fullmatch(value))
 
 
+def is_ancestor(root: str, older: str, newer: str) -> bool:
+    """Whether commit ``older`` is ``newer`` or an ancestor of it; False when git resolves no such commit."""
+    code, _, _ = git(["merge-base", "--is-ancestor", older, newer], root)
+    return code == 0
+
+
 def is_number(value: Any, finite: bool = True) -> TypeGuard[Union[int, float]]:
     """Whether a recorded value is a number. ``True`` is an ``int``, and is not.
 

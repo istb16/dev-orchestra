@@ -165,8 +165,7 @@ def _is_ancestor(root: str, older: Any, newer: Any) -> bool:
     """Whether commit ``older`` is in ``newer``'s history; False when git cannot resolve one of them."""
     if not ws.is_tree_id(older) or not ws.is_tree_id(newer):
         return False
-    code, _, _ = ws.git(["merge-base", "--is-ancestor", older, newer], root)
-    return code == 0
+    return ws.is_ancestor(root, older, newer)
 
 
 def _base_of(project: project_store.Project, task_id: str, own: Any) -> Any:

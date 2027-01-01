@@ -71,12 +71,6 @@ def resolve_commit(root: str, ref: str) -> str:
     return lines[0]
 
 
-def is_ancestor(root: str, older: str, newer: str) -> bool:
-    """Whether commit ``older`` is ``newer`` or an ancestor of it; both are full ids."""
-    code, _, _ = ws.git(["merge-base", "--is-ancestor", older, newer], root)
-    return code == 0
-
-
 def resolve(root: str, argument: str) -> Tuple[str, str]:
     """``A..B`` as two commit ids, A an ancestor of B; :class:`RangeError` otherwise."""
     if argument.count("..") != 1 or "..." in argument:
@@ -86,7 +80,7 @@ def resolve(root: str, argument: str) -> Tuple[str, str]:
         if not side or side.startswith("-"):
             raise RangeError("%r is not a range: neither side is empty or starts with -" % argument)
     base, head = resolve_commit(root, left), resolve_commit(root, right)
-    if not is_ancestor(root, base, head):
+    if not ws.is_ancestor(root, base, head):
         raise RangeError("%s is not an ancestor of %s" % (left, right))
     return base, head
 
