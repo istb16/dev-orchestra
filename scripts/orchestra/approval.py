@@ -325,9 +325,7 @@ def current(
     elif not digest:
         name = "no-plan"
     elif approved is None:
-        # Informational only: the gate refuses this state like `pending`. It
-        # keeps a workflow finished before the gate existed from being told to
-        # ask at every later stage.
+        # Informational only: the gate refuses this state like `pending`.
         name = "implemented-unapproved" if implemented_since_plan(workspace, events) else "pending"
     elif review_owed:
         name, stale_reason = "stale", REVIEW_OWED
@@ -388,7 +386,7 @@ def record(
     record, which the later stages refuse and a second ``design approve``
     repairs -- never a record no pin vouches for.
 
-    The 6.0 fields: ``confirmed_by`` (:data:`CONFIRMED_BY`), ``note``
+    The entry holds ``confirmed_by`` (:data:`CONFIRMED_BY`), ``note``
     verbatim, ``session_id`` (the host session, "" outside one),
     ``gate_basis`` (:data:`GATE_BASIS`), ``last_revision_reviewed``:
     False for the one revision after the last permitted design round, or a

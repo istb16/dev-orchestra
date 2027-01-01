@@ -1198,7 +1198,7 @@ def _implement_run(
     cast: Mapping[str, Any],
     args: Mapping[str, Any],
 ) -> Optional[Refusal]:
-    """``implement``'s rows that read the workflow alone (the platform's are the handler's, 4d)."""
+    """``implement``'s rows that read the workflow alone (the platform's are the handler's)."""
     refusal = _approved_refusal(workspace, loaded, state, cast, "refusing to implement")
     if refusal:
         return refusal
@@ -1478,7 +1478,7 @@ def _fixable_refusal(state: Dict[str, Any], data: Dict[str, Any]) -> Optional[Re
 def _fix_run(
     workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], cast: Mapping[str, Any]
 ) -> Optional[Refusal]:
-    """``fix``'s rows that read the workflow alone (the platform's are the handler's, 4d)."""
+    """``fix``'s rows that read the workflow alone (the platform's are the handler's)."""
     data = code_report(workspace)
     refusal = cast_refusal(loaded, state, cast, "refusing to fix") or _fixable_refusal(state, data)
     if refusal:

@@ -1,4 +1,4 @@
-"""Where a workflow's review rounds stand: the final-pass rules 2.0's stages read.
+"""Where a workflow's review rounds stand: the final-pass rules the stages read.
 
 A round runs exactly the seats of ``cast.json``; what is decided here is where
 the one revision or fix stands that the round which reached the iteration
@@ -276,9 +276,9 @@ def _code_final_pass(
 def fixed_since_last_round(events: List[Dict[str, Any]]) -> bool:
     """Whether a fixer run answered after the last code round that reviewed something.
 
-    2.0's, beside the copied rules: what ``fix`` and ``accept`` ask to tell
-    an accepted finding still open from one already fixed. The same reading
-    of the run log as :func:`code_final_pass_from`'s ``fixed_since``.
+    What ``fix`` and ``accept`` ask to tell an accepted finding still open
+    from one already fixed. The same reading of the run log as
+    :func:`code_final_pass_from`'s ``fixed_since``.
     """
     return _ran_since_last_round(events, "review", "review_fixer")[0]
 
