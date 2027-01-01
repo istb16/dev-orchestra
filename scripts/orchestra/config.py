@@ -21,7 +21,7 @@ import copy
 import json
 import os
 import re
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 from . import atomic_file, config_trust, git_pointers, miniyaml
 from . import workspace as ws
@@ -942,6 +942,25 @@ def _timeout_at(loaded: LoadedConfig, key: List[str], fallback: int) -> RunTimeo
     return RunTimeout(value, "default")
 
 
+def _without_set_roles(
+    values: Dict[str, Any], layers: Sequence[Tuple[str, Dict[str, Any]]], defaults: Dict[str, Any]
+) -> Tuple[Set[str], List[str]]:
+    """Take each role a file sets out of the fitted ``values``: those roles, and a note for each one the
+    fit had changed. ``layers`` are the files, each with what a note calls it, the nearest first."""
+    dropped: Set[str] = set()
+    notes: List[str] = []
+    for role in map(role_key, SEATED_ROLES):
+        where = next((label for label, layer in layers if names_role(layer, role)), None)
+        fitted = get_path(values, role)
+        if where is None or fitted is None:
+            continue
+        dropped.add(role)
+        pop_path(values, role)
+        if fitted != get_path(defaults, role):
+            notes.append("%s is set by %s and was not fitted" % (role, where))
+    return dropped, notes
+
+
 def compose(
     global_layer: Dict[str, Any],
     project_layer: Dict[str, Any],
@@ -982,7 +1001,7 @@ def compose(
     if any(names_role(layer, writer) for layer in (project_layer, global_layer)):
         files = deep_merge(deep_merge(default_config(), global_layer), project_layer)
         implementer = get_path(files, writer + ".provider")
-    fit = presets.expand(name, installed, implementer) if name else presets.Fit({}, [], [])
+    fit = presets.expand(name, installed, implementer) if name else presets.Fit({}, [])
 
     values = copy.deepcopy(fit.values)
     listed = any(layer.get("reviewers") is not None for _label, layer in layers)
@@ -993,28 +1012,14 @@ def compose(
         # Either list, in either file, takes the fit's design panel out.
         pop_path(values, DESIGN_PANEL.reviewers)
     defaults = default_config()
-    unfitted: List[str] = []
-    for role in map(role_key, SEATED_ROLES):
-        where = next((label for label, layer in layers if names_role(layer, role)), None)
-        fitted = get_path(values, role)
-        if where is None or fitted is None:
-            continue
-        unfitted.append(role)
-        pop_path(values, role)
-        if fitted != get_path(defaults, role):
-            fit.notes.append("%s is set by %s and was not fitted" % (role, where))
-            fit.subjects.append("")
-    dropped = set(unfitted)
+    dropped, set_notes = _without_set_roles(values, layers, defaults)
     if listed:
         dropped.add("reviewers")
     if not follows_fit:
         # The fit's design panel went, and its notes with it.
         dropped.add(DESIGN_PANEL.reviewers)
-    kept = [
-        (note, subject)
-        for note, subject in zip(fit.notes, fit.subjects, strict=True)
-        if subject not in dropped
-    ]
+    noted = [(note, subject) for note, subject in fit.noted if subject not in dropped]
+    noted += [(note, "") for note in set_notes]
     # Without what only the global file may set: a project file can come with
     # the branch under review (``config_trust``).
     vetted = config_trust.without_ignored(project_layer)
@@ -1026,19 +1031,12 @@ def compose(
     data.pop("reviewers_extra", None)
     if reviewers is not data.get("reviewers"):
         data["reviewers"] = reviewers
-    kept += [(note, "reviewers_extra") for note in folded]
+    noted += [(note, "reviewers_extra") for note in folded]
     # The design panel, when a file or the fit sets one; built on the code panel just
     # composed, so a design panel that copies it copies the one in force.
     design_origins, design_folded = compose_design_panel(data, origins, global_layer, project_layer)
-    kept += [(note, DESIGN_PANEL.extras) for note in design_folded]
-    fit = presets.Fit(
-        values,
-        [note for note, _ in kept],
-        [subject for _, subject in kept],
-        tuple(origins),
-        tuple(design_origins),
-    )
-    return data, fit, name, source
+    noted += [(note, DESIGN_PANEL.extras) for note in design_folded]
+    return data, presets.Fit(values, noted, tuple(origins), tuple(design_origins)), name, source
 
 
 def compose_loaded(

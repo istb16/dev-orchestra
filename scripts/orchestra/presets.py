@@ -156,16 +156,19 @@ class Fit(NamedTuple):
     """An expansion: the values it sets, and what was refitted and why."""
 
     values: Dict[str, Any]
-    notes: List[str]
-    #: Parallel to ``notes``: the key each one is about (a role,
-    #: ``reviewers`` or ``review.design.reviewers``), so a caller can drop the
-    #: notes for what a file sets.
-    subjects: List[str]
+    #: Each note with the key it is about (a role, ``reviewers`` or
+    #: ``review.design.reviewers``), so a caller can drop the notes for what a
+    #: file sets.
+    noted: List[Tuple[str, str]]
     #: Parallel to the composed panel: where each reviewer was written.
     #: Filled by ``config.compose``; an expansion alone leaves it empty.
     origins: Tuple[config_mod.ReviewerOrigin, ...] = ()
     #: The same for the design panel, when the fit or a file sets one.
     design_origins: Tuple[config_mod.ReviewerOrigin, ...] = ()
+
+    @property
+    def notes(self) -> List[str]:
+        return [note for note, _ in self.noted]
 
 
 #: ``standard``'s design panel. Not read from ``default_config()``, which has
@@ -446,8 +449,7 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
     families = {**_OFFLINE_FAMILY, **{user: fits[user].family for user in fitted_users}}
     missing = ", ".join(provider for provider in SEAT_PROVIDERS if provider not in seat_pool)
     values: Dict[str, Any] = {}
-    notes: List[str] = []
-    subjects: List[str] = []
+    noted: List[Tuple[str, str]] = []
 
     for role in FITTED_ROLES:
         read_only = role in _READ_ONLY
@@ -470,8 +472,7 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
             note = "%s not found on PATH: %s went to %s (%s)" % (passed, role, role_provider, family)
             if read_only and role_provider == AGY:
                 note += _AGY_ROLE_OPT_OUT % role
-            notes.append(note)
-            subjects.append(role)
+            noted.append((note, role))
 
     code_panel, code_notes = _fit_panel(
         preset.seats,
@@ -483,8 +484,7 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
         "reviewer seat",
         "reviewers",
     )
-    notes.extend(code_notes)
-    subjects.extend(["reviewers"] * len(code_notes))
+    noted += [(note, "reviewers") for note in code_notes]
     values["reviewers"] = code_panel
 
     design: Dict[str, Any] = {}
@@ -501,8 +501,7 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
             "design reviewer seat",
             config_mod.DESIGN_PANEL.reviewers,
         )
-        notes.extend(design_notes)
-        subjects.extend([config_mod.DESIGN_PANEL.reviewers] * len(design_notes))
+        noted += [(note, config_mod.DESIGN_PANEL.reviewers) for note in design_notes]
         design["reviewers"] = design_panel
     review: Dict[str, Any] = {"max_findings": preset.max_findings}
     if design:
@@ -510,7 +509,7 @@ def expand(name: str, installed: Sequence[str], implementer: Optional[str] = Non
     if preset.whole_change_recheck is not None:
         review["whole_change_recheck"] = preset.whole_change_recheck
     values["review"] = review
-    return Fit(values, notes, subjects)
+    return Fit(values, noted)
 
 
 def _fit_panel(
