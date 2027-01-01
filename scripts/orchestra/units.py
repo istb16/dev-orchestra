@@ -26,7 +26,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set
 
 from . import approval as approval_mod
 from . import miniyaml
@@ -107,13 +107,10 @@ def _sections(plan_text: str) -> List["tuple[int, str, int, int]"]:
     return sections
 
 
-def _body(plan_text: str, level: int, title_matches: Callable[[str], bool]) -> Optional[List[str]]:
-    """The lines under the first heading of ``level`` whose title passes ``title_matches``."""
-    lines = plan_text.splitlines()
-    for found_level, title, start, end in _sections(plan_text):
-        if found_level == level and title_matches(title):
-            return lines[start + 1 : end]
-    return None
+def _body(plan_text: str, title: str) -> Optional[List[str]]:
+    """The lines under the first ``## <title>``, or None with none."""
+    span = heading_span(plan_text, 2, title)
+    return None if span is None else plan_text.splitlines()[span[0] + 1 : span[1]]
 
 
 def heading_span(plan_text: str, level: int, title: str) -> Optional["tuple[int, int]"]:
@@ -150,7 +147,7 @@ def parse(plan_text: str) -> List[Unit]:
     Raises ``UnitsError`` for a block that is not a list of units: each entry
     needs a slug ``name``, a known ``kind`` and a non-empty list of ``files``.
     """
-    body = _body(plan_text, 2, lambda title: title.strip() == _UNITS_HEADING)
+    body = _body(plan_text, _UNITS_HEADING)
     if body is None:
         return []
     block = _yaml_block(body)
@@ -198,7 +195,7 @@ def section(plan_text: str, name: str) -> str:
 
 def goal(plan_text: str) -> str:
     """The text under the plan's ``## Goal``; "" when there is none."""
-    body = _body(plan_text, 2, lambda title: title.strip() == _GOAL_HEADING) or []
+    body = _body(plan_text, _GOAL_HEADING) or []
     return "\n".join(body).strip()
 
 
@@ -236,7 +233,7 @@ def header(unit: Unit, plan_text: str, checks_skipped: bool, unit_tests: str = "
 
 def _files_body(plan_text: str) -> List[str]:
     """The lines under ``## Files to Modify``."""
-    return _body(plan_text, 2, lambda title: title.strip() == _FILES_HEADING) or []
+    return _body(plan_text, _FILES_HEADING) or []
 
 
 _TOKEN_RE = re.compile(r"`([^`\s]+)`")
