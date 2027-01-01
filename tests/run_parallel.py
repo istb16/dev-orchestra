@@ -151,7 +151,6 @@ PORTABLE_CLASSES: Tuple[str, ...] = (
     "test_release.Triage",
     "test_review.TestCoverageOfTheChangeBody",
     "test_review_decisions.ReviewRunWiringTest",
-    "test_review_instructions.SnapshotTest",
     "test_review_pinning.TestFanoutEntries",
     "test_review_pipeline2.TestCodeReviewerInstructions",
     "test_review_pipeline2.TestDesignFinalPassInStatus",

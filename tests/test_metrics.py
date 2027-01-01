@@ -1349,7 +1349,6 @@ class TestPerspectiveStats(CliCase):
         self.assertIn("Review effort, code and design together:", out)
         self.assertIn("rates withheld under 10 decided", out)
         self.assertIn("upper bound", out)
-        self.assertNotIn("biased", out)
         self.assertNotIn("either way", out)
         self.assertNotIn("understates", out)
         for line in out.splitlines():
@@ -1362,8 +1361,7 @@ class TestPerspectiveStats(CliCase):
         self.workflow.record_event("review", "ok", {"iteration": 2, "round_id": "gone", "reviewers": [run]})
         out = self.text()
         self.assertIn("1 of 2 recorded round(s) had a report to read.", out)
-        self.assertIn("biased", out)
-        self.assertIn("either way", out)
+        self.assertIn("is not known: every figure over the rest could be off either way", out)
         self.assertNotIn("understates", out)
 
 
