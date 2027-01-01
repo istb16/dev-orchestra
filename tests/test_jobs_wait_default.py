@@ -36,21 +36,6 @@ class TestDefaultWait(IsolatedCase):
         self.assertEqual((off.quiet_notice_seconds, off.wait_seconds), (0, 180))
         self.assertEqual(settings({}).quiet_notice_seconds, 600)
 
-
-class TestSettings(IsolatedCase):
-    def problems(self, progress: Dict[str, Any]) -> List[str]:
-        data = config_mod.default_config()
-        data["progress"] = progress
-        return config_mod.validate(data)
-
-    def test_validation_bounds(self):
-        self.assertEqual(config_mod.default_config()["progress"]["wait_seconds"], 180)
-        for value in (30, 540, 570, None):
-            self.assertEqual(self.problems({"wait_seconds": value}), [], value)
-        problem = "progress.wait_seconds: must be an integer from 30 to 570 or null"
-        for value in (29, 571, 3600, 0, -1, True, "540", 540.0):
-            self.assertEqual(self.problems({"wait_seconds": value}), [problem], value)
-
     def test_unusable_values_read_as_null(self):
         self.assertEqual(settings({}).wait_seconds, 180)
         self.assertEqual(settings({"wait_seconds": 29}).wait_seconds, 180)

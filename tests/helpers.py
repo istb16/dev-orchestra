@@ -15,7 +15,7 @@ import tempfile
 import textwrap
 import unittest
 from types import ModuleType
-from typing import Any, Dict, List, Optional, Sequence, Tuple, TypeVar
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, TypeVar
 from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -445,6 +445,15 @@ class IsolatedCase(unittest.TestCase):
             handle.write(content)
         return path
 
+    def dir_link(self, link: str, target: str) -> None:
+        """Link the directory ``target`` at ``link`` until the test ends; skip the test where that fails."""
+        try:
+            make_dir_link(link, target)
+        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
+            self.skipTest("cannot make a link here: %s" % exc)
+        # tearDown, which runs first, may already have removed it with the tree.
+        self.addCleanup(lambda: is_link(link) and remove_link(link))
+
     def write_user_provider(self, stem: str, source: str = USER_ADAPTER_SOURCE) -> str:
         """Write ``<config home>/providers/<stem>.py``; loading it is up to the test."""
         path = os.path.join(self.config_home, "providers", stem + ".py")
@@ -582,6 +591,35 @@ def mock_writing():
 
     with verified.probing():
         yield
+
+
+class ConfigTextCase(IsolatedCase):
+    """The configuration files, each written as the text below its ``version:`` line."""
+
+    def write_global(self, text: str) -> None:
+        from orchestra import config as config_mod
+
+        path = config_mod.global_config_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("version: 2\n" + text)
+
+    def write_project(self, text: str) -> None:
+        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
+
+
+@contextlib.contextmanager
+def journaled() -> Iterator[None]:
+    """The writes of a fixture that stands for a CLI command, journaled as the CLI's are."""
+    from orchestra import records
+    from orchestra import workspace as ws
+
+    previous = ws.write_hook()
+    records.install()
+    try:
+        yield
+    finally:
+        ws.set_write_hook(previous)
 
 
 #: The fake writer's adapter and CLI: ``fakewriter_cleared`` installs it.

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import unittest
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, ClassVar, Dict
 
 from helpers import TEST_WORKFLOW
-from test_fallback import OTHER, install_othermock, runs_of, script, script_left
+from test_fallback import OTHER, OtherMockCase, runs_of, script, script_left
 from test_fix_handoff import HandoffCase
 
 from orchestra import cast as cast_mod
@@ -15,14 +15,10 @@ from orchestra import jobs as jobs_mod
 from orchestra.pipeline import RUNS_PER_SEAT
 
 
-class FixDeadline(HandoffCase):
+class FixDeadline(OtherMockCase, HandoffCase):
     """The checker on ``othermock``, with ``mock``'s reviewers as its fallback."""
 
-    def configure(
-        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
-    ) -> None:
-        install_othermock(self)
-        super().configure(dict({"fix_checker": {"provider": OTHER}}, **(roles or {})), drop, **blocks)
+    ROLES: ClassVar[Dict[str, Any]] = {"fix_checker": {"provider": OTHER}}
 
     def setUp(self) -> None:
         super().setUp()

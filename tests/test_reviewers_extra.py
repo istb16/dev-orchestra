@@ -47,6 +47,16 @@ class ExtrasCase(IsolatedCase):
     def write_project(self, data):
         config_mod.write_config_file(self.project_file(), dict({"version": 2}, **data), "project")
 
+    def problems(self):
+        loaded = config_mod.load(self.project, validate_result=False)
+        return config_mod.validate(
+            loaded.data,
+            project_layer=loaded.project_layer,
+            global_layer=loaded.global_layer,
+            origins=loaded.reviewer_origins,
+            design_origins=loaded.design_reviewer_origins,
+        )
+
     def global_layer(self):
         return config_mod.read_config_file(config_mod.global_config_path())
 
@@ -173,16 +183,6 @@ class TestValidation(ExtrasCase):
         ("project extras", {"reviewers_extra": [mock("p1")]}),
         ("a project list", {"reviewers": [mock("own")]}),
     )
-
-    def problems(self):
-        loaded = config_mod.load(self.project, validate_result=False)
-        return config_mod.validate(
-            loaded.data,
-            project_layer=loaded.project_layer,
-            global_layer=loaded.global_layer,
-            origins=loaded.reviewer_origins,
-            design_origins=loaded.design_reviewer_origins,
-        )
 
     def test_an_invalid_global_extra_is_reported_once(self):
         for name, extras, expected in self.INVALID:

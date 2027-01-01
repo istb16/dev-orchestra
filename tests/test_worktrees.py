@@ -188,13 +188,6 @@ class TestRemoval(WorktreeCase):
         self.assertTrue(worktrees.remove(self.project, second, "b"))
         self.assertTrue(os.path.isdir(first["worktree"]))
 
-    def link(self, link: str, target: str) -> None:
-        try:
-            make_dir_link(link, target)
-        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
-            self.skipTest("cannot make a link here: %s" % exc)
-        self.addCleanup(lambda: is_link(link) and remove_link(link))
-
     def test_worktrees_remove_refuses_a_link_to_the_project_or_another_worktree(self):
         record = self.create()
         units_dir = os.path.dirname(record["worktree"])
@@ -202,7 +195,7 @@ class TestRemoval(WorktreeCase):
         for target in (self.project, record["worktree"]):
             with self.subTest(target=target):
                 link = os.path.join(units_dir, "%s-evil" % record["base_commit"][:8])
-                self.link(link, target)
+                self.dir_link(link, target)
                 evil = {"worktree": link, "base_commit": record["base_commit"], "links": []}
                 self.assertFalse(worktrees.remove(self.project, evil, "evil"))
                 remove_link(link)
@@ -215,7 +208,7 @@ class TestRemoval(WorktreeCase):
         target = os.path.join(self.tmp, "victim-target")
         ws.write_text(os.path.join(target, "keep.txt"), "kept\n")
         victim = os.path.join(self.tmp, "victim")
-        self.link(victim, target)
+        self.dir_link(victim, target)
         # From the worktree, ../.. is the temporary directory the victim is in.
         escape = os.path.join("..", "..", "victim")
         gone = os.path.join(os.path.dirname(record["worktree"]), "gone")

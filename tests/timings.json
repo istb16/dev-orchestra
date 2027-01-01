@@ -349,7 +349,6 @@
   "test_jobs.TestWriteBackUnderTheLock": 0.22,
   "test_jobs_wait_default.TestDefaultWait": 0.02,
   "test_jobs_wait_default.TestJobDeadline": 2.96,
-  "test_jobs_wait_default.TestSettings": 0.01,
   "test_jobs_wait_default.TestUntil": 0.08,
   "test_ledger.TestAttemptBudgets": 0.39,
   "test_ledger.TestInFlightHeartbeat": 0.19,

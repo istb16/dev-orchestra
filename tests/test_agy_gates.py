@@ -7,10 +7,9 @@ a read-only seat, nor enable its bypass or raw arguments on a write role.
 
 from __future__ import annotations
 
-import os
 import unittest
 
-from helpers import IsolatedCase
+from helpers import ConfigTextCase
 
 from orchestra import config as config_mod
 from orchestra import config_policy as policy_mod
@@ -25,19 +24,10 @@ DESIGN_SEAT_OPT_OUT = (
 )
 
 
-class _GateCase(IsolatedCase):
+class _GateCase(ConfigTextCase):
     def setUp(self):
         super().setUp()
         self.fake_clis(agy=True)
-
-    def write_global(self, text):
-        path = config_mod.global_config_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 2\n" + text)
-
-    def write_project(self, text):
-        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
 
 
 AGY_ROLE = "    provider: agy\n    model:\n      family: default\n"
