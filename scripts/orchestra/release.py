@@ -98,10 +98,6 @@ def _workspace(ctx: Context, chunk: Mapping[str, Any]) -> ws.Workspace:
     return ws.Workspace(ctx.workspace.root, ctx.workspace.container, name)
 
 
-def _report(workspace: ws.Workspace) -> Dict[str, Any]:
-    return ws.read_object(workspace.consolidated_json_path) or {}
-
-
 def finding_class(finding: Mapping[str, Any], reported_apart: bool = False) -> str:
     """The class of a finding for ``real_bugs`` (design 7.4): the first that matches.
 
@@ -181,7 +177,7 @@ def refresh(ctx: Context, data: Dict[str, Any]) -> Dict[str, Any]:
     counted, cost = 0, 0.0
     for chunk in _dicts(data.get("chunks")):
         workspace = _workspace(ctx, chunk)
-        report = _report(workspace)
+        report = stage_gate.code_report(workspace)
         chunk["coverage"] = _coverage_word(report)
         cost += _cost(ctx, workspace)
         apart = [(f, True) for f in _dicts(report.get("pre_existing"))]
@@ -532,43 +528,43 @@ def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) ->
             [_binding(chunk, release, head) for chunk in ids],
         )
         for chunk_id, done in zip(ids, runs, strict=False):
-            data["chunks"].append(
-                {
-                    "id": chunk_id,
-                    "module": done.chunk.module,
-                    "workflow": done.ctx.workspace.workflow,
-                    "kind": SWEEP,
-                    "files": len(done.chunk.paths),
-                    "chars": done.chunk.chars,
-                    "coverage": None,
-                    "perspectives": vendors,
-                }
-            )
+            entry = _chunk_entry(chunk_id, done, done.chunk.module, SWEEP, vendors)
+            data["chunks"].append({**entry, "files": len(done.chunk.paths), "chars": done.chunk.chars})
         code = range_review.exit_of(runs)
         if code in (EXIT_OK, EXIT_FAILED):
             crossed_run, cut = _cross(ctx, data, runs, ids, names[-1], crossed, inert.path)
             conclude(crossed_run.ctx, crossed_run.exit)
-            meta = crossed_run.ctx.workspace.read_snapshot_meta()
-            data["chunks"].append(
-                {
-                    "id": CROSS,
-                    "module": CROSS_MODULE,
-                    "workflow": names[-1],
-                    "kind": SWEEP_CROSS,
-                    "coverage": None,
-                    "snapshot_sha256": meta.get("sha256"),
-                    "perspectives": crossing,
-                    "cut": cut,
-                }
-            )
+            entry = _chunk_entry(CROSS, crossed_run, CROSS_MODULE, SWEEP_CROSS, crossing)
+            frozen = crossed_run.ctx.workspace.read_snapshot_meta().get("sha256")
+            data["chunks"].append({**entry, "snapshot_sha256": frozen, "cut": cut})
             code = range_review.exit_of([*runs, crossed_run])
     if code == stage_gate.EXIT_SCOPE_STOP:
         return code  # no git after a scope stop, and the mirrors ask it for the blame hints
     data["withheld"] = _withheld([done.ctx.workspace.read_snapshot_meta() for done in runs])
-    data = refresh(ctx, data)
+    _say_sweep(ctx, refresh(ctx, data))
+    return code
+
+
+def _chunk_entry(
+    chunk_id: str, done: range_review.ChunkRun, module: str, kind: str, perspectives: Mapping[str, Any]
+) -> Dict[str, Any]:
+    """What ``sweep.json`` lists of one workflow of the sweep; its coverage is filled by :func:`refresh`."""
+    return {
+        "id": chunk_id,
+        "module": module,
+        "workflow": done.ctx.workspace.workflow,
+        "kind": kind,
+        "coverage": None,
+        "perspectives": perspectives,
+    }
+
+
+def _say_sweep(ctx: Context, data: Dict[str, Any]) -> None:
+    """Print the finished sweep ``data``, as JSON or as text."""
     if ctx.as_json:
         emit_json(data)
-        return code
+        return
+    release = str(data["release"])
     out("release sweep %s: %d finding(s), $%.2f" % (release, len(data["findings"]), data["cost_usd"]))
     for chunk in data["chunks"]:
         module = plain(chunk["module"])
@@ -581,7 +577,6 @@ def _sweep(ctx: Context, since: str, name: Optional[str], conclude: Conclude) ->
         out(line)
     out("%s" % ctx.workspace.relative(sweep_path(ctx.workspace.container, release)))
     out("next: triage <ID> --workflow <workflow> for each finding, then release check")
-    return code
 
 
 def _cross(
@@ -716,7 +711,7 @@ class Judge:
                 problem = "sweep.json lists it, or the id %s, more than once" % plain(chunk_id)
             else:
                 problem = self._problem(chunk_id, workspace)
-            self.members.append(Member(chunk_id, workspace, _report(workspace), meta, problem))
+            self.members.append(Member(chunk_id, workspace, stage_gate.code_report(workspace), meta, problem))
         self.findings: Dict[str, Dict[str, Any]] = {}
         for member in self.members:
             if member.trusted:
@@ -1181,7 +1176,7 @@ def _find(ctx: Context, keys: Sequence[str], since: Optional[str]) -> _Found:
         interventions.observe_pending(chunk_ctx)
     except (workflow_mod.WorkflowError, cast_mod.CastError, records.RecordsError) as exc:
         raise RangeError(str(exc)) from None
-    reported = _dicts(_report(chunk_ctx.workspace).get("findings"))
+    reported = _dicts(stage_gate.code_report(chunk_ctx.workspace).get("findings"))
     known = {finding_key(chunk_id, f.get("id")): f for f in reported}
     unknown = [key for key in keys if key not in known]
     if unknown:
