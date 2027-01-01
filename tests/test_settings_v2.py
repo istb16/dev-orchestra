@@ -12,7 +12,7 @@ from test_cast import FakeProbe
 from test_casting import CastingCase
 
 from orchestra import cast as cast_mod
-from orchestra import casting, config_keys, config_policy, config_v2, ledger, presets
+from orchestra import casting, config_policy, config_v2, ledger, presets
 from orchestra import config as config_mod
 from orchestra import workspace as ws
 
@@ -267,24 +267,10 @@ class TestLoading(LoadCase):
         self.assertEqual(self.warnings(SHORT), [])
         self.assertEqual(config_policy.project_ignored_warnings(self.load(SHORT)), [])
 
-    def test_a_files_own_roles_still_need_version_2(self):
-        roles = "roles:\n  architect:\n    provider: claude\n"
-        for global_, project, name in (
-            ("version: 1\n" + roles, "", "global"),
-            (SHORT, "version: 1\n" + roles, "project"),
-            (SHORT, roles, "project"),
-        ):
-            with self.subTest(file=name, project=project):
-                with self.assertRaises(config_mod.ConfigError) as caught:
-                    self.load(global_, project)
-                self.assertIn("roles: needs version: 2 in the %s file" % name, str(caught.exception))
-
     def test_the_defaults_validate(self):
-        for version in (1, 2):
-            data = {**config_mod.default_config(), "version": version}
-            with self.subTest(version=version):
-                self.assertEqual(config_mod.validate(data), [])
-                self.assertEqual(config_mod.validate(data, project_layer={}, global_layer={}), [])
+        data = config_mod.default_config()
+        self.assertEqual(config_mod.validate(data), [])
+        self.assertEqual(config_mod.validate(data, project_layer={}, global_layer={}), [])
         self.assertEqual(self.problems(), [])
 
     def test_zero_rounds_are_refused(self):
@@ -320,7 +306,10 @@ class TestUnknownKeys(LoadCase):
         ({"optimization": {"level": "quality"}}, "optimization.level"),
         ({"progress": {"updates": False}}, "progress.updates"),
         ({"design": {"require_approval": None}}, "design.require_approval"),
-        ({"implementer": {"provider": "claude", "model_tiers": {}}}, "implementer.model_tiers"),
+        ({"architect": {"provider": "claude"}}, "architect"),
+        ({"implementer": None}, "implementer"),
+        ({"review_fixer": {"provider": "claude"}}, "review_fixer"),
+        ({"roles": {"implementer": {"model_tiers": {}}}}, "roles.implementer.model_tiers"),
         ({"roles": {"judge_risk": {"provider": "claude"}}}, "roles.judge_risk"),
         ({"roles": {"architect": {"provider": "claude", "effort": "low"}}}, "roles.architect.effort"),
         ({"run": {"timeout_seconds": {"orchestrator": 60}}}, "run.timeout_seconds.orchestrator"),
@@ -404,93 +393,13 @@ class TestMerging(LoadCase):
         return seat
 
     def test_project_effort_null_clears(self):
-        block = "architect:\n  provider: claude\n  model:\n    family: opus\n    effort: high\n"
-        cleared = "architect:\n  model:\n    effort: null\n"
-
-        def under_roles(text: str) -> str:
-            return "roles:\n" + "".join("  %s\n" % line for line in text.splitlines())
-
-        for name, global_, project, left in (
-            # The block has the default's version below it; an entry of ``roles:`` has nothing.
-            ("block", block, cleared, {"family": "opus", "version": "latest"}),
-            ("roles", under_roles(block), under_roles(cleared), {"family": "opus"}),
-        ):
-            with self.subTest(spelling=name):
-                self.assertEqual((self.architect(global_, "").model or {}).get("effort"), "high")
-                self.assertEqual(self.architect(global_, project).model, left)
-
-    def test_both_spellings_in_one_file_is_an_error(self):
-        for block, role in (
-            ("architect", "architect"),
-            ("implementer", "implementer"),
-            ("review_fixer", "fixer"),
-        ):
-            both = "version: 2\n%s:\n  provider: claude\nroles:\n  %s:\n    provider: claude\n" % (
-                block,
-                role,
-            )
-            for name, layers in (("global", (both, "")), ("project", (SHORT, both))):
-                with self.subTest(role=role, file=name):
-                    [problem] = self.problems(*layers)
-                    self.assertTrue(
-                        problem.startswith("%s and roles.%s in the %s file (" % (block, role, name)), problem
-                    )
-        # The questioner follows the ``architect`` block, but has only the one name.
-        own = "version: 2\narchitect:\n  provider: claude\nroles:\n  questioner:\n    provider: claude\n"
-        self.assertEqual(self.problems(own), [])
-
-    def test_the_projects_spelling_wins(self):
-        model = "%sprovider: %s\n%smodel:\n%s  family: %s\n"
-
-        def block(name: str, provider: str, family: str) -> str:
-            return name + ":\n" + model % ("  ", provider, "  ", "  ", family)
-
-        def entry(name: str, provider: str, family: str) -> str:
-            return "roles:\n  " + name + ":\n" + model % ("    ", provider, "    ", "    ", family)
-
-        for old, role in (
-            ("architect", "architect"),
-            ("implementer", "implementer"),
-            ("review_fixer", "fixer"),
-        ):
-            for name, global_, project, source in (
-                ("block", entry(role, "claude", "opus"), block(old, "codex", "sol"), old),
-                ("roles", block(old, "claude", "opus"), entry(role, "codex", "sol"), "roles." + role),
-            ):
-                with self.subTest(role=role, project=name):
-                    loaded = self.load("version: 2\n" + global_, "version: 2\n" + project)
-                    self.assertEqual(config_mod.validate_loaded(loaded), [])
-                    (seat,) = config_v2.seats(loaded).of(role)
-                    found = (seat.provider, (seat.model or {}).get("family"), seat.source, seat.layer)
-                    self.assertEqual(found, ("codex", "sol", source, "project"))
-
-    def test_a_block_that_seats_nobody_displaces_nothing(self):
-        entry = {"provider": "codex", "model": {"family": "sol"}}
-        nobody: Tuple[Any, ...] = (
-            None,
-            {},
-            {"provider": None},
-            {"model": None},
-            {"provider": None, "model": {"family": None, "version": None}, "options": {}},
+        block = (
+            "roles:\n  architect:\n    provider: claude\n    model:\n      family: opus\n      effort: high\n"
         )
-        for old, role in config_keys.ROLE_SPELLINGS:
-            named = {"version": 2, "roles": {role: entry}}
-            for block in nobody:
-                with self.subTest(role=role, block=block):
-                    loaded = self.load(json.dumps(named), json.dumps({"version": 2, old: block}))
-                    self.assertEqual(config_mod.validate_loaded(loaded), [])
-                    (seat,) = config_v2.seats(loaded).of(role)
-                    found = (seat.provider, (seat.model or {}).get("family"), seat.source, seat.layer)
-                    self.assertEqual(found, ("codex", "sol", "roles." + role, "global"))
-                    self.assertEqual(self.problems(json.dumps({**named, old: block})), [], "in one file")
-            # A null effort undoes a value, so this block does name the role.
-            cleared = {"model": {"effort": None}}
-            with self.subTest(role=role, block=cleared):
-                loaded = self.load(json.dumps(named), json.dumps({"version": 2, old: cleared}))
-                (seat,) = config_v2.seats(loaded).of(role)
-                self.assertNotEqual((seat.model or {}).get("family"), "sol")
-                [problem] = self.problems(json.dumps({**named, old: cleared}))
-                self.assertIn("name the same role", problem)
+        cleared = "roles:\n  architect:\n    model:\n      effort: null\n"
+
+        self.assertEqual((self.architect(block, "").model or {}).get("effort"), "high")
+        self.assertEqual(self.architect(block, cleared).model, {"family": "opus", "version": "latest"})
 
     #: Blocks of nothing but nulls, which name nobody.
     NULLS: ClassVar[Tuple[Any, ...]] = (
@@ -501,10 +410,10 @@ class TestMerging(LoadCase):
         {"provider": None, "model": {"family": None, "version": None}},
     )
 
-    def test_an_entry_that_seats_nobody_leaves_the_old_block(self):
+    def test_an_entry_that_seats_nobody_changes_nothing(self):
         entry = {"provider": "codex", "model": {"family": "sol"}}
-        for old, role in config_keys.ROLE_SPELLINGS:
-            global_ = json.dumps({"version": 2, old: entry})
+        for role in config_mod.SEATED_ROLES:
+            global_ = json.dumps({"version": 2, "roles": {role: entry}})
             for nobody in self.NULLS:
                 with self.subTest(role=role, entry=nobody):
                     loaded = self.load(global_, json.dumps({"version": 2, "roles": {role: nobody}}))
@@ -512,36 +421,31 @@ class TestMerging(LoadCase):
                     (seat,) = config_v2.seats(loaded).of(role)
                     found = (seat.provider, (seat.model or {}).get("family"), seat.layer)
                     self.assertEqual(found, ("codex", "sol", "global"))
-            with self.subTest("a null effort stays", role=role):
-                cleared = {"model": {"effort": None}}
-                loaded = self.load(global_, json.dumps({"version": 2, "roles": {role: cleared}}))
-                self.assertEqual(loaded.project_layer["roles"], {role: cleared})
-        with self.subTest("a role with no block of its own"):
+        with self.subTest("a role the defaults do not seat"):
             self.assertEqual(self.problems('{"version": 2, "roles": {"questioner": {"provider": null}}}'), [])
         with self.subTest("an unknown role is still refused"):
             [problem] = self.problems('{"version": 2, "roles": {"archtect": {"provider": null}}}')
             self.assertIn("unknown role 'archtect'", problem)
 
-    def test_a_block_that_seats_nobody_keeps_the_fit(self):
+    def test_an_entry_that_seats_nobody_keeps_the_fit(self):
         self.fake_clis(codex=True)
         fitted = self.load("version: 2\n")
-        for role in config_mod.KNOWN_ROLES:
-            self.assertEqual(fitted.data[role]["provider"], "codex")
+        for role in config_mod.SEATED_ROLES:
+            self.assertEqual(fitted.role(role)["provider"], "codex")
             for nobody in self.NULLS:
-                text = json.dumps({"version": 2, role: nobody})
+                text = json.dumps({"version": 2, "roles": {role: nobody}})
                 for file, layers in (("global", (text, "")), ("project", ("version: 2\n", text))):
-                    with self.subTest(role=role, block=nobody, file=file):
+                    with self.subTest(role=role, entry=nobody, file=file):
                         loaded = self.load(*layers)
                         self.assertEqual(loaded.data, fitted.data)
                         self.assertEqual(loaded.preset_notes, fitted.preset_notes)
 
-    def test_the_projects_spelling_meets_the_rules_for_a_project_file(self):
-        """It is refused, not passed over for the global entry it displaced."""
+    def test_a_projects_options_are_refused_over_a_global_entry(self):
         named = "version: 2\nroles:\n  implementer:\n    provider: codex\n"
-        loose = "version: 2\nimplementer:\n  provider: codex\n  options:\n    args: [--x]\n"
+        loose = "version: 2\nroles:\n  implementer:\n    provider: codex\n    options:\n      args: [--x]\n"
         view = config_v2.seats(self.load(named, loose))
-        self.assertEqual([seat.source for seat in view.of("implementer")], ["implementer"])
-        self.assertIn(("implementer", "implementer"), view.refused)
+        self.assertEqual([seat.source for seat in view.of("implementer")], ["roles.implementer"])
+        self.assertIn(("implementer", "roles.implementer"), view.refused)
         self.assertTrue(any("is set in the project config" in line for line in view.problems), view.problems)
 
 

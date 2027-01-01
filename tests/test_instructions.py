@@ -31,10 +31,10 @@ class _Case(IsolatedCase):
         path = config_mod.global_config_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 1\n" + text)
+            handle.write("version: 2\n" + text)
 
     def write_project(self, text):
-        self.write(".dev-orchestra.yaml", "version: 1\n" + text)
+        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
 
     def loaded(self):
         return config_mod.load(self.project, validate_result=False)
@@ -478,7 +478,7 @@ class PolicyTest(_Case):
         for role in instructions.ROLES:
             with self.subTest(role=role):
                 what = instructions._notice_what(role)
-                self.assertEqual("write access" in what, role in config_mod.WRITE_ROLES)
+                self.assertEqual("write access" in what, role in config_mod.WRITE_RUN_ROLES)
 
     def test_design_panel_seat_noticed(self):
         self.write_project(

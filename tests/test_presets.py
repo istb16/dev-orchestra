@@ -143,7 +143,7 @@ for _name in ("standard", "fast"):
 MATRIX_ENVIRONMENTS = {**ENVIRONMENTS, "agy": ["agy"]}
 
 #: Claude family per role as the preset is written, in the order of
-#: ``presets.FITTED_ROLES``: fix checker, architect, implementer, review_fixer.
+#: ``presets.FITTED_ROLES``: fix checker, architect, implementer, fixer.
 ROLE_FAMILIES = {
     "quality": ("opus", "opus", "opus", "opus"),
     "standard": ("sonnet", "opus", "opus", "opus"),
@@ -197,9 +197,9 @@ class TestExpansion(unittest.TestCase):
                         provider = "codex" if env == "codex" else "claude"
                         model = {"family": family, "version": "latest"}
                         if provider == "codex":
-                            effort = EFFORTS[name][role == config_mod.FIX_CHECKER_KEY]
+                            effort = EFFORTS[name][role == config_mod.role_key("fix_checker")]
                             model = {"family": SOL, "version": "latest", "effort": effort}
-                        elif name == "quality" and role != config_mod.FIX_CHECKER_KEY:
+                        elif name == "quality" and role != config_mod.role_key("fix_checker"):
                             model["effort"] = "high"
                         self.assertEqual(
                             config_mod.get_path(values, role), {"provider": provider, "model": model}
@@ -469,15 +469,15 @@ class TestUserAdaptersInPresets(IsolatedCase):
         for preset in presets.NAMES:
             with self.subTest(preset=preset):
                 fit = presets.expand(preset, [name])
-                for role in ("implementer", "review_fixer"):
-                    self.assertEqual(fit.values[role]["provider"], name)
-                    self.assertEqual(fit.values[role]["model"]["family"], family)
+                for role in ("roles.implementer", "roles.fixer"):
+                    seat = config_mod.get_path(fit.values, role)
+                    self.assertEqual((seat["provider"], seat["model"]["family"]), (name, family))
                     self.assertIn(
                         "claude, codex, agy not found on PATH: %s went to %s (%s)" % (role, name, family),
                         fit.notes,
                     )
                 as_written = presets.expand(preset, [])
-                for role in (config_mod.FIX_CHECKER_KEY, "architect"):
+                for role in ("roles.fix_checker", "roles.architect"):
                     self.assertEqual(
                         config_mod.get_path(fit.values, role), config_mod.get_path(as_written.values, role)
                     )
@@ -502,7 +502,9 @@ class TestUserAdaptersInPresets(IsolatedCase):
                 for role in presets.FITTED_ROLES:
                     self.assertEqual(config_mod.get_path(fit.values, role), expected)
                 self.assertEqual({seat[1] for seat in panel(fit)}, {"mycli"})
-                self.assertIn("claude, codex not found on PATH: architect went to mycli (default)", fit.notes)
+                self.assertIn(
+                    "claude, codex not found on PATH: roles.architect went to mycli (default)", fit.notes
+                )
                 self.assertIn(
                     "claude, codex not found on PATH: reviewer seat 1 (general) went to mycli as "
                     "mycli-general (default)",
@@ -523,7 +525,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
     def test_verified_is_as_good_as_partial(self):
         self.adapter(enforcement="verified")
         fit = presets.expand("quality", presets.installed_providers())
-        self.assertEqual(fit.values["architect"]["provider"], "mycli")
+        self.assertEqual(fit.values["roles"]["architect"]["provider"], "mycli")
         self.assertEqual({seat[1] for seat in panel(fit)}, {"mycli"})
 
     def test_a_status_below_the_bar_takes_the_write_roles_only(self):
@@ -577,7 +579,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
         self.adapter(attributes)
         self.assertTrue(presets.user_fit(get_provider("mycli")).seats)
         fit = presets.expand("quality", presets.installed_providers())
-        self.assertEqual(fit.values["architect"]["provider"], "mycli")
+        self.assertEqual(fit.values["roles"]["architect"]["provider"], "mycli")
         _, lines = self.fit_line()
         self.assertIn("(read-only is verified)", lines[0])
 
@@ -628,7 +630,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
         self.adapter('preset_family = " default "\n', "partial")
         self.assertEqual(presets.user_fit(get_provider("mycli")).family, "default")
         fit = presets.expand("standard", presets.installed_providers())
-        self.assertEqual(fit.values["architect"]["model"]["family"], "default")
+        self.assertEqual(fit.values["roles"]["architect"]["model"]["family"], "default")
 
     def test_a_name_that_is_not_registered_is_not_fitted(self):
         for preset in presets.NAMES:
@@ -645,7 +647,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
                 in_order = presets.expand(preset, ["alpha", "beta"])
                 self.assertEqual(presets.expand(preset, ["beta", "alpha"]), in_order)
         fit = presets.expand("standard", ["beta", "alpha"])
-        self.assertEqual(fit.values["architect"]["provider"], "alpha")
+        self.assertEqual(fit.values["roles"]["architect"]["provider"], "alpha")
         self.assertEqual([seat[1] for seat in panel(fit)], ["alpha", "beta", "alpha"])
 
     def test_an_eligible_adapter_takes_every_full_seat_and_no_cheap_one(self):
@@ -692,7 +694,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
     def test_a_project_implementer_rotates_the_panel_between_eligible_adapters(self):
         """The one influence a project file has, as between Claude and Codex."""
         self.adapters(("alpha", OPTED_IN, "partial"), ("beta", OPTED_IN, "partial"))
-        project = {"implementer": {"provider": "beta"}}
+        project = {"roles": {"implementer": {"provider": "beta"}}}
         first = {"standard": "beta", "fast": "alpha"}
         for preset, expected in first.items():
             with self.subTest(preset=preset):
@@ -703,13 +705,13 @@ class TestUserAdaptersInPresets(IsolatedCase):
     def test_a_seat_a_file_sets_keeps_no_note_naming_the_adapter(self):
         self.adapter(enforcement="partial")
         installed = presets.installed_providers()
-        notes = config_mod.compose({"architect": {"provider": "mock"}}, {}, installed)[1].notes
+        notes = config_mod.compose({"roles": {"architect": {"provider": "mock"}}}, {}, installed)[1].notes
         self.assertFalse([note for note in notes if "architect went to mycli" in note], notes)
         self.assertIn("claude, codex not found on PATH: roles.fix_checker went to mycli (default)", notes)
         reviewers = [{"id": "m1", "provider": "mock", "role": "general"}]
         notes = config_mod.compose({"reviewers": reviewers}, {}, installed)[1].notes
         self.assertFalse([note for note in notes if "reviewer seat" in note], notes)
-        self.assertIn("claude, codex not found on PATH: architect went to mycli (default)", notes)
+        self.assertIn("claude, codex not found on PATH: roles.architect went to mycli (default)", notes)
 
     def test_with_claude_installed_the_adapter_takes_nothing(self):
         self.adapter(enforcement="partial")
@@ -744,10 +746,10 @@ class TestUserAdaptersInPresets(IsolatedCase):
         for preset in presets.NAMES:
             with self.subTest(preset=preset):
                 fit = presets.expand(preset, ["agy", "mycli"])
-                self.assertEqual(fit.values["implementer"]["provider"], "agy")
-                self.assertEqual(fit.values["review_fixer"]["provider"], "agy")
+                self.assertEqual(fit.values["roles"]["implementer"]["provider"], "agy")
+                self.assertEqual(fit.values["roles"]["fixer"]["provider"], "agy")
                 self.assertEqual(fit.values["roles"]["fix_checker"]["provider"], "mycli")
-                self.assertEqual(fit.values["architect"]["provider"], "mycli")
+                self.assertEqual(fit.values["roles"]["architect"]["provider"], "mycli")
                 self.assertEqual({seat[1] for seat in panel(fit)}, {"mycli"})
 
     def test_write_only_adapter_and_agy_leave_everything_to_agy(self):
@@ -780,8 +782,8 @@ class TestUserAdaptersInPresets(IsolatedCase):
         self.fake_clis(claude=True)
         installed = presets.installed_providers()
         self.assertEqual(installed, ["claude"])
-        data = config_mod.compose({}, {"implementer": {"provider": "mycli"}}, installed)[0]
-        for role in (config_mod.FIX_CHECKER_KEY, "architect"):
+        data = config_mod.compose({}, {"roles": {"implementer": {"provider": "mycli"}}}, installed)[0]
+        for role in ("roles.fix_checker", "roles.architect"):
             self.assertEqual(config_mod.get_path(data, role)["provider"], "claude")
         self.assertEqual({r["provider"] for r in data["reviewers"]}, {"claude"})
 
@@ -918,7 +920,7 @@ class TestTheImplementersVendor(unittest.TestCase):
     def test_the_panel_is_dealt_around_the_implementer_a_file_set(self):
         layer = {
             "preset": "fast",
-            "implementer": {"provider": "codex", "model": {"family": SOL, "version": "latest"}},
+            "roles": {"implementer": {"provider": "codex", "model": {"family": SOL, "version": "latest"}}},
         }
         reviewers = config_mod.compose(layer, {}, BOTH)[0]["reviewers"]
         dealt = [(r["provider"], r["role"]) for r in reviewers]
@@ -926,7 +928,8 @@ class TestTheImplementersVendor(unittest.TestCase):
         self.assertEqual(dealt, [("claude", "general"), ("codex", "security"), ("codex", "test")])
 
     def test_the_cheap_seats_stay_on_claude_when_the_full_ones_rotate(self):
-        implementer = {"implementer": {"provider": "codex", "model": {"family": SOL, "version": "latest"}}}
+        seat = {"provider": "codex", "model": {"family": SOL, "version": "latest"}}
+        implementer = {"roles": {"implementer": seat}}
         expected = {
             "standard": [
                 ("codex-general", "codex", SOL, "general"),

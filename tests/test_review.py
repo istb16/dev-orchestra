@@ -571,7 +571,7 @@ class TestSnapshot(IsolatedCase):
 
     def test_orchestrator_config_is_not_part_of_the_snapshot(self):
         # The setup wizard writes this file; it is not the change under review.
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.write("app.py", "def add(a, b):\n    return a * b\n")
         meta = review_mod.create_snapshot(self.workspace)
         self.assertNotIn(".dev-orchestra.yaml", meta["untracked_included"])

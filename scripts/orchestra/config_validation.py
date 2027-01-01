@@ -12,16 +12,16 @@ from . import roles as roles_mod
 from . import workspace as ws
 from .clocks import MAX_SECONDS
 from .config_common import (
-    ACCEPTED_VERSIONS,
     ASK_QUESTIONS_STRINGS,
+    CONFIG_VERSION,
     GATE_LEVELS,
     INSTRUCTION_ROLES,
-    KNOWN_ROLES,
     MAX_PARALLEL_UNITS,
     PROGRESS_WAIT_MAX,
     PROGRESS_WAIT_MIN,
     ROLES_KEY,
-    ROLES_VERSION,
+    RUN_ROLES,
+    SEATED_ROLES,
     UNIT_TESTS_MODES,
     default_config,
     is_usd,
@@ -29,10 +29,11 @@ from .config_common import (
     normalise_language_tag,
     progress_seconds,
     repository_key,
+    role_key,
     test_command_problem,
     whole_seconds,
 )
-from .config_keys import ROLE_SPELLINGS, get_path, names_role
+from .config_keys import get_path
 from .config_paths import user_providers_hint
 from .config_reviewers import CODE_PANEL, DESIGN_PANEL, PanelKeys, ReviewerOrigin
 from .review_common import SEVERITIES
@@ -214,7 +215,7 @@ def validate(
     ``design_origins`` is the same for ``review.design.reviewers``, whose
     design extras are checked per file too. ``layer_paths`` names each
     file (``global``, ``project``) in a problem of the file itself: its
-    version, a key nothing reads and a role it names twice.
+    version, or a key nothing reads.
 
     With neither layer, ``data`` is taken for one file and its own version
     and keys are checked; with either, the merged ones are not: they are no
@@ -231,9 +232,7 @@ def validate(
     for name, layer in (("global", global_layer), ("project", project_layer)):
         label = file_label(name, (layer_paths or {}).get(name))
         problems.extend(_unknown_key_problems(layer or {}, label))
-        problems.extend(_validate_spellings(layer or {}, label))
     problems.extend(_validate_roles(data, providers))
-    problems.extend(_validate_v2_roles(data, providers))
     problems.extend(_validate_reviewers(data, providers, origins, global_layer, project_layer))
     problems.extend(_validate_design_panel(data, providers, design_origins, global_layer, project_layer))
     for key, check in (
@@ -318,7 +317,6 @@ def _key_schema() -> Dict[str, Any]:
         "instructions": None,
     }
     schema = shape(default_config())
-    schema.update(dict.fromkeys(KNOWN_ROLES, role))
     schema.update({"preset": None, "reviewers": [reviewer], "reviewers_extra": [reviewer]})
     schema["budgets"].update(dict.fromkeys(_UNLISTED_BUDGETS))
     schema["tests"]["repositories"] = _ByUser({"commands": None, "guard": None})
@@ -329,7 +327,7 @@ def _key_schema() -> Dict[str, Any]:
     # T4: the fallback allowlist and preflight, global-only as ``fix`` is (``config_trust``).
     schema["providers"] = {"fallback_allow": None, "preflight": None}
     # A never-launched role is not one of them, and is refused with its own reason.
-    schema[ROLES_KEY] = {name: {"provider": None, "model": model} for name in roles_mod.LAUNCHED}
+    schema[ROLES_KEY] = dict.fromkeys(roles_mod.LAUNCHED, role)
     return schema
 
 
@@ -382,11 +380,8 @@ def _unknown_key_problems(layer: Dict[str, Any], label: str = "") -> List[str]:
     return problems
 
 
-def _accepted_version(version: Any) -> bool:
-    return isinstance(version, int) and not isinstance(version, bool) and version in ACCEPTED_VERSIONS
-
-
-_ACCEPTED_SHOWN = " or ".join(str(version) for version in ACCEPTED_VERSIONS)
+def _is_version(version: Any) -> bool:
+    return type(version) is int and version == CONFIG_VERSION
 
 
 def file_label(name: str, path: Optional[str] = None) -> str:
@@ -395,31 +390,13 @@ def file_label(name: str, path: Optional[str] = None) -> str:
 
 
 def layer_version_problems(layer: Dict[str, Any], label: str) -> List[str]:
-    """One file's version, checked on its own (T1 plan section 9).
+    """One file's version, checked on its own: ``CONFIG_VERSION``, or none.
 
-    A version, when the file says one, must be in ``ACCEPTED_VERSIONS``; a
-    file that says none is read as before. ``roles:`` needs ``version: 2``
-    in the file that sets it, so a version-1 file cannot borrow another
-    layer's version to set it.
     ``label`` names the file (:func:`file_label`).
     """
-    if not isinstance(layer, dict):
+    if not isinstance(layer, dict) or "version" not in layer or _is_version(layer["version"]):
         return []
-    problems: List[str] = []
-    if "version" in layer and not _accepted_version(layer["version"]):
-        got = ws.redact_value(layer["version"])
-        problems.append("version in %s must be %s (got %r)" % (label, _ACCEPTED_SHOWN, got))
-    if layer.get(ROLES_KEY) is not None and layer.get("version") != ROLES_VERSION:
-        problems.append(
-            "%s: needs version: %d in %s, the file that sets it (it says %s)"
-            % (
-                ROLES_KEY,
-                ROLES_VERSION,
-                label,
-                repr(ws.redact_value(layer["version"])) if "version" in layer else "none",
-            )
-        )
-    return problems
+    return ["version in %s must be %d (got %r)" % (label, CONFIG_VERSION, ws.redact_value(layer["version"]))]
 
 
 def _validate_version_and_preset(
@@ -432,10 +409,8 @@ def _validate_version_and_preset(
     problems: List[str] = []
     if project_layer is None and global_layer is None:
         version = data.get("version")
-        if not _accepted_version(version):
-            problems.append("version must be %s (got %r)" % (_ACCEPTED_SHOWN, ws.redact_value(version)))
-        elif _sets_roles(data) and version != ROLES_VERSION:
-            problems.append("%s: needs version: %d (got %r)" % (ROLES_KEY, ROLES_VERSION, version))
+        if not _is_version(version):
+            problems.append("version must be %d (got %r)" % (CONFIG_VERSION, ws.redact_value(version)))
     else:
         for name, layer in (("global", global_layer), ("project", project_layer)):
             if layer is not None:
@@ -451,52 +426,27 @@ def _validate_version_and_preset(
     return problems
 
 
-def _sets_roles(data: Dict[str, Any]) -> bool:
-    """Whether ``data`` holds a ``roles:`` of its own: the default's fix checker alone is not one."""
-    return data.get(ROLES_KEY) not in (None, default_config()[ROLES_KEY])
-
-
-def _validate_spellings(layer: Dict[str, Any], label: str) -> List[str]:
-    """A role one file names both ways, by its 1.x block and under ``roles:``: it cannot mean both."""
-    return [
-        "%s and %s.%s in %s name the same role: keep one" % (block, ROLES_KEY, role, label)
-        for block, role in ROLE_SPELLINGS
-        if names_role(layer, block) and names_role(layer, "%s.%s" % (ROLES_KEY, role))
-    ]
-
-
 def _validate_roles(data: Dict[str, Any], providers: List[str]) -> List[str]:
-    problems: List[str] = []
-    for role in KNOWN_ROLES:
-        spec = data.get(role)
-        if not isinstance(spec, dict):
-            problems.append("%s: missing role definition" % role)
-            continue
-        problems.extend("%s: %s" % (role, msg) for msg in _validate_role(spec, providers))
-    return problems
-
-
-def _validate_v2_roles(data: Dict[str, Any], providers: List[str]) -> List[str]:
-    """``roles.<role>``: a launched ``roles.ROLES`` name, ``{provider, model}``.
+    """``roles.<role>``: ``{provider, model, options}``, each of ``SEATED_ROLES`` there.
 
     A name that is no launched role is ``_unknown_key_problems``' to refuse.
-    Which provider a seat may use -- the read-only refusals, the writing-role allowlists -- is
-    ``config_policy``'s and ``config_v2``'s, when the seat is built.
+    Which provider a seat may use -- the read-only refusals, the writing-role
+    allowlists -- is ``config_policy``'s and ``config_v2``'s, when the seat is built.
     """
     block = data.get(ROLES_KEY)
-    if block is None:
-        return []
-    if not isinstance(block, dict):
-        return ["%s: must be a mapping of role to {provider, model}" % ROLES_KEY]
-    problems: List[str] = []
-    for name, entry in block.items():
-        label = "%s.%s" % (ROLES_KEY, name)
+    if block is not None and not isinstance(block, dict):
+        return ["%s: must be a mapping of role to {provider, model, options}" % ROLES_KEY]
+    entries = block or {}
+    problems = [
+        "%s: missing role definition" % role_key(role) for role in SEATED_ROLES if role not in entries
+    ]
+    for name, entry in entries.items():
         if name not in roles_mod.LAUNCHED:
             continue
         if not isinstance(entry, dict):
-            problems.append("%s: must be a mapping with provider and model" % label)
+            problems.append("%s: must be a mapping with provider and model" % role_key(name))
             continue
-        problems.extend("%s: %s" % (label, message) for message in _validate_role(entry, providers))
+        problems.extend("%s: %s" % (role_key(name), message) for message in _validate_role(entry, providers))
     return problems
 
 
@@ -609,7 +559,7 @@ def _validate_run(run: Any) -> List[str]:
         return ["run.timeout_seconds: must be a mapping of role to seconds"]
     problems: List[str] = []
     for role, value in timeouts.items():
-        if role in KNOWN_ROLES:
+        if role in RUN_ROLES:
             problems.extend(_check_value(_RUN_TIMEOUT, value, "run.timeout_seconds.%s" % role))
     return problems
 

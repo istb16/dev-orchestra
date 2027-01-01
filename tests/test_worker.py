@@ -200,7 +200,7 @@ class TestItRunsItsJob(WorkerCase):
         """The container ``workspace.dir`` names, not the default ``.ai`` (F6)."""
         configured = os.path.join(self.project, "work")
         config_mod.write_config_file(
-            config_mod.global_config_path(), {"version": 1, "workspace": {"dir": configured}}, "global"
+            config_mod.global_config_path(), {"version": 2, "workspace": {"dir": configured}}, "global"
         )
         self.workspace = ws.Workspace(self.project, configured, "flow")
         stand_in = types.SimpleNamespace(Popen=_Spawned, DEVNULL=jobs_mod.subprocess.DEVNULL)

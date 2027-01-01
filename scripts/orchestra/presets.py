@@ -73,13 +73,13 @@ _OFFLINE_FAMILY = {CODEX: "sol", AGY: "default"}
 #: The review roles and the roles Codex takes at a preset's light effort;
 #: every other one is heavy.
 _LIGHT_REVIEW_ROLES = ("test", "docs")
-_LIGHT_ROLES = (config_mod.FIX_CHECKER_KEY,)
+_LIGHT_ROLES = (config_mod.role_key("fix_checker"),)
 
 #: The roles a preset seats, each by its key.
-FITTED_ROLES = (config_mod.FIX_CHECKER_KEY, *config_mod.KNOWN_ROLES)
+FITTED_ROLES = tuple(map(config_mod.role_key, config_mod.SEATED_ROLES))
 
 #: The roles of ``FITTED_ROLES`` that only read.
-_READ_ONLY = (config_mod.FIX_CHECKER_KEY, *config_mod.READ_ONLY_ROLES)
+_READ_ONLY = (config_mod.role_key("fix_checker"), config_mod.role_key("architect"))
 
 #: The family a cheap seat takes on each provider that has one named offline.
 _CHEAP_FAMILY = {CLAUDE: "sonnet"}
@@ -234,7 +234,7 @@ PRESETS: Dict[str, Preset] = {
     ),
     "standard": _standard(),
     "fast": Preset(
-        {**dict.fromkeys(FITTED_ROLES, "sonnet"), "architect": "opus"},
+        {**dict.fromkeys(FITTED_ROLES, "sonnet"), config_mod.role_key("architect"): "opus"},
         (
             Seat("general", "opus", _ALWAYS),
             Seat("security", "sonnet", _HIGH_RISK),

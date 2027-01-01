@@ -39,7 +39,7 @@ from . import units as units_mod
 from . import workspace as ws
 from .config import CODE_PANEL, DESIGN_PANEL, PROJECT_CONFIG_NAMES, LoadedConfig, get_path
 from .config_common import INSTRUCTION_ROLES as ROLES
-from .config_common import KNOWN_ROLES, WRITE_ROLES
+from .config_common import RUN_ROLES, WRITE_RUN_ROLES
 from .console import plain
 
 #: The largest instructions file read: its text goes into every prompt of its role.
@@ -305,10 +305,10 @@ def watched_paths(loaded: LoadedConfig) -> List[str]:
 
 def _notice_what(role: str) -> str:
     """What ``role``'s instructions in the project file are said to do, in its notice."""
-    if role not in KNOWN_ROLES:
+    if role not in RUN_ROLES:
         return "sets reviewer instructions"
     what = "gives the %s standing orders" % role.replace("_", " ")
-    return (what + ", and it runs with write access") if role in WRITE_ROLES else what
+    return (what + ", and it runs with write access") if role in WRITE_RUN_ROLES else what
 
 
 def project_notices(loaded: LoadedConfig) -> List[str]:
@@ -376,7 +376,7 @@ def _text_sha(text: str) -> str:
 
 def freeze_pairs(loaded: LoadedConfig) -> Dict[str, List[Tuple[str, Source]]]:
     """Each writing role's ``(text, source)`` pairs, read once now (``_read``'s checks included)."""
-    return {role: resolve_pairs(loaded, role) for role in WRITE_ROLES}
+    return {role: resolve_pairs(loaded, role) for role in WRITE_RUN_ROLES}
 
 
 def write_frozen(workspace: ws.Workspace, loaded: LoadedConfig, start_tree: str) -> "tuple[str, List[str]]":
@@ -451,7 +451,7 @@ def frozen(
 def writing_texts(workspace: ws.Workspace, loaded: LoadedConfig, recorded: Optional[str]) -> Dict[str, str]:
     """Each writing role's text as :func:`frozen` serves it; the current text where it cannot (markers)."""
     texts: Dict[str, str] = {}
-    for role in WRITE_ROLES:
+    for role in WRITE_RUN_ROLES:
         try:
             resolved, _ = frozen(workspace, loaded, role, recorded)
         except InstructionsError:

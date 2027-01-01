@@ -42,10 +42,10 @@ class ExtrasCase(IsolatedCase):
         return os.path.join(self.project, ".dev-orchestra.yaml")
 
     def write_global(self, data):
-        config_mod.write_config_file(config_mod.global_config_path(), dict({"version": 1}, **data), "global")
+        config_mod.write_config_file(config_mod.global_config_path(), dict({"version": 2}, **data), "global")
 
     def write_project(self, data):
-        config_mod.write_config_file(self.project_file(), dict({"version": 1}, **data), "project")
+        config_mod.write_config_file(self.project_file(), dict({"version": 2}, **data), "project")
 
     def global_layer(self):
         return config_mod.read_config_file(config_mod.global_config_path())
@@ -241,7 +241,7 @@ class TestValidateDraft(ExtrasCase):
     """``config_layers.validate_draft``: a layer validated beside the other file as it is on disk."""
 
     def test_a_project_layer_is_joined_to_the_global_panel(self):
-        layer = {"version": 1, "reviewers_extra": [mock("p2")]}
+        layer = {"version": 2, "reviewers_extra": [mock("p2")]}
         self.write_global({"reviewers": [mock("base")]})
         draft = config_layers.validate_draft("project", layer)
         self.assertEqual(draft.problems, [])
@@ -249,7 +249,7 @@ class TestValidateDraft(ExtrasCase):
 
     def test_each_file_is_named_as_itself(self):
         self.write_global({"reviewers_extra": ["oops"]})
-        draft = config_layers.validate_draft("project", {"version": 1, "reviewers_extra": [7]})
+        draft = config_layers.validate_draft("project", {"version": 2, "reviewers_extra": [7]})
         self.assertEqual(
             draft.problems,
             [
@@ -259,7 +259,7 @@ class TestValidateDraft(ExtrasCase):
         )
 
     def test_an_invalid_global_layer(self):
-        draft = config_layers.validate_draft("global", {"version": 1, "reviewers_extra": ["oops"]})
+        draft = config_layers.validate_draft("global", {"version": 2, "reviewers_extra": ["oops"]})
         self.assertEqual(draft.problems, ["reviewers_extra[0] in the global file: must be a mapping"])
 
 

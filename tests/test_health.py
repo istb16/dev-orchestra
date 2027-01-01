@@ -175,7 +175,7 @@ class TestDoctor(DoctorCase):
     def test_doctor_lists_setting_warnings(self):
         """The same lines as ``start``'s, each a note: the exit stays 0."""
         self.configure()
-        self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  max_findings: 1\ntests:\n  guard: false\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  max_findings: 1\ntests:\n  guard: false\n")
         out = self.doctor(0)
         for said in (
             "tests.guard: false is set in the project config",

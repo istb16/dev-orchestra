@@ -255,7 +255,7 @@ class TestWhatTheSnapshotReportsAsChanged(IsolatedCase):
         self.assertIn("brand_new.py", meta["files"])
 
     def test_the_orchestrators_own_files_are_not_counted(self):
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.write("app/main.py", "x = 2\n")
         meta = self.snapshot()
         self.assertNotIn(".dev-orchestra.yaml", meta["files"])
@@ -281,10 +281,10 @@ class TestWhatTheSnapshotReportsAsChanged(IsolatedCase):
             self.assertIn(name, meta["condition_paths"], name)
 
     def test_on_a_first_round_the_membership_list_is_the_whole_change(self):
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.git("add", ".dev-orchestra.yaml")
         self.git("commit", "-qm", "config")
-        self.write(".dev-orchestra.yaml", "version: 1\n# touched\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n# touched\n")
         self.write("app/main.py", "x = 2\n")
         meta = self.snapshot()
         self.assertEqual(meta["condition_paths"], meta["changed_paths"])

@@ -116,7 +116,7 @@ class CastingCase(CastCase):
         self.fake_clis(claude="claude" in vendors, codex="codex" in vendors)
         data: Dict[str, Any] = {"version": 2, "preset": preset, "gates": {"level": level}}
         if architect is not None:
-            data["architect"] = {"provider": "claude", "model": architect}
+            data["roles"] = {"architect": {"provider": "claude", "model": architect}}
         config_mod.write_config_file(config_mod.global_config_path(), data, "global")
         self.loaded = config_mod.load(self.project, validate_result=False)
         found = self.resolve(self.loaded, FakeProbe(installed=tuple(vendors)))

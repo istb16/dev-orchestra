@@ -21,7 +21,6 @@ from .config import (
     CODE_PANEL,
     DESIGN_PANEL,
     ROLES_KEY,
-    WRITE_ROLES,
     LoadedConfig,
     ask_questions_mode,
     design_review_mode,
@@ -43,9 +42,9 @@ from .workspace import is_int, redact_value
 class RawArgs(NamedTuple):
     """The raw ``options.args`` one read-only run would get, and whose they are."""
 
-    #: ``architect`` or ``reviewers[0]``.
+    #: ``roles.architect`` or ``reviewers[0]``.
     label: str
-    #: ``architect`` or ``reviewer <id>``.
+    #: ``role architect`` or ``reviewer <id>``.
     display: str
     #: Set for a reviewer only.
     reviewer_id: str
@@ -74,11 +73,7 @@ def read_only_raw_args(loaded: LoadedConfig) -> List[RawArgs]:
     for seat in read_only_seats(loaded.data, loaded.design_reviewer_origins):
         args = _string_args(seat.spec)
         if seat.kind == "role":
-            layer = loaded.layer_of("%s.options.args" % seat.role)
-            provider_layer = loaded.layer_of([seat.role, "provider"])
-        elif seat.kind == "v2_role":
-            # ``roles.<role>`` is {provider, model}: no raw arguments.
-            layer = "default"
+            layer = loaded.layer_of([ROLES_KEY, seat.role, "options", "args"])
             provider_layer = loaded.layer_of([ROLES_KEY, seat.role, "provider"])
         else:
             if seat.panel == "design":
@@ -235,15 +230,10 @@ def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
     write role is honoured: neither one of those options, named whatever its
     value, nor any raw argument, whatever it is. No flag spelling is looked
     at, so none can slip past.
-
-    The 1.x write roles are looked at. A writing role ``roles:`` names
-    (``roles.implementer``, ``roles.fixer``) has no options to look at: an
-    entry there is only ``{provider, model}`` (``ROLES_ENTRY_KEYS``), and its
-    seat carries none (``config_v2``).
     """
     name = os.path.basename(loaded.project_path or "") or "the project file"
     refused: Dict[str, str] = {}
-    for seat in role_seats(loaded.data, WRITE_ROLES):
+    for seat in role_seats(loaded.data, writes=True):
         provider = str(seat.spec.get("provider") or "")
         try:
             local_only = list(get_provider(provider).local_only_options) if provider else []
@@ -251,7 +241,7 @@ def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:
             continue  # an unknown provider or a broken adapter is validate's to report
         if not local_only:
             continue
-        options = [seat.role, "options"]
+        options = [ROLES_KEY, seat.role, "options"]
         named = [key for key in local_only if loaded.layer_of([*options, key]) == "project"]
         args = loaded.layer_of([*options, "args"]) == "project" and bool(_string_args(seat.spec))
         if not named and not args:

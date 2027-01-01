@@ -458,7 +458,7 @@ def _global_only(fragment: Dict[str, Any], root: str, file_name: str) -> List[st
 def _is_about(problem: str, key: str, scope: str) -> bool:
     """Whether ``problem`` is of the value at ``key``: the write's own, even when the old value had it too.
 
-    A problem of a role or a reviewer names its seat first, as ``architect:
+    A problem of a role or a reviewer names its seat first, as ``roles.architect:
     model.family must be ...``, and an extra reviewer's the file it is in too.
     """
     names = [key]

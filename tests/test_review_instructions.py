@@ -105,14 +105,14 @@ class SnapshotTest(IsolatedCase):
         super().setUp()
         self.init_git_repo()
         self.write("app.py", "x = 1\n")
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.write("docs/a[b].md", "one\n")
         self.write("docs/ab.md", "one\n")
         self.commit_all("init")
         self.workspace = self.cli_workspace()
 
     def test_without_watched_nothing_is_recorded(self):
-        self.write(".dev-orchestra.yaml", "version: 1\nreview: {}\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
         meta = review_mod.create_snapshot(self.workspace)
         self.assertNotIn("instruction_changes", meta)
 
@@ -122,13 +122,13 @@ class SnapshotTest(IsolatedCase):
         self.assertEqual(meta["instruction_changes"], [])
 
     def test_changed_project_file(self):
-        self.write(".dev-orchestra.yaml", "version: 1\nreview: {}\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
         meta = review_mod.create_snapshot(self.workspace, watched=[".dev-orchestra.yaml"])
         self.assertEqual(meta["instruction_changes"], [".dev-orchestra.yaml"])
 
     def test_committed_change_against_base(self):
         base = self.git("rev-parse", "HEAD").stdout.strip()
-        self.write(".dev-orchestra.yaml", "version: 1\nreview: {}\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
         self.commit_all("edit")
         meta = review_mod.create_snapshot(self.workspace, base, watched=[".dev-orchestra.yaml"])
         self.assertEqual(meta["instruction_changes"], [".dev-orchestra.yaml"])
@@ -153,7 +153,7 @@ class SnapshotTest(IsolatedCase):
 
     def test_untracked_listing_error_gives_none(self):
         """The diff succeeds and the listing of untracked files fails: none, not half."""
-        self.write(".dev-orchestra.yaml", "version: 1\nreview: {}\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
         base = self.git("rev-parse", "HEAD").stdout.strip()
         real = ws.git_bytes
 
@@ -176,7 +176,7 @@ class SnapshotTest(IsolatedCase):
     def test_an_incremental_round_still_records_the_change(self):
         """Against the base, not the narrowed diff: the fix round stays high-risk."""
         watched = [".dev-orchestra.yaml"]
-        self.write(".dev-orchestra.yaml", "version: 1\nreview: {}\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
         self.write("app.py", "x = 2\n")
         first = review_mod.create_snapshot(self.workspace, watched=watched)
         # The first round reviewed, with a finding the fix answers: the next round narrows.
@@ -197,7 +197,7 @@ class RiskTest(IsolatedCase):
         self.fake_clis()
         self.init_git_repo()
         self.write("app.py", "x = 1\n")
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.commit_all("init")
         self.workspace = self.cli_workspace()
 
@@ -211,7 +211,7 @@ class RiskTest(IsolatedCase):
 
     def test_deleting_the_project_file_in_force_is_recorded(self):
         """With it gone the next name is in force, and the deleted one is still watched."""
-        self.write(".dev-orchestra.yml", "version: 1\n")
+        self.write(".dev-orchestra.yml", "version: 2\n")
         self.commit_all("second name")
         os.remove(os.path.join(self.project, ".dev-orchestra.yaml"))
         loaded = self.loaded()
@@ -221,7 +221,7 @@ class RiskTest(IsolatedCase):
 
     def test_backslash_file_path_in_a_subdirectory(self):
         self.write("docs/ai/r.md", "one\n")
-        project = "version: 1\ninstructions:\n  reviewers:\n    file: 'docs\\ai\\r.md'\n"
+        project = "version: 2\ninstructions:\n  reviewers:\n    file: 'docs\\ai\\r.md'\n"
         self.write(".dev-orchestra.yaml", project)
         self.commit_all("instructions")
         loaded = self.loaded()
@@ -232,7 +232,7 @@ class RiskTest(IsolatedCase):
 
     def test_snapshot_records_what_round_plan_reads(self):
         loaded = self.loaded()
-        self.write(".dev-orchestra.yaml", "version: 1\nreview: {}\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
         meta = review_mod.create_snapshot(self.workspace, watched=instructions.watched_paths(loaded))
         self.assertEqual(meta["instruction_changes"], [".dev-orchestra.yaml"])
         watched = instructions.watched_paths(loaded)

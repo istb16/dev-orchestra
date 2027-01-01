@@ -367,7 +367,7 @@ class TestShow(ConfigCase):
         self.assertEqual(rows["review.max_findings"], (3, "project"))
         self.assertEqual(rows["review.exclude"], (["*.lock"], "global"))
         self.assertEqual(rows["review.timeout_seconds"], (1800, "default"))
-        self.assertEqual(rows["architect.provider"][1], "preset fast")
+        self.assertEqual(rows["roles.architect.provider"][1], "preset fast")
         self.assertEqual(rows["reviewers[0]"][1], "preset fast")
         self.assertEqual(rows["review.design.enabled"], (False, "preset fast"))
         self.assertEqual(rows["optimization.security_paths"], (["auth/"], "global"))
@@ -389,7 +389,12 @@ class TestShow(ConfigCase):
     def test_show_says_what_is_wrong_and_hides_secrets(self):
         self.write_file(
             "global",
-            architect={"provider": "claude", "options": {"args": ["--api-key", "hunter2secret", SECRET]}},
+            roles={
+                "architect": {
+                    "provider": "claude",
+                    "options": {"args": ["--api-key", "hunter2secret", SECRET]},
+                }
+            },
             review={"max_findings": "many", "reveiw": 1},
         )
         code, out, err = run_cli("config", "show")
@@ -529,12 +534,12 @@ class TestSet(ConfigCase):
 
     def test_a_secret_named_by_the_entry_before_it_is_masked(self):
         args = ["--api-key", "hunter2secret"]
-        self.write_file("global", architect={"provider": "claude", "options": {"args": args}})
-        key = "architect.options.args[1]"
+        self.write_file("global", roles={"architect": {"provider": "claude", "options": {"args": args}}})
+        key = "roles.architect.options.args[1]"
         found = self.set_(key, "hunter3secret")
         self.assertEqual((found["old"], found["new"]), ("[redacted]", "[redacted]"))
         said = [json.dumps(found)]
-        whole = ("architect.options.args", '["--api-key", "hunter5secret"]')
+        whole = ("roles.architect.options.args", '["--api-key", "hunter5secret"]')
         for change in ((key, "hunter4secret"), whole):
             code, out, err = run_cli("config", "set", *change, "--note", NOTE)
             self.assertEqual(code, 0, err)
@@ -543,7 +548,7 @@ class TestSet(ConfigCase):
         said.append(json.dumps(self.log()))
         self.assertNotRegex("".join(said), r"hunter\dsecret")
         layer = config_mod.read_config_file(self.global_path)
-        self.assertEqual(layer["architect"]["options"]["args"], ["--api-key", "hunter5secret"])
+        self.assertEqual(layer["roles"]["architect"]["options"]["args"], ["--api-key", "hunter5secret"])
 
     def test_a_refusal_shows_no_secret(self):
         argv = '["x", "--api-key", "hunter2secret"'
@@ -679,15 +684,15 @@ class TestSet(ConfigCase):
 
     def test_both_files_are_read_again_under_the_lock(self):
         """A ``config set`` that ends just before this one takes the lock is seen by the check."""
-        self.write_file("global", architect={"provider": "claude"})
+        self.write_file("global", roles={"architect": {"provider": "claude"}})
         before, original = self.files()[0], config_cmd._locked
 
         def late(store: home_state.Store) -> Any:
-            self.write_file("project", architect={"model": {"effort": "high"}})
+            self.write_file("project", roles={"architect": {"model": {"effort": "high"}}})
             return original(store)
 
         with mock.patch.object(config_cmd, "_locked", late):
-            code, _out, err = run_cli("config", "set", "architect.provider", "agy", "--note", NOTE)
+            code, _out, err = run_cli("config", "set", "roles.architect.provider", "agy", "--note", NOTE)
         self.assertEqual(code, 2, err)
         self.assertIn("effort", err)
         self.assertEqual((self.files()[0], self.log()), (before, []))
@@ -736,27 +741,27 @@ class TestSet(ConfigCase):
         self.assertIn("a link takes this directory out", err)
 
     def test_a_global_write_is_checked_with_the_project_file(self):
-        self.write_file("global", architect={"provider": "claude"})
+        self.write_file("global", roles={"architect": {"provider": "claude"}})
         effort = {"model": {"effort": "high"}}
-        self.write_file("project", architect=effort)
-        err = self.refused("architect.provider", "agy", "--note", NOTE)
+        self.write_file("project", roles={"architect": effort})
+        err = self.refused("roles.architect.provider", "agy", "--note", NOTE)
         self.assertIn("effort", err)
         self.assertIn("(with this repository's project file, .dev-orchestra.yaml)", err)
         # What was wrong with the project file before stops nothing, on the same key either.
-        self.write_file("project", architect=effort, review={"max_findings": "many"})
+        self.write_file("project", roles={"architect": effort}, review={"max_findings": "many"})
         self.set_("gates.level", "B")
         self.set_("review.max_findings", "4")
-        self.refused("architect.provider", "agy", "--note", NOTE)
+        self.refused("roles.architect.provider", "agy", "--note", NOTE)
 
     def test_a_project_problem_the_write_rewords_counts_as_its_own(self):
-        self.write_file("global", architect={"provider": "claude"})
-        self.write_file("project", architect={"model": {"effort": "bogus"}})
+        self.write_file("global", roles={"architect": {"provider": "claude"}})
+        self.write_file("project", roles={"architect": {"model": {"effort": "bogus"}}})
         self.set_("gates.level", "B")
-        err = self.refused("architect.provider", "codex", "--note", NOTE)
+        err = self.refused("roles.architect.provider", "codex", "--note", NOTE)
         self.assertIn("(with this repository's project file, .dev-orchestra.yaml)", err)
 
     def test_the_version_a_write_leaves(self):
-        config_mod.write_config_file(self.global_path, {"version": 1, "gates": {"level": "B"}}, "global")
+        config_mod.write_config_file(self.global_path, {"version": 2, "gates": {"level": "B"}}, "global")
         self.set_("roles.architect.provider", "claude")
         self.assertEqual(
             config_mod.read_config_file(self.global_path),
@@ -767,7 +772,7 @@ class TestSet(ConfigCase):
         self.assertEqual(
             read_file(self.project_path),
             config_mod.file_header("project")
-            + "review:\n  max_findings: 4\nversion: %d\n" % config_mod.WRITE_VERSION,
+            + "review:\n  max_findings: 4\nversion: %d\n" % config_mod.CONFIG_VERSION,
         )
 
     def test_set_warns_of_what_the_write_brought(self):
@@ -883,13 +888,13 @@ class TestSet(ConfigCase):
         seat = {"id": "mine", "provider": "claude", "role": "docs", "model": {"family": 3}}
         self.write_file(
             "global",
-            architect={"provider": "agy", "options": {"skip_permissions": "yes"}},
+            roles={"architect": {"provider": "agy", "options": {"skip_permissions": "yes"}}},
             reviewers=[seat],
             reviewers_extra=[dict(seat, id="more")],
         )
         self.set_("gates.level", "B")
         for key, value in (
-            ("architect.options.skip_permissions", "maybe"),
+            ("roles.architect.options.skip_permissions", "maybe"),
             ("reviewers[0].model.family", "4"),
             ("reviewers_extra[0].model.family", "4"),
         ):

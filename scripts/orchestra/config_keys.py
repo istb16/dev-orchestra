@@ -6,17 +6,10 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Sequence
 
 from . import miniyaml
 from .config_common import ConfigError
-
-#: ``(1.x block, role)``: the roles a file may name either way, as a block of its own or under ``roles:``.
-ROLE_SPELLINGS: Tuple[Tuple[str, str], ...] = (
-    ("architect", "architect"),
-    ("implementer", "implementer"),
-    ("review_fixer", "fixer"),
-)
 
 
 def names_role(layer: Dict[str, Any], key: str) -> bool:

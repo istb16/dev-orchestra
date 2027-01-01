@@ -393,10 +393,10 @@ class TestRulesThatMustNotLapseInRoundTwo(RoundCase):
     def test_the_orchestrators_own_config_stays_out_of_an_incremental_diff(self):
         """SKILL.md tells the orchestrator to run `config set` mid-workflow, so
         the config changing between rounds is a normal event, not an abuse."""
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.first_round()
         self.fix()
-        self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  timeout_seconds: 900\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  timeout_seconds: 900\n")
         meta = review_mod.create_snapshot(self.workspace)
         self.assertTrue(meta["incremental_from"])
         self.assertNotIn(".dev-orchestra.yaml", meta["files"])
@@ -653,10 +653,10 @@ class TestSnapshotPinning(RoundCase):
 
     def test_old_git_on_an_incremental_round_sends_everything(self):
         """The orchestrator's config changes between rounds, so the fix diff has a path to suppress."""
-        self.write(".dev-orchestra.yaml", "version: 1\n")
+        self.write(".dev-orchestra.yaml", "version: 2\n")
         self.first_round()
         self.fix()
-        self.write(".dev-orchestra.yaml", "version: 1\nreview:\n  timeout_seconds: 900\n")
+        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  timeout_seconds: 900\n")
         with self.failing(lambda revisions, pathspecs: bool(pathspecs)):
             meta = review_mod.create_snapshot(self.workspace)
         strategy = "git diff <previous round> <now> (exclusions unsupported by this git)"
@@ -740,7 +740,7 @@ class TestSnapshotPinning(RoundCase):
         self.write("package-lock.json", "{\n}\n\n")
         self.write("big.py", "#" * (review_snapshot.MAX_UNTRACKED_BYTES + 1))
         if not os.path.exists(os.path.join(self.project, ".dev-orchestra.yaml")):
-            self.write(".dev-orchestra.yaml", "version: 1\n")
+            self.write(".dev-orchestra.yaml", "version: 2\n")
         meta = review_mod.create_snapshot(self.workspace, surrounding="enclosing")
         self.assertEqual(meta["untracked_included"], ["a.py", "b.py"])
         lock = {"path": "package-lock.json", "pattern": "package-lock.json", "added": 3, "deleted": 0}

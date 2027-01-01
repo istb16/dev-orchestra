@@ -282,9 +282,13 @@ authors can find it.
   (#470). `start` exits 2 and lists every problem of both files, a key it does
   not know among them, with the file that holds it. `start` and `doctor` warn
   of a project file that loosens a gate. `effort: null` now clears an
-  inherited effort. A project file wins whichever way it names a role, by its
-  own block or under `roles:`; one file that names a role both ways is
-  refused, and so is a `max_iterations` of 0.
+  inherited effort. A `max_iterations` of 0 is refused.
+- **2.0 seats every role under `roles:`** (#470). `roles.<role>` takes
+  `provider`, `model` and `options`; the top-level `architect`, `implementer`
+  and `review_fixer` are gone, the last one being `roles.fixer`. An entry that
+  names another provider than the one below it, in the global file, the preset
+  or the defaults, no longer takes that one's model and options. A file says
+  `version: 2`, or none; any other version is refused.
 - **2.0 drops the settings that did nothing** (#470): a reviewer's `when`,
   `high_risk_model` and `relevance`; `model_tiers`; `optimization.auto_tier`,
   `low_risk_max_files`, `low_risk_max_lines`, `skip_unneeded_roles`,

@@ -365,7 +365,7 @@ _FUTURE = "from __future__ import annotations\n"
 _ADAPTER_IMPORTS = """
 from orchestra import config, optimization, presets, review_common
 
-_USED = (config.KNOWN_ROLES, presets.DEFAULT, optimization.DEFAULT_LEVEL, review_common.SEVERITIES)
+_USED = (config.RUN_ROLES, presets.DEFAULT, optimization.DEFAULT_LEVEL, review_common.SEVERITIES)
 """
 
 #: Run in a child for each entry module, with user adapters enabled.
@@ -387,7 +387,7 @@ presets.expand("standard", ["claude"])
 presets.expand("standard", [])
 presets.expand("standard", ["agy"])
 assert "orchestra.providers" not in sys.modules
-assert presets.expand("standard", ["seated"]).values["implementer"]["provider"] == "seated"
+assert presets.expand("standard", ["seated"]).values["roles"]["implementer"]["provider"] == "seated"
 assert "orchestra.providers" in sys.modules
 assert "orchestra.config_policy" not in sys.modules
 """
