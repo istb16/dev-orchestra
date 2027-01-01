@@ -150,7 +150,7 @@ def _fast_forward(cwd: str, older: Optional[str], newer: Optional[str]) -> bool:
 
 
 def compare(
-    before: push_guard.RefState, after: push_guard.RefState, ignore: Iterable[str], peers: Sequence[Peer]
+    before: push_guard.RefState, after: push_guard.RefState, peers: Sequence[Peer]
 ) -> Tuple[Tuple[str, ...], Tuple[Move, ...]]:
     """``RefState.compare``, less the fast-forwards of the branches of ``peers``; those are the second part.
 
@@ -163,18 +163,17 @@ def compare(
     is all that is left, the state is captured once more and judged in place
     of ``after``; a ref still unmoved there stops.
     """
-    allowed = list(ignore)
-    moved, moves = _judged(before, after, allowed, peers)
-    if moved and peers and _only_unmoved_reflogs(before, after, allowed, peers, moves):
-        moved, moves = _judged(before, push_guard.RefState.capture(after.cwd), allowed, peers)
+    moved, moves = _judged(before, after, peers)
+    if moved and peers and _only_unmoved_reflogs(before, after, peers, moves):
+        moved, moves = _judged(before, push_guard.RefState.capture(after.cwd), peers)
     return moved, () if moved else moves
 
 
 def _judged(
-    before: push_guard.RefState, after: push_guard.RefState, allowed: List[str], peers: Sequence[Peer]
+    before: push_guard.RefState, after: push_guard.RefState, peers: Sequence[Peer]
 ) -> Tuple[Tuple[str, ...], Tuple[Move, ...]]:
     """What stops between the two states, and the peers' branches that moved forward."""
-    moved = before.compare(after, [*allowed, *(_pattern(peer.ref) for peer in peers)])
+    moved = before.compare(after, [_pattern(peer.ref) for peer in peers])
     if moved or not peers:
         return moved, ()
     moves: List[Move] = []
@@ -190,21 +189,20 @@ def _judged(
                     "root": peer.root,
                 }
             )
-    moved = before.compare(after, [*allowed, *(_pattern(move["ref"]) for move in moves)])
+    moved = before.compare(after, [_pattern(move["ref"]) for move in moves])
     return moved, tuple(moves)
 
 
 def _only_unmoved_reflogs(
     before: push_guard.RefState,
     after: push_guard.RefState,
-    allowed: List[str],
     peers: Sequence[Peer],
     moves: Sequence[Move],
 ) -> bool:
     """Whether all that stops is the reflog of a peer whose ref looks unmoved."""
     unmoved = [peer.ref for peer in peers if before.refs.get(peer.ref) == after.refs.get(peer.ref)]
     passed = [*(move["ref"] for move in moves), *unmoved]
-    return bool(unmoved) and not before.compare(after, [*allowed, *map(_pattern, passed)])
+    return bool(unmoved) and not before.compare(after, map(_pattern, passed))
 
 
 def report(workspace: ws.Workspace, moves: Iterable[Move]) -> None:
