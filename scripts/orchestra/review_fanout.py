@@ -41,12 +41,8 @@ def render_limits(max_findings: int = DEFAULT_MAX_FINDINGS) -> str:
     allowed to quote a whole file per finding or to open with a paragraph
     about how thorough it intends to be.
 
-    Both forms open by saying that findings are what to produce. Only the
-    capped form used to, and the one run observed returning a prose summary
-    instead of finding blocks -- recorded ``unparsed``, and so counted as a
-    failed review -- was uncapped. One run is not a cause, and this is not
-    offered as the fix for it; but an instruction that is weaker in one mode
-    than the other is worth levelling either way.
+    Both forms open by saying that findings are what to produce: a prose
+    summary instead of finding blocks is ``unparsed``, a failed review.
     """
     lines = ["Limits:"]
     if max_findings > 0:
@@ -170,14 +166,11 @@ def over_budget_note(budget_chars: int, max_chars: int) -> List[str]:
 def _handover_note(change_chars: int, inline_chars: Optional[int] = None) -> str:
     """What a reviewer handed a path instead of a body is told.
 
-    It states a fact and asks for nothing back. An earlier design had the
-    prompt ask for a ``PARTIAL_REVIEW`` declaration, which fails three ways:
-    a declaration cannot be tested for the case where it was *not* made,
-    ``{limits}`` is the last thing in both templates and its "Findings or
-    NO_FINDINGS only" overrides anything asked before it, and a reviewer's
-    self-report is the one thing about a round this tool cannot check. The
-    verdict comes from this tool's own inputs instead; this only makes sure
-    the reviewer is not surprised by it.
+    It states a fact and asks for nothing back: a reviewer's word on how much
+    it read is the one thing about a round this tool cannot check, and the
+    limits at the end of the prompt allow findings only. The verdict comes
+    from this tool's own inputs; this only makes sure the reviewer is not
+    surprised by it.
     """
     return (
         "The change body is {:,} chars and is handed over as a file because it exceeds "
@@ -212,7 +205,6 @@ def build_review_prompt(
     reviewer: Dict[str, Any],
     workspace: ws.Workspace,
     diff_text: str,
-    template: Optional[str] = None,
     max_findings: int = DEFAULT_MAX_FINDINGS,
     inline_chars: Optional[int] = None,
     surrounding: Optional[context_mod.Adoption] = None,
@@ -272,7 +264,7 @@ def build_review_prompt(
     ):
         if note:
             diff_section += "\n\n" + note
-    prompt = (template or (CROSS_CHANGE_TEMPLATE if cross else REVIEW_PROMPT_TEMPLATE)).format(
+    prompt = (CROSS_CHANGE_TEMPLATE if cross else REVIEW_PROMPT_TEMPLATE).format(
         reviewer_id=reviewer.get("id", "reviewer"),
         role=role,
         role_guidance=guidance,
@@ -494,23 +486,44 @@ class ReviewerRun:
 
 
 class FanoutOptions(NamedTuple):
-    """How ``run_reviews`` runs a round; each option is described there."""
+    """How ``run_reviews`` runs a round."""
 
     parallel: bool = True
     timeout: int = 1800
     idle_timeout: Optional[float] = None
     max_findings: int = DEFAULT_MAX_FINDINGS
+    #: Builds each reviewer's prompt in place of the code-review one: how the
+    #: design review uses the fan-out. What it returns says what the prompt
+    #: carried, which the round's coverage is decided from.
     prompt_for: Optional[Callable[[Dict[str, Any]], BuiltPrompt]] = None
+    #: The size ``review.context.max_chars`` was held against, which only the
+    #: caller knows: a design round counts the plan and the request together.
     budget_chars: int = 0
+    #: ``review.context.inline_chars``, recorded on every entry and named by
+    #: the ``partial`` verdict. With a ``prompt_for``, the number it was given:
+    #: else the round is measured against one limit and reports another.
     inline_chars: Optional[int] = None
+    #: The round's adopted context, recorded on each entry whose prompt carried
+    #: it. This and the next five are of the code-review prompt alone: a
+    #: ``prompt_for`` puts in its own.
     surrounding: Optional[context_mod.Adoption] = None
+    #: A reviewer's project instructions block, or None for none.
     instructions_for: Optional[Callable[[Dict[str, Any]], str]] = None
+    #: The round's "Decisions already made" section, the same for every seat.
     decisions: str = ""
-    preamble_for: Optional[Callable[[Dict[str, Any]], str]] = None
-    on_failure: Optional[Callable[[Dict[str, Any]], "FailureStep"]] = None
+    #: The round's callers scope, as ``review_scope.render`` writes it.
     scope: str = ""
-    root: Optional[str] = None
+    #: The copy of the snapshot in ``root``, named when the change goes over as a file.
     snapshot_file: str = ""
+    #: The directory every reviewer runs in, and is told is the repository's
+    #: root; None is the workspace's.
+    root: Optional[str] = None
+    #: The block a reviewer's prompt opens with (``prompts.preamble`` of its
+    #: role), before whichever prompt was built. It counts neither for the
+    #: delivery nor for the size the round is measured by.
+    preamble_for: Optional[Callable[[Dict[str, Any]], str]] = None
+    #: Called once per reviewer, for what decides after each of its failed runs.
+    on_failure: Optional[Callable[[Dict[str, Any]], "FailureStep"]] = None
 
 
 #: What ``FanoutOptions.on_failure`` gives for one reviewer: called with each
@@ -519,55 +532,32 @@ class FanoutOptions(NamedTuple):
 FailureStep = Callable[[ReviewerRun], Optional[Tuple[Dict[str, Any], str]]]
 
 
+class _Fanout(NamedTuple):
+    """What every run of one round reads, resolved once before the fan-out."""
+
+    workspace: ws.Workspace
+    options: FanoutOptions
+    diff_text: str
+    #: ``review.context.inline_chars``, resolved.
+    limit: int
+    #: The round's adopted context, or None when no prompt carries one.
+    context: Optional[context_mod.Adoption]
+    #: The snapshot stamp every entry and report of the round carries.
+    stamp: str
+    #: The directory every reviewer runs in.
+    root: str
+
+
 def run_reviews(
     reviewers: Sequence[Dict[str, Any]],
     workspace: ws.Workspace,
     options: Optional[FanoutOptions] = None,
 ) -> List[ReviewerRun]:
-    """Run every configured reviewer against the frozen snapshot.
+    """Run every one of ``reviewers`` against the frozen snapshot; ``options`` None is every default.
 
-    ``options`` is a ``FanoutOptions``, every default when None.
-
-    ``prompt_for`` replaces the code-review prompt with one built per
-    reviewer, which is how the design review reuses this whole function --
-    the parallelism, the read-only mode, the tolerance of one failure and the
-    ``unparsed`` verdict are properties of the fan-out, not of the diff. It
-    returns a ``BuiltPrompt`` for the same reason the code path does: the
-    round's coverage is decided from what each prompt actually carried.
-
-    ``budget_chars`` is the size ``review.context.max_chars`` was held
-    against. It is asked for rather than worked out here: on the design path
-    the budget measured the plan and the request together, and only the
-    caller knows the pair.
-
-    ``inline_chars`` is ``review.context.inline_chars``. It builds the
-    code-review prompt, is recorded on every entry, and words the ``partial``
-    verdict -- and when ``prompt_for`` builds the prompt instead, it must be
-    the number that callable was given, or the round would be measured
-    against one limit and report another.
-
-    ``surrounding`` is the round's adopted context, code review only. It is
-    recorded on the entry beside the snapshot stamp, by the same dict: an
-    entry carries it exactly when a prompt was built with it.
-
-    ``instructions_for`` maps a reviewer to its project instructions block
-    for the code-review prompt, or is None for none. A ``prompt_for`` puts in
-    its own, so the two are not given together.
-
-    ``decisions`` is the round's "Decisions already made" section for the
-    code-review prompt, the same for every seat; a ``prompt_for`` ignores it.
-    So is ``scope``, the round's callers scope as ``review_scope.render``
-    writes it.
-
-    ``root`` is the directory every reviewer runs in and is told is the
-    repository's root; None is the workspace's. ``snapshot_file`` is the
-    copy of the snapshot there, named when the change goes over as a file.
-
-    ``preamble_for`` maps a reviewer to the block its prompt opens with
-    (``prompts.preamble`` of its role), on both paths: it goes before the
-    prompt ``prompt_for`` or the code path built, with a blank line between,
-    and changes nothing else about it -- not the delivery, nor the size the
-    round is measured by. None, or "" back, leaves the prompt as it was.
+    Read-only, and one reviewer's failure is its own: each has a run in what
+    is returned, in the order given. Raises ``ReviewError`` when the snapshot
+    holds nothing to review.
 
     A reviewer dict with a ``seat_role`` (a 2.0 cast seat) is launched as that
     ``roles.ROLES`` row (``provider.run(role=)``); without one it is launched
@@ -575,111 +565,95 @@ def run_reviews(
     """
     if not reviewers:
         return []
-    if options is None:
-        options = FanoutOptions()
+    options = options or FanoutOptions()
     diff_text = ws.read_text(workspace.snapshot_path)
     if not diff_text.strip():
-        if options.prompt_for is not None:
-            raise ReviewError("nothing to review at %s" % workspace.relative(workspace.snapshot_path))
-        meta = workspace.read_snapshot_meta()
-        if not meta.get("withheld"):
-            raise ReviewError("review snapshot is empty: there is no change to review")
-
-    # Read once, before the fan-out: every run in this round answers for the
-    # same snapshot, and its entry and its report are stamped with it alike.
-    stamp = current_snapshot_stamp(workspace)
-    # Resolved once too, and for the same reason: every entry of this round
-    # records the limit it was measured against, and they must all record one.
-    limit = _inline_limit(options.inline_chars)
-    prompt_for, surrounding = options.prompt_for, options.surrounding
+        _check_reviewable(workspace, options)
+    surrounding = options.surrounding
     # The design path builds its own prompt and never carries context.
-    context = surrounding if (prompt_for is None and surrounding and surrounding.mode != "none") else None
+    carried = options.prompt_for is None and surrounding is not None and surrounding.mode != "none"
     fan = _Fanout(
-        workspace=workspace,
-        diff_text=diff_text,
-        max_findings=options.max_findings,
-        prompt_for=prompt_for,
-        limit=limit,
-        context=context,
-        stamp=stamp,
-        budget_chars=options.budget_chars,
-        timeout=options.timeout,
-        idle_timeout=options.idle_timeout,
-        instructions_for=options.instructions_for,
-        decisions=options.decisions,
-        preamble_for=options.preamble_for,
-        scope=options.scope,
+        workspace,
+        options,
+        diff_text,
+        limit=_inline_limit(options.inline_chars),
+        context=surrounding if carried else None,
+        stamp=current_snapshot_stamp(workspace),
         root=options.root or workspace.root,
-        snapshot_file=options.snapshot_file,
     )
-    on_failure = options.on_failure
-
-    def run_one(reviewer: Dict[str, Any]) -> ReviewerRun:
-        """The reviewer's run, and the runs ``on_failure`` asks for after a failed one."""
-        step = on_failure(reviewer) if on_failure is not None else None
-        current, suffix = reviewer, ""
-        runs: List[ReviewerRun] = []
-        while True:
-            outcome = _attempt(fan, current, suffix)
-            runs.append(outcome)
-            if execution_tree.interrupted():
-                break  # it was ended, it did not fail: no retry, and no hand-over to record
-            following = step(outcome) if step is not None and outcome.failure_class else None
-            if following is None:
-                break
-            current, suffix = following
-        if len(runs) > 1:
-            outcome.attempts = [
-                {
-                    "provider": run.reviewer.get("provider"),
-                    "model": run.model_display or run.reviewer.get("model"),
-                    "class": run.failure_class or "ok",
-                    **({"ran": dict(run.ran_on)} if run.ran_on is not None else {}),
-                }
-                for run in runs
-            ]
-            outcome.duration = sum(run.duration for run in runs)
-            outcome.suspended = sum(run.suspended for run in runs)
-            outcome.invoked = any(run.invoked for run in runs)
-            # Their usage stays theirs, to be charged under their own provider.
-            outcome.earlier = runs[:-1]
-        return outcome
-
     if options.parallel and len(reviewers) > 1:
         with execution_tree.interruptible_pool(min(len(reviewers), 8)) as pool:
-            futures = [pool.submit(run_one, reviewer) for reviewer in reviewers]
+            futures = [pool.submit(_run_reviewer, fan, reviewer) for reviewer in reviewers]
             execution_tree.wait_all(futures)
             return [future.result() for future in futures]
-    return [run_one(reviewer) for reviewer in reviewers]
+    return [_run_reviewer(fan, reviewer) for reviewer in reviewers]
 
 
-class _Fanout(NamedTuple):
-    """What every run of one round reads, resolved once before the fan-out."""
+def _check_reviewable(workspace: ws.Workspace, options: FanoutOptions) -> None:
+    """``ReviewError`` for an empty snapshot, unless it is a code change that is withheld whole."""
+    if options.prompt_for is not None:
+        raise ReviewError("nothing to review at %s" % workspace.relative(workspace.snapshot_path))
+    if not workspace.read_snapshot_meta().get("withheld"):
+        raise ReviewError("review snapshot is empty: there is no change to review")
 
-    workspace: ws.Workspace
-    diff_text: str
-    max_findings: int
-    prompt_for: Optional[Callable[[Dict[str, Any]], BuiltPrompt]]
-    #: ``review.context.inline_chars``, resolved.
-    limit: int
-    #: The round's adopted context, or None when no prompt carries one.
-    context: Optional[context_mod.Adoption]
-    #: The snapshot stamp every entry and report of the round carries.
-    stamp: str
-    budget_chars: int
-    timeout: int
-    idle_timeout: Optional[float]
-    instructions_for: Optional[Callable[[Dict[str, Any]], str]]
-    #: The "Decisions already made" section, code review only; "" for none.
-    decisions: str
-    #: The block each reviewer's prompt opens with, or None for none.
-    preamble_for: Optional[Callable[[Dict[str, Any]], str]] = None
-    #: The callers scope block, code review only; "" for none.
-    scope: str = ""
-    #: The directory every reviewer runs in.
-    root: str = ""
-    #: The copy of the snapshot in it; "" when they run in the workspace's root.
-    snapshot_file: str = ""
+
+def _run_reviewer(fan: _Fanout, reviewer: Dict[str, Any]) -> ReviewerRun:
+    """The reviewer's run, and the runs ``FanoutOptions.on_failure`` asks for after a failed one."""
+    step = fan.options.on_failure(reviewer) if fan.options.on_failure is not None else None
+    current, suffix = reviewer, ""
+    runs: List[ReviewerRun] = []
+    while True:
+        outcome = _attempt(fan, current, suffix)
+        runs.append(outcome)
+        if execution_tree.interrupted():
+            break  # it was ended, it did not fail: no retry, and no hand-over to record
+        following = step(outcome) if step is not None and outcome.failure_class else None
+        if following is None:
+            break
+        current, suffix = following
+    if len(runs) > 1:
+        outcome.attempts = [
+            {
+                "provider": run.reviewer.get("provider"),
+                "model": run.model_display or run.reviewer.get("model"),
+                "class": run.failure_class or "ok",
+                **({"ran": dict(run.ran_on)} if run.ran_on is not None else {}),
+            }
+            for run in runs
+        ]
+        outcome.duration = sum(run.duration for run in runs)
+        outcome.suspended = sum(run.suspended for run in runs)
+        outcome.invoked = any(run.invoked for run in runs)
+        # Their usage stays theirs, to be charged under their own provider.
+        outcome.earlier = runs[:-1]
+    return outcome
+
+
+def _prompt(fan: _Fanout, reviewer: Dict[str, Any], suffix: str) -> BuiltPrompt:
+    """The reviewer's whole prompt: its preamble, what was built for it, then ``suffix``."""
+    options = fan.options
+    if options.prompt_for is not None:
+        built = options.prompt_for(reviewer)
+    else:
+        built = build_review_prompt(
+            reviewer,
+            fan.workspace,
+            fan.diff_text,
+            max_findings=options.max_findings,
+            inline_chars=fan.limit,
+            surrounding=fan.context,
+            instructions=options.instructions_for(reviewer) if options.instructions_for is not None else "",
+            decisions=options.decisions,
+            scope=options.scope,
+            root=fan.root,
+            snapshot_file=options.snapshot_file,
+        )
+    preamble = options.preamble_for(reviewer) if options.preamble_for is not None else ""
+    if preamble:
+        built = built._replace(text="%s\n\n%s" % (preamble, built.text))
+    if suffix:
+        built = built._replace(text="%s\n\n%s" % (built.text.rstrip("\n"), suffix))
+    return built
 
 
 def _attempt(fan: _Fanout, reviewer: Dict[str, Any], suffix: str = "") -> ReviewerRun:
@@ -691,28 +665,7 @@ def _attempt(fan: _Fanout, reviewer: Dict[str, Any], suffix: str = "") -> Review
         provider = get_provider(str(reviewer.get("provider")))
     except Exception as exc:
         return ReviewerRun(reviewer, "failed", error=str(exc), failure_class=FAILURE_MISSING)
-    if fan.prompt_for is not None:
-        built = fan.prompt_for(reviewer)
-    else:
-        built = build_review_prompt(
-            reviewer,
-            fan.workspace,
-            fan.diff_text,
-            None,
-            fan.max_findings,
-            fan.limit,
-            fan.context,
-            fan.instructions_for(reviewer) if fan.instructions_for is not None else "",
-            fan.decisions,
-            fan.scope,
-            fan.root,
-            fan.snapshot_file,
-        )
-    preamble = fan.preamble_for(reviewer) if fan.preamble_for is not None else ""
-    if preamble:
-        built = built._replace(text="%s\n\n%s" % (preamble, built.text))
-    if suffix:
-        built = built._replace(text="%s\n\n%s" % (built.text.rstrip("\n"), suffix))
+    built = _prompt(fan, reviewer, suffix)
     # Every run from here on knows what it was handed, and which snapshot it
     # was handed, failures included: a round is judged on what it sent, not
     # on what came back, and the entry has to say which round that was.
@@ -721,7 +674,7 @@ def _attempt(fan: _Fanout, reviewer: Dict[str, Any], suffix: str = "") -> Review
         change_chars=built.change_chars,
         inline_chars=fan.limit,
         snapshot=fan.stamp,
-        budget_chars=fan.budget_chars,
+        budget_chars=fan.options.budget_chars,
         surrounding=fan.context.record() if fan.context is not None else None,
     )
     # Only a cast seat names its role; a reviewer without one is run as it
@@ -736,23 +689,18 @@ def _attempt(fan: _Fanout, reviewer: Dict[str, Any], suffix: str = "") -> Review
                 MODE_REVIEW,
                 fan.root,
                 reviewer.get("model"),
-                timeout=fan.timeout,
+                timeout=fan.options.timeout,
                 options=reviewer.get("options"),
-                idle_timeout=fan.idle_timeout,
+                idle_timeout=fan.options.idle_timeout,
                 **launched_as,
             )
     except ModelResolutionError as exc:
         return ReviewerRun(reviewer, "failed", stamp=carried, error=str(exc), failure_class=FAILURE_MISSING)
     except Exception as exc:
-        # No duration, deliberately. Everything that reaches here was
-        # raised before ``provider.run`` had a ``RunResult`` to hand back
-        # -- ``detect``, a non-``ModelResolutionError`` from
-        # ``resolve_model``, ``build_command``, ``_child_env`` -- so no
-        # child was started, or none whose lifetime we were told. Reading
-        # the output is no longer one of these: an adapter that raises
-        # while parsing returns a measured failure instead, which lands in
-        # the ``not result.ok`` branch below with its duration intact. What
-        # cannot be known is not billed, and ``invoked`` stays False.
+        # No duration, deliberately: what reaches here was raised before
+        # ``provider.run`` had a ``RunResult`` to hand back, so no child was
+        # started, or none whose lifetime we were told. What cannot be known is
+        # not billed, and ``invoked`` stays False.
         return ReviewerRun(reviewer, "failed", stamp=carried, error="%s: %s" % (type(exc).__name__, exc))
 
     if not result.ok:
