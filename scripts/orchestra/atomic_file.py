@@ -32,10 +32,11 @@ UNCHECKED: Any = object()
 
 
 def current_bytes(path: str) -> Optional[bytes]:
+    """What ``path`` holds, or None when there is no such file (one below a file included)."""
     try:
         with open(path, "rb") as handle:
             return handle.read()
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 

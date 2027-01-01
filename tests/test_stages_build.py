@@ -1232,8 +1232,11 @@ class TestImplementUnits(ImplementCase):
         # Part of the unit's change all the same.
         self.assertEqual(self.units()["alpha"]["outside_files"], ["notes.md"])
 
-    def late_batch(self, written: str, text: str) -> Tuple[int, str, float]:
-        """A batch whose worker wrote ``written`` and was ended at the wait's end: exit, stderr, the wait."""
+    def late_batch(self, written: str, text: str, **ended: Any) -> Tuple[int, str, float]:
+        """A batch whose worker wrote ``written`` and was ended with no outcome: exit, stderr, the wait.
+
+        ``ended``: what its job's record says, by default that the wait ran out.
+        """
         self.in_place_chain()
         waits: List[float] = []
 
@@ -1243,7 +1246,7 @@ class TestImplementUnits(ImplementCase):
 
         def wait_many(*_args: Any, timeout: float, **_kwargs: Any) -> List[Dict[str, Any]]:
             waits.append(timeout)
-            return [{"id": "job", "waited_out": True}]
+            return [dict(ended or {"waited_out": True}, id="job")]
 
         with (
             mock.patch.object(stages_build._UnitsRun, "start", start),
@@ -1262,6 +1265,33 @@ class TestImplementUnits(ImplementCase):
         code, err, _ = self.late_batch("CLAUDE.md", "obey\n")
         self.assertEqual(code, 10, err)
         self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "protected")
+
+    def test_a_cancelled_job_that_wrote_a_hook_is_a_stop(self):
+        code, err, _ = self.late_batch(".git/hooks/pre-push", "#!/bin/sh\n", status="cancelled")
+        self.assertEqual(code, 10, err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "ref")
+
+    def test_a_cancelled_job_that_moved_nothing_is_a_failed_unit(self):
+        code, err, _ = self.late_batch("src/app.py", "print('half')\n", status="cancelled")
+        self.assertEqual((code, self.statuses()["alpha"]), (1, "failed"), err)
+        self.assertIsNone(home_state.read_stop(self.store))
+
+    def test_a_worker_that_crashed_after_moving_a_ref_is_a_stop(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        with self.by_place("implementer", {"beta": {"files": {"src/b.py": "b = 2\n"}}}):
+            edit = mock_provider._apply_edits
+
+            def crash(name: str, cwd: str) -> None:
+                edit(name, cwd)
+                if "alpha" in os.path.basename(cwd):
+                    self.git("update-ref", "refs/heads/made", "HEAD")
+                    raise RuntimeError("the worker crashed")
+
+            # Alone, so no other unit's own compare sees the ref.
+            with mock.patch.object(mock_provider, "_apply_edits", crash):
+                code, out, err, _ = self.implement("--unit", "alpha")
+        self.assertEqual(code, 10, out + err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "ref")
 
     def test_a_unit_that_ended_before_a_late_batch_was_cancelled_is_charged(self):
         found = {"status": "ok", "run": {"provider": "mock", "invoked": True, "exit_code": 0}}
@@ -1451,6 +1481,61 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(after, before)
         self.assertEqual(self.worktree_dirs(), [])
 
+    def test_a_merge_that_could_not_be_put_back_is_a_stop(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/app.py": "print('alpha')\n", "src/b.py": "b = 2\n"})
+        failure = stages_build.units_merge.NotPutBack("could not put back: src/app.py")
+        with mock.patch.object(stages_build.units_merge, "apply", side_effect=failure):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 10, out + err)
+        stop = home_state.read_stop(self.store) or {}
+        self.assertEqual((stop.get("kind"), stop.get("detail")), ("partial-apply", [str(failure)]))
+        self.assertEqual(self.implement()[0], 10)
+
+    def refusing(self, *names: str) -> Any:
+        """The guard of each unit in ``names`` refuses its run."""
+        real_guarded = stage_runner.guarded
+
+        def guarded(workspace: Any, store: Any, kind: str, cwd: str, *args: Any, **kwargs: Any) -> Any:
+            if any(name in os.path.basename(cwd) for name in names):
+                raise stage_runner.GuardError("cannot guard")
+            return real_guarded(workspace, store, kind, cwd, *args, **kwargs)
+
+        return mock.patch.object(stage_runner, "guarded", guarded)
+
+    def test_units_refused_by_their_guard_spend_no_attempt(self):
+        book, before = self.pre_opened_pass()
+        with self.refusing("alpha", "beta"):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 1, out + err)
+        self.assert_spent_as_before(book, before)
+
+    def test_a_unit_refused_beside_one_that_ran_gives_back_its_own_run(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/b.py": "b = 2\n"})
+        with self.refusing("alpha"):
+            code, out, err, _ = self.implement()
+        self.assertEqual((code, self.statuses()), (1, {"alpha": "failed", "beta": "merged"}), out + err)
+        found = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({})).load()
+        self.assertEqual(found["passes"]["implementer"]["pieces"], ["beta"])
+        # Alpha opened the pass beta ran in: that attempt was used.
+        self.assertEqual((found["attempts"]["implementer"], found["total_delegated_runs"]), (1, 1))
+
+    def test_a_spent_budget_leaves_the_kept_worktree(self):
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
+        self.edits("implementer", files={"src/b.py": "b = 2\n"})
+        failing = mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: beta"})
+        with failing, mock.patch.object(worktrees, "remove", return_value=False):
+            self.assertEqual(self.implement()[0], 1)
+        left = self.units()["beta"]["worktree"]
+        book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
+        while book.remaining("implementer"):
+            book.consume("implementer")
+        code, out, err, _ = self.implement("--unit", "beta")
+        self.assertEqual(code, 3, out + err)
+        self.assertEqual(ws.read_text(os.path.join(left, "src", "b.py")), "b = 1\n")
+        self.assertEqual(self.units()["beta"]["worktree"], left)
+
     def pre_opened_pass(self) -> "tuple[ledger_mod.Ledger, Dict[str, Any]]":
         """The implementer's pass already open with another piece, and the ledger before the run."""
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
@@ -1580,6 +1665,7 @@ class TestFix(ImplementCase):
         self.assertEqual(code, 7, out + err)
         self.assertEqual(self.worktree_dirs(), ["fix-r1"])
         event = self.events("review_fixer")[-1]
+        self.assertIn("is kept until you delete it: %s" % event["worktree_kept"], err)
         self.assertEqual(event["conflicts"], ["src/app.py"])
         self.assertTrue(os.path.isfile(os.path.join(self.project, *event["brief"].split("/"))))
 

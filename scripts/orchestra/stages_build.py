@@ -127,7 +127,15 @@ from . import protected as protected_mod
 from . import units as units_mod
 from . import workspace as ws
 from .console import emit_json, err, out, plain
-from .providers import MODE_IMPLEMENT, Provider, RunResult, get_provider, launch_problems
+from .providers import (
+    MODE_IMPLEMENT,
+    ModelResolutionError,
+    Provider,
+    RunResult,
+    UnknownProviderError,
+    get_provider,
+    launch_problems,
+)
 from .providers.base import platform_refusal, static_writing_problems
 from .stage_context import (
     Context,
@@ -488,7 +496,7 @@ class _Spending:
         self.book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
         self.stage = stage
         #: What each spend changed in the ledger: all :meth:`give_back` undoes.
-        self.receipts: List[Dict[str, Any]] = []
+        self.receipts: List[Tuple[str, Dict[str, Any]]] = []
 
     def spend(self, piece: str = "", key: str = "") -> Optional[int]:
         """Consume one attempt; 3 when the budget is spent, else None."""
@@ -496,13 +504,19 @@ class _Spending:
             receipt = self.book.take(self.stage, piece=piece, key=key)
         except ledger_mod.BudgetExhausted as exc:
             return budget_spent(exc)
-        self.receipts.append(receipt)
+        self.receipts.append((piece, receipt))
         return None
 
-    def give_back(self) -> None:
+    def give_back(self, pieces: Optional[Sequence[str]] = None) -> None:
+        """Undo every spend, or those of ``pieces`` alone.
+
+        While others keep theirs, the attempt that opened their pass stays spent.
+        """
+        back = [receipt for piece, receipt in self.receipts if pieces is None or piece in pieces]
+        self.receipts = [each for each in self.receipts if pieces is not None and each[0] not in pieces]
         if self.receipts:
-            self.book.refund(self.stage, self.receipts)
-            self.receipts = []
+            back = [dict(r, attempt=r["attempt"] and not r["opened"]) for r in back]
+        self.book.refund(self.stage, back)
 
 
 def _seat(cast: Dict[str, Any], stage: str) -> "tuple[Dict[str, Any], Provider]":
@@ -623,16 +637,19 @@ def _launcher(
     idle = config_mod.idle_timeout(ctx.loaded, MODE_IMPLEMENT).seconds
 
     def run(text: str) -> RunResult:
-        return provider.run(
-            text,
-            MODE_IMPLEMENT,
-            cwd,
-            seat.get("model"),
-            timeout=timeout,
-            options=_options(seat),
-            idle_timeout=idle,
-            role=role,
-        )
+        try:
+            return provider.run(
+                text,
+                MODE_IMPLEMENT,
+                cwd,
+                seat.get("model"),
+                timeout=timeout,
+                options=_options(seat),
+                idle_timeout=idle,
+                role=role,
+            )
+        except (ModelResolutionError, UnknownProviderError) as exc:
+            return stage_runner.missing_run(str(exc))
 
     def launch() -> List[RunResult]:
         first = run(prompt)
@@ -721,6 +738,15 @@ def _say_stop(stop: Dict[str, Any]) -> int:
     return EXIT_SCOPE_STOP
 
 
+def _partly_applied(ctx: Context, job: str, exc: units_merge.NotPutBack) -> int:
+    """Record the stop of a merge that failed part way and could not be put back; its exit."""
+    return _say_stop(
+        stage_runner.record_scope_stop(
+            ctx.workspace, _store(ctx), home_state.PARTIAL_APPLY, [str(exc)], stage=job
+        )
+    )
+
+
 def _run_text(summary: Dict[str, Any]) -> str:
     return str(summary.get("error") or "exit status not ok")
 
@@ -758,17 +784,26 @@ def _run_writing(
     fallback: ``prepare(seat, provider)`` readies it (a fresh worktree for the
     fixer) and says what refuses it, which ends the chain exhausted; else the
     switch is written to ``fallbacks.jsonl`` and the run made again. Any other
-    failure is the run's. ``GuardError`` is the caller's. No budget attempt
-    is spent on a fallback.
+    failure is the run's. ``GuardError`` is the caller's while nothing was
+    launched; after that it ends the chain exhausted, on the run before it.
+    No budget attempt is spent on a fallback.
     """
     chain = fallback_mod.Chain(seat, cast_mod.fallback_allow(ctx.loaded), writes=True)
-    earlier: List[Dict[str, Any]] = []
+    earlier: List[_Writing] = []
     while True:
         current = chain.seat
-        found = guard(current, provider)
+        try:
+            found = guard(current, provider)
+        except stage_runner.GuardError as exc:
+            if not any(each.ran.summary["invoked"] for each in earlier):
+                raise
+            chain.refuse_switch()
+            err("the %s's fallback to %s cannot run: %s" % (role, current.get("provider"), exc))
+            return earlier[-1]
         ran = _ran(current, found.value)
+        writing = _Writing(found, ran, current, chain, tuple(each.ran.summary for each in earlier))
         if found.stop is not None:
-            return _Writing(found, ran, current, chain, tuple(earlier))
+            return writing
         result = ran.result
         # ``fallback.classify``, as a reading seat's; a report with no ``## Conflicts`` is the
         # run's own failure, not its provider's, so an answered run is "" here.
@@ -781,7 +816,7 @@ def _run_writing(
                 "(fallback: %s)" % (role, found_class, fallback_mod.BLOCKED_DIRTY)
             )
         if action != fallback_mod.SWITCH:
-            return _Writing(found, ran, current, chain, tuple(earlier))
+            return writing
         following = chain.seat
         try:
             following_provider = get_provider(str(following.get("provider")))
@@ -794,7 +829,7 @@ def _run_writing(
             chain.refuse_switch()
             for problem in problems:
                 err("the %s's fallback to %s cannot run: %s" % (role, following.get("provider"), problem))
-            return _Writing(found, ran, current, chain, tuple(earlier))
+            return writing
         fallback_mod.record(
             ctx.workspace,
             cast,
@@ -807,7 +842,7 @@ def _run_writing(
             "the %s on %s failed (%s); handing it to %s"
             % (role, current.get("provider"), found_class, following.get("provider"))
         )
-        earlier.append(ran.summary)
+        earlier.append(writing)
         provider = following_provider
 
 
@@ -1149,8 +1184,8 @@ class _UnitsRun:
     def claim(self, names: Sequence[str]) -> "tuple[Optional[int], List[units_run.Claimed]]":
         """Claim, check and spend every unit of the batch before any starts; the refusal, or the claims.
 
-        The attempts are spent last, once every claim and launch check has
-        passed, so a refused batch leaves the budget as it found it.
+        The attempts are spent first, since a claim removes the worktree an
+        earlier run left; a refused batch gives them back.
         """
         workspace, loaded = self.workspace, self.ctx.loaded
         key = units_mod.pass_key(workspace)
@@ -1162,6 +1197,10 @@ class _UnitsRun:
             self.abandon(claims)
             return code, []
 
+        for name in names:
+            spent = self.spending.spend(piece=name, key=key)
+            if spent is not None:
+                return refused(spent)
         for name in names:
             try:
                 claimed = units_run.claim(
@@ -1196,10 +1235,6 @@ class _UnitsRun:
             if problems:
                 err("refusing to run unit %s: %s" % (claimed.name, "; ".join(problems)))
                 return refused(EXIT_REFUSED)
-        for claimed in claims:
-            spent = self.spending.spend(piece=claimed.name, key=key)
-            if spent is not None:
-                return refused(spent)
         return None, claims
 
     def abandon(self, claims: Sequence[units_run.Claimed]) -> None:
@@ -1250,16 +1285,17 @@ class _UnitsRun:
         stop = self.stopped(batch, claims)
         results: Dict[str, _Result] = {}
         late = [str(job.get("id")) for job in ended if job.get("waited_out")]
-        if stop is None and late:
+        if stop is None and (late or not all(self._outcomes(batch, claims).values())):
             stage_runner.cancel_batch(workspace, store, batch)
-            # A worker that was ended checked nothing. The refs and git's files first, then the trees.
+            # A worker that left no outcome -- cancelled, killed or crashed -- checked nothing.
+            # The refs and git's files first, then the trees.
             stop = stage_runner.check_refs(workspace, store, batch, refs, beside)
         if stop is None:
             stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
         if stop is not None:
             self.ended_after_moves(moved, batch, "stopped")
             return _say_stop(stop)
-        outcomes = {c.name: home_state.read_unit_outcome(store, batch, c.name) or {} for c in claims}
+        outcomes = self._outcomes(batch, claims)
         if late:
             if not any(claimed.in_place for claimed in claims):
                 recheck.restore()  # nothing of a worktree reaches the user's tree unmerged
@@ -1267,14 +1303,20 @@ class _UnitsRun:
             self.ended_after_moves(moved, batch, "units did not end in time")
             return EXIT_FAILED
         self._finish_units(batch, claims, outcomes, results)
+        refused = [name for name, outcome in outcomes.items() if outcome.get("status") == "refused"]
+        self.spending.give_back(refused)
         # Only now: approved again, the finished units are merged with no second run or charge.
-        if all(outcome.get("status") == "refused" for outcome in outcomes.values()):
+        if len(refused) == len(outcomes):
             recheck.restore()
         else:
             held = recheck.settle([(results[p.name][0], p.base_tree, results[p.name][1]) for p in places])
             if held:
                 return design_recheck.say(held)
         return EXIT_OK if all(outcome.get("status") == "ok" for outcome in outcomes.values()) else EXIT_FAILED
+
+    def _outcomes(self, batch: str, claims: Sequence[units_run.Claimed]) -> Dict[str, Dict[str, Any]]:
+        """What each claimed unit's worker wrote to the home; empty for one that ended before it could."""
+        return {c.name: home_state.read_unit_outcome(self.store, batch, c.name) or {} for c in claims}
 
     def _places(
         self, claims: Sequence[units_run.Claimed], hooks: Tuple[str, ...], paths: protected_mod.ProtectedSet
@@ -1368,8 +1410,8 @@ class _UnitsRun:
 
     def report_moves(self, batch: str, claims: Sequence[units_run.Claimed]) -> bool:
         """Say and keep what other tasks moved while the units that finished ran (``peers.report``)."""
-        outcomes = [home_state.read_unit_outcome(self.store, batch, c.name) or {} for c in claims]
-        moves = [move for each in outcomes for move in each.get(peers.PEER_REFS) or []]
+        outcomes = self._outcomes(batch, claims)
+        moves = [move for each in outcomes.values() for move in each.get(peers.PEER_REFS) or []]
         peers.report(self.workspace, moves)
         return bool(moves)
 
@@ -1427,8 +1469,8 @@ class _UnitsRun:
             except (OSError, ValueError) as exc:
                 err("the stop of batch %s could not be recorded: %s" % (batch, exc))
         recorded = home_state.read_stop(self.store) or self.workspace.read_state().get("scope_stop")
-        outcomes = [home_state.read_unit_outcome(self.store, batch, c.name) or {} for c in claims]
-        if flag is None and recorded is None and not any(o.get("status") == "stopped" for o in outcomes):
+        ends = [outcome.get("status") for outcome in self._outcomes(batch, claims).values()]
+        if flag is None and recorded is None and "stopped" not in ends:
             return None
         stage_runner.cancel_batch(self.workspace, self.store, batch)
         found = recorded if isinstance(recorded, dict) else flag
@@ -1500,7 +1542,7 @@ class _UnitsRun:
         return touched
 
     def merge(self, names: Sequence[str]) -> int:
-        """Merge every finished, unmerged unit of ``names`` into the working tree, in order; 0, 1 or 7."""
+        """Merge every finished, unmerged unit of ``names`` into the working tree, in order; 0, 1, 7 or 10."""
         workspace = self.workspace
         for name in names:
             record = self.entries().get(name) or {}
@@ -1511,6 +1553,8 @@ class _UnitsRun:
             try:
                 results = units_merge.plan_merge(workspace.root, name, str(base), str(result), excludes)
                 units_merge.apply(workspace, name, results)
+            except units_merge.NotPutBack as exc:
+                return _partly_applied(self.ctx, _IMPLEMENT.job, exc)
             except (units_merge.MergeError, atomic_file.Raced, OSError) as exc:
                 err("could not merge %s: %s" % (name, exc))
                 return EXIT_FAILED
@@ -1814,15 +1858,14 @@ def fix(ctx: Context, detach: bool = False) -> int:
     try:
         code, conflicts = _apply_fix(ctx, name, found, worktree.links, rejected)
     except units_merge.NotPutBack as exc:
+        fields.update(answered=False, worktree_kept=tree)
+        charge("failed")
         unapproved = recheck.settle(applying)
         if unapproved:
             design_recheck.say(unapproved)
         fix_check.note(ctx, checking, fix_check.PARTIAL_APPLY)
         err("the fixer's worktree is kept as it is: %s" % tree)
-        stop = stage_runner.record_scope_stop(
-            workspace, store, home_state.PARTIAL_APPLY, [str(exc)], stage=_FIX.job
-        )
-        return _say_stop(stop)
+        return _partly_applied(ctx, _FIX.job, exc)
     if code == EXIT_FAILED:
         # Every file written was put back (``units_merge.apply``): there is nothing to check.
         recheck.restore()
@@ -1905,7 +1948,7 @@ def _say_fix(
             % (len(conflicts), ", ".join(conflicts))
         )
         err("resolve them with the brief %s, then run: test" % fields["brief"])
-        err("the fixer's worktree is kept until then: %s" % fields["worktree_kept"])
+        err("the fixer's worktree is kept until you delete it: %s" % fields["worktree_kept"])
         err("the fix check waits for them: that test runs it first")
 
 
