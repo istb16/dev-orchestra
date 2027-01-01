@@ -137,7 +137,7 @@ class RangeCase(CliCase):
 
         def traced(*args: Any) -> None:
             original(*args)
-            look(str(args[7]), str(args[3]))
+            look(str(args[6]), str(args[2]))
 
         with mock.patch.object(mock_module, "_trace", traced):
             yield
