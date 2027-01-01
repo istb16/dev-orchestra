@@ -113,12 +113,7 @@ def report(ctx: Context) -> Dict[str, Any]:
     cast, cast_problem = _cast_section(ctx)
     design = stage_gate.design_view(workspace, state, level=loaded.gate_level(), cast=cast)
     final = stage_gate.design_final_pass(workspace, loaded, state, design)
-    findings = [f for f in design.data.get("findings") or [] if isinstance(f, dict)]
-    unsettled = [
-        str(f.get("id")) for f in findings if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
-    ]
     code = stage_gate.code_report(workspace)
-    code_findings = [f for f in code.get("findings") or [] if isinstance(f, dict)]
     accepted = state.get(acceptance_mod.STAGE)
     info = questions_mod.current_for(loaded, workspace)
     stop = home_state.read_stop(ctx.store) if ctx.store is not None else None
@@ -150,7 +145,7 @@ def report(ctx: Context) -> Dict[str, Any]:
             "iteration": int(design.data.get("iteration", 0) or 0),
             "max_iterations": loaded.design_max_iterations(),
             "final_pass": final.get("state"),
-            "unsettled": unsettled,
+            "unsettled": stage_gate.unsettled(design.data),
             "reviewed_current_plan": design.of_current_plan,
             # Whether this plan needs a design review, and why; None with no cast to say it.
             "skip": stage_gate.design_review_skip(workspace, state, cast)._asdict()
@@ -176,11 +171,7 @@ def report(ctx: Context) -> Dict[str, Any]:
             "final_pass": stage_gate.code_final_pass(workspace, loaded, state, code).get("state")
             if code.get("snapshot")
             else None,
-            "unsettled": [
-                str(f.get("id"))
-                for f in code_findings
-                if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
-            ],
+            "unsettled": stage_gate.unsettled(code),
             "accepted": [str(f.get("id")) for f in stage_gate.accepted_findings(code)],
         },
         # What the last fix changed outside its allowed set and was not applied.
@@ -395,7 +386,7 @@ def _range_view(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
     cast = ws.read_json(cast_mod.cast_path(workspace), {})
     if not isinstance(cast, dict) or cast_mod.kind_of(cast) == pipeline.TASK:
         return None
-    findings = [f for f in stage_gate.code_report(workspace).get("findings") or [] if isinstance(f, dict)]
+    data = stage_gate.code_report(workspace)
     reached = sweep_file.addressed(workspace.container, workspace.workflow)
 
     def keys(*triages: str) -> List[str]:
@@ -403,14 +394,12 @@ def _range_view(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
             return []
         return [
             sweep_file.finding_key(reached[0], f.get("id"))
-            for f in findings
-            if f.get("triage") in triages and f.get("severity") in sweep_file.BLOCKING
+            for f in data.get("findings") or []
+            if isinstance(f, dict) and f.get("triage") in triages and f.get("severity") in sweep_file.BLOCKING
         ]
 
     return {
-        "unsettled": [
-            str(f.get("id")) for f in findings if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
-        ],
+        "unsettled": stage_gate.unsettled(data),
         "fixable": keys("accepted") if fix_check.STAGE in cast_mod.stages_of(cast) else [],
         "deferrable": keys(*sweep_file.DEFERRABLE),
         next_steps.SINCE: reached[1] if reached else "",
