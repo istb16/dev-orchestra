@@ -156,6 +156,46 @@ def _remove_left_worktrees(workspace: ws.Workspace, name: str, plan_sha256: str)
             units_mod.update(workspace, each, {"worktree": None})
 
 
+def _refuse_held(state: Dict[str, Any]) -> None:
+    """``Refused`` while ``state``, an earlier plan's, still has a running unit or a worktree."""
+    held = sorted(
+        other
+        for other, entry in state["units"].items()
+        if isinstance(entry, dict) and (entry.get("worktree") or entry.get("status") == units_mod.RUNNING)
+    )
+    if held:
+        raise Refused(
+            "units of an earlier plan are still running, or their worktrees could not be "
+            "removed (%s): cancel their jobs with `jobs cancel`, or delete the worktrees" % ", ".join(held)
+        )
+
+
+def _in_place_start(workspace: ws.Workspace, previous: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The record fields of a unit run in the user's tree, whose record before this run was ``previous``."""
+    # An earlier in-place run that was cancelled or failed left its edits in
+    # the tree: keep its base, so this run's diff covers both.
+    earlier = previous or {}
+    kept = earlier.get("in_place") and earlier.get("status") in (units_mod.CANCELLED, units_mod.FAILED)
+    base_tree = earlier.get("base_tree") if kept else None
+    check_tree = ""
+    if not base_tree:
+        base_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace)) or None
+    elif earlier.get("result_tree") or _stop_cleared_since(workspace, earlier):
+        # Its edits were checked, or shown to the human as a stop: what was changed
+        # since is not this run's, so this run is checked from the tree it starts in.
+        check_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace))
+    else:
+        check_tree = str(earlier.get("check_tree") or "")
+    return {
+        "base_tree": base_tree,
+        "base_commit": None,
+        "worktree": None,
+        "links": [],
+        "checks_skipped": False,
+        **({"check_tree": check_tree} if check_tree else {}),
+    }
+
+
 def claim(
     workspace: ws.Workspace,
     found: Sequence[units_mod.Unit],
@@ -182,18 +222,7 @@ def claim(
     with units_mod.locked(workspace):
         state = units_mod.load_state(workspace)
         if state.get("plan_sha256") != plan_sha256:
-            held = sorted(
-                other
-                for other, entry in state["units"].items()
-                if isinstance(entry, dict)
-                and (entry.get("worktree") or entry.get("status") == units_mod.RUNNING)
-            )
-            if held:
-                raise Refused(
-                    "units of an earlier plan are still running, or their worktrees could not be "
-                    "removed (%s): cancel their jobs with `jobs cancel`, or delete the worktrees"
-                    % ", ".join(held)
-                )
+            _refuse_held(state)
             state = {"plan_sha256": plan_sha256, "units": {}}
         entries = {key: value for key, value in state["units"].items() if isinstance(value, dict)}
         reason = refusal(found, entries, unit, max_parallel)
@@ -223,29 +252,7 @@ def claim(
             state["units"][name][EARLIER] = previous[EARLIER]
         units_mod.save_state(workspace, state)
     if in_place:
-        # An earlier in-place run that was cancelled or failed left its edits in
-        # the tree: keep its base, so this run's diff covers both.
-        earlier = previous if isinstance(previous, dict) else {}
-        kept = earlier.get("in_place") and earlier.get("status") in (units_mod.CANCELLED, units_mod.FAILED)
-        base_tree = earlier.get("base_tree") if kept else None
-        check_tree = ""
-        if not base_tree:
-            base_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace)) or None
-        elif earlier.get("result_tree") or _stop_cleared_since(workspace, earlier):
-            # Its edits were checked, or shown to the human as a stop: what was changed
-            # since is not this run's, so this run is checked from the tree it starts in.
-            check_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace))
-        else:
-            check_tree = str(earlier.get("check_tree") or "")
-        fields: Dict[str, Any] = {
-            "base_tree": base_tree,
-            "base_commit": None,
-            "worktree": None,
-            "links": [],
-            "checks_skipped": False,
-        }
-        if check_tree:
-            fields["check_tree"] = check_tree
+        fields = _in_place_start(workspace, previous)
     else:
         try:
             fields = worktrees_mod.create(workspace, name, copies, checked_copies)
