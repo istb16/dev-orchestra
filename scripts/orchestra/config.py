@@ -799,19 +799,15 @@ class LoadedConfig:
         """``gates.level`` (``A``, ``B`` or ``C``), never the project's."""
         return gate_level_of(self.global_layer)
 
-    def workspace_dir(self, root: Optional[str] = None) -> str:
-        """The workspace container in ``root``, by default the commands' own (``root``)."""
-        root = self.root if root is None else root
+    def workspace_dir(self, root: str) -> str:
+        """The workspace container in ``root``."""
         workspace = workspace_dir_in(root, self.data, self.global_layer, self.project_layer)
         return join_workspace_dir(root, workspace)
 
-    def workspace_setting(self, root: Optional[str] = None) -> Tuple[str, str]:
-        """``(workspace.dir as it is used in root, its origin)``, before it is joined to ``root``."""
-        root = self.root if root is None else root
-        return (
-            workspace_dir_in(root, self.data, self.global_layer, self.project_layer),
-            workspace_dir_origin(root, self.data, self.global_layer, self.project_layer),
-        )
+    def workspace_setting(self) -> Tuple[str, str]:
+        """``(workspace.dir as used in the commands' own root, its origin)``, before it is joined to it."""
+        layers = self.root, self.data, self.global_layer, self.project_layer
+        return workspace_dir_in(*layers), workspace_dir_origin(*layers)
 
     def progress_settings(self) -> Progress:
         """``progress_settings_of`` the composed data."""
