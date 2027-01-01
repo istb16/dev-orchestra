@@ -1,11 +1,13 @@
 """Each module of the package imports first, alone.
 
-One test per module, each in a fresh ``python -I`` child that puts
-``scripts/`` first, as a hook or a detached worker starts.
+In ``python -I`` children that put ``scripts/`` first, as a hook or a detached
+worker starts: one child for every module, which drops the whole package before
+each import, and a process of its own for each module a process starts at.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -15,6 +17,31 @@ from typing import List
 from helpers import SCRIPTS_DIR, CliCase, scripts_bootstrap
 
 PACKAGE = "orchestra"
+
+#: Where the worker, the hook script and the entry start.
+STARTED_AT = ("orchestra.worker", "orchestra.reply_language", "orchestra.commands")
+
+#: Imports each module named on stdin with nothing of the package loaded, and
+#: prints, by module, what it raised or wrote to stderr.
+IMPORT_EACH = """
+import contextlib, functools, importlib, io, json, traceback
+from importlib.machinery import SourceFileLoader
+
+# Each module runs again for every import, but is read from disk once.
+SourceFileLoader.get_code = functools.cache(SourceFileLoader.get_code)
+said = {}
+for name in json.load(sys.stdin):
+    for loaded in [m for m in sys.modules if m.partition(".")[0] == "orchestra"]:
+        del sys.modules[loaded]
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        try:
+            importlib.import_module(name)
+        except BaseException:
+            traceback.print_exc()
+    said[name] = err.getvalue()
+print(json.dumps(said))
+"""
 
 
 def package_modules() -> List[str]:
@@ -32,14 +59,33 @@ def package_modules() -> List[str]:
 
 
 class TestEachModuleImportsAlone(unittest.TestCase):
-    def import_alone(self, module: str) -> None:
-        code = scripts_bootstrap() + "import importlib\nimportlib.import_module(%r)\n" % module
-        env = {**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"}
+    def child(self, code: str, given: str = "") -> str:
+        """What ``code`` printed in a child of its own, which succeeded and wrote nothing to stderr."""
         result = subprocess.run(
-            [sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env, timeout=120
+            [sys.executable, "-I", "-c", scripts_bootstrap() + code],
+            input=given,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"},
+            timeout=300,
         )
-        self.assertEqual(result.returncode, 0, "%s: %s" % (module, result.stderr))
-        self.assertEqual(result.stderr, "", module)
+        if result.returncode != 0 or result.stderr:
+            self.fail("exit %d: %s" % (result.returncode, result.stderr))
+        return result.stdout
+
+    def test_each_module(self):
+        modules = package_modules()
+        said = json.loads(self.child(IMPORT_EACH, json.dumps(modules)))
+        self.assertEqual(list(said), modules)
+        for module in modules:
+            with self.subTest(module=module):
+                if said[module]:
+                    self.fail(said[module])
+
+    def test_what_a_process_starts_at(self):
+        for module in STARTED_AT:
+            with self.subTest(module=module):
+                self.child("import %s\n" % module)
 
     def test_the_list_holds_the_package_and_its_subpackage(self):
         for name in ("orchestra", "orchestra.providers", "orchestra.providers.base", "orchestra.worker"):
@@ -73,21 +119,6 @@ class TestTheReadOnlyCommands(CliCase):
             cwd=self.project,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-
-def _add_tests() -> None:
-    for module in package_modules():
-
-        def test(self, module=module):
-            self.import_alone(module)
-
-        name = "test_import_" + module.replace(".", "_")
-        test.__name__ = name
-        test.__doc__ = "%s imports first, alone." % module
-        setattr(TestEachModuleImportsAlone, name, test)
-
-
-_add_tests()
 
 
 if __name__ == "__main__":
