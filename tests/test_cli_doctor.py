@@ -81,6 +81,7 @@ class TestUserProviders(IsolatedCase):
 
     def test_an_adapter_that_cannot_take_the_role_is_not_loaded(self):
         for method, keyword, old in (
+            ("run", "role", "def run(self, prompt, mode, cwd, model_spec=None, timeout=1800):"),
             (
                 "build_command",
                 "role",

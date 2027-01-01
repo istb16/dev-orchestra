@@ -40,11 +40,16 @@ _SECRET_PATTERNS = (
     re.compile(r"\b(sk-[A-Za-z0-9_\-]{12,})"),
     re.compile(r"\b(sk-ant-[A-Za-z0-9_\-]{12,})"),
     re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{16,})"),
+    re.compile(r"\b(github_pat_[A-Za-z0-9_]{20,})"),
+    re.compile(r"\b(xox[abeprs]-[A-Za-z0-9\-]{10,})"),
+    re.compile(r"://[^\s/:@]+:([^\s/@]{3,})@"),
     re.compile(r"\b(ey[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"),
     re.compile(r"(?i)\bbearer\s+([A-Za-z0-9_\-\.]{12,})"),
     re.compile(
-        r"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|secret)"
-        r"\s*[:=]\s*[\"']?([A-Za-z0-9_\-\.]{12,})"
+        # The name may end a longer one (``OPENAI_API_KEY``) and be quoted, as in JSON.
+        r"(?i)(?<![A-Za-z0-9])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization"
+        r"|secret(?:[_-]?(?:access[_-]?)?key)?)"
+        r"\\?[\"']?\s*[:=]\s*\\?[\"']?(?:basic\s+)?([A-Za-z0-9_\-\.+/=]{12,})"
     ),
 )
 
@@ -345,13 +350,13 @@ def read_blobs(root: str, names: Iterable[str]) -> Dict[str, bytes]:
     """
     wanted = list(dict.fromkeys(names))
     found: Dict[str, bytes] = {}
-    # The batch takes one name a line, so a path with a newline in it is asked for alone.
-    alone = [name for name in wanted if "\n" in name]
+    # The batch takes one name a line and drops a carriage return at its end: such a path goes alone.
+    alone = [name for name in wanted if "\n" in name or name.endswith("\r")]
     for name in alone:
         code, out, _ = git_bytes(["cat-file", "blob", name], root)
         if code == 0:
             found[name] = out
-    batch = [name for name in wanted if "\n" not in name]
+    batch = [name for name in wanted if name not in alone]
     if not batch:
         return found
     asked = b"".join(os.fsencode(name) + b"\n" for name in batch)
@@ -1323,9 +1328,12 @@ class file_lock:  # lowercase: it is used as a context manager, not a value
 
     def _break_if_stale(self) -> bool:
         try:
-            age = time.time() - os.path.getmtime(self.path)
-        except OSError:
+            # Of the entry itself: a link that leads nowhere has an age too.
+            age = time.time() - os.lstat(self.path).st_mtime
+        except FileNotFoundError:
             return True
+        except OSError:
+            return False
         if age <= self.stale_after:
             return False
         try:

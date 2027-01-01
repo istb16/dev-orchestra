@@ -51,6 +51,11 @@ class TestConvert(IsolatedCase):
                 "progress.updates: false -> progress.wait_seconds: 540",
             ),
             (
+                {"design": {"require_approval": True}},
+                {"gates": {"level": "B"}},
+                "design.require_approval: true -> gates.level: B",
+            ),
+            (
                 {"progress": {"interval_seconds": 900}},
                 {"progress": {"wait_seconds": 570}},
                 "progress.interval_seconds: 900 -> progress.wait_seconds: 570",
@@ -87,6 +92,21 @@ class TestConvert(IsolatedCase):
                 found = self.converted(value)
                 self.assertEqual(found.dropped, [(key.replace("[]", "[0]"), why)])
                 self.assertEqual(config_convert.convert(found.data, "global").dropped, [])
+
+    def test_an_approval_that_was_not_always_the_users_is_left_out(self):
+        for value in ("auto", False):
+            with self.subTest(value=value):
+                found = self.converted({"design": {"require_approval": value}})
+                self.assertEqual(found.data, {"version": 2})
+                [(key, why)] = found.dropped
+                self.assertEqual(key, "design.require_approval")
+                self.assertIn("gates.level is C unless set", why)
+
+    def test_a_project_files_approval_is_left_to_the_global_file(self):
+        old = {"version": 1, "design": {"require_approval": True}}
+        found = config_convert.convert(old, "project", config_convert.Below({"version": 2}, {"version": 1}))
+        self.assertEqual(found.data, {"version": 2})
+        self.assertIn("only the global file sets it", found.dropped[0][1])
 
     def test_of_two_spellings_one_wins(self):
         wins = "%s is set too, and wins"

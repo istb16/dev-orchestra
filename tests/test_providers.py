@@ -470,6 +470,10 @@ class TestClaudeAdapter(IsolatedCase):
     def test_aliases_come_from_the_installed_cli_help(self):
         self.assertEqual(_parse_model_aliases(CLAUDE_HELP), ["fable", "opus", "sonnet"])
 
+    def test_a_version_asked_for_and_not_printed_is_an_error(self):
+        setattr(self.provider, "_capture", lambda command, timeout=30: _FakeCompleted(" \n"))
+        self.assertEqual(self.provider.version(), (None, "--version printed nothing"))
+
     def test_haiku_is_offered_when_the_help_does_not_list_it(self):
         candidates = self.provider.list_models()
         self.assertEqual([c.family for c in candidates], ["fable", "opus", "sonnet", "haiku"])

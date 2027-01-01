@@ -929,6 +929,21 @@ class TestProcessTree(IsolatedCase):
             self.assertTrue(execution_tree.kill_tree(4242, grace=0.2, verified=False))
         self.assertEqual(sent, [signal.SIGTERM])
 
+    def test_a_short_grace_does_not_cut_taskkill_off(self):
+        """Driven as Windows on every OS. taskkill alone reaches the children, and takes a second or more."""
+        allowed = []
+
+        def taskkill(args, timeout, **kwargs):
+            allowed.append(timeout)
+            if len(allowed) > 1:
+                raise subprocess.TimeoutExpired(args, timeout)
+
+        with as_platform(windows=True), mock.patch.object(execution_tree.subprocess, "run", taskkill):
+            self.assertTrue(execution_tree._end_tree(4242, 0.2, lambda timeout: True, lambda: None))
+            # Cut off all the same: nothing says the children are gone.
+            self.assertFalse(execution_tree._end_tree(4242, 0.2, lambda timeout: True, lambda: None))
+        self.assertGreaterEqual(min(allowed), execution_tree.KILL_GRACE_SECONDS)
+
     def test_the_last_resort_is_not_used_once_the_tree_is_gone(self):
         """After taskkill, or a group that is no longer there, the bare pid may
         already belong to someone else."""

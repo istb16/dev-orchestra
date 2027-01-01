@@ -330,6 +330,7 @@ def _check_contract(module: Any) -> str:
     # ``Provider.run`` passes each of these on every launch, and the writing roles are guarded through
     # them: an adapter that cannot take one is not loaded.
     for method, keyword in (
+        ("run", "role"),
         ("build_command", "role"),
         ("command_line", "role"),
         ("_launch", "command_kwargs"),

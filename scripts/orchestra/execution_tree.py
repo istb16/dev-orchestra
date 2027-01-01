@@ -328,17 +328,19 @@ def _end_tree(pid: int, grace: float, exited: Callable[[float], bool], kill: Cal
     On POSIX "gone" means the whole process group ``pid`` leads: a member that
     ignores SIGTERM after its leader exited still gets SIGKILL.
     """
+    reached = True
     if IS_WINDOWS:
         # taskkill is the only reliable way to reach grandchildren on Windows.
+        # It alone takes a second or more, so a short ``grace`` does not cut it off.
         try:
             subprocess.run(
                 ["taskkill", "/T", "/F", "/PID", str(pid)],
                 capture_output=True,
-                timeout=grace,
+                timeout=max(grace, KILL_GRACE_SECONDS),
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
-            pass
+            reached = False
     else:
         if pid <= 1:
             # killpg(0) is our own group and killpg(1) is init's.
@@ -363,9 +365,9 @@ def _end_tree(pid: int, grace: float, exited: Callable[[float], bool], kill: Cal
     # The tree may already be gone (taskkill done, or the group no longer
     # there to signal); then the pid may be someone else's by now.
     if exited(0):
-        return _tree_gone(pid)
+        return reached and _tree_gone(pid)
     kill()
-    return exited(grace) and _tree_gone(pid)
+    return exited(grace) and reached and _tree_gone(pid)
 
 
 def _tree_gone(pid: int) -> bool:
