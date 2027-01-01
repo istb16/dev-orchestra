@@ -713,6 +713,42 @@ def run_workspace(place: Place, run: Dict[str, Any]) -> Optional[ws.Workspace]:
     return found
 
 
+def run_workspaces(place: Place) -> List[ws.Workspace]:
+    """The workspace of every run the Projects of ``place`` have on record, while its worktree is there."""
+    found: Dict[str, ws.Workspace] = {}
+    for name in names(place):
+        record = _read_record(place, name) or {"tasks": {}}
+        for task in record["tasks"]:
+            for run in items(record, task, "runs"):
+                workspace = run_workspace(place, run)
+                if workspace is not None:
+                    found.setdefault(os.path.normcase(os.path.realpath(workspace.dir)), workspace)
+    return list(found.values())
+
+
+def note_commits(place: Place, run: Dict[str, Any]) -> None:
+    """Keep in ``run``, which ended, whether it committed anything: ``committed``, absent when unknown.
+
+    False only while its worktree is there to say so. A branch ref alone can
+    say True and not False: the commits may be on another one. True stays.
+    """
+    started, branch = run.get("base_sha"), run.get("branch")
+    if not ws.is_tree_id(started) or run.get("committed") is True:
+        return
+    workspace = run_workspace(place, run)
+    asked = [(workspace.root, "HEAD")] if workspace is not None else []
+    if isinstance(branch, str) and branch:
+        asked.append((place.root, "refs/heads/%s" % branch))
+    heads = []
+    for root, ref in asked:
+        code, out, _ = ws.git(["rev-parse", "--verify", "--quiet", "%s^{commit}" % ref], root)
+        heads.append(out.strip() if code == 0 else None)
+    if any(head is not None and head != started for head in heads):
+        run["committed"] = True
+    elif workspace is not None and heads[0] == started:
+        run["committed"] = False
+
+
 def own_task(workspace: ws.Workspace, store: Optional[home_state.Store]) -> Optional[Tuple[str, str]]:
     """The Project and the task ``workspace``'s workflow is the own one of; None for any other workflow.
 
