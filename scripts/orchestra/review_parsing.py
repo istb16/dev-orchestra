@@ -33,11 +33,7 @@ def parse_findings(text: str, reviewer_id: str) -> List[Dict[str, Any]]:
     """Parse a reviewer report into structured findings. Tolerant by design."""
     if not text:
         return []
-    body = _strip_report_header(text)
-    if not _HEADER_RE.search(body) and _NO_FINDINGS_RE.search(body):
-        return []
-
-    blocks = _split_blocks(body)
+    blocks = _split_blocks(_strip_report_header(text))
     findings: List[Dict[str, Any]] = []
     for block in blocks:
         finding = _parse_block(block)
@@ -53,7 +49,8 @@ def _split_blocks(body: str) -> List[List[str]]:
 
     Headers are preferred, but a report that lost its headers entirely is still
     recoverable: each ``Severity:`` line starts a finding, since the required
-    schema puts exactly one at the top of every block.
+    schema puts exactly one at the top of every block. One header over several
+    findings is split the same way.
 
     A line inside a fenced block is code, never a header or a ``Severity:``
     line: ``finding = parse(x)`` there would otherwise cut the block in two and
@@ -62,8 +59,25 @@ def _split_blocks(body: str) -> List[List[str]]:
     lines = body.splitlines()
     blocks = _split_on(lines, _HEADER_RE, keep_marker=False)
     if blocks:
-        return blocks
+        return [part for block in blocks for part in _split_headed(block)]
     return _split_on(lines, _SEVERITY_LINE_RE, keep_marker=True)
+
+
+def _split_headed(block: List[str]) -> List[List[str]]:
+    """``block`` cut at each ``Severity:`` line after its first that starts a finding of its own.
+
+    What makes no finding stays with the one before it, so nothing of it is lost.
+    """
+    if sum(1 for line in block if _SEVERITY_LINE_RE.match(line)) < 2:
+        return [block]
+    parts = _split_on(block, _SEVERITY_LINE_RE, keep_marker=True)
+    found = [block[: len(block) - sum(map(len, parts[1:]))]]
+    for part in parts[1:]:
+        if _parse_block(part) and _parse_block(found[-1]):
+            found.append(part)
+        else:
+            found[-1].extend(part)
+    return found
 
 
 def _split_on(lines: List[str], marker: "re.Pattern[str]", keep_marker: bool) -> List[List[str]]:
@@ -99,12 +113,15 @@ def unparsed_report_warning(text: str, parsed: Sequence[Dict[str, Any]]) -> str:
 
     A reviewer must either report findings in the required shape or say
     ``NO_FINDINGS``. Anything else means the report could not be read, and that
-    must never be reported to the orchestrator as "no problems found".
+    must never be reported to the orchestrator as "no problems found". Nor may
+    one that says both: a ``Severity:`` line nothing was read from.
     """
     if parsed:
         return ""
     body = _strip_report_header(text or "")
     if _NO_FINDINGS_RE.search(body):
+        if _split_on(body.splitlines(), _SEVERITY_LINE_RE, keep_marker=True):
+            return "report says NO_FINDINGS and also holds a finding that could not be parsed"
         return ""
     if not body.strip():
         return "report was empty (no findings and no NO_FINDINGS)"

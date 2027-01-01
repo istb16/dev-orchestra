@@ -99,6 +99,48 @@ class TestParsing(IsolatedCase):
         report = "# Review\n\n- Reviewer: r1\n- Provider: mock\n\n---\n\nNO_FINDINGS\n"
         self.assertEqual(review_mod.parse_findings(report, "r1"), [])
 
+    def test_a_finding_is_read_whatever_says_no_findings_beside_it(self):
+        fenced = FINDING_A + "- Evidence:\n```\nNO_FINDINGS\n```\n"
+        for name, text in (
+            ("after", FINDING_A + "\nNO_FINDINGS\n"),
+            ("before", "NO_FINDINGS\n\n" + FINDING_A),
+            ("in its evidence", fenced),
+            ("no header", FINDING_A.replace("## Finding\n", "") + "\nNO_FINDINGS\n"),
+        ):
+            with self.subTest(name=name):
+                found = review_mod.parse_findings(text, "r1")
+                self.assertEqual([f["severity"] for f in found], ["high"])
+
+    def test_a_finding_nothing_could_be_read_from_is_no_clean_report(self):
+        text = "## Finding 1\n- Severity: high\n- File: a.py\n\nNO_FINDINGS\n"
+        self.assertEqual(review_mod.parse_findings(text, "r1"), [])
+        self.assertIn("could not be parsed", review_parsing.unparsed_report_warning(text, []))
+        for clean in (
+            "NO_FINDINGS\n",
+            "## Finding\nNO_FINDINGS\n",
+            "```\nSeverity: high\n```\nNO_FINDINGS\n",
+        ):
+            self.assertEqual(review_parsing.unparsed_report_warning(clean, []), "", clean)
+
+    def test_findings_under_one_header_are_told_apart(self):
+        titled = FINDING_B.replace("## Finding", "## Finding 2: wrong default")
+        self.assertNotEqual(titled, FINDING_B)
+        alone = [review_mod.parse_findings(text, "r1")[0] for text in (FINDING_A, FINDING_B)]
+        for name, text in (
+            ("a titled header", FINDING_A + "\n" + titled),
+            (
+                "a section heading",
+                "## Finding details\n\n" + FINDING_A.replace("## Finding", "### 1. one") + titled,
+            ),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(review_mod.parse_findings(text, "r1"), alone)
+
+    def test_a_severity_line_that_starts_no_finding_stays_with_the_one_before(self):
+        text = "## Finding\n- Severity: high\n- File: a.py\n- Problem: bad\n- Severity: as above\n- Fix: y\n"
+        (found,) = review_mod.parse_findings(text, "r1")
+        self.assertEqual((found["problem"], found["recommended_fix"]), ("bad", "y"))
+
     def test_paths_are_normalised(self):
         text = FINDING_A.replace("- File: app/models/user.rb", "- File: `./app\\models\\user.rb`")
         self.assertEqual(review_mod.parse_findings(text, "r1")[0]["file"], "app/models/user.rb")
