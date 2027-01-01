@@ -317,6 +317,66 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     )
 
 
+class _Sized(NamedTuple):
+    """How a round hands the change over, measured against ``review.context``."""
+
+    inline_chars: int
+    delivery: str
+    #: The surrounding context that fits.
+    adoption: context_mod.Adoption
+    #: The change and its surrounding context: what ``max_chars`` measures.
+    budget_chars: int
+    #: What is left of ``max_chars`` for the callers scope; None for no limit.
+    left: Optional[int]
+
+
+def _sized(ctx: Context, meta: Dict[str, Any], oversized: bool) -> Optional[_Sized]:
+    """The sizes of the round over the snapshot on disk; None, said, when it is over ``max_chars``.
+
+    ``oversized`` as :func:`run_round` takes it.
+    """
+    settings = dict(ctx.loaded.context_settings())
+    max_chars = int(settings.get("max_chars") or 0)
+    inline_chars = int(settings.get("inline_chars") or 0)
+    change_chars = review.snapshot_chars(ctx.workspace)
+    large = oversized and review.over_context(change_chars, max_chars)
+    if large:
+        inline_chars = min(inline_chars, max_chars) if inline_chars > 0 else max_chars
+    delivery = review.delivery_of(change_chars, inline_chars)
+    adoption = context_mod.adopt(
+        ctx.workspace,
+        meta,
+        settings.get("surrounding"),
+        settings.get("surrounding_chars"),
+        change_chars,
+        max_chars,
+        inline_chars,
+        delivery,
+    )
+    budget_chars = change_chars + adoption.context_chars
+    if review.over_context(budget_chars, max_chars) and not large:
+        for line in review.over_budget_note(budget_chars, max_chars):
+            err(line)
+        return None
+    left = max(max_chars - budget_chars, 0) if max_chars > 0 else None
+    return _Sized(inline_chars, delivery, adoption, budget_chars, left)
+
+
+def _high_risk_fields(meta: Dict[str, Any], high_risk: Sequence[str]) -> Dict[str, Any]:
+    """The event's high-risk paths, and those of them no reviewer got the diff of."""
+    # A withheld file is in the change, so it seats its reviewer all the same.
+    withheld = {
+        str(entry[key])
+        for entry in meta.get("withheld") or []
+        for key in ("path", "previous")
+        if entry.get(key)
+    }
+    return {
+        "high_risk": list(high_risk),
+        "high_risk_withheld": [path for path in high_risk if path in withheld],
+    }
+
+
 def run_round(
     ctx: Context,
     cast: Dict[str, Any],
@@ -339,31 +399,10 @@ def run_round(
     """
     workspace, loaded = ctx.workspace, ctx.loaded
     settings = loaded.review_settings()
-    context_settings = dict(loaded.context_settings())
     book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
-    max_chars = int(context_settings.get("max_chars") or 0)
-    inline_chars = int(context_settings.get("inline_chars") or 0)
-    change_chars = review.snapshot_chars(workspace)
-    large = oversized and review.over_context(change_chars, max_chars)
-    if large:
-        inline_chars = min(inline_chars, max_chars) if inline_chars > 0 else max_chars
-    delivery = review.delivery_of(change_chars, inline_chars)
-    adoption = context_mod.adopt(
-        workspace,
-        meta,
-        context_settings.get("surrounding"),
-        context_settings.get("surrounding_chars"),
-        change_chars,
-        max_chars,
-        inline_chars,
-        delivery,
-    )
-    budget_chars = change_chars + adoption.context_chars
-    if review.over_context(budget_chars, max_chars) and not large:
-        for line in review.over_budget_note(budget_chars, max_chars):
-            err(line)
+    sized = _sized(ctx, meta, oversized)
+    if sized is None:
         return RoundResult(ledger_mod.EXIT_BUDGET_EXHAUSTED, (), {}, ())
-    left = max(max_chars - budget_chars, 0) if max_chars > 0 else None
     handed: Optional[_Handed] = None
     if root is not None:
         try:
@@ -371,7 +410,7 @@ def run_round(
         except OSError as exc:
             err("the frozen change could not be copied for the reviewers: %s" % exc)
             return RoundResult(EXIT_REFUSED, (), {}, ())
-    scope, callers_scope = _callers_scope(ctx, meta, left, delivery, handed)
+    scope, callers_scope = _callers_scope(ctx, meta, sized.left, sized.delivery, handed)
     reviewers, skipped = panel(cast, meta)
     iteration, lineage = round_info
     max_findings = opt_mod.findings_cap(settings)
@@ -391,13 +430,6 @@ def run_round(
         timeout,
         cast=cast,
     )
-    # A withheld file is in the change, so it seats its reviewer, but no reviewer got its diff.
-    withheld = {
-        str(entry[key])
-        for entry in meta.get("withheld") or []
-        for key in ("path", "previous")
-        if entry.get(key)
-    }
     fallbacks = fallback_mod.ReviewerFallbacks(
         workspace,
         cast,
@@ -411,9 +443,9 @@ def run_round(
         timeout=timeout,
         idle_timeout=config_mod.idle_timeout(loaded, MODE_REVIEW).seconds,
         max_findings=max_findings,
-        budget_chars=budget_chars,
-        inline_chars=inline_chars,
-        surrounding=adoption,
+        budget_chars=sized.budget_chars,
+        inline_chars=sized.inline_chars,
+        surrounding=sized.adoption,
         instructions_for=instructions_for,
         # Once per round: every seat is handed the same premises.
         decisions=render_code_decisions(workspace, lineage, meta),
@@ -459,14 +491,7 @@ def run_round(
             "scope": meta.get("scope"),
             "seats": stage_gate.review_seats(cast),
             "callers_scope": callers_scope,
-            **(
-                {}
-                if high_risk is None
-                else {
-                    "high_risk": list(high_risk),
-                    "high_risk_withheld": [path for path in high_risk if path in withheld],
-                }
-            ),
+            **({} if high_risk is None else _high_risk_fields(meta, high_risk)),
             **fallbacks.fields(),
         },
         token=token,
