@@ -1007,17 +1007,6 @@ def brief(record: Dict[str, Any]) -> str:
     return line + (", %d left out" % len(trimmed) if trimmed else "")
 
 
-def status_line(record: Dict[str, Any]) -> str:
-    """``review status``'s form, which leads with the size."""
-    line = "enclosing, %s chars adopted" % ws.fmt_int(int(record.get("adopted_chars") or 0))
-    trimmed = record.get("trimmed") or []
-    if trimmed:
-        line += ", %d symbol(s) left out (%s)" % (len(trimmed), trim_reasons(record))
-    if not record.get("adopted") and record.get("reason"):
-        line += " -- %s" % record["reason"]
-    return line
-
-
 def left_out_heading(record: Dict[str, Any], reason: str) -> str:
     """Why a group of symbols was left out, naming the limit that did it."""
     if reason == "file delivery":

@@ -1,8 +1,8 @@
 """Which read-only seats and write-role options are refused or warned about.
 
-What comes from the project file is refused where it could loosen a run; a
-read-only seat on a provider that cannot be held to reading is warned about.
-So is a project file that loosens a review or approval gate it may still set.
+What comes from the project file is refused where it could loosen a run. A
+project file that loosens a review or approval gate it may still set is
+warned about.
 Importing this module loads the provider registry.
 """
 
@@ -24,7 +24,6 @@ from .config import (
     ROLES_KEY,
     WRITE_ROLES,
     LoadedConfig,
-    ReviewerOrigin,
     ask_questions_mode,
     design_review_mode,
     get_path,
@@ -37,10 +36,7 @@ from .config import (
     workspace_dir_in,
 )
 from .providers import (
-    REFUSED_ENFORCEMENT,
-    WARNED_ENFORCEMENT,
     get_provider,
-    unenforced_warning,
     warned_enforcement,
 )
 from .workspace import is_int, redact_value
@@ -169,23 +165,6 @@ def _project_provider_seats(loaded: LoadedConfig) -> List[Tuple[RawArgs, str]]:
     return seats
 
 
-def project_provider_refusals(loaded: LoadedConfig) -> Dict[str, str]:
-    """``label`` -> the refusal of a read-only seat whose provider came with
-    the project file, to apply when that provider reports, live, a status in
-    ``WARNED_ENFORCEMENT``.
-
-    For the run paths: an adapter whose report is not static is not asked by
-    ``project_raw_arg_refusals``, which never starts a CLI, so the run that
-    has the live report decides.
-    """
-    return {entry.label: message for entry, message in _project_provider_seats(loaded)}
-
-
-def reviewer_provider_refusals(loaded: LoadedConfig, panel: str = "code") -> Dict[str, str]:
-    """The same, by reviewer id, for the review path of ``panel`` (``code`` or ``design``)."""
-    return _panel_view(loaded, panel, _project_provider_seats(loaded))
-
-
 def _panel_view(loaded: LoadedConfig, panel: str, pairs: Sequence[Tuple[RawArgs, str]]) -> Dict[str, str]:
     """``pairs`` by reviewer id, over the seats of one panel.
 
@@ -256,136 +235,6 @@ class Refusal(NamedTuple):
 
     reason: str
     from_project: bool
-
-
-def read_only_arg_refusals(
-    loaded: LoadedConfig,
-    label: str,
-    provider: Any,
-    mode: str,
-    extra: Sequence[str],
-    options: Any,
-) -> List[Refusal]:
-    """Why one read-only run is refused its arguments; none when they pass.
-
-    The first check that refuses decides: raw arguments, or a seat on a
-    provider that cannot be held to reading, that came with the project file
-    (by ``label``); then the arguments the provider refuses for ``mode``.
-    Asks no CLI, so it can run before ``--print-command``.
-    """
-    from_project = project_raw_arg_refusals(loaded).get(label)
-    if from_project:
-        return [Refusal(from_project, True)]
-    problems = provider.read_only_arg_problems(mode, list(extra), options)
-    return [Refusal(problem, False) for problem in problems]
-
-
-def read_only_enforcement_gate(
-    loaded: LoadedConfig, label: str, provider: Any, provider_name: str
-) -> Tuple[List[Refusal], str]:
-    """``(refusals, warning)``: the provider's read-only enforcement, judged before anything is spent.
-
-    The refusals when the run is refused, otherwise the warning to give once,
-    if any. Only for a CLI that is there: a missing one is reported by the
-    run as missing (127), not as one whose enforcement could not be read.
-    """
-    if not provider.detect().installed:
-        return [], ""
-    enforcement = provider.read_only_enforcement()
-    if enforcement.get("status") in REFUSED_ENFORCEMENT:
-        return [Refusal(str(enforcement.get("detail")), False)], ""
-    if enforcement.get("status") in WARNED_ENFORCEMENT:
-        # The live report, for an adapter whose report is not static and so
-        # was not asked by ``project_raw_arg_refusals``: a project file does
-        # not choose it either.
-        from_project = project_provider_refusals(loaded).get(label)
-        if from_project:
-            return [Refusal(from_project, True)], ""
-        return [], unenforced_warning(provider_name, enforcement)
-    return [], ""
-
-
-def read_only_gate(
-    loaded: LoadedConfig,
-    label: str,
-    provider: Any,
-    provider_name: str,
-    mode: str,
-    extra: Sequence[str] = (),
-    options: Any = None,
-) -> Tuple[List[Refusal], str]:
-    """``(refusals, warning)`` of one read-only run: its arguments, then its enforcement.
-
-    What ``run`` checks of a read-only role, in one call, for a caller that
-    has nothing to do between the two (``--print-command`` has).
-    """
-    refused = read_only_arg_refusals(loaded, label, provider, mode, extra, options)
-    if refused:
-        return refused, ""
-    return read_only_enforcement_gate(loaded, label, provider, provider_name)
-
-
-def read_only_enforcement_warnings(
-    data: Dict[str, Any],
-    refused: Sequence[str] = (),
-    design_origins: Optional[Sequence[ReviewerOrigin]] = None,
-) -> List[str]:
-    """One line per read-only seat whose provider cannot be held to reading.
-
-    ``data`` is merged configuration, so the wizard can ask about its scratch.
-    ``which()`` is not asked: such a provider's status is static, so the line
-    is the same whether or not its CLI is installed. ``refused`` holds the
-    labels already refused (``project_raw_arg_refusals``), which are not also
-    warned about. ``design_origins`` tells a design seat a file wrote from a
-    copy of its code seat (``reviewer_seats``).
-    """
-    warned = _enforcement_warned_seats(data, refused, design_origins)
-    return [line for _label, _reviewer_id, line in warned]
-
-
-def _enforcement_warned_seats(
-    data: Dict[str, Any],
-    refused: Sequence[str] = (),
-    design_origins: Optional[Sequence[ReviewerOrigin]] = None,
-) -> List[Tuple[str, str, str]]:
-    """``(label, reviewer id, line)`` for every warned read-only seat.
-
-    The seats ``doctor`` reports enforcement for: the read-only roles and
-    every reviewer of either panel.
-    """
-    found: List[Tuple[str, str, str]] = []
-    for seat in read_only_seats(data, design_origins):
-        if seat.label in refused:
-            continue
-        name = str(seat.spec.get("provider") or "")
-        enforcement = warned_enforcement(name)
-        if enforcement is not None:
-            line = "%s: %s" % (seat.display, unenforced_warning(name, enforcement))
-            found.append((seat.label, seat.reviewer_id, line))
-    return found
-
-
-def reviewer_enforcement_warnings(
-    data: Dict[str, Any],
-    refused: Sequence[str] = (),
-    panel: str = "code",
-    design_origins: Optional[Sequence[ReviewerOrigin]] = None,
-) -> Dict[str, str]:
-    """The warned reviewers' lines by reviewer id, for the review path of ``panel``.
-
-    A design seat with no seat of its own warns as its code seat does; see
-    ``_panel_view``.
-    """
-    warned = [entry for entry in _enforcement_warned_seats(data, refused, design_origins) if entry[1]]
-    design_seats = [seat for seat in reviewer_seats(data, design_origins) if seat.panel == "design"]
-    design_labels = {seat.label for seat in design_seats}
-    code = {reviewer_id: line for label, reviewer_id, line in warned if label not in design_labels}
-    if panel != "design":
-        return code
-    seated = {seat.reviewer_id for seat in design_seats}
-    lines = {reviewer_id: line for reviewer_id, line in code.items() if reviewer_id not in seated}
-    lines.update((reviewer_id, line) for label, reviewer_id, line in warned if label in design_labels)
-    return lines
 
 
 def project_write_refusals(loaded: LoadedConfig) -> Dict[str, str]:

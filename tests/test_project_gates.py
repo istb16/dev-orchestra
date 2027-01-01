@@ -266,9 +266,9 @@ class TestWorkspaceDir(_Case):
                 self.assertEqual(got, expected)
 
     def test_the_loaded_config_says_where_it_came_from(self):
-        self.assertEqual(self.loaded().workspace_origin(self.project), "default")
+        self.assertEqual(self.loaded().workspace_setting(self.project)[1], "default")
         self.write_global("workspace:\n  dir: work\n")
-        self.assertEqual(self.loaded().workspace_origin(self.project), "global")
+        self.assertEqual(self.loaded().workspace_setting(self.project)[1], "global")
 
     def test_the_workspace_wording_is_unchanged(self):
         self.write_project("workspace:\n  dir: ../elsewhere\n")

@@ -7,7 +7,7 @@ one command whose order is ``stage_gate``'s:
 
 - ``review`` is refused unless the last test passed on the current tree
   (``review_tests.tested_status``), the previous round is fully triaged, and
-  the round is within ``review_loop.round_cap`` and the runtime budget -- all
+  the round is within its cap and the runtime budget -- all
   ``stage_gate``'s, which hands this module the round it counted
   (``stage_gate.CodeRound``). The snapshot is then always taken afresh with
   ``tested=True``, so ``tested_tree`` -- the tree ``acceptance`` compares the

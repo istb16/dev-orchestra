@@ -36,6 +36,7 @@ from helpers import SCRIPTS_DIR, IsolatedCase, git_shim, mock_writing, run_cli
 from test_acceptance import CommandCase as AcceptCommandCase
 from test_commands import DesignCase
 from test_review_pipeline2 import PipelineCase
+from test_skill2 import parser_commands
 from test_stage_worker import StageWorkerCase, _Spawned
 from test_stages_build import PLAN, ImplementCase, units_plan
 
@@ -696,11 +697,16 @@ class TestInterveneWithoutAWorkflow(IsolatedCase):
         self.assertEqual(self.files(), before)
 
 
+def command_names() -> List[str]:
+    """Every command the parser takes, as ``commands.command_name`` names it."""
+    return [*parser_commands(), "triage --design", "triage --confirm"]
+
+
 class TestEveryCommandIsClassified(unittest.TestCase):
     """P10: the parser walked; no command it takes is missing from the class table."""
 
     def test_the_parser_walk_finds_no_unclassified_command(self):
-        found = commands.command_names()
+        found = command_names()
         for name in ("start", "design approve", "triage --design", "triage", "jobs cancel", "intervene"):
             self.assertIn(name, found)
         self.assertEqual([name for name in found if interventions.command_class(name) is None], [])

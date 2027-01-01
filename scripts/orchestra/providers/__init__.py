@@ -95,8 +95,6 @@ _EXECUTING_USER_MODULE: Optional[str] = None
 #: ``user`` origin gets in -- so a factory run later cannot add names of its own.
 _LOADER_REGISTERING = False
 
-_USER_REPORT: Optional[Dict[str, Any]] = None
-
 
 def register(name: str, factory: ProviderFactory, origin: Optional[ProviderOrigin] = None) -> None:
     if _EXECUTING_USER_MODULE is not None or (
@@ -154,26 +152,6 @@ def provider_origin(name: str) -> Optional[ProviderOrigin]:
     return _ORIGINS.get(name)
 
 
-def describe_origin(name: str) -> str:
-    origin = _ORIGINS.get(name)
-    if origin is None:
-        return "unknown"
-    if origin.kind == "user":
-        return "user module %s" % origin.path
-    return "built-in"
-
-
-def origin_payload(name: str) -> Optional[Dict[str, Optional[str]]]:
-    """The origin as ``--json`` output carries it."""
-    origin = _ORIGINS.get(name)
-    return {"kind": origin.kind, "path": origin.path} if origin else None
-
-
-def adapter_failure(name: str, exc: BaseException) -> str:
-    """One wording for an adapter that raised, wherever it is reported."""
-    return "%s adapter failed (%s): %s" % (name, describe_origin(name), describe_exception(exc))
-
-
 def warned_enforcement(name: str) -> Optional[Dict[str, Any]]:
     """The enforcement report of a provider whose read-only runs are warned
     about, or None.
@@ -194,11 +172,6 @@ def warned_enforcement(name: str) -> Optional[Dict[str, Any]]:
     return dict(enforcement) if enforcement.get("status") in WARNED_ENFORCEMENT else None
 
 
-def warned_provider(name: str) -> bool:
-    """True when read-only runs on ``name`` go ahead only with a warning."""
-    return warned_enforcement(name) is not None
-
-
 # --------------------------------------------------------------------------- user adapters
 
 
@@ -208,7 +181,6 @@ def user_providers_disabled() -> bool:
 
 def unload_user_providers() -> None:
     """Forget every user adapter, so the directory can be read again."""
-    global _USER_REPORT
     for name in [name for name, origin in _ORIGINS.items() if origin.kind == "user"]:
         _REGISTRY.pop(name, None)
         _ORIGINS.pop(name, None)
@@ -217,14 +189,6 @@ def unload_user_providers() -> None:
     # Discovery is memoised by module and class name, which an edited file
     # keeps: without this, the next load would be answered from the old one.
     clear_discovery_cache()
-    _USER_REPORT = None
-
-
-def user_provider_report() -> Dict[str, Any]:
-    """What the last ``load_user_providers()`` imported and what it refused."""
-    if _USER_REPORT is not None:
-        return copy.deepcopy(_USER_REPORT)
-    return _empty_report(user_providers_dir())
 
 
 def _empty_report(directory: str) -> Dict[str, Any]:
@@ -245,12 +209,10 @@ def load_user_providers(directory: Optional[str] = None) -> Dict[str, Any]:
     Never raises for anything a user module does: each file is loaded in its
     own ``try`` and a failure is recorded against its path.
     """
-    global _USER_REPORT
     unload_user_providers()
     if directory is None:
         directory = user_providers_dir()
     report = _empty_report(directory)
-    _USER_REPORT = report
     if not report["enabled"] or not report["present"]:
         return copy.deepcopy(report)
     try:

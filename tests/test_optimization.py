@@ -184,25 +184,6 @@ class TestConfiguration(IsolatedCase):
         self.assertTrue(any("optimization" in p for p in config_mod.validate(data)))
 
 
-class TestRecordedStages(IsolatedCase):
-    def setUp(self):
-        super().setUp()
-        self.workspace = self.cli_workspace()
-        self.workspace.ensure()
-
-    def test_nothing_recorded_reads_as_the_empty_string(self):
-        self.assertEqual(self.workspace.last_status("test"), "")
-
-    def test_the_most_recent_record_wins(self):
-        self.workspace.record_event("test", "failed")
-        self.workspace.record_event("test", "ok")
-        self.assertEqual(self.workspace.last_status("test"), "ok")
-
-    def test_another_stage_does_not_answer_for_test(self):
-        self.workspace.record_event("implementer", "failed")
-        self.assertEqual(self.workspace.last_status("test"), "")
-
-
 class TestRecordingATestResult(IsolatedCase):
     """A test result is recorded as it happened, whoever records it."""
 

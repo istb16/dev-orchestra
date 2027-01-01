@@ -272,7 +272,6 @@ def build_review_prompt(
     reviewer: Dict[str, Any],
     workspace: ws.Workspace,
     diff_text: str,
-    extra_context: str = "",
     template: Optional[str] = None,
     max_findings: int = DEFAULT_MAX_FINDINGS,
     inline_chars: Optional[int] = None,
@@ -339,8 +338,6 @@ def build_review_prompt(
         diff_section=diff_section,
         limits=render_limits(max_findings),
     )
-    if extra_context.strip():
-        prompt += "\n## Additional context\n\n%s\n" % extra_context.strip()
     return BuiltPrompt(prompt, delivery, len(diff_text))
 
 
@@ -349,7 +346,6 @@ def build_design_review_prompt(
     workspace: ws.Workspace,
     plan_text: str,
     request_text: str = "",
-    extra_context: str = "",
     max_findings: int = DEFAULT_MAX_FINDINGS,
     inline_chars: Optional[int] = None,
     decisions_text: str = "",
@@ -406,8 +402,6 @@ def build_design_review_prompt(
         plan_section=plan_section,
         limits=render_limits(max_findings),
     )
-    if extra_context.strip():
-        prompt += "\n## Additional context\n\n%s\n" % extra_context.strip()
     return BuiltPrompt(prompt, delivery, len(plan_text))
 
 
@@ -422,14 +416,13 @@ class RoundStamp(NamedTuple):
     change_chars: int
     inline_chars: int
     snapshot: str
-    over_budget: bool
     budget_chars: int
     surrounding: Optional[Dict[str, Any]] = None
 
     @classmethod
     def empty(cls) -> RoundStamp:
         """The stamp of a run that fell over before there was a prompt to build."""
-        return cls("", 0, 0, "", False, 0, None)
+        return cls("", 0, 0, "", 0, None)
 
 
 class ReviewerRun:
@@ -498,11 +491,6 @@ class ReviewerRun:
         #: round it was written in, so an entry has to say what it answers for.
         #: "" for a run that fell over before there was a prompt to build.
         self.snapshot = stamp.snapshot
-        #: Whether this round was sent past ``review.context.max_chars`` by
-        #: ``--force``. Recorded here, and in the consolidation derived from
-        #: here, for the reason ``BuiltPrompt`` gives about delivery: the
-        #: limit and the flag belong to the run, not to the frozen file.
-        self.over_budget = stamp.over_budget
         #: What ``review.context.max_chars`` measured for this round, which is
         #: not always ``change_chars``: on the design path the budget counts
         #: the plan and the request together while the body handed over is the
@@ -517,7 +505,7 @@ class ReviewerRun:
         #: What the adapter said about the run whatever its outcome, as
         #: ``RunResult.warnings`` carries it.
         self.warnings = list(warnings or ())
-        #: The run's failure class (``providers.base.FAILURE_CLASSES``), what
+        #: The run's failure class (``providers.base``'s ``FAILURE_*``), what
         #: ``FanoutOptions.on_failure`` decides on; "" for a run that did not
         #: fail, or one refused before it ran (a refusal, a raise), which no
         #: other run would answer differently.
@@ -546,7 +534,6 @@ class ReviewerRun:
             "change_chars": self.change_chars,
             "inline_chars": self.inline_chars,
             "snapshot": self.snapshot,
-            "over_budget": self.over_budget,
             "budget_chars": self.budget_chars,
             "usage": self.usage.to_dict(),
         }
@@ -569,16 +556,12 @@ class FanoutOptions(NamedTuple):
 
     parallel: bool = True
     timeout: int = 1800
-    extra_context: str = ""
     idle_timeout: Optional[float] = None
     max_findings: int = DEFAULT_MAX_FINDINGS
     prompt_for: Optional[Callable[[Dict[str, Any]], BuiltPrompt]] = None
-    over_budget: bool = False
     budget_chars: int = 0
     inline_chars: Optional[int] = None
     surrounding: Optional[context_mod.Adoption] = None
-    refusals: Optional[Dict[str, str]] = None
-    activity_for: Optional[Callable[[str], Optional[activity.Sink]]] = None
     instructions_for: Optional[Callable[[Dict[str, Any]], str]] = None
     decisions: str = ""
     preamble_for: Optional[Callable[[Dict[str, Any]], str]] = None
@@ -610,13 +593,10 @@ def run_reviews(
     returns a ``BuiltPrompt`` for the same reason the code path does: the
     round's coverage is decided from what each prompt actually carried.
 
-    ``over_budget`` is the caller's answer to "was this round only running
-    because a human forced it past ``review.context.max_chars``". It is asked
-    for rather than worked out here because the limit is configuration and the
-    flag is an argument, and neither is visible from the snapshot.
-    ``budget_chars`` is the size that answer was decided on, for the same
-    reason: on the design path the budget measured the plan and the request
-    together, and only the caller knows the pair.
+    ``budget_chars`` is the size ``review.context.max_chars`` was held
+    against. It is asked for rather than worked out here: on the design path
+    the budget measured the plan and the request together, and only the
+    caller knows the pair.
 
     ``inline_chars`` is ``review.context.inline_chars``. It builds the
     code-review prompt, is recorded on every entry, and words the ``partial``
@@ -627,15 +607,6 @@ def run_reviews(
     ``surrounding`` is the round's adopted context, code review only. It is
     recorded on the entry beside the snapshot stamp, by the same dict: an
     entry carries it exactly when a prompt was built with it.
-
-    ``refusals`` maps a reviewer id to why that reviewer is not run at all --
-    its raw arguments came from the project file. The reviewer fails and the
-    round goes on, as it does for any one reviewer that fails.
-
-    ``activity_for`` maps a reviewer id to the sink its run reports its tool
-    uses to (``review run --progress``), or None. The sink is installed in the
-    thread that runs the reviewer, and told ``done: <status>`` however the
-    run ends.
 
     ``instructions_for`` maps a reviewer to its project instructions block
     for the code-review prompt, or is None for none. A ``prompt_for`` puts in
@@ -704,15 +675,12 @@ def run_reviews(
     fan = _Fanout(
         workspace=workspace,
         diff_text=diff_text,
-        extra_context=options.extra_context,
         max_findings=options.max_findings,
         prompt_for=prompt_for,
         limit=limit,
         context=context,
         stamp=stamp,
-        over_budget=options.over_budget,
         budget_chars=options.budget_chars,
-        refusals=options.refusals,
         timeout=options.timeout,
         idle_timeout=options.idle_timeout,
         instructions_for=options.instructions_for,
@@ -722,16 +690,15 @@ def run_reviews(
         root=options.root or workspace.root,
         snapshot_file=options.snapshot_file,
     )
-    activity_for = options.activity_for
     on_failure = options.on_failure
 
-    def attempts(reviewer: Dict[str, Any], sink: Optional[activity.Sink]) -> ReviewerRun:
+    def run_one(reviewer: Dict[str, Any]) -> ReviewerRun:
         """The reviewer's run, and the runs ``on_failure`` asks for after a failed one."""
         step = on_failure(reviewer) if on_failure is not None else None
         current, suffix = reviewer, ""
         runs: List[ReviewerRun] = []
         while True:
-            outcome = _attempt(fan, current, sink, suffix)
+            outcome = _attempt(fan, current, suffix)
             runs.append(outcome)
             if execution_tree.interrupted():
                 break  # it was ended, it did not fail: no retry, and no hand-over to record
@@ -756,19 +723,6 @@ def run_reviews(
             outcome.earlier = runs[:-1]
         return outcome
 
-    def run_one(reviewer: Dict[str, Any]) -> ReviewerRun:
-        sink = activity_for(str(reviewer.get("id") or "reviewer")) if activity_for is not None else None
-        if sink is None:
-            return attempts(reviewer, None)
-        status = "failed"
-        try:
-            outcome = attempts(reviewer, sink)
-            status = outcome.status
-            return outcome
-        finally:
-            # However the run ended, a raise included.
-            sink.end("done: %s" % status)
-
     if options.parallel and len(reviewers) > 1:
         with execution_tree.interruptible_pool(min(len(reviewers), 8)) as pool:
             futures = [pool.submit(run_one, reviewer) for reviewer in reviewers]
@@ -782,7 +736,6 @@ class _Fanout(NamedTuple):
 
     workspace: ws.Workspace
     diff_text: str
-    extra_context: str
     max_findings: int
     prompt_for: Optional[Callable[[Dict[str, Any]], BuiltPrompt]]
     #: ``review.context.inline_chars``, resolved.
@@ -791,9 +744,7 @@ class _Fanout(NamedTuple):
     context: Optional[context_mod.Adoption]
     #: The snapshot stamp every entry and report of the round carries.
     stamp: str
-    over_budget: bool
     budget_chars: int
-    refusals: Optional[Dict[str, str]]
     timeout: int
     idle_timeout: Optional[float]
     instructions_for: Optional[Callable[[Dict[str, Any]], str]]
@@ -809,9 +760,7 @@ class _Fanout(NamedTuple):
     snapshot_file: str = ""
 
 
-def _attempt(
-    fan: _Fanout, reviewer: Dict[str, Any], sink: Optional[activity.Sink], suffix: str = ""
-) -> ReviewerRun:
+def _attempt(fan: _Fanout, reviewer: Dict[str, Any], suffix: str = "") -> ReviewerRun:
     """One reviewer's run, whatever becomes of it; ``suffix`` ends the prompt (a format reminder)."""
     reviewer_id = str(reviewer.get("id") or "reviewer")
     if execution_tree.interrupted():
@@ -827,7 +776,6 @@ def _attempt(
             reviewer,
             fan.workspace,
             fan.diff_text,
-            fan.extra_context,
             None,
             fan.max_findings,
             fan.limit,
@@ -851,18 +799,16 @@ def _attempt(
         change_chars=built.change_chars,
         inline_chars=fan.limit,
         snapshot=fan.stamp,
-        over_budget=fan.over_budget,
         budget_chars=fan.budget_chars,
         surrounding=fan.context.record() if fan.context is not None else None,
     )
-    if fan.refusals and reviewer_id in fan.refusals:
-        return ReviewerRun(reviewer, "failed", stamp=carried, error=fan.refusals[reviewer_id])
     # Only a cast seat names its role; a reviewer without one is run as it
     # always was, with no ``role`` keyword at all.
     seat_role = str(reviewer.get("seat_role") or "")
     launched_as: Dict[str, Any] = {"role": seat_role} if seat_role else {}
     try:
-        with activity.recording(sink):
+        # The worker's sink, if any, is not a reviewer's to add to.
+        with activity.recording(None):
             result = provider.run(
                 built.text,
                 MODE_REVIEW,

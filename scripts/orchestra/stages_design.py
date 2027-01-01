@@ -984,7 +984,6 @@ def design_review(ctx: Context, detach: bool = False) -> int:
             scope,
             plan_text,
             request_text,
-            "",
             max_findings,
             inline_chars,
             decisions,

@@ -501,34 +501,6 @@ def command_name(args: argparse.Namespace) -> str:
     return command
 
 
-def command_names() -> List[str]:
-    """Every command the parser takes, as :func:`command_name` names it: the parser walked (P10)."""
-    found: List[str] = []
-    for name, sub in _subparsers(build_parser()).items():
-        nested = _subparsers(sub)
-        if not nested or not _subparsers_required(sub):
-            found.append(name)
-        found.extend("%s %s" % (name, child) for child in nested)
-        if name == "triage":
-            found.extend(("triage --design", "triage --confirm"))
-    return found
-
-
-def _subparsers_action(parser: argparse.ArgumentParser) -> Any:
-    # argparse keeps its subparsers among its actions, with no public accessor.
-    return next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
-
-
-def _subparsers(parser: argparse.ArgumentParser) -> "dict[str, argparse.ArgumentParser]":
-    action = _subparsers_action(parser)
-    return dict(action.choices) if action is not None else {}
-
-
-def _subparsers_required(parser: argparse.ArgumentParser) -> bool:
-    action = _subparsers_action(parser)
-    return bool(action is not None and action.required)
-
-
 def _key_args(args: argparse.Namespace) -> dict:
     """The parsed arguments under the key names ``interventions.KEY_ARGS`` uses."""
     given = dict(vars(args))

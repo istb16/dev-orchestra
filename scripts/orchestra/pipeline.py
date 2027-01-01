@@ -77,9 +77,6 @@ TABLE: Tuple[Stage, ...] = (
     Stage("cast set", "cast_set", None, None, None),
 )
 
-#: The stages that are no command of the parser: ``unit`` is run only by a stage
-#: worker, ``fix check`` only by ``fix`` and ``test``.
-WORKER_ONLY: Tuple[str, ...] = ("unit", "fix check")
 
 #: The rows ``stage_gate.check`` knows.
 GATES: Tuple[str, ...] = tuple(s.gate for s in TABLE if s.gate)

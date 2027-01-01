@@ -177,9 +177,6 @@ FIXER_INTRO = (
 #: The fixer's ``## When you finish``, before the ``## Conflicts`` rule.
 FIXER_FINISH = "Print a short report: each finding's id, what you changed for it, and the checks you ran."
 
-#: The text of each writing prompt that is the CLI's own, outside the preamble (T2-N16 reads them).
-IMPLEMENTER_TEMPLATE = "%s\n\n%s\n\n%s\n" % (IMPLEMENTER_INTRO, IMPLEMENTER_FINISH, prompts.CONFLICTS_RULE)
-FIXER_TEMPLATE = "%s\n\n%s\n\n%s\n" % (FIXER_INTRO, FIXER_FINISH, prompts.CONFLICTS_RULE)
 
 #: Why a reminder run is failed when it changed the tree (``_launcher``).
 REMINDER_CHANGED_TREE = "the reminder run changed the working tree; it may only print the report again"

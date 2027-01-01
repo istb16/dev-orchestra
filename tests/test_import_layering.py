@@ -92,7 +92,6 @@ _ALLOWED = {
     ("presets.py", "user_fit", ".providers"),
     ("presets.py", "_named_fit", ".providers"),
     ("presets.py", "installed_providers", ".providers"),
-    ("presets.py", "suggestion_provider", ".providers"),
     # The 2.0 entry loads only what the command asked for: ``--version`` and
     # the worker load no stage, ``status`` and ``jobs`` no stage module.
     ("commands.py", "main", ".worker"),
@@ -374,22 +373,21 @@ _LOAD_USER_ADAPTER = """\
 import sys; sys.path.insert(0, %r)
 import orchestra.%s
 from orchestra import providers
-assert "mycli" in providers.available_providers(), providers.user_provider_report()
-assert not providers.user_provider_report()["errors"]
+assert "mycli" in providers.available_providers()
 """
 
 #: Run in a child with user adapters enabled: ``presets`` imports without the
-#: registry, and ``suggestion_provider`` reaches it only when asked about a user
-#: adapter -- never for no candidate or a fitted one.
+#: registry, and ``expand`` reaches it only when a user adapter is installed
+#: -- never for no CLI or a fitted one.
 _PRESETS_ALONE = """\
 import sys; sys.path.insert(0, %r)
 from orchestra import presets
 assert "orchestra.providers" not in sys.modules
-assert presets.suggestion_provider(["claude"]) == "claude"
-assert presets.suggestion_provider([]) is None
-assert presets.suggestion_provider(["agy"]) is None
+presets.expand("standard", ["claude"])
+presets.expand("standard", [])
+presets.expand("standard", ["agy"])
 assert "orchestra.providers" not in sys.modules
-assert presets.suggestion_provider(["seated"]) == "seated"
+assert presets.expand("standard", ["seated"]).values["implementer"]["provider"] == "seated"
 assert "orchestra.providers" in sys.modules
 assert "orchestra.config_policy" not in sys.modules
 """

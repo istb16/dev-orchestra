@@ -7,17 +7,15 @@ simply overwritten and its budget spent by the other one.
 
 Two halves to the fix, and both are tested here: artifacts move to
 `.ai/workflows/<id>/`, and the id is resolved the same way from every command
-in one session. The third thing this must not do is *imply* that parallel work
-is now safe: the working tree is still shared, so `active_elsewhere` has to
-keep saying so.
+in one session.
 """
 
 from __future__ import annotations
 
 import os
 import unittest
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict
+from datetime import datetime, timezone
+from typing import Any
 from unittest import mock
 
 from helpers import IsolatedCase
@@ -189,110 +187,6 @@ class TestTheLayout(IsolatedCase):
         """A caller with no workflow to name still gets a usable workspace."""
         workspace = ws.Workspace(self.project)
         self.assertEqual(workspace.dir, workspace.container)
-
-
-class TestSayingTheTreeIsStillShared(IsolatedCase):
-    """Separate directories separate the reports, not the files under review.
-
-    This is the one claim the new layout could be read as making and cannot
-    keep, so it is stated out loud instead.
-    """
-
-    def setUp(self):
-        super().setUp()
-        self.container = os.path.join(self.project, ".ai")
-
-    def active(self, workflow, in_flight=None):
-        import time
-
-        workspace = ws.Workspace(self.project, workflow=workflow).ensure()
-        workspace.write_state(
-            {
-                "version": 1,
-                "runs": [],
-                "ledger": {
-                    "last_activity_monotonic": time.time(),
-                    "in_flight": in_flight or {},
-                },
-            }
-        )
-
-    def test_another_live_workflow_is_named(self):
-        self.active("other", {"implementer": {"pid": 1}})
-        self.assertEqual(wf.active_elsewhere(self.container, "mine"), ["other"])
-
-    def test_our_own_workflow_is_not_a_warning(self):
-        self.active("mine", {"implementer": {"pid": 1}})
-        self.assertEqual(wf.active_elsewhere(self.container, "mine"), [])
-
-    def test_a_workflow_that_went_quiet_is_not_a_warning(self):
-        """Yesterday's workflow is not someone typing in the next window."""
-        workspace = ws.Workspace(self.project, workflow="old").ensure()
-        workspace.write_state({"version": 1, "runs": [], "ledger": {"last_activity_monotonic": 1.0}})
-        self.assertEqual(wf.active_elsewhere(self.container, "mine"), [])
-
-
-NOW = datetime(2026, 9, 29, 12, 0, 0, tzinfo=timezone.utc)
-
-
-def stamp(days_ago, now=None):
-    return ((now or NOW) - timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-class StaleCase(IsolatedCase):
-    def setUp(self):
-        super().setUp()
-        self.container = os.path.join(self.project, ".ai")
-
-    def seed(self, workflow, updated_at=""):
-        """A workflow whose ``state.json`` holds exactly this stamp."""
-        state: Dict[str, Any] = {"version": 1, "runs": [], "ledger": {}}
-        if updated_at:
-            state["updated_at"] = updated_at
-        ws.Workspace(self.project, workflow=workflow).ensure().write_state(state)
-
-    def seed_raw(self, workflow, content):
-        workspace = ws.Workspace(self.project, workflow=workflow).ensure()
-        with open(workspace.state_path, "w", encoding="utf-8") as handle:
-            handle.write(content)
-
-
-class TestNotingWorkflowsThatWentQuiet(StaleCase):
-    """Old workflows pile up by design; they are named, never removed."""
-
-    def test_create_dir_says_whether_this_call_created_it(self):
-        self.assertTrue(wf.create_dir(self.container, "w1"))
-        self.assertFalse(wf.create_dir(self.container, "w1"))
-
-    def test_create_dir_leaves_the_marker_whether_or_not_it_created_the_directory(self):
-        marker = os.path.join(wf.workflow_dir(self.container, "w1"), ws.WORKFLOW_MARKER)
-        wf.create_dir(self.container, "w1")
-        self.assertTrue(os.path.isfile(marker))
-        with open(marker, "w", encoding="utf-8") as handle:
-            handle.write("mine\n")
-        wf.create_dir(self.container, "w1")
-        with open(marker, encoding="utf-8") as handle:
-            self.assertEqual(handle.read(), "mine\n")
-        os.remove(marker)
-        self.assertFalse(wf.create_dir(self.container, "w1"))
-        self.assertTrue(os.path.isfile(marker))
-
-    def test_the_listing_the_note_sends_the_user_to_names_the_quiet_ones(self):
-        """The listing names every quiet workflow with its date; no other command does.
-
-        From test_workflow_list_says_nothing, whose CLI left with 1.x (#461)."""
-        self.seed("old", updated_at=stamp(40))
-        self.seed("older", updated_at=stamp(80))
-        listed = {entry["workflow"]: entry["updated_at"] for entry in wf.listing(self.container)}
-        self.assertEqual(listed, {"old": stamp(40), "older": stamp(80)})
-
-    def test_listing_reads_a_malformed_state_as_nothing_recorded(self):
-        """A behaviour change for `workflow list`: a row, not a traceback."""
-        self.seed_raw("listed", "[1]")
-        (entry,) = wf.listing(self.container)
-        self.assertEqual(entry["workflow"], "listed")
-        self.assertEqual((entry["updated_at"], entry["started_at"], entry["in_flight"]), ("", "", []))
-        self.assertEqual(entry["runs"], 0)
 
 
 if __name__ == "__main__":

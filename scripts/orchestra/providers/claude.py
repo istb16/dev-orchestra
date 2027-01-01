@@ -84,7 +84,6 @@ from .base import (
     RunResult,
     Usage,
     event_of_type,
-    json_lines,
     ran_on,
     stdout_events,
     token_count,
@@ -700,18 +699,13 @@ class ClaudeProvider(Provider):
         return usage
 
 
-def parse_stream_json(stdout: str) -> "tuple[Optional[str], str]":
-    """Extract the final answer from a stream-json run.
+def _answer_from_events(events: Sequence[Dict[str, Any]]) -> "tuple[Optional[str], str]":
+    """Extract the final answer from a stream-json run's decoded events.
 
     Returns ``(text, note)``, or ``(None, "")`` when this does not look like a
     stream at all -- in which case the caller keeps the raw output rather than
     discarding it, so an unrecognised format degrades instead of losing work.
     """
-    return _answer_from_events(json_lines(stdout))
-
-
-def _answer_from_events(events: Sequence[Dict[str, Any]]) -> "tuple[Optional[str], str]":
-    """:func:`parse_stream_json` over decoded events."""
     if not events:
         return None, ""
 
@@ -769,7 +763,7 @@ def _answer_from_events(events: Sequence[Dict[str, Any]]) -> "tuple[Optional[str
     return "\n".join([*collected, unfinished]), note
 
 
-def parse_stream_usage(stdout: str) -> Optional[Usage]:
+def _usage_from_events(events: Sequence[Dict[str, Any]]) -> Optional[Usage]:
     """Read the cost of a stream-json run from its ``result`` event.
 
     The event carries four token counts, not one, and they are not
@@ -781,15 +775,7 @@ def parse_stream_usage(stdout: str) -> Optional[Usage]:
 
     Returns None when this was not a stream, or was a stream carrying no usage
     -- absent is reported as absent, never as zero.
-
-    Takes the raw output; :func:`_usage_from_events` is the same reader over an
-    already-decoded stream, for the caller that needs both readers at once.
     """
-    return _usage_from_events(json_lines(stdout))
-
-
-def _usage_from_events(events: Sequence[Dict[str, Any]]) -> Optional[Usage]:
-    """:func:`parse_stream_usage` over decoded events."""
     for event in reversed(events):
         if event.get("type") != "result":
             continue
@@ -816,7 +802,7 @@ def _usage_from_events(events: Sequence[Dict[str, Any]]) -> Optional[Usage]:
 _STREAM_EVENT_TYPES = ("system", "assistant", "user")
 
 
-def parse_stream_tools(stdout: str) -> Optional[Dict[str, Any]]:
+def _tools_from_events(events: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Count what a stream-json run did with its tools.
 
     Every ``tool_use`` block is counted, whatever it is called. Counting only
@@ -836,15 +822,7 @@ def parse_stream_tools(stdout: str) -> Optional[Dict[str, Any]]:
 
     Returns None when this was not a stream at all -- absent is reported as
     absent, never as a measured zero.
-
-    Takes the raw output; :func:`_tools_from_events` is the same reader over an
-    already-decoded stream, for the caller that needs both readers at once.
     """
-    return _tools_from_events(json_lines(stdout))
-
-
-def _tools_from_events(events: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """:func:`parse_stream_tools` over decoded events."""
     # What was actually seen, not "did anything parse". ``output_format: json``
     # is a documented, validated option, and it prints one compact ``result``
     # object -- parseable, and no stream. Reporting zeros for it would record

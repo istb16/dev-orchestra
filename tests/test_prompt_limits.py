@@ -203,47 +203,6 @@ class TestTheShorterLabelStillParses(unittest.TestCase):
         )
 
 
-class TestTheFixBrief(unittest.TestCase):
-    """Billed twice: once as reviewer output, again as the fixer's input."""
-
-    def consolidated(self, **overrides):
-        item = {
-            "id": "F1",
-            "severity": "high",
-            "file": "app.py",
-            "line": "2",
-            "category": "correctness",
-            "problem": "off by one",
-            "impact": "wrong total",
-            "evidence": "i <= n",
-            "recommended_fix": "use <",
-            "reported_by": ["r1", "r2"],
-            "triage": "accepted",
-        }
-        item.update(overrides)
-        return {"findings": [item]}
-
-    def test_an_empty_field_is_omitted_rather_than_sent_as_a_bare_label(self):
-        brief = review_mod.render_fix_brief(self.consolidated(impact="", evidence="   "))
-        self.assertNotIn("Impact", brief)
-        self.assertNotIn("Evidence", brief)
-        self.assertIn("- Problem: off by one", brief)
-
-    def test_who_reported_it_is_not_sent_to_the_fixer(self):
-        """The fix is the same whoever noticed, and the finding reached the
-        brief only by being accepted during triage."""
-        self.assertNotIn("Reported by", review_mod.render_fix_brief(self.consolidated()))
-
-    def test_the_fixer_still_gets_the_location_and_the_fix(self):
-        brief = review_mod.render_fix_brief(self.consolidated())
-        self.assertIn("app.py:2", brief)
-        self.assertIn("- Fix: use <", brief)
-        self.assertIn("HIGH", brief)
-
-    def test_nothing_accepted_says_so_in_one_line(self):
-        self.assertIn("Nothing to fix", review_mod.render_fix_brief({"findings": []}))
-
-
 # --------------------------------------------------------------------------- config
 
 

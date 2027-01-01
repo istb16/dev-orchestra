@@ -4,7 +4,7 @@ A medium or low problem that was there before the change, and that the change
 does not make worse, is not the change's to fix. It is listed in its own
 section and its own ``pre_existing`` key, with ``P`` ids and no triage, and
 nothing that reads ``findings`` -- the counts, the signature, the blocking
-list, the fix brief and the loop -- sees it.
+list, the fixer's prompt and the loop -- sees it.
 
 A critical or high one is not taken on one reviewer's word and stays in
 ``findings``, and so does one the last report holds and has not rejected --
@@ -24,6 +24,7 @@ from orchestra.review_common import (
     DESIGN_REVIEW_PROMPT_TEMPLATE,
     PRE_EXISTING_CATEGORIES,
     REVIEW_PROMPT_TEMPLATE,
+    accepted_findings,
 )
 from orchestra.review_parsing import parse_findings
 from orchestra.review_round_context import render_round_context
@@ -157,13 +158,6 @@ class TestSevereStaysInTriage(unittest.TestCase):
         blocking = review_consolidation.unresolved_blocking(data, BLOCKING)
         self.assertEqual([f["file"] for f in blocking], ["db.py"])
 
-    def test_severe_reaches_the_fix_brief_once_accepted(self):
-        data = build([by_file("db.py")])
-        review_consolidation.set_triage(data, "F1", "accepted")
-        brief = review_consolidation.render_fix_brief(data)
-        self.assertIn("db.py:40", brief)
-        self.assertIn("- Category: pre-existing", brief)
-
     def test_markdown_shows_the_category(self):
         text = review_consolidation.render_consolidation(build([by_file("db.py")]))
         self.assertIn("### F1 [CRITICAL] pre-existing", text)
@@ -185,7 +179,7 @@ class TestEarlierTriage(unittest.TestCase):
         self.assertEqual(entry["triage"], "accepted")
         self.assertEqual(entry["triage_note"], "noted")
         self.assertIn("triage_set_at", entry)
-        self.assertEqual(review_consolidation.accepted_findings(data), [entry])
+        self.assertEqual(accepted_findings(data), [entry])
 
     def test_untriaged_is_kept(self):
         data = build([by_file("util.py")], last=self.last_with("needs-investigation"))
@@ -227,13 +221,13 @@ class TestEarlierTriage(unittest.TestCase):
         self.assertEqual(entry["problem"], longer["problem"])
         self.assertEqual(entry["triage"], "accepted")
         self.assertEqual(entry["triage_note"], "noted")
-        self.assertIn("util.py:7", review_consolidation.render_fix_brief(data))
+        self.assertEqual(accepted_findings(data), [entry])
 
     def test_new_words_at_the_same_place(self):
         """A reviewer seldom repeats its words: the same file and nearby lines keep it in triage.
 
         Kept, but undecided: standing near an accepted finding does not make
-        it that finding, so it never reaches the fix brief untriaged.
+        it that finding, so it never reaches the fixer untriaged.
         """
         reworded = dict(by_file("util.py"), line="9", problem=REWORDED)
         data = build([reworded], last=self.last_with("accepted"), scope="fix")
@@ -242,8 +236,7 @@ class TestEarlierTriage(unittest.TestCase):
         self.assertEqual(entry["triage"], "needs-triage")
         self.assertEqual(entry.get("triage_note", ""), "")
         self.assertNotIn("triage_set_at", entry)
-        self.assertEqual(review_consolidation.accepted_findings(data), [])
-        self.assertNotIn(REWORDED, review_consolidation.render_fix_brief(data))
+        self.assertEqual(accepted_findings(data), [])
 
     def test_duplicate_nearby_does_not_hide_a_new_report(self):
         reworded = dict(by_file("util.py"), line="9", problem=REWORDED)
@@ -627,9 +620,7 @@ class TestNotTriageMaterial(unittest.TestCase):
         self.assertEqual(
             review_consolidation.findings_signature(data), review_consolidation.NO_FINDINGS_SIGNATURE
         )
-        brief = review_consolidation.render_fix_brief(data)
-        self.assertIn("Nothing to fix", brief)
-        self.assertNotIn("util.py", brief)
+        self.assertEqual(accepted_findings(data), [])
 
     def test_a_p_id_cannot_be_triaged(self):
         """What `review triage P1` was refused by, from its TestCli, which left with 1.x (#461)."""
@@ -657,7 +648,7 @@ class TestOnlyPreExistingRoundIsClean(unittest.TestCase):
                 data = build(mild_pre_existing(), scope=scope)
                 self.assertEqual(data["findings"], [])
                 self.assertEqual(review_consolidation.unresolved_blocking(data, BLOCKING), [])
-                self.assertEqual(review_consolidation.accepted_findings(data), [])
+                self.assertEqual(accepted_findings(data), [])
                 self.assertEqual(
                     review_consolidation.findings_signature(data), review_consolidation.NO_FINDINGS_SIGNATURE
                 )

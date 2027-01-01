@@ -16,7 +16,6 @@ from .review_common import (
     SEVERITIES,
     SEVERITY_RANK,
     TRIAGE_STATUSES,
-    accepted_findings,
 )
 from .review_coverage import coverage_headline
 from .review_fanout import ReviewerRun
@@ -293,14 +292,6 @@ def read_reports(
     return findings, stale
 
 
-def collect_reports(
-    workspace: ws.Workspace,
-    reviewer_ids: Sequence[str],
-    expected_snapshot: Optional[str] = None,
-) -> List[Dict[str, Any]]:
-    return read_reports(workspace, reviewer_ids, expected_snapshot)[0]
-
-
 def review_lineage(workspace: ws.Workspace, workflow: str = "") -> str:
     """What makes a round a continuation of the last one rather than a new one.
 
@@ -441,7 +432,7 @@ def consolidation_from(
     where a running round has to be waited for.
 
     ``runs`` is the reviewer table, which by design holds entries that did not
-    run this round -- see ``_merge_runs``. Coverage, ``snapshot.over_budget``
+    run this round -- see ``_merge_runs``. Coverage, ``snapshot.budget_chars``
     and the ``snapshot_`` reviewer counts are all derived from the subset
     stamped with this snapshot, so that one report describes one snapshot; see
     ``_coverage`` for what the two coverage values mean, why one round's answer
@@ -490,9 +481,8 @@ def consolidation_from(
         "sha256": meta.get("sha256"),
         "files": meta.get("files", []),
         # Read off this snapshot's reviewer entries rather than off the
-        # snapshot's own metadata: which limit was in force and whether
-        # --force was given are facts about the run. See ``BuiltPrompt``.
-        "over_budget": any(run.get("over_budget") for run in current),
+        # snapshot's own metadata: what the limit measured is a fact about
+        # the run. See ``BuiltPrompt``.
         "budget_chars": _budget_chars(current),
     }
     # Only from a snapshot that recorded them: a report without a scope is
@@ -881,8 +871,7 @@ def _budget_chars(current: Sequence[Dict[str, Any]]) -> Optional[int]:
 
     Not ``coverage.change_chars``, which is the body a reviewer was handed: on
     the design path the budget counted the plan and the request together and
-    the body handed over was the plan alone. A report that printed the second
-    number beside "over review.context.max_chars" would contradict itself.
+    the body handed over was the plan alone.
     ``None`` when no run recorded one -- the same answer coverage gives.
     """
     for run in current:
@@ -941,22 +930,6 @@ def _counts(
     return counts
 
 
-def _over_budget_line(snapshot: Dict[str, Any]) -> str:
-    """That this round only ran because a human said so.
-
-    It says who, because that is the part a reader of the report cannot see
-    anywhere else: the orchestrator is told not to reach for ``--force``, so a
-    round carrying this mark was a person's decision and the report has to
-    name it as one. The size is the one the budget measured, recorded beside
-    the flag it decided -- not ``coverage.change_chars``, which answers the
-    other question this line is not about. See ``_budget_chars``.
-    """
-    chars = snapshot.get("budget_chars")
-    return "- Change: %s chars, over review.context.max_chars -- reviewed only because --force was given" % (
-        ws.fmt_size(chars)
-    )
-
-
 def _reviewer_lines(counts: Dict[str, Any]) -> List[str]:
     """The table's tally, and this snapshot's when the two differ.
 
@@ -997,100 +970,6 @@ def render_consolidation(data: Dict[str, Any]) -> str:
     for finding in data.get("findings", []):
         lines += _finding_block(finding)
     lines += _pre_existing_section(data.get("pre_existing") or [])
-    return "\n".join(lines).rstrip() + "\n"
-
-
-#: The longest problem a brief line shows, ``...`` included.
-BRIEF_PROBLEM_CHARS = 140
-
-
-def _one_line(text: Any, limit: int = BRIEF_PROBLEM_CHARS) -> str:
-    """The first line of ``text``, cut to ``limit`` characters.
-
-    Ends in ``...`` (ASCII, so any console prints it) when anything was left
-    out, a later line included.
-    """
-    lines = str(text or "").strip().splitlines()
-    first = lines[0].strip() if lines else ""
-    if len(first) > limit or len(lines) > 1:
-        first = first[: limit - 3].rstrip() + "..."
-    return first
-
-
-def brief_findings(data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """One short entry per finding: where it is, who saw it, and its problem in one line."""
-    return [
-        {
-            "id": finding.get("id"),
-            "severity": finding.get("severity"),
-            "category": finding.get("category", "general"),
-            "file": finding.get("file"),
-            "line": finding.get("line"),
-            "reported_by": list(finding.get("reported_by", [])),
-            "triage": finding.get("triage", "needs-triage"),
-            "problem": _one_line(finding.get("problem", "")),
-            "possible_duplicates": list(dict.fromkeys(finding.get("possible_duplicates", []))),
-        }
-        for finding in data.get("findings", [])
-    ]
-
-
-def shown_duplicate_candidates(data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The duplicate pairs whose findings are all in ``data["findings"]``.
-
-    A view narrowed by ``--accepted`` or by ids would otherwise point triage
-    at a finding it does not show.
-    """
-    shown = {finding.get("id") for finding in data.get("findings", [])}
-    return [pair for pair in data.get("duplicate_candidates") or [] if set(pair.get("ids", [])) <= shown]
-
-
-def render_brief(data: Dict[str, Any], command: str = "review show") -> str:
-    """The report's head and one line per finding, for triage to pick from.
-
-    Evidence and fixes are left out: ``<command> <id>`` prints a finding in
-    full. ``consolidated.md`` is still the whole report.
-    """
-    lines = _summary_lines(data)
-    shown = len(data.get("findings", []))
-    total = (data.get("counts") or {}).get("findings_total")
-    if isinstance(total, int) and shown != total:
-        # The head counts the whole report; a narrowed view says how much of it is listed.
-        lines.append("- Shown: %d of %d finding(s)" % (shown, total))
-    candidates = shown_duplicate_candidates(data)
-    if candidates:
-        lines += ["", "## Possible duplicates (confirm during triage)", ""]
-        lines += ["- %s  (%s)" % (" ~ ".join(pair["ids"]), pair.get("file", "?")) for pair in candidates]
-    lines += ["", "## Findings", ""]
-    entries = brief_findings(data)
-    if not entries:
-        lines.append("No findings were reported.")
-    for entry in entries:
-        line = entry.get("line")
-        lines.append(
-            "%s  %s  %s:%s  [%s]  %s  %s"
-            % (
-                entry["id"],
-                str(entry.get("severity") or "medium").upper(),
-                entry.get("file") or "?",
-                "n/a" if line in (None, "") else line,
-                ", ".join(entry["reported_by"]),
-                entry["triage"],
-                entry["problem"],
-            )
-        )
-    if entries:
-        lines += ["", "Full finding: %s <id> [<id> ...]" % command]
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def render_findings(data: Dict[str, Any], ids: Sequence[str]) -> str:
-    """The full block of each finding in ``ids``, in report order."""
-    wanted = set(ids)
-    lines: List[str] = []
-    for finding in data.get("findings", []):
-        if finding.get("id") in wanted:
-            lines += _finding_block(finding)
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -1142,12 +1021,6 @@ def _summary_lines(data: Dict[str, Any]) -> List[str]:
     surrounding = data.get("surrounding")
     if isinstance(surrounding, dict):
         lines.append(_surrounding_line(surrounding))
-    # Only when it happened. A line on every report saying a round was *not*
-    # over budget would bury the one round that was, and every report written
-    # before this existed would be claiming something nobody measured.
-    snapshot = data.get("snapshot") or {}
-    if snapshot.get("over_budget"):
-        lines.append(_over_budget_line(snapshot))
     lines.append(
         "- Findings: %s (%s duplicate report(s) merged)"
         % (counts.get("findings_total"), counts.get("duplicates_merged"))
@@ -1539,49 +1412,6 @@ def unresolved_blocking(
             continue
         blocking.append(finding)
     return blocking
-
-
-def render_fix_brief(data: Dict[str, Any], title: str = "Fix these accepted findings") -> str:
-    """The prompt payload handed to the Review Fixer: accepted findings only.
-
-    Every line here is billed twice: once as the reviewer's output and again
-    as the fixer's input. So a field that is empty is omitted rather than sent
-    as a label with nothing after it, and who reported a finding is dropped --
-    the fixer's job is the same whoever noticed.
-
-    ``title`` is the one thing a design brief needs to say differently: the
-    findings are about a plan, so what is being asked for is a revision rather
-    than a fix, and every item below the heading reads the same either way.
-    """
-    findings = accepted_findings(data)
-    if not findings:
-        return "No accepted findings. Nothing to fix.\n"
-    lines = ["# %s" % title, ""]
-    for finding in findings:
-        lines += [
-            "## %s [%s] %s:%s"
-            % (
-                finding["id"],
-                finding["severity"].upper(),
-                finding.get("file", "?"),
-                finding.get("line", "n/a"),
-            ),
-            "",
-        ]
-        for label, key in (
-            ("Category", "category"),
-            ("Failing input", "failing_input"),
-            ("Wrong result", "wrong_result"),
-            ("Problem", "problem"),
-            ("Impact", "impact"),
-            ("Evidence", "evidence"),
-            ("Fix", "recommended_fix"),
-        ):
-            value = str(finding.get(key) or "").strip()
-            if value:
-                lines += _labelled("- ", label, value)
-        lines.append("")
-    return "\n".join(lines)
 
 
 def summarise_runs(runs: Sequence[ReviewerRun]) -> Tuple[int, int, int]:

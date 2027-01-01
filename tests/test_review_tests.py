@@ -18,30 +18,6 @@ from orchestra import review_tests
 from orchestra import workspace as ws
 
 
-class TestRoundVerdictWithoutATree(unittest.TestCase):
-    def test_a_snapshot_without_a_tree_holds_nothing_back(self):
-        verdict = review_tests.round_verdict(None, {})  # type: ignore[arg-type]
-        self.assertEqual(verdict["state"], review_tests.UNCHECKED)
-        self.assertEqual(review_tests.refusal(verdict, "accept"), "")
-        self.assertEqual(review_tests.next_step(verdict), "")
-
-    def test_an_empty_tree_is_held_back(self):
-        snapshot = {"tested_tree": "", "taken_at": "x"}
-        verdict = review_tests.round_verdict(None, snapshot)  # type: ignore[arg-type]
-        self.assertEqual(verdict["state"], review_tests.CHANGED)
-        self.assertIn("git could not record the reviewed tree", verdict["detail"])
-        self.assertTrue(review_tests.refusal(verdict, "accept"))
-        self.assertTrue(review_tests.needs_new_round(verdict))
-
-    def test_an_unreadable_snapshot_block_is_held_back(self):
-        verdict = review_tests.report_verdict(None, {"snapshot": "garbage"})  # type: ignore[arg-type]
-        self.assertEqual((verdict or {}).get("state"), review_tests.CHANGED)
-
-    def test_a_report_without_a_snapshot_block_is_unchecked(self):
-        verdict = review_tests.report_verdict(None, {"findings": []})  # type: ignore[arg-type]
-        self.assertEqual((verdict or {}).get("state"), review_tests.UNCHECKED)
-
-
 class TestTheRemovedSetting(unittest.TestCase):
     def test_nothing_but_the_table_of_removed_keys_names_it(self):
         """A message naming ``review.start_before_tests`` would point at a key that is ignored."""
@@ -53,31 +29,6 @@ class TestTheRemovedSetting(unittest.TestCase):
                         if "start_before_tests" in handle.read():
                             naming.append(name)
         self.assertEqual(naming, ["config_keys.py"])
-
-
-class TestRereview(unittest.TestCase):
-    def test_each_combination(self):
-        thrown = {"state": review_tests.FAILED, "detail": "x"}
-        kept = {"state": review_tests.USABLE, "detail": "x"}
-        cases = [
-            # verdict, budget left, recheck on, expected
-            (thrown, True, True, (True, "whole")),
-            (thrown, True, False, (True, "fix")),
-            (thrown, False, True, (False, "fix")),
-            (thrown, False, False, (False, "fix")),
-            (kept, True, True, (False, "fix")),
-            (kept, True, False, (False, "fix")),
-            (kept, False, True, (False, "fix")),
-            (None, True, True, (False, "fix")),
-        ]
-        for verdict, budget_left, recheck, expected in cases:
-            with self.subTest(verdict=verdict, budget_left=budget_left, recheck=recheck):
-                self.assertEqual(review_tests.rereview(verdict, budget_left, "fix", recheck), expected)
-
-    def test_a_next_review_of_none_stays_none_with_the_recheck_off(self):
-        changed = {"state": review_tests.CHANGED, "detail": "x"}
-        self.assertEqual(review_tests.rereview(changed, True, None, False), (True, None))
-        self.assertEqual(review_tests.rereview(changed, True, None, True), (True, "whole"))
 
 
 class TestSameTree(unittest.TestCase):
@@ -202,10 +153,8 @@ class TestLastOn(unittest.TestCase):
         ]
         workspace = mock.Mock()
         workspace.read_state.return_value = {"events": events}
-        snapshot = {"tested_tree": "reviewed", "taken_at": TAKEN}
         with mock.patch.object(review_tests, "same_tree", return_value=True):
-            verdict = review_tests.round_verdict(workspace, snapshot)
-        self.assertEqual(verdict["state"], review_tests.FAILED)
+            self.assertEqual(review_tests.tested_status(workspace, "reviewed", TAKEN), "failed")
 
     def test_an_exact_match_older_than_the_window_is_not_returned(self):
         events = [

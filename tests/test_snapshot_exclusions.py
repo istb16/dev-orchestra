@@ -117,10 +117,6 @@ class TestWithheldRendering(unittest.TestCase):
     def test_nothing_withheld_produces_no_note(self):
         self.assertEqual(review_mod.render_withheld([]), "")
 
-    def test_an_uncounted_file_makes_the_total_a_lower_bound(self):
-        line = review_mod.withheld_lines([{"added": 10, "deleted": 2}, {"added": None, "deleted": None}])
-        self.assertEqual(line, "12+")
-
 
 # --------------------------------------------------------------------------- snapshot
 

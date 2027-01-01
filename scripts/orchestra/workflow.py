@@ -15,8 +15,7 @@ reports are written to. The unit that actually isolates is a worktree:
     git worktree add ../feature-x feature-x
 
 which gives a different repository root, and therefore a different `.ai/`, for
-free. `active_elsewhere` exists to say so out loud rather than let the
-separated directories imply a safety they do not provide.
+free. The separated directories do not provide that safety.
 
 The identity is resolved, in order, from an explicit `--workflow`, the
 `DEV_ORCHESTRA2_WORKFLOW` environment variable, the host's session id, the
@@ -42,9 +41,8 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import time
 import uuid
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from . import workspace as ws
 from .config_common import is_valid_id
@@ -173,25 +171,6 @@ def ensure(container: str, requested: str = "", env: Optional[Mapping[str, str]]
     return workflow
 
 
-def create_dir(container: str, workflow: str) -> bool:
-    """Create the workflow's directory; True only if this call created it.
-
-    The filesystem picks exactly one creator when two commands race, which is
-    what makes "a new workflow starts here" a fact rather than a guess. A
-    directory made some other way (``Workspace.ensure()`` called directly) is
-    simply not seen as a start.
-    """
-    os.makedirs(workflows_dir(container), exist_ok=True)
-    directory = workflow_dir(container, workflow)
-    try:
-        os.mkdir(directory)
-    except FileExistsError:
-        ws.write_workflow_marker(directory)
-        return False
-    ws.write_workflow_marker(directory)
-    return True
-
-
 # --------------------------------------------------------------------------- the task link
 
 #: The link from a workflow to its task, in the workflow's directory.
@@ -266,44 +245,6 @@ def read_task(directory: str, workflow: str) -> Tuple[str, Dict[str, Any], str]:
 # --------------------------------------------------------------------------- listing
 
 
-def _number(value: Any, cast: Callable[[Any], Union[int, float]]) -> Union[int, float]:
-    """``cast(value)``, or 0 for a value someone else's file got wrong."""
-    try:
-        return cast(value or 0)
-    except (ValueError, TypeError, OverflowError):
-        return 0
-
-
-def _meta(container: str, workflow: str) -> Dict[str, Any]:
-    """What is known about one workflow, read from what it has written.
-
-    A malformed ``state.json`` reads as nothing recorded: it belongs to another workflow,
-    and it must not break a command that only lists it.
-    """
-    directory = workflow_dir(container, workflow)
-    state = ws.read_json(os.path.join(directory, "state.json"), {})
-    if not isinstance(state, dict):
-        state = {}
-    raw_ledger = state.get("ledger")
-    ledger = raw_ledger if isinstance(raw_ledger, dict) else {}
-    raw_events = state.get("events")
-    events = raw_events if isinstance(raw_events, list) else []
-    last = events[-1] if events else {}
-    raw_in_flight = ledger.get("in_flight")
-    in_flight = raw_in_flight if isinstance(raw_in_flight, dict) else {}
-    return {
-        "workflow": workflow,
-        "dir": directory,
-        "started_at": str(ledger.get("started_at") or ""),
-        "updated_at": str(state.get("updated_at") or ""),
-        "last_activity_monotonic": float(_number(ledger.get("last_activity_monotonic"), float)),
-        "last_stage": str(last.get("stage") or "") if isinstance(last, dict) else "",
-        "last_status": str(last.get("status") or "") if isinstance(last, dict) else "",
-        "in_flight": sorted(str(key) for key in in_flight),
-        "runs": int(_number(ledger.get("total_delegated_runs"), int)),
-    }
-
-
 def names(container: str) -> List[str]:
     """Every workflow id in this container, sorted, with nothing read from inside them."""
     root = workflows_dir(container)
@@ -319,28 +260,3 @@ def names(container: str) -> List[str]:
             continue  # not ours; leave it alone rather than report it
         found.append(name)
     return found
-
-
-def listing(container: str) -> List[Dict[str, Any]]:
-    """Every workflow in this container, most recently active first."""
-    entries = [_meta(container, name) for name in names(container)]
-    entries.sort(key=lambda entry: entry["last_activity_monotonic"], reverse=True)
-    return entries
-
-
-def active_elsewhere(container: str, workflow: str, idle_seconds: float = 900.0) -> List[str]:
-    """Other workflows here that look like they are still running.
-
-    The working tree is shared whatever the directories say, so this is the
-    warning that separated artifacts would otherwise suppress. "Looks like":
-    a stage recorded as in flight, or activity within ``idle_seconds``.
-    """
-    now = time.time()
-    names = []
-    for entry in listing(container):
-        if entry["workflow"] == workflow:
-            continue
-        last = entry["last_activity_monotonic"]
-        if entry["in_flight"] or (last and now - last < idle_seconds):
-            names.append(entry["workflow"])
-    return names

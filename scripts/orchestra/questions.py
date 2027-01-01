@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import PROGRAM
 from . import workspace as ws
-from .config import ROUND_REQUIRED_MODES, LoadedConfig, ask_questions_mode, ask_questions_mode_shown
+from .config import ROUND_REQUIRED_MODES, LoadedConfig, ask_questions_mode
 
 #: The state key the questions are kept under, and the stage of their run-log events.
 STAGE = "design_questions"
@@ -35,7 +35,6 @@ RUN_STAGE = "architect_questions"
 #: this one means ask them the recorded questions.
 EXIT_QUESTIONS_PENDING = 6
 
-DECISIONS_FILE = "decisions.md"
 
 #: Who may have asked a question.
 ASKERS = ("orchestrator", "architect")
@@ -48,14 +47,6 @@ OPTION_KEYS = "ABCDE"
 #: What ``--delegate`` records as the answer.
 DELEGATED = "left to the architect"
 
-#: What the plan run records for a question still open when nobody is there
-#: to answer it. For display only: the answer's ``unattended`` key is what
-#: marks it.
-UNATTENDED = "left to the architect: nobody was there to answer"
-
-#: How every wording of ``UNATTENDED`` has begun, for an answer recorded
-#: before the ``unattended`` key existed.
-_UNATTENDED_PREFIX = UNATTENDED
 
 _HEADER_RE = re.compile(r"^\s{0,3}#{1,6}\s*question\s*$", re.IGNORECASE)
 #: Any option letter is read as an option, so a sixth one is refused by name
@@ -334,56 +325,7 @@ def answer(
     return answered
 
 
-def delegate_unattended(workspace: ws.Workspace) -> List[str]:
-    """Leave every open question to the architect, for a run nobody is watching; the ids.
-
-    The questions are still asked and recorded, so what was left open is on
-    the record for someone to look at later; only the wait for an answer that
-    cannot come is skipped. Under the lock, as ``answer`` writes.
-    """
-    now = ws.utcnow()
-    with ws.file_lock(workspace.state_path):
-        state = workspace.read_state()
-        data = read(state)
-        ids: List[str] = []
-        for question in data["questions"]:
-            if isinstance(question.get("answer"), dict):
-                continue
-            question["answer"] = {
-                "kind": "delegated",
-                "text": UNATTENDED,
-                "answered_at": now,
-                "unattended": True,
-            }
-            ids.append(str(question.get("id")))
-        if not ids:
-            return ids
-        state[STAGE] = data
-        ws.append_event(state, ws.new_event(STAGE, "delegated", {"ids": ids, "kind": "unattended"}))
-        workspace.write_state(state)
-        ws.write_text(workspace.decisions_path, render(data))
-    return ids
-
-
 # --------------------------------------------------------------------------- reads
-
-
-def unattended_ids(state: Dict[str, Any]) -> List[str]:
-    """The ids of the questions ``delegate_unattended`` left to the architect.
-
-    By the answer's ``unattended`` key, not its words, which may be reworded;
-    an answer recorded before the key existed is known by how it begins.
-    """
-    return [
-        str(q.get("id"))
-        for q in read(state)["questions"]
-        if isinstance(q.get("answer"), dict)
-        and q["answer"].get("kind") == "delegated"
-        and (
-            q["answer"].get("unattended") is True
-            or str(q["answer"].get("text") or "").startswith(_UNATTENDED_PREFIX)
-        )
-    ]
 
 
 def decisions_text(state: Dict[str, Any]) -> str:
@@ -472,11 +414,6 @@ def _one_line(value: Any) -> str:
     return " ".join(str(value).split())
 
 
-def prompt_carries_decisions(text: str) -> bool:
-    """Whether a plan request points the architect at the answers, as the template does."""
-    return DECISIONS_FILE in text or "## Decisions" in text
-
-
 def asking(loaded: LoadedConfig) -> bool:
     """Whether ``design.ask_questions`` is on, ``auto`` or ``grill``: the records count only then."""
     return ask_questions_mode(loaded.design_settings().get("ask_questions")) != "off"
@@ -523,57 +460,9 @@ def current(workspace: ws.Workspace, setting: Any, max_rounds: Any) -> Dict[str,
     }
 
 
-def as_if_answered(info: Dict[str, Any]) -> Dict[str, Any]:
-    """``info`` with every open question answered.
-
-    What an unattended plan run is judged on before it leaves the open ones
-    to the architect: the answers are written only once nothing else refuses
-    the run, so a refused one leaves them open.
-    """
-    if info["state"] != "open":
-        return info
-    round_required = info["mode"] in ROUND_REQUIRED_MODES and info["architect_rounds"] == 0
-    return dict(
-        info,
-        state="round-required" if round_required else "answered",
-        pending=False,
-        open=[],
-        answered=info["total"],
-    )
-
-
 def refused(info: Dict[str, Any], resume: bool) -> bool:
     """Whether the run that writes the plan is refused; a ``--resume`` revision needs no round."""
     return info["state"] == "open" or (info["state"] == "round-required" and not resume)
-
-
-def refusal_lines(info: Dict[str, Any]) -> List[str]:
-    """What the refused plan run prints on stderr, or writes to the job."""
-    if info["state"] == "open":
-        first = "refusing to run architect: %d design question(s) still open (%s) (design.ask_questions)." % (
-            len(info["open"]),
-            ", ".join(info["open"]),
-        )
-        how = (
-            "Ask the user; record their words with `%s design questions answer <ID> "
-            '--option <key>` or `--text "..."`, or `--delegate --text "..."` when they leave it to the '
-            "architect." % PROGRAM
-        )
-    else:
-        first = (
-            "refusing to run architect: design.ask_questions is %s and no architect question "
-            "round is recorded." % ask_questions_mode_shown(info["mode"])
-        )
-        how = (
-            "Run `run architect --questions`, record its answer with `design questions record --by "
-            "architect --file <path>`, and ask the user what it asks."
-        )
-    return [first, how, "Never answer for the user. Exit 6."]
-
-
-def implementer_refusal_lines(info: Dict[str, Any]) -> List[str]:
-    """What a refused `run implementer` prints while a recorded question is still open."""
-    return _open_question_lines("refusing to run implementer", info["open"])
 
 
 def approval_refusal_lines(ids: List[str]) -> List[str]:
@@ -588,16 +477,6 @@ def _open_question_lines(what: str, ids: List[str]) -> List[str]:
         "Ask the user and record their answers with `%s design questions answer`; "
         "revise the plan if an answer changes it, then ask for approval again." % PROGRAM,
         "Never answer for the user. Exit 6.",
-    ]
-
-
-def cap_refusal_lines(info: Dict[str, Any], what: str = "run architect --questions") -> List[str]:
-    """What a question round past ``design.max_question_rounds`` is refused with."""
-    return [
-        "refusing to %s: round cap reached (%s of %s, design.max_question_rounds): "
-        "present the open points together and ask how to proceed."
-        % (what, info["architect_rounds"], info["max_rounds"]),
-        "Pass --force for one more round only when the user asks for it. Exit 6.",
     ]
 
 

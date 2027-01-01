@@ -933,6 +933,13 @@ def fixture_path(kind: str, name: str) -> str:
     return os.path.join(FIXTURES_DIR, kind, name)
 
 
+def sink_lines(path: str) -> List[str]:
+    """The tool lines an ``activity.Sink`` wrote to ``path``; none when it wrote no file."""
+    from orchestra import activity
+
+    return [line["line"] for line in (activity.read(path) or {"lines": []})["lines"]]
+
+
 def fixture_text(kind: str, name: str) -> str:
     """``tests/fixtures/<kind>/<name>``, read as UTF-8."""
     with open(fixture_path(kind, name), encoding="utf-8") as handle:

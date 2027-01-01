@@ -64,7 +64,6 @@ class ResolveTest(_Case):
             self.assertEqual((resolved.text, resolved.sources), ("", ()))
             self.assertEqual(instructions.run_block(resolved), "")
             self.assertEqual(instructions.review_block(resolved), "")
-        self.assertEqual(instructions.describe(loaded), [])
 
     def test_seat_after_role(self):
         self.write_project(
@@ -99,11 +98,10 @@ class ResolveTest(_Case):
         self.assertEqual(
             instructions.watched_paths(loaded), [*config_mod.PROJECT_CONFIG_NAMES, "docs/ai/[review].md"]
         )
-        patterns = opt.risk_patterns(loaded.optimization_settings(), instructions.watched_paths(loaded))
+        settings = loaded.data["optimization"]
+        patterns = opt.risk_patterns(settings, instructions.watched_paths(loaded))
         self.assertIn("docs/ai/[[]review].md", patterns)
-        self.assertNotIn(
-            "docs/ai/[[]review].md", loaded.optimization_settings().get("extra_high_risk_paths") or []
-        )
+        self.assertNotIn("docs/ai/[[]review].md", settings.get("extra_high_risk_paths") or [])
 
     def test_watched_paths_without_a_project_file(self):
         self.assertEqual(instructions.watched_paths(self.loaded()), list(config_mod.PROJECT_CONFIG_NAMES))
@@ -145,7 +143,7 @@ class ResolveTest(_Case):
         )
         self.assertEqual(instructions.watched_paths(self.loaded()), list(config_mod.PROJECT_CONFIG_NAMES))
 
-    def test_describe_still_reports_problems(self):
+    def test_sources_report_sizes_and_problems(self):
         """Roles by layer, then seats; each file's size or why it gave nothing."""
         self.write("docs/ai/implementer.md", "Use rspec.\n")
         self.write_global("instructions:\n  implementer: Use tabs.\n")
@@ -153,12 +151,14 @@ class ResolveTest(_Case):
             "instructions:\n  implementer:\n    file: docs/ai/implementer.md\n"
             "reviewers:\n  - id: sec\n    provider: claude\n    instructions:\n      file: docs/missing.md\n"
         )
-        rows = [
-            (row["role"], row["layer"], row["kind"], row["path"], row["chars"], row["problem"])
-            for row in instructions.describe(self.loaded())
+        loaded = self.loaded()
+        (seat,) = loaded.reviewers()
+        sources = [
+            *instructions.resolve(loaded, "implementer").sources,
+            *instructions.for_seat(loaded, seat, design=False).sources,
         ]
         self.assertEqual(
-            rows,
+            [(s.role, s.layer, s.kind, s.path, s.chars, s.problem) for s in sources],
             [
                 ("implementer", "global", "inline", "", 9, ""),
                 ("implementer", "project", "file", "docs/ai/implementer.md", 10, ""),
@@ -215,8 +215,6 @@ class ResolveTest(_Case):
             (source.role, source.layer, source.kind, source.path),
             ("reviewers.g1", "global", "file", "docs/g1.md"),
         )
-        (row,) = instructions.describe(loaded)
-        self.assertEqual((row["role"], row["layer"]), ("reviewers.g1", "global"))
         stranger = {"id": "nowhere", "instructions": "Look at auth."}
         self.assertEqual(instructions.for_seat(loaded, stranger, design=False).sources[-1].layer, "default")
 
@@ -263,10 +261,6 @@ class ReadTest(_Case):
         self.assertEqual(resolved.text, "")
         self.assertEqual(resolved.sources[0].problem, "not found")
         self.assertEqual(instructions.run_block(resolved), "")
-        (row,) = instructions.describe(self.loaded())
-        self.assertEqual(
-            (row["role"], row["path"], row["problem"]), ("implementer", "docs/missing.md", "not found")
-        )
 
     def test_outside_refused_when_read(self):
         for path in ("../x.md", "a/../x.md", "/etc/passwd", ""):
@@ -485,7 +479,6 @@ class PolicyTest(_Case):
             with self.subTest(role=role):
                 what = instructions._notice_what(role)
                 self.assertEqual("write access" in what, role in config_mod.WRITE_ROLES)
-        self.assertEqual(config_mod.PROMPTED_ROLES, ("architect", "implementer", "review_fixer"))
 
     def test_design_panel_seat_noticed(self):
         self.write_project(

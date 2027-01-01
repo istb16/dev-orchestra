@@ -48,12 +48,11 @@ class TestTheVersions(V2Case):
         from orchestra import config_layers
 
         self.assertEqual(config_mod.WRITE_VERSION, 1)
-        path, layer = config_layers.read_layer("project", self.project)
-        self.assertEqual(path, config_mod.project_config_path(self.project))
-        self.assertEqual(layer, {}, "no stamp on read")
+        path = config_mod.project_config_path(self.project)
 
         def finished() -> int:
-            return config_layers.finish_layer(config_layers.read_layer("project", self.project)[1])["version"]
+            layer = config_mod.read_config_file(path) if os.path.isfile(path) else {}
+            return config_layers.finish_layer(layer)["version"]
 
         self.assertEqual(finished(), 1)
         self.write_project({"review": {"parallel": False}})
@@ -77,9 +76,9 @@ class TestTheVersions(V2Case):
                 if existing is not None:
                     self.write_project(existing)
                 # What ``config set roles.implementer.provider mock`` does.
-                path, layer = config_layers.read_layer("project", self.project)
+                layer = config_mod.read_config_file(project_file) if existing is not None else {}
                 config_mod.set_path(layer, "roles.implementer.provider", "mock")
-                config_mod.write_config_file(path, config_layers.finish_layer(layer), "project")
+                config_mod.write_config_file(project_file, config_layers.finish_layer(layer), "project")
                 loaded = self.load()
                 self.assertEqual(loaded.project_layer["version"], 2)
                 self.assertEqual(config_v2.seats(loaded).of("implementer")[0].source, "roles.implementer")
@@ -395,14 +394,10 @@ class TestTheReadOnlyPolicy(V2Case):
         self.assertIn("--scope global roles.code_reviewer.provider agy", refusal)
         self.assertIn("code_reviewer (roles.code_reviewer): " + refusal, config_v2.seats(loaded).problems)
 
-    def test_the_same_seat_in_the_global_file_runs_warned(self):
+    def test_the_same_seat_in_the_global_file_is_not_refused(self):
         self.write_global({"version": 2, "roles": {"code_reviewer": {"provider": "agy"}}})
         loaded = self.load()
         self.assertNotIn("roles.code_reviewer", config_policy.project_raw_arg_refusals(loaded))
-        warnings = config_policy.read_only_enforcement_warnings(loaded.data)
-        line = [warning for warning in warnings if warning.startswith("role code_reviewer: ")]
-        self.assertEqual(len(line), 1)
-        self.assertIn("read-only is NOT enforced by agy", line[0])
         self.assertEqual(config_v2.seats(loaded).problems, ())
 
     def test_writing_roles_are_no_read_only_seats(self):

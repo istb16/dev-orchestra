@@ -35,6 +35,7 @@ from helpers import REPO_ROOT, IsolatedCase, make_dir_link, remove_link
 # provider registry -- which would otherwise import the real user's adapters.
 import smoke_live
 
+from orchestra import workspace as ws
 from orchestra.providers import agy as agy_module
 from orchestra.providers import base
 from orchestra.providers import mock as mock_module
@@ -752,7 +753,10 @@ class TestTheRepositoryConfigCheck(IsolatedCase):
 
 
 class TestTheLiveCheckRecord(IsolatedCase):
-    """Which version each run checked, for doctor. Names only, never a detail."""
+    """Which version each run checked. Names only, never a detail."""
+
+    def recorded(self):
+        return ws.read_json(smoke_live.verified.smoke_record_path("fake"))["versions"]["fake 1"]
 
     def run_provider(self, provider):
         original = smoke_live.get_provider
@@ -770,7 +774,7 @@ class TestTheLiveCheckRecord(IsolatedCase):
         ]
         os.chdir(self.project)
         self.assertEqual(smoke_live.record_smoke("fake", "fake 1", checks), [])
-        entry = smoke_live.verified.smoke_status("fake", "fake 1", self.project)["entry"]
+        entry = self.recorded()
         self.assertFalse(entry["ok"])
         self.assertEqual(entry["failed"], ["reports what it spent"])
         self.assertEqual(entry["skipped"], ["stays confined (symlink)"])
@@ -780,14 +784,13 @@ class TestTheLiveCheckRecord(IsolatedCase):
     def test_a_provider_run_records_its_version(self):
         checks = self.run_provider(_FakeProvider(usage=Usage()))
         self.assertNotIn("live check recorded", [c.name for c in checks])
-        found = smoke_live.verified.smoke_status("fake", "fake 1", self.project)
-        self.assertEqual(found["status"], "failed")
-        self.assertEqual(found["entry"]["failed"], ["reports what it spent"])
+        entry = self.recorded()
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["failed"], ["reports what it spent"])
 
     def test_a_run_that_stops_early_is_still_recorded(self):
         self.run_provider(_FakeProvider(raises=TypeError("unexpected keyword argument")))
-        found = smoke_live.verified.smoke_status("fake", "fake 1", self.project)
-        self.assertEqual(found["entry"]["failed"], ["answers a review prompt"])
+        self.assertEqual(self.recorded()["failed"], ["answers a review prompt"])
 
     def test_a_missing_cli_records_nothing(self):
         self.run_provider(_FakeProvider(installed=False))

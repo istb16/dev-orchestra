@@ -359,7 +359,7 @@ keeps where is under "1.x only" below.
 | A new CLI | `providers/` + `register()` (a user's own adapter goes in `<config dir>/providers/` instead, without a change here) |
 | Config schema | `config_common.py` (defaults) **and** `config_validation.py` (`validate`) |
 | Where the config files are, the variables that move them (`DEV_ORCHESTRA2_HOME`, `DEV_ORCHESTRA2_CONFIG`), and `ENV_NAMES`, the one tuple of every `DEV_ORCHESTRA2_*` variable (a test checks the package against it) | `config_paths.py` |
-| Read-only seat / write-role refusals and enforcement warnings | `config_policy.py` |
+| Read-only seat / write-role refusals | `config_policy.py` |
 | The reply-language hooks: the settings entries and relay, and what the hook decides | `claude_hooks.py`, `reply_language.py`; the script the relay runs is `scripts/hooks/orchestra_reply_language.py` |
 | Review snapshot, fan-out, parsing, consolidation, coverage wording | `review_snapshot.py`, `review_fanout.py`, `review_parsing.py`, `review_consolidation.py`, `review_coverage.py`, plan tokens in `review_plan.py`, re-review context in `review_round_context.py`; constants and prompt templates in `review_common.py` |
 | The callers scope: what is searched for, ranked, cut and shown | `review_scope.py`; which symbols a diff changed, in `context.py` (`changed_symbols`) |

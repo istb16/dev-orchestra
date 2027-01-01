@@ -202,23 +202,6 @@ def _word_list_of(tag: str) -> Optional[str]:
     return primary
 
 
-def check_kind(tag: Optional[str]) -> str:
-    """``script``, ``words``, ``latin`` or ``none``: what the Stop check can judge for ``tag``."""
-    if not tag:
-        return "none"
-    language = language_of(tag)
-    if language is None:
-        return "none"
-    if language.script != LATIN:
-        return "script"
-    return "words" if _word_list_of(tag) else "latin"
-
-
-def word_languages() -> List[str]:
-    """The Latin-script languages told apart by their common words, by name."""
-    return [_LANGUAGES[key].name for key in _FUNCTION_WORDS]
-
-
 def reminder(tag: str) -> str:
     """The reminder added before each prompt, and after a compaction or a resume."""
     return (

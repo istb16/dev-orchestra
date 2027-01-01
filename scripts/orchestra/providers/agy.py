@@ -121,18 +121,6 @@ _MODEL_ID_RE = re.compile(r"^gemini-(\d+)\.(\d+)-(flash|pro)(?:-(low|medium|high
 #: The families that pick an id from that list.
 _FAMILY_RE = re.compile(r"^gemini-(?:(flash)(?:-(low|medium|high))?|(pro)(?:-(low|high))?)$")
 
-#: The families ``model list`` offers for a config, each shown only when it
-#: resolves on this machine.
-CONFIG_FAMILIES = (
-    "default",
-    "gemini-flash",
-    "gemini-flash-high",
-    "gemini-flash-medium",
-    "gemini-flash-low",
-    "gemini-pro",
-    "gemini-pro-high",
-    "gemini-pro-low",
-)
 
 #: Unsuffixed families prefer, within one version, high over no suffix over
 #: medium over low.
@@ -314,21 +302,6 @@ class AgyProvider(Provider):
             "--provider agy`, use family `default`, `gemini-flash` or `gemini-pro`, or set "
             "model.version: pinned with model.id." % (family, PROGRAM)
         )
-
-    def config_families(self) -> List[Tuple[str, str]]:
-        """The families this adapter resolves, with the id each picks now.
-
-        ``agy models`` lists dated ids; a config that stores one goes stale,
-        one that stores a family follows the newest.
-        """
-        found: List[Tuple[str, str]] = []
-        for family in CONFIG_FAMILIES:
-            try:
-                resolved = self.resolve_latest(family)
-            except ModelResolutionError:
-                continue
-            found.append((family, resolved.argument or resolved.display))
-        return found
 
     # -- command -----------------------------------------------------------
 

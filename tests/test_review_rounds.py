@@ -592,11 +592,10 @@ class TestTheReviewerTally(IsolatedCase):
         self.assertNotIn("Reviewers of this snapshot", text)
 
 
-class TestTheTwoReadersDescribeOneSnapshot(IsolatedCase):
-    """`consolidated.md` and `review status` read one file, so they must not
-    describe it differently: each names the one thing that is missing, and
-    both name the same one. Round one went over the limit here, so every round
-    below carries the mark and differs only in what is missing now.
+class TestTheReportNamesWhatIsMissing(IsolatedCase):
+    """`consolidated.md` names the one thing that is missing. Round one went
+    over the limit here, so every round below carries the mark and differs
+    only in what is missing now.
     """
 
     def setUp(self):
@@ -615,63 +614,33 @@ class TestTheTwoReadersDescribeOneSnapshot(IsolatedCase):
         )
         return review_mod.build_consolidation(self.workspace, runs, [], 2)
 
-    def both(self, data, design=False):
-        """What each command puts in front of a reader, for one report."""
-        return (
-            review_mod.render_consolidation(data),
-            "\n".join(review_mod.coverage_advice(data["coverage"], data["counts"], False, 400_000, design)),
-        )
-
     def test_a_snapshot_nobody_ran_against_names_the_missing_reviewer(self):
         """`review snapshot --full` then `review consolidate`: sending the
         reader to re-snapshot with --full tells them to redo what they just
         did, and the reviewer they lack goes unmentioned."""
-        for text in self.both(self.round_two([run("ok", "inline", 400)])):
-            self.assertIn("no reviewer has run against this snapshot", text)
-            self.assertIn("review run", text)
-            self.assertNotIn("--full", text)
+        text = review_mod.render_consolidation(self.round_two([run("ok", "inline", 400)]))
+        self.assertIn("no reviewer has run against this snapshot", text)
+        self.assertIn("review run", text)
+        self.assertNotIn("--full", text)
 
     def test_a_round_no_reviewer_came_back_ok_for_names_the_reviewers(self):
         """The whole change was inlined and read by nobody: neither "inlined
         the fix only" nor --full is true of it."""
         data = self.round_two([run("failed", "inline", 400, snapshot="snapshot-two")])
-        for text in self.both(data):
-            self.assertIn("no reviewer came back ok", text)
-            self.assertIn("re-run the reviewers that did not", text)
-            self.assertNotIn("--full", text)
+        text = review_mod.render_consolidation(data)
+        self.assertIn("no reviewer came back ok", text)
+        self.assertIn("re-run the reviewers that did not", text)
+        self.assertNotIn("--full", text)
 
     def test_a_fix_only_round_names_the_snapshot(self):
         data = self.round_two([run("ok", "inline", 400, snapshot="snapshot-two")], incremental=True)
-        for text in self.both(data):
-            self.assertIn("--full", text)
-            self.assertNotIn("no reviewer", text)
-
-    def test_the_design_advice_names_the_design_round_not_a_shorter_plan(self):
-        """A plan nobody has read is not an oversize plan."""
-        _, advice = self.both(self.round_two([run("ok", "inline", 400)]), design=True)
-        self.assertIn("no reviewer has run against this plan", advice)
-        self.assertNotIn("shorten", advice)
-
-    def test_the_partial_count_in_the_advice_counts_this_snapshot(self):
-        """The advice's `N reviewer(s) partial` is quoted beside a coverage
-        value derived from this snapshot's entries, so it counts that set and
-        not the table, which still holds round one's partial reviewer."""
-        table = [
-            run("partial", "file", 130_412, "r1"),
-            run("partial", "file", 130_412, "r2", snapshot="snapshot-two"),
-        ]
-        data = self.round_two(table)
-        self.assertEqual(data["counts"]["reviewers_partial"], 2)
-        _, advice = self.both(data)
-        self.assertIn("1 reviewer(s) partial", advice)
+        text = review_mod.render_consolidation(data)
+        self.assertIn("--full", text)
+        self.assertNotIn("no reviewer", text)
 
 
 class TestTheDesignHeadline(IsolatedCase):
-    """A design round's ``- Coverage:`` line, which keeps the code review's wording.
-
-    Only ``review status`` words a design round differently; the headline in
-    ``consolidated.md`` has no design flag to fork on.
-    """
+    """A design round's ``- Coverage:`` line, which keeps the code review's wording."""
 
     def setUp(self):
         super().setUp()
@@ -680,7 +649,8 @@ class TestTheDesignHeadline(IsolatedCase):
 
     def freeze(self, plan):
         ws.write_text(self.workspace.plan_path, plan)
-        review_mod.create_design_snapshot(self.workspace, self.workspace.plan_path)
+        plan_text, _, digest = review_mod.design_digest(self.workspace, self.workspace.plan_path)
+        review_mod.write_design_snapshot(self.workspace, self.workspace.plan_path, "", plan_text, digest)
         return str(self.workspace.read_snapshot_meta()["sha256"])[:12]
 
     def headline(self, data):

@@ -278,7 +278,6 @@ class TestProjectRefusals(ExtrasCase):
         self.assertEqual(list(refusals), [position])
         self.assertIn("reviewers on agy are taken only from the global config", refusals[position])
         self.assertEqual(list(policy_mod.reviewer_raw_arg_refusals(loaded)), ["gem"])
-        self.assertEqual(list(policy_mod.reviewer_provider_refusals(loaded)), ["gem"])
 
     def test_a_project_extra_with_raw_arguments_is_refused(self):
         self.write_project({"reviewers_extra": [mock("p1", options={"args": ["--add-dir", "x"]})]})
@@ -286,12 +285,10 @@ class TestProjectRefusals(ExtrasCase):
         self.assertEqual(list(refusals), ["p1"])
         self.assertIn("options.args is set in the project config", refusals["p1"])
 
-    def test_a_global_extra_on_agy_is_warned_and_runs(self):
+    def test_a_global_extra_on_agy_is_not_refused(self):
         self.write_global({"reviewers_extra": [agy("gem")]})
         loaded = self.loaded()
         self.assertEqual(policy_mod.reviewer_raw_arg_refusals(loaded), {})
-        self.assertEqual(policy_mod.reviewer_provider_refusals(loaded), {})
-        self.assertEqual(list(policy_mod.reviewer_enforcement_warnings(loaded.data)), ["gem"])
 
 
 if __name__ == "__main__":
