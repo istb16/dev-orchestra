@@ -87,14 +87,13 @@ a role run is live -- and it is the one command a stop does not refuse.
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 from collections import Counter
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
+from . import approval as approval_mod
 from . import (
-    WORKER_COMMAND,
     atomic_file,
     cast_points,
     changeset,
@@ -119,7 +118,6 @@ from . import (
     units_run,
     worktrees,
 )
-from . import approval as approval_mod
 from . import cast as cast_mod
 from . import config as config_mod
 from . import fallback as fallback_mod
@@ -143,8 +141,7 @@ from .stage_context import (
 )
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
-from .stage_detach import detach_stage, stage_run_record
-from .worker import STAGE_FLAG
+from .stage_detach import detach_stage, detachable, stage_run_record, worker_call
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -1363,21 +1360,12 @@ class _UnitsRun:
         self, batch: str, claims: Sequence[units_run.Claimed], job_ids: Mapping[str, str]
     ) -> Dict[str, str]:
         """One ``--stage unit`` job per claim; unit name -> job id (one that could not start is left out)."""
-        argv = [
-            WORKER_COMMAND,
-            STAGE_FLAG,
-            _UNIT.command,
-            "--prompt-file",
-            jobs_mod.PROMPT_FILE,
-            "--job-file",
-            jobs_mod.JOB_FILE,
-        ]
         started: Dict[str, str] = {}
         for claimed in claims:
             args = {"unit": claimed.name, "batch": batch}
             stage_run = stage_run_record(self.ctx, _UNIT.command, args, self.cast)
             record = {"stage_run": dict(stage_run, batch=batch)}
-            prompt = json.dumps({"stage": _UNIT.command, "args": args}, sort_keys=True)
+            argv, prompt = worker_call(_UNIT.command, args)
             try:
                 job = jobs_mod.start(
                     self.workspace,
@@ -1935,16 +1923,11 @@ def _implement_job(ctx: Context, detach: bool = False, **args: Any) -> int:
 
 
 #: The handler of each ``stage_gate`` row of this module that ``--detach`` can run.
-_HANDLERS: Dict[str, Callable[..., int]] = {
-    "implement": _implement_job,
-    "unit": unit_job,
-    "test": test,
-    "fix": fix,
-}
-
-#: This module's ``pipeline.DETACHED`` rows (``stage_worker.detachable`` merges them).
-DETACHABLE: Dict[str, "tuple[str, Callable[..., int]]"] = {
-    command: (str(row.gate), _HANDLERS[str(row.gate)])
-    for command, row in pipeline.DETACHED.items()
-    if row.gate in _HANDLERS
-}
+DETACHABLE = detachable(
+    {
+        "implement": _implement_job,
+        "unit": unit_job,
+        "test": test,
+        "fix": fix,
+    }
+)

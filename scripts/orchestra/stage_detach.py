@@ -8,7 +8,7 @@ and how long the whole job may take (:func:`job_seconds`).
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from . import WORKER_COMMAND, approver, cast_judge, casting, fix_check, interventions, pipeline, stage_gate
 from . import approval as approval_mod
@@ -118,6 +118,34 @@ def job_seconds(ctx: Context, stage: str, args: Dict[str, Any]) -> Optional[floa
         return None
 
 
+def detachable(handlers: Mapping[str, Callable[..., int]]) -> Dict[str, Tuple[str, Callable[..., int]]]:
+    """A stage module's ``DETACHABLE``: command -> (``stage_gate`` row, handler).
+
+    The ``pipeline.DETACHED`` rows ``handlers`` has a handler of, by the row's
+    gate. ``stage_worker.detachable`` merges the modules', and raises when a
+    detached row is left with no handler.
+    """
+    return {
+        command: (str(row.gate), handlers[str(row.gate)])
+        for command, row in pipeline.DETACHED.items()
+        if row.gate in handlers
+    }
+
+
+def worker_call(stage: str, args: Mapping[str, Any]) -> Tuple[List[str], str]:
+    """The argv and the prompt of a job that runs ``stage`` with ``args`` in a stage worker."""
+    argv = [
+        WORKER_COMMAND,
+        STAGE_FLAG,
+        stage,
+        "--prompt-file",
+        jobs_mod.PROMPT_FILE,
+        "--job-file",
+        jobs_mod.JOB_FILE,
+    ]
+    return argv, json.dumps({"stage": stage, "args": dict(args)}, sort_keys=True)
+
+
 def detach_stage(ctx: Context, stage: str, args: Dict[str, Any]) -> int:
     """Start ``stage`` in a stage worker, once the foreground has let it run; print the job.
 
@@ -141,16 +169,7 @@ def detach_stage(ctx: Context, stage: str, args: Dict[str, Any]) -> int:
     bound = job_seconds(ctx, stage, args)
     if bound is not None:
         record[jobs_mod.DEADLINE_KEY] = bound
-    argv = [
-        WORKER_COMMAND,
-        STAGE_FLAG,
-        stage,
-        "--prompt-file",
-        jobs_mod.PROMPT_FILE,
-        "--job-file",
-        jobs_mod.JOB_FILE,
-    ]
-    prompt = json.dumps({"stage": stage, "args": dict(args)}, sort_keys=True)
+    argv, prompt = worker_call(stage, args)
     # The job id is made first, so the foreground's ``next.json`` can name it
     # once the job has started -- and only then.
     interventions.note_detached(ctx, "")

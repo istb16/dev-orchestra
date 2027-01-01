@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from . import approval as approval_mod
 from . import cast as cast_mod
@@ -47,7 +47,6 @@ from . import (
     instructions,
     interventions,
     peers,
-    pipeline,
     project_start,
     review,
     review_base,
@@ -78,7 +77,7 @@ from .stage_context import (
 )
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
-from .stage_detach import detach_stage
+from .stage_detach import detach_stage, detachable
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -1336,20 +1335,11 @@ def approval_notes(
 # --------------------------------------------------------------------------- detaching
 
 
-#: The handler of each ``stage_gate`` row that ``--detach`` can run.
-_HANDLERS: Dict[str, Callable[[Context, bool], int]] = {
-    "questions_ask": questions_ask,
-    "design": design,
-    "design_review": design_review,
-}
-
-#: The stages of this module ``--detach`` hands to a stage worker: command
-#: name -> (``stage_gate`` row, handler). Only the ``pipeline.DETACHED`` rows
-#: this module handles; each stage module registers its own, and
-#: ``stage_worker.detachable`` merges them -- and raises when a detached row
-#: is left with no handler, which ``detach_stage`` reports before any job.
-DETACHABLE: Dict[str, "tuple[str, Callable[[Context, bool], int]]"] = {
-    command: (str(row.gate), _HANDLERS[str(row.gate)])
-    for command, row in pipeline.DETACHED.items()
-    if row.gate in _HANDLERS
-}
+#: The handler of each ``stage_gate`` row of this module that ``--detach`` can run.
+DETACHABLE = detachable(
+    {
+        "questions_ask": questions_ask,
+        "design": design,
+        "design_review": design_review,
+    }
+)

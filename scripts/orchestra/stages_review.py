@@ -48,7 +48,6 @@ from . import (
     host,
     instructions,
     peers,
-    pipeline,
     project_store,
     review,
     review_base,
@@ -76,7 +75,7 @@ from .stage_context import (
     redaction_refused,
 )
 from .stage_context import store_of as _store
-from .stage_detach import detach_stage
+from .stage_detach import detach_stage, detachable
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -812,11 +811,4 @@ def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
 # --------------------------------------------------------------------------- detaching
 
 #: The handler of each ``stage_gate`` row of this module that ``--detach`` can run.
-_HANDLERS: Dict[str, Callable[..., int]] = {"review": review_round}
-
-#: This module's ``pipeline.DETACHED`` rows (``stage_worker.detachable`` merges them).
-DETACHABLE: Dict[str, Tuple[str, Callable[..., int]]] = {
-    command: (str(row.gate), _HANDLERS[str(row.gate)])
-    for command, row in pipeline.DETACHED.items()
-    if row.gate in _HANDLERS
-}
+DETACHABLE = detachable({"review": review_round})
