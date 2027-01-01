@@ -247,8 +247,8 @@ def create(
     base_tree, tree_error = ws.write_tree_or_error(root, excludes(workspace, wanted))
     if not base_tree:
         raise WorktreeError("git could not record the working tree (%s)" % (tree_error or "no reason given"))
-    code, head, _ = ws.git(["rev-parse", "--verify", "-q", "HEAD"], root)
-    parents = ["-p", head.strip()] if code == 0 and head.strip() else []
+    head = ws.head_commit(root)
+    parents = ["-p", head] if head else []
     code, out, err = ws.git(
         ["commit-tree", "--no-gpg-sign", base_tree, *parents, "-m", _commit_message(name)],
         root,

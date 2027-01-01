@@ -122,8 +122,7 @@ class Recheck:
             hooks = stage_runner.repository_hooks(root)
             self.paths = protected.ProtectedSet.build(self.ctx.workspace, self.ctx.loaded, hooks)
         # What the run commits is read from here if it never comes back to be checked.
-        code, found, _ = ws.git(["rev-parse", "--verify", "-q", "HEAD"], root)
-        head = found.strip() if code == 0 else None
+        head = ws.head_commit(root)
         try:
             write(self.ctx, record_of(self.approval, stop_kinds.RECHECK_PENDING, head=head))
         except home_state.HomeStateError as exc:

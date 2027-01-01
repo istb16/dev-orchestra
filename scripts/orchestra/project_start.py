@@ -25,7 +25,6 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from . import acceptance as acceptance_mod
 from . import config as config_mod
 from . import config_paths, containment, home_state, host, peers, project_file, project_store, worktrees
 from . import workflow as workflow_mod
@@ -310,7 +309,7 @@ def _dependencies(found: TaskStart) -> None:
         raise ProjectError(
             "%s waits for what it depends on to be accepted: %s" % (found.name, ", ".join(waiting))
         )
-    head = acceptance_mod.head_commit(found.root) or ""
+    head = ws.head_commit(found.root) or ""
     for needed, accept in found.accepts.items():
         # The accepting workflow's own records are no part of the change (``acceptance.outside_workspace``).
         inside, workflow = ws.inside_root(place.container, place.root), str(accept.get("workflow") or "")
@@ -392,7 +391,7 @@ def claim(found: TaskStart) -> None:
             "container": found.container,
             "branch": branch,
             "kind": found.kind,
-            "base_sha": acceptance_mod.head_commit(found.root),
+            "base_sha": ws.head_commit(found.root),
             "started_at": ws.utcnow(),
             "snapshot": None,
         }

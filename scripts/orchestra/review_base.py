@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from typing import NamedTuple, Optional
 
-from . import acceptance as acceptance_mod
 from . import home_state
 from . import workspace as ws
 from .review_snapshot import ReviewError
@@ -35,7 +34,7 @@ class ReviewBase(NamedTuple):
 
 def record(store: home_state.Store, workspace: ws.Workspace) -> None:
     """Pin the commit ``HEAD`` names now, for ``start``."""
-    home_state.record_review_base(store, workspace.workflow, acceptance_mod.head_commit(workspace.root) or "")
+    home_state.record_review_base(store, workspace.workflow, ws.head_commit(workspace.root) or "")
 
 
 def of_workflow(store: Optional[home_state.Store], workspace: ws.Workspace) -> ReviewBase:
@@ -46,7 +45,7 @@ def of_workflow(store: Optional[home_state.Store], workspace: ws.Workspace) -> R
     recorded commit is gone: nothing can then tell what the task changed.
     """
     root = workspace.root
-    head = acceptance_mod.head_commit(root) or ""
+    head = ws.head_commit(root) or ""
     recorded = home_state.review_base(store, workspace.workflow) if store is not None else None
     if recorded is None:
         return ReviewBase(head, NOT_RECORDED)

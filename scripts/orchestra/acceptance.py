@@ -137,11 +137,6 @@ def resolve_tree(root: str, rev: str) -> str:
     return _rev_parse(root, rev + "^{tree}")
 
 
-def head_commit(root: str) -> Optional[str]:
-    """The commit HEAD names, or None in a repository with no commits."""
-    return _rev_parse(root, "HEAD^{commit}") or None
-
-
 #: One definition of the tree diff and of "orchestrator file", shared with the
 #: review gate (``review_tests.same_tree``).
 diff_paths = review_tests.tree_diff_paths

@@ -712,7 +712,7 @@ def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
         entry, previous = acceptance_mod.record(
             workspace,
             view.tree,
-            acceptance_mod.head_commit(workspace.root),
+            ws.head_commit(workspace.root),
             note,
             view.reviewed,
             view.tested,

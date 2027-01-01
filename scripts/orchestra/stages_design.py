@@ -34,7 +34,6 @@ import os
 import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from . import acceptance as acceptance_mod
 from . import approval as approval_mod
 from . import cast as cast_mod
 from . import (
@@ -305,7 +304,7 @@ def _start(
     ws.write_text(stage_gate.request_path(workspace), text)
     # A Project's task may have been accepted in another worktree, whose workflows are not here.
     kind = project.kind if project is not None else task_kind(workspace, task)
-    link = workflow_mod.write_task(workspace.dir, task, kind, acceptance_mod.head_commit(workspace.root))
+    link = workflow_mod.write_task(workspace.dir, task, kind, ws.head_commit(workspace.root))
     workspace.record_event(
         "start",
         "ok",
