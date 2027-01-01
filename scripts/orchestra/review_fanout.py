@@ -27,7 +27,6 @@ from .review_snapshot import (
     CROSS_CHANGE,
     ReviewError,
     current_snapshot_stamp,
-    partition_withheld,
     render_withheld,
 )
 
@@ -252,7 +251,9 @@ def build_review_prompt(
     delivery = prompt_delivery(diff_text, inline_chars)
     meta = workspace.read_snapshot_meta()
     cross = meta.get("kind") == CROSS_CHANGE
-    if delivery == "inline":
+    if meta.get("withheld") and not diff_text.strip():
+        diff_section = "No diff to show: the contents of every changed file are withheld."
+    elif delivery == "inline":
         diff_section = fenced(diff_text, "markdown" if cross else "diff")
     else:
         named = snapshot_file or workspace.relative(workspace.snapshot_path)
@@ -581,24 +582,8 @@ def run_reviews(
         if options.prompt_for is not None:
             raise ReviewError("nothing to review at %s" % workspace.relative(workspace.snapshot_path))
         meta = workspace.read_snapshot_meta()
-        withheld = meta.get("withheld") or []
-        excluded, unread = partition_withheld(withheld)
-        if withheld:
-            parts = []
-            if excluded:
-                parts.append(
-                    "as generated or vendored (%s) -- take them out of review.exclude to review them"
-                    % ", ".join(str(entry.get("path")) for entry in excluded[:5])
-                )
-            if unread:
-                parts.append(
-                    "unread -- review them by hand: %s"
-                    % ", ".join("%s (%s)" % (entry.get("path"), entry.get("reason")) for entry in unread[:5])
-                )
-            raise ReviewError(
-                "review snapshot is empty because every changed file was withheld: %s." % "; ".join(parts)
-            )
-        raise ReviewError("review snapshot is empty: there is no change to review")
+        if not meta.get("withheld"):
+            raise ReviewError("review snapshot is empty: there is no change to review")
 
     # Read once, before the fan-out: every run in this round answers for the
     # same snapshot, and its entry and its report are stamped with it alike.

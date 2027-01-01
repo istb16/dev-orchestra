@@ -53,6 +53,7 @@ from . import (
     protected,
     records,
     review,
+    review_base,
     stage_gate,
     stage_runner,
     stop_kinds,
@@ -299,6 +300,7 @@ def _start(
         start_tree = ws.write_tree_or_error(workspace.root, worktrees.excludes(workspace, [])).tree
         frozen_sha, notes = instructions.write_frozen(workspace, loaded, start_tree)
         home_state.record_instructions(store, workspace.workflow, frozen_sha)
+        review_base.record(store, workspace)
     except (cast_mod.CastError, home_state.HomeStateError, project_start.ProjectError) as exc:
         err(str(exc))
         return EXIT_REFUSED

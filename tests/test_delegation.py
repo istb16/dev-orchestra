@@ -556,6 +556,12 @@ class TestBar(DelegateCase):
             self.refused("paths", "the working tree already changes src/config.py")
             self.git("checkout", "--", ".")
             self.assertEqual(self.why("paths"), "")
+        with self.subTest("an edit committed since `start`"):
+            self.write(CONFIG, "LIMIT = 9\n")
+            self.git("commit", "-qam", "committed meanwhile")
+            self.refused("paths", "the working tree already changes src/config.py")
+            self.git("revert", "--no-edit", "HEAD")
+            self.assertEqual(self.why("paths"), "")
         with self.subTest("a tree git cannot list"):
             self.write("nested/b.py", "b\n")
             self.git("init", "-q", "nested")

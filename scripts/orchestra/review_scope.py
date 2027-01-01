@@ -228,12 +228,20 @@ class _Repo:
             self._sources[key] = self._read(tree, path)
         return self._sources[key]
 
+    def prefetch(self, files: Iterable[Tuple[str, str]]) -> None:
+        """Read each ``(tree, path)`` of ``files`` that :meth:`source` will be asked for, in one git call."""
+        wanted = [key for key in files if all(key) and key not in self._sources]
+        blobs = ws.read_blobs(self.root, ["%s:%s" % key for key in wanted]) if wanted else {}
+        for key in wanted:
+            self._sources[key] = self._decoded(key[1], blobs.get("%s:%s" % key, b""))
+
     def _read(self, tree: str, path: str) -> Optional[str]:
         if not tree or not path:
             return ""
         code, out, _ = ws.git_bytes(["cat-file", "blob", "%s:%s" % (tree, path)], self.root)
-        if code != 0:
-            return ""
+        return self._decoded(path, out) if code == 0 else ""
+
+    def _decoded(self, path: str, out: bytes) -> Optional[str]:
         if len(out) > context_mod.MAX_FILE_BYTES:
             self.skipped[path] = "file over {:,} bytes".format(context_mod.MAX_FILE_BYTES)
             return None
@@ -322,6 +330,9 @@ def _changes(
     """``(changed, added)`` over every changed file that may be read, documentation apart."""
     changed: List[Dict[str, Any]] = []
     added: List[Dict[str, Any]] = []
+    read = [path for path in sides if path.endswith(".py") and not is_doc(path) and repo.allows(path)]
+    repo.prefetch((before, sides[path].old_path) for path in read if repo.allows(sides[path].old_path))
+    repo.prefetch((repo.after, path) for path in read)
     for path in sorted(sides):
         side = sides[path]
         if is_doc(path) or not repo.allows(path) or not repo.allows(side.old_path or path):

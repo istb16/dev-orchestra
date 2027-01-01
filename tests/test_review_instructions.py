@@ -147,23 +147,8 @@ class SnapshotTest(IsolatedCase):
         self.assertEqual(meta["instruction_changes"], ["docs/a[b].md"])
 
     def test_git_error_gives_none(self):
-        changes = review_snapshot._instruction_changes(self.project, "0" * 40, [".dev-orchestra.yaml"])
-        self.assertEqual(changes, [])
-        self.assertEqual(review_snapshot._instruction_changes(self.project, "", [".dev-orchestra.yaml"]), [])
-
-    def test_untracked_listing_error_gives_none(self):
-        """The diff succeeds and the listing of untracked files fails: none, not half."""
-        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
-        base = self.git("rev-parse", "HEAD").stdout.strip()
-        real = ws.git_bytes
-
-        def second_fails(args, *rest, **kwargs):
-            if "ls-files" in args:
-                return 1, b"", "fatal"
-            return real(args, *rest, **kwargs)
-
-        with mock.patch.object(ws, "git_bytes", side_effect=second_fails):
-            changes = review_snapshot._instruction_changes(self.project, base, [".dev-orchestra.yaml"])
+        tree = ws.write_tree(self.project)
+        changes = review_snapshot._instruction_changes(self.project, "0" * 40, tree, [".dev-orchestra.yaml"])
         self.assertEqual(changes, [])
 
     def test_deleted_watched_file(self):

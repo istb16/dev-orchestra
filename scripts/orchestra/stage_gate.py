@@ -1312,6 +1312,44 @@ def code_round(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, An
     return CodeRound(iteration, cap, lineage, tree, recheck, incremental)
 
 
+def review_seats(cast: Mapping[str, Any]) -> str:
+    """The digest of the cast's review seats, which a round's event keeps for :func:`round_done`."""
+    return home_state.digest_of(cast_mod.seats(dict(cast), "review"))
+
+
+def round_done(workspace: ws.Workspace, loaded: LoadedConfig, cast: Mapping[str, Any], tree: str = "") -> str:
+    """The step that comes after the round ``tree`` already had; "" while ``review`` may run one.
+
+    One more may run over the same tree when no seat of the last came back
+    ``ok``, when one did not and no accepted finding would be lost, when its
+    snapshot is not the one on disk, when a fix ran since, when the whole
+    change is owed its round, and when the cast's review seats are others now.
+    ``tree`` is the working tree, written here when not given.
+    """
+    data, state = code_report(workspace), workspace.read_state()
+    found = data.get("snapshot")
+    snapshot: Dict[str, Any] = found if isinstance(found, dict) else {}
+    tested = str(snapshot.get("tested_tree") or "")
+    statuses = round_statuses(data)
+    if not tested or snapshot.get("unreviewed_round") or "ok" not in statuses:
+        return ""
+    if any(status != "ok" for status in statuses) and not accepted_findings(data):
+        return ""
+    meta = workspace.read_snapshot_meta()
+    if not isinstance(meta, dict) or meta.get("sha256") != snapshot.get("sha256"):
+        return ""
+    events = _events(state)
+    last = next((event for event in reversed(events) if event.get("stage") == "review"), {})
+    if last.get("seats") not in (None, review_seats(cast)) or round_state.fixed_since_last_round(events):
+        return ""
+    if whole_change_owed(workspace, loaded):
+        return ""
+    now = tree or ws.write_tree(workspace.root)
+    if not now or not review_tests.same_tree(workspace, now, tested):
+        return ""
+    return "fix" if accepted_findings(data) else "accept"
+
+
 def _tests_on(workspace: ws.Workspace, tree: str, what: str) -> Optional[Refusal]:
     """Exit 2 unless the last test recorded on ``tree`` passed (``review_tests.tested_status``)."""
     status = review_tests.tested_status(workspace, tree)
@@ -1347,6 +1385,13 @@ def _review_run(
             EXIT_REFUSED,
             "the previous code round has untriaged or needs-investigation findings (%s): triage them "
             "first" % ", ".join(unsettled),
+        )
+    step = round_done(workspace, loaded, cast, tree)
+    if step:
+        return Refusal(
+            EXIT_REFUSED,
+            "this tree already had its review (round %s), and nothing calls for another: a second one "
+            "would drop what the first one found. Run `%s` next" % (data.get("iteration"), step),
         )
     planned = code_round(workspace, loaded, data, tree)
     if planned.iteration > planned.cap:

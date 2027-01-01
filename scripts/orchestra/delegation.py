@@ -53,6 +53,7 @@ from . import (
     diffcheck,
     instructions,
     protected,
+    review_base,
     review_plan,
     stage_gate,
     stage_runner,
@@ -65,6 +66,7 @@ from . import units as units_mod
 from . import workspace as ws
 from .config import CODE_PANEL, DESIGN_PANEL, LoadedConfig, get_path
 from .review_common import SEVERITY_RANK, TRIAGE_STATUSES
+from .review_snapshot import ReviewError
 from .stage_context import Context
 
 #: Logins, permissions, the database and deployment, beside ``optimization.DEFAULT_HIGH_RISK_PATHS``.
@@ -526,7 +528,12 @@ def _paths(given: Inputs) -> str:
     problem = plan_paths_problem(given.plan, approved_set, known, prose)
     if problem:
         return problem
-    changed = changed_since_head(workspace)
+    # From where the workflow started: a change is no less there for having been committed.
+    try:
+        base = review_base.of_workflow(given.ctx.store, workspace).commit or ws.empty_tree(workspace.root)
+    except ReviewError as exc:
+        return str(exc)
+    changed = changed_since_head(workspace, base)
     if changed is None:
         return "git could not list what is changed in the working tree"
     touched = match(changed, found_patterns, protected_set)

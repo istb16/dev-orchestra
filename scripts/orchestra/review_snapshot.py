@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import uuid
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Collection, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import approval as approval_mod
 from . import context as context_mod
@@ -45,21 +46,32 @@ def create_snapshot(
     recheck: bool = False,
     tested: bool = False,
     scope: Optional[ScopeRequest] = None,
+    start: Optional[str] = None,
+    covers: str = "",
 ) -> Dict[str, Any]:
     """Freeze the change under review into ``.ai/reviews/review-target.diff``.
+
+    The working tree is written as a git tree first, and every diff is between
+    two trees: no later edit, and no attribute of the repository, has a say in
+    what the reviewers are shown. New files git does not track are in it.
+
+    ``start`` is the commit the whole change is taken from when no ``base`` is
+    asked for (``review_base``), "" for one with no commit before it; None is
+    ``HEAD``. It is no ``base``: a later round narrows to its fix whatever it
+    is now. ``covers`` says in words what it makes the change cover.
 
     ``exclude`` withholds the *body* of a generated or vendored file's diff
     while still recording that it changed; pass ``()`` to take everything.
 
     ``incremental`` lets a second round diff against the previous round's
-    snapshot instead of against ``HEAD``, so re-review sees the fix rather than
+    snapshot instead of the whole change, so re-review sees the fix rather than
     the whole change again. It only applies when the previous snapshot was
     actually reviewed and something has changed since; a plain re-snapshot is
     always the full diff.
 
     ``surrounding`` is ``review.context.surrounding``. With ``enclosing`` the
-    symbol around every hunk is extracted from the tree written before the
-    diff and frozen beside it in ``review-surrounding.json``.
+    symbol around every hunk is extracted from that tree and frozen beside the
+    diff in ``review-surrounding.json``.
 
     ``watched`` is ``instructions.watched_paths``. Those of them that differ
     from the base are recorded as ``instruction_changes``, so the round that
@@ -70,15 +82,13 @@ def create_snapshot(
     whole change while still recording its tree, so a round after it can
     narrow to its fix as ``incremental`` allows.
 
-    ``tested`` ties the round to its tests: the working tree is written
-    whatever ``incremental`` says and kept as ``tested_tree``, the tree the
-    round's tests have to pass on (``review_tests``); a tree git cannot write
-    raises :class:`ReviewError`. ``tree`` keeps its own meaning, the tree a
-    later round may narrow from.
+    ``tested`` ties the round to its tests: the tree is kept as
+    ``tested_tree``, the one the round's tests have to pass on
+    (``review_tests``). ``tree`` keeps its own meaning, the tree a later round
+    may narrow from.
 
     ``scope`` asks for the callers scope (``review_scope``), frozen in
-    ``review-scope.json``: the working tree is written for it whatever else
-    says. A scope that cannot be computed is recorded as failed and fails
+    ``review-scope.json``. A scope that cannot be computed is recorded as failed and fails
     nothing else.
     """
     workspace.ensure()
@@ -91,32 +101,33 @@ def create_snapshot(
     patterns = list(DEFAULT_EXCLUDE if exclude is None else exclude)
     context_on = context_mod.surrounding_mode(surrounding) == "enclosing"
 
-    head, frozen_tree, tree, previous_tree, previous_head, revisions, strategy = _revisions(
-        workspace, root, base, incremental, context_on, recheck, tested, scope is not None
-    )
-
-    tracked, withheld, suppressed, diff, strategy = _tracked_diff(
-        workspace, root, revisions, strategy, head, patterns, include_untracked, previous_tree, previous_head
-    )
-
-    untracked_diff, untracked, untracked_withheld = _untracked_diff(
-        workspace, root, patterns, include_untracked, previous_tree
-    )
-    diff += untracked_diff
-    withheld.extend(untracked_withheld)
+    sides = _sides(workspace, root, base, incremental, recheck, start)
+    change = _change(workspace, root, sides.previous or sides.whole, patterns, include_untracked)
+    if sides.previous and not change.diff.strip() and not change.withheld:
+        # Nothing a reviewer may see differs from the last round: the whole change is what is left to show.
+        sides = sides._replace(previous=None)
+        change = _change(workspace, root, sides.whole, patterns, include_untracked)
+    head, frozen_tree, tree = sides.head, sides.frozen_tree, sides.tree
+    previous_tree = sides.previous.old if sides.previous else ""
+    tracked, withheld, suppressed, diff = change.tracked, change.withheld, change.suppressed, change.diff
+    untracked = [] if previous_tree else change.untracked
 
     ws.write_text(workspace.snapshot_path, diff)
     full_diff_path = ""
     if previous_tree:
-        full_diff_path = _write_full_diff(workspace, root, base, patterns, include_untracked)
+        full = _change(workspace, root, sides.whole, patterns, include_untracked).diff
+        if full.strip():
+            # Read only by a reviewer that needs it, so it costs a prompt one line.
+            ws.write_text(workspace.full_snapshot_path, full)
+            full_diff_path = workspace.relative(workspace.full_snapshot_path)
     meta = _snapshot_meta(
         diff,
-        strategy,
+        (sides.previous or sides.whole).strategy,
         base,
         head,
         # Resolved now, as the diff was: the name may point elsewhere by the
         # time a later round asks whether it is the same base.
-        commit_of(root, base) if base else head,
+        sides.whole.seen or "",
         tree,
         previous_tree,
         full_diff_path,
@@ -127,6 +138,8 @@ def create_snapshot(
         patterns,
         recheck,
     )
+    if covers:
+        meta["covers"] = covers
     if context_on:
         # The names as they are on disk, as the diff names them: ``meta``
         # records them escaped.
@@ -148,7 +161,7 @@ def create_snapshot(
     if tested:
         meta["tested_tree"] = frozen_tree
     if watched:
-        meta["instruction_changes"] = _instruction_changes(root, str(meta.get("base_commit") or ""), watched)
+        meta["instruction_changes"] = _instruction_changes(root, sides.whole.old, frozen_tree, watched)
     ws.write_json(workspace.snapshot_meta_path, meta)
     return meta
 
@@ -171,13 +184,15 @@ def range_entries(root: str, base: str, head: str, patterns: Sequence[str]) -> L
 
 
 def range_diff(root: str, base: str, head: str, entries: Sequence[Dict[str, Any]]) -> str:
-    """The diff between two commits of the files ``entries`` name, less the withheld ones."""
+    """The diff between two commits or trees of the files ``entries`` name, less the withheld ones."""
     shown = [entry for entry in entries if not (entry.get("pattern") or entry.get("reason"))]
     parts: List[str] = []
+    # A submodule or a file that is a directory now: its name alone must not bring what is below it.
+    folders = {parent for entry in entries for name in entry_names(entry) for parent in _parents(name)}
     for text in (False, True):
         # Both names of a rename, in one call: git pairs them only when it sees both.
         groups = [entry_names(entry) for entry in shown if bool(entry.get("text")) is text]
-        for batch in path_batches(groups):
+        for batch in path_batches(groups, folders):
             code, diff, err = _diff(root, [base, head], batch, text)
             if code != 0:
                 raise ReviewError("git diff failed: %s" % (err.strip() or code))
@@ -190,8 +205,30 @@ def entry_names(entry: Mapping[str, Any]) -> List[str]:
     return [str(name) for name in (entry.get("path"), entry.get("previous")) if name]
 
 
-def path_batches(groups: Iterable[Sequence[str]]) -> List[List[str]]:
-    """Groups of paths as literal pathspecs, in batches one command line takes; no group is split."""
+def _parents(name: str) -> Iterable[str]:
+    """Every directory ``name`` lies in, as the repository names it."""
+    while "/" in name:
+        name = name.rsplit("/", 1)[0]
+        yield name
+
+
+def _exact_pathspec(name: str) -> str:
+    """A pathspec of ``name`` alone: a literal one matches everything below that name too.
+
+    git takes a pattern with a wildcard in it for a whole path, so the first plain character
+    is written as a set of one. A name with none keeps the literal form.
+    """
+    escaped = "".join("[%s]" % char if char in "*?[" else char.replace("\\", "\\" * 2) for char in name)
+    if "[" not in escaped:
+        escaped = re.sub(r"[A-Za-z0-9_]", lambda found: "[%s]" % found.group(), escaped, count=1)
+    return ":(glob)%s" % escaped if "[" in escaped else ":(literal)%s" % name
+
+
+def path_batches(groups: Iterable[Sequence[str]], folders: Collection[str] = ()) -> List[List[str]]:
+    """Groups of paths as literal pathspecs, in batches one command line takes; no group is split.
+
+    A path that is one of ``folders`` too is taken without what lies below it.
+    """
     batches: List[List[str]] = []
     used = 0
     for names in groups:
@@ -201,7 +238,9 @@ def path_batches(groups: Iterable[Sequence[str]]) -> List[List[str]]:
         if not batches or used + size > _PATHS_BUDGET:
             batches.append([])
             used = 0
-        batches[-1].extend(":(literal)%s" % name for name in names)
+        batches[-1].extend(
+            _exact_pathspec(name) if name in folders else ":(literal)%s" % name for name in names
+        )
         used += size
     return batches
 
@@ -293,29 +332,16 @@ def create_cross_snapshot(
     return meta
 
 
-def _instruction_changes(root: str, base_commit: str, watched: Sequence[str]) -> List[str]:
-    """The ``watched`` paths that differ from ``base_commit``, untracked ones included.
+def _instruction_changes(root: str, old: str, new: str, watched: Sequence[str]) -> List[str]:
+    """The ``watched`` paths that differ between ``old`` and the tree ``new``.
 
     Against the base rather than the round's narrowed diff: a later round must
     stay high-risk while the change still carries the edit. Literal pathspecs,
     as a path may hold a glob character. Any git error gives none.
     """
-    if not base_commit:
-        return []
-    paths = list(watched)
-    code, out, _ = ws.git_bytes(
-        ["--literal-pathspecs", "diff", "--name-only", "-z", base_commit, "--", *paths], root
-    )
-    if code != 0:
-        return []
-    changed = [_decode_name(raw) for raw in out.split(b"\0") if raw]
-    code, out, _ = ws.git_bytes(
-        ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--", *paths], root
-    )
-    if code != 0:
-        return []
-    untracked = [_decode_name(raw) for raw in out.split(b"\0") if raw]
-    return changed + [name for name in untracked if name not in changed]
+    args = ["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", old, new, "--", *watched]
+    code, out, _ = ws.git_bytes(args, root)
+    return [_decode_name(raw) for raw in out.split(b"\0") if raw] if code == 0 else []
 
 
 def _units_meta(workspace: ws.Workspace) -> Dict[str, Dict[str, List[str]]]:
@@ -333,56 +359,47 @@ def _units_meta(workspace: ws.Workspace) -> Dict[str, Dict[str, List[str]]]:
     return found
 
 
-class _Revisions(NamedTuple):
-    """What a snapshot is taken between, and the trees written to decide it."""
+class _Range(NamedTuple):
+    """One diff of a snapshot: from the commit or tree ``old`` to the tree ``new``."""
 
-    head: str
-    #: The tree the surrounding context is read from, "" when none was written.
-    frozen_tree: str
-    #: The tree this round records for the next one to narrow from.
-    tree: str
-    #: The tree of the reviewed round this one narrows to, "" for the whole change.
-    previous_tree: str
-    #: The commit that reviewed round saw: "" when it had none, None when not recorded.
-    previous_head: Optional[str]
-    revisions: List[str]
+    old: str
+    new: str
+    #: The commit whose files count as tracked beside those of ``HEAD`` and the index: the one
+    #: ``old`` is, or was taken over. "" for none yet, None when it was not recorded.
+    seen: Optional[str]
     strategy: str
 
 
-def _revisions(
+class _Sides(NamedTuple):
+    """What a snapshot is taken between."""
+
+    head: str
+    #: The working tree as it was written.
+    frozen_tree: str
+    #: The tree this round records for the next one to narrow from, "" for none.
+    tree: str
+    whole: _Range
+    #: From the reviewed round this one narrows to, None for the whole change.
+    previous: Optional[_Range]
+
+
+def _sides(
     workspace: ws.Workspace,
     root: str,
     base: Optional[str],
     incremental: bool,
-    context_on: bool,
-    recheck: bool = False,
-    tested: bool = False,
-    scope_on: bool = False,
-) -> _Revisions:
-    """Whether this round diffs against the last reviewed tree or against ``base``.
+    recheck: bool,
+    start: Optional[str],
+) -> _Sides:
+    """The whole change, and the fix alone when this round may narrow to it.
 
     ``recheck`` takes the whole change without giving up the tree: the round
     after it may still narrow to its fix.
     """
     head = _head(root)
-    # Writing the tree means hashing every untracked-but-not-ignored file into
-    # the object database, which on a repository with a large directory nobody
-    # remembered to ignore is neither cheap nor invisible. Only
-    # ``incremental: False`` says this round will not use one.
-    #
-    # A base does not switch this off: it decides what the *first* round
-    # covers, and whether a *later* round may narrow to the fix is a separate
-    # question. Sending a whole branch every round makes the diff grow while
-    # the findings fall.
-    wanted = bool(incremental)
-    # Written before the diff whenever context is on, incremental or not: only
-    # then does "the working tree still matches this tree" imply "and the diff
-    # taken after it". ``meta["tree"]`` keeps its meaning either way -- it is
-    # what the next round may narrow from, and ``incremental: False`` says none.
-    needed = wanted or context_on or tested or scope_on
-    written = _write_tree(root) if needed else ws.WrittenTree("", "")
+    written = _write_tree(root)
     frozen_tree = written.tree
-    if tested and not frozen_tree:
+    if not frozen_tree:
         # Without it no test result can be matched to the round, and a round
         # that cannot be held back must not be taken. Nor may the diff an
         # earlier snapshot left stay on disk, where it could be reviewed in
@@ -394,175 +411,103 @@ def _revisions(
             "git could not record the working tree as a tree object (%s), and the review needs it to "
             "match the tests to this round. Fix what git reports and review again." % reason
         )
-    tree = frozen_tree if wanted else ""
-    previous_tree = ""
-    previous_head: Optional[str] = None
-    if wanted and not recheck:
-        # One read of the previous round's metadata gives both the tree and its head.
-        previous_meta = workspace.read_snapshot_meta()
-        previous_tree = _reviewed_tree(workspace, base, previous_meta)
-        previous_head = _recorded_head(previous_meta)
-    if previous_tree and tree and previous_tree != tree:
-        revisions = [previous_tree, tree]
-        strategy = "git diff <previous round> <now>"
+    if base:
+        # Resolved now: the name may point elsewhere by the time a later round
+        # asks whether it is the same base.
+        commit = commit_of(root, base)
+        if not commit:
+            raise ReviewError("git diff failed: %s names no commit" % base)
     else:
-        revisions = [base or "HEAD"]
-        strategy = "git diff %s" % revisions[0]
-        previous_tree = ""
-        previous_head = None
-    return _Revisions(head, frozen_tree, tree, previous_tree, previous_head, revisions, strategy)
+        commit = head if start is None else start
+    old = commit or ws.empty_tree(root)
+    if not old:
+        raise ReviewError("git could not name the empty tree, which a change with no commit before it is")
+    whole = _Range(old, frozen_tree, commit, "git diff %s <now>" % (base or commit[:12] or "<nothing>"))
+    previous: Optional[_Range] = None
+    if incremental and not recheck:
+        # One read of the previous round's metadata gives both the tree and its head.
+        recorded = workspace.read_snapshot_meta()
+        reviewed = _reviewed_tree(workspace, base, recorded)
+        if reviewed and reviewed != frozen_tree:
+            strategy = "git diff <previous round> <now>"
+            previous = _Range(reviewed, frozen_tree, _recorded_head(recorded), strategy)
+    return _Sides(head, frozen_tree, frozen_tree if incremental else "", whole, previous)
 
 
-class _TrackedDiff(NamedTuple):
-    """The tracked side of a snapshot: git's listing, what is kept out of the diff, and the diff."""
+class _Change(NamedTuple):
+    """One diff of a snapshot: git's listing, what is kept out of the diff, and the diff."""
 
     tracked: List[Dict[str, Any]]
     withheld: List[Dict[str, Any]]
+    #: New files the caller asked to leave out.
     suppressed: List[str]
+    #: The files shown that git does not track yet.
+    untracked: List[str]
     diff: str
-    strategy: str
 
 
-def _tracked_diff(
+def _change(
     workspace: ws.Workspace,
     root: str,
-    revisions: List[str],
-    strategy: str,
-    head: str,
+    between: _Range,
     patterns: List[str],
     include_untracked: bool,
-    previous_tree: str,
-    previous_head: Optional[str] = None,
-) -> _TrackedDiff:
-    """Diff the tracked change between ``revisions``, less what is withheld or not under review.
+) -> _Change:
+    """What changed ``between`` two trees, less what is withheld or not under review.
 
-    On a git that refuses the exclusions the whole diff is taken instead, and
-    nothing is reported withheld or suppressed: both lists are emptied.
+    The tree of the working tree holds the files git does not track yet, so
+    they are listed and diffed as any other. What keeps one out is decided
+    here: too large to read, a nested repository, or the orchestrator's own
+    (:func:`_not_under_review`).
     """
+    revisions = [between.old, between.new]
     # Which files changed, before asking for the diff itself: the exclusion is
     # decided from this cheap listing, so the expensive call is made once and
     # already filtered.
-    tracked, listed_code, listed_err = _numstat(root, revisions, patterns)
-    # A nested repository or worktree nothing ignores is in both trees as a
-    # gitlink, where round 1's untracked pass never listed it: it is no part
-    # of the change, not even a path the risk check reads (#414). The previous
-    # head is the commit that round saw, and a submodule deleted since then is
-    # kept. So is a gitlink with a change below it: its exclusion would hide
-    # those files too (#454).
-    nested: "set[str]" = set()
-    if previous_tree:
-        nested = _untracked_gitlinks(root, revisions, previous_head)
-        nested = {link for link in nested if not _changed_below(link, tracked)}
-    if nested:
-        tracked = [entry for entry in tracked if entry.get("path") not in nested]
-    if previous_tree and include_untracked:
-        _mark_unread_untracked(tracked, root, revisions)
-    withheld = [entry for entry in tracked if entry.get("pattern") or entry.get("reason")]
-    # A tree-to-tree diff skips the untracked pass (``_untracked_diff``), which is where the
-    # rules about what is not part of the change at all normally get applied.
-    # They have to be applied here instead, or they hold in round 1 and lapse
-    # in round 2.
-    suppressed = _not_under_review(tracked, workspace, root, include_untracked) if previous_tree else []
-    if suppressed:
-        withheld = [entry for entry in withheld if entry["path"] not in suppressed]
-
-    if listed_code == 0:
-        # Diffed apart, as text (``range_diff``): set between two trees only.
-        misread = [
-            entry
-            for entry in tracked
-            if entry.get("text") and entry not in withheld and entry["path"] not in suppressed
-        ]
-        exclusions = _pathspecs([*withheld, *misread]) + [
-            ":(exclude,literal)%s" % path for path in [*suppressed, *sorted(nested)]
-        ]
-        code, diff, err = _diff(root, revisions, exclusions)
-        if code != 0 and exclusions:
-            # Old git, or pathspec magic it does not accept. Taking the whole
-            # diff costs tokens; dropping the change silently costs a review.
-            code, diff, err = _diff(root, revisions, [])
-            strategy += " (exclusions unsupported by this git)"
-            withheld = []
-            suppressed = []
-            misread = []
-        if code == 0 and misread:
-            diff += range_diff(root, revisions[0], revisions[1], misread)
-    elif revisions == ["HEAD"] and not head:
-        # A repository with no commits yet: everything is untracked. Only this
-        # one case is benign -- any other failure is a revision git could not
-        # resolve, and reporting that as "nothing to review" sends someone
-        # hunting through their own change for something that was never there.
-        code, diff, err, strategy = 0, "", "", "untracked-only (no HEAD commit)"
-    else:
-        raise ReviewError("git diff failed: %s" % (listed_err.strip() or listed_code))
+    tracked, code, error = _numstat(root, revisions, patterns)
     if code != 0:
-        raise ReviewError("git diff failed: %s" % (err.strip() or code))
-    return _TrackedDiff(tracked, withheld, suppressed, diff, strategy)
+        raise ReviewError("git diff failed: %s" % (error.strip() or code))
+    if not tracked:
+        return _Change([], [], [], [], "")
+    here = _listed_paths(root, ["ls-files", "-z"])
+    here |= _listed_paths(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD"])
+    before = _commit_paths(root, between.seen)
+    known = here | (before or set())
+    # A nested repository or worktree nothing ignores is in the tree as a
+    # gitlink: it is no part of the change, not even a path the risk check
+    # reads (#414). A submodule deleted since ``between.seen`` is kept. So is a
+    # gitlink with a change below it: its exclusion would hide those files too
+    # (#454).
+    nested = _gitlinks(root, revisions) - known if before is not None else set()
+    nested = {link for link in nested if not _changed_below(link, tracked)}
+    tracked = [
+        entry
+        for entry in tracked
+        if entry["path"] not in nested and not _not_under_review(entry["path"], workspace, known)
+    ]
+    if include_untracked:
+        _mark_unread_untracked(tracked, root, revisions, known)
+    suppressed = [] if include_untracked else [e["path"] for e in tracked if e["path"] not in known]
+    hidden = set(suppressed)
+    under_review = [entry for entry in tracked if entry["path"] not in hidden]
+    withheld = [entry for entry in under_review if entry.get("pattern") or entry.get("reason")]
+    untracked = [
+        str(entry["path"])
+        for entry in under_review
+        if entry["path"] not in known and not (entry.get("pattern") or entry.get("reason"))
+    ]
+    diff = range_diff(root, between.old, between.new, under_review)
+    return _Change(tracked, withheld, suppressed, untracked, diff)
 
 
-def _untracked_diff(
-    workspace: ws.Workspace,
-    root: str,
-    patterns: List[str],
-    include_untracked: bool,
-    previous_tree: str,
-) -> Tuple[str, List[str], List[Dict[str, Any]]]:
-    """The untracked files' diff, the names it covers, and the ones withheld, in git's order.
-
-    The orchestrator's own files are skipped, and so is a directory git lists
-    on its own (a nested repository or a worktree), which is not content to
-    review. A file too large to read, or one that cannot be read or diffed, is
-    withheld with a ``reason`` rather than dropped: a change nobody is told
-    about is the worst kind to lose. That is decided before any pattern, as an
-    incremental round decides it, and a file a pattern matches is then
-    withheld before it is diffed.
-    """
-    diff = ""
-    untracked: List[str] = []
-    withheld: List[Dict[str, Any]] = []
-    # An incremental diff is tree-to-tree, and both trees already contain the
-    # untracked files: adding them again would duplicate every hunk.
-    if include_untracked and not previous_tree:
-        # Names as they are on disk; ``_snapshot_meta`` records them shown.
-        for name in _list_untracked(root) or []:
-            if is_orchestrator_artifact(name, workspace):
-                continue
-            path = os.path.join(root, name)
-            reason = _unread_reason(path)
-            if reason:
-                withheld.append(_unread_entry(name, reason))
-                continue
-            pattern = withholds(name, patterns)
-            if pattern:
-                withheld.append(_withheld_entry(name, pattern, added=_count_lines(path)))
-                continue
-            dcode, dout, _ = ws.git(["diff", "--no-color", "--no-index", "--", os.devnull, name], root)
-            # --no-index exits 1 when files differ, which is the normal case.
-            if dcode in (0, 1) and dout.strip():
-                diff += dout
-                untracked.append(name)
-            else:
-                withheld.append(_unread_entry(name, "git could not diff it"))
-    return diff, untracked, withheld
-
-
-def _list_untracked(root: str) -> Optional[List[str]]:
-    """Untracked, not ignored files in git's order, as named on disk, or None when git failed.
-
-    ``-z`` because without it ``core.quotePath`` -- on by default -- hands back
-    a non-ASCII or otherwise unusual name C-quoted (``"\\346\\227\\245.py"``),
-    which names no file on disk. Read as bytes and decoded the way the file
-    system does, so a carriage return or a byte that is not UTF-8 survives.
-    Nothing is stripped: a name may begin or end with a space.
-
-    A directory git lists on its own, with a trailing ``/``, is a nested
-    repository or a worktree inside this one. It is left out: it was never
-    content a reviewer could be shown.
-    """
-    code, out, _ = ws.git_bytes(["ls-files", "-z", "--others", "--exclude-standard"], root)
-    if code != 0:
+def _commit_paths(root: str, commit: Optional[str]) -> "Optional[set[str]]":
+    """Every path of ``commit``; none for "", and None for one not recorded or that git cannot list."""
+    if commit == "":
+        return set()
+    if not ws.is_tree_id(commit):
         return None
-    return [_decode_name(raw) for raw in out.split(b"\0") if raw and not raw.endswith(b"/")]
+    code, out, _ = ws.git_bytes(["ls-tree", "-r", "-z", "--name-only", str(commit)], root)
+    return {_decode_name(raw) for raw in out.split(b"\0") if raw} if code == 0 else None
 
 
 def _decode_name(raw: bytes) -> str:
@@ -588,60 +533,6 @@ def _shown_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
     if entry.get("previous"):
         shown["previous"] = _shown_name(str(entry["previous"]))
     return shown
-
-
-def _unread_reason(path: str) -> str:
-    """Why an untracked file is not read into the snapshot, or "" when it can be."""
-    try:
-        if not os.path.isfile(path):
-            return "not a regular file"
-        size = os.path.getsize(path)
-    except OSError:
-        return "unreadable"
-    if size > MAX_UNTRACKED_BYTES:
-        return "over %s bytes, not read" % ws.fmt_int(MAX_UNTRACKED_BYTES)
-    return ""
-
-
-def _unread_entry(path: str, reason: str) -> Dict[str, Any]:
-    """A withheld file no pattern matched: named, with why, and its size not counted."""
-    entry = _withheld_entry(path, "", added=None, deleted=None)
-    entry["reason"] = reason
-    return entry
-
-
-def _write_full_diff(
-    workspace: ws.Workspace,
-    root: str,
-    base: Optional[str],
-    patterns: List[str],
-    include_untracked: bool,
-) -> str:
-    """Freeze the whole change beside an incremental round's fix; its path, or "" when none was written.
-
-    Its own diff, with no fallback: when git refuses the exclusions, nothing
-    is written rather than a file with the withheld bodies in it.
-    """
-    # Leave the whole change somewhere the reviewer can look. This costs a
-    # git call and no tokens: it is read only if a reviewer needs it.
-    #
-    # The exclusions are recomputed against *this* range: the incremental
-    # round's withheld list only covers what the fix touched, and reusing
-    # it would write the very lockfile round 1 withheld into the file the
-    # prompt invites a reviewer to open.
-    full_tracked, full_code, _ = _numstat(root, [base or "HEAD"], patterns)
-    if full_code == 0:
-        full_withheld = [entry for entry in full_tracked if entry.get("pattern")]
-        full_suppressed = _not_under_review(full_tracked, workspace, root, include_untracked)
-        fcode, full, _ = _diff(
-            root,
-            [base or "HEAD"],
-            _pathspecs(full_withheld) + [":(exclude,literal)%s" % p for p in full_suppressed],
-        )
-        if fcode == 0 and full.strip():
-            ws.write_text(workspace.full_snapshot_path, full)
-            return workspace.relative(workspace.full_snapshot_path)
-    return ""
 
 
 def _snapshot_meta(
@@ -680,9 +571,7 @@ def _snapshot_meta(
     # against the change as a reviewer sees it, the reviewed and withheld
     # files and rename sources, but not what is suppressed. A suppressed file
     # is in neither the diff nor the withheld notice, so a reviewer added for
-    # it would be handed a diff with no trace of what summoned it. Suppression
-    # happens only on an incremental round; on a first round the two lists
-    # are the same.
+    # it would be handed a diff with no trace of what summoned it.
     condition_paths = _touched_paths(reviewed, tracked, withheld, untracked, skip=set(suppressed))
     return {
         "generated_at": ws.utcnow(),
@@ -736,7 +625,7 @@ def _freeze_surrounding(
     names are written as ``_shown_name`` shows them. Written to
     ``review-surrounding.json``, and summarised into ``meta``.
     """
-    frozen = context_mod.extract(root, frozen_tree, diff, reviewed, working_tree_diff=not previous_tree)
+    frozen = context_mod.extract(root, frozen_tree, diff, reviewed)
     for entry in [*frozen["candidates"], *frozen["skipped"]]:
         entry["path"] = _shown_name(str(entry["path"]))
     frozen["sha256"] = meta["sha256"]
@@ -787,20 +676,10 @@ def _freeze_scope(
     ws.write_json(workspace.scope_path, frozen)
 
 
-def _tree_env(root: str, revisions: Sequence[str]) -> Optional[Dict[str, str]]:
-    """The environment of a diff of ``revisions``: without the repository's attributes between two trees."""
-    return ws.no_attributes(root) if len(revisions) == 2 else None
-
-
 def _diff(
     root: str, revisions: Sequence[str], pathspecs: Sequence[str], text: bool = False
 ) -> "tuple[int, str, str]":
-    """One or two revisions, diffed the same way either time.
-
-    One revision compares it to the working tree; two compare them to each
-    other, which is how an incremental round diffs against the tree the
-    previous round reviewed. ``text`` shows every file as text.
-    """
+    """Two commits or trees, diffed without the repository's attributes; ``text`` shows every file as text."""
     return ws.git(
         [
             "diff",
@@ -815,7 +694,7 @@ def _diff(
             *pathspecs,
         ],
         root,
-        env=_tree_env(root, revisions),
+        env=ws.no_attributes(root),
     )
 
 
@@ -954,17 +833,42 @@ def render_withheld(withheld: Sequence[Dict[str, Any]]) -> str:
         lines = ["Changed, diff withheld (generated, vendored, or not read):"]
     else:
         lines = ["Changed, diff withheld (generated or vendored):"]
-    for entry in withheld:
-        added, deleted = entry.get("added"), entry.get("deleted")
-        if entry.get("reason"):
-            size = str(entry["reason"])
-        elif added is None and deleted is None:
-            size = "binary"
-        else:
-            size = "+%s -%s" % (added if added is not None else "?", deleted if deleted is not None else "?")
-        lines.append("- %s (%s)" % (entry.get("path"), size))
+    lines += ["- %s (%s)" % (entry.get("path"), _withheld_size(entry)) for entry in withheld]
     lines.append("Read one only if this change turns on its contents.")
     return "\n".join(lines)
+
+
+def _withheld_size(entry: Mapping[str, Any]) -> str:
+    """A withheld file's line counts, or why it has none."""
+    added, deleted = entry.get("added"), entry.get("deleted")
+    if entry.get("reason"):
+        return str(entry["reason"])
+    if added is None and deleted is None:
+        return "binary"
+    return "+%s -%s" % (added if added is not None else "?", deleted if deleted is not None else "?")
+
+
+def nothing_shown(meta: Mapping[str, Any]) -> bool:
+    """Whether the round of the snapshot ``meta`` had changes, and the contents of every one were withheld."""
+    return bool(meta.get("empty") and meta.get("withheld"))
+
+
+#: The withheld files :func:`nothing_shown_note` names; ``status`` and the report name the rest.
+_NOTE_FILES = 10
+
+
+def nothing_shown_note(meta: Mapping[str, Any]) -> str:
+    """What a human has to know of a round that showed no reviewer any contents; "" for any other."""
+    if not nothing_shown(meta):
+        return ""
+    entries = list(meta["withheld"])
+    named = ["%s (%s)" % (entry.get("path"), _withheld_size(entry)) for entry in entries[:_NOTE_FILES]]
+    if len(entries) > _NOTE_FILES:
+        named.append("and %d more" % (len(entries) - _NOTE_FILES))
+    return (
+        "the contents of every file of the round were withheld (review.exclude, or not read): the "
+        "reviewers were given names and line counts only, for %s" % ", ".join(named)
+    )
 
 
 def _numstat(
@@ -972,17 +876,15 @@ def _numstat(
 ) -> "tuple[List[Dict[str, Any]], int, str]":
     """Every changed file with its line counts, plus git's own exit and error.
 
-    The exit code is handed back rather than reduced to a boolean because the
-    caller has to tell "there is no HEAD yet", which is an ordinary state, from
-    "that revision does not exist", which is a mistake worth reporting.
+    ``revisions`` are two commits or trees.
     """
-    env = _tree_env(root, revisions)
+    env = ws.no_attributes(root)
     code, raw, err = ws.git_bytes(["diff", "--numstat", "-z", "-M", *revisions, "--"], root, env=env)
     if code != 0:
         return [], code, err
-    # Bytes, and each name decoded on its own, as ``_list_untracked`` does:
-    # text mode would turn a carriage return in a name into a newline, and the
-    # exclusion made from it would then name no file.
+    # Bytes, and each name decoded on its own: text mode would turn a carriage
+    # return in a name into a newline, and the pathspec made from it would then
+    # name no file.
     out = "\0".join(_decode_name(field) for field in raw.split(b"\0"))
     entries: List[Dict[str, Any]] = []
     for added, deleted, path, previous in _parse_numstat(out):
@@ -992,8 +894,7 @@ def _numstat(
             # renamed *from*: the diff only carries where it landed.
             entry["previous"] = previous
         entries.append(entry)
-    if len(revisions) == 2:
-        _mark_misread(root, revisions, entries, env)
+    _mark_misread(root, revisions, entries, env)
     return entries, 0, ""
 
 
@@ -1017,12 +918,18 @@ def _mark_misread(
         fields = out.split(b"\0")
         pairs = zip(fields[::3], fields[2::3], strict=False)
         names = {_decode_name(path) for path, value in pairs if value != b"unspecified"}
+    marked: List[Tuple[Dict[str, Any], List[Tuple[str, str]]]] = []
     for entry in listed:
         if names.isdisjoint(entry_names(entry)):
             continue
         path = str(entry["path"])
-        sides = ((revisions[0], str(entry.get("previous") or path)), (revisions[1], path))
-        if not any(ws.holds_nul(root, tree, name) for tree, name in sides):
+        marked.append((entry, [(revisions[0], str(entry.get("previous") or path)), (revisions[1], path)]))
+    # Only what each side holds: a new file has no old content, and one listed but unread stays binary.
+    held = {tree: _blob_sizes(root, tree, sorted(names)) for tree in revisions} if marked else {}
+    blobs = ws.read_blobs(root, ["%s:%s" % (t, n) for _, sides in marked for t, n in sides if n in held[t]])
+    for entry, sides in marked:
+        contents = [blobs.get("%s:%s" % (tree, name)) for tree, name in sides if name in held[tree]]
+        if not any(content is None or ws.nul_in(content) for content in contents):
             entry["text"] = True
 
 
@@ -1061,35 +968,23 @@ def same_base(root: str, meta: Dict[str, Any], wanted: Optional[str]) -> bool:
     return commit_of(root, wanted) == recorded
 
 
-def _untracked_paths(root: str) -> "set[str]":
-    return set(_list_untracked(root) or [])
+def _mark_unread_untracked(
+    tracked: Sequence[Dict[str, Any]], root: str, revisions: Sequence[str], known: "set[str]"
+) -> None:
+    """Withhold, unread, a file git does not track that is too large to read.
 
+    The trees are written with ``git add -A``, so such a file is in them, and
+    without this its whole body would reach the diff -- as an addition, or,
+    once it is shrunk or deleted, as a deletion of every line.
 
-def _mark_unread_untracked(tracked: Sequence[Dict[str, Any]], root: str, revisions: Sequence[str]) -> None:
-    """Withhold, unread, an untracked file too large for the first round to read.
-
-    Both trees of an incremental round are written with ``git add -A``, so an
-    untracked file over the size limit is in them, and without this its whole
-    body would reach the diff in round 2 when round 1 withheld it -- as an
-    addition, or, once it is shrunk or deleted, as a deletion of every line.
-
-    Untracked means in neither ``HEAD`` nor the index, which is what round 1's
-    untracked pass covers; the file may be gone from the working tree by now.
-    The blob is measured on both sides, and either one over the limit
-    withholds it. The size is decided before any pattern, as in round 1.
+    ``known`` are the tracked paths; the file may be gone from the working
+    tree by now. The blob is measured on both sides, and either one over the
+    limit withholds it. The size is decided before any pattern.
     """
-    known = _listed_paths(root, ["ls-files", "-z"])
-    candidates = [
-        entry
-        for entry in tracked
-        if any(name and name not in known for name in (entry.get("path"), entry.get("previous")))
-    ]
+    candidates = [entry for entry in tracked if any(name not in known for name in entry_names(entry))]
     if not candidates:
         return
-    known |= _listed_paths(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD"])
-    measured = sorted(
-        {str(name) for entry in candidates for name in (entry.get("path"), entry.get("previous")) if name}
-    )
+    measured = sorted({name for entry in candidates for name in entry_names(entry)})
     old_sizes = _blob_sizes(root, revisions[0], measured)
     new_sizes = _blob_sizes(root, revisions[-1], measured)
     reason = "over %s bytes, not read" % ws.fmt_int(MAX_UNTRACKED_BYTES)
@@ -1168,34 +1063,14 @@ def _whole_tree_sizes(root: str, tree: str, paths: Sequence[str]) -> Dict[str, i
     return {path: size for path, size in sizes.items() if path in wanted}
 
 
-def _not_under_review(
-    tracked: Sequence[Dict[str, Any]],
-    workspace: ws.Workspace,
-    root: str,
-    include_untracked: bool,
-) -> List[str]:
-    """Changed paths that are not part of the change under review at all.
+def _not_under_review(path: str, workspace: ws.Workspace, known: "set[str]") -> bool:
+    """Whether ``path`` is no part of the change at all: the orchestrator's own workspace, or a
+    configuration of its own that git does not track.
 
     Distinct from ``withheld``: a withheld file *is* part of the change and is
-    reported to the reviewer by name. These are not, and are simply absent --
-    the orchestrator's own configuration and workspace, and, when the caller
-    asked for tracked changes only, everything git does not track.
-
-    The other diff path applies both rules while walking untracked files. A
-    tree-to-tree diff never walks them, so without this the rules would hold
-    for a first round and lapse for a re-review.
+    reported to the reviewer by name.
     """
-    untracked: "set[str]" = set()
-    if not include_untracked:
-        untracked = _untracked_paths(root)
-    suppressed: List[str] = []
-    for entry in tracked:
-        path = str(entry.get("path") or "")
-        if not path:
-            continue
-        if is_orchestrator_artifact(path, workspace) or path in untracked:
-            suppressed.append(path)
-    return suppressed
+    return in_workspace(path, workspace) or (path not in known and is_orchestrator_artifact(path, workspace))
 
 
 #: The mode git gives a gitlink: a submodule, or any nested repository or
@@ -1203,21 +1078,14 @@ def _not_under_review(
 _GITLINK_MODE = "160000"
 
 
-def _untracked_gitlinks(root: str, revisions: Sequence[str], previous_head: Optional[str]) -> "set[str]":
-    """Gitlinks the diff between ``revisions`` changes that the user does not track.
+def _gitlinks(root: str, revisions: Sequence[str]) -> "set[str]":
+    """The gitlinks the diff between ``revisions`` changes: a submodule, a nested repository or a worktree.
 
-    A gitlink in ``HEAD``, in the index or in ``previous_head`` (the commit
-    the previous round recorded) is a submodule the user tracks, or tracked
-    until this round deleted it, and stays part of the change. One in none of
-    them is a nested repository or worktree that ``ws.write_tree`` picked up
-    because nothing ignores it -- what round 1's untracked pass leaves out
-    (``_list_untracked``). A type change between a gitlink and a file is not
-    one: the file side is content to review.
-
-    When ``previous_head`` is ``None`` (not recorded) or names no commit git
-    can still list, nothing is left out: a ``Subproject commit`` line is
-    noise, a lost deletion is not. An empty one is a round 1 with no commit
-    yet, which tracked nothing.
+    One that ``HEAD``, the index or the commit before the change holds is a
+    submodule the user tracks, or tracked until this change deleted it, and
+    stays part of the change; any other is a repository that ``ws.write_tree``
+    picked up because nothing ignores it (:func:`_change`). A type change
+    between a gitlink and a file is not one: the file side is content to review.
     """
     code, raw, _ = ws.git_bytes(["diff", "--raw", "-z", "--no-renames", *revisions, "--"], root)
     if code != 0:
@@ -1229,18 +1097,7 @@ def _untracked_gitlinks(root: str, revisions: Sequence[str], previous_head: Opti
         modes = header.decode("ascii", "replace").lstrip(":").split()[:2]
         if _GITLINK_MODE in modes and all(mode in (_GITLINK_MODE, "000000") for mode in modes) and name:
             links.add(_decode_name(name))
-    if not links:
-        return links
-    if previous_head is None or (previous_head and not ws.is_tree_id(previous_head)):
-        return set()
-    known = _listed_paths(root, ["ls-files", "-z"])
-    known |= _listed_paths(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD"])
-    if previous_head:
-        code, out, _ = ws.git_bytes(["ls-tree", "-r", "-z", "--name-only", previous_head], root)
-        if code != 0:
-            return set()
-        known |= {_decode_name(raw) for raw in out.split(b"\0") if raw}
-    return links - known
+    return links
 
 
 def _changed_below(link: str, tracked: Sequence[Dict[str, Any]]) -> bool:
@@ -1266,7 +1123,7 @@ def _parse_numstat(out: str) -> "List[tuple[Optional[int], Optional[int], str, s
         index += 1
         if not field:
             continue
-        parts = field.split("\t")
+        parts = field.split("\t", 2)
         if len(parts) < 3:
             continue
         added, deleted, path = parts[0], parts[1], parts[2]
@@ -1289,33 +1146,6 @@ def _maybe_int(value: str) -> Optional[int]:
         return int(value)
     except ValueError:
         return None  # "-", which git uses for a binary file
-
-
-def _pathspecs(withheld: Sequence[Dict[str, Any]]) -> List[str]:
-    """Exclusions as pathspecs, by literal path rather than by our pattern.
-
-    The pattern already did its matching here, so git is handed the exact names
-    to leave out. ``literal`` keeps a path containing glob characters from
-    being read as a glob by git in turn.
-
-    A renamed file is left out under both names: git pairs a rename after the
-    pathspec has filtered the change, so leaving out only where it landed
-    would show the name it came from deleted, every line of it.
-    """
-    return [
-        ":(exclude,literal)%s" % name
-        for entry in withheld
-        for name in (entry["path"], entry.get("previous"))
-        if name
-    ]
-
-
-def _count_lines(path: str) -> Optional[int]:
-    try:
-        with open(path, "rb") as handle:
-            return handle.read().count(b"\n")
-    except OSError:
-        return None
 
 
 def _diff_line_counts(diff: str) -> "tuple[int, int]":

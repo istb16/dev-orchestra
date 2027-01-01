@@ -33,6 +33,7 @@ from orchestra import (
     review,
     review_consolidation,
     review_fanout,
+    stage_gate,
 )
 from orchestra import config as config_mod
 from orchestra import ledger as ledger_mod
@@ -405,7 +406,7 @@ class TestTheReviewPipeline(PipelineCase):
         self.assertFalse(os.path.isfile(self.workspace().consolidated_json_path))
 
     def test_an_identical_round_is_called_out(self):
-        """The same tree reviewed again finds the same: the note says the last fix changed nothing.
+        """A fix put back by hand, and a round that finds the same: the note says so.
 
         Accepted, not rejected: a rejected finding is no longer part of what
         a round found (``findings_signature``), so the second round would differ.
@@ -413,8 +414,9 @@ class TestTheReviewPipeline(PipelineCase):
         self.change()
         self.round_ok()
         self.triage_all()
-        code, out, err = self.review()
-        self.assertEqual(code, 0, out + err)
+        self.fix(FIXED % 1)
+        self.write("src/app.py", "print('changed')\n")
+        _code, _out, err = self.round_ok()
         self.assertIn("changed nothing", err)
         self.assertEqual(self.events("review")[-1]["identical_rounds"], 2)
 
@@ -422,7 +424,8 @@ class TestTheReviewPipeline(PipelineCase):
         self.settings(whole_change_recheck=recheck)
         self.change()
         self.round_ok("NO_FINDINGS\n")
-        code, out, err = self.review()
+        with mock.patch.object(stage_gate, "review_seats", return_value="of another cast"):
+            code, out, err = self.review()
         self.assertEqual(code, 0, out + err)
         return err, self.events("review")[-1]["identical_rounds"]
 
@@ -436,14 +439,16 @@ class TestTheReviewPipeline(PipelineCase):
         self.assertIn("changed nothing", err)
         self.assertEqual(repeats, 2)
 
-    def test_a_change_already_committed_leaves_nothing_to_review(self):
-        self.write("src/app.py", "print('committed')\n")
-        self.commit_all("the change")
+    def test_a_change_undone_by_a_later_commit_leaves_nothing_to_review(self):
+        before = ws.read_text(os.path.join(self.project, "src", "app.py"))
+        for text in ("print('committed')\n", before):
+            self.write("src/app.py", text)
+            self.commit_all("a step")
         self.implemented()
         self.run_tests()
         code, out, err = self.review()
         self.assertEqual(code, 2, out + err)
-        self.assertIn("empty", (out + err).lower())
+        self.assertIn("there is no change to review", err)
         self.assertEqual([line for line in self.traced() if line.get("role") == "code_reviewer"], [])
 
     def test_the_workspace_ignores_itself(self):
@@ -1065,6 +1070,8 @@ class TestTriageUnderTheReportsLock(PipelineCase):
         self.round_ok(FINDING + OTHER_FINDING)
         self.triage_all("rejected")
         second = self.finding_ids()[1]
+        self.change(text="print('once more')\n")
+        self.run_tests()
         real_build = review.build_consolidation
         built = threading.Event()
         triage_started = threading.Event()

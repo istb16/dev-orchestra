@@ -74,6 +74,9 @@ LEGACY_STOP_KINDS: Tuple[str, ...] = ("denied",)
 #: The workflow record's key for the digest of ``execution/instructions.json``.
 INSTRUCTIONS_KEY = "instructions"
 
+#: The workflow record's key for the commit its change starts from (:func:`record_review_base`).
+REVIEW_BASE_KEY = "review_base"
+
 #: The workflow record's key for the digest of a cast being replaced (:func:`begin_cast_change`).
 CAST_PENDING_KEY = "cast_pending"
 
@@ -320,6 +323,30 @@ def instructions_digest(store: Store, workflow: str) -> Optional[str]:
     data = ws.read_object(store.workflow_path(workflow))
     found = data.get(INSTRUCTIONS_KEY) if data else None
     return found if isinstance(found, str) and found else None
+
+
+def record_review_base(store: Store, workflow: str, commit: str) -> None:
+    """Add the commit ``HEAD`` was at on ``start`` ("" for none yet) to the workflow's record, once.
+
+    The code review takes the change from it, so no role may move it.
+    ``HomeStateError`` when the workflow has no record here, or already has a base.
+    """
+    path = store.workflow_path(workflow)
+    with ws.file_lock(path):
+        data = ws.read_object(path)
+        if data is None:
+            raise HomeStateError("workflow %s has no record in the 2.0 home" % workflow)
+        if data.get(REVIEW_BASE_KEY) is not None:
+            raise HomeStateError("workflow %s already has its review base recorded" % workflow)
+        data[REVIEW_BASE_KEY] = commit
+        ws.write_json(path, data)
+
+
+def review_base(store: Store, workflow: str) -> Optional[str]:
+    """The commit ``start`` recorded, "" when there was none yet; None when it recorded nothing."""
+    data = ws.read_object(store.workflow_path(workflow))
+    found = data.get(REVIEW_BASE_KEY) if data else None
+    return found if found == "" or ws.is_tree_id(found) else None
 
 
 def record_gate(store: Store, workflow: str, name: str, value: Any) -> str:

@@ -51,6 +51,7 @@ from . import (
     pipeline,
     project_store,
     review,
+    review_base,
     review_scope,
     stage_gate,
     stage_runner,
@@ -305,6 +306,7 @@ def review_round(ctx: Context, detach: bool = False) -> int:
             return refused
         restore = _kept_snapshot(workspace)
     try:
+        base = review_base.of_workflow(_store(ctx), workspace)
         meta = review.create_snapshot(
             workspace,
             None,
@@ -319,12 +321,19 @@ def review_round(ctx: Context, detach: bool = False) -> int:
                 loaded.trusted_review_exclude(),
                 scope_settings["exclude"] or (),
             ),
+            start=base.commit,
+            covers=base.covers,
         )
     except review.ReviewError as exc:
         err(str(exc))
         return EXIT_REFUSED
     if planned.recheck:
         err(RECHECK_NOTE)
+    if base.covers:
+        err("note: %s" % base.covers)
+    hidden = review.nothing_shown_note(meta)
+    if hidden:
+        err("warning: %s" % hidden)
     try:
         cast = cast_points.check_spend(ctx, cast, "review")
         risky = cast_points.high_risk(ctx, cast, [str(path) for path in meta.get("changed_paths") or []])
@@ -478,6 +487,7 @@ def run_round(
             "skipped": skipped,
             "tested_tree": meta.get("tested_tree"),
             "scope": meta.get("scope"),
+            "seats": stage_gate.review_seats(cast),
             "callers_scope": callers_scope,
             **(
                 {}
@@ -782,6 +792,12 @@ def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
         for match in casting.rule_matches(cast, casting.DIFF, casting.HIGH_RISK):
             path = plain(str(match.get("match")))
             err("warning: the change turned out dangerous (%s), and its design had no review" % path)
+    meta = workspace.read_snapshot_meta()  # the reviewed one: the gate compared it with the report
+    if meta.get("covers"):
+        err("note: %s" % meta["covers"])
+    hidden = review.nothing_shown_note(meta)
+    if hidden:
+        err("warning: %s -- say so in the report" % hidden)
     if view.final_pass == "done":
         err("note: the last fix was re-tested, not re-reviewed -- say so in the report")
     for line in cast_mod.diversity_notes(cast, workspace):

@@ -272,7 +272,7 @@ def _coverage_line(label: str, coverage: Optional[Dict[str, Any]]) -> str:
 
 
 #: What ``coverage.round`` and ``coverage.change`` may be (``review_consolidation``).
-COVERAGE_VALUES = ("complete", "unverified", "none")
+COVERAGE_VALUES = ("complete", "unverified", "withheld", "none")
 
 
 def _coverage_value(value: Any) -> str:
@@ -428,6 +428,17 @@ def _skip_view(ctx: Context) -> Dict[str, Any]:
     return {"design_review": {"skip": skip._asdict()}}
 
 
+def _round_done(ctx: Context, command: str, code: Optional[int]) -> bool:
+    """Whether the step after ``command`` may be a ``review`` that ``stage_gate.round_done`` refuses."""
+    if command == "stop clear":
+        stopped = interrupted(ctx.workspace)
+        asks = isinstance(stopped, dict) and stopped.get("command") == "review"
+    else:
+        asks = (command, code) in (("test", 0), ("review", EXIT_REFUSED))
+    cast = _cast_section(ctx)[0] if asks else None
+    return cast is not None and bool(stage_gate.round_done(ctx.workspace, ctx.loaded, cast))
+
+
 def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, Any]:
     """The view ``next_steps.propose`` reads after ``command`` exited ``code``, built before ``conclude``.
 
@@ -443,13 +454,17 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     ``triage_unconfirmed`` (``stage_gate.triage_unconfirmed``; after ``fix``'s exit 5, whether that is why).
     ``plan_fixed`` is there, and true, only with ``review.design.enabled: false`` recorded and code
     written: ``design`` refuses to revise the plan then.
-    ``stop clear`` reads only ``interrupted`` and what it just cleared, so it
+    ``round_done`` is there, and true, where a ``review`` would be proposed and refused
+    (``stage_gate.round_done``): after ``test``, after a ``review`` the gate refused, and after the
+    ``stop clear`` of one.
+    ``stop clear`` of any other command reads only ``interrupted`` and what it just cleared, so it
     asks git nothing; an exit whose row reads no state gets an empty view. After ``design
     approve``'s exit 2 or 5, and after a ``cast set``, it is ``design_review.skip`` alone
     (:func:`_skip_view`); after ``implement``'s exit 5, ``review_owed``: whether the plan needs a
     design review it never had before the human is asked again.
     """
-    if command == "stop clear":
+    done = _round_done(ctx, command, code)
+    if command == "stop clear" and not done:
         return {
             "interrupted": interrupted(ctx.workspace),
             "fix_stop_cleared": _fix_stop_cleared(ctx.workspace.read_state()),
@@ -458,7 +473,7 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     refused = command == "design approve" and code in (EXIT_REFUSED, approval_mod.EXIT_APPROVAL_REQUIRED)
     if refused or command == "cast set":
         return _skip_view(ctx)
-    if code not in _VIEW_EXITS:
+    if code not in _VIEW_EXITS and not done:
         return {}
     ranged = _range_view(ctx.workspace)
     if ranged is not None:
@@ -508,6 +523,8 @@ def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, 
     if stage_gate.triage_unconfirmed(ctx.workspace, ctx.loaded, state):
         view["triage_unconfirmed"] = True
     view["project_task"] = project_store.own_task(ctx.workspace, ctx.store) is not None
+    if done:
+        view["round_done"] = True
     return view
 
 

@@ -40,6 +40,22 @@ def names(allowed: List[Dict[str, Any]]) -> List[str]:
 class TestTheTable(unittest.TestCase):
     """One test per row of the table."""
 
+    def test_a_round_the_tree_already_had_is_not_proposed(self):
+        """The steps after that round stand in its place, whatever would have asked for another."""
+        interrupted = {"command": "review", "args": {}}
+        for command, code in (("test", 0), ("review", 2), ("stop clear", 0)):
+            with self.subTest(command=command):
+                found = view(round_done=True, interrupted=interrupted)
+                self.assertEqual(propose(found, issued(command, code)), [entry("accept", gate=True)])
+                found = view(round_done=True, interrupted=interrupted, code_review={"accepted": ["F1"]})
+                self.assertEqual(propose(found, issued(command, code)), [entry("fix")])
+                found = view(interrupted=interrupted)
+                self.assertEqual(propose(found, issued(command, code)), [entry("review")])
+
+    def test_findings_not_triaged_come_before_the_next_round(self):
+        found = view(code_review={"unsettled": ["F1"]})
+        self.assertEqual(propose(found, issued("test", 0)), [entry("triage", ids=["F1"])])
+
     def test_after_start(self):
         self.assertEqual(
             names(propose(view(), issued("start", 0))), ["questions ask", "questions record", "design"]

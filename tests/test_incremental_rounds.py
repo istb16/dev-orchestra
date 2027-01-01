@@ -506,10 +506,8 @@ class TestReviewingABranchAgainstABase(RoundCase):
         self.assertFalse(review_mod.create_snapshot(self.workspace)["incremental_from"])
 
 
-class TestTreeIsOnlyWrittenWhenItWillBeUsed(RoundCase):
-    """Writing the tree hashes every untracked-but-not-ignored file into the
-    object database. A round that has said it will not use one should not pay
-    for it, or leave the objects behind."""
+class TestTheTreeALaterRoundNarrowsFrom(RoundCase):
+    """Recorded unless the round said that none will narrow from it."""
 
     def test_an_explicit_base_records_one_too(self):
         """It did not, and that was the bug: a branch review never narrowed."""
@@ -531,6 +529,24 @@ class TestTreeIsOnlyWrittenWhenItWillBeUsed(RoundCase):
 
 
 class TestFullDiffCompanion(RoundCase):
+    def test_it_holds_the_files_git_does_not_track_yet(self):
+        self.write("new_module.py", "print('new')\n")
+        self.first_round()
+        self.fix()
+        meta = review_mod.create_snapshot(self.workspace)
+        self.assertTrue(meta["incremental_from"])
+        self.assertNotIn("new_module.py", ws.read_text(self.workspace.snapshot_path))
+        full = ws.read_text(os.path.join(self.project, meta["full_diff"]))
+        self.assertEqual(full.count("+print('new')"), 1)
+
+    def test_a_round_with_nothing_a_reviewer_may_see_takes_the_whole_change(self):
+        """Only the orchestrator's own file differs: a fix-only round would be empty, and refused."""
+        self.first_round()
+        self.write(".dev-orchestra.yaml", "version: 1\n")
+        meta = review_mod.create_snapshot(self.workspace)
+        self.assertEqual((meta["scope"], meta["empty"]), ("whole", False))
+        self.assertNotIn(".dev-orchestra.yaml", meta["changed_paths"])
+
     def test_it_withholds_what_the_first_round_withheld(self):
         """The prompt invites a reviewer to open this file. Recomputing the
         exclusions against the incremental round's list -- which only covers
@@ -562,7 +578,7 @@ class TestUnresolvableRevision(RoundCase):
         with open(os.path.join(fresh, "a.py"), "w", encoding="utf-8") as handle:
             handle.write("x = 1\n")
         meta = review_mod.create_snapshot(ws.Workspace(fresh).ensure())
-        self.assertEqual(meta["strategy"], "untracked-only (no HEAD commit)")
+        self.assertEqual(meta["strategy"], "git diff <nothing> <now>")
         self.assertIn("a.py", meta["untracked_included"])
 
     def test_exclusions_still_apply_to_an_incremental_round(self):
@@ -614,23 +630,6 @@ META_KEYS = [
 class TestSnapshotPinning(RoundCase):
     """What ``create_snapshot`` writes and refuses, on every path through it."""
 
-    def failing(self, when):
-        """``_diff`` answering as an old git does whenever ``when(revisions, pathspecs)`` holds."""
-        original = review_snapshot._diff
-
-        def diff(root, revisions, pathspecs):
-            if when(revisions, pathspecs):
-                return 128, "", "fatal"
-            return original(root, revisions, pathspecs)
-
-        return mock.patch.object(review_snapshot, "_diff", side_effect=diff)
-
-    def lockfile(self):
-        """A committed lockfile, changed: withheld by the default exclusions."""
-        self.write("poetry.lock", "version = 1\n")
-        self.commit_all("lock")
-        self.write("poetry.lock", "version = 2\n")
-
     def test_the_order_of_the_metadata(self):
         self.implement()
         self.assertEqual(list(review_mod.create_snapshot(self.workspace)), META_KEYS)
@@ -639,77 +638,6 @@ class TestSnapshotPinning(RoundCase):
         frozen = ["mode", "path", "tree", "candidates", "chars", "skipped"]
         self.assertEqual(list(meta["surrounding"]), frozen)
         self.assertEqual(list(ws.read_json(self.workspace.snapshot_meta_path, {})), list(meta))
-
-    def test_old_git_on_a_first_round_sends_everything(self):
-        self.lockfile()
-        self.implement()
-        with self.failing(lambda revisions, pathspecs: bool(pathspecs)):
-            meta = review_mod.create_snapshot(self.workspace)
-        self.assertEqual(meta["strategy"], "git diff HEAD (exclusions unsupported by this git)")
-        self.assertEqual(meta["withheld"], [])
-        for key in ("files", "changed_paths", "condition_paths"):
-            self.assertEqual(meta[key], ["poetry.lock", "service.py"], key)
-        self.assertIn("+version = 2", ws.read_text(self.workspace.snapshot_path))
-
-    def test_old_git_on_an_incremental_round_sends_everything(self):
-        """The orchestrator's config changes between rounds, so the fix diff has a path to suppress."""
-        self.write(".dev-orchestra.yaml", "version: 2\n")
-        self.first_round()
-        self.fix()
-        self.write(".dev-orchestra.yaml", "version: 2\nreview:\n  timeout_seconds: 900\n")
-        with self.failing(lambda revisions, pathspecs: bool(pathspecs)):
-            meta = review_mod.create_snapshot(self.workspace)
-        strategy = "git diff <previous round> <now> (exclusions unsupported by this git)"
-        self.assertEqual(meta["strategy"], strategy)
-        self.assertEqual(meta["withheld"], [])
-        self.assertEqual(meta["condition_paths"], meta["changed_paths"])
-        self.assertIn(".dev-orchestra.yaml", meta["files"])
-        diff = ws.read_text(self.workspace.snapshot_path)
-        self.assertIn("diff --git a/.dev-orchestra.yaml b/.dev-orchestra.yaml", diff)
-        self.assertIn("timeout_seconds", diff)
-
-    def test_old_git_writes_no_whole_change(self):
-        """The whole-change file has no fallback: an excluded diff that fails writes nothing."""
-        self.lockfile()
-        self.first_round()
-        self.fix()
-        with self.failing(lambda revisions, pathspecs: len(revisions) == 1 and bool(pathspecs)):
-            meta = review_mod.create_snapshot(self.workspace)
-        self.assertTrue(meta["incremental_from"])
-        self.assertEqual(meta["full_diff"], "")
-        self.assertFalse(os.path.exists(self.workspace.full_snapshot_path))
-
-    def test_a_failed_whole_change_listing_writes_no_whole_change(self):
-        self.first_round()
-        self.fix()
-        original = review_snapshot._numstat
-
-        def numstat(root, revisions, patterns):
-            if len(revisions) == 1:
-                return [], 128, "fatal"
-            return original(root, revisions, patterns)
-
-        with mock.patch.object(review_snapshot, "_numstat", side_effect=numstat):
-            meta = review_mod.create_snapshot(self.workspace)
-        self.assertTrue(meta["incremental_from"])
-        self.assertEqual(meta["full_diff"], "")
-        self.assertFalse(os.path.exists(self.workspace.full_snapshot_path))
-
-    def test_a_blank_whole_change_writes_no_whole_change(self):
-        self.first_round()
-        self.fix()
-        original = review_snapshot._diff
-
-        def diff(root, revisions, pathspecs):
-            if len(revisions) == 1:
-                return 0, " \n\n", ""
-            return original(root, revisions, pathspecs)
-
-        with mock.patch.object(review_snapshot, "_diff", side_effect=diff):
-            meta = review_mod.create_snapshot(self.workspace)
-        self.assertTrue(meta["incremental_from"])
-        self.assertEqual(meta["full_diff"], "")
-        self.assertFalse(os.path.exists(self.workspace.full_snapshot_path))
 
     def test_a_snapshot_with_the_context_off_removes_the_old_context(self):
         self.implement()
@@ -721,10 +649,11 @@ class TestSnapshotPinning(RoundCase):
 
     def test_the_strategies(self):
         self.implement()
-        self.assertEqual(review_mod.create_snapshot(self.workspace)["strategy"], "git diff HEAD")
         head = self.git("rev-parse", "HEAD").stdout.strip()
+        strategy = "git diff %s <now>" % head[:12]
+        self.assertEqual(review_mod.create_snapshot(self.workspace)["strategy"], strategy)
         meta = review_mod.create_snapshot(self.workspace, base=head)
-        self.assertEqual(meta["strategy"], "git diff %s" % head)
+        self.assertEqual(meta["strategy"], "git diff %s <now>" % head)
 
     def test_an_incremental_round_keeps_the_whole_change_on_disk(self):
         self.first_round()
@@ -777,7 +706,7 @@ class TestSnapshotPinning(RoundCase):
         with self.assertRaises(review_mod.ReviewError) as raised:
             review_mod.create_snapshot(self.workspace, base="no-such-branch")
         self.assertTrue(str(raised.exception).startswith("git diff failed: "), str(raised.exception))
-        with self.failing(lambda revisions, pathspecs: True):
+        with mock.patch.object(review_snapshot, "_diff", return_value=(128, "", "fatal")):
             with self.assertRaises(review_mod.ReviewError) as raised:
                 review_mod.create_snapshot(self.workspace)
         self.assertEqual(str(raised.exception), "git diff failed: fatal")

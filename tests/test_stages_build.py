@@ -110,6 +110,13 @@ class BuildCase(CliCase):
 
     # -- records ----------------------------------------------------------
 
+    def starts_here(self) -> None:
+        """Make the commit ``HEAD`` names the one the workflow started from."""
+        path = self.store.workflow_path(self.workspace().workflow)
+        entry = ws.read_json(path, {})
+        entry[home_state.REVIEW_BASE_KEY] = self.git("rev-parse", "HEAD").stdout.strip()
+        ws.write_json(path, entry)
+
     def implemented(self, stage: str = "implementer") -> None:
         self.workspace().record_event(stage, "ok", {})
 

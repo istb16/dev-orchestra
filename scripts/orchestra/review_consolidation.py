@@ -19,7 +19,7 @@ from .review_common import (
 from .review_fanout import ReviewerRun
 from .review_parsing import _HEADER_MARKER, parse_findings
 from .review_render import render_consolidation
-from .review_snapshot import ReviewError, snapshot_stamp
+from .review_snapshot import ReviewError, nothing_shown, snapshot_stamp
 
 # --------------------------------------------------------------------------- consolidation
 
@@ -720,6 +720,8 @@ def _coverage(
     * ``complete``: inlined for every reviewer. **Says nothing about the whole
       change.** On an incremental round it means "the fix was shown in full".
     * ``unverified``: handed to one or more reviewers as a file.
+    * ``withheld``: every file of the round was withheld (``review.exclude``,
+      or not read): the reviewers were given names and line counts only.
     * ``none``: no reviewer ran against this snapshot (none configured, none
       run since it was taken, or every entry predates this version).
 
@@ -730,6 +732,7 @@ def _coverage(
       non-incremental snapshot (empty ``incremental_from``) has been reviewed
       with ``round: complete`` and at least one reviewer of *that* snapshot
       ``ok``.
+    * ``withheld``: this round took the whole change, and was ``withheld``.
     * ``complete``: that has happened, or no round was ever unverified.
     * ``none``: nothing on this workflow and branch has been reviewed yet.
 
@@ -765,6 +768,8 @@ def _coverage(
     deliveries = [str(run.get("delivery") or "") for run in current if run.get("delivery")]
     if "file" in deliveries:
         this_round = "unverified"
+    elif deliveries and nothing_shown(meta):
+        this_round = "withheld"
     elif deliveries:
         this_round = "complete"
     else:
@@ -792,6 +797,8 @@ def _coverage(
         change = "unverified"
     elif this_round == "none" and not carried_mark:
         change = "none"
+    elif this_round == "withheld" and not meta.get("incremental_from"):
+        change = "withheld"
     else:
         change = "complete"
 
