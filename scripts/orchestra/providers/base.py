@@ -1156,6 +1156,14 @@ class Provider:
         checked against it when it is built (``config_v2``). Nothing here."""
         return []
 
+    def refused_writing_args(self, raw_args: Sequence[Any], source: str) -> List[str]:
+        """One problem for each raw argument ``source`` gives a writing role: it takes none."""
+        return [
+            "raw argument %s (%s) is refused for a writing role"
+            % (self.describe_raw_argument(str(token)), source)
+            for token in raw_args
+        ]
+
     def role_options(self, role: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """The options a run of ``role`` is built with, after the
         writing-role allowlist: what :meth:`role_launch` records. All of them

@@ -212,11 +212,9 @@ class CodexProvider(Provider):
         problems: List[str] = []
         for key, value in (options or {}).items():
             if key == "args":
-                problems += [
-                    "raw argument %s (options.args) is refused for a writing role"
-                    % self.describe_raw_argument(str(token))
-                    for token in (value if isinstance(value, list) else [value])
-                ]
+                problems += self.refused_writing_args(
+                    value if isinstance(value, list) else [value], "options.args"
+                )
             elif key == "sandbox" and value in (None, _WRITING_SANDBOX):
                 continue
             elif key == "sandbox":
@@ -225,11 +223,7 @@ class CodexProvider(Provider):
                 )
             else:
                 problems.append("options.%s is refused for a writing role" % key)
-        problems += [
-            "raw argument %s (--extra) is refused for a writing role" % self.describe_raw_argument(str(token))
-            for token in extra_args
-        ]
-        return problems
+        return problems + self.refused_writing_args(extra_args, "--extra")
 
     def role_options(self, role: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         # A writing role takes nothing from its options: the sandbox is pinned.
