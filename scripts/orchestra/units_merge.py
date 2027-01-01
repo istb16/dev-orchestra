@@ -21,7 +21,7 @@ import os
 import stat
 import sys
 import tempfile
-from typing import Dict, List, NamedTuple, Optional, Sequence
+from typing import Container, Dict, List, NamedTuple, Optional, Sequence, Set
 
 from . import atomic_file
 from . import units as units_mod
@@ -202,30 +202,40 @@ def _linked_parent(root: str, path: str) -> bool:
     return not inside.startswith(os.path.join(os.path.realpath(root), ""))
 
 
-def _merge_file(root: str, name: str, change: "tuple[str, str, str, str, str]") -> FileMerge:
+def _emptied(root: str, path: str, deleted: Container[str]) -> bool:
+    """Whether ``path`` is a real directory that goes once the ``deleted`` files do: it holds no other."""
+    full = os.path.join(root, path)
+    if ws.is_link(full) or not os.path.isdir(full):
+        return False
+    names = ["%s/%s" % (path, name) for name in os.listdir(full)]
+    return bool(names) and all(name in deleted or _emptied(root, name, deleted) for name in names)
+
+
+def _blocked(root: str, path: str, deleted: Container[str]) -> str:
+    """What in the working tree keeps a file from being written at ``path``; "" when nothing does."""
+    if _linked_parent(root, path):
+        return "a directory above it is a link in the working tree"
+    parts = path.split("/")
+    above = ["/".join(parts[:depth]) for depth in range(1, len(parts))]
+    if any(each not in deleted and os.path.isfile(os.path.join(root, each)) for each in above):
+        return "a directory above it is a file in the working tree"
+    full = os.path.join(root, path)
+    if os.path.islink(full) or (os.path.lexists(full) and not os.path.isfile(full)):
+        return "" if _emptied(root, path, deleted) else "not a regular file in the working tree"
+    return ""
+
+
+def _merge_file(
+    root: str, name: str, change: "tuple[str, str, str, str, str]", deleted: Container[str] = ()
+) -> FileMerge:
+    """One file's merge, given the files the same merge is to have ``deleted`` by then."""
     path, base_mode, unit_mode, base_blob, unit_blob = change
     full = os.path.join(root, path)
-    if _linked_parent(root, path):
-        return FileMerge(
-            path,
-            CONFLICT,
-            None,
-            None,
-            unit_mode,
-            _unit_copy(root, path, unit_mode, unit_blob),
-            "a directory above it is a link in the working tree",
-        )
-    if os.path.islink(full) or (os.path.lexists(full) and not os.path.isfile(full)):
-        return FileMerge(
-            path,
-            CONFLICT,
-            None,
-            None,
-            unit_mode,
-            _unit_copy(root, path, unit_mode, unit_blob),
-            "not a regular file in the working tree",
-        )
-    current = atomic_file.current_bytes(full)
+    blocked = _blocked(root, path, deleted)
+    if blocked:
+        theirs = _unit_copy(root, path, unit_mode, unit_blob)
+        return FileMerge(path, CONFLICT, None, None, unit_mode, theirs, blocked)
+    current = None if os.path.isdir(full) else atomic_file.current_bytes(full)
     for mode in (base_mode, unit_mode):
         if mode in (_LINK_MODE, _SUBMODULE_MODE):
             kind = "a symlink" if mode == _LINK_MODE else "a submodule"
@@ -285,9 +295,19 @@ def plan_merge(
     merge; anything else -- a binary, a delete against a change, a symlink or
     a submodule -- a conflict that keeps the user's version. Raises
     ``MergeError`` when git cannot say. ``literal_excludes`` as :func:`raw_changes`.
+
+    The unit's deletions come first: a file may take the place of a directory
+    they empty, and a directory that of a file.
     """
     changes = raw_changes(root, base, result, excludes, literal_excludes)
-    return [_merge_file(root, name, change) for change in changes]
+    merges: List[FileMerge] = []
+    deleted: Set[str] = set()
+    for change in sorted(changes, key=lambda each: each[2] != _ABSENT_MODE):
+        merge = _merge_file(root, name, change, deleted)
+        merges.append(merge)
+        if merge.action == DELETE:
+            deleted.add(merge.path)
+    return merges
 
 
 def _set_mode(path: str, result: FileMerge) -> None:
@@ -387,7 +407,13 @@ def _undo(
     ``apply`` made for new files, go too, deepest first, while they are empty.
     """
     left: List[str] = []
+
+    def remove_made() -> None:
+        for directory in sorted(made, key=len, reverse=True):
+            _remove_if_empty(directory)
+
     for full, previous, written, mode in reversed(done):
+        remove_made()  # one may stand where a file goes back
         try:
             if previous is None:
                 if atomic_file.current_bytes(full) != written:
@@ -399,8 +425,7 @@ def _undo(
                 os.chmod(full, mode)
         except (OSError, atomic_file.Raced):
             left.append(full)
-    for directory in sorted(made, key=len, reverse=True):
-        _remove_if_empty(directory)
+    remove_made()
     return left
 
 
