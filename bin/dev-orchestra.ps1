@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-  Windows development wrapper for dev-orchestra 2.0.
+  The dev-orchestra command for PowerShell.
 .DESCRIPTION
-  Locates the repository root relative to this script and runs the Python entry
+  Locates the plugin's root relative to this script and runs the Python entry
   point with the first Python 3.11+ interpreter found on PATH.
 #>
 [CmdletBinding()]
@@ -13,7 +13,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$entry = Join-Path $root 'scripts/dev_orchestra2.py'
+$entry = Join-Path $root 'scripts/dev_orchestra.py'
 
 # `python` before `python3` here, which is the opposite of the POSIX
 # wrapper: on Windows a `python3` on PATH is usually the Store's app execution
@@ -35,7 +35,7 @@ foreach ($candidate in @('python', 'py', 'python3')) {
     if ($found -and (Test-Python $found.Source)) { $python = $found.Source; break }
 }
 if (-not $python) {
-    Write-Error 'dev-orchestra2: no Python 3.11+ was found on PATH'
+    Write-Error 'dev-orchestra: no Python 3.11+ was found on PATH'
     exit 127
 }
 

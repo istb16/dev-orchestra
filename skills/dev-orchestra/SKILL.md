@@ -1,29 +1,27 @@
 ---
-name: dev-orchestra2
-description: Take one task through dev-orchestra 2.0's stages (questions, design, design review, approval, implement, test, review, triage, fix, accept) with the dev-orchestra2 command. For development on main only; run it when the human asks for it.
-disable-model-invocation: true
+name: dev-orchestra
+description: Take a development task through questions, design, design review, approval, implementation, tests, independent multi-model code review, triage and fixes across the Claude Code and Codex CLIs, recording every step. Use to implement a feature or issue, investigate and fix a bug, review commits or a release range with several models, run several dependent tasks as one Project, or show and change the dev-orchestra configuration. Not for one-off coding questions, explaining code, or single edits the user asked you to make directly.
 ---
 
-# dev-orchestra 2.0 (development)
+# dev-orchestra
 
 You are the conductor. The CLI runs every role (architect, reviewers,
 implementer, fixer) from the cast `start` writes, keeps the order and records
 everything; you run its commands, read their exits, put what the CLI asks to
 the human, and triage findings. You never write the code or the plan yourself.
 
-## When to use it
+## Before the first command
 
-- The human asks to run a task through dev-orchestra 2.0 in a scratch
-  repository. 2.0 is under development on `main` and is not installable:
-  1.x (`/dev-orchestra`) is the release, and this skill is not it.
-- `bin/` of a dev-orchestra checkout is on `PATH`, so the entry is
-  `dev-orchestra2` (`bin/dev-orchestra2`, or `bin/dev-orchestra2.ps1` on
-  Windows, which runs `scripts/dev_orchestra2.py`). Check with `dev-orchestra2 --version`.
+- The entry is `dev-orchestra`: a plugin's `bin/` is on the Bash tool's `PATH`.
+  Where it is not (the PowerShell tool, a terminal), run
+  `${CLAUDE_PLUGIN_ROOT}/bin/dev-orchestra`, or `bin/dev-orchestra.ps1` there on
+  Windows; both run `scripts/dev_orchestra.py`. Check with `dev-orchestra --version`.
 - The global 2.0 config sets `tests.commands`, or this repository's own under `tests.repositories`: `start` refuses without either. A 1.x configuration file is converted by the first command that would load it; what changed and what was not taken over is on stderr: tell the human.
 - The writing roles are cleared in that 2.0 home: `implement` refuses with
   "no role clearance record" until the human runs the role probe of
-  `scripts/smoke_live.py` for each provider of the cast (CONTRIBUTING gives
-  the command), again for every new home.
+  `${CLAUDE_PLUGIN_ROOT}/scripts/smoke_live.py` for each provider of the cast
+  (`${CLAUDE_PLUGIN_ROOT}/CONTRIBUTING.md` gives the command), again for every
+  new home. It spends tokens: ask first.
 
 Run commands from the repository's top. Every command takes
 `[--workflow ID] [--json]`, before or after its name; `--json` is for you,
@@ -107,7 +105,7 @@ changes. `hooks install|uninstall|status` is the human's setup, not a stage.
 
 ## The rules that do not bend
 
-**(a)** Change a workflow only through `dev-orchestra2` commands. Never edit,
+**(a)** Change a workflow only through `dev-orchestra` commands. Never edit,
 move or delete anything under `.ai/` (the workflow directory, `state.json`,
 `cast.json`, `plan.md`, `execution/`) or the 2.0 home, not even to "fix" a
 refusal.
@@ -181,7 +179,7 @@ read it as the stage's. When `drive` ends with 13 after a delegated approval,
 pass the reason and the scores it prints on to the human and run `drive` again
 at once, without waiting for an answer. On 5, show them the conditions it names.
 
-**(j)** Record every hand action outside `dev-orchestra2` (a git command, a
+**(j)** Record every hand action outside `dev-orchestra` (a git command, a
 worktree, code edited by hand), yours or the human's, with `intervene` before
 the next stage, on one line; that includes one that caused a scope stop
 (`intervene` is not refused by it). The CLI cannot see these; it counts the

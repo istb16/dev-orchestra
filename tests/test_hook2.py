@@ -93,13 +93,13 @@ class TestEndToEnd(Hook2Case):
         """No workflow directory: the transcript is what marks it, in each form 2.0 is run."""
         ch.install(REPO_ROOT)
         for tool, command in (
-            ("Bash", "dev-orchestra2 doctor"),
-            ("Bash", "bin/dev-orchestra2 status"),
-            ("Bash", "cd /r && /p/bin/dev-orchestra2 --version"),
-            ("PowerShell", "& C:\\p\\bin\\dev-orchestra2.ps1 status"),
-            ("PowerShell", "dev-orchestra2.ps1 doctor"),
-            ("Bash", "python scripts/dev_orchestra2.py --version"),
-            ("PowerShell", "& py C:\\p\\scripts\\dev_orchestra2.py --version"),
+            ("Bash", "dev-orchestra doctor"),
+            ("Bash", "bin/dev-orchestra status"),
+            ("Bash", "cd /r && /p/bin/dev-orchestra --version"),
+            ("PowerShell", "& C:\\p\\bin\\dev-orchestra.ps1 status"),
+            ("PowerShell", "dev-orchestra.ps1 doctor"),
+            ("Bash", "python scripts/dev_orchestra.py --version"),
+            ("PowerShell", "& py C:\\p\\scripts\\dev_orchestra.py --version"),
         ):
             with self.subTest(command=command):
                 self.ran(tool, command)
@@ -108,17 +108,13 @@ class TestEndToEnd(Hook2Case):
                 self.assertIn("language.reply: ja.", result.stdout.decode("utf-8"), result.stderr)
 
     def test_a_lookalike_in_the_transcript_does_not_mark_the_session(self):
-        """A longer name, the name without its ``2`` and a path through a directory called dev-orchestra2."""
+        """A longer name, and a path through a directory called dev-orchestra."""
         ch.install(REPO_ROOT)
         for tool, command in (
-            ("Bash", "dev-orchestra doctor"),
-            ("Bash", "bin/dev-orchestra status"),
-            ("PowerShell", "& C:\\p\\bin\\dev-orchestra.ps1 status"),
-            ("Bash", "dev-orchestra20 doctor"),
-            ("Bash", "python scripts/dev_orchestra.py --version"),
-            ("Bash", "python scripts/dev_orchestra20.py --version"),
-            ("Bash", "cat scripts/dev_orchestra2.py"),
-            ("Bash", "python ../dev-orchestra2/tests/run_parallel.py"),
+            ("Bash", "dev-orchestra0 doctor"),
+            ("Bash", "python scripts/dev_orchestra0.py --version"),
+            ("Bash", "cat scripts/dev_orchestra.py"),
+            ("Bash", "python ../dev-orchestra/tests/run_parallel.py"),
         ):
             with self.subTest(command=command):
                 self.ran(tool, command)

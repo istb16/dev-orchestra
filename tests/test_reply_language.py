@@ -62,11 +62,11 @@ def tool_use(name: str, **tool_input: Any) -> Dict[str, Any]:
 
 
 #: A 2.0 command run in the session: what marks it as one of ours.
-CLI_RUN = assistant(tool_use("Bash", command="bin/dev-orchestra2 --version"))
+CLI_RUN = assistant(tool_use("Bash", command="bin/dev-orchestra --version"))
 
 
 def english_turn() -> List[Dict[str, Any]]:
-    """A session that ran dev-orchestra2 and then answered in English."""
+    """A session that ran dev-orchestra and then answered in English."""
     return [user("go"), CLI_RUN, assistant(text(fixture("en_reply.md")))]
 
 
@@ -517,7 +517,7 @@ class TestTranscript(IsolatedCase):
         subagent = assistant(text("English"), sidechain=True)
         path = self.write_transcript([user("go"), assistant(text("本当の返答です。")), subagent])
         self.assertEqual(rl.last_reply(path), "本当の返答です。")
-        run = assistant(tool_use("Bash", command="dev-orchestra2 --version"), sidechain=True)
+        run = assistant(tool_use("Bash", command="dev-orchestra --version"), sidechain=True)
         self.assertFalse(rl.transcript_marks_session(self.write_transcript([user("go"), run])))
 
     def test_a_missing_transcript_marks_nothing(self):
@@ -539,8 +539,8 @@ class TestTranscript(IsolatedCase):
             self.assertFalse(rl.transcript_marks_session(path))
 
     def test_lines_that_only_carry_the_name_in_cwd_are_not_parsed(self):
-        cwd = "/" + "/".join(("home", "me", "src", "dev-orchestra2"))
-        entries = [dict(user("hello"), cwd=cwd), dict(assistant(text("dev-orchestra2 is a tool.")), cwd=cwd)]
+        cwd = "/" + "/".join(("home", "me", "src", "dev-orchestra"))
+        entries = [dict(user("hello"), cwd=cwd), dict(assistant(text("dev-orchestra is a tool.")), cwd=cwd)]
         path = self.write_transcript(entries * 50)
         with mock.patch.object(rl.json, "loads", wraps=json.loads) as loads:
             self.assertFalse(rl.transcript_marks_session(path))
@@ -611,37 +611,37 @@ class TestScope(HookCase):
 
     def test_running_the_cli_marks_the_session_however_it_is_started(self):
         for tool, command in (
-            ("Bash", "cd /r && bin/dev-orchestra2 status"),
-            ("Bash", "sh /p/bin/dev-orchestra2 status"),
-            ("Bash", "DEV_ORCHESTRA2_WORKFLOW=x dev-orchestra2 doctor"),
-            ("Bash", "git status; /p/bin/dev-orchestra2 design review"),
-            ("Bash", "dev-orchestra2 doctor 2>&1 | tail -5"),
-            ("PowerShell", '& "C:\\Program Files\\p\\bin\\dev-orchestra2.ps1" doctor'),
-            ("PowerShell", "& C:\\p\\bin\\dev-orchestra2.ps1 status"),
+            ("Bash", "cd /r && bin/dev-orchestra status"),
+            ("Bash", "sh /p/bin/dev-orchestra status"),
+            ("Bash", "DEV_ORCHESTRA2_WORKFLOW=x dev-orchestra doctor"),
+            ("Bash", "git status; /p/bin/dev-orchestra design review"),
+            ("Bash", "dev-orchestra doctor 2>&1 | tail -5"),
+            ("PowerShell", '& "C:\\Program Files\\p\\bin\\dev-orchestra.ps1" doctor'),
+            ("PowerShell", "& C:\\p\\bin\\dev-orchestra.ps1 status"),
         ):
             self.set_transcript([user("go"), assistant(tool_use(tool, command=command))])
             self.assertIsNotNone(self.hook("prompt", prompt="next"), command)
 
     def test_naming_the_cli_without_running_it_is_not_a_marker(self):
         for command in (
-            "cat bin/dev-orchestra2",
-            "git diff bin/dev-orchestra2",
-            "rg dev-orchestra2",
-            "ruff check scripts && git add bin/dev-orchestra2",
-            'echo "see bin/dev-orchestra2"',
-            "bin/dev-orchestra2-old doctor",
+            "cat bin/dev-orchestra",
+            "git diff bin/dev-orchestra",
+            "rg dev-orchestra",
+            "ruff check scripts && git add bin/dev-orchestra",
+            'echo "see bin/dev-orchestra"',
+            "bin/dev-orchestra-old doctor",
         ):
             self.set_transcript([user("go"), assistant(tool_use("Bash", command=command))])
             self.assertIsNone(self.hook("prompt", prompt="next"), command)
 
     def test_a_path_through_a_directory_of_that_name_is_not_a_marker(self):
-        """A checkout called ``dev-orchestra2`` is not the 2.0 CLI."""
+        """A checkout called ``dev-orchestra`` is not the 2.0 CLI."""
         for tool, command in (
-            ("Bash", "python ../dev-orchestra2/tests/run_parallel.py -p test_x.py"),
-            ("Bash", '"C:/src/dev-orchestra2/x.sh" go'),
-            ("Bash", "/srv/dev-orchestra2/bin/tool status"),
-            ("PowerShell", "& C:\\src\\dev-orchestra2\\run.ps1"),
-            ("Bash", "sh 'dev-orchestra2/install.sh'"),
+            ("Bash", "python ../dev-orchestra/tests/run_parallel.py -p test_x.py"),
+            ("Bash", '"C:/src/dev-orchestra/x.sh" go'),
+            ("Bash", "/srv/dev-orchestra/bin/tool status"),
+            ("PowerShell", "& C:\\src\\dev-orchestra\\run.ps1"),
+            ("Bash", "sh 'dev-orchestra/install.sh'"),
         ):
             self.set_transcript([user("go"), assistant(tool_use(tool, command=command))])
             self.assertIsNone(self.hook("prompt", prompt="next"), command)

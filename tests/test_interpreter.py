@@ -20,8 +20,8 @@ import unittest
 
 from helpers import REPO_ROOT, present
 
-POSIX_WRAPPER = os.path.join(REPO_ROOT, "bin", "dev-orchestra2")
-WINDOWS_WRAPPER = "bin/dev-orchestra2.ps1"
+POSIX_WRAPPER = os.path.join(REPO_ROOT, "bin", "dev-orchestra")
+WINDOWS_WRAPPER = "bin/dev-orchestra.ps1"
 SH = shutil.which("sh")
 
 #: POSIX first tries the name that exists where only one of them does.
@@ -38,7 +38,7 @@ def read(relative):
 
 class TestTheWrappers(unittest.TestCase):
     def test_the_posix_wrapper_prefers_python3(self):
-        self.assertIn("for candidate in %s; do" % " ".join(POSIX_ORDER), read("bin/dev-orchestra2"))
+        self.assertIn("for candidate in %s; do" % " ".join(POSIX_ORDER), read("bin/dev-orchestra"))
 
     def test_the_windows_wrapper_avoids_the_store_alias_first(self):
         listed = ", ".join("'%s'" % name for name in WINDOWS_ORDER)
@@ -46,16 +46,16 @@ class TestTheWrappers(unittest.TestCase):
 
     def test_a_machine_with_no_interpreter_is_told_so(self):
         """Rather than a shell error naming a command nobody typed."""
-        for relative in ("bin/dev-orchestra2", WINDOWS_WRAPPER):
+        for relative in ("bin/dev-orchestra", WINDOWS_WRAPPER):
             text = read(relative)
-            self.assertIn("dev-orchestra2: no Python 3.11+ was found on PATH", text)
+            self.assertIn("dev-orchestra: no Python 3.11+ was found on PATH", text)
             self.assertIn("127", text)
 
     def test_every_candidate_is_asked_its_version(self):
         """An older `python3` ahead of a newer `python` must not win just by
         being first -- the entry point would then refuse to run."""
         probe = "import sys; sys.exit(sys.version_info < (3, 11))"
-        for relative in ("bin/dev-orchestra2", WINDOWS_WRAPPER):
+        for relative in ("bin/dev-orchestra", WINDOWS_WRAPPER):
             self.assertIn(probe, read(relative), relative)
 
 
@@ -64,7 +64,7 @@ class TestTheEntryPointChecksTheVersion(unittest.TestCase):
     run directly: an interpreter older than 3.11 has to be turned away by name
     before the package is imported, not by a syntax error inside it."""
 
-    ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra2.py")
+    ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra.py")
 
     def run_as(self, version):
         import io
@@ -86,7 +86,7 @@ class TestTheEntryPointChecksTheVersion(unittest.TestCase):
     def test_the_check_is_written_for_an_older_parser(self):
         """No syntax newer than the check itself, above it: the point is to be
         read by the interpreter it refuses."""
-        source = read("scripts/dev_orchestra2.py")
+        source = read("scripts/dev_orchestra.py")
         head = source[: source.index("sys.path.insert")]
         self.assertNotIn('f"', head)
         self.assertNotIn(":=", head)
@@ -183,7 +183,7 @@ class TestWhatWeTellOtherPeopleToType(unittest.TestCase):
 class TestTheBytecodeCache(unittest.TestCase):
     """A host that turns bytecode writing off still gets its modules cached, elsewhere."""
 
-    ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra2.py")
+    ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra.py")
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="devorchestra-pyc-")

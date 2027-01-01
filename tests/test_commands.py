@@ -897,7 +897,7 @@ def unknown_command(span: str) -> str:
     Judged only when it reads as a command: two words or more, the first in
     lower case. One word alone may be a key or a file.
     """
-    words = re.sub(r"^(%s|dev-orchestra2) ", "", span).split()
+    words = re.sub(r"^(%s|dev-orchestra) ", "", span).split()
     if len(words) < 2 or not re.fullmatch(r"[a-z][a-z-]*", words[0]) or words[0] in OTHER_PROGRAMS:
         return ""
     parser: argparse.ArgumentParser = commands.build_parser()

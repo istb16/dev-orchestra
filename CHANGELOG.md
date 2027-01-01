@@ -17,14 +17,19 @@ authors can find it.
 
 ### Added
 
+- **2.0 is a Claude Code plugin named `dev-orchestra`, run as `dev-orchestra`**
+  (#470). `.claude-plugin/` holds its manifest and marketplace. 2.0's `hooks
+  install` puts its entries in the place of those 1.x left in the Claude Code
+  settings, and `hooks uninstall` removes either. 2.0's configuration and hook
+  files keep names of their own, so 1.x's are left as they are.
 - **2.0 takes one task through every stage, from `start` to `accept`**
-  (#462). The entry `bin/dev-orchestra2` runs the stage commands (`start`,
+  (#462). The entry `bin/dev-orchestra` runs the stage commands (`start`,
   `questions`, `design`, `design review`, `design approve`, `implement`,
   `test`, `review`, `triage`, `fix`, `accept`, `stop clear`, `jobs`, `hooks`),
   each reading its seats from the default cast `start` writes to `cast.json`.
   The writing runs and `test` are guarded, and a change outside their scope is
-  a scope stop (exit 10). The skill `skills/dev-orchestra2/SKILL.md` drives
-  them, for development only; CONTRIBUTING says how to try it.
+  a scope stop (exit 10). The skill `skills/dev-orchestra/SKILL.md` drives
+  them; CONTRIBUTING says how to try it.
 - **2.0 records what each command proposes next and counts the manual
   interventions** (#463). Every command that changes a workflow writes
   `next.json`, the commands it expects next, which `status` shows as `next`.

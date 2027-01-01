@@ -504,8 +504,8 @@ def start(
 
 
 def entry_point() -> str:
-    """The CLI script a worker, or a ``drive`` step's foreground, is started as (``dev_orchestra2.py``)."""
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dev_orchestra2.py")
+    """The CLI script a worker, or a ``drive`` step's foreground, is started as (``dev_orchestra.py``)."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dev_orchestra.py")
 
 
 # --------------------------------------------------------------------------- deadlines and exits

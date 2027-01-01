@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import unittest
 
 from helpers import REPO_ROOT, IsolatedCase, is_link, make_dir_link, remove_link
+
+from orchestra import PROGRAM, __version__
 
 # Assembled at run time so this file does not trip its own check.
 _LOCAL_PATH_RE = re.compile(r"[Cc]:[\\/]" + "Use" + r"rs[\\/]|/ho" + r"me/[a-z]")
@@ -50,6 +53,30 @@ def section(text: str, heading: str) -> str:
     following = re.compile(r"^#{1,%d} " % level, re.MULTILINE)
     found = following.search(text, start + len(heading))
     return text[start : found.start() if found else len(text)]
+
+
+class TestPluginManifest(unittest.TestCase):
+    """What ``/plugin marketplace add`` and ``/plugin install`` read."""
+
+    def setUp(self):
+        self.plugin = json.loads(read(".claude-plugin/plugin.json"))
+        self.marketplace = json.loads(read(".claude-plugin/marketplace.json"))
+
+    def test_the_version_is_the_one_the_command_prints(self):
+        """Claude Code updates an installed plugin only when this string changes."""
+        self.assertEqual(self.plugin["version"], __version__)
+
+    def test_the_marketplace_lists_this_checkout_and_gives_no_version_of_its_own(self):
+        (entry,) = self.marketplace["plugins"]
+        self.assertEqual((entry["name"], entry["source"]), (self.plugin["name"], "./"))
+        self.assertNotIn("version", entry)
+        self.assertTrue(self.marketplace["owner"]["name"])
+
+    def test_the_skill_and_the_command_are_where_a_plugin_has_them(self):
+        name = self.plugin["name"]
+        self.assertEqual(name, PROGRAM)
+        for relative in ("skills/%s/SKILL.md" % name, "bin/%s" % name, "bin/%s.ps1" % name):
+            self.assertTrue(os.path.isfile(os.path.join(REPO_ROOT, relative)), relative)
 
 
 class TestReadme(IsolatedCase):

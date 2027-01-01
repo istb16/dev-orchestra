@@ -89,6 +89,43 @@ class TestSettingsEditing(HooksCase):
         self.assertEqual(data["hooks"]["PreToolUse"], [user_tool])
         self.assertEqual(data["env"], {"A": "1"})
 
+    def entries_of_1x(self, text: str) -> str:
+        """The settings 1.x left, its relay holding ``text``; the relay's path."""
+        relay = os.path.join(self.tmp, "home-1x", "hooks", "dev_orchestra_hook.py")
+        os.makedirs(os.path.dirname(relay))
+        with open(relay, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        groups = ch.desired_entries(ch.python_command(), slashes(relay))
+        self.write_settings({"hooks": {event: [group] for event, group in groups.items()}})
+        return relay
+
+    def test_install_puts_its_entries_in_the_place_of_those_of_1x(self):
+        """Both would run on the same commands, and remind twice."""
+        relay = self.entries_of_1x("# dev-orchestra hook relay (relay-version: 1).\n")
+        self.assertEqual(ch.status(REPO_ROOT)["status"], ch.STATUS_STALE)
+        ch.install(REPO_ROOT)
+        self.assertEqual(
+            self.read_settings(), {"hooks": {event: [group] for event, group in self.desired().items()}}
+        )
+        self.assertEqual(ch.status(REPO_ROOT)["status"], ch.STATUS_INSTALLED)
+        self.assertTrue(os.path.isfile(relay), "1.x's own file is left")
+
+    def test_uninstall_removes_the_entries_of_1x(self):
+        self.entries_of_1x("# dev-orchestra hook relay (relay-version: 1).\n")
+        ch.uninstall()
+        self.assertFalse(self.read_settings().get("hooks"))
+
+    def test_another_file_of_the_name_of_1x_relay_is_left_alone(self):
+        for text in ("# someone else's\n", ch.RELAY_HEADER + "\n"):
+            with self.subTest(text=text):
+                self.entries_of_1x(text)
+                before = self.read_settings()["hooks"]
+                ch.install(REPO_ROOT)
+                after = self.read_settings()["hooks"]
+                for event, groups in before.items():
+                    self.assertEqual(after[event], [*groups, self.desired()[event]])
+                shutil.rmtree(os.path.join(self.tmp, "home-1x"))
+
     def test_install_is_idempotent_no_write(self):
         self.write_settings({"theme": "dark"})
         ch.install(REPO_ROOT)
@@ -531,9 +568,9 @@ class TestRelay(HooksCase):
         )
 
     def marked_transcript(self) -> str:
-        """A transcript of a session that ran dev-orchestra2."""
+        """A transcript of a session that ran dev-orchestra."""
         transcript = os.path.join(self.tmp, "session.jsonl")
-        command = {"command": "bin/dev-orchestra2 --version"}
+        command = {"command": "bin/dev-orchestra --version"}
         run = {"type": "tool_use", "id": "t", "name": "Bash", "input": command}
         with open(transcript, "w", encoding="utf-8", newline="\n") as handle:
             for entry in (

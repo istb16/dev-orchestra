@@ -50,9 +50,13 @@ _ARGUMENTS = frozenset(argument for _event, _matcher, argument in HOOK_EVENTS)
 
 #: The relay's first line starts with this; an entry naming a file that does not is not ours.
 RELAY_HEADER = "# dev-orchestra2 hook relay"
+#: Each relay an entry of ours may name, and how its file starts. 1.x's is the
+#: second: both lines are run as the same command, so an entry left from 1.x
+#: would remind and check a second time. ``install`` puts 2.0's in its place.
+RELAY_HEADERS = {RELAY_NAME: RELAY_HEADER, "dev_orchestra_hook.py": "# dev-orchestra hook relay"}
 
 RELAY_TEXT = """\
-%s (relay-version: %d). Written by `dev-orchestra2 hooks install`
+%s (relay-version: %d). Written by `dev-orchestra hooks install`
 # and refreshed by dev-orchestra itself: edits are overwritten. Runs the reply-language
 # hook of the plugin checkout named in plugin.json beside it; prints nothing and exits 0
 # when anything is missing or fails.
@@ -242,22 +246,23 @@ def desired_entries(python: str, relay: str) -> Dict[str, Dict[str, Any]]:
 
 
 def _names_relay(arg: Any) -> bool:
-    """Whether ``arg`` is a relay, in whichever config directory.
+    """Whether ``arg`` is a relay, 2.0's or 1.x's, in whichever config directory.
 
-    A ``hooks/dev_orchestra_hook.py`` that is this relay, holds the relay's
-    header, or is gone -- an entry left behind when the config directory
+    A file of a relay's name under ``hooks/`` that is this relay, holds that
+    relay's header, or is gone -- an entry left behind when the config directory
     moved. A file of that name holding anything else is someone else's.
     """
     if not isinstance(arg, str):
         return False
     parts = _slashes(arg).lower().rsplit("/", 2)
-    if len(parts) < 3 or parts[-1] != RELAY_NAME or parts[-2] != "hooks":
+    if len(parts) < 3 or parts[-2] != "hooks" or parts[-1] not in RELAY_HEADERS:
         return False
+    header = RELAY_HEADERS[parts[-1]].encode("utf-8")
     if _same_path(arg, relay_path()):
         return True
     try:
         with open(arg, "rb") as handle:
-            return handle.read(len(RELAY_HEADER)) == RELAY_HEADER.encode("utf-8")
+            return handle.read(len(header)) == header
     except FileNotFoundError:
         return True
     except OSError:

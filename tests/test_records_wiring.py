@@ -864,7 +864,7 @@ class TestScopeStops(GuardedCase):
         self.edits("implementer", files={"src/app.py": "print('changed')\n"})
         workspace = self.workspace()
         real_apply = mock_provider._apply_edits
-        entry = os.path.join(SCRIPTS_DIR, "dev_orchestra2.py")
+        entry = os.path.join(SCRIPTS_DIR, "dev_orchestra.py")
 
         def apply(name: str, cwd: str) -> None:
             real_apply(name, cwd)

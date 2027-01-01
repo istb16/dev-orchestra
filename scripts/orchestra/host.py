@@ -32,13 +32,13 @@ from .execution import DELEGATED_ENV
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 
 #: The commands that put the hooks right, as the notes name them.
-FIX_COMMAND = "dev-orchestra2 hooks install"
-UNINSTALL_COMMAND = "dev-orchestra2 hooks uninstall"
+FIX_COMMAND = "dev-orchestra hooks install"
+UNINSTALL_COMMAND = "dev-orchestra hooks uninstall"
 
 RESTART_NOTE = "Claude Code picks up hooks at session start; start a new session (or review them in /hooks)."
 SILENT_NOTE = "the hooks stay silent until language.reply is set"
 UNREADABLE_NOTE = (
-    "the configuration cannot be read, so the hooks stay silent: `dev-orchestra2 doctor` says why"
+    "the configuration cannot be read, so the hooks stay silent: `dev-orchestra doctor` says why"
 )
 
 

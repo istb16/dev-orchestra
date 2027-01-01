@@ -37,7 +37,7 @@ from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
 from orchestra.providers import mock as mock_module
 
-ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra2.py")
+ENTRY = os.path.join(REPO_ROOT, "scripts", "dev_orchestra.py")
 
 #: How long a test waits for a process before it fails.
 DEADLINE = 60.0
