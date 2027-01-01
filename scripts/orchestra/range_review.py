@@ -40,6 +40,8 @@ EXIT_REFUSED = stage_gate.EXIT_REFUSED
 #: The module name of files at the top of the repository, and of a range that fits one chunk.
 ROOT_MODULE = "(root)"
 WHOLE_RANGE = "(all)"
+#: ... and of the one chunk of a range every file of which is withheld.
+ALL_WITHHELD = "(all withheld)"
 
 #: Called with a chunk's context and exit once its round is over: the command's records are written then.
 Conclude = Callable[[Context, int], None]
@@ -182,11 +184,12 @@ def plan_chunks(
     component, one too large by its second, and one still too large file by
     file. ``measure`` gives the characters the diff of some entries takes.
     The files withheld from the diff go with the first chunk, which names
-    them. Empty when no file is left to show.
+    them, or are a chunk of their own when no other file changed.
     """
     visible = sorted((e for e in entries if _visible(e)), key=lambda e: str(e["path"]))
+    hidden = [str(e["path"]) for e in entries if not _visible(e)]
     if not visible:
-        return []
+        return [Chunk(ALL_WITHHELD, hidden, 0, False)] if hidden else []
 
     def chunk(module: str, members: Sequence[Dict[str, Any]], chars: int) -> Chunk:
         return Chunk(module, [str(e["path"]) for e in members], chars, 0 < limit < chars)
@@ -216,7 +219,6 @@ def plan_chunks(
         return [part for name in sorted(groups) for part in split(name, groups[name], depth + 1)]
 
     chunks = split(WHOLE_RANGE, visible, 0)
-    hidden = [str(e["path"]) for e in entries if not _visible(e)]
     return [chunks[0]._replace(paths=[*chunks[0].paths, *hidden]), *chunks[1:]]
 
 
@@ -338,7 +340,7 @@ def chunks_of(ctx: Context, base: str, head: str) -> List[Chunk]:
     except review.ReviewError as exc:
         raise RangeError(str(exc)) from None
     if not chunks:
-        raise RangeError("nothing to review: the range changes no file a reviewer is shown")
+        raise RangeError("nothing to review: the range changes no file")
     return chunks
 
 
