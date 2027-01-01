@@ -1858,6 +1858,8 @@ def fix(ctx: Context, detach: bool = False) -> int:
     try:
         code, conflicts = _apply_fix(ctx, name, found, worktree.links, rejected)
     except units_merge.NotPutBack as exc:
+        fields.update(answered=False, worktree_kept=tree)
+        charge("failed")
         unapproved = recheck.settle(applying)
         if unapproved:
             design_recheck.say(unapproved)

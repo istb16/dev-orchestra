@@ -312,6 +312,9 @@ class ApplyBackFilter(HandoffCase):
         self.assertEqual(stop.get("kind"), "partial-apply")
         self.assertIn("lib.py", repr(stop.get("detail")))
         self.assertEqual(self.worktree_dirs(), ["fix-r1"])
+        events = self.events("review_fixer")
+        self.assertEqual([(e["status"], e["answered"]) for e in events], [("failed", False)])
+        self.assertTrue(os.path.isdir(events[0]["worktree_kept"]))
         self.assertEqual(run_cli("test")[0], 10)
 
     def test_hand_edit_of_fix_md_is_one_artifact_edit(self):
