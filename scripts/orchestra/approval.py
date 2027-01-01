@@ -60,6 +60,9 @@ CAST_LEVEL = "A"
 #: The entry's digest of that cast (``stage_gate.cast_shown``), recorded under :data:`CAST_LEVEL` only.
 CAST_SHOWN = "cast_shown"
 
+#: Why an approval is stale when an answer changed since.
+DECISIONS_CHANGED = "decisions-changed"
+
 #: Why an approval is stale when the cast in force is not the one it was given with.
 CAST_CHANGED = "cast-changed"
 
@@ -334,7 +337,7 @@ def current(
     elif reviewed_since:
         name, stale_reason = "stale", "reviewed-since"
     elif decisions_changed:
-        name, stale_reason = "stale", "decisions-changed"
+        name, stale_reason = "stale", DECISIONS_CHANGED
     elif delegated(approved) and level != DELEGATING_LEVEL:
         name, stale_reason = "stale", "level-changed"
     elif cast_shown is not None and approved.get(CAST_SHOWN) != cast_shown:
