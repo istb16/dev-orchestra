@@ -394,7 +394,7 @@ class TestTheTaskLink(MetricsCase):
 
 
 class TestTheFigures(MetricsCase):
-    """The Epic's two target figures with real numbers: cost per issue, interventions per accepted task."""
+    """The Epic's two figures with real numbers: cost per issue, interventions per accepted task."""
 
     def merge_task(self, task: str, events: List[Dict[str, Any]], path: str, at: str) -> ws.Workspace:
         """A workflow of ``task`` whose accepted change (``path`` edited) is committed to main at ``at``."""
@@ -425,23 +425,11 @@ class TestTheFigures(MetricsCase):
         cost = report["cost_per_issue"]
         self.assertEqual(cost["merged_tasks"], 2)
         self.assertAlmostEqual(cost["mean_usd"], 4.5)
-        self.assertEqual((cost["within_target"], cost["floor"], cost["target_usd"]), (True, True, 6.45))
+        self.assertIs(cost["floor"], True)
         labels = {task["task"]: task["cost_label"] for task in report["tasks"]}
         self.assertEqual(labels, {"1": "complete", "2": "floor", "3": "complete"})
         text = "\n".join(metrics.render(report))
         self.assertIn("Cost per issue through merge: 2 merged tasks, mean $4.50, a floor", text)
-
-    def within_target(self, cost: float) -> Any:
-        self.merge_task("1", [run_event("architect", stamp(1), cost)], "app.py", stamp(2))
-        found = self.report()["cost_per_issue"]
-        self.assertAlmostEqual(found["mean_usd"], cost)
-        return found["within_target"]
-
-    def test_the_target_itself_is_within(self):
-        self.assertIs(self.within_target(6.45), True)
-
-    def test_a_mean_above_the_target_is_not_within(self):
-        self.assertIs(self.within_target(6.46), False)
 
     def test_interventions_per_accepted_task_and_by_kind(self):
         self.merge_task("1", [run_event("architect", stamp(1), 1.0)], "app.py", stamp(2))
