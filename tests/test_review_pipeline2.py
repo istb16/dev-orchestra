@@ -716,11 +716,9 @@ class TestWhatTheCodeSeatsAreRunWith(PipelineCase):
             arguments["max_findings"],
             opt_mod.findings_cap(loaded.review_settings()),
         )
-        self.assertFalse(arguments["over_budget"])
         self.assertEqual(arguments["budget_chars"], review.snapshot_chars(self.workspace()))
         self.assertEqual(arguments["inline_chars"], loaded.context_settings()["inline_chars"])
         self.assertEqual(arguments["surrounding"].mode, "none")
-        self.assertFalse(arguments["refusals"])
         for reviewer in arguments["reviewers"]:
             self.assertEqual(arguments["preamble_for"](reviewer), prompts.preamble("code_reviewer"))
         self.assertEqual(captured["in_flight"]["deadline_seconds"], 77)
@@ -763,7 +761,6 @@ class TestWhatTheDesignSeatsAreRunWith(DesignReviewCase):
             arguments["max_findings"],
             opt_mod.findings_cap(loaded.review_settings()),
         )
-        self.assertFalse(arguments["over_budget"])
         self.assertIsNone(arguments["surrounding"])
         request = ws.read_text(os.path.join(self.workspace().execution_dir, "request.md"))
         self.assertEqual(arguments["budget_chars"], len(PLAN) + len(request))

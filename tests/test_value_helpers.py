@@ -262,15 +262,6 @@ class TestConsolidationLines(unittest.TestCase):
         )
         self.assertEqual(review_coverage.coverage_headline(coverage, {}), expected)
 
-    def test_over_budget_line(self):
-        tail = " chars, over review.context.max_chars -- reviewed only because --force was given"
-        for snapshot in ({"budget_chars": 0}, {}):
-            with self.subTest(snapshot=snapshot):
-                line = review_consolidation._over_budget_line(snapshot)
-                self.assertEqual(line, "- Change: size unrecorded" + tail)
-        line = review_consolidation._over_budget_line({"budget_chars": 4001})
-        self.assertEqual(line, "- Change: 4,001" + tail)
-
     def test_surrounding_names(self):
         record = {"adopted": [candidate(1234)], "adopted_chars": 12345}
         expected = ["Shown (1 symbol(s), 12,345 chars):", "- app.py:1-40 add (function, 1,234 chars)"]
@@ -365,7 +356,7 @@ class TestSurroundingWords(unittest.TestCase):
 FULL_REPORT: Dict[str, Any] = {
     "generated_at": "2026-01-02T03:04:05Z",
     "iteration": 2,
-    "snapshot": {"sha256": "abcdef0123456789", "over_budget": True, "budget_chars": 4001},
+    "snapshot": {"sha256": "abcdef0123456789", "budget_chars": 4001},
     "coverage": {"round": "complete", "change": "complete"},
     "surrounding": {"shared": True, **context_record()},
     "reviewers": [
@@ -419,7 +410,6 @@ class TestTheConsolidatedReport(IsolatedCase):
             "- Reviewers of this snapshot: 1 ok / 2 total",
             "- Coverage: round complete, change complete",
             SHARED_LINE,
-            "- Change: 4,001 chars, over review.context.max_chars -- reviewed only because --force was given",
             "- Findings: 2 (1 duplicate report(s) merged)",
             "",
             "## Reviewers",
@@ -488,7 +478,7 @@ class TestTheConsolidatedReport(IsolatedCase):
         head = ["generated_at", "iteration", "lineage", "snapshot", "coverage"]
         tail = ["reviewers", "counts", "duplicate_candidates", "findings", "pre_existing"]
         self.assertEqual(list(data), [*head, "surrounding", *tail])
-        snapshot = ["sha256", "files", "over_budget", "budget_chars"]
+        snapshot = ["sha256", "files", "budget_chars"]
         self.assertEqual(list(data["snapshot"]), [*snapshot, "round_id"])
         coverage = ["round", "change", "unverified_since", "change_chars", "inline_chars"]
         self.assertEqual(list(data["coverage"]), coverage)

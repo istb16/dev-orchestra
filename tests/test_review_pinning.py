@@ -39,7 +39,6 @@ ENTRY_KEYS = [
     "change_chars",
     "inline_chars",
     "snapshot",
-    "over_budget",
     "budget_chars",
     "usage",
 ]
@@ -96,12 +95,6 @@ class TestFanoutEntries(IsolatedCase):
             entry = self.fan_out(surrounding=adoption)
         self.assert_entry(entry, "failed", "no provider")
         self.assertEqual((entry["delivery"], entry["snapshot"], entry["change_chars"]), ("", "", 0))
-        self.assertFalse(entry["invoked"])
-
-    def test_a_refused_reviewer(self):
-        entry = self.entry(result(), refusals={"r1": "reviewer r1: refused here"})
-        self.assert_entry(entry, "failed", "reviewer r1: refused here")
-        self.assertEqual((entry["delivery"], entry["snapshot"]), ("inline", self.stamp))
         self.assertFalse(entry["invoked"])
 
     def test_a_model_that_does_not_resolve(self):

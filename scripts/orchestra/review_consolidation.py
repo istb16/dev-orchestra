@@ -432,7 +432,7 @@ def consolidation_from(
     where a running round has to be waited for.
 
     ``runs`` is the reviewer table, which by design holds entries that did not
-    run this round -- see ``_merge_runs``. Coverage, ``snapshot.over_budget``
+    run this round -- see ``_merge_runs``. Coverage, ``snapshot.budget_chars``
     and the ``snapshot_`` reviewer counts are all derived from the subset
     stamped with this snapshot, so that one report describes one snapshot; see
     ``_coverage`` for what the two coverage values mean, why one round's answer
@@ -481,9 +481,8 @@ def consolidation_from(
         "sha256": meta.get("sha256"),
         "files": meta.get("files", []),
         # Read off this snapshot's reviewer entries rather than off the
-        # snapshot's own metadata: which limit was in force and whether
-        # --force was given are facts about the run. See ``BuiltPrompt``.
-        "over_budget": any(run.get("over_budget") for run in current),
+        # snapshot's own metadata: what the limit measured is a fact about
+        # the run. See ``BuiltPrompt``.
         "budget_chars": _budget_chars(current),
     }
     # Only from a snapshot that recorded them: a report without a scope is
@@ -872,8 +871,7 @@ def _budget_chars(current: Sequence[Dict[str, Any]]) -> Optional[int]:
 
     Not ``coverage.change_chars``, which is the body a reviewer was handed: on
     the design path the budget counted the plan and the request together and
-    the body handed over was the plan alone. A report that printed the second
-    number beside "over review.context.max_chars" would contradict itself.
+    the body handed over was the plan alone.
     ``None`` when no run recorded one -- the same answer coverage gives.
     """
     for run in current:
@@ -930,22 +928,6 @@ def _counts(
             1 for run in entries if run.get("status") not in ("ok", "partial")
         )
     return counts
-
-
-def _over_budget_line(snapshot: Dict[str, Any]) -> str:
-    """That this round only ran because a human said so.
-
-    It says who, because that is the part a reader of the report cannot see
-    anywhere else: the orchestrator is told not to reach for ``--force``, so a
-    round carrying this mark was a person's decision and the report has to
-    name it as one. The size is the one the budget measured, recorded beside
-    the flag it decided -- not ``coverage.change_chars``, which answers the
-    other question this line is not about. See ``_budget_chars``.
-    """
-    chars = snapshot.get("budget_chars")
-    return "- Change: %s chars, over review.context.max_chars -- reviewed only because --force was given" % (
-        ws.fmt_size(chars)
-    )
 
 
 def _reviewer_lines(counts: Dict[str, Any]) -> List[str]:
@@ -1039,12 +1021,6 @@ def _summary_lines(data: Dict[str, Any]) -> List[str]:
     surrounding = data.get("surrounding")
     if isinstance(surrounding, dict):
         lines.append(_surrounding_line(surrounding))
-    # Only when it happened. A line on every report saying a round was *not*
-    # over budget would bury the one round that was, and every report written
-    # before this existed would be claiming something nobody measured.
-    snapshot = data.get("snapshot") or {}
-    if snapshot.get("over_budget"):
-        lines.append(_over_budget_line(snapshot))
     lines.append(
         "- Findings: %s (%s duplicate report(s) merged)"
         % (counts.get("findings_total"), counts.get("duplicates_merged"))

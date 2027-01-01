@@ -688,25 +688,6 @@ class TestFanOut(IsolatedCase):
         self.assertEqual([run.status for run in runs], ["ok", "failed"])
         self.assertIn("a bare value", runs[1].error)
 
-    def test_a_refused_reviewer_is_not_run(self):
-        started = []
-        from orchestra.providers.mock import MockProvider
-
-        original = MockProvider._launch
-
-        def record(provider, prompt, *args, **kwargs):
-            started.append(prompt)
-            return original(provider, prompt, *args, **kwargs)
-
-        setattr(MockProvider, "_launch", record)
-        self.addCleanup(setattr, MockProvider, "_launch", original)
-        options = review_mod.FanoutOptions(refusals={"r2": "reviewer r2: refused here"})
-        runs = review_mod.run_reviews([reviewer("r1"), reviewer("r2")], self.workspace, options)
-        self.assertEqual([run.status for run in runs], ["ok", "failed"])
-        self.assertEqual(runs[1].error, "reviewer r2: refused here")
-        self.assertFalse(runs[1].invoked)
-        self.assertEqual(len(started), 1)
-
     def test_a_claude_that_cannot_enforce_fails_its_reviewer(self):
         from helpers import CLAUDE_HELP_OLD
 

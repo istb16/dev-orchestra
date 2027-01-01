@@ -640,7 +640,6 @@
   "test_review_pre_existing.TestSeverityForms": 0.0,
   "test_review_pre_existing.TestSplit": 0.01,
   "test_review_pre_existing.TestTemplate": 0.0,
-  "test_review_progress.TestFanOutSinks": 2.5,
   "test_review_range.Chunks": 24.37,
   "test_review_range.Cleanup": 29.55,
   "test_review_range.Inert": 8.7,

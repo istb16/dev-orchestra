@@ -31,6 +31,7 @@ from helpers import (
     make_dir_link,
     present,
     remove_link,
+    sink_lines,
     usage_dict,
 )
 
@@ -916,25 +917,25 @@ class TestActivityWiring(IsolatedCase):
     def test_claude_through_run(self):
         lines = self.fixture_lines("claude", "partial-messages-tool.jsonl", "/sandbox/probe138")
         recorder = _Recorder(self, lines)
-        seen = []
-        sink = activity.Sink(echo=seen.append)
+        path = os.path.join(self.tmp, "run.activity")
+        sink = activity.Sink(path)
         with activity.recording(sink):
             result = self.run_claude()
         self.assertTrue(result.ok, result.stderr)
         self.assertEqual(recorder.on_line_passed, [True])
-        self.assertEqual(seen, ["Read probe.py", "ExitPlanMode"])
+        self.assertEqual(sink_lines(path), ["Read probe.py", "ExitPlanMode"])
         self.assertIsNotNone(sink.context_tokens)
 
     def test_codex_through_run(self):
         lines = self.fixture_lines("codex", "exec-json-file-change.jsonl", "/sandbox/probe214")
         recorder = _Recorder(self, lines)
-        seen = []
+        path = os.path.join(self.tmp, "run.activity")
         spec = {"family": "recommended-coding"}
-        sink = activity.Sink(echo=seen.append)
+        sink = activity.Sink(path)
         with activity.recording(sink):
             self.codex().run("prompt", base.MODE_PLAN, self.project, model_spec=spec)
         self.assertEqual(recorder.on_line_passed, [True])
-        self.assertEqual(seen, ["Bash: Set-Content", "Edit notes/hello.txt"])
+        self.assertEqual(sink_lines(path), ["Bash: Set-Content", "Edit notes/hello.txt"])
         # Codex reports usage only when its turn ends.
         self.assertIsNone(sink.context_tokens)
 
@@ -949,14 +950,14 @@ class TestActivityWiring(IsolatedCase):
             raise RuntimeError("adapter bug")
 
         setattr(provider, "activity_of", broken)
-        seen = []
-        sink = activity.Sink(echo=seen.append)
+        path = os.path.join(self.tmp, "run.activity")
+        sink = activity.Sink(path)
         with activity.recording(sink):
             result = provider.run("prompt", base.MODE_REVIEW, self.project, model_spec={"family": "opus"})
         self.assertTrue(result.ok, result.stderr)
         self.assertEqual(recorder.on_line_passed, [True])
         self.assertEqual(len(calls), len(lines))
-        self.assertEqual(seen, [])
+        self.assertEqual(sink_lines(path), [])
         self.assertEqual(sink.n, 0)
         # The same run without a sink gives the same answer.
         _Recorder(self, lines)
