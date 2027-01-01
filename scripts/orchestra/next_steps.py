@@ -4,12 +4,12 @@ Why its own module. ``next.json`` says which commands the pipeline expects
 next (``allowed[]``), and ``interventions.conclude`` counts a mutating
 command that matches none of them as an ``off-path-command``. The proposal
 and the matching are pure functions of what they are given -- the
-``status.report`` view and the command that just ran -- so the table can be
+``proposal_view`` and the command that just ran -- so the table can be
 tested row by row with no workflow on disk, and so ``status`` (which shows
 ``next``) and ``conclude`` (which writes it) can never disagree.
 
-``view`` is ``status.report``'s dict, read for these keys (a missing one
-reads as empty):
+``view`` is what ``proposal_view.proposal_view`` built, read for these keys
+(a missing one reads as empty):
 
 * ``questions.open``: the ids of the open questions;
 * ``design_review.final_pass``, ``.unsettled``, ``.accepted`` (the accepted
@@ -21,8 +21,7 @@ reads as empty):
   (``stage_gate.delegation_open``), and ``.failed``: after its exit 5, the
   ``{name, why}`` of each condition that sent the plan to the human, which
   the ``design approve`` entry carries;
-* ``whole_change_owed``: ``stage_gate.whole_change_owed``, which the caller
-  adds;
+* ``whole_change_owed``: ``stage_gate.whole_change_owed``;
 * ``written``: whether the plan's code is in the working tree already
   (``stage_gate.written``), for the proposal after ``design approve``;
 * ``fix_due``: whether, with that code written, the triaged round still has a
@@ -47,6 +46,7 @@ reads as empty):
   Absent when not;
 * ``round_done``: whether ``review`` would be refused because the tree had its round
   (``stage_gate.round_done``): the steps after that round stand in its place. Absent when not;
+* ``range``: on a range or sweep workflow, alone: what is left to do there;
 * ``project_task``: whether the workflow is the own one of a Project's task
   (``project_store.own_task``), which ``task accept`` ends instead of ``accept``.
 

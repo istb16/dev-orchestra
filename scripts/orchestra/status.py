@@ -29,7 +29,6 @@ from . import (
     interventions,
     next_steps,
     pipeline,
-    project_store,
     records,
     stage_gate,
     stop_kinds,
@@ -64,7 +63,7 @@ SHOWN_STAGES = (
 # --------------------------------------------------------------------------- status
 
 
-def _cast_section(ctx: Context) -> Tuple[Optional[Dict[str, Any]], str]:
+def cast_section(ctx: Context) -> Tuple[Optional[Dict[str, Any]], str]:
     """The cast, or None and why it does not load."""
     if ctx.store is None:
         return None, "the 2.0 home cannot be opened"
@@ -110,15 +109,9 @@ def report(ctx: Context) -> Dict[str, Any]:
     """What ``status`` shows, as one dict (``--json`` prints it as it is)."""
     workspace, loaded = ctx.workspace, ctx.loaded
     state = workspace.read_state()
-    cast, cast_problem = _cast_section(ctx)
+    cast, cast_problem = cast_section(ctx)
     design = stage_gate.design_view(workspace, state, level=loaded.gate_level(), cast=cast)
-    final = stage_gate.design_final_pass(workspace, loaded, state, design)
-    findings = [f for f in design.data.get("findings") or [] if isinstance(f, dict)]
-    unsettled = [
-        str(f.get("id")) for f in findings if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
-    ]
     code = stage_gate.code_report(workspace)
-    code_findings = [f for f in code.get("findings") or [] if isinstance(f, dict)]
     accepted = state.get(acceptance_mod.STAGE)
     info = questions_mod.current_for(loaded, workspace)
     stop = home_state.read_stop(ctx.store) if ctx.store is not None else None
@@ -140,49 +133,10 @@ def report(ctx: Context) -> Dict[str, Any]:
             loaded, cast_mod.kind_of(cast) if cast is not None else pipeline.TASK
         ),
         "done": _done(state),
-        "questions": {
-            "state": info["state"],
-            "open": info["open"],
-            "architect_rounds": info["architect_rounds"],
-            "max_rounds": info["max_rounds"],
-        },
-        "design_review": {
-            "iteration": int(design.data.get("iteration", 0) or 0),
-            "max_iterations": loaded.design_max_iterations(),
-            "final_pass": final.get("state"),
-            "unsettled": unsettled,
-            "reviewed_current_plan": design.of_current_plan,
-            # Whether this plan needs a design review, and why; None with no cast to say it.
-            "skip": stage_gate.design_review_skip(workspace, state, cast)._asdict()
-            if cast is not None
-            else None,
-        },
-        "approval": {
-            "state": design.approval.get("state"),
-            "plan_sha256": design.digest or None,
-            "overrides_instruction": [marker.to_dict() for marker in _markers(ctx)],
-            # Under ``gates.level: A`` alone, where the yes to the plan covers the cast too.
-            **(
-                {"covers_cast": True, "stale_reason": design.approval.get("stale_reason")}
-                if loaded.gate_level() == approval_mod.CAST_LEVEL
-                else {}
-            ),
-        },
-        # The code half, as ``review``, ``fix`` and ``accept`` read it: the same
-        # final pass ``accept`` is refused or allowed by.
-        "code_review": {
-            "iteration": int(code.get("iteration", 0) or 0),
-            "max_iterations": loaded.code_max_iterations(),
-            "final_pass": stage_gate.code_final_pass(workspace, loaded, state, code).get("state")
-            if code.get("snapshot")
-            else None,
-            "unsettled": [
-                str(f.get("id"))
-                for f in code_findings
-                if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
-            ],
-            "accepted": [str(f.get("id")) for f in stage_gate.accepted_findings(code)],
-        },
+        "questions": {key: info[key] for key in ("state", "open", "architect_rounds", "max_rounds")},
+        "design_review": _design_section(ctx, state, cast, design),
+        "approval": _approval_section(ctx, design),
+        "code_review": _code_section(ctx, state, code),
         # What the last fix changed outside its allowed set and was not applied.
         "fix": {"scope_exceeded": handoffs.scope_exceeded(state)},
         # The last fix check, the stop it set for this workflow, and the last round's callers scope.
@@ -197,6 +151,49 @@ def report(ctx: Context) -> Dict[str, Any]:
         "kept_fix_worktrees": kept_fix_worktrees(state),
         "next": next_section(workspace),
         "records": records_section(workspace),
+    }
+
+
+def _design_section(
+    ctx: Context, state: Dict[str, Any], cast: Optional[Dict[str, Any]], design: Any
+) -> Dict[str, Any]:
+    """The design rounds; ``design`` is ``stage_gate.design_view``'s."""
+    workspace, loaded = ctx.workspace, ctx.loaded
+    skip = stage_gate.design_review_skip(workspace, state, cast) if cast is not None else None
+    return {
+        "iteration": int(design.data.get("iteration", 0) or 0),
+        "max_iterations": loaded.design_max_iterations(),
+        "final_pass": stage_gate.design_final_pass(workspace, loaded, state, design).get("state"),
+        "unsettled": stage_gate.unsettled(design.data),
+        "reviewed_current_plan": design.of_current_plan,
+        # Whether this plan needs a design review, and why; None with no cast to say it.
+        "skip": skip._asdict() if skip is not None else None,
+    }
+
+
+def _approval_section(ctx: Context, design: Any) -> Dict[str, Any]:
+    section: Dict[str, Any] = {
+        "state": design.approval.get("state"),
+        "plan_sha256": design.digest or None,
+        "overrides_instruction": [marker.to_dict() for marker in _markers(ctx)],
+    }
+    # Under ``gates.level: A`` alone, where the yes to the plan covers the cast too.
+    if ctx.loaded.gate_level() == approval_mod.CAST_LEVEL:
+        section.update(covers_cast=True, stale_reason=design.approval.get("stale_reason"))
+    return section
+
+
+def _code_section(ctx: Context, state: Dict[str, Any], code: Dict[str, Any]) -> Dict[str, Any]:
+    """The code rounds, as ``review``, ``fix`` and ``accept`` read them: the same final pass ``accept`` is
+    refused or allowed by."""
+    workspace, loaded = ctx.workspace, ctx.loaded
+    final = stage_gate.code_final_pass(workspace, loaded, state, code) if code.get("snapshot") else {}
+    return {
+        "iteration": int(code.get("iteration", 0) or 0),
+        "max_iterations": loaded.code_max_iterations(),
+        "final_pass": final.get("state"),
+        "unsettled": stage_gate.unsettled(code),
+        "accepted": [str(f.get("id")) for f in stage_gate.accepted_findings(code)],
     }
 
 
@@ -233,7 +230,7 @@ def scope_section(workspace: ws.Workspace, state: Dict[str, Any]) -> Optional[Di
 def _markers(ctx: Context) -> List[instructions.Marker]:
     """The plan's ``Overrides-instruction:`` markers, matched against the instructions ``start`` froze."""
     workspace = ctx.workspace
-    plan_text = ws.read_text(workspace.plan_path) if os.path.isfile(workspace.plan_path) else ""
+    plan_text = ws.read_text(workspace.plan_path)
     if "Overrides-instruction:" not in plan_text:
         return []
     store = ctx.store
@@ -245,9 +242,8 @@ def coverage_of(data: Any) -> Optional[Dict[str, Any]]:
     """The ``coverage`` of a consolidated report.
 
     No report at all is the only real "none": nothing has been reviewed. A
-    report with no ``coverage`` block is a round from before coverage was
-    recorded, and calling it ``round none, change none`` would claim it had
-    been measured and found empty: it is None, and said as such.
+    report without the block is a damaged file, and ``round none, change
+    none`` would claim it had been measured and found empty: it is None.
     """
     if not isinstance(data, dict) or not data:
         return {
@@ -263,7 +259,7 @@ def coverage_of(data: Any) -> Optional[Dict[str, Any]]:
 
 def _coverage_line(label: str, coverage: Optional[Dict[str, Any]]) -> str:
     if coverage is None:
-        return "%s coverage: not recorded -- this report predates it" % label
+        return "%s coverage: unreadable" % label
     return "%s coverage: round %s, change %s" % (
         label,
         _coverage_value(coverage.get("round")),
@@ -288,7 +284,7 @@ def _coverage_value(value: Any) -> str:
 def next_section(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
     """What ``next.json`` says the pipeline expects now: ``{issued_by, allowed}``, or None before any.
 
-    The conductor follows it (the skill's rule k): a mutating command that
+    The conductor follows it: a mutating command that
     matches no ``allowed`` entry is counted as an ``off-path-command``.
     """
     found = ws.read_json(workspace.next_path, None)
@@ -358,176 +354,6 @@ def records_section(workspace: ws.Workspace) -> Dict[str, Any]:
     return section
 
 
-def interrupted(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
-    """The command a scope stop interrupted, ``{command, args}``: what ``stop clear`` proposes again.
-
-    Read from ``next.json`` while it still carries the stop's exit 10 (the
-    stopped command's, or its stage worker's); None when it does not.
-    """
-    found = ws.read_json(workspace.next_path, None)
-    issued = found.get("issued_by") if isinstance(found, dict) else None
-    if not isinstance(issued, dict) or issued.get("exit") != stage_gate.EXIT_SCOPE_STOP:
-        return None
-    args = issued.get("args")
-    return {"command": issued.get("command"), "args": dict(args) if isinstance(args, dict) else {}}
-
-
-def _fix_stop_cleared(state: Dict[str, Any]) -> bool:
-    """Whether the last ``stop clear`` lifted a fix stop, whatever its record held."""
-    for event in reversed(state.get("events") or []):
-        if isinstance(event, dict) and event.get("stage") == "stop_clear":
-            return stop_kinds.read_fix_stop(event) is not None
-    return False
-
-
-#: The exits whose proposal reads the workflow's state (``next_steps.propose``).
-_VIEW_EXITS = (0, 3, approval_mod.EXIT_APPROVAL_REQUIRED, 6)
-
-
-def _range_view(workspace: ws.Workspace) -> Optional[Dict[str, Any]]:
-    """What is left to do on a range or sweep workflow; None on a task's.
-
-    ``unsettled`` are finding ids, ``fixable`` and ``deferrable`` the keys
-    ``release fix-check`` and ``release defer`` take, for the critical and
-    high findings of a sweep they can reach, and ``since`` the tag they need
-    for it (``sweep_file.addressed``). A cast that seats no fix checker, the
-    cross-change round's, has nothing fixable.
-    """
-    cast = ws.read_json(cast_mod.cast_path(workspace), {})
-    if not isinstance(cast, dict) or cast_mod.kind_of(cast) == pipeline.TASK:
-        return None
-    findings = [f for f in stage_gate.code_report(workspace).get("findings") or [] if isinstance(f, dict)]
-    reached = sweep_file.addressed(workspace.container, workspace.workflow)
-
-    def keys(*triages: str) -> List[str]:
-        if reached is None:
-            return []
-        return [
-            sweep_file.finding_key(reached[0], f.get("id"))
-            for f in findings
-            if f.get("triage") in triages and f.get("severity") in sweep_file.BLOCKING
-        ]
-
-    return {
-        "unsettled": [
-            str(f.get("id")) for f in findings if f.get("triage", "needs-triage") in stage_gate.UNSETTLED
-        ],
-        "fixable": keys("accepted") if fix_check.STAGE in cast_mod.stages_of(cast) else [],
-        "deferrable": keys(*sweep_file.DEFERRABLE),
-        next_steps.SINCE: reached[1] if reached else "",
-    }
-
-
-def _skip_view(ctx: Context) -> Dict[str, Any]:
-    """``design_review.skip`` alone, for an exit whose row reads nothing else; {} where no
-    ``review.design.enabled: false`` is recorded."""
-    cast = _cast_section(ctx)[0]
-    if cast is None or casting.recorded_skip(cast) is None:
-        return {}
-    skip = stage_gate.design_review_skip(ctx.workspace, ctx.workspace.read_state(), cast)
-    return {"design_review": {"skip": skip._asdict()}}
-
-
-def _round_done(ctx: Context, command: str, code: Optional[int]) -> bool:
-    """Whether the step after ``command`` may be a ``review`` that ``stage_gate.round_done`` refuses."""
-    if command == "stop clear":
-        stopped = interrupted(ctx.workspace)
-        asks = isinstance(stopped, dict) and stopped.get("command") == "review"
-    else:
-        asks = (command, code) in (("test", 0), ("review", EXIT_REFUSED))
-    cast = _cast_section(ctx)[0] if asks else None
-    return cast is not None and bool(stage_gate.round_done(ctx.workspace, ctx.loaded, cast))
-
-
-def proposal_view(ctx: Context, command: str, code: Optional[int]) -> Dict[str, Any]:
-    """The view ``next_steps.propose`` reads after ``command`` exited ``code``, built before ``conclude``.
-
-    :func:`report`, plus what only the proposal reads (so ``status --json``
-    keeps its keys): ``design_review.accepted`` (the accepted findings of a
-    round over the current plan, which a revision still owes),
-    ``whole_change_owed`` (``stage_gate.whole_change_owed``), ``delegation``
-    (``stage_gate.delegation_open``; after ``design delegate``'s exit 5, the
-    conditions that failed, alone), ``project_task`` (``project_store.own_task``), ``written``
-    (``stage_gate.written``, after ``design approve`` only), ``interrupted`` and, under
-    ``gates.level: A`` alone, ``fix_due`` (``stage_gate.fix_due``) and ``triage_due``
-    (``stage_gate.triage_due``), both beside a true ``written``, and
-    ``triage_unconfirmed`` (``stage_gate.triage_unconfirmed``; after ``fix``'s exit 5, whether that is why).
-    ``plan_fixed`` is there, and true, only with ``review.design.enabled: false`` recorded and code
-    written: ``design`` refuses to revise the plan then.
-    ``round_done`` is there, and true, where a ``review`` would be proposed and refused
-    (``stage_gate.round_done``): after ``test``, after a ``review`` the gate refused, and after the
-    ``stop clear`` of one.
-    ``stop clear`` of any other command reads only ``interrupted`` and what it just cleared, so it
-    asks git nothing; an exit whose row reads no state gets an empty view. After ``design
-    approve``'s exit 2 or 5, and after a ``cast set``, it is ``design_review.skip`` alone
-    (:func:`_skip_view`); after ``implement``'s exit 5, ``review_owed``: whether the plan needs a
-    design review it never had before the human is asked again.
-    """
-    done = _round_done(ctx, command, code)
-    if command == "stop clear" and not done:
-        return {
-            "interrupted": interrupted(ctx.workspace),
-            "fix_stop_cleared": _fix_stop_cleared(ctx.workspace.read_state()),
-            "fix_check_owed": fix_check.pending(ctx.workspace) is not None,
-        }
-    refused = command == "design approve" and code in (EXIT_REFUSED, approval_mod.EXIT_APPROVAL_REQUIRED)
-    if refused or command == "cast set":
-        return _skip_view(ctx)
-    if code not in _VIEW_EXITS and not done:
-        return {}
-    ranged = _range_view(ctx.workspace)
-    if ranged is not None:
-        return {"range": ranged}
-    state = ctx.workspace.read_state()
-    if code == approval_mod.EXIT_APPROVAL_REQUIRED:
-        if command == "fix":
-            cast = _cast_section(ctx)[0]
-            unconfirmed = stage_gate.confirmation_refused(ctx.workspace, ctx.loaded, state, cast)
-            return {"triage_unconfirmed": True} if unconfirmed else {}
-        if command == "implement":
-            cast = _cast_section(ctx)[0]
-            skip = stage_gate.approval_skip(ctx.workspace, state, cast) if cast is not None else None
-            return {"review_owed": True} if skip is not None and skip.state == stage_gate.OWED else {}
-        if command != "design delegate":
-            return {}
-        digest = approval_mod.read_plan(ctx.workspace)[1]
-        failed = approval_mod.failed_conditions(state, digest)
-        return {"delegation": {"offer": False, "failed": failed}, **_skip_view(ctx)}
-    view = report(ctx)
-    design = stage_gate.design_view(ctx.workspace, state, level=ctx.loaded.gate_level())
-    accepted: List[str] = []
-    if design.of_current_plan:
-        accepted = [
-            str(f.get("id"))
-            for f in design.data.get("findings") or []
-            if isinstance(f, dict) and f.get("triage") == "accepted"
-        ]
-    view["design_review"] = dict(view["design_review"], accepted=accepted)
-    cast = _cast_section(ctx)[0]
-    if cast is not None and casting.recorded_skip(cast) is not None and stage_gate.implement_recorded(state):
-        view["plan_fixed"] = True
-    view["whole_change_owed"] = (
-        bool(stage_gate.code_report(ctx.workspace).get("snapshot"))
-        and command in ("review", "triage")
-        and stage_gate.whole_change_owed(ctx.workspace, ctx.loaded)
-    )
-    needed = (view["design_review"]["skip"] or {}).get("state", stage_gate.OWED)
-    view["delegation"] = {"offer": stage_gate.delegation_open(ctx.loaded, state, design.digest, needed)}
-    view["written"] = command == "design approve" and stage_gate.written(ctx.workspace, state)
-    if view["written"] and stage_gate.fix_due(ctx.workspace, ctx.loaded, state):
-        view["fix_due"] = True
-    due = stage_gate.triage_due(ctx.workspace, ctx.loaded, state) if view["written"] else []
-    if due:
-        view["triage_due"] = due
-    view["interrupted"] = interrupted(ctx.workspace)
-    if stage_gate.triage_unconfirmed(ctx.workspace, ctx.loaded, state):
-        view["triage_unconfirmed"] = True
-    view["project_task"] = project_store.own_task(ctx.workspace, ctx.store) is not None
-    if done:
-        view["round_done"] = True
-    return view
-
-
 def status(ctx: Context) -> int:
     """``status``: exit 2 when there is no workflow here to report on, else 0."""
     workspace = ctx.workspace
@@ -583,12 +409,7 @@ def render(data: Dict[str, Any]) -> List[str]:
     if skip is not None and skip.line:
         lines.append(plain(skip.line))
     if skip is None or skip.state == stage_gate.OWED:
-        line = "design review: round %d of %d" % (d["iteration"], d["max_iterations"])
-        if d["final_pass"] and d["final_pass"] != "none":
-            line += ", final pass: %s" % d["final_pass"]
-        if d["unsettled"]:
-            line += "; to triage: %s" % ", ".join(d["unsettled"])
-        lines.append(line)
+        lines.append(_round_line("design review", d))
     lines.append(_coverage_line("design review", data["coverage"]["design"]))
     a = data["approval"]
     line = "plan approval: %s" % a["state"]
@@ -612,22 +433,11 @@ def render(data: Dict[str, Any]) -> List[str]:
     lines.extend("  %s" % line for line in delegated_history.lines_of(data.get("delegated_approvals") or []))
     c = data["code_review"]
     if c["iteration"]:
-        line = "code review: round %d of %d" % (c["iteration"], c["max_iterations"])
-        if c["final_pass"] and c["final_pass"] != "none":
-            line += ", final pass: %s" % c["final_pass"]
-        if c["unsettled"]:
-            line += "; to triage: %s" % ", ".join(c["unsettled"])
-        if c["accepted"]:
-            line += "; accepted: %s" % ", ".join(c["accepted"])
-        lines.append(line)
+        lines.append(_round_line("code review", c))
     lines.append(_coverage_line("code review", data["coverage"]["code"]))
     exceeded = (data.get("fix") or {}).get("scope_exceeded")
     if isinstance(exceeded, dict):
-        paths = [plain(str(path)) for path in exceeded.get("paths") or []]
-        lines.append(
-            "last fix: %d file(s) outside its allowed set, not applied: %s (see %s)"
-            % (len(paths), ", ".join(paths), plain(str(exceeded.get("file"))))
-        )
+        lines.append(handoffs.exceeded_line(exceeded, "last fix:"))
     lines.extend(_fix_check_lines(data))
     if data["acceptance"] is not None:
         lines.append("accepted tree: %s" % str(data["acceptance"]["tree"] or "")[:12])
@@ -647,6 +457,18 @@ def render(data: Dict[str, Any]) -> List[str]:
     lines.extend(_next_lines(data.get("next")))
     lines.extend(_records_lines(data.get("records")))
     return lines
+
+
+def _round_line(label: str, section: Dict[str, Any]) -> str:
+    """Where the rounds of ``report``'s ``section`` stand, on one line."""
+    line = "%s: round %d of %d" % (label, section["iteration"], section["max_iterations"])
+    if section["final_pass"]:
+        line += ", final pass: %s" % section["final_pass"]
+    if section["unsettled"]:
+        line += "; to triage: %s" % ", ".join(section["unsettled"])
+    if section.get("accepted"):
+        line += "; accepted: %s" % ", ".join(section["accepted"])
+    return line
 
 
 def _fix_check_lines(data: Dict[str, Any]) -> List[str]:

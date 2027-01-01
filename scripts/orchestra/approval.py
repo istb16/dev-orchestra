@@ -149,7 +149,14 @@ def note_problem(note: Any) -> str:
         return "a note in the human's own words is required (--note)"
     if "\n" in note or "\r" in note:
         return "the note must be one line"
+    if not encodable(note):
+        return "the note is not valid UTF-8 on the command line"
     return ""
+
+
+def encodable(text: str) -> bool:
+    """Whether ``text`` can be written down: an argument that is not UTF-8 arrives with lone surrogates."""
+    return not any("\ud800" <= char <= "\udfff" for char in text)
 
 
 def plan_digest(plan_text: str) -> str:
@@ -309,9 +316,7 @@ def current(
         reviewed_since = approved.get("design_round") != round_id
         if digest:
             matches = approved.get("sha256") == digest
-        # Only an entry that recorded the answers can find them changed: one
-        # from before the design questions has no key and never goes stale by it.
-        if asking and "decisions_sha256" in approved:
+        if asking:
             decisions_changed = approved.get("decisions_sha256") != questions_mod.decisions_digest(state)
 
     stale_reason = None
@@ -320,9 +325,7 @@ def current(
     elif not digest:
         name = "no-plan"
     elif approved is None:
-        # Informational only: the gate refuses this state like `pending`. It
-        # keeps a workflow finished before the gate existed from being told to
-        # ask at every later stage.
+        # Informational only: the gate refuses this state like `pending`.
         name = "implemented-unapproved" if implemented_since_plan(workspace, events) else "pending"
     elif review_owed:
         name, stale_reason = "stale", REVIEW_OWED
@@ -383,7 +386,7 @@ def record(
     record, which the later stages refuse and a second ``design approve``
     repairs -- never a record no pin vouches for.
 
-    The 6.0 fields: ``confirmed_by`` (:data:`CONFIRMED_BY`), ``note``
+    The entry holds ``confirmed_by`` (:data:`CONFIRMED_BY`), ``note``
     verbatim, ``session_id`` (the host session, "" outside one),
     ``gate_basis`` (:data:`GATE_BASIS`), ``last_revision_reviewed``:
     False for the one revision after the last permitted design round, or a

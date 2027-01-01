@@ -39,9 +39,6 @@ def test_events(workspace: ws.Workspace) -> List[Dict[str, Any]]:
     ]
 
 
-_test_events = test_events
-
-
 def same_tree(workspace: ws.Workspace, reviewed: str, tested: str) -> bool:
     """Whether the tests ran on ``reviewed``, give or take the orchestrator's own files.
 
@@ -84,42 +81,17 @@ def split_artifacts(workspace: ws.Workspace, paths: Sequence[str]) -> Tuple[List
     return files, orchestrator
 
 
-def _last_on(
-    workspace: ws.Workspace, events: List[Dict[str, Any]], tree: str, since: str
-) -> Optional[Dict[str, Any]]:
-    """The newest test event recorded on ``tree``, or None.
+def tested_status(workspace: ws.Workspace, tree: str) -> str:
+    """The status of the newest test result that says its tree, when that is ``tree``; "" otherwise.
 
-    Only results recorded at or after ``since`` (the snapshot's time) and the
-    single newest one before it are looked at -- without ``since``, only that
-    newest one -- newest first, and the first on the tree, exactly or by
-    :func:`same_tree`, decides. Nothing older is returned, even an exact
-    match: a newer result on the tree may sit just outside the window, and an
-    older one must not stand in for it. Status polls this while the tests run,
-    so git is never asked about the whole history.
-    """
-    before_seen = False
-    for event in reversed(events):
-        recorded = str(event.get("tree") or "")
-        if not recorded:
-            continue
-        if not since or str(event.get("at") or "") < since:
-            if before_seen:
-                break
-            before_seen = True
-        if recorded == tree or same_tree(workspace, tree, recorded):
-            return event
-    return None
-
-
-def tested_status(workspace: ws.Workspace, tree: str, since: str = "") -> str:
-    """The last test result recorded on ``tree``, or "" when there is none.
-
-    What the gate of a round started before the tests reads, instead of the
-    last result of all: that one was recorded on an earlier tree, and a failure
-    there says nothing about this one. ``since`` is when the snapshot was
-    taken; see :func:`_last_on`.
+    The same tree exactly or by :func:`same_tree`. Nothing older is looked at, even an exact match: an
+    older result must not stand in for the newest one, and git is asked about one tree at most.
     """
     if not tree:
         return ""
-    last = _last_on(workspace, _test_events(workspace), tree, since)
-    return str(last.get("status") or "") if last else ""
+    for event in reversed(test_events(workspace)):
+        recorded = str(event.get("tree") or "")
+        if recorded:
+            on_tree = recorded == tree or same_tree(workspace, tree, recorded)
+            return str(event.get("status") or "") if on_tree else ""
+    return ""

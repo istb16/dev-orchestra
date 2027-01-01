@@ -25,8 +25,8 @@ def report(scope: str, *findings: Dict[str, Any], **snapshot: Any) -> Dict[str, 
     return {"iteration": 1, "snapshot": dict(snapshot, sha256="abc", scope=scope), "findings": list(findings)}
 
 
-def decide(data: Dict[str, Any], iteration: int, max_iterations: int = 2, enabled: bool = True, **meta: Any):
-    return review_loop.decide(enabled, data, meta, BLOCKING, iteration, max_iterations)
+def decide(data: Dict[str, Any], iteration: int, max_iterations: int = 2, enabled: bool = True):
+    return review_loop.decide(enabled, data, BLOCKING, iteration, max_iterations)
 
 
 class TestAboveLowSeverities(unittest.TestCase):
@@ -56,12 +56,8 @@ class TestOffParity(unittest.TestCase):
             with self.subTest(data=data, iteration=iteration, max_iterations=max_iterations):
                 blocking = review_consolidation.unresolved_blocking(data, BLOCKING)
                 decision = decide(data, iteration, max_iterations, enabled=False)
-                self.assertEqual(decision.recommended, bool(blocking) and iteration < max_iterations)
-                self.assertEqual(decision.exhausted, iteration >= max_iterations)
-                # The final pass's inputs: today it read blocking, iteration and max.
                 self.assertEqual(decision.wanted, blocking)
                 self.assertEqual(decision.budget_left, iteration < max_iterations)
-                self.assertIsNone(decision.next_review)
                 self.assertFalse(decision.recheck_next)
                 self.assertFalse(decision.finish)
 
@@ -79,17 +75,16 @@ class TestFixCleanGoesWhole(unittest.TestCase):
             for iteration in (1, 2):
                 with self.subTest(data=data, iteration=iteration):
                     decision = decide(data, iteration)
-                    self.assertTrue(decision.recommended)
-                    self.assertEqual(decision.next_review, "whole")
                     self.assertTrue(decision.recheck_next)
-                    self.assertFalse(decision.exhausted)
                     self.assertFalse(decision.finish)
+
+    def test_a_report_without_a_scope_is_fix_only(self):
+        data = {"iteration": 1, "snapshot": {"sha256": "abc"}, "findings": []}
+        self.assertTrue(decide(data, 1).recheck_next)
 
     def test_not_past_the_spare_round(self):
         decision = decide(report("fix"), 3)
-        self.assertFalse(decision.recommended)
         self.assertFalse(decision.recheck_next)
-        self.assertTrue(decision.exhausted)
 
 
 class TestWholeCleanFinishes(unittest.TestCase):
@@ -103,12 +98,8 @@ class TestWholeCleanFinishes(unittest.TestCase):
                 with self.subTest(data=data, iteration=iteration):
                     decision = decide(data, iteration)
                     self.assertTrue(decision.finish)
-                    self.assertFalse(decision.recommended)
-                    self.assertIsNone(decision.next_review)
                     self.assertFalse(decision.recheck_next)
                     self.assertEqual(decision.wanted, [])
-                    # A finished review is not one that ran out of rounds.
-                    self.assertFalse(decision.exhausted)
 
 
 class TestAboveLowLoops(unittest.TestCase):
@@ -116,59 +107,24 @@ class TestAboveLowLoops(unittest.TestCase):
         for scope in ("fix", "whole"):
             with self.subTest(scope=scope):
                 decision = decide(report(scope, finding("medium")), 1)
-                self.assertTrue(decision.recommended)
-                self.assertEqual(decision.next_review, "fix")
                 self.assertFalse(decision.recheck_next)
                 self.assertFalse(decision.finish)
                 self.assertEqual([f["severity"] for f in decision.wanted], ["medium"])
 
-    def test_nothing_accepted_is_whole_again_whatever_the_scope(self):
-        """``next_review`` names what the next snapshot will take, and it
-        narrows to the fix only when the report has accepted findings."""
-        for scope in ("fix", "whole"):
-            with self.subTest(scope=scope):
-                decision = decide(report(scope, finding("medium", "needs-triage")), 1)
-                self.assertEqual(decision.next_review, "whole")
-
-    def test_at_the_cap_it_is_exhausted(self):
+    def test_at_the_cap_no_budget_is_left(self):
         for scope in ("fix", "whole"):
             with self.subTest(scope=scope):
                 decision = decide(report(scope, finding("medium")), 2)
-                self.assertFalse(decision.recommended)
-                self.assertIsNone(decision.next_review)
-                self.assertTrue(decision.exhausted)
                 self.assertFalse(decision.budget_left)
                 self.assertFalse(decision.finish)
 
 
 class TestSpareRoundOnlyOnce(unittest.TestCase):
-    def test_a_medium_in_the_recheck_round_is_exhausted(self):
+    def test_a_medium_in_the_recheck_round_leaves_no_budget(self):
         decision = decide(report("whole", finding("medium"), recheck=True), 3)
-        self.assertTrue(decision.exhausted)
-        self.assertFalse(decision.recommended)
-        self.assertIsNone(decision.next_review)
         # What makes ``final_fix`` pending: something wanted and no budget left.
         self.assertTrue(decision.wanted)
         self.assertFalse(decision.budget_left)
-
-
-class TestLegacyScope(unittest.TestCase):
-    def legacy(self) -> Dict[str, Any]:
-        return {"iteration": 1, "snapshot": {"sha256": "abc"}, "findings": []}
-
-    def test_the_report_wins(self):
-        self.assertEqual(review_loop.round_scope(report("whole"), {"sha256": "abc", "scope": "fix"}), "whole")
-
-    def test_the_matching_snapshot(self):
-        legacy = self.legacy()
-        self.assertEqual(review_loop.round_scope(legacy, {"sha256": "abc", "scope": "whole"}), "whole")
-        self.assertEqual(review_loop.round_scope(legacy, {"sha256": "abc", "incremental_from": ""}), "whole")
-        self.assertEqual(review_loop.round_scope(legacy, {"sha256": "abc", "incremental_from": "t"}), "fix")
-
-    def test_otherwise_fix_only(self):
-        self.assertEqual(review_loop.round_scope(self.legacy(), {"sha256": "other", "scope": "whole"}), "fix")
-        self.assertEqual(review_loop.round_scope(self.legacy(), {}), "fix")
-        self.assertEqual(review_loop.round_scope({"snapshot": {}}, {"scope": "whole"}), "fix")
 
 
 if __name__ == "__main__":

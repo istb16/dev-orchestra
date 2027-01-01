@@ -1,4 +1,4 @@
-"""Where a workflow's review rounds stand: the final-pass rules 2.0's stages read.
+"""Where a workflow's review rounds stand: the final-pass rules the stages read.
 
 A round runs exactly the seats of ``cast.json``; what is decided here is where
 the one revision or fix stands that the round which reached the iteration
@@ -49,11 +49,11 @@ def _ran_since_last_round(
     """Whether ``run_stage`` answered after the last round that reviewed something.
 
     The first value: an ``ok`` run of ``run_stage`` with a usable result since
-    that round, and one ``counts`` accepts when it is given. An event without
-    ``answered`` predates the key and counts; an ``ok`` over silence saved
-    nothing and does not. The second: whether any ``then_stages`` event,
-    whatever its status, follows that run. Rounds that reviewed nothing --
-    refusals, abandoned entries -- are not the round.
+    that round, and one ``counts`` accepts when it is given. An ``ok`` over
+    silence (``answered`` not true) saved nothing and does not count. The
+    second: whether any ``then_stages`` event, whatever its status, follows
+    that run. Rounds that reviewed nothing -- refusals, abandoned entries --
+    are not the round.
     """
     ran = False
     then = False
@@ -66,7 +66,7 @@ def _ran_since_last_round(
         if (
             stage == run_stage
             and event.get("status") == "ok"
-            and event.get("answered", True) is not False
+            and event.get("answered") is True
             and (counts is None or counts(event))
         ):
             ran = True
@@ -106,7 +106,6 @@ def _design_final_pass(
     about it. With none of the findings accepted there is nothing to
     fold in, and the spent budget is the stop it always was (``unaccepted``).
     """
-    plan_changed = None
     if not blocking or iteration < max_iterations:
         state = None
     elif approved:
@@ -116,14 +115,13 @@ def _design_final_pass(
         state = "implemented"
     elif of_current_plan is False or ran_since or of_current_plan is None:
         state = "done"
-        plan_changed = True if of_current_plan is False else (None if of_current_plan is None else False)
     elif not accepted:
         state = "unaccepted"
     elif architect_left == 0:
         state = "blocked"
     else:
         state = "pending"
-    return {"state": state, "pending": state == "pending", "plan_changed": plan_changed}
+    return {"state": state, "pending": state == "pending"}
 
 
 def capped_revision_from(
@@ -156,8 +154,7 @@ def capped_revision_from(
     ran_since = _ran_since_last_round(events, "design_review", "architect", counts=wrote_plan)[0]
     if not (of_current_plan is False or ran_since or of_current_plan is None):
         return None
-    plan_changed = True if of_current_plan is False else (None if of_current_plan is None else False)
-    return {"state": "done", "pending": False, "plan_changed": plan_changed}
+    return {"state": "done", "pending": False}
 
 
 def design_final_pass_from(
@@ -196,16 +193,14 @@ def design_final_pass_from(
 
 def code_loop_decision(
     loaded: config_mod.LoadedConfig,
-    meta: Any,
     data: Dict[str, Any],
     iteration: int,
     max_iterations: int,
 ) -> review_loop.LoopDecision:
-    """``review_loop.decide`` on the code review's report ``data`` and the snapshot ``meta`` on disk."""
+    """``review_loop.decide`` on the code review's report ``data``."""
     return review_loop.decide(
         loaded.whole_change_recheck(),
         data,
-        meta if isinstance(meta, dict) else {},
         loaded.blocking_severities(),
         iteration,
         max_iterations,
@@ -241,7 +236,7 @@ def recheck_next(
     if not review_mod.same_base(workspace.root, meta, base):
         return False
     iteration = int(data.get("iteration", 0) or 0)
-    return code_loop_decision(loaded, meta, data, iteration, loaded.code_max_iterations()).recheck_next
+    return code_loop_decision(loaded, data, iteration, loaded.code_max_iterations()).recheck_next
 
 
 def _code_final_pass(
@@ -281,9 +276,9 @@ def _code_final_pass(
 def fixed_since_last_round(events: List[Dict[str, Any]]) -> bool:
     """Whether a fixer run answered after the last code round that reviewed something.
 
-    2.0's, beside the copied rules: what ``fix`` and ``accept`` ask to tell
-    an accepted finding still open from one already fixed. The same reading
-    of the run log as :func:`code_final_pass_from`'s ``fixed_since``.
+    What ``fix`` and ``accept`` ask to tell an accepted finding still open
+    from one already fixed. The same reading of the run log as
+    :func:`code_final_pass_from`'s ``fixed_since``.
     """
     return _ran_since_last_round(events, "review", "review_fixer")[0]
 

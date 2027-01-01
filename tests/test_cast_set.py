@@ -74,6 +74,7 @@ class TestRefusals(SetCase):
             ("a reason is required", add),
             ("must be one line", (*add, "--reason", "one\ntwo")),
             ("secret", (*add, "--reason", "the token is " + TOKEN)),
+            ("not valid UTF-8", (*add, "--reason", "ok \udcff")),
             ("give one of", reason),
             ("give one of", (*add, "--proceed", *reason)),
             ("--add needs --stage", ("--add", "docs", *reason)),

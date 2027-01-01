@@ -679,10 +679,6 @@ def questions_show(ctx: Context, open_only: bool = False) -> int:
 # --------------------------------------------------------------------------- design
 
 
-def _design_data(workspace: ws.Workspace) -> Dict[str, Any]:
-    return ws.read_object(workspace.design_review().consolidated_json_path) or {}
-
-
 def _history(root: str) -> str:
     code, text, _ = ws.git(["log", "--oneline", "--no-decorate", "-n", str(HISTORY_COMMITS)], root)
     lines = text.strip()
@@ -716,7 +712,7 @@ def architect_prompt(ctx: Context, cast: Mapping[str, Any]) -> str:
     decisions = questions_mod.decisions_text(state).strip()
     revision = ""
     plan_text, _ = approval_mod.read_plan(workspace)
-    data = _design_data(workspace)
+    data = stage_gate.design_report(workspace)
     if plan_text and data.get("snapshot"):
         findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
         accepted = [finding_line(f) for f in findings if f.get("triage") == "accepted"]
@@ -1137,7 +1133,7 @@ def design_approve(ctx: Context, note: Any) -> int:
         if skip is not None and stage_gate.approval_skip(workspace, held, cast, digest) != skip:
             raise ValueError("not recording an approval: the answers or the design review changed meanwhile")
 
-    data = _design_data(workspace)
+    data = stage_gate.design_report(workspace)
     bound = stage_gate.approval_round(workspace, data)
     round_id, unreviewed = bound.round_id, bound.unreviewed
     open_findings = [str(f.get("id")) for f in approval_mod.open_findings(data)]

@@ -19,13 +19,14 @@ import os
 import re
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence
 
+from . import approval as approval_mod
 from . import config as config_mod
 from . import config_policy, config_trust, home_state, miniyaml, presets, stage_gate
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .config_common import tests_settings_of
 from .console import emit_json, err, out, plain
-from .stage_context import Context, redaction_refused, refuse, store_of
+from .stage_context import Context, note_refused, refuse, store_of
 
 EXIT_OK = 0
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
@@ -199,16 +200,12 @@ class _Change(NamedTuple):
 def set_(ctx: Context, key: str, text: str, note: Any, scope: str, drop_comments: bool) -> int:
     """``config set KEY VALUE --note W``: one key of one file, on the human's word."""
     store = store_of(ctx)
-    refusal = stage_gate.human_gate_refusal(store, note)
-    if refusal:
-        return refuse(refusal)
-    refused = redaction_refused(note)
+    refused = note_refused(store, note)
     if refused is not None:
         return refused
     try:
-        for name, given in (("the key", key), ("--note", note)):
-            if any("\ud800" <= char <= "\udfff" for char in given):
-                raise _Refused("%s is not valid UTF-8 on the command line" % name)
+        if not approval_mod.encodable(key):
+            raise _Refused("the key is not valid UTF-8 on the command line")
         with _locked(store):
             # Read again: another `config set` may have changed either file before the lock was held.
             loaded = config_mod.load(ctx.loaded.start, validate_result=False)
@@ -283,6 +280,9 @@ def _checked(
             % config_trust.TESTS_REPOSITORIES
         )
     value = _value(text, key)
+    # The value as read too: JSON can spell a lone surrogate in plain ASCII.
+    if not approval_mod.encodable(text + json.dumps(value, ensure_ascii=False, default=str)):
+        raise _Refused("the value for %s cannot be written as UTF-8" % key)
     fragment = _fragment(parts, value)
     problems = _name_problems(fragment)
     if problems:

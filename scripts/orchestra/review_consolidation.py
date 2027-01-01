@@ -545,7 +545,6 @@ def _snapshot_section(
     # read off it would be about that round instead.
     if "tested_tree" in meta:
         snapshot["tested_tree"] = meta["tested_tree"]
-        snapshot["taken_at"] = meta.get("generated_at")
     previous = last.get("snapshot") or {}
     # The round these findings belong to: the last one that got as far as a
     # report, which is what a design approval is given over and what the

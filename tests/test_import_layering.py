@@ -88,8 +88,9 @@ _ALLOWED = {
     # the worker load no stage, ``status`` and ``jobs`` no stage module.
     ("commands.py", "main", ".worker"),
     ("commands.py", "dispatch", ".stage_context"),
-    ("commands.py", "_handle", ".stages_design"),
-    ("commands.py", "_handle", ".stages_delegate"),
+    ("commands.py", "_open_context", ".stage_context"),
+    ("commands.py", "_design", ".stages_design"),
+    ("commands.py", "_design", ".stages_delegate"),
     ("commands.py", "_status_or_jobs", ".status"),
     ("commands.py", "_status_or_jobs", ".jobs_cmd"),
     # ``hooks`` and ``--version`` load no records.
@@ -98,13 +99,12 @@ _ALLOWED = {
     ("commands.py", "dispatch", ".interventions"),
     ("commands.py", "_conclude", ".interventions"),
     ("commands.py", "_conclude", ".records"),
-    ("commands.py", "_conclude", ".status"),
+    ("commands.py", "_conclude", ".proposal_view"),
     ("commands.py", "_intervene", ".interventions"),
     ("commands.py", "_intervene", ".records"),
-    ("commands.py", "_intervene", ".console"),
     ("stage_gate.py", "human_gate_refusal", ".peers"),
-    # Only a worker that concludes reads the status view.
-    ("stage_worker.py", "_view", ".status"),
+    # Only a worker that concludes reads the proposal's view.
+    ("stage_worker.py", "_view", ".proposal_view"),
     ("worker.py", "main", ".records"),
     # Only ``implement``, ``test``, ``fix`` and ``stop clear`` load the build stages,
     # and only ``review``, code ``triage`` and ``accept`` the review stages.
@@ -140,7 +140,7 @@ _ALLOWED = {
     # Only ``config`` loads what shows and writes the settings.
     ("commands.py", "_handle", ".config_cmd"),
     # Only ``project`` and ``task`` load their handlers; the guard loads ``project_store`` too.
-    ("commands.py", "_handle", ".project_commands"),
+    ("commands.py", "_projects", ".project_commands"),
     ("commands.py", "_end_task", ".project_accept"),
     # Cycle: project_cost reaches status, which imports interventions.
     ("interventions.py", "_refresh_project", ".project_cost"),

@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple, Union
 
+from . import approval as approval_mod
 from . import cast as cast_mod
 from . import config as config_mod
 from . import config_paths, home_state, interventions, records, stage_gate
@@ -238,17 +239,27 @@ def observe_records(ctx: Context) -> Optional[int]:
 
 
 def redaction_refused(text: Optional[str]) -> Optional[int]:
-    """Exit 2, said, when the human's ``text`` would be stored with a secret in it; None otherwise.
+    """Exit 2, said, when the human's ``text`` cannot be stored as it is; None otherwise.
 
     For ``--note`` on every human gate and ``questions answer --text``: the
     words are kept verbatim (``approvals.jsonl``, ``state.json``), so one that
-    ``ws.redact`` would mask is refused rather than stored.
+    ``ws.redact`` would mask, or that no file can hold, is refused rather
+    than stored.
     """
+    if isinstance(text, str) and not approval_mod.encodable(text):
+        return refuse_with("the text is not valid UTF-8 on the command line")
     refusal = records.redaction_refusal(text if isinstance(text, str) else None)
     if not refusal:
         return None
     err(refusal)
     return stage_gate.EXIT_REFUSED
+
+
+def note_refused(store: home_state.Store, note: Any, asking: Optional[ws.Workspace] = None) -> Optional[int]:
+    """The refusal a human gate with no row in ``stage_gate`` makes of its note, its environment and the
+    live runs, said; None when it may go on. ``asking`` is ``stage_gate.human_gate_refusal``'s."""
+    refusal = stage_gate.human_gate_refusal(store, note, asking=asking)
+    return refuse(refusal) if refusal else redaction_refused(note)
 
 
 def mirror_approval(ctx: Context, gate: str, text: Optional[str], **fields: Any) -> None:

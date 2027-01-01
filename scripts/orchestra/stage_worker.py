@@ -192,8 +192,8 @@ def _invocation(job: Dict[str, Any]) -> Optional[interventions.Invocation]:
 def _view(
     workspace: ws.Workspace, ctx: Optional[stage_context.Context], command: str, code: int
 ) -> Dict[str, Any]:
-    """The view ``next_steps.propose`` reads (``status.proposal_view``); empty when it cannot be built."""
-    from . import status as status_mod  # lazy: only a worker that concludes reads it
+    """The view ``next_steps.propose`` reads (``proposal_view``); empty when it cannot be built."""
+    from . import proposal_view as view_mod  # lazy: only a worker that concludes reads it
 
     try:
         if ctx is None:
@@ -202,7 +202,7 @@ def _view(
             ctx = stage_context.open_context(
                 workspace.root, workspace.workflow, container=workspace.container
             )
-        return status_mod.proposal_view(ctx, command, code)
+        return view_mod.proposal_view(ctx, command, code)
     except Exception:  # a view that cannot be built proposes from nothing
         return {}
 

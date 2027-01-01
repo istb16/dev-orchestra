@@ -209,7 +209,7 @@ class TestCoverage(CliCase):
     def test_a_report_from_before_coverage(self):
         self.report({"iteration": 1, "counts": {}, "coverage": "complete"})
         self.assertIsNone(self.payload()["coverage"]["code"])
-        self.assertIn("coverage: not recorded -- this report predates it\n", self.status())
+        self.assertIn("coverage: unreadable\n", self.status())
 
 
 class TestJobs(CliCase):

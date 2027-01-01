@@ -1540,6 +1540,7 @@ STAGE_MODULES = (
     "stages_review.py",
     "round_output.py",
     "status.py",
+    "proposal_view.py",
     "jobs_cmd.py",
     "casting.py",
     "cast_points.py",

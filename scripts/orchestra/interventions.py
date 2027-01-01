@@ -59,7 +59,7 @@ from . import home_state, next_steps, project_file, records, stop_kinds
 from . import jobs as jobs_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
-from .approval import GATE_BASIS
+from .approval import GATE_BASIS, encodable
 from .console import err
 
 SCHEMA = 1
@@ -684,12 +684,14 @@ def cast_override(
 
 
 def check_reason(text: Optional[str]) -> str:
-    """``text`` as one stored line; :class:`InterventionError` when empty, multi-line or holding a secret."""
+    """``text`` as one stored line; :class:`InterventionError` when empty, multi-line, not UTF-8 or holding a secret."""
     value = (text or "").strip()
     if not value:
         raise InterventionError("a reason is required: say in one line what was done by hand")
     if "\n" in value or "\r" in value:
         raise InterventionError("the reason must be one line")
+    if not encodable(value):
+        raise InterventionError("the reason is not valid UTF-8 on the command line")
     refusal = records.redaction_refusal(value)
     if refusal:
         raise InterventionError(refusal)

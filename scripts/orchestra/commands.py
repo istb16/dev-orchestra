@@ -72,10 +72,11 @@ from . import PROGRAM, WORKER_COMMAND, __version__, activity, approval, host, le
 from . import jobs as jobs_mod
 from . import questions as questions_mod
 from . import units as units_mod
-from .console import err, out
+from .console import emit_json, err, out
 
 if TYPE_CHECKING:
     from .project_start import TaskStart
+    from .stage_context import Context
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -101,6 +102,13 @@ STOP_EXEMPT = ("status", "jobs", "hooks", "stop", "intervene", "doctor")
 STOP_EXEMPT_ACTIONS = ("drive status", "config show")
 
 
+#: The commands, and the actions of one, that run where the home cannot be opened. Not all of them are
+#: read-only: ``report`` and ``doctor`` write the home's merged cache when they have one (and say so when
+#: they could not).
+STORE_OPTIONAL = ("status", "jobs", "report", "doctor")
+STORE_OPTIONAL_ACTIONS = ("drive status", "config show", "questions show")
+
+
 class UsageError(Exception):
     """An argument argparse refused: said on stderr, exit 2."""
 
@@ -117,17 +125,17 @@ def _cursor(text: str) -> Tuple[Optional[str], int]:
     job_id, sep, count = text.rpartition("=")
     if sep and not job_id:
         raise argparse.ArgumentTypeError("%r names no job before its =" % text)
-    return (job_id if sep else None, _bounded(0, activity.SINCE_MAX)(count))
+    return (job_id if sep else None, _up_to(activity.SINCE_MAX)(count))
 
 
-def _bounded(low: int, high: int) -> Any:
+def _up_to(high: int) -> Any:
     def parse(text: str) -> int:
         try:
             value = int(text)
         except ValueError:
             raise argparse.ArgumentTypeError("%r is not a whole number" % text) from None
-        if not low <= value <= high:
-            raise argparse.ArgumentTypeError("%d is not between %d and %d" % (value, low, high))
+        if not 0 <= value <= high:
+            raise argparse.ArgumentTypeError("%d is not between 0 and %d" % (value, high))
         return value
 
     return parse
@@ -388,15 +396,15 @@ def _add_jobs(commands: Any) -> None:
     j_show = _sub(j_sub, "show", "one job")
     j_show.add_argument("job_id")
     j_show.add_argument("--output", action="store_true", help="also print its output")
-    j_show.add_argument("--since", type=_bounded(0, activity.SINCE_MAX), default=0)
-    j_show.add_argument("--activity", type=_bounded(0, activity.LATEST_MAX), default=10)
+    j_show.add_argument("--since", type=_up_to(activity.SINCE_MAX), default=0)
+    j_show.add_argument("--activity", type=_up_to(activity.LATEST_MAX), default=10)
     j_wait = _sub(j_sub, "wait", "wait for jobs, with a deadline of your own")
     j_wait.add_argument("job_ids", nargs="+", metavar="job_id")
     j_wait.add_argument("--any", action="store_true")
     j_wait.add_argument("--timeout", type=_seconds(allow_zero=True), default=None)
     j_wait.add_argument("--poll", type=_seconds(allow_zero=False), default=1.0)
     j_wait.add_argument("--since", type=_cursor, action="append", default=[], metavar="[ID=]N")
-    j_wait.add_argument("--activity", type=_bounded(0, activity.LATEST_MAX), default=10)
+    j_wait.add_argument("--activity", type=_up_to(activity.LATEST_MAX), default=10)
     j_cancel = _sub(j_sub, "cancel", "stop a running job")
     j_cancel.add_argument("job_id")
 
@@ -452,7 +460,7 @@ def _add_drive(commands: Any) -> None:
     dr_sub = drive.add_subparsers(dest="drive_command", metavar="ACTION")
     dr_status = _sub(dr_sub, "status", "the driver's state, its step and job, and its last stop")
     dr_status.add_argument(
-        "--log", type=_bounded(0, 1000), default=0, metavar="N", help="also the log's last N lines"
+        "--log", type=_up_to(1000), default=0, metavar="N", help="also the log's last N lines"
     )
 
 
@@ -540,23 +548,9 @@ def _as_json(args: argparse.Namespace) -> bool:
 def command_name(args: argparse.Namespace) -> str:
     """The command as ``interventions.CLASSES`` names it (``design review``, ``triage --design``)."""
     command = str(args.command)
-    action = {
-        "questions": "questions_command",
-        "design": "design_command",
-        "stop": "stop_command",
-        "jobs": "jobs_command",
-        "hooks": "hooks_command",
-        "report": "report_command",
-        "drive": "drive_command",
-        "review": "review_command",
-        "release": "release_command",
-        "cast": "cast_command",
-        "project": "project_command",
-        "task": "task_command",
-        "config": "config_command",
-    }.get(command)
-    if action is not None and getattr(args, action, None):
-        return "%s %s" % (command, getattr(args, action))
+    action = getattr(args, command + "_command", None)
+    if action:
+        return "%s %s" % (command, action)
     if command == "triage" and getattr(args, "design", False):
         return "triage --design"
     if command == "triage" and getattr(args, "confirm", False):
@@ -614,19 +608,9 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
     # repository's top: after a scope stop no git call is made. A command the
     # stop does not refuse opens its context without git.
     stopped = stage_context.stop_before_git(cwd, _workflow(args))
-    drive_status = command == "drive" and args.drive_command == "status"
     if stopped and command not in STOP_EXEMPT and command_name(args) not in STOP_EXEMPT_ACTIONS:
         return stage_context.refuse(stopped)
 
-    # These run where the home cannot be opened. Not all of them are read-only:
-    # ``report`` and ``doctor`` write the home's merged cache when they have one
-    # (and say so when they could not).
-    store_optional = (
-        command in ("status", "jobs", "report", "doctor")
-        or drive_status
-        or command_name(args) == "config show"
-        or (command == "questions" and args.questions_command == "show")
-    )
     project: Optional[TaskStart] = None
     if command == "start":
         # lazy: only ``start`` asks which Project's task a worktree has
@@ -640,19 +624,7 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
             err("start needs --request FILE: only a Project's task starts without one")
             return EXIT_REFUSED
     try:
-        if stopped:
-            ctx = stage_context.open_context_without_git(
-                cwd, _workflow(args), as_json=as_json, need_store=not store_optional
-            )
-        else:
-            ctx = stage_context.open_context(
-                cwd,
-                project.workflow if project is not None else _workflow(args),
-                as_json=as_json,
-                # The registry, not the pointer file, says which workflow a Project's task has.
-                create=command == "start" and project is None,
-                need_store=not store_optional,
-            )
+        ctx = _open_context(cwd, args, stopped is not None, project)
     except stage_context.ContextError as exc:
         if command == "doctor":
             # lazy: only ``doctor`` loads its checks
@@ -674,6 +646,27 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
             interventions.begin(None)
 
 
+def _open_context(cwd: str, args: argparse.Namespace, stopped: bool, project: Optional[TaskStart]) -> Context:
+    """The context ``args``' command runs in; without git under a scope stop (``stopped``)."""
+    # lazy: ``hooks`` loads no workflow
+    from . import stage_context
+
+    as_json = _as_json(args)
+    need_store = args.command not in STORE_OPTIONAL and command_name(args) not in STORE_OPTIONAL_ACTIONS
+    if stopped:
+        return stage_context.open_context_without_git(
+            cwd, _workflow(args), as_json=as_json, need_store=need_store
+        )
+    return stage_context.open_context(
+        cwd,
+        project.workflow if project is not None else _workflow(args),
+        as_json=as_json,
+        # The registry, not the pointer file, says which workflow a Project's task has.
+        create=args.command == "start" and project is None,
+        need_store=need_store,
+    )
+
+
 def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
     """``interventions.conclude`` for the command ``dispatch`` ran; ``code`` None for a crash.
 
@@ -687,7 +680,7 @@ def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
     """
     # lazy: ``hooks`` and ``--version`` load no records
     from . import interventions, records
-    from . import status as status_mod  # lazy: only a concluding command reads the view
+    from . import proposal_view as view_mod  # lazy: only a concluding command reads the view
 
     try:
         if interventions.observed(ctx) is None and invocation.command != "start":
@@ -705,7 +698,7 @@ def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
         writes_next = interventions.command_class(invocation.command) in interventions.WRITES_NEXT
         if code is not None and (writes_next or interventions.step_moved(ctx)):
             try:
-                view = status_mod.proposal_view(ctx, invocation.command, code)
+                view = view_mod.proposal_view(ctx, invocation.command, code)
             except Exception as exc:  # a view that cannot be built proposes nothing
                 err("warning: the next step could not be worked out: %s" % exc)
                 no_view = True
@@ -761,26 +754,22 @@ def _handle(
             ),
         )
     if command in ("project", "task"):
-        # lazy: only these commands load their handlers (the guard loads ``project_store`` too)
-        from . import project_commands
-
-        if command == "task" and args.task_command != "confirm":
-            return _end_task(ctx, args)
-        if command == "task":
-            return project_commands.confirm(ctx, args.ids, args.project, args.note)
-        if args.project_command == "save":
-            return project_commands.save(ctx, args.file)
-        return project_commands.show(ctx, args.project_id)
+        return _projects(ctx, args)
     if command in ("implement", "test", "fix", "stop"):
         return _build(ctx, args)
     if command == "release" or command_name(args) == "review range":
         return _range_or_release(ctx, args)
     if command in ("review", "accept") or (command == "triage" and (args.confirm or not args.design)):
         return _review(ctx, args)
+    return _design(ctx, args, project)
 
+
+def _design(ctx: Any, args: argparse.Namespace, project: Optional[TaskStart]) -> int:
+    """``start``, ``questions``, ``design`` and its actions, and ``triage --design``."""
     # lazy: ``status`` and ``jobs`` load no stage module
     from . import stages_design as stages
 
+    command = args.command
     if command == "start":
         return stages.start(ctx, args.request, args.task, project)
     if command == "questions":
@@ -814,6 +803,20 @@ def _handle(
     if note is _NO_NOTE:
         return EXIT_REFUSED
     return stages.triage_design(ctx, args.ids, args.status, note)
+
+
+def _projects(ctx: Any, args: argparse.Namespace) -> int:
+    """``project save|show`` and ``task confirm``; the other ``task`` commands are :func:`_end_task`'s."""
+    # lazy: only these commands load their handlers (the guard loads ``project_store`` too)
+    from . import project_commands
+
+    if args.command == "task":
+        if args.task_command != "confirm":
+            return _end_task(ctx, args)
+        return project_commands.confirm(ctx, args.ids, args.project, args.note)
+    if args.project_command == "save":
+        return project_commands.save(ctx, args.file)
+    return project_commands.show(ctx, args.project_id)
 
 
 def _end_task(ctx: Any, args: argparse.Namespace) -> int:
@@ -934,7 +937,7 @@ def _range_or_release(ctx: Any, args: argparse.Namespace) -> int:
 
 
 def _intervene(ctx: Any, args: argparse.Namespace) -> int:
-    """``intervene --kind K --reason TEXT``: one ``outside-cli`` record of a hand action (rule j).
+    """``intervene --kind K --reason TEXT``: one ``outside-cli`` record of a hand action.
 
     The conductor's own report of what it, or the human, did outside the CLI:
     a git command, a worktree, code edited by hand. Refused (2) with no reason,
@@ -943,7 +946,6 @@ def _intervene(ctx: Any, args: argparse.Namespace) -> int:
     """
     # lazy: ``hooks`` and ``--version`` load no records
     from . import interventions, records
-    from .console import emit_json  # lazy: only ``intervene --json`` prints
 
     if not os.path.isdir(ctx.workspace.dir):
         err("no workflow here to record a hand action in: run `start --request FILE` first")
