@@ -17,7 +17,6 @@ from helpers import IsolatedCase, make_dir_link, remove_link
 from orchestra import config as config_mod
 from orchestra import config_common, instructions
 from orchestra import config_policy as policy_mod
-from orchestra import optimization as opt
 from orchestra import workspace as ws
 
 #: What the project file, and the original of a converted one, may be called at the root.
@@ -94,15 +93,11 @@ class ResolveTest(_Case):
         self.assertIn("Sources: project inline.", block)
         self.assertTrue(block.endswith("Run rspec.\n\n"))
 
-    def test_watched_paths_and_risk(self):
+    def test_watched_paths_names_the_instruction_file(self):
         self.write("docs/ai/[review].md", "Look at auth.\n")
         self.write_project("instructions:\n  reviewers:\n    file: docs/ai/[review].md\n")
         loaded = self.loaded()
         self.assertEqual(instructions.watched_paths(loaded), [*ROOT_NAMES, "docs/ai/[review].md"])
-        settings = loaded.data["optimization"]
-        patterns = opt.risk_patterns(settings, instructions.watched_paths(loaded))
-        self.assertIn("docs/ai/[[]review].md", patterns)
-        self.assertNotIn("docs/ai/[[]review].md", settings.get("extra_high_risk_paths") or [])
 
     def test_watched_paths_without_a_project_file(self):
         self.assertEqual(instructions.watched_paths(self.loaded()), ROOT_NAMES)

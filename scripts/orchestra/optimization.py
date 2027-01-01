@@ -7,10 +7,10 @@ not. A plan's text is judged by the same patterns, token by token
 (``token_matches``), and its Files to Modify section by ``plan_files``.
 
 A relevance rule (``rule_answer``) says whether a change, or a plan, has
-anything for a ``security``, ``test`` or ``architecture`` reviewer. Only
-evidence of absence answers no: no security-relevant path, a docs-only change,
-one small module with no contract path. What a caller makes of the answer, and
-of evidence it cannot judge, is the caller's to say.
+anything for a ``test`` or ``architecture`` reviewer. Only evidence of absence
+answers no: a docs-only change, one small module with no contract path. What a
+caller makes of the answer, and of evidence it cannot judge, is the caller's
+to say.
 
 ``findings_cap`` is how many findings a reviewer is asked for.
 """
@@ -18,16 +18,13 @@ of evidence it cannot judge, is the caller's to say.
 from __future__ import annotations
 
 import fnmatch
-import glob
 import posixpath
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from .workspace import is_int
 
-#: Ordered least to most careful, so a comparison can ask "at least as careful
-#: as", and so an escalation can be expressed as a maximum rather than a jump.
-LEVELS = ("aggressive", "balanced", "quality")
+#: The key of ``MAX_FINDINGS_BY_LEVEL`` the defaults take.
 DEFAULT_LEVEL = "balanced"
 
 #: The ``review.max_findings`` each level stands for, used by
@@ -249,17 +246,14 @@ def high_risk_matches(paths: Sequence[str], patterns: Sequence[str]) -> List[Tup
     return hits
 
 
-def risk_patterns(settings: Dict[str, Any], literal_paths: Sequence[str] = ()) -> List[str]:
+def risk_patterns(settings: Dict[str, Any]) -> List[str]:
     """Every high-risk path pattern in force.
 
     ``high_risk_paths`` when configured as a list, the defaults otherwise,
     plus ``extra_high_risk_paths`` -- so a repository can add the one path
-    the defaults miss without copying the thirty they already cover. Then
-    each of ``literal_paths``, escaped so it matches only itself: unlike the
-    settings' entries, these are paths, not patterns.
+    the defaults miss without copying the thirty they already cover.
     """
-    patterns = _patterns(settings, "high_risk_paths", DEFAULT_HIGH_RISK_PATHS)
-    return patterns + [glob.escape(path) for path in literal_paths]
+    return _patterns(settings, "high_risk_paths", DEFAULT_HIGH_RISK_PATHS)
 
 
 def security_patterns(settings: Dict[str, Any]) -> List[str]:
@@ -294,9 +288,6 @@ def _and_more(more: int) -> str:
 class Evidence(NamedTuple):
     """What a stage knows about its change, for ``rule_answer`` to judge from."""
 
-    #: What the security patterns are matched against: a code round's changed
-    #: paths, withheld ones included; every token of a plan.
-    touched: Sequence[str]
     #: What size and directories are read from: a code round's reviewed files;
     #: a plan's code files in Files to Modify.
     files: Sequence[str]
@@ -338,19 +329,6 @@ def _hit_reason(hits: Sequence[Tuple[str, str]]) -> str:
     return "%s matches %s%s" % (hits[0][0], hits[0][1], _and_more(len(hits) - 1))
 
 
-def _security_needed(
-    stage: str, evidence: Evidence, settings: Dict[str, Any], literal_paths: Sequence[str] = ()
-) -> Tuple[bool, str]:
-    hits = _matches(
-        stage, evidence.touched, risk_patterns(settings, literal_paths) + security_patterns(settings)
-    )
-    if hits:
-        return True, _hit_reason(hits)
-    if stage == "design":
-        return False, "no security-relevant token in the plan (optimization.security_paths)"
-    return False, "no security-relevant path changed (optimization.security_paths)"
-
-
 def _test_needed(stage: str, evidence: Evidence) -> Tuple[bool, str]:
     if stage == "design":
         if evidence.files:
@@ -384,16 +362,12 @@ def _architecture_needed(stage: str, evidence: Evidence, settings: Dict[str, Any
     return False, reason + " (optimization.architecture_paths)"
 
 
-def rule_answer(
-    rule: str, stage: str, evidence: Evidence, settings: Dict[str, Any], literal_paths: Sequence[str] = ()
-) -> Tuple[bool, str]:
+def rule_answer(rule: str, stage: str, evidence: Evidence, settings: Dict[str, Any]) -> Tuple[bool, str]:
     """A relevance rule's bare answer on ``evidence``: ``(needed, reason)``.
 
     What the rule says about the change alone. ``stage`` is ``code`` or
     ``design``. The reason is not redacted.
     """
-    if rule == "security":
-        return _security_needed(stage, evidence, settings, literal_paths)
     if rule == "test":
         return _test_needed(stage, evidence)
     return _architecture_needed(stage, evidence, settings)
@@ -403,11 +377,10 @@ def code_evidence(paths: Sequence[str], reviewed: Optional[Sequence[str]]) -> Ev
     """A code round's evidence: ``paths`` the whole change, ``reviewed`` the
     snapshot's ``files`` (None when it has none)."""
     if reviewed is None:
-        return Evidence((), (), (), doubt="the snapshot lists no reviewed files")
+        return Evidence((), (), doubt="the snapshot lists no reviewed files")
     if not reviewed:
-        return Evidence((), (), (), doubt="no file was reviewed")
-    touched = [str(path) for path in paths]
-    return Evidence(touched, [str(path) for path in reviewed], touched)
+        return Evidence((), (), doubt="no file was reviewed")
+    return Evidence([str(path) for path in reviewed], [str(path) for path in paths])
 
 
 #: Under ``review.design.enabled: auto``, a plan whose Files to Modify names

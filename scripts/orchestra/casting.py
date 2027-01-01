@@ -196,9 +196,9 @@ def rules_at(point: str, patterns: Dict[str, Any], *, text: str = "", paths: Seq
     scan = review_plan.plan_tokens(text)
     files = opt_mod.plan_files(scan)
     # A doubtful section names what it could be read to name; doubt is no reason to leave the seat out.
-    evidence = opt_mod.Evidence(paths, files.code, files.shaped)
+    evidence = opt_mod.Evidence(files.code, files.shaped)
     if files.doubt:
-        evidence = opt_mod.Evidence(paths, (), paths)
+        evidence = opt_mod.Evidence((), paths)
     needed, why = opt_mod.rule_answer("architecture", "design", evidence, patterns)
     if needed:
         matched.append({"id": ARCHITECTURE, "match": why})

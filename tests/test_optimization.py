@@ -70,15 +70,6 @@ class TestHighRiskPaths(unittest.TestCase):
     def test_an_empty_pattern_list_matches_nothing(self):
         self.assertFalse(opt.high_risk_matches(["db/migrate/1.rb"], []))
 
-    def test_watched_paths_are_matched_literally_and_leave_the_settings_alone(self):
-        settings = {"high_risk_paths": ["*auth*"], "extra_high_risk_paths": ["*.tf"]}
-        patterns = opt.risk_patterns(settings, ["docs/ai/[review].md"])
-        self.assertEqual(patterns, ["*auth*", "*.tf", "docs/ai/[[]review].md"])
-        self.assertEqual(settings["extra_high_risk_paths"], ["*.tf"])
-        self.assertTrue(opt.high_risk_matches(["docs/ai/[review].md"], patterns))
-        self.assertFalse(opt.high_risk_matches(["docs/ai/r.md"], patterns))
-        self.assertEqual(opt.risk_patterns(settings), ["*auth*", "*.tf"])
-
 
 class TestPatternsNeedBothForms(unittest.TestCase):
     """``fnmatch`` has no ``**``, and a pattern containing a slash is matched
