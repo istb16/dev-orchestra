@@ -776,20 +776,6 @@ def _withheld_entry(path: str, pattern: str, added: Optional[int], deleted: Opti
     return {"path": path, "pattern": pattern, "added": added, "deleted": deleted}
 
 
-def partition_withheld(
-    withheld: Sequence[Dict[str, Any]],
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """``withheld`` split into ``(excluded, unread)``, each in its own order.
-
-    An entry with a ``reason`` was not read -- too large, not a regular file,
-    unreadable, or not diffable -- and only a person can review it. One
-    without was matched by a pattern (``review.exclude``).
-    """
-    excluded = [entry for entry in withheld if not entry.get("reason")]
-    unread = [entry for entry in withheld if entry.get("reason")]
-    return excluded, unread
-
-
 def render_withheld(withheld: Sequence[Dict[str, Any]]) -> str:
     """The note that tells a reviewer what it is not being shown.
 
@@ -798,8 +784,7 @@ def render_withheld(withheld: Sequence[Dict[str, Any]]) -> str:
     """
     if not withheld:
         return ""
-    _, unread = partition_withheld(withheld)
-    if unread:
+    if any(entry.get("reason") for entry in withheld):
         lines = ["Changed, diff withheld (generated, vendored, or not read):"]
     else:
         lines = ["Changed, diff withheld (generated or vendored):"]

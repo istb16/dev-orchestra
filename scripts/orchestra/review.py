@@ -25,27 +25,19 @@ from .plan_text import FENCE_RE
 from .review_common import (
     DEFAULT_EXCLUDE,
     DEFAULT_MAX_FINDINGS,
-    DESIGN_REVIEW_PROMPT_TEMPLATE,
-    DESIGN_ROLE_GUIDANCE,
     MAX_EVIDENCE_LINES,
     MAX_FIX_LINES,
     REVIEW_PROMPT_TEMPLATE,
     ROLE_GUIDANCE,
-    SEVERITIES,
-    SEVERITY_RANK,
     TRIAGE_STATUSES,
     accepted_findings,
     withholds,
 )
 from .review_consolidation import (
     NO_FINDINGS_SIGNATURE,
-    apply_tests_rule,
     are_duplicates,
     build_consolidation,
-    code_tokens,
     consolidate_findings,
-    consolidation_from,
-    coverage_lineage,
     duplicate_candidates,
     finding_key,
     findings_signature,
@@ -61,20 +53,13 @@ from .review_consolidation import (
     unresolved_blocking,
     update_consolidation,
 )
-from .review_coverage import (
-    coverage_headline,
-    coverage_state,
-    snapshot_reviewers,
-    unverified_phrase,
-)
+from .review_coverage import coverage_state
 from .review_fanout import (
     BuiltPrompt,
     FanoutOptions,
     ReviewerRun,
-    RoundStamp,
     build_design_review_prompt,
     build_review_prompt,
-    coverage_unverified_error,
     default_inline_chars,
     delivery_of,
     over_budget_note,
@@ -89,20 +74,13 @@ from .review_parsing import (
     unparsed_report_warning,
 )
 from .review_plan import (
-    NONE_ADDED_RE,
-    PlanScan,
     PlanToken,
     added_in_revision,
     plan_tokens,
 )
-from .review_render import (
-    listed,
-    render_consolidation,
-    surrounding_records,
-)
+from .review_render import render_consolidation
 from .review_round_context import (
     carried_findings,
-    render_design_round_context,
     render_round_context,
 )
 from .review_snapshot import (
@@ -112,7 +90,6 @@ from .review_snapshot import (
     current_snapshot_stamp,
     design_digest,
     nothing_shown_note,
-    partition_withheld,
     render_withheld,
     same_base,
     snapshot_stamp,
