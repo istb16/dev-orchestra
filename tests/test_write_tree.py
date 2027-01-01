@@ -75,7 +75,7 @@ class TestWriteTree(IsolatedCase):
         patch, returned = self.seeded()
         with patch:
             self.assert_same_tree()
-        self.assertEqual(returned, [True])
+        self.assertEqual(returned, [[]])
 
     def test_what_is_staged_makes_no_difference_to_the_tree(self):
         self.write("a/f0.txt", "unstaged edit\n")
@@ -125,6 +125,68 @@ class TestWriteTree(IsolatedCase):
         self.assertEqual(self.git("show", "%s:a/f0.txt" % tree).stdout, "edited behind skip-worktree\n")
         self.assertEqual(self.git("show", "%s:a/f1.txt" % tree).stdout, "edited behind assume-unchanged\n")
 
+    def test_a_file_behind_skip_worktree_that_was_deleted_is_gone(self):
+        self.git("update-index", "--skip-worktree", "a/f0.txt")
+        os.unlink(os.path.join(self.project, "a", "f0.txt"))
+        self.assert_same_tree()
+
+    def listed(self, tree):
+        return self.git("ls-tree", "-r", "--name-only", tree).stdout.split()
+
+    def sparse(self):
+        """A sparse checkout of ``b``, with a file outside it edited and one added."""
+        if self.git("sparse-checkout", "set", "b").returncode != 0:
+            self.skipTest("git sparse-checkout unavailable")
+        self.assertFalse(os.path.exists(os.path.join(self.project, "a", "f1.txt")))
+        self.write("a/f0.txt", "edited outside the cone\n")
+        self.write("a/new.txt", "n\n")
+
+    def assert_sparse_tree(self, tree):
+        self.assertEqual(self.git("show", "%s:a/f0.txt" % tree).stdout, "edited outside the cone\n")
+        self.assertIn("a/new.txt", self.listed(tree))
+        # Left off the disk by the checkout, not deleted.
+        self.assertIn("a/f1.txt", self.listed(tree))
+
+    def test_what_is_outside_a_sparse_checkout_is_taken_as_it_is_on_disk(self):
+        self.sparse()
+        written = ws.write_tree_or_error(self.project)
+        self.assertEqual(written.error, "")
+        self.assert_sparse_tree(written.tree)
+
+    def test_a_sparse_checkout_with_no_readable_index_is_refused(self):
+        self.sparse()
+        os.unlink(self.index_path())
+        written = ws.write_tree_or_error(self.project)
+        self.assertEqual(written, ws.WrittenTree("", "the index of this sparse checkout cannot be read"))
+
+    def test_git_without_the_sparse_option_is_asked_again_without_it(self):
+        self.write("new.txt", "n\n")
+        original, asked = ws.git, []
+
+        def old_git(args, *rest, **options):
+            if args[0] == "add":
+                asked.append(args[1])
+                if "--sparse" in args:
+                    return 129, "", "error: unknown option `sparse'"
+            return original(args, *rest, **options)
+
+        with mock.patch.object(ws, "git", old_git):
+            self.assert_same_tree()
+        self.assertEqual(asked, ["--sparse", "-A"])
+
+    def test_an_ordinary_repository_costs_no_more_git(self):
+        calls = []
+        text, raw = ws.git, ws.git_bytes
+        ws.write_tree(self.project)  # what is asked once per process
+        with (
+            mock.patch.object(ws, "git", lambda args, *a, **k: calls.append(args[0]) or text(args, *a, **k)),
+            mock.patch.object(
+                ws, "git_bytes", lambda args, *a, **k: calls.append(args[0]) or raw(args, *a, **k)
+            ),
+        ):
+            ws.write_tree(self.project)
+        self.assertEqual(calls, ["read-tree", "ls-files", "add", "write-tree"])
+
     def test_a_merge_in_conflict_gives_the_tree_of_the_files_on_disk(self):
         self.git("checkout", "-qb", "other")
         self.write("a/f0.txt", "theirs\n")
@@ -141,7 +203,7 @@ class TestWriteTree(IsolatedCase):
         patch, returned = self.seeded()
         with patch:
             self.assert_same_tree()
-        self.assertEqual(returned, [False])
+        self.assertEqual(returned, [None])
 
     def test_an_index_git_cannot_read_starts_from_an_empty_one(self):
         with open(self.index_path(), "wb") as handle:
@@ -198,7 +260,7 @@ class TestWhyNoTree(unittest.TestCase):
                 return 127, "", "Command 'git add' timed out after %d seconds" % timeout
             return 0, "", ""
 
-        with mock.patch.object(ws, "_seed_index", return_value=True), mock.patch.object(ws, "git", fake_git):
+        with mock.patch.object(ws, "_seed_index", return_value=[]), mock.patch.object(ws, "git", fake_git):
             written = ws.write_tree_or_error("repo")
         self.assertEqual(written, ws.WrittenTree("", "git add -A did not finish within 600 seconds"))
         self.assertIn(("add", ws.TREE_TIMEOUT), calls)

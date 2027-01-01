@@ -427,7 +427,9 @@ def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
     Written through a throwaway index so the user's own index is untouched --
     the same trick ``git stash create`` uses. Untracked-but-not-ignored files
     are included, because a new module is usually the most important part of a
-    change and the next round has to be able to diff against it.
+    change and the next round has to be able to diff against it. So are a
+    file outside the cone of a sparse checkout that is on disk, and the commit
+    of a submodule whatever ``submodule.<name>.ignore`` says.
 
     The throwaway index starts as a copy of the repository's own (the
     worktree's, for a work unit) put back to ``HEAD``, so ``git add`` finds
@@ -452,9 +454,17 @@ def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
         return WrittenTree("", "no scratch index could be made (%s)" % exc)
     env = {"GIT_INDEX_FILE": index}
     try:
-        if not _seed_index(root, index, env):
+        links = _seed_index(root, index, env)
+        if links is None:
+            if _is_sparse(root):
+                # Only its index says which files are left off the disk on purpose.
+                return WrittenTree("", "the index of this sparse checkout cannot be read")
             code, _, err = git(["read-tree", "HEAD"], root, env=env, timeout=TREE_TIMEOUT)
-            if code != 0:
+            if code == 0:
+                links = _read_index_bits(root, env)
+                if links is None:
+                    return WrittenTree("", "git could not list the index")
+            else:
                 # No commits yet: an empty index is the right starting point.
                 code, _, err = git(["read-tree", "--empty"], root, env=env, timeout=TREE_TIMEOUT)
                 if code != 0:
@@ -466,10 +476,18 @@ def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
             code, out, _ = git(["check-ignore", "--", *excludes], root, timeout=TREE_TIMEOUT)
             ignored = set(out.splitlines()) if code == 0 else set()
             excludes = [path for path in excludes if path not in ignored]
-        pathspecs = [":(exclude)%s" % path for path in excludes]
-        code, _, err = git(["add", "-A", "--", ".", *pathspecs], root, env=env, timeout=TREE_TIMEOUT)
+        added = ["-A", "--", ".", *(":(exclude)%s" % path for path in excludes)]
+        # Without ``--sparse`` git leaves an edit outside the cone out, and says nothing.
+        code, _, err = git(["add", "--sparse", *added], root, env=env, timeout=TREE_TIMEOUT)
+        if code == _USAGE_ERROR:
+            # git before 2.34 has no such option, and needs none: it adds what has no skip-worktree bit.
+            code, _, err = git(["add", *added], root, env=env, timeout=TREE_TIMEOUT)
         if code != 0:
             return WrittenTree("", _git_failure("git add -A", err))
+        links = [link for link in links or () if decode_name(link) not in excludes]
+        err = _update_submodules(root, links, env)
+        if err:
+            return WrittenTree("", err)
         code, out, err = git(["write-tree"], root, env=env, timeout=TREE_TIMEOUT)
         if code != 0 or not out.strip():
             return WrittenTree("", _git_failure("git write-tree", err))
@@ -479,10 +497,38 @@ def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
             _remove_quietly(leftover)
 
 
-def _seed_index(root: str, index: str, env: Dict[str, str]) -> bool:
-    """Fill ``index`` with ``HEAD``, keeping the stat data of the repository's own index.
+#: What git exits with for an option it does not know.
+_USAGE_ERROR = 129
 
-    False, with ``index`` absent, when that cannot be done: no index yet, no
+
+def _update_submodules(root: str, links: Sequence[bytes], env: Dict[str, str]) -> str:
+    """Record the commit each submodule of ``links`` is at; why git could not, or "".
+
+    ``git add`` passes over one whose ``submodule.<name>.ignore`` is ``all``;
+    ``update-index`` reads no such setting. One that is not checked out is at none.
+    """
+    there = [link for link in links if os.path.lexists(os.path.join(root, decode_name(link), ".git"))]
+    if not there:
+        return ""
+    code, _, err = git_bytes(
+        ["update-index", "-z", "--stdin"],
+        root,
+        timeout=TREE_TIMEOUT,
+        env=env,
+        input=b"\0".join(there) + b"\0",
+    )
+    return _git_failure("git update-index", err) if code != 0 else ""
+
+
+def _is_sparse(root: str) -> bool:
+    """Whether the checkout at ``root`` leaves files of its commit off the disk on purpose."""
+    return git(["config", "--type=bool", "core.sparseCheckout"], root)[1].strip() == "true"
+
+
+def _seed_index(root: str, index: str, env: Dict[str, str]) -> Optional[List[bytes]]:
+    """Fill ``index`` with ``HEAD``, keeping the stat data of the repository's own index; its submodules.
+
+    None, with ``index`` absent, when that cannot be done: no index yet, no
     commits yet, or an index git will not read. The caller then starts from
     an empty index, which gives the same tree and only takes longer.
 
@@ -498,21 +544,21 @@ def _seed_index(root: str, index: str, env: Dict[str, str]) -> bool:
     What ``read-tree`` keeps as well is each entry's skip-worktree and
     assume-unchanged bit. A file marked with either would be taken as it is
     in ``HEAD`` whatever is on disk, where an index that started empty had no
-    such bits, so they are cleared (:func:`_clear_index_bits`).
+    such bits, so they are cleared (:func:`_read_index_bits`).
     """
     source = _index_path(root)
     if not source:
-        return False
+        return None
     try:
         shutil.copy2(source, index)
     except OSError:
         _remove_quietly(index)
-        return False
+        return None
     code, _, _ = git(["read-tree", "--reset", "HEAD"], root, env=env, timeout=TREE_TIMEOUT)
-    if code == 0 and _clear_index_bits(root, env):
-        return True
-    _remove_quietly(index)
-    return False
+    links = _read_index_bits(root, env) if code == 0 else None
+    if links is None:
+        _remove_quietly(index)
+    return links
 
 
 @functools.lru_cache(maxsize=None)
@@ -527,26 +573,38 @@ def _index_path(root: str) -> str:
     return os.path.join(root, source) if code == 0 and source else ""
 
 
-def _clear_index_bits(root: str, env: Dict[str, str]) -> bool:
-    """Clear every entry's skip-worktree and assume-unchanged bit; False if git cannot.
+def _read_index_bits(root: str, env: Dict[str, str]) -> Optional[List[bytes]]:
+    """Clear every entry's skip-worktree and assume-unchanged bit; the index's submodules, None if git cannot.
+
+    In a sparse checkout a file that is not on disk keeps its skip-worktree
+    bit: it was left off, not deleted.
 
     ``ls-files -v`` tags a skip-worktree entry ``S`` and an assume-unchanged
     one in lower case. The two bits are cleared by separate calls: one
     ``update-index`` given both options leaves the skip-worktree bit set.
     """
-    code, out, _ = git_bytes(["ls-files", "-v", "-z"], root, timeout=TREE_TIMEOUT, env=env)
+    code, out, _ = git_bytes(["ls-files", "-s", "-v", "-z"], root, timeout=TREE_TIMEOUT, env=env)
     if code != 0:
-        return False
+        return None
+    links: List[bytes] = []
+    absent: List[bytes] = []
     skipped: List[bytes] = []
     assumed: List[bytes] = []
     for entry in out.split(b"\0"):
-        if len(entry) < 3:
+        # ``<tag> <mode> <id> <stage>``, a tab, and the path.
+        header, tab, path = entry.partition(b"\t")
+        if not tab:
             continue
-        tag, path = entry[:1], entry[2:]
+        tag = header[:1]
+        on_disk = tag not in (b"S", b"s") or os.path.lexists(os.path.join(root, decode_name(path)))
         if tag in (b"S", b"s"):
-            skipped.append(path)
+            (skipped if on_disk else absent).append(path)
         if tag.islower():
             assumed.append(path)
+        if on_disk and header[2:].startswith(b"160000 "):
+            links.append(path)
+    if absent and not _is_sparse(root):
+        skipped += absent
     for option, paths in (("--no-skip-worktree", skipped), ("--no-assume-unchanged", assumed)):
         if not paths:
             continue
@@ -558,8 +616,8 @@ def _clear_index_bits(root: str, env: Dict[str, str]) -> bool:
             input=b"\0".join(paths) + b"\0",
         )
         if code != 0:
-            return False
-    return True
+            return None
+    return links
 
 
 def _remove_quietly(path: str) -> None:

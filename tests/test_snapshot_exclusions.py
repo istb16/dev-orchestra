@@ -25,7 +25,7 @@ from unittest import mock
 from helpers import IsolatedCase, has_git, remove_tree
 
 from orchestra import config as config_mod
-from orchestra import release, review_snapshot, worktrees
+from orchestra import release, review_snapshot, review_tests, worktrees
 from orchestra import review as review_mod
 from orchestra import workspace as ws
 
@@ -911,6 +911,41 @@ class TestNothingHidesItself(IsolatedCase):
         self.init_git_repo()
         self.workspace = self.cli_workspace()
         self.write("a.py", "A = 1\n")
+
+    def git_in(self, where, *args):
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+        subprocess.run(["git", *identity, *args], cwd=where, check=True, capture_output=True)
+
+    def ignored_submodule(self):
+        """``lib``, a committed submodule ``.gitmodules`` says to ignore, moved to another commit."""
+        lib = os.path.join(self.project, "lib")
+        os.makedirs(lib)
+        self.git_in(lib, "init", "-q")
+        self.git_in(lib, "commit", "-q", "--allow-empty", "-m", "one")
+        self.write(".gitmodules", '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n')
+        self.git("add", "-f", "-A")
+        self.git("commit", "-qm", "submodule")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git_in(lib, "commit", "-q", "--allow-empty", "-m", "two")
+        return base
+
+    def test_a_submodule_it_says_to_ignore_is_listed(self):
+        base = self.ignored_submodule()
+        meta = review_mod.create_snapshot(self.workspace, start=base, tested=True)
+        self.assertEqual(meta["files"], ["lib"])
+        self.assertIn("+Subproject commit", ws.read_text(self.workspace.snapshot_path))
+        self.assertFalse(
+            review_tests.same_tree(
+                self.workspace, review_snapshot.tree_of(self.project, base), meta["tested_tree"]
+            )
+        )
+        self.git("add", "-f", "lib")
+        self.git("commit", "-qm", "bump")
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(
+            [e["path"] for e in review_snapshot.range_entries(self.project, base, head, [])], ["lib"]
+        )
+        self.assertEqual(release.changed_paths(self.project, head), ["lib"])
 
     def test_a_name_that_is_not_utf_8_is_shown_or_withheld_with_a_reason(self):
         self.git("add", "-A")
