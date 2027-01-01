@@ -317,7 +317,23 @@ def _start(
         {"digests": digests, "warnings": list(resolution.warnings), "task": task},
     )
     replaced = fallback_mod.record_preflight(workspace, cast, resolution.replaced)
-    for warning in resolution.warnings:
+    _print_start(ctx, cast, project, digests, resolution.warnings, link, replaced, len(commands))
+    return EXIT_OK
+
+
+def _print_start(
+    ctx: Context,
+    cast: Dict[str, Any],
+    project: Optional[project_start.TaskStart],
+    digests: Mapping[str, Any],
+    warnings: Sequence[str],
+    link: Mapping[str, Any],
+    replaced: Sequence[Mapping[str, Any]],
+    commands: int,
+) -> None:
+    """What ``start`` prints of the workflow it made, ``commands`` being how many test commands are frozen."""
+    workspace, loaded = ctx.workspace, ctx.loaded
+    for warning in warnings:
         err("warning: %s" % warning)
     settings = file_warnings(loaded)
     for line in settings:
@@ -333,7 +349,7 @@ def _start(
                 "workflow": workspace.workflow,
                 "cast": workspace.relative(cast_mod.cast_path(workspace)),
                 "digests": digests,
-                "warnings": [*resolution.warnings, *settings],
+                "warnings": [*warnings, *settings],
                 "seats": {stage: cast_mod.seats(cast, stage) for stage in cast_mod.stages_of(cast)},
                 "task": link,
                 "fallback_allow": cast_mod.fallback_allow(loaded),
@@ -344,11 +360,11 @@ def _start(
                 **(project.payload() if project is not None else {}),
             }
         )
-        return EXIT_OK
+        return
     out("started workflow %s" % workspace.workflow)
     if project is not None and project.follow_up:
         out("  a follow-up: give every later command of it `--workflow %s`" % workspace.workflow)
-    out("  task: %s (%s)" % (task, link["kind"]))
+    out("  task: %s (%s)" % (link["task"], link["kind"]))
     out("  cast: %s" % workspace.relative(cast_mod.cast_path(workspace)))
     for stage in cast_mod.stages_of(cast):
         labels = ", ".join(cast_mod.seat_label(seat) for seat in cast_mod.seats(cast, stage))
@@ -368,10 +384,9 @@ def _start(
         out("  %s" % line)
     if skip.line:
         out("  %s" % plain(skip.line))
-    out("  tests: %d frozen command(s)" % len(commands))
+    out("  tests: %d frozen command(s)" % commands)
     out("  %s" % allowlist)
     out("next: questions ask")
-    return EXIT_OK
 
 
 # --------------------------------------------------------------------------- questions
@@ -819,6 +834,13 @@ def design(ctx: Context, detach: bool = False) -> int:
     except cast_points.ERRORS as exc:
         # The plan is written and paid for: ``design approve`` applies the point it finds missing.
         err("warning: the cast was not changed to fit the plan: %s" % exc)
+    _print_design(ctx, cast)
+    return EXIT_OK
+
+
+def _print_design(ctx: Context, cast: Mapping[str, Any]) -> None:
+    """What ``design`` prints of the plan it wrote, and the step that follows."""
+    workspace, loaded = ctx.workspace, ctx.loaded
     plan_text, digest = approval_mod.read_plan(workspace)
     state = workspace.read_state()
     view = stage_gate.design_view(workspace, state, level=loaded.gate_level())
@@ -853,7 +875,6 @@ def design(ctx: Context, detach: bool = False) -> int:
             out("next: design review")
         else:
             out("next: show the human the plan, then design approve")
-    return EXIT_OK
 
 
 def _consolidate(
@@ -1256,15 +1277,7 @@ def design_approve(ctx: Context, note: Any) -> int:
             err("the approval is recorded, but its re-check could not be pinned in the 2.0 home (%s)" % exc)
             err("run `design approve` again")
             return EXIT_FAILED
-    plan_relative = workspace.relative(workspace.plan_path)
-    if ctx.as_json:
-        emit_json(dict(entry, workflow=workspace.workflow, casting=casting.cost_section(cast)))
-    else:
-        out("approved %s (sha256 %s) for workflow %s" % (plan_relative, digest[:12], workspace.workflow))
-        if with_cast:
-            out("approved with it, the cast:")
-            for line in casting.shown_lines(cast):
-                out("  %s" % plain(line))
+    _print_approval(ctx, cast, entry, digest, with_cast)
     skipped = plain(skip.line) if skip is not None else ""
     for line in approval_notes(reviewed_this, unreviewed, open_findings, of_current_plan, skipped):
         err(line)
@@ -1273,6 +1286,22 @@ def design_approve(ctx: Context, note: Any) -> int:
     for line in casting.gap_lines(casting.cost_section(cast)):
         err("note: %s" % plain(line))
     return EXIT_OK
+
+
+def _print_approval(
+    ctx: Context, cast: Dict[str, Any], entry: Dict[str, Any], digest: str, with_cast: bool
+) -> None:
+    """What ``design approve`` recorded, with the cast the yes covered when ``with_cast``."""
+    workspace = ctx.workspace
+    if ctx.as_json:
+        emit_json(dict(entry, workflow=workspace.workflow, casting=casting.cost_section(cast)))
+        return
+    plan = workspace.relative(workspace.plan_path)
+    out("approved %s (sha256 %s) for workflow %s" % (plan, digest[:12], workspace.workflow))
+    if with_cast:
+        out("approved with it, the cast:")
+        for line in casting.shown_lines(cast):
+            out("  %s" % plain(line))
 
 
 def _review_first(ctx: Context, skip: stage_gate.DesignSkip) -> int:

@@ -735,12 +735,29 @@ def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
             err("the workflow's acceptance is recorded, but not the task's: %s" % exc)
             err("run `task accept` again with the same words: it completes the record")
             return EXIT_REFUSED
+    skip = stage_gate.design_review_skip(workspace, workspace.read_state(), cast)
+    _print_acceptance(ctx, cast, view, entry, previous, skip, extra, lines)
+    _accept_notes(ctx, cast, view, skip)
+    return EXIT_OK
+
+
+def _print_acceptance(
+    ctx: Context,
+    cast: Dict[str, Any],
+    view: stage_gate.AcceptView,
+    entry: Dict[str, Any],
+    previous: Optional[Dict[str, Any]],
+    skip: stage_gate.DesignSkip,
+    extra: Dict[str, Any],
+    lines: Sequence[str],
+) -> None:
+    """What ``accept`` recorded; ``extra`` and ``lines`` are what a ``task`` record adds to it."""
+    workspace = ctx.workspace
     # What was replaced, then the two relations.
     replaced = (
         {"tree": previous.get("tree"), "accepted_at": previous.get("accepted_at")} if previous else None
     )
-    delegated = delegated_history.of_task(workspace, store)
-    skip = stage_gate.design_review_skip(workspace, workspace.read_state(), cast)
+    delegated = delegated_history.of_task(workspace, _store(ctx))
     if ctx.as_json:
         emit_json(
             dict(
@@ -778,6 +795,13 @@ def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
             out(line)
         for line in lines:
             out(line)
+
+
+def _accept_notes(
+    ctx: Context, cast: Dict[str, Any], view: stage_gate.AcceptView, skip: stage_gate.DesignSkip
+) -> None:
+    """What the report must say of an acceptance: what was not reviewed, not shown or not checked."""
+    workspace = ctx.workspace
     for line in casting.gap_lines(casting.cost_section(cast)):
         err("warning: %s" % plain(line))
     # The approval's own record too: an answer revised after the code was written makes the review owed.
@@ -805,7 +829,6 @@ def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
         err("note: %s" % line)
     if fix_check.tree_matches(workspace) is False:
         err("note: %s" % fix_check.ANOTHER_TREE)
-    return EXIT_OK
 
 
 # --------------------------------------------------------------------------- detaching
