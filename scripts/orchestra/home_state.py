@@ -102,8 +102,7 @@ def common_dir(root: str, may_open: Optional[Callable[[str], bool]] = None) -> s
 
 def repo_id_of(common: str) -> str:
     """The store name of a repository whose common directory is ``common``."""
-    key = ws.real_key(common)
-    return hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
+    return ws.short_hash(ws.real_key(common))
 
 
 def repo_id(root: str, may_open: Optional[Callable[[str], bool]] = None) -> str:
@@ -155,19 +154,15 @@ class Store(NamedTuple):
 
     def task_path(self, task: str) -> str:
         """The sticky ``merged`` cache of ``task``, named by a hash so no task id is a path step."""
-        name = hashlib.sha256(str(task).encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
-        return os.path.join(self.base, "tasks", "%s.json" % name)
+        return os.path.join(self.base, "tasks", "%s.json" % ws.short_hash(str(task)))
 
     def project_path(self, project: str) -> str:
         """The record of the Project ``project``, named by a hash as a task's is."""
-        name = hashlib.sha256(str(project).encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
-        return os.path.join(self.base, "projects", "%s.json" % name)
+        return os.path.join(self.base, "projects", "%s.json" % ws.short_hash(str(project)))
 
     def worktree_path(self, root: str) -> str:
         """The registry entry of the worktree at ``root``, the same however its path is written."""
-        key = ws.real_key(root)
-        name = hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
-        return os.path.join(self.base, "worktrees", "%s.json" % name)
+        return os.path.join(self.base, "worktrees", "%s.json" % ws.short_hash(ws.real_key(root)))
 
 
 def _safe(name: str) -> str:
@@ -303,14 +298,19 @@ def record_instructions(store: Store, workflow: str, digest: str) -> None:
     ``start`` calls it after :func:`record_workflow`. ``HomeStateError`` when
     the workflow has no record here, or already has an instructions digest.
     """
+    _add_once(store, workflow, INSTRUCTIONS_KEY, digest, "its instructions")
+
+
+def _add_once(store: Store, workflow: str, key: str, value: str, what: str) -> None:
+    """Add ``key`` to the workflow's record; ``HomeStateError`` when there is no record, or it has one."""
     path = store.workflow_path(workflow)
     with ws.file_lock(path):
         data = ws.read_object(path)
         if data is None:
             raise HomeStateError("workflow %s has no record in the 2.0 home" % workflow)
-        if data.get(INSTRUCTIONS_KEY) is not None:
-            raise HomeStateError("workflow %s already has its instructions recorded" % workflow)
-        data[INSTRUCTIONS_KEY] = digest
+        if data.get(key) is not None:
+            raise HomeStateError("workflow %s already has %s recorded" % (workflow, what))
+        data[key] = value
         ws.write_json(path, data)
 
 
@@ -327,15 +327,7 @@ def record_review_base(store: Store, workflow: str, commit: str) -> None:
     The code review takes the change from it, so no role may move it.
     ``HomeStateError`` when the workflow has no record here, or already has a base.
     """
-    path = store.workflow_path(workflow)
-    with ws.file_lock(path):
-        data = ws.read_object(path)
-        if data is None:
-            raise HomeStateError("workflow %s has no record in the 2.0 home" % workflow)
-        if data.get(REVIEW_BASE_KEY) is not None:
-            raise HomeStateError("workflow %s already has its review base recorded" % workflow)
-        data[REVIEW_BASE_KEY] = commit
-        ws.write_json(path, data)
+    _add_once(store, workflow, REVIEW_BASE_KEY, commit, "its review base")
 
 
 def review_base(store: Store, workflow: str) -> Optional[str]:
@@ -454,8 +446,7 @@ def record_config_change(store: Store, entry: Dict[str, Any]) -> None:
 
 def home_id(store: Store) -> str:
     """A short name of this home for a record in the repository, without its path."""
-    key = ws.real_key(store.home)
-    return hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:12]
+    return ws.short_hash(ws.real_key(store.home), 12)
 
 
 class ProjectRecord(NamedTuple):

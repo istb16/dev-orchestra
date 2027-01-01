@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import functools
+import hashlib
 import json
 import math
 import os
@@ -121,6 +122,11 @@ def is_int(value: Any) -> TypeGuard[int]:
 
 #: A full git object id: SHA-1, or SHA-256 in a repository that uses it.
 HEX_ID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
+
+
+def short_hash(text: str, length: int = 16) -> str:
+    """The first ``length`` hex digits of ``text``'s sha256: a file name that shows nothing of it."""
+    return hashlib.sha256(text.encode("utf-8", errors="surrogateescape")).hexdigest()[:length]
 
 
 def is_tree_id(value: Any) -> bool:
