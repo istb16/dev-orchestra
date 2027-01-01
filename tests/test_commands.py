@@ -826,7 +826,7 @@ class TestStartRefusals(CliCase):
 
     def test_a_codex_implementer_with_danger_full_access(self):
         loose = {"provider": "codex", "options": {"sandbox": "danger-full-access"}}
-        self.configure(drop=("implementer",), implementer=loose)
+        self.configure({"implementer": loose})
         self.refused("options.sandbox 'danger-full-access' is refused for a writing role")
 
     def test_no_reviewer(self):

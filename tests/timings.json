@@ -266,7 +266,7 @@
   "test_fix_check.Interrupted": 16.81,
   "test_fix_check.Json": 20.54,
   "test_fix_check.LeftOut": 7.38,
-  "test_fix_check.OldBlock": 4.78,
+  "test_fix_check.CheckerOptions": 4.78,
   "test_fix_check.Parse": 0.01,
   "test_fix_check.RemovedByHand": 7.38,
   "test_fix_check.Status": 33.09,
