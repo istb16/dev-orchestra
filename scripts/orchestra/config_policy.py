@@ -513,13 +513,21 @@ def _code_panel(now: LoadedConfig, before: LoadedConfig) -> str:
     return _panel_changes(now.reviewers(), before.reviewers(), "code review")
 
 
-def _one_seat(role: str) -> Callable[[LoadedConfig, LoadedConfig], str]:
-    """A ``roles:`` entry, which takes every seat of ``role``, whatever the panel says."""
+def _one_seat(
+    role: str, panel: Callable[[LoadedConfig], Sequence[Any]] = lambda _loaded: ()
+) -> Callable[[LoadedConfig, LoadedConfig], str]:
+    """A ``roles:`` entry, which takes every seat of ``role``, whatever its ``panel`` says."""
 
     def replaced(now: LoadedConfig, before: LoadedConfig) -> str:
         entry = get_path(now.data, role_key(role))
         if not isinstance(entry, dict) or entry == get_path(before.data, role_key(role)):
             return ""
+        runs = [
+            tuple(seat.get(key) or None for key in ("provider", "model", "options"))
+            for seat in (entry, *panel(before))
+        ]
+        if len(runs) > 1 and all(run == runs[0] for run in runs):
+            return ""  # as its seats ran already
         model = entry.get("model")
         family = model.get("family") if isinstance(model, dict) else None
         return "puts every seat of the role on %s/%s" % (entry.get("provider"), family or "its default model")
@@ -608,8 +616,14 @@ _GATES = (
     _Gate("reviewers", ("reviewers",), _code_panel),
     _Gate("review.design.reviewers", ("reviewers", "review.design.reviewers"), _design_panel),
     *(
-        _Gate(role_key(role), (role_key(role),), _one_seat(role))
-        for role in ("code_reviewer", "design_reviewer", "sweep_reviewer", "fix_checker", "approver")
+        _Gate(role_key(role), (role_key(role),), _one_seat(role, *panel))
+        for role, *panel in (
+            ("code_reviewer", LoadedConfig.reviewers),
+            ("design_reviewer", LoadedConfig.design_reviewers),
+            ("sweep_reviewer", LoadedConfig.reviewers),
+            ("fix_checker",),
+            ("approver",),
+        )
     ),
     _Gate(
         "review.code.max_iterations",

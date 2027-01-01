@@ -102,6 +102,8 @@ class TestEveryEntryRuns(ProposalCase):
         self.step("test")
         self.code_round(CLEAN)
         self.assertEqual(self.proposed(), ["accept"])
+        with mock.patch.object(stage_gate, "units_left", return_value=["beta"]):
+            self.assertIn("beta are not merged", self.refusal({"command": "accept"}).message)
         self.step("accept", "--note", APPROVE)
         return found
 

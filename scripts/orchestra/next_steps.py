@@ -19,7 +19,9 @@ tested row by row with no workflow on disk, and so ``status`` (which shows
   approve`` entry carries the reason (``skipped``);
 * ``design_review.no_round`` and ``code_review.no_round``: whether another round would be refused for
   certain (``stage_gate.design_round_closed``, ``code_round_capped``). Absent when not;
-* ``design_review.reviewed_current_plan``: whether the last design round saw the plan as it is;
+* ``design_review.round_stands``: whether the plan can be approved over its last design round
+  (``stage_gate.round_stands``);
+* ``units_left``: after ``questions *``, the units of a started plan that are not merged;
 * ``approval.state``: whether the plan is approved as it is;
 * ``code_review.final_pass``, ``.unsettled``, ``.accepted``;
 * ``delegation.offer``: whether ``design delegate`` may still approve the plan
@@ -237,9 +239,10 @@ def _after_late_answer(view: Mapping[str, Any]) -> List[Dict[str, Any]]:
         return [_human_approval(view)]
     if not design.get("no_round"):
         return [entry("design review")]
-    if design.get("reviewed_current_plan") or design.get("final_pass") == "done":
+    if design.get("round_stands") or design.get("final_pass") == "done":
         return [_human_approval(view)]
-    return [entry("test")]  # neither a review nor an approval is left: the code goes on as it is
+    # Neither a review nor an approval is left: code that is whole goes on as it is, a part of it nowhere.
+    return [] if view.get("units_left") else [entry("test")]
 
 
 def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]]:
@@ -259,8 +262,9 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
             review = [] if design.get("no_round") else [entry("design review")]
             return [_human_approval(view), *review, entry("design")]
         if design.get("no_round"):
-            revise = [] if design.get("final_pass") == "done" else [entry("design")]
-            return [_approval(view), *revise]
+            done = design.get("final_pass") == "done"
+            approve = [_approval(view)] if done or design.get("round_stands") else []
+            return approve if done else [*approve, entry("design")]
         found = [entry("design review")]
         if design.get("final_pass") == "done":
             found.append(_approval(view))

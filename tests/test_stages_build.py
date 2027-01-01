@@ -1510,12 +1510,20 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(code, 1, out + err)
         self.assert_spent_as_before(book, before)
 
+    def test_units_whose_worker_could_not_be_started_spend_no_attempt(self):
+        book, before = self.pre_opened_pass()
+        with mock.patch.object(stages_build.jobs_mod, "start", side_effect=ValueError("no process")):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 1, out + err)
+        self.assert_spent_as_before(book, before)
+
     def test_a_unit_refused_beside_one_that_ran_gives_back_its_own_run(self):
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         self.edits("implementer", files={"src/b.py": "b = 2\n"})
         with self.refusing("alpha"):
             code, out, err, _ = self.implement()
         self.assertEqual((code, self.statuses()), (1, {"alpha": "failed", "beta": "merged"}), out + err)
+        self.assertEqual(stage_gate.units_left(self.workspace()), ["alpha"])
         found = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({})).load()
         self.assertEqual(found["passes"]["implementer"]["pieces"], ["beta"])
         # Alpha opened the pass beta ran in: that attempt was used.

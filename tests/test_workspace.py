@@ -52,6 +52,11 @@ class TestRedaction(IsolatedCase):
             "implementer finished in 12 seconds using opus",
             "secretary: appointed-yesterday",
             "see https://example.com:8080/docs/user@host",
+            "SECRET_KEY = get_random_secret_key()",
+            "client_secret=self._client_secret",
+            "postgres://{user}:{password}@{host}/db",
+            "https://oauth2:${GITLAB_TOKEN}@gitlab.com/x",
+            "Secret\n======================",
         ):
             self.assertEqual(ws.redact(text), text)
 

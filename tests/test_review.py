@@ -115,6 +115,8 @@ class TestParsing(IsolatedCase):
         text = "## Finding 1\n- Severity: high\n- File: a.py\n\nNO_FINDINGS\n"
         self.assertEqual(review_mod.parse_findings(text, "r1"), [])
         self.assertIn("could not be parsed", review_parsing.unparsed_report_warning(text, []))
+        worded = "## Finding 1\nThe total is wrong in a.py.\n\nNO_FINDINGS\n"
+        self.assertIn("could not be parsed", review_parsing.unparsed_report_warning(worded, []))
         for clean in (
             "NO_FINDINGS\n",
             "## Finding\nNO_FINDINGS\n",
@@ -140,6 +142,24 @@ class TestParsing(IsolatedCase):
         text = "## Finding\n- Severity: high\n- File: a.py\n- Problem: bad\n- Severity: as above\n- Fix: y\n"
         (found,) = review_mod.parse_findings(text, "r1")
         self.assertEqual((found["problem"], found["recommended_fix"]), ("bad", "y"))
+
+    def test_labels_quoted_as_evidence_start_no_finding(self):
+        text = (
+            "## Finding\n- Severity: high\n- File: a.py\n- Problem: bad\n- Evidence: it reads\n"
+            "- severity: read from row[0]\n- file: row[1]\n- problem: row[2]\n- Recommended fix: swap\n"
+        )
+        (found,) = review_mod.parse_findings(text, "r1")
+        self.assertEqual((found["severity"], found["recommended_fix"]), ("high", "swap"))
+
+    def test_a_place_above_the_severity_goes_with_its_finding(self):
+        one = "- File: %s.py\n- Line: 1\n- Severity: high\n- Problem: %s\n"
+        found = review_mod.parse_findings("## Finding\n" + one % ("a", "x") + one % ("b", "y"), "r1")
+        self.assertEqual([(f["file"], f["problem"]) for f in found], [("a.py", "x"), ("b.py", "y")])
+
+    def test_full_width_colons_are_read(self):
+        text = "## Finding 1:\nSeverity:critical\nFile:a.py\nProblem:x\n".replace(":", "\uff1a")
+        (found,) = review_mod.parse_findings(text, "r1")
+        self.assertEqual((found["severity"], found["file"]), ("critical", "a.py"))
 
     def test_paths_are_normalised(self):
         text = FINDING_A.replace("- File: app/models/user.rb", "- File: `./app\\models\\user.rb`")
@@ -566,11 +586,15 @@ class TestCarriedDuplicate(unittest.TestCase):
     def test_with_no_primary_to_be_found_it_is_triaged_anew(self):
         for name, decisions in (
             ("no note", [("F2", "duplicate", "")]),
+            ("no note beside several like it", [("F1", "rejected", "no"), ("F2", "duplicate", "")]),
             ("itself", [("F2", "duplicate", "of F2")]),
             ("each other", [("F1", "duplicate", "of F2"), ("F2", "duplicate", "of F1")]),
         ):
             with self.subTest(name=name):
-                data = self.round(2, self.found[1:2], self.triaged(*decisions))
+                last = self.triaged(*decisions)
+                if "several" in name:
+                    last["findings"][1]["possible_duplicates"] = ["F1", "F3"]
+                data = self.round(2, self.found[1:2], last)
                 self.assertEqual(self.outcome(data), [(self.found[1]["problem"], "needs-triage")])
                 self.assertEqual(len(review_mod.unresolved_blocking(data)), 1)
 

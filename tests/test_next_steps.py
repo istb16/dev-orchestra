@@ -86,8 +86,10 @@ class TestTheTable(unittest.TestCase):
         self.assertEqual(propose(closed, issued("design", 0)), [gate])
         closed["delegation"] = {"offer": True}
         self.assertEqual(propose(closed, issued("design", 0)), [entry("design delegate")])
-        closed = view(design_review={"no_round": True})
+        closed = view(design_review={"no_round": True, "round_stands": True})
         self.assertEqual(propose(closed, issued("design", 0)), [gate, entry("design")])
+        closed = view(design_review={"no_round": True})
+        self.assertEqual(propose(closed, issued("design", 0)), [entry("design")])
         skip = {"state": "skipped", "reason": "why"}
         found = propose(view(design_review={"no_round": True, "skip": skip}), issued("design", 0))
         self.assertEqual(names(found), ["design approve", "design"])
@@ -140,14 +142,16 @@ class TestTheTable(unittest.TestCase):
         for sections, expected in (
             ({}, entry("design review")),
             ({"design_review": closed}, entry("test")),
+            ({"design_review": closed, "units_left": ["beta"]}, None),
             ({"design_review": {**closed, "final_pass": "done"}}, gate),
-            ({"design_review": {**closed, "reviewed_current_plan": True}}, gate),
+            ({"design_review": {**closed, "round_stands": True}}, gate),
             ({"approval": {"state": "approved"}}, entry("implement")),
             ({"approval": {"state": "approved"}, "written": True}, entry("test")),
         ):
             with self.subTest(sections=sections):
                 found = view(plan_fixed=True, **sections)
-                self.assertEqual(propose(found, issued("questions answer", 0)), [expected])
+                wanted = [] if expected is None else [expected]
+                self.assertEqual(propose(found, issued("questions answer", 0)), wanted)
 
     def test_implement(self):
         self.assertEqual(propose(view(), issued("implement", 0)), [entry("test")])

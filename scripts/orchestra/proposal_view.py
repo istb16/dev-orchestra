@@ -86,6 +86,9 @@ def _full_view(ctx: Context, command: str, done: bool) -> Dict[str, Any]:
     if (command == "design" or asked) and ctx.store is not None:
         if stage_gate.design_round_closed(workspace, loaded, state, ctx.store, design):
             view["design_review"]["no_round"] = True
+        view["design_review"]["round_stands"] = stage_gate.round_stands(workspace, design)
+    if asked:
+        view["units_left"] = stage_gate.units_left(workspace)
     if command == "test" and stage_gate.code_round_capped(workspace, loaded):
         view["code_review"]["no_round"] = True
     view["whole_change_owed"] = (

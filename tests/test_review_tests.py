@@ -56,8 +56,10 @@ class TestTreeDiffPaths(unittest.TestCase):
             result = review_tests.tree_diff_paths("repo", "a" * 40, "b" * 40)
         git.assert_called_once()
         args = git.call_args[0][0]
-        self.assertEqual(args[:5], ["diff-tree", "-r", "--no-renames", "--name-only", "-z"])
-        self.assertEqual(args[5:], ["--end-of-options", "a" * 40, "b" * 40])
+        self.assertEqual(
+            args[:6], ["diff-tree", "-r", "--no-renames", ws.ALL_SUBMODULES, "--name-only", "-z"]
+        )
+        self.assertEqual(args[6:], ["--end-of-options", "a" * 40, "b" * 40])
         return result
 
     def test_an_id_that_is_not_hex_asks_no_git(self):

@@ -256,6 +256,18 @@ class TestChangedSinceHead(DelegationCase):
         self.git("init", "-q", "nested")
         self.assertIsNone(delegation.changed_since_head(self.workspace))
 
+    def test_of_a_submodule_an_edit_counts_and_what_is_untracked_does_not(self) -> None:
+        self.write("sub/b.py", "b\n")
+        inner = ("-C", "sub", "-c", "user.name=t", "-c", "user.email=t@example.com")
+        self.git("init", "-q", "sub")
+        self.git(*inner, "add", "b.py")
+        self.git(*inner, "commit", "-q", "-m", "one")
+        self.commit_all("base")
+        self.write("sub/cache.pyc", "x\n")
+        self.assertEqual(delegation.changed_since_head(self.workspace), [])
+        self.write("sub/b.py", "edited\n")
+        self.assertEqual(delegation.changed_since_head(self.workspace), ["sub"])
+
 
 class TestProseWords(DelegationCase):
     """The words that explain a change under Files to Modify, which only the bar skips."""

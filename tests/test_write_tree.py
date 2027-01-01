@@ -159,6 +159,29 @@ class TestWriteTree(IsolatedCase):
         written = ws.write_tree_or_error(self.project)
         self.assertEqual(written, ws.WrittenTree("", "the index of this sparse checkout cannot be read"))
 
+    def test_what_is_staged_outside_a_sparse_checkout_is_taken_from_the_index(self):
+        """A soft reset leaves changes that only the index holds; git's own tree of it is the measure."""
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.write("a/f0.txt", "committed later\n")
+        self.write("a/n.txt", "n\n")
+        os.unlink(os.path.join(self.project, "a", "f1.txt"))
+        self.commit_all("later")
+        for option in ("--no-sparse-index", "--sparse-index"):
+            with self.subTest(option=option):
+                if self.git("sparse-checkout", "set", "--cone", option, "b").returncode != 0:
+                    self.skipTest("git sparse-checkout unavailable")
+                self.git("reset", "-q", "--soft", base)
+                expected = self.git("write-tree").stdout.strip()
+                self.assertEqual(ws.write_tree_or_error(self.project), ws.WrittenTree(expected, ""))
+                self.git("reset", "-q", "--soft", "ORIG_HEAD")
+
+    def test_a_sparse_checkout_on_a_branch_with_no_commit(self):
+        self.sparse()
+        self.git("checkout", "-q", "--orphan", "fresh")
+        written = ws.write_tree_or_error(self.project)
+        self.assertEqual(written.error, "")
+        self.assert_sparse_tree(written.tree)
+
     def test_git_without_the_sparse_option_is_asked_again_without_it(self):
         self.write("new.txt", "n\n")
         original, asked = ws.git, []

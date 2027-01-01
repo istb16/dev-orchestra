@@ -409,7 +409,8 @@ class TestWhatIsCounted(PipelineCase):
         self.assertIn("journaled later", err)
         workspace = self.workspace()
         late = [n for n in lines_of(workspace, ws.CHAIN_FILE) if n.get("late")]
-        self.assertEqual([n["file"] for n in late], ["state.json"])
+        # The test's event, and the ledger's epoch the proposal settles.
+        self.assertEqual([n["file"] for n in late], ["state.json"] * 2)
         self.assertEqual(self.kinds(), [])
         self.assertTrue(records.verify(workspace, dry_run=True).clean)
 

@@ -540,7 +540,9 @@ def _standing(
     primary, seen = found, [found]
     while primary.get("triage") == "duplicate":
         note = re.findall(r"\bF\d+\b", str(primary.get("triage_note") or ""))
-        ids = note or [str(other) for other in primary.get("possible_duplicates") or []]
+        paired = [str(other) for other in primary.get("possible_duplicates") or []]
+        # With no id in the note, one of several pairs would be a guess.
+        ids = note or (paired if len(paired) == 1 else [])
         known = [by_id[other] for other in ids if other in by_id]
         if DUPLICATE_OF in primary:
             known = [previous[key] for key in [primary[DUPLICATE_OF]] if key in previous]

@@ -11,15 +11,18 @@ from .review_common import SEVERITIES
 
 _FIELD_RE = re.compile(
     r"^\s*(?:[-*+]\s*)?\*{0,2}(severity|file|line|lines|category|problem|impact|evidence|"
-    r"recommended fix|recommendation|fix|failing input|wrong result)\*{0,2}\s*:\s*(.*)$",
+    r"recommended fix|recommendation|fix|failing input|wrong result)\*{0,2}\s*[:\uff1a]\s*(.*)$",
     re.IGNORECASE,
 )
 #: A finding header. Models reach for every emphasis style there is, so accept
 #: ``## Finding``, ``**Finding 2**``, ``Finding 3:`` and bare ``Finding``. Being
 #: strict here would read a report full of findings as zero, which is
 #: indistinguishable from a clean review -- the worst way for this to fail.
-_HEADER_RE = re.compile(r"^\s{0,3}(?:#{1,6}\s*)?\*{0,2}finding\b[^:]{0,40}?\*{0,2}\s*:?\s*$", re.IGNORECASE)
-_SEVERITY_LINE_RE = re.compile(r"^\s*(?:[-*+]\s*)?\*{0,2}severity\*{0,2}\s*:", re.IGNORECASE)
+_HEADER_RE = re.compile(
+    r"^\s{0,3}(?:#{1,6}\s*)?\*{0,2}finding\b[^:\uff1a]{0,40}?\*{0,2}\s*[:\uff1a]?\s*$", re.IGNORECASE
+)
+_SEVERITY_LINE_RE = re.compile(r"^\s*(?:[-*+]\s*)?\*{0,2}severity\*{0,2}\s*[:\uff1a]", re.IGNORECASE)
+_PLACE_LINE_RE = re.compile(r"^\s*(?:[-*+]\s*)?\*{0,2}(?:file|lines?)\*{0,2}\s*[:\uff1a]", re.IGNORECASE)
 _NO_FINDINGS_RE = re.compile(r"^\s*\*{0,2}NO_FINDINGS\*{0,2}\s*$", re.MULTILINE)
 _FIELD_ALIASES = {
     "lines": "line",
@@ -66,18 +69,28 @@ def _split_blocks(body: str) -> List[List[str]]:
 def _split_headed(block: List[str]) -> List[List[str]]:
     """``block`` cut at each ``Severity:`` line after its first that starts a finding of its own.
 
-    What makes no finding stays with the one before it, so nothing of it is lost.
+    What makes no finding stays with the one before it, so nothing of it is
+    lost; so does one whose severity is no known word, as in quoted code. A
+    ``File:`` or ``Line:`` right above the cut goes with what follows.
     """
     if sum(1 for line in block if _SEVERITY_LINE_RE.match(line)) < 2:
         return [block]
     parts = _split_on(block, _SEVERITY_LINE_RE, keep_marker=True)
     found = [block[: len(block) - sum(map(len, parts[1:]))]]
     for part in parts[1:]:
-        if _parse_block(part) and _parse_block(found[-1]):
-            found.append(part)
+        if _known_severity(part[0]) and _parse_block(part) and _parse_block(found[-1]):
+            before, above = found[-1], []
+            while before and _PLACE_LINE_RE.match(before[-1]):
+                above.insert(0, before.pop())
+            found.append([*above, *part])
         else:
             found[-1].extend(part)
     return found
+
+
+def _known_severity(line: str) -> bool:
+    word = _severity_word(_field_text(line))
+    return bool(word) and (word.startswith(SEVERITIES) or word in _OTHER_SEVERITIES)
 
 
 def _split_on(lines: List[str], marker: "re.Pattern[str]", keep_marker: bool) -> List[List[str]]:
@@ -114,13 +127,17 @@ def unparsed_report_warning(text: str, parsed: Sequence[Dict[str, Any]]) -> str:
     A reviewer must either report findings in the required shape or say
     ``NO_FINDINGS``. Anything else means the report could not be read, and that
     must never be reported to the orchestrator as "no problems found". Nor may
-    one that says both: a ``Severity:`` line nothing was read from.
+    one that says both: a ``Severity:`` line, or text under a finding's header,
+    nothing was read from.
     """
     if parsed:
         return ""
     body = _strip_report_header(text or "")
     if _NO_FINDINGS_RE.search(body):
-        if _split_on(body.splitlines(), _SEVERITY_LINE_RE, keep_marker=True):
+        lines = body.splitlines()
+        headed = [line for block in _split_on(lines, _HEADER_RE, keep_marker=False) for line in block]
+        unread = any(line.strip() and not _NO_FINDINGS_RE.match(line) for line in headed)
+        if unread or _split_on(lines, _SEVERITY_LINE_RE, keep_marker=True):
             return "report says NO_FINDINGS and also holds a finding that could not be parsed"
         return ""
     if not body.strip():
@@ -299,10 +316,14 @@ _OTHER_SEVERITIES = {
 }
 
 
+def _severity_word(value: str) -> str:
+    return re.sub(r"^[\W_]+|[\W_]+$", "", (value or "").lower())
+
+
 def _normalise_severity(value: str) -> str:
     """One of ``SEVERITIES``. A value that names none of them is ``high``: taken as less, a finding
     the reviewer may have meant to block would pass the gates unread."""
-    lowered = re.sub(r"^[\W_]+|[\W_]+$", "", (value or "").lower())
+    lowered = _severity_word(value)
     for severity in SEVERITIES:
         if lowered.startswith(severity):
             return severity

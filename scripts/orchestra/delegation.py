@@ -382,7 +382,8 @@ def changed_since_head(workspace: ws.Workspace, base: str = "HEAD") -> Optional[
     root = workspace.root
     found: List[str] = []
     for args in (
-        ["diff", "--name-only", "--no-renames", "-z", base, "--"],
+        # Of a submodule, not what it has untracked: no commit takes that.
+        ["diff", "--ignore-submodules=untracked", "--name-only", "--no-renames", "-z", base, "--"],
         ["ls-files", "--others", "--exclude-standard", "-z"],
     ):
         code, raw, _ = ws.git_bytes(args, root)

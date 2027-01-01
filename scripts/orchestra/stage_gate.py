@@ -489,6 +489,13 @@ def _round_reviewed(data: Dict[str, Any]) -> bool:
     return bool(statuses) and "partial" not in statuses and "ok" in statuses
 
 
+def round_stands(workspace: ws.Workspace, design: _Design) -> bool:
+    """Whether the latest design round is one the plan as it is can be approved over."""
+    return design.of_current_plan is True and (
+        approval_round(workspace, design.data).unreviewed or _round_reviewed(design.data)
+    )
+
+
 def _round_retryable(data: Dict[str, Any]) -> bool:
     """Whether the latest round is no completed review: every seat of it failed or was partial.
 
@@ -962,7 +969,7 @@ def _design_approve(
         )
     # A round that ran to the end with no review is approved over as it is,
     # and said so: there is nothing to wait for, and a retry is the conductor's call.
-    reviewed = design.of_current_plan is True and (bound.unreviewed or _round_reviewed(design.data))
+    reviewed = round_stands(workspace, design)
     # Approving the plan the record already approves is the repair of its pin
     # (REWRITES): that approval is no reason to refuse, the rest of the final pass is.
     final = design_final_pass(workspace, loaded, state, design, rewriting=True)
@@ -1086,6 +1093,13 @@ def written_for(plan_sha256: str, state: Dict[str, Any]) -> Dict[str, Any]:
         "plan_sha256": plan_sha256 or None,
         "decisions_sha256": questions_mod.decisions_digest(state),
     }
+
+
+def units_left(workspace: ws.Workspace) -> List[str]:
+    """The units of the plan that are not merged, once any of them was started."""
+    digest, found, _ = _plan_units(workspace)
+    entries = units_mod.records(units_mod.load_state(workspace), digest)
+    return [u.name for u in found if entries and units_mod.status_of(entries, u.name) != units_mod.MERGED]
 
 
 def written(workspace: ws.Workspace, state: Dict[str, Any]) -> bool:
@@ -1728,6 +1742,13 @@ def _accept(
     data = code_report(workspace)
     if not data.get("snapshot"):
         return Refusal(EXIT_REFUSED, "nothing reviewed to accept: run `review` first")
+    left = units_left(workspace)
+    if left:
+        return Refusal(
+            EXIT_REFUSED,
+            "only a part of the plan is in the working tree: unit(s) %s are not merged. Run `implement`; "
+            "where it is refused for good, start a new run for the rest" % ", ".join(left),
+        )
     refusal = _owed_check_refusal(state) or _unsettled_refusal(data)
     if refusal:
         return refusal

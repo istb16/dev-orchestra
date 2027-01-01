@@ -344,6 +344,12 @@ class TestLoosened(_Case):
                 self.write_global(text % role)
                 self.assertEqual(self.notices(), [])
 
+    def test_a_role_entry_that_runs_what_the_panel_ran_is_not_reported(self):
+        seat = "provider: claude\n    model:\n      family: opus\n"
+        self.write_global("reviewers:\n  - id: gen\n    " + seat)
+        self.write_project("roles:\n  code_reviewer:\n    " + seat)
+        self.assertEqual(self.notices(), [])
+
     def test_stricter_or_equal_values_are_not_reported(self):
         self.write_project(
             "review:\n  code:\n    max_iterations: 5\n  re_review_severities: [critical, high, medium]\n"

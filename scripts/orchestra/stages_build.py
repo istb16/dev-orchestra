@@ -90,7 +90,7 @@ import contextlib
 import os
 import re
 from collections import Counter
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import approval as approval_mod
 from . import (
@@ -1091,6 +1091,8 @@ class _UnitsRun:
         self.events: List[Dict[str, Any]] = []
         #: The batch's attempts, spent by :meth:`claim`.
         self.spending = _Spending(ctx, "implementer")
+        #: The units no worker was started for.
+        self.unstarted: Set[str] = set()
 
     def entries(self) -> Dict[str, Dict[str, Any]]:
         return units_mod.records(units_mod.load_state(self.workspace), self.plan_sha)
@@ -1303,7 +1305,9 @@ class _UnitsRun:
             self.ended_after_moves(moved, batch, "units did not end in time")
             return EXIT_FAILED
         self._finish_units(batch, claims, outcomes, results)
-        refused = [name for name, outcome in outcomes.items() if outcome.get("status") == "refused"]
+        refused = [
+            n for n, each in outcomes.items() if n in self.unstarted or each.get("status") == "refused"
+        ]
         self.spending.give_back(refused)
         # Only now: approved again, the finished units are merged with no second run or charge.
         if len(refused) == len(outcomes):
@@ -1425,7 +1429,7 @@ class _UnitsRun:
     def start(
         self, batch: str, claims: Sequence[units_run.Claimed], job_ids: Mapping[str, str]
     ) -> Dict[str, str]:
-        """One ``--stage unit`` job per claim; unit name -> job id (one that could not start is left out)."""
+        """One ``--stage unit`` job per claim; unit name -> job id; ``unstarted`` the rest."""
         started: Dict[str, str] = {}
         for claimed in claims:
             args = {"unit": claimed.name, "batch": batch}
@@ -1446,10 +1450,12 @@ class _UnitsRun:
                 )
             except ValueError as exc:
                 err("unit %s: its worker could not be started: %s" % (claimed.name, exc))
+                self.unstarted.add(claimed.name)
                 continue
             if job.get("id"):
                 started[claimed.name] = str(job["id"])
-            if job.get("status") == "failed":
+            if job.get("status") == "failed" and not job.get("pid"):  # with one, it ran and ended already
+                self.unstarted.add(claimed.name)
                 err("unit %s: its worker could not be started: %s" % (claimed.name, job.get("error")))
         return started
 

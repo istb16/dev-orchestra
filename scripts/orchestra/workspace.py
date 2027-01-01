@@ -42,14 +42,18 @@ _SECRET_PATTERNS = (
     re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{16,})"),
     re.compile(r"\b(github_pat_[A-Za-z0-9_]{20,})"),
     re.compile(r"\b(xox[abeprs]-[A-Za-z0-9\-]{10,})"),
-    re.compile(r"://[^\s/:@]+:([^\s/@]{3,})@"),
+    # Not a placeholder: ``{password}``, ``${TOKEN}``, ``<password>``, ``%s``.
+    re.compile(r"://[^\s/:@]+:(?![{$<]|%[s(])([^\s/@]{3,})@"),
     re.compile(r"\b(ey[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"),
     re.compile(r"(?i)\bbearer\s+([A-Za-z0-9_\-\.]{12,})"),
     re.compile(
         # The name may end a longer one (``OPENAI_API_KEY``) and be quoted, as in JSON.
         r"(?i)(?<![A-Za-z0-9])(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization"
         r"|secret(?:[_-]?(?:access[_-]?)?key)?)"
-        r"\\?[\"']?\s*[:=]\s*\\?[\"']?(?:basic\s+)?([A-Za-z0-9_\-\.+/=]{12,})"
+        r"\\?[\"']?\s*[:=]\s*\\?[\"']?(?:basic\s+)?"
+        # Not code: a call, or the attribute of a name.
+        r"(?![A-Za-z0-9_.]+\(|[A-Za-z_]+(?:\.[A-Za-z_]+)+(?![A-Za-z0-9_\-.+/=]))"
+        r"([A-Za-z0-9_\-.+/][A-Za-z0-9_\-.+/=]{11,})"
     ),
 )
 
@@ -461,7 +465,7 @@ def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
     try:
         links = _seed_index(root, index, env)
         if links is None:
-            if _is_sparse(root):
+            if _is_sparse(root) and head_commit(root):
                 # Only its index says which files are left off the disk on purpose.
                 return WrittenTree("", "the index of this sparse checkout cannot be read")
             code, _, err = git(["read-tree", "HEAD"], root, env=env, timeout=TREE_TIMEOUT)
@@ -490,7 +494,7 @@ def write_tree_or_error(root: str, excludes: Sequence[str] = ()) -> WrittenTree:
         if code != 0:
             return WrittenTree("", _git_failure("git add -A", err))
         links = [link for link in links or () if decode_name(link) not in excludes]
-        err = _update_submodules(root, links, env)
+        err = _update_submodules(root, links, env) or _add_staged_alone(root, excludes, env)
         if err:
             return WrittenTree("", err)
         code, out, err = git(["write-tree"], root, env=env, timeout=TREE_TIMEOUT)
@@ -525,8 +529,48 @@ def _update_submodules(root: str, links: Sequence[bytes], env: Dict[str, str]) -
     return _git_failure("git update-index", err) if code != 0 else ""
 
 
+def _add_staged_alone(root: str, excludes: Sequence[str], env: Dict[str, str]) -> str:
+    """Record what a sparse checkout has staged and not on disk, which no ``git add`` finds; why not, or "".
+
+    Read from the repository's own index. A staged file missing from the disk
+    with no skip-worktree bit was deleted since, and is left out.
+    """
+    if not _is_sparse(root):
+        return ""
+    base = head_commit(root) or empty_tree(root)
+    args = ["diff", "--cached", "--raw", "--no-renames", "--no-abbrev", "-z", base, "--"]
+    args += [".", *(":(exclude)%s" % path for path in excludes)]
+    code, out, err = git_bytes(args, root, timeout=TREE_TIMEOUT)
+    if code != 0:
+        return _git_failure("git diff --cached", err)
+    fields = out.split(b"\0")
+    staged = [
+        (header.split(), path)
+        for header, path in zip(fields[::2], fields[1::2], strict=False)
+        if not os.path.lexists(os.path.join(root, decode_name(path)))
+    ]
+    if not staged:
+        return ""
+    code, out, err = git_bytes(["ls-files", "-v", "-z"], root, timeout=TREE_TIMEOUT)
+    if code != 0:
+        return _git_failure("git ls-files", err)
+    left_off = {entry[2:] for entry in out.split(b"\0") if entry[:2] in (b"S ", b"s ")}
+    lines = [
+        b"%s %s\t%s\0" % (mode, blob, path)
+        for (_, mode, _, blob, *_rest), path in staged
+        if mode == b"000000" or path in left_off
+    ]
+    args = ["update-index", "--add", "-z", "--index-info"]
+    code, _, err = git_bytes(args, root, timeout=TREE_TIMEOUT, env=env, input=b"".join(lines))
+    return _git_failure("git update-index", err) if code != 0 else ""
+
+
 def _is_sparse(root: str) -> bool:
     """Whether the checkout at ``root`` leaves files of its commit off the disk on purpose."""
+    git_dir = os.path.dirname(_index_path(root))
+    if os.path.exists(os.path.join(git_dir, "HEAD")):
+        if not os.path.exists(os.path.join(git_dir, "info", "sparse-checkout")):
+            return False  # git keeps the patterns there: none, and it need not be asked
     return git(["config", "--type=bool", "core.sparseCheckout"], root)[1].strip() == "true"
 
 
