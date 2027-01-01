@@ -146,8 +146,7 @@ human the report it names; once they decide, `stop clear`, then `test`. Before `
 `test` or `fix`, ask the human to start no other session in this repository, and commit or
 branch nothing in it, until it ends.
 
-**(e)** Exit 7 is for the human: show the conflicted paths and the CLI's brief; do not resolve
-them yourself. `--keep PATH`: they keep the present version of a file without markers (binary, deleted).
+**(e)** Exit 7 is for the human: show the conflicted paths and the CLI's brief. Do not resolve the conflicts yourself. `--keep PATH`: they keep the present version of a file without markers (binary, deleted).
 
 **(f)** `implement` and `fix` run only under WSL, Linux or macOS; on native
 Windows they refuse. Run the whole workflow under **one** 2.0 home
