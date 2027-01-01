@@ -245,31 +245,6 @@ class TestRulesThatMustNotLapseInRoundTwo(RoundCase):
     used to filter has to be filtered again for a tree-to-tree diff. Each of
     these held in round 1 and silently stopped holding in round 2."""
 
-    def test_no_untracked_is_honoured_on_an_incremental_round(self):
-        self.first_round()
-        self.fix()
-        self.write("brand_new.py", "print('new')\n")
-        meta = review_mod.create_snapshot(self.workspace, include_untracked=False)
-        self.assertTrue(meta["incremental_from"])
-        self.assertNotIn("brand_new.py", meta["files"])
-        self.assertNotIn("brand_new.py", ws.read_text(self.workspace.snapshot_path))
-
-    def test_the_flag_actually_toggles_rather_than_always_excluding(self):
-        self.first_round()
-        self.fix()
-        self.write("brand_new.py", "print('new')\n")
-        meta = review_mod.create_snapshot(self.workspace)
-        self.assertIn("brand_new.py", meta["files"])
-
-    def test_a_suppressed_file_is_not_reported_as_withheld(self):
-        """Withheld means "part of the change, body not sent". These are not
-        part of the change at all, so claiming otherwise would be a lie."""
-        self.first_round()
-        self.fix()
-        self.write("extra.lock", "generated\n")
-        meta = review_mod.create_snapshot(self.workspace, include_untracked=False)
-        self.assertEqual([entry["path"] for entry in meta["withheld"]], [])
-
     def test_an_oversize_untracked_file_stays_withheld_in_round_two(self):
         """Both trees hold it, so the tree-to-tree diff would send it whole."""
         self.first_round()
@@ -379,16 +354,6 @@ class TestRulesThatMustNotLapseInRoundTwo(RoundCase):
         self.assertTrue(meta["incremental_from"])
         self.assertEqual(meta["withheld"], [])
         self.assertIn("data.txt", meta["files"])
-
-    def test_no_untracked_holds_for_a_japanese_name_in_round_two(self):
-        self.git("config", "core.quotePath", "true")
-        self.first_round()
-        self.fix()
-        self.write("新規.py", "print('new')\n")
-        meta = review_mod.create_snapshot(self.workspace, include_untracked=False)
-        self.assertTrue(meta["incremental_from"])
-        self.assertNotIn("新規.py", meta["files"])
-        self.assertNotIn("print('new')", ws.read_text(self.workspace.snapshot_path))
 
     def test_the_orchestrators_own_config_stays_out_of_an_incremental_diff(self):
         """SKILL.md tells the orchestrator to run `config set` mid-workflow, so
@@ -615,7 +580,6 @@ META_KEYS = [
     "full_diff",
     "files",
     "changed_paths",
-    "condition_paths",
     "untracked_included",
     "withheld",
     "exclude_patterns",
@@ -688,8 +652,7 @@ class TestSnapshotPinning(RoundCase):
         # orchestrator's own config is not part of it at all.
         self.assertIn("big.py", meta["changed_paths"])
         self.assertEqual(sorted(withheld), ["big.py", "package-lock.json"])
-        for key in ("changed_paths", "condition_paths"):
-            self.assertNotIn(".dev-orchestra.yaml", meta[key], key)
+        self.assertNotIn(".dev-orchestra.yaml", meta["changed_paths"])
         self.assertNotIn(".dev-orchestra.yaml", [entry["path"] for entry in meta["withheld"]])
 
     def test_a_file_the_fix_created_is_diffed_once(self):
