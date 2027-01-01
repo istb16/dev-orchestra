@@ -35,7 +35,7 @@ issued_by=None, fallback=None) -> Optional[dict]``
     the ``next.json`` written, or None.
 ``note_wait_out(ctx, job, timeout)``, ``record_scope_stop(ctx, stop_kind,
 detail, stop_at, stage=None)``, ``cast_override(ctx, stage, before, after,
-reason, removed_required, forced)``, ``intervene(ctx, sub_kind, reason)``,
+reason)``, ``intervene(ctx, sub_kind, reason)``,
 ``record_approval(ctx, gate, text, ...)``.
 
 ``ctx`` is a ``stage_context.Context`` (or anything with a ``workspace``,
@@ -651,46 +651,38 @@ def cast_override(
     before: Sequence[Any],
     after: Sequence[Any],
     reason: Optional[str],
-    removed_required: bool,
-    forced: bool,
 ) -> List[Dict[str, Any]]:
-    """Record what a cast override counts as: ``required-removed`` and ``force``; the records written.
+    """Record the removal of a required perspective: ``required-removed`` and ``force``; the records written.
 
     ``before`` and ``after`` are the stage's seats (perspective names, or
-    seats with a ``perspective``). A required perspective removed is one
-    ``required-removed`` per removed perspective; ``forced`` (the
-    ``--force-required`` flag T6 adds) is one ``force``. An override with a
-    reason that removes nothing required records nothing.
+    seats with a ``perspective``). Each perspective removed is one
+    ``required-removed``, and the ``--force-required`` that let it is one
+    ``force``.
     """
     workspace = _workspace(ctx)
-    found: List[Dict[str, Any]] = []
-    if removed_required:
-        kept = {_perspective(seat) for seat in after}
-        removed = [p for p in (_perspective(seat) for seat in before) if p not in kept] or [None]
-        for perspective in removed:
-            found.append(
-                intervention_record(
-                    workspace,
-                    REQUIRED_REMOVED,
-                    {"stage": stage, "perspective": perspective, "reason": reason},
-                    "interventions.cast_override",
-                    stage,
-                    reason,
-                )
-            )
-    if forced:
-        found.append(
-            intervention_record(
-                workspace,
-                FORCE,
-                {"flag": "--force-required", "command": "cast set"},
-                "interventions.cast_override",
-                stage,
-                reason,
-            )
+    kept = {_perspective(seat) for seat in after}
+    removed = [p for p in (_perspective(seat) for seat in before) if p not in kept] or [None]
+    found = [
+        intervention_record(
+            workspace,
+            REQUIRED_REMOVED,
+            {"stage": stage, "perspective": perspective, "reason": reason},
+            "interventions.cast_override",
+            stage,
+            reason,
         )
-    if not found:
-        return []
+        for perspective in removed
+    ]
+    found.append(
+        intervention_record(
+            workspace,
+            FORCE,
+            {"flag": "--force-required", "command": "cast set"},
+            "interventions.cast_override",
+            stage,
+            reason,
+        )
+    )
     with records.locked(workspace) as held:
         nodes = held.commit([(ws.INTERVENTIONS_FILE, records.linked(record)) for record in found])
     return [json.loads(node["line"]) for node in nodes if node.get("op") == "append"]

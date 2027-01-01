@@ -37,7 +37,7 @@ one command whose order is ``stage_gate``'s:
 from __future__ import annotations
 
 import os
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
@@ -392,9 +392,7 @@ def run_round(
     )
     budget_chars = change_chars + adoption.context_chars
     if review.over_context(budget_chars, max_chars) and not large:
-        for line in review.over_budget_note(
-            budget_chars, max_chars, change_chars, inline_chars, design=False
-        ):
+        for line in review.over_budget_note(budget_chars, max_chars):
             err(line)
         return RoundResult(ledger_mod.EXIT_BUDGET_EXHAUSTED, (), {}, ())
     left = max(max_chars - budget_chars, 0) if max_chars > 0 else None
@@ -621,7 +619,7 @@ def triage(
     return EXIT_OK
 
 
-def triage_confirm(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
+def triage_confirm(ctx: Context, note: Any) -> int:
     """``triage --confirm --note "<human's words>"``: record the human's yes to the triage before a fix.
 
     A human gate of ``gates.level: A``, every refusal of it ``stage_gate``'s.
@@ -631,7 +629,7 @@ def triage_confirm(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     state lock, before ``state.json`` is written, as ``design approve`` pins
     the approval: a write cut short is repaired by running this again.
     """
-    checked = cast_and_checked(ctx, "triage_confirm", {"note": note}, env)
+    checked = cast_and_checked(ctx, "triage_confirm", {"note": note})
     if isinstance(checked, int):
         return checked
     refused = redaction_refused(note)
@@ -670,9 +668,7 @@ def triage_confirm(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
 TaskRecord = Callable[[Dict[str, Any]], Tuple[Dict[str, Any], List[str]]]
 
 
-def accept(
-    ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None, task: Optional[TaskRecord] = None
-) -> int:
+def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
     """``accept --note "<human's words>"``: record the human's acceptance of the working tree.
 
     ``task`` is ``task accept``'s second record (``project_accept``), made
@@ -689,7 +685,7 @@ def accept(
     if own is not None:
         err("workflow %s is the task %s.%s of a Project: use `task accept`" % (ctx.workspace.workflow, *own))
         return EXIT_REFUSED
-    checked = cast_and_checked(ctx, "accept", {"note": note}, env)
+    checked = cast_and_checked(ctx, "accept", {"note": note})
     if isinstance(checked, int):
         return checked
     cast, view = checked

@@ -561,23 +561,23 @@ class Ledger:
             reasons.append("%s has repeated the same outcome %d times without progress" % (stage, repeats))
         return reasons
 
-    def consume(self, stage: str, force: bool = False, piece: str = "", key: str = "") -> bool:
+    def consume(self, stage: str, piece: str = "", key: str = "") -> bool:
         """Record a run of ``stage``, refusing when a budget is spent; whether it spent an attempt.
 
         Decided under the state lock, so two pieces starting together cannot
         both open the same pass. A new pass replaces the stage's ``pieces``;
         a run without a ``piece`` leaves ``passes`` alone.
         """
-        return bool(self.take(stage, force, piece, key)["attempt"])
+        return bool(self.take(stage, piece, key)["attempt"])
 
-    def take(self, stage: str, force: bool = False, piece: str = "", key: str = "") -> Dict[str, Any]:
+    def take(self, stage: str, piece: str = "", key: str = "") -> Dict[str, Any]:
         """:meth:`consume`, returning what it changed: the receipt :meth:`refund` gives back.
 
         ``attempt`` whether it spent an attempt, ``opened`` whether it opened
         the pass ``key``, ``added`` the piece it added to that pass, or "".
         """
         with self._locked():
-            reasons = [] if force else self.check(stage, piece, key)
+            reasons = self.check(stage, piece, key)
             if reasons:
                 raise BudgetExhausted("; ".join(reasons))
             ledger = self.load()

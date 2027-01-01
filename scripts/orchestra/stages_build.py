@@ -428,7 +428,7 @@ def _record_test(
     return event
 
 
-def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
+def stop_clear(ctx: Context, note: Any) -> int:
     """``stop clear --note "<human's words>"``: lift the recorded stop, on the human's say-so.
 
     Refused (2) when no stop is recorded, and by the human-gate checks. Every
@@ -441,7 +441,7 @@ def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
     busy = observe_records(ctx)
     if busy is not None:
         return busy
-    refusal = stage_gate.check("stop_clear", workspace, None, ctx.loaded, store, {"note": note}, env)
+    refusal = stage_gate.check("stop_clear", workspace, None, ctx.loaded, store, {"note": note})
     if refusal:
         return refused_by_gate(ctx, _refuse(refusal))
     refused = redaction_refused(note)
@@ -1242,7 +1242,7 @@ class _UnitsRun:
         passed, so a refused batch leaves the budget as it found it.
         """
         workspace, loaded = self.workspace, self.ctx.loaded
-        key = units_mod.pass_key(workspace, "implementer")
+        key = units_mod.pass_key(workspace)
         copies = worktrees.copies_for(workspace.root, self.provider.worktree_files, loaded.project_path)
         claims: List[units_run.Claimed] = []
         self.spending = _Spending(self.ctx, "implementer")

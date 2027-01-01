@@ -1296,7 +1296,7 @@ def _new_cast_text(cast: Dict[str, Any]) -> str:
     return "\n".join([*lines, *("  %s" % plain(line) for line in casting.shown_lines(cast))])
 
 
-def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
+def design_approve(ctx: Context, note: Any) -> int:
     """``design approve --note "<human's words>"``: record the human's yes to the plan as it is.
 
     Every refusal of the order is ``stage_gate``'s (the human-gate checks
@@ -1331,7 +1331,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     ``design_review_skipped``. Where the review is owed the exit is 2 and
     ``next.json`` is written all the same: the next step is ``design review``.
     """
-    cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
+    cast = cast_and_gate(ctx, "design_approve", {"note": note})
     if isinstance(cast, int):
         return cast
     peers.note_passed_over(_store(ctx), ctx.workspace)

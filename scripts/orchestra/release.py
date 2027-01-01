@@ -1132,11 +1132,10 @@ def defer(
     keys: Sequence[str],
     note: Any,
     conclude: Conclude,
-    env: Optional[Mapping[str, str]] = None,
     since: Optional[str] = None,
 ) -> int:
     """``release defer <chunk>/<ID> --note T``: the human releases with this finding open, in their words."""
-    refusal = stage_gate.human_gate_refusal(store_of(ctx), note, env)
+    refusal = stage_gate.human_gate_refusal(store_of(ctx), note)
     if refusal:
         return refuse(refusal)
     refused = redaction_refused(note)

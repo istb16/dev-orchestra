@@ -446,7 +446,6 @@ def start(
     argv: Sequence[str],
     prompt: str = "",
     timeout: Optional[float] = None,
-    force: bool = False,
     unit: str = "",
     worktree: Optional[str] = None,
     cwd: Optional[str] = None,
@@ -464,9 +463,7 @@ def start(
     the worker never reads a job without them. They cannot replace a key
     this function writes.
 
-    ``force`` is whether the user passed ``--force``: the worker is always
-    started with it, so it cannot tell from its own argv. ``unit`` and
-    ``worktree`` are the work unit it runs and where (None: in place), kept so
+    ``unit`` and ``worktree`` are the work unit it runs and where (None: in place), kept so
     ``jobs cancel`` can remove the worktree. ``cwd`` is where the worker runs
     its provider, recorded as an absolute path (the workspace root when unset)
     so the worker is bound to the directory its job names: ``ValueError``
@@ -510,7 +507,7 @@ def start(
         "output": "",
         "prompt_file": prompt_file,
         "output_file": output_path(workspace, job_id),
-        "force": bool(force),
+        "force": False,
         "cwd": run_in,
         "container": workspace.container,
         "workflow": workspace.workflow,
