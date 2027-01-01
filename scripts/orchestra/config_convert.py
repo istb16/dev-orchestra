@@ -597,17 +597,13 @@ def _convert_project(path: str, root: str) -> None:
 
 def _rendered(path: str, converted: Converted, scope: str) -> str:
     """The text of the converted file, with what was left out under its header; JSON has no place for it."""
-    text = config_mod.render_config_file(path, converted.data, scope)
-    if path.lower().endswith(".json"):
-        return text
-    header = config_mod.file_header(scope)
     # A project file may be committed: the place of this user's adapters is none of its business.
     private = "; " + config_paths.user_providers_hint()
     notes = "".join(
         "%s%s\n" % (config_mod.NOT_TAKEN_OVER, _line("%s: %s" % (key, why.replace(private, ""))))
         for key, why in converted.dropped
     )
-    return header + notes + text[len(header) :]
+    return config_mod.render_config_file(path, converted.data, scope, notes)
 
 
 def _comments(path: str) -> bool:

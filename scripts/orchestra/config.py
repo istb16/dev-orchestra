@@ -217,6 +217,12 @@ def strip_tool_header(text: str) -> str:
     return "".join(lines[end:])
 
 
+def header_notes(text: str) -> str:
+    """The lines under a file's own header that name what a conversion left out, for its next header."""
+    header = text[: len(text) - len(strip_tool_header(text))]
+    return "".join(line for line in header.splitlines(keepends=True) if line.startswith(NOT_TAKEN_OVER))
+
+
 def _no_json_type(path: str) -> Callable[[Any], Any]:
     """``json.dumps``' ``default``: refuse a value JSON has no type for, naming it."""
 
@@ -229,8 +235,11 @@ def _no_json_type(path: str) -> Callable[[Any], Any]:
     return refuse
 
 
-def render_config_file(path: str, data: Dict[str, Any], scope: str = "") -> str:
-    """The text the file at ``path`` holds for ``data``; ``ConfigError`` for a value it cannot hold."""
+def render_config_file(path: str, data: Dict[str, Any], scope: str = "", notes: str = "") -> str:
+    """The text the file at ``path`` holds for ``data``; ``ConfigError`` for a value it cannot hold.
+
+    ``notes`` are whole comment lines put under the header (``header_notes``); JSON has no place for them.
+    """
     if path.lower().endswith(".json"):
         # A `.dev-orchestra.json` is also read by editors, jq and CI checks,
         # none of which take YAML or a comment; so JSON, and no header.
@@ -251,7 +260,7 @@ def render_config_file(path: str, data: Dict[str, Any], scope: str = "") -> str:
             shown = shown_location(path)
             raise ConfigError("%s: %s; keep the setting in a YAML file" % (shown, exc)) from None
     else:
-        text = file_header(scope) + miniyaml.dumps(data)
+        text = file_header(scope) + notes + miniyaml.dumps(data)
     try:
         text.encode("utf-8")
     except UnicodeEncodeError as exc:

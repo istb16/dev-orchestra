@@ -277,6 +277,9 @@ class TestFiles(IsolatedCase):
             "config", "set", "review.code.max_iterations", "2", "--scope", "project", "--note", "yes"
         )
         self.assertEqual(code, 0, out + err)
+        kept = (self.read(self.path) or b"").decode("utf-8")
+        self.assertEqual(config_mod.header_notes(kept), config_mod.header_notes(text))
+        self.assertEqual(kept.count(config_mod.NOT_TAKEN_OVER), 2)
 
     def test_a_json_project_file_stays_json(self):
         path = os.path.join(self.project, ".dev-orchestra.json")
