@@ -125,15 +125,9 @@ def _round_key_of_event(event: Dict[str, Any]) -> Tuple[Any, ...]:
 def _match_rounds(events: Sequence[Dict[str, Any]], rounds: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One entry per round the events paid for, with the report it matched.
 
-    In order of certainty, and no report is matched twice:
-
-    1. an event with a round id matches the report of exactly that round;
-    2. one without (recorded before events carried it) matches the report of
-       its sha, only when there is exactly one. Two reports of one sha are two
-       rounds of the same content, and taking the newer would pin the old
-       round's cost on the new round's findings -- so it is a hole instead;
-    3. one with no snapshot stamp at all matches the live report, when their
-       iterations agree and nothing more certain has taken it.
+    A stamped event matches the report of exactly its round (``round_key``).
+    One with no snapshot stamp matches the live report, when their iterations
+    agree and no stamped event has taken it.
 
     A round where no reviewer returned a review is not a hole, and is not read
     even when a report matched it: whatever that report holds, no reviewer of
@@ -149,30 +143,13 @@ def _match_rounds(events: Sequence[Dict[str, Any]], rounds: Sequence[Dict[str, A
         key = _round_key_of_event(event)
         groups.setdefault(key, []).append(event)
         order[key] = position
-    keys = [round_key(entry) for entry in rounds]
-    live = next((index for index, entry in enumerate(rounds) if entry.get("live")), None)
-    matched: Dict[Tuple[Any, ...], int] = {}
-    taken: set = set()
-
-    def take(key: Tuple[Any, ...], index: int) -> None:
-        matched[key] = index
-        taken.add(index)
-
-    for key in groups:
-        if key[0] == "sha" and key[2]:
-            for index, found in enumerate(keys):
-                if found == (key[1], key[2]) and index not in taken:
-                    take(key, index)
-                    break
-    for key in groups:
-        if key[0] == "sha" and not key[2]:
-            candidates = [index for index, found in enumerate(keys) if found[0] == key[1]]
-            if len(candidates) == 1 and candidates[0] not in taken:
-                take(key, candidates[0])
-    for key in groups:
-        if key[0] == "iteration" and live is not None and live not in taken:
-            if _int(rounds[live].get("iteration")) == key[1]:
-                take(key, live)
+    reports: Dict[Tuple[Any, ...], Dict[str, Any]] = {("sha", *round_key(entry)): entry for entry in rounds}
+    matched = {key: reports[key] for key in groups if key in reports}
+    live = next((entry for entry in rounds if entry.get("live")), None)
+    if live is not None and not any(report is live for report in matched.values()):
+        unstamped = ("iteration", _int(live.get("iteration")))
+        if unstamped in groups:
+            matched[unstamped] = live
 
     result = []
     for key, members in groups.items():
@@ -181,10 +158,9 @@ def _match_rounds(events: Sequence[Dict[str, Any]], rounds: Sequence[Dict[str, A
             for event in members
             for run in event.get("reviewers") or []
         )
-        found = rounds[matched[key]] if key in matched and reviewed else None
+        found = matched.get(key) if reviewed else None
         result.append(
             {
-                "key": key,
                 "events": members,
                 "order": order[key],
                 "round": found,
@@ -217,8 +193,7 @@ def _unique_findings(groups: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
     Each reporter's model is the one its run had in the first round that
     named it, and ``?`` when that round has no run of it or the run recorded
-    none. ``first`` is the position in ``groups`` of the round that first reported
-    the finding, and ``severity`` the last one a round gave it, a round that
+    none. ``severity`` is the last one a round gave the finding, a round that
     gave none (missing, empty or blank) leaving it as it was -- none, and so
     ``other``, only when no round gave one.
     """
@@ -237,7 +212,6 @@ def _unique_findings(groups: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "models": {},
                     "triage": None,
                     "paired": False,
-                    "first": position,
                 },
             )
             severity = finding.get("severity")

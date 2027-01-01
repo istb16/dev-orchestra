@@ -76,11 +76,6 @@ class TestMatchingEventsToRounds(unittest.TestCase):
         card = scorecard([scored_event([scored_run("a")], round_id="r1")], rounds)["code"]
         self.assertEqual((card["rounds_recorded"], card["rounds_read"]), (1, 1))
 
-    def test_an_event_without_a_round_id_matches_the_one_report_of_its_sha(self):
-        """An event from before events carried the id, over a report that has one."""
-        event = scored_event([scored_run("a")], round_id="")
-        self.assertEqual(scorecard([event], [scored_round(round_id="rx")])["code"]["rounds_read"], 1)
-
     def test_an_unstamped_event_matches_the_live_report_of_its_iteration(self):
         event = scored_event([scored_run("a", snapshot="")], round_id="")
         self.assertEqual(scorecard([event], [scored_round()])["code"]["rounds_read"], 1)
@@ -90,7 +85,7 @@ class TestMatchingEventsToRounds(unittest.TestCase):
     def test_a_stamped_event_takes_the_live_report_before_an_unstamped_one(self):
         """Round 1 unstamped and round 2 stamped, and only round 2's report left."""
         first = scored_event([scored_run("a", snapshot="", billed=5)], round_id="")
-        second = scored_event([scored_run("a", billed=7)], round_id="")
+        second = scored_event([scored_run("a", billed=7)])
         card = scorecard([first, second], [scored_round()])["code"]
         self.assertEqual((card["rounds_recorded"], card["rounds_read"]), (2, 1))
         self.assertEqual(card["panel"]["billed_tokens"], 7)
@@ -100,18 +95,6 @@ class TestMatchingEventsToRounds(unittest.TestCase):
         card = scorecard(events, [scored_round()])["code"]
         self.assertEqual((card["rounds_recorded"], card["rounds_read"]), (1, 1))
         self.assertEqual(card["panel"]["runs"], 3)
-
-    def test_two_reports_of_one_sha_leave_an_event_without_a_round_id_unread(self):
-        """Taking the newer would pin the old round's cost on the new round's findings."""
-        rounds = [scored_round(round_id="", live=False), scored_round(round_id="r2")]
-        old = scored_event([scored_run("a", billed=5)], round_id="")
-        new = scored_event([scored_run("a", billed=7)], round_id="r2")
-        card = scorecard([old, new], rounds)["code"]
-        self.assertEqual((card["rounds_recorded"], card["rounds_read"]), (2, 1))
-        self.assertEqual(card["panel"]["billed_tokens"], 7)
-        alone = scorecard([old], rounds)["code"]
-        self.assertEqual(alone["rounds_read"], 0)
-        self.assertEqual(alone["panel"]["billed_tokens"], 0)
 
     def test_one_sha_frozen_twice_is_two_rounds_with_their_own_cost(self):
         rounds = [
