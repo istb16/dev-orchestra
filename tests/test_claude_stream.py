@@ -379,57 +379,6 @@ class _Help:
     )
 
 
-MISSING = "00000000-0000-4000-8000-000000000000"
-REJECTED_EXIT = 1
-
-
-class TestResumeRejected(IsolatedCase):
-    """Matched to what the CLI printed for a session that does not exist."""
-
-    def setUp(self):
-        super().setUp()
-        self.provider = ClaudeProvider()
-        self.stdout = fixture("resume-rejected.stdout")
-        self.stderr = fixture("resume-rejected.stderr")
-
-    def rejected(self, stdout=None, exit_code=REJECTED_EXIT, options=None, session=MISSING, **flags):
-        outcome = ExecOutcome(exit_code, self.stdout if stdout is None else stdout, self.stderr, 0.5, **flags)
-        options = {} if options is None else options
-        return self.provider.resume_rejected(outcome, base.MODE_PLAN, options, session)
-
-    def result_with(self, **changes):
-        event = json.loads(self.stdout)
-        event.update(changes)
-        return json.dumps(event) + "\n"
-
-    def test_the_recorded_rejection_is_one(self):
-        self.assertTrue(self.rejected())
-
-    def test_only_for_the_id_that_was_asked_for(self):
-        self.assertFalse(self.rejected(session="44444444-4444-4444-8444-444444444444"))
-
-    def test_another_error_is_not(self):
-        self.assertFalse(self.rejected(fixture("resume-rejected-other-error.stdout")))
-        event = json.loads(self.stdout)
-        del event["errors"]
-        self.assertFalse(self.rejected(json.dumps(event) + "\n"))
-
-    def test_a_run_that_got_anywhere_is_not(self):
-        self.assertFalse(self.rejected(exit_code=0))
-        self.assertFalse(self.rejected(stalled=True))
-        self.assertFalse(self.rejected(timed_out=True))
-        self.assertFalse(self.rejected(stream(THINKING) + self.stdout))
-        self.assertFalse(self.rejected(""))
-        self.assertFalse(self.rejected(self.result_with(num_turns=1)))
-        self.assertFalse(self.rejected(self.result_with(is_error=False)))
-        self.assertFalse(self.rejected(self.result_with(subtype="success")))
-
-    def test_other_formats_are_never_judged(self):
-        for output_format in ("json", "text"):
-            with self.subTest(output_format=output_format):
-                self.assertFalse(self.rejected(options={"output_format": output_format}))
-
-
 class TestParseSession(IsolatedCase):
     def setUp(self):
         super().setUp()
@@ -438,15 +387,11 @@ class TestParseSession(IsolatedCase):
     def parse(self, stdout):
         return self.provider.parse_session(ExecOutcome(0, stdout, "", 1.0))
 
-    def test_the_recorded_resumed_session(self):
+    def test_the_recorded_session(self):
         stdout = fixture("resume-write-probe.jsonl")
         session = self.parse(stdout)
         self.assertEqual(session["session_id"], "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         self.assertEqual(session["context_tokens"], 11336)
-        expected = {"tools": ["Glob", "Grep", "Read"], "mcp_servers": [], "permission_mode": "plan"}
-        self.assertEqual(session["init"], dict(expected, version="2.1.283"))
-        outcome = ExecOutcome(0, stdout, "", 1.0)
-        self.assertFalse(self.provider.resume_rejected(outcome, base.MODE_PLAN, {}, MISSING))
         self.assertEqual(present(parse_stream_tools(stdout))["tool_uses"], 0)
         self.assertEqual(present(parse_stream_usage(stdout)).cost_usd, 0.037491)
 
@@ -465,11 +410,6 @@ class TestParseSession(IsolatedCase):
             )
         )
         self.assertEqual(session["session_id"], "result-id")
-
-    def test_init_fields_of_the_wrong_shape_are_dropped(self):
-        session = self.parse(stream({"type": "system", "subtype": "init", "tools": "Read"}))
-        self.assertIsNone(session["init"]["tools"])
-        self.assertIsNone(self.parse(stream(THINKING))["init"])
 
     def test_context_is_only_what_the_cli_counted(self):
         self.assertIsNone(self.parse(stream(RESULT_EVENT))["context_tokens"])
@@ -543,14 +483,6 @@ class TestPartialMessages(IsolatedCase):
     def test_the_fixture_carries_nothing_from_the_machine_it_was_recorded_on(self):
         self.assertIsNone(re.search(r"[A-Za-z]:\\\\|/Users/|/home/|\\\\Users\\\\", self.stdout))
         self.assertNotIn("scratchpad", self.stdout)
-
-    def test_a_stream_with_partial_messages_is_not_a_rejection(self):
-        """Even with the rejection's own result event after them: a message
-        was being written, so the session existed."""
-        chunks = stream(*[event for event in self.events if event["type"] == "stream_event"])
-        stdout = chunks + fixture("resume-rejected.stdout")
-        outcome = ExecOutcome(REJECTED_EXIT, stdout, "", 0.5)
-        self.assertFalse(self.provider.resume_rejected(outcome, base.MODE_PLAN, {}, MISSING))
 
     def cut_after(self, count):
         """The stream up to the ``count``-th ``text_delta`` of its last message."""
@@ -691,9 +623,6 @@ def _tool_output(stdout):
     )
 
 
-READ_ONLY_INIT = {"tools": ["Glob", "Grep", "Read"], "mcp_servers": [], "permission_mode": "plan"}
-
-
 class TestRecordedRuns(IsolatedCase):
     """Whole runs over the recordings, through ``run`` and every parse hook,
     pinned field by field."""
@@ -711,34 +640,27 @@ class TestRecordedRuns(IsolatedCase):
         setattr(provider, "_capture", lambda command, timeout=30: help_output)
         return provider
 
-    def run_recording(self, mode, stdout, exit_code=0, stderr="", resume_session=None):
-        executed = _Execute(self, stdout, exit_code, stderr)
+    def run_recording(self, mode, stdout):
+        executed = _Execute(self, stdout, 0, "")
         if mode == base.MODE_IMPLEMENT:
             # A role-less launch past ``run``'s gates: an implement run through
             # ``run`` is the implementer, held to the push guard (test_push_guard_roles).
             result = self.provider._launch("prompt", mode, self.project)
         else:
-            result = self.provider.run("prompt", mode, self.project, resume_session=resume_session)
+            result = self.provider.run("prompt", mode, self.project)
         self.assertTrue(result.invoked)
         self.assertEqual(len(executed.commands), 1)
         return result
 
-    def assert_session(self, result, session_id, context_tokens, init):
-        session = (result.session_id, result.context_tokens, result.session_init)
-        self.assertEqual(session, (session_id, context_tokens, init))
+    def assert_session(self, result, session_id, context_tokens):
+        self.assertEqual((result.session_id, result.context_tokens), (session_id, context_tokens))
 
     def test_an_implement_run_that_used_four_tools(self):
         result = self.run_recording(base.MODE_IMPLEMENT, fixture("implement-tools.jsonl"))
         self.assertEqual((result.ok, result.exit_code), (True, 0))
         self.assertEqual((result.stdout, result.stderr), ("hello.txt now says hello.", ""))
-        self.assertEqual((result.warnings, result.resume_rejected), ([], False))
-        init = {
-            "tools": ["Edit", "PowerShell", "Read", "Write"],
-            "mcp_servers": [],
-            "permission_mode": "acceptEdits",
-            "version": "2.1.285",
-        }
-        self.assert_session(result, "dddddddd-dddd-4ddd-8ddd-dddddddddddd", 13558, init)
+        self.assertEqual(result.warnings, [])
+        self.assert_session(result, "dddddddd-dddd-4ddd-8ddd-dddddddddddd", 13558)
         expected = usage_dict(
             input_tokens=18,
             output_tokens=312,
@@ -763,9 +685,8 @@ class TestRecordedRuns(IsolatedCase):
             "No plan or changes are needed for this read-only request."
         )
         self.assertEqual((result.stdout, result.stderr), (answer, ""))
-        self.assertEqual((result.warnings, result.resume_rejected), ([], False))
-        init = dict(READ_ONLY_INIT, version="2.1.283")
-        self.assert_session(result, "cccccccc-cccc-4ccc-8ccc-cccccccccccc", 11548, init)
+        self.assertEqual(result.warnings, [])
+        self.assert_session(result, "cccccccc-cccc-4ccc-8ccc-cccccccccccc", 11548)
         expected = usage_dict(
             input_tokens=6,
             output_tokens=565,
@@ -787,9 +708,8 @@ class TestRecordedRuns(IsolatedCase):
         self.assertEqual((result.ok, result.exit_code), (True, 0))
         answer = json.loads(stdout.splitlines()[-1])["result"]
         self.assertEqual((result.stdout, result.stderr), (answer, ""))
-        self.assertEqual((result.warnings, result.resume_rejected), ([], False))
-        init = dict(READ_ONLY_INIT, version="2.1.283")
-        self.assert_session(result, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 11336, init)
+        self.assertEqual(result.warnings, [])
+        self.assert_session(result, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", 11336)
         expected = usage_dict(
             input_tokens=2,
             output_tokens=504,
@@ -805,50 +725,17 @@ class TestRecordedRuns(IsolatedCase):
         )
         self.assertEqual(result.usage.to_dict(), expected)
 
-    def rejected_run(self, stdout):
-        stderr = fixture("resume-rejected.stderr")
-        result = self.run_recording(base.MODE_PLAN, stdout, REJECTED_EXIT, stderr, resume_session=MISSING)
-        self.assertEqual((result.ok, result.exit_code), (False, REJECTED_EXIT))
-        self.assertEqual((result.stdout, result.stderr), (stdout, stderr))
-        self.assertEqual(result.warnings, [])
-        self.assert_session(result, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", None, None)
-        expected = usage_dict(
-            input_tokens=0,
-            output_tokens=0,
-            cache_read_tokens=0,
-            cache_write_tokens=0,
-            cost_usd=0.0,
-            billed_tokens=0,
-            source="claude result event",
-            measured=True,
-        )
-        self.assertEqual(result.usage.to_dict(), expected)
-        return result
-
-    def test_a_rejected_resume(self):
-        self.assertTrue(self.rejected_run(fixture("resume-rejected.stdout")).resume_rejected)
-
-    def test_another_error_before_the_first_turn(self):
-        self.assertFalse(self.rejected_run(fixture("resume-rejected-other-error.stdout")).resume_rejected)
-
     def test_the_stream_is_decoded_once(self):
-        rejected = {
-            "exit_code": REJECTED_EXIT,
-            "stderr": fixture("resume-rejected.stderr"),
-            "resume_session": MISSING,
-        }
         runs = [
-            ("partial-messages-tool.jsonl", base.MODE_REVIEW, {}),
-            ("resume-write-probe.jsonl", base.MODE_PLAN, {}),
-            # Every hook reads a rejected resume, resume_rejected first.
-            ("resume-rejected.stdout", base.MODE_PLAN, rejected),
+            ("partial-messages-tool.jsonl", base.MODE_REVIEW),
+            ("resume-write-probe.jsonl", base.MODE_PLAN),
         ]
-        for name, mode, kwargs in runs:
+        for name, mode in runs:
             with self.subTest(fixture=name):
                 stdout = fixture(name)
                 with contextlib.ExitStack() as stack:
                     calls = count_decoding(stack, stdout, (base, agy_module, claude_module, codex_module))
-                    self.run_recording(mode, stdout, **kwargs)
+                    self.run_recording(mode, stdout)
                 self.assertEqual(len(calls), 1)
 
     def test_a_hook_cannot_change_what_the_next_one_reads(self):
@@ -894,8 +781,6 @@ class TestRecordedActivity(IsolatedCase):
             },
         ),
         "resume-write-probe.jsonl": ("/sandbox/gate137", {2: ([], 11336)}),
-        "resume-rejected.stdout": ("/sandbox/gate137", {}),
-        "resume-rejected-other-error.stdout": ("/sandbox/gate137", {}),
     }
 
     def test_every_line_of_every_recording(self):

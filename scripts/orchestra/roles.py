@@ -58,8 +58,6 @@ class Capabilities:
     runs: FrozenSet[str]
     #: "stdout", "stdout_json" or "tree".
     output: str
-    #: True when a run must never continue an earlier session.
-    fresh_session: bool
     network: bool = False
     push: bool = False
     merge: bool = False
@@ -89,12 +87,10 @@ class Role:
 _REVIEW_READS = frozenset({"repo", "request", "decisions", "snapshot", "scope"})
 
 
-def _reader(name: str, mode: str, reads: FrozenSet[str], output: str, fresh: bool) -> Role:
+def _reader(name: str, mode: str, reads: FrozenSet[str], output: str) -> Role:
     return Role(
         name=name,
-        capabilities=Capabilities(
-            reads=reads, writes=WRITES_NONE, runs=frozenset(), output=output, fresh_session=fresh
-        ),
+        capabilities=Capabilities(reads=reads, writes=WRITES_NONE, runs=frozenset(), output=output),
         launched=True,
         mode=mode,
         sandbox=SANDBOX_READ_ONLY,
@@ -104,15 +100,15 @@ def _reader(name: str, mode: str, reads: FrozenSet[str], output: str, fresh: boo
 
 def _table() -> Dict[str, Role]:
     rows = [
-        _reader(name, MODE_PLAN, frozenset({"repo", "request", "decisions", "history"}), "stdout", False)
+        _reader(name, MODE_PLAN, frozenset({"repo", "request", "decisions", "history"}), "stdout")
         for name in ("architect", "questioner")
     ]
     rows += [
-        _reader(name, MODE_REVIEW, _REVIEW_READS, "stdout", False)
+        _reader(name, MODE_REVIEW, _REVIEW_READS, "stdout")
         for name in ("design_reviewer", "code_reviewer", "sweep_reviewer", "fix_checker")
     ]
     rows += [
-        _reader(name, MODE_REVIEW, frozenset({"prompt_only"}), "stdout_json", True)
+        _reader(name, MODE_REVIEW, frozenset({"prompt_only"}), "stdout_json")
         for name in ("judge_cast", "approver")
     ]
     rows.append(
@@ -123,7 +119,6 @@ def _table() -> Dict[str, Role]:
                 writes=WRITES_WORKTREE,
                 runs=frozenset({"tests", "lint", "build"}),
                 output="tree",
-                fresh_session=False,
             ),
             launched=True,
             mode=MODE_IMPLEMENT,
@@ -139,7 +134,6 @@ def _table() -> Dict[str, Role]:
                 writes=WRITES_THROWAWAY,
                 runs=frozenset({"related_tests", "lint"}),
                 output="tree",
-                fresh_session=False,
             ),
             launched=True,
             mode=MODE_IMPLEMENT,
@@ -152,7 +146,7 @@ def _table() -> Dict[str, Role]:
         Role(
             name=CONDUCTOR,
             capabilities=Capabilities(
-                reads=frozenset(), writes=WRITES_NONE, runs=frozenset(), output="stdout", fresh_session=False
+                reads=frozenset(), writes=WRITES_NONE, runs=frozenset(), output="stdout"
             ),
             launched=False,
             mode="",

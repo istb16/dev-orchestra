@@ -125,8 +125,8 @@ class TestConflicts(ConflictsCase):
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "app.py")), "print('app')\n")
         self.assertEqual(ws.read_text(os.path.join(self.project, "src", "b.py")), "b = 1\n")
 
-    def test_reminder_is_fresh_even_with_resume(self):
-        """T-C3: the first run leaves a session it could resume; the reminder does not resume it."""
+    def test_reminder_is_a_fresh_run(self):
+        """T-C3: the first run leaves a session; the reminder's command does not name it."""
         self.approve()
         self.reply("implementer", NO_SECTION)
         self.reply("implementer.reminder", WITH_SECTION)
@@ -137,8 +137,7 @@ class TestConflicts(ConflictsCase):
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.calls[0]["result"].session_id, session)
         for call in self.calls:
-            self.assertIn("resume_session", call)
-            self.assertIsNone(call["resume_session"])
+            self.assertNotIn(session, " ".join(call["result"].command))
 
     def test_reminder_carries_the_whole_first_prompt(self):
         """F7: the reminder holds the decisions, instructions, plan and request it must compare, fenced."""

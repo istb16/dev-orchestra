@@ -201,14 +201,6 @@ class AgyProvider(Provider):
     #: measured (gaps of 6 s or less), so no idle deadline is claimed and the
     #: total deadline is the only one. Activity is reported whatever this says.
     streams_progress = False
-    #: Left out on purpose. A resume check asks whether a resumed session
-    #: keeps read-only, and agy's plan runs are ``unenforced``, so a version
-    #: gate would protect nothing. ``--conversation <id>`` continues the
-    #: original conversation with no fork, and was not measured. It would fit
-    #: under verified.resume_trust() with ``required_resume_checks =
-    #: ("reports a missing session",)``.
-    supports_resume = False
-
     # What the live check asks (base.py, "live check"). The stream counts
     # tool steps but not what they printed; a headless run is denied shell
     # commands, so the tool check asks for the file-viewing tool by name, and
@@ -386,20 +378,16 @@ class AgyProvider(Provider):
         cwd: str,
         extra_args: Sequence[str] = (),
         options: Optional[Dict[str, Any]] = None,
-        resume_session: Optional[str] = None,
         prompt_file: Optional[str] = None,
         *,
         role: Optional[str] = None,
     ) -> List[str]:
-        """The base command, naming the prompt file one run wrote. No resume:
-        ``supports_resume`` is False, so the base never asks for one.
+        """The base command, naming the prompt file one run wrote.
 
         ``role`` changes nothing: a reading role builds the 1.x command, and
         a writing role never gets here -- agy has no sandbox, declares no
         ``push_guard_sandbox``, and ``run`` refuses it (``skip_permissions``
         with it)."""
-        if resume_session is not None:
-            return super().command_line(mode, resolved, cwd, extra_args, options, resume_session)
         return self.build_command(mode, resolved, cwd, extra_args, options, prompt_file=prompt_file)
 
     def read_only_enforcement(self) -> Dict[str, Any]:
@@ -516,7 +504,7 @@ class AgyProvider(Provider):
 
     def parse_session(self, outcome) -> Dict[str, Any]:
         """The result's ``conversation_id``, and the context of the last
-        model step that reported one. No ``init``: agy does not resume."""
+        model step that reported one."""
         events = stdout_events(outcome)
         parsed = _parse(events)
         conversation = parsed.result.get("conversation_id") if parsed.result is not None else None

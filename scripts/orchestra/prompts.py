@@ -18,9 +18,8 @@ One exact sentence per capability that a run can act on:
   ``merge`` are false for every role, and a reading role, which may not
   write a file at all, has nothing to commit.
 
-``reads`` is what the CLI hands the run, and ``fresh_session`` a property of
-the launch; neither is something to tell it. ``network`` is false for every
-role and enforced by the sandbox; it is not repeated here.
+``reads`` is what the CLI hands the run, not something to tell it. ``network``
+is false for every role and enforced by the sandbox; it is not repeated here.
 
 The output sentence names what the role produces (``OUTPUT_NOUNS``): the
 architect, the questioner and every reviewer all print to stdout, and the

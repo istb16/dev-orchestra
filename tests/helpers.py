@@ -59,7 +59,6 @@ ENV_KEYS = (
     "DEV_ORCHESTRA2_MOCK_DELAY",
     "DEV_ORCHESTRA2_MOCK_SUSPENDED",
     "DEV_ORCHESTRA2_MOCK_SESSION",
-    "DEV_ORCHESTRA2_MOCK_RESUME",
     "DEV_ORCHESTRA2_MOCK_CONTEXT_TOKENS",
     "DEV_ORCHESTRA2_MOCK_COST_USD",
     "DEV_ORCHESTRA2_MOCK_TRACE",
@@ -277,21 +276,6 @@ CLAUDE_HELP_TOOLS = """\
                                         "Bash,Edit,Read").
 """
 
-CLAUDE_HELP_FORK = """\
-  --fork-session                        When resuming, create a new session ID
-                                        instead of reusing the original (use
-                                        with --resume or --continue)
-"""
-
-CLAUDE_HELP_RESUME_ONLY = """\
-  -r, --resume [value]                  Resume a conversation by session ID, or
-                                        open interactive picker with optional
-                                        search term
-"""
-
-#: The two lines a resumed run needs, verbatim from 2.1.283.
-CLAUDE_HELP_RESUME = CLAUDE_HELP_FORK + CLAUDE_HELP_RESUME_ONLY
-
 #: The wording 2.1.283 prints; the line breaks follow the other options.
 CLAUDE_HELP_PARTIAL_MESSAGES = """\
   --include-partial-messages            Include partial message chunks as they
@@ -299,20 +283,14 @@ CLAUDE_HELP_PARTIAL_MESSAGES = """\
                                         --output-format=stream-json)
 """
 
-#: A CLI that advertises read-only runs and nothing about resuming.
-CLAUDE_HELP_NO_RESUME = (
+#: A CLI that advertises everything read-only runs need.
+CLAUDE_HELP = (
     CLAUDE_HELP_BEFORE_READ_ONLY
     + CLAUDE_HELP_PARTIAL_MESSAGES
     + CLAUDE_HELP_RESTRICTED
     + CLAUDE_HELP_STRICT_MCP
     + CLAUDE_HELP_TOOLS
 )
-
-#: A CLI that advertises everything read-only and resumed runs need.
-CLAUDE_HELP = CLAUDE_HELP_NO_RESUME + CLAUDE_HELP_RESUME
-
-#: The same CLI without ``--fork-session``.
-CLAUDE_HELP_NO_FORK = CLAUDE_HELP_NO_RESUME + CLAUDE_HELP_RESUME_ONLY
 
 #: The same CLI without ``--tools``: ``--tools`` still appears, inside the
 #: ``--restricted`` description, which must not count as the option.
@@ -910,30 +888,6 @@ def pretend_claude_is_installed(case, help_text: Optional[str] = CLAUDE_HELP):
     ):
         case.addCleanup(setattr, ClaudeProvider, name, getattr(ClaudeProvider, name))
         setattr(ClaudeProvider, name, value)
-
-
-UNLISTED_CLAUDE = "1.0.0 (Claude Code)"
-
-
-def pretend_claude_version(case, version):
-    from orchestra.providers.claude import ClaudeProvider
-
-    case.addCleanup(setattr, ClaudeProvider, "version", ClaudeProvider.version)
-    ClaudeProvider.version = lambda self: (version, None)
-
-
-def record_resume_pass(root, version=UNLISTED_CLAUDE, mechanism=None):
-    from orchestra import verified
-    from orchestra.providers.claude import READ_ONLY_MECHANISM
-
-    verified.record_pass(
-        "claude",
-        version,
-        READ_ONLY_MECHANISM if mechanism is None else mechanism,
-        list(verified.REQUIRED_RESUME_CHECKS),
-        "sonnet",
-        root,
-    )
 
 
 def spend_the_runtime_budget(workspace, limit=None):

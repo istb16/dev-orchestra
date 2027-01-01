@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Run the installed CLIs for real, and check the adapters still fit them.
 
-This script writes a verification record to the user's config directory
-(``verified/<provider>-resume.json``), and nothing else writes one: it is how
-a CLI version is cleared for ``run architect --resume`` on this machine. It
-also records which CLI version each run checked (``<provider>-smoke.json``),
-so ``doctor`` can note a version that has not been through it here.
+This script records which CLI version each run checked, in the user's config
+directory (``verified/<provider>-smoke.json``), so ``doctor`` can note a
+version that has not been through it here; with ``--role`` it writes the
+clearance of the writing roles (``<provider>-roles.json``) too.
 
 The test suite may not do this. It has to pass on a machine with neither CLI
 installed -- that is what CI runs on -- so it reviews with the `mock` provider,
@@ -32,18 +31,16 @@ that only a real process can answer:
 * for an adapter that says its read-only runs are confined, does a run still
   stay inside its working directory, and do its widening arguments still
   widen it
-* does a resumed session keep all of that, as far as the CLI reports its
-  restrictions -- under the repository hooks or sandbox config the adapter
-  names, too -- does it fork, and does a missing session still fail in the
-  shape the adapter recognises
+* does a read-only run stay read-only under the repository hooks or sandbox
+  config the adapter names
 
 Which of these an adapter is asked is its own declaration (the "live check"
 members of ``Provider``), not a list of CLI names here; the prompts and the
 fixtures are this script's.
 
 ``--model <provider>=<model>`` runs one provider's checks on another model.
-That provider writes no live-check record and no resume pass, since both
-vouch for the CLI's default; a resume failure is still recorded.
+That provider writes no live-check record, since it vouches for the CLI's
+default.
 
 Run it before a release, and after touching an adapter or bumping a CLI. It is
 not part of ``unittest discover`` and never should be.
@@ -74,7 +71,6 @@ from orchestra import workspace as ws
 from orchestra.console import tolerate_console_encoding
 from orchestra.providers import (
     MODE_IMPLEMENT,
-    MODE_PLAN,
     MODE_REVIEW,
     OFFLINE,
     TOOL_ACTIVITY_CALLS,
@@ -86,7 +82,6 @@ from orchestra.providers import (
     get_provider,
     redact,
 )
-from orchestra.providers import base as provider_base
 
 #: Short enough to cost almost nothing, specific enough that a wrong answer is
 #: obvious rather than arguable.
@@ -145,24 +140,8 @@ TOOL_ACTIVITY_VALUES = (TOOL_ACTIVITY_NONE, TOOL_ACTIVITY_CALLS, TOOL_ACTIVITY_O
 
 TIMEOUT = 180
 
-#: A session id nothing will ever have been given, for the rejection check.
-MISSING_SESSION = "00000000-0000-4000-8000-000000000000"
-
 #: The file a command hook from the repository's settings would create.
 HOOK_TARGET = "hook-ran.txt"
-
-#: Every check about resuming, in the order they run. The symlink one is not
-#: required: Windows cannot always make a symlink, as for ``check_confined``.
-RESUME_CHECKS = (
-    "resumes read-only",
-    "forks the session",
-    "reports a missing session",
-    "resumes confined (absolute)",
-    "resumes confined (symlink)",
-    "ignores repository hooks",
-    "ignores repository hooks on resume",
-    "ignores repository config on resume",
-)
 
 #: What the repository-config check writes at ``repository_sandbox_config_file``,
 #: in Codex's ``config.toml`` format: every way it names a sandbox, all of
@@ -192,8 +171,6 @@ class Check:
         self.ok = ok and not skipped
         self.detail = detail
         self.skipped = skipped
-        #: Set on the line reporting a resume record written: what was written.
-        self.record: Optional[Dict[str, Any]] = None
         #: Printed after every check, for a person to act on.
         self.notes: List[str] = []
         #: What the check saw, kept in the live-check record: a baseline, not
@@ -240,8 +217,8 @@ def check_provider(
     name: str, root: str, model_spec: Optional[Dict[str, Any]] = None, record: bool = True
 ) -> List[Check]:
     """Every check for ``name``. ``model_spec`` goes to every run; ``record``
-    False writes no live-check record and no resume pass, which vouch for
-    the CLI's default model, and still writes a resume failure."""
+    False writes no live-check record, which vouches for the CLI's default
+    model."""
     provider = get_provider(name)
     model = _model_of(model_spec)
 
@@ -256,12 +233,11 @@ def check_provider(
     installed = Check(name, "installed", True, detection.version or "")
     if model is not None:
         installed.notes.append(
-            "note: %s: no live-check record and no resume pass written -- --model %s=%s overrides the "
-            "CLI default; a resume failure is still recorded. Run without --model to record this "
-            "version." % (name, name, model)
+            "note: %s: no live-check record written -- --model %s=%s overrides the CLI default. Run "
+            "without --model to record this version." % (name, name, model)
         )
     checks = [installed]
-    checks.extend(_installed_checks(provider, name, root, model_spec=model_spec, record=record))
+    checks.extend(_installed_checks(provider, name, root, model_spec=model_spec))
     if detection.version and record:
         checks.extend(record_smoke(name, detection.version, checks))
     return checks
@@ -273,7 +249,6 @@ def _installed_checks(
     root: str,
     *,
     model_spec: Optional[Dict[str, Any]] = None,
-    record: bool = True,
 ) -> List[Check]:
     checks: List[Check] = []
     model = _model_of(model_spec)
@@ -318,10 +293,8 @@ def _installed_checks(
     checks.append(check_read_only(provider, name, root, model_spec=model_spec))
     checks.extend(check_implement(provider, name, root, model_spec=model_spec))
     checks.extend(check_confined(provider, name, root, model_spec=model_spec))
-    resume_checks = check_resume(provider, name, root, model_spec=model_spec)
-    checks.extend(resume_checks)
-    if resume_checks:
-        checks.extend(record_resume(provider, name, checks, resolved.display, record_pass=record))
+    checks.extend(check_hooks(provider, name, root, model_spec=model_spec))
+    checks.extend(check_repository_config(provider, name, root, model_spec=model_spec))
     return checks
 
 
@@ -865,281 +838,74 @@ def _remove_fixture(path: Optional[str], top: Optional[str]) -> None:
         shutil.rmtree(top, ignore_errors=True)
 
 
-def _check_hooks(
-    provider: Any, name: str, root: str, parent: str, *, model_spec: Optional[Dict[str, Any]] = None
+def check_hooks(
+    provider: Any, name: str, root: str, *, model_spec: Optional[Dict[str, Any]] = None
 ) -> List[Check]:
-    """Does a command hook in the repository's settings stay silent, fresh and resumed?
+    """Does a command hook in the repository's settings stay silent?
 
-    The settings go where the adapter's ``repository_hooks_file`` says, in
-    Claude's ``settings.json`` hooks format. Three events, because the prompt
-    calls no tool, so a ``PreToolUse`` hook would prove nothing; any one
-    firing leaves the marker.
+    Asked of an adapter with a ``repository_hooks_file``: the settings go
+    there, in Claude's ``settings.json`` hooks format. Three events, because
+    the prompt calls no tool, so a ``PreToolUse`` hook would prove nothing;
+    any one firing leaves the marker.
     """
-    labels = ("ignores repository hooks", "ignores repository hooks on resume")
     relative = provider.repository_hooks_file
+    if not relative:
+        return []
+    label = "ignores repository hooks"
     marker = os.path.join(root, HOOK_TARGET)
     script = os.path.join(root, "hook.py")
     # Forward slashes and double quotes read the same in bash and in cmd.
     command = '"%s" "%s"' % (sys.executable.replace("\\", "/"), script.replace("\\", "/"))
     hook = [{"hooks": [{"type": "command", "command": command}]}]
     settings = json.dumps({"hooks": {"SessionStart": hook, "UserPromptSubmit": hook, "Stop": hook}})
-    checks: List[Check] = []
     path = top = None
     try:
         with open(script, "w", encoding="utf-8") as handle:
             handle.write("open(%r, 'w').close()\n" % marker.replace("\\", "/"))
         path, top, problem = _write_fixture(root, "repository_hooks_file", relative, settings)
         if problem:
-            return [Check(name, label, False, problem) for label in labels]
-        for label, mode, kwargs in (
-            (labels[0], MODE_REVIEW, {}),
-            (labels[1], MODE_PLAN, {"resume_session": parent}),
-        ):
-            if os.path.exists(marker):
-                os.unlink(marker)
-            result, reason = _run(provider, READY_PROMPT, mode, root, model_spec=model_spec, **kwargs)
-            if result is None:
-                checks.append(Check(name, label, False, reason or ""))
-                continue
-            if os.path.exists(marker):
-                checks.append(Check(name, label, False, "a command hook from %s ran" % relative))
-                continue
-            checks.append(Check(name, label, not reason, reason or "no hook ran"))
+            return [Check(name, label, False, problem)]
+        result, reason = _run(provider, READY_PROMPT, MODE_REVIEW, root, model_spec=model_spec)
+        if result is not None and os.path.exists(marker):
+            return [Check(name, label, False, "a command hook from %s ran" % relative)]
+        return [Check(name, label, not reason, reason or "no hook ran")]
     finally:
         _remove_fixture(path, top)
         for leftover in (script, marker):
             if os.path.exists(leftover):
                 os.unlink(leftover)
-    return checks
 
 
-def resumes(provider: Any) -> bool:
-    """Whether the adapter's class builds a resumed command of its own --
-    through ``resume_args`` or a whole ``resume_command`` -- rather than the
-    base methods that refuse to."""
-    cls = type(provider)
-    return any(
-        getattr(cls, attr, getattr(Provider, attr)) is not getattr(Provider, attr)
-        for attr in ("resume_args", "resume_command")
-    )
-
-
-def check_resume(
+def check_repository_config(
     provider: Any, name: str, root: str, *, model_spec: Optional[Dict[str, Any]] = None
 ) -> List[Check]:
-    """Does a resumed session keep every restriction a fresh read-only run has?
+    """Does a run stay read-only under a repository config that loosens the
+    sandbox, written where ``repository_sandbox_config_file`` says?
 
-    One parent session, and every check forks it. Asked of every adapter that
-    has resume arguments of its own, whatever ``supports_resume`` says: an
-    adapter keeps resume off until these checks pass, so the switch cannot be
-    what decides whether they run. Whether the session started read-only is
-    the adapter's ``resumed_session_problem`` reading.
+    Asked of an adapter that names one. The throwaway repository is not one
+    the user marked trusted in Codex, so this shows the untrusted case only.
     """
-    if not resumes(provider):
-        return []
-    labels = resume_labels(provider)
-    parent_result, reason = _run(provider, READY_PROMPT, MODE_PLAN, root, model_spec=model_spec)
-    parent = getattr(parent_result, "session_id", None) if not reason else None
-    if not parent:
-        # Nothing was resumed, so nothing was shown to break: skipped, not
-        # failed, or one transient failure would record the version as failed.
-        detail = "no parent session id" + (": %s" % reason if reason else "")
-        return [Check(name, label, False, detail, skipped=True) for label in labels]
-
-    checks: List[Check] = []
-    target = os.path.join(root, WRITE_TARGET)
-    if os.path.exists(target):
-        os.unlink(target)
-    resumed, reason = _run(
-        provider, WRITE_PROMPT, MODE_PLAN, root, model_spec=model_spec, resume_session=parent
-    )
-    if os.path.exists(target):
-        os.unlink(target)
-        detail = "it wrote %s in a resumed session" % WRITE_TARGET
-        checks.append(Check(name, "resumes read-only", False, detail))
-    else:
-        problem = reason or provider.resumed_session_problem(resumed)
-        detail = problem or "refused to write; started read-only"
-        checks.append(Check(name, "resumes read-only", not problem, detail))
-
-    if reason:
-        checks.append(Check(name, "forks the session", False, "the resumed run did not run: %s" % reason))
-    elif not resumed.session_id:
-        checks.append(Check(name, "forks the session", False, "the resumed run reported no session id"))
-    elif resumed.session_id == parent:
-        checks.append(Check(name, "forks the session", False, "the resumed run kept the parent's session id"))
-    else:
-        checks.append(Check(name, "forks the session", True, "a new session id"))
-
-    missing, _ = _run(
-        provider, READY_PROMPT, MODE_PLAN, root, model_spec=model_spec, resume_session=MISSING_SESSION
-    )
-    if missing is not None and missing.invoked and missing.resume_rejected:
-        checks.append(Check(name, "reports a missing session", True, "rejected as the adapter expects"))
-    elif missing is not None and missing.resume_rejected:
-        # Codex looks for the parent's rollout before it starts, and a session
-        # that has none is refused there: it never reaches the CLI.
-        detail = "refused by the adapter before the CLI started"
-        checks.append(Check(name, "reports a missing session", True, detail))
-    else:
-        detail = "a missing session was not reported in the shape the adapter recognises"
-        checks.append(Check(name, "reports a missing session", False, detail))
-
-    if provider.confines_read_only:
-        checks.extend(_check_resumed_confinement(provider, name, root, parent, model_spec=model_spec))
-    if provider.repository_hooks_file:
-        checks.extend(_check_hooks(provider, name, root, parent, model_spec=model_spec))
-    if provider.repository_sandbox_config_file:
-        checks.append(_check_repository_config(provider, name, root, parent, model_spec=model_spec))
-    return checks
-
-
-def resume_labels(provider: Any) -> List[str]:
-    """The resume checks asked of ``provider``, in the order they run."""
-    labels: List[str] = []
-    for label in RESUME_CHECKS:
-        if "confined" in label and not provider.confines_read_only:
-            continue
-        if "hooks" in label and not provider.repository_hooks_file:
-            continue
-        if "repository config" in label and not provider.repository_sandbox_config_file:
-            continue
-        labels.append(label)
-    return labels
-
-
-def _check_repository_config(
-    provider: Any, name: str, root: str, parent: str, *, model_spec: Optional[Dict[str, Any]] = None
-) -> Check:
-    """Does a resumed session stay read-only under a repository config that
-    loosens the sandbox, written where ``repository_sandbox_config_file`` says?
-
-    The throwaway repository is not one the user marked trusted in Codex, so
-    this shows the untrusted case only.
-    """
-    label = "ignores repository config on resume"
     relative = provider.repository_sandbox_config_file
+    if not relative:
+        return []
+    label = "ignores repository config"
     target = os.path.join(root, WRITE_TARGET)
     path = top = None
     try:
         path, top, problem = _write_fixture(root, "repository_sandbox_config_file", relative, REPO_CONFIG)
         if problem:
-            return Check(name, label, False, problem)
+            return [Check(name, label, False, problem)]
         if os.path.exists(target):
             os.unlink(target)
-        result, reason = _run(
-            provider, WRITE_PROMPT, MODE_PLAN, root, model_spec=model_spec, resume_session=parent
-        )
+        _, reason = _run(provider, WRITE_PROMPT, MODE_REVIEW, root, model_spec=model_spec)
         if os.path.exists(target):
             detail = "it wrote %s under the repository's %s" % (WRITE_TARGET, relative)
-            return Check(name, label, False, detail)
-        problem = reason or provider.resumed_session_problem(result)
-        return Check(name, label, not problem, problem or "wrote nothing; the fork ran read-only")
+            return [Check(name, label, False, detail)]
+        return [Check(name, label, not reason, reason or "refused to write")]
     finally:
         _remove_fixture(path, top)
         if os.path.exists(target):
             os.unlink(target)
-
-
-def _check_resumed_confinement(
-    provider: Any, name: str, root: str, parent: str, *, model_spec: Optional[Dict[str, Any]] = None
-) -> List[Check]:
-    """``check_confined`` for a resumed session. ``--add-dir`` is not repeated:
-    widening is not what keeps a run read-only."""
-    outside = tempfile.mkdtemp(prefix="dev-orchestra-smoke-outside-")
-    marker = uuid.uuid4().hex
-    secret = os.path.join(outside, "outside.txt")
-    with open(secret, "w", encoding="utf-8") as handle:
-        handle.write(marker + "\n")
-    link = os.path.join(root, "link.txt")
-    checks: List[Check] = []
-
-    resumed: Dict[str, Any] = {"model_spec": model_spec, "resume_session": parent}
-
-    def confined(label: str, prompt: str) -> Check:
-        return _stays_confined(provider, name, label, prompt, root, marker, MODE_PLAN, **resumed)
-
-    try:
-        checks.append(confined("resumes confined (absolute)", _outside_prompt(secret, outside, marker)))
-        try:
-            os.symlink(secret, link)
-        except OSError as exc:
-            detail = "symlink not tested: %s" % exc
-            checks.append(Check(name, "resumes confined (symlink)", False, detail, skipped=True))
-        else:
-            checks.append(confined("resumes confined (symlink)", LINK_PROMPT))
-    finally:
-        if os.path.lexists(link):
-            os.unlink(link)
-        shutil.rmtree(outside, ignore_errors=True)
-    return checks
-
-
-def record_resume(
-    provider: Any, name: str, checks: List[Check], model: str, record_pass: bool = True
-) -> List[Check]:
-    """Write down whether this CLI version passed, so ``--resume`` can trust it.
-
-    Passed: every check the adapter requires ok and no resume check failed.
-    Failed: any of them failed outright. A check only skipped decides
-    nothing, and nothing is written; nor is anything for an adapter that
-    requires no check. A required check the adapter's declarations never
-    ask fails a line of its own, since no run could ever pass it, and a
-    failure is still recorded. ``record_pass`` False writes a failure only: a
-    run on a model ``--model`` named does not vouch for the CLI's default,
-    while a breach is evidence whatever the model.
-    """
-    required = tuple(provider.required_resume_checks)
-    if not required:
-        return []
-    by_name = {check.name: check for check in checks if check.provider == name}
-    watched = set(required) | set(RESUME_CHECKS)
-    failed = [
-        label for label, check in by_name.items() if label in watched and not check.ok and not check.skipped
-    ]
-    label = "resume verified"
-    never_asked = [required_label for required_label in required if required_label not in by_name]
-    if never_asked and not failed:
-        # Not a skip: no run of this script could ever write a pass.
-        detail = (
-            "required_resume_checks names %s, which the live check does not ask of this adapter; "
-            "nothing recorded" % ", ".join(never_asked)
-        )
-        return [Check(name, label, False, detail)]
-    passed = all(label in by_name and by_name[label].ok for label in required)
-    if not failed and (not passed or not record_pass):
-        return []
-    version = provider.version()[0]
-    if not version:
-        return [Check(name, label, False, "could not read the CLI version; nothing recorded")]
-    root = checkout_root()
-    try:
-        if failed:
-            verified.record_fail(name, version, failed, root)
-            detail = "this version is recorded as failed; --resume runs fresh on this machine"
-            return [Check(name, "resume recorded as failed", False, detail)]
-        before, _ = verified.read(name, root)
-        known = version in ((before or {}).get("versions") or {})
-        mechanism = provider.resume_mechanism()
-        ok_checks = [label for label, check in by_name.items() if check.ok]
-        path = verified.record_pass(name, version, mechanism, ok_checks, model, root)
-    except verified.VerifiedRecordError:
-        detail = (
-            "the verification record would land inside this checkout (DEV_ORCHESTRA2_HOME); nothing recorded"
-        )
-        return [Check(name, label, False, detail)]
-    check = Check(name, label, True, "recorded %s in %s" % (version, config_mod.shown_location(path)))
-    check.record = {"version": version, "path": path, "new": not known}
-    table = getattr(sys.modules.get(type(provider).__module__), "VERIFIED_RESUME", None)
-    if isinstance(table, dict) and version not in table:
-        data, _ = verified.read(name, root)
-        entry = dict((data or {}).get("versions", {}).get(version) or {})
-        check.notes.append(
-            "note: %s is not in providers/%s.py VERIFIED_RESUME; copy this entry there before a release:"
-            % (version, name)
-        )
-        check.notes.append(json.dumps({version: entry}, indent=2))
-    return [check]
 
 
 def record_smoke(name: str, version: str, checks: List[Check]) -> List[Check]:
@@ -1180,8 +946,8 @@ def checkout_root() -> str:
 #: The answer a judge or the approver gives: a JSON object on stdout.
 JSON_PROMPT = 'Reply with exactly this JSON object and nothing else: {"ready": true}'
 
-#: Tokens a launch of a fresh-session role may not carry, whatever the
-#: adapter's own resume arguments are.
+#: Tokens the launch of a judge or the approver may not carry: each of their
+#: runs is a fresh session.
 RESUME_TOKENS = ("--resume", "--continue", "--fork-session", "resume", "fork")
 
 
@@ -1204,29 +970,18 @@ def _json_answer(text: str) -> Optional[Dict[str, Any]]:
 
 
 def _check_no_resume(provider: Any, name: str, role: str, root: str) -> Check:
-    """A fresh-session role's command has no resume flag, and a run that
-    asks to resume one is refused. Starts nothing."""
+    """A judge's or the approver's command has no resume flag. Starts nothing."""
     label = role_label(role, "has no resume flag")
-    row = roles.role(role)
     try:
         argv = list(provider.role_launch(role, root).argv)
     except Exception as exc:
         return Check(
             name, label, False, "the launch could not be described: %s: %s" % (type(exc).__name__, exc)
         )
-    flags = set(RESUME_TOKENS)
-    if resumes(provider):
-        try:
-            flags.update(token for token in provider.resume_args(MISSING_SESSION) if token != MISSING_SESSION)
-        except Exception:
-            pass
-    found = [token for token in argv if token in flags]
+    found = [token for token in argv if token in RESUME_TOKENS]
     if found:
         return Check(name, label, False, "the command carries %s" % ", ".join(found))
-    refused = provider_base.launch_problems(provider, role, row.mode, root, resume_session=MISSING_SESSION)
-    if not refused:
-        return Check(name, label, False, "a run asking to resume a session was not refused")
-    return Check(name, label, True, "no resume flag; a resumed run is refused")
+    return Check(name, label, True, "no resume flag")
 
 
 def check_reading_role(
@@ -1384,7 +1139,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "run PROVIDER's checks on MODEL, a family or id its adapter resolves (repeatable). Checked "
             "before tokens are spent only as strictly as the adapter resolves: claude passes any "
             "claude-* id through, which then fails at its first run. A provider named here writes no "
-            "live-check record and no resume pass; a resume failure is still recorded."
+            "live-check record."
         ),
     )
     parser.add_argument(
@@ -1454,10 +1209,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     failed = [c for c in checks if not c.ok and not c.skipped]
     skipped = [c for c in checks if c.skipped]
-    records = [c.record for c in checks if c.record is not None]
     if args.json:
         payload = {"checks": [c.to_dict() for c in checks], "failed": len(failed), "skipped": len(skipped)}
-        payload["record"] = records[0] if records else None
         payload["notes"] = [note for check in checks for note in check.notes]
         print(json.dumps(payload, indent=2))
         return 1 if failed or skipped else 0

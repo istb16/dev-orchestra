@@ -51,9 +51,6 @@ EXIT_STILL_RUNNING = 4
 #: its job path as provider arguments, claiming nothing and reading nothing.
 PROMPT_FILE = "{prompt_file}"
 JOB_FILE = "{job_file}"
-#: The prompt a resumed architect run sends, copied like the fresh one so the
-#: worker reads what the parent checked, not the file as it is later.
-RESUME_PROMPT_FILE = "{resume_prompt_file}"
 
 #: How long a job recorded without a pid still counts as starting: see
 #: :func:`may_still_run`.
@@ -453,7 +450,6 @@ def start(
     argv: Sequence[str],
     prompt: str = "",
     timeout: Optional[float] = None,
-    resume_prompt: Optional[str] = None,
     force: bool = False,
     unit: str = "",
     worktree: Optional[str] = None,
@@ -491,8 +487,6 @@ def start(
             "the worker argv must carry %s and %s for start() to fill in; missing: %s"
             % (PROMPT_FILE, JOB_FILE, ", ".join(missing))
         )
-    if (resume_prompt is not None) != (RESUME_PROMPT_FILE in argv):
-        raise ValueError("%s and resume_prompt go together, or not at all" % RESUME_PROMPT_FILE)
     run_in = os.path.abspath(cwd if cwd is not None else workspace.root)
     refused = placement_refusal(workspace.root, run_in, worktree if unit else None)
     if refused:
@@ -507,11 +501,6 @@ def start(
     prompt_file = os.path.join(jobs_dir(workspace), "%s.prompt" % job_id)
     ws.write_text(prompt_file, prompt)
     filled = {PROMPT_FILE: prompt_file, JOB_FILE: job_path(workspace, job_id)}
-    resume_prompt_file = None
-    if resume_prompt is not None:
-        resume_prompt_file = os.path.join(jobs_dir(workspace), "%s.resume-prompt" % job_id)
-        ws.write_text(resume_prompt_file, resume_prompt)
-        filled[RESUME_PROMPT_FILE] = resume_prompt_file
     argv = [filled.get(arg, arg) for arg in argv]
 
     job = {
@@ -530,8 +519,6 @@ def start(
         "container": workspace.container,
         "workflow": workspace.workflow,
     }
-    if resume_prompt_file is not None:
-        job["resume_prompt_file"] = resume_prompt_file
     if unit:
         job["unit"] = unit
         job["worktree"] = worktree

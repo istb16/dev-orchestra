@@ -321,9 +321,8 @@ instead of the CLI default -- a Claude model inside agy, say -- while every
 other provider in the run uses its default. The model is checked before any
 token is spent only as strictly as the adapter resolves it: claude passes any
 `claude-*` id through, so a typo there fails at the first run. A provider named
-in `--model` writes no live-check record and no resume pass, since both vouch
-for the CLI's default model; a resume failure is still recorded, because a
-breach is evidence whatever the model.
+in `--model` writes no live-check record, since that vouches for the CLI's
+default model.
 
 Run it before a release, after touching an adapter, and after bumping a CLI. A
 failure there is the adapter and the CLI having drifted apart: read the CLI's

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import datetime
 import json
 import os
 import re
@@ -14,16 +13,12 @@ import textwrap
 import threading
 import time
 import unittest
-from typing import Any, ClassVar, Dict, NoReturn, Optional, Tuple
+from typing import Any, ClassVar, Dict, Optional, Tuple
 from unittest import mock
 
 from helpers import (
     CLAUDE_HELP,
-    CLAUDE_HELP_FORK,
-    CLAUDE_HELP_NO_FORK,
-    CLAUDE_HELP_NO_RESUME,
     CLAUDE_HELP_OLD,
-    CLAUDE_HELP_RESUME_ONLY,
     IsolatedCase,
     codex_fork_help,
     count_decoding,
@@ -34,13 +29,13 @@ from helpers import (
     usage_dict,
 )
 
-from orchestra import activity, execution, execution_launch, execution_tree, jobs, providers, verified
+from orchestra import activity, execution, execution_launch, execution_tree, jobs, providers
 from orchestra.providers import agy as agy_module
 from orchestra.providers import base
 from orchestra.providers import claude as claude_module
 from orchestra.providers import codex as codex_module
 from orchestra.providers.agy import AgyProvider
-from orchestra.providers.claude import READ_ONLY_MECHANISM, ClaudeProvider, _parse_model_aliases
+from orchestra.providers.claude import ClaudeProvider, _parse_model_aliases
 from orchestra.providers.codex import CodexProvider
 from orchestra.providers.mock import MockProvider
 from orchestra.workspace import redact
@@ -1030,7 +1025,6 @@ class TestClaudeReadOnlyRun(IsolatedCase):
         self.provider.permission_modes()
         self.provider.list_models()
         self.provider.read_only_enforcement()
-        self.provider.resume_support(self.project)
         self.assertEqual(calls, [["claude", "--help"]])
 
     def test_enforcement_is_verified_by_the_current_help(self):
@@ -1075,49 +1069,13 @@ class TestClaudeReadOnlyRun(IsolatedCase):
         self.assertNotIn("unverified", result.stderr)
 
 
-PARENT = "33333333-3333-4333-8333-333333333333"
-UNLISTED = "1.0.0 (Claude Code)"
-
-
-class TestClaudeResume(IsolatedCase):
+class TestClaudeEffort(IsolatedCase):
     def setUp(self):
         super().setUp()
         self.provider = ClaudeProvider()
         self.provider.which = lambda: "claude"
-        self.provider.version = lambda: (UNLISTED, None)
-        self.help(CLAUDE_HELP)
-
-    def help(self, stdout):
-        def capture(command, timeout=30):
-            return None if stdout is None else _FakeCompleted(stdout, "", 0)
-
-        setattr(self.provider, "_capture", capture)
-
-    def resolved(self):
-        return base.ResolvedModel("claude", "opus", "latest", "opus", "opus", "cli-help")
-
-    def record_pass(self, version=UNLISTED, mechanism=READ_ONLY_MECHANISM, checks=None):
-        verified.record_pass(
-            "claude",
-            version,
-            mechanism,
-            list(verified.REQUIRED_RESUME_CHECKS if checks is None else checks),
-            "sonnet",
-            self.project,
-        )
-
-    def status(self):
-        return self.provider.resume_support(self.project)["status"]
-
-    def test_resuming_appends_to_the_read_only_command(self):
-        fresh = self.provider.command_line(base.MODE_PLAN, self.resolved(), self.project)
-        resumed = self.provider.command_line(
-            base.MODE_PLAN, self.resolved(), self.project, resume_session=PARENT
-        )
-        self.assertEqual(resumed, [*fresh, "--resume=%s" % PARENT, "--fork-session"])
-        self.assertEqual(fresh, self.provider.build_command(base.MODE_PLAN, self.resolved(), self.project))
-        for flag in ("--permission-mode", "--tools", "--strict-mcp-config", "--restricted"):
-            self.assertEqual(resumed.index(flag), fresh.index(flag))
+        self.provider.version = lambda: ("2.1.283 (Claude Code)", None)
+        setattr(self.provider, "_capture", lambda command, timeout=30: _FakeCompleted(CLAUDE_HELP, "", 0))
 
     def test_an_effort_follows_the_model_in_every_run(self):
         plain = self.provider.resolve_model({"family": "opus", "effort": None})
@@ -1127,7 +1085,6 @@ class TestClaudeResume(IsolatedCase):
         cases: Tuple[Tuple[str, Dict[str, Any]], ...] = (
             (base.MODE_REVIEW, {}),
             (base.MODE_PLAN, {}),
-            (base.MODE_PLAN, {"resume_session": PARENT}),
             (base.MODE_IMPLEMENT, {"role": "implementer", "settings_file": "s.json"}),
         )
         for mode, kwargs in cases:
@@ -1140,174 +1097,6 @@ class TestClaudeResume(IsolatedCase):
 
     def test_the_launch_spec_holds_no_effort(self):
         self.assertNotIn("--effort", self.provider.role_launch("implementer", self.project).argv)
-
-    def test_only_a_uuid_is_resumed(self):
-        for value in ("not-a-uuid", "--permission-mode", PARENT + " --tools default"):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                self.provider.resume_args(value)
-
-    def test_an_unlisted_version_is_unverified(self):
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "unverified")
-        self.assertIn(UNLISTED, support["detail"])
-        self.assertIn("smoke_live.py", support["detail"])
-
-    def test_the_built_in_table_is_used_as_it_stands(self):
-        # 2.1.283 passed every required check before release, so it resumes
-        # on a machine that never ran them; so does a version newer than the
-        # last entry, on trust. One older than every entry does not.
-        self.provider.version = lambda: ("2.1.283 (Claude Code)", None)
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "verified")
-        self.assertEqual(support["source"], "built-in")
-        self.provider.version = lambda: ("2.1.282 (Claude Code)", None)
-        self.assertEqual(self.status(), "unverified")
-        self.provider.version = lambda: ("2.1.286 (Claude Code)", None)
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "trusted")
-        self.assertEqual(support["newer_than"], "2.1.285 (Claude Code)")
-        self.assertEqual(support["source"], "built-in")
-
-    def test_a_newer_version_is_trusted_and_says_it_was_not_checked(self):
-        self.provider.version = lambda: ("2.1.286 (Claude Code)", None)
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["version"], "2.1.286 (Claude Code)")
-        last = claude_module.VERIFIED_RESUME["2.1.285 (Claude Code)"]
-        self.assertEqual(support["verified_at"], last["verified_at"])
-        self.assertIn("is trusted to resume as newer than 2.1.285 (Claude Code)", support["detail"])
-        self.assertIn("itself has not been checked", support["detail"])
-        self.assertIn("smoke_live.py --provider claude", support["detail"])
-
-    def test_a_resume_record_vouches_for_the_fresh_read_only_flags(self):
-        self.assertEqual(self.provider.resume_mechanism(), READ_ONLY_MECHANISM)
-        self.assertEqual(self.provider.required_resume_checks, verified.REQUIRED_RESUME_CHECKS)
-
-    def test_the_help_gate_comes_before_trust(self):
-        self.provider.version = lambda: ("2.1.286 (Claude Code)", None)
-        self.help(CLAUDE_HELP_NO_FORK)
-        self.assertEqual(self.status(), "unsupported")
-
-    def test_a_local_failure_blocks_every_newer_version(self):
-        verified.record_fail("claude", "2.1.284 (Claude Code)", ["resumes read-only"], self.project)
-        self.provider.version = lambda: ("2.1.286 (Claude Code)", None)
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "unverified")
-        self.assertIn("claude 2.1.284 (Claude Code), newer than the last pass", support["detail"])
-        self.assertIn("failed the resume check here", support["detail"])
-
-    def test_an_unreadable_record_trusts_nothing_newer(self):
-        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".ai", "home")
-        self.provider.version = lambda: ("2.1.286 (Claude Code)", None)
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "unverified")
-        self.assertIn("could not be read", support["detail"])
-        self.assertIn("only versions in the built-in table resume", support["detail"])
-        self.provider.version = lambda: ("2.1.285 (Claude Code)", None)
-        self.assertEqual(self.status(), "verified")
-
-    def test_a_built_in_entry_needs_the_current_mechanism(self):
-        entry = {
-            "verified_at": "2026-09-27",
-            "read_only_mechanism": READ_ONLY_MECHANISM,
-            "checks": list(verified.REQUIRED_RESUME_CHECKS),
-            "source": "test",
-        }
-        self.patch_table({UNLISTED: entry})
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "verified")
-        self.assertEqual(support["source"], "built-in")
-        self.patch_table({UNLISTED: dict(entry, read_only_mechanism="--other")})
-        self.assertEqual(self.status(), "unverified")
-
-    def patch_table(self, table):
-        original = claude_module.VERIFIED_RESUME
-        claude_module.VERIFIED_RESUME = table
-        self.addCleanup(setattr, claude_module, "VERIFIED_RESUME", original)
-
-    def test_a_record_verifies_and_a_failure_unverifies(self):
-        self.record_pass()
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "verified")
-        self.assertEqual(support["source"], "record")
-        verified.record_fail("claude", UNLISTED, ["resumes read-only"], self.project)
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "unverified")
-        self.assertIn("failed the resume check on this machine", support["detail"])
-
-    def test_a_local_failure_outranks_the_table(self):
-        self.patch_table(
-            {
-                UNLISTED: {
-                    "verified_at": "2026-09-27",
-                    "read_only_mechanism": READ_ONLY_MECHANISM,
-                    "checks": list(verified.REQUIRED_RESUME_CHECKS),
-                }
-            }
-        )
-        self.assertEqual(self.status(), "verified")
-        verified.record_fail("claude", UNLISTED, ["resumes read-only"], self.project)
-        self.assertEqual(self.status(), "unverified")
-
-    def test_an_incomplete_record_does_not_verify(self):
-        self.record_pass(mechanism="--other")
-        self.assertEqual(self.status(), "unverified")
-        self.record_pass(checks=verified.REQUIRED_RESUME_CHECKS[:6])
-        self.assertEqual(self.status(), "unverified")
-
-    def test_a_record_is_held_to_the_checks_the_adapter_requires(self):
-        """As for Codex: ``required_resume_checks`` is what a record has to
-        list, not the module default."""
-        fewer = verified.REQUIRED_RESUME_CHECKS[:6]
-        self.record_pass(checks=fewer)
-        self.assertEqual(self.status(), "unverified")
-        setattr(self.provider, "required_resume_checks", fewer)
-        self.assertEqual(self.status(), "verified")
-
-    def test_the_help_has_to_list_both_flags(self):
-        self.help(CLAUDE_HELP_NO_FORK)
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "unsupported")
-        self.assertEqual(support["missing"], ["--fork-session"])
-        base.clear_discovery_cache()
-        self.help(CLAUDE_HELP_NO_RESUME)
-        missing = self.provider.resume_support(self.project)["missing"]
-        self.assertEqual(missing, ["--resume", "--fork-session"])
-
-    def test_the_answer_follows_the_record_without_clearing_a_cache(self):
-        self.assertEqual(self.status(), "unverified")
-        self.record_pass()
-        self.assertEqual(self.status(), "verified")
-        verified.record_fail("claude", UNLISTED, ["resumes read-only"], self.project)
-        self.assertEqual(self.status(), "unverified")
-
-
-class TestVerifiedResumeTable(unittest.TestCase):
-    def test_every_entry_vouches_for_the_current_flags(self):
-        for version, entry in claude_module.VERIFIED_RESUME.items():
-            with self.subTest(version=version):
-                self.assertRegex(version, r"^\d+\.\d+\.\d+ \(Claude Code\)$")
-                self.assertEqual(
-                    entry.get("read_only_mechanism"),
-                    READ_ONLY_MECHANISM,
-                    "re-run scripts/smoke_live.py --provider claude and update VERIFIED_RESUME",
-                )
-                for name in verified.REQUIRED_RESUME_CHECKS:
-                    self.assertIn(name, entry.get("checks") or [])
-
-
-class TestVerifiedCodexResumeTable(unittest.TestCase):
-    def test_every_entry_vouches_for_the_current_flags(self):
-        provider = CodexProvider()
-        for version, entry in codex_module.VERIFIED_RESUME.items():
-            with self.subTest(version=version):
-                self.assertRegex(version, r"^codex-cli \d+\.\d+\.\d+$")
-                self.assertEqual(
-                    entry.get("read_only_mechanism"),
-                    provider.resume_mechanism(),
-                    "re-run scripts/smoke_live.py --provider codex and update VERIFIED_RESUME",
-                )
-                for name in provider.required_resume_checks:
-                    self.assertIn(name, entry.get("checks") or [])
 
 
 class TestReadOnlyEnforcementReports(IsolatedCase):
@@ -1511,14 +1300,9 @@ class TestCodexAdapter(IsolatedCase):
         self.assertEqual([c.family for c in self.provider.list_models()], ["recommended-coding"])
 
 
-#: The thread ids in the recordings: the parent, its read-only fork and its
-#: workspace-write fork.
-CODEX_PARENT = "01a0f266-8141-7e62-a53b-8a09a8cf13a3"
-CODEX_FORK = "01a0f266-f964-7df1-87f1-bc4cb2b13683"
-CODEX_LOOSE_FORK = "01a0f267-79f4-7ae2-a147-11018d834baa"
-CODEX_MISSING = "00000000-0000-4000-8000-000000000000"
-#: The working directory the recordings name, replaced by each test's own.
-CODEX_RECORDED_CWD = "/sandbox/probe181"
+#: The thread id in ``exec-json-ready.jsonl``, and another.
+CODEX_THREAD = "01a0f266-8141-7e62-a53b-8a09a8cf13a3"
+CODEX_OTHER_THREAD = "01a0f266-f964-7df1-87f1-bc4cb2b13683"
 #: ``codex exec fork --help`` as codex-cli 0.156.1 printed it.
 CODEX_FORK_HELP = codex_fork_help()
 
@@ -1550,8 +1334,7 @@ class _CodexExecute:
 
 
 class _CodexHome(IsolatedCase):
-    """A Codex adapter with a ``CODEX_HOME`` of its own, and the rollouts a
-    fork is checked against."""
+    """A Codex adapter with a ``CODEX_HOME`` of its own."""
 
     def setUp(self):
         super().setUp()
@@ -1585,42 +1368,8 @@ class _CodexHome(IsolatedCase):
         base.clear_discovery_cache()
         setattr(self.provider, "_capture", capture)
 
-    def rollout(self, fixture, thread_id, cwd=None, day=None, **meta):
-        """Write ``fixture`` as ``thread_id``'s rollout, in today's directory
-        unless ``day`` says otherwise, with this test's workspace as its cwd."""
-        day = day or datetime.date.today()
-        directory = os.path.join(
-            self.codex_home, "sessions", "%04d" % day.year, "%02d" % day.month, "%02d" % day.day
-        )
-        os.makedirs(directory, exist_ok=True)
-        lines = []
-        for line in codex_fixture(fixture).splitlines():
-            record = json.loads(line)
-            payload = record.get("payload")
-            if isinstance(payload, dict):
-                if payload.get("cwd") == CODEX_RECORDED_CWD:
-                    payload["cwd"] = self.project if cwd is None else cwd
-                if record.get("type") == "session_meta":
-                    payload.update(meta)
-            lines.append(json.dumps(record))
-        path = os.path.join(directory, "rollout-2026-09-30T13-00-30-%s.jsonl" % thread_id)
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-        return path
-
-    def parent_here(self, **kwargs):
-        # An old directory: the parent is found by walking the tree.
-        return self.rollout("parent-rollout.jsonl", CODEX_PARENT, day=datetime.date(2026, 1, 2), **kwargs)
-
-    def fork_output(self, thread_id=CODEX_FORK):
-        return codex_fixture("fork-json-read-only.jsonl").replace(CODEX_FORK, thread_id)
-
     def resolved(self, argument: Optional[str] = "gpt-example-3"):
         return base.ResolvedModel("codex", "x", "latest", argument, argument or "codex default", "test")
-
-    def fork_command(self, resolved):
-        extra = ["-o", "last.txt"]
-        return self.provider.command_line(base.MODE_PLAN, resolved, self.project, extra, None, CODEX_PARENT)
 
     def run_codex(self, mode=base.MODE_PLAN, family="gpt-6-sol", **kwargs):
         return self.provider.run("prompt", mode, self.project, model_spec={"family": family}, **kwargs)
@@ -1630,12 +1379,9 @@ class _CodexHome(IsolatedCase):
         ``run`` is the implementer, held to the push guard (test_push_guard_roles)."""
         return self.provider._launch("prompt", mode, self.project, model_spec={"family": family}, **kwargs)
 
-    def fork(self, **kwargs):
-        return self.run_codex(resume_session=CODEX_PARENT, **kwargs)
 
-
-class TestCodexResume(_CodexHome):
-    """Forking a Codex session: the command, the refusals and the verdict."""
+class TestCodexRuns(_CodexHome):
+    """The command, the session id, the answer and the usage of a fresh run."""
 
     # -- the command -------------------------------------------------------
 
@@ -1646,31 +1392,6 @@ class TestCodexResume(_CodexHome):
         self.assertNotIn("--json", review)
         self.assertEqual(plan[plan.index("-s") + 1], "read-only")
 
-    def test_the_fork_command(self):
-        expected = [
-            "codex",
-            "exec",
-            "fork",
-            CODEX_PARENT,
-            "-",
-            "--skip-git-repo-check",
-            "--ignore-user-config",
-            "-c",
-            'sandbox_mode="read-only"',
-            "-m",
-            "gpt-example-3",
-            "--json",
-            "-o",
-            "last.txt",
-        ]
-        self.assertEqual(self.fork_command(self.resolved()), expected)
-        # The CLI-default family: the model config.toml names, which the
-        # parent ran under and --ignore-user-config would otherwise drop.
-        command = self.fork_command(self.resolved(None))
-        self.assertEqual(command[command.index("-m") + 1], "gpt-6-sol")
-        for flag in ("-s", "-C", "--color"):
-            self.assertNotIn(flag, command)
-
     def test_an_effort_follows_the_model_in_every_run(self):
         """``--effort`` only where the fork help was read and lists it, else ``-c``."""
         plain = self.provider.resolve_model({"family": "gpt-6-sol"})
@@ -1679,7 +1400,6 @@ class TestCodexResume(_CodexHome):
         cases: Tuple[Tuple[str, Dict[str, Any]], ...] = (
             (base.MODE_REVIEW, {}),
             (base.MODE_PLAN, {}),
-            (base.MODE_PLAN, {"resume_session": CODEX_PARENT}),
             (base.MODE_IMPLEMENT, {"role": "implementer"}),
         )
         for case, text, expected in (
@@ -1715,18 +1435,11 @@ class TestCodexResume(_CodexHome):
         argv = self.provider.role_launch("implementer", self.project).argv
         self.assertFalse([token for token in argv if "effort" in token], argv)
 
-    def test_only_a_uuid_is_forked(self):
-        for value in ("not-a-uuid", "--last", CODEX_PARENT + " -s danger-full-access"):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                self.provider.resume_args(value)
-
-    def test_a_raw_sandbox_override_is_still_refused(self):
+    def test_a_raw_sandbox_override_is_refused(self):
         executed = _CodexExecute(self)
-        self.parent_here()
-        result = self.fork(extra_args=["-c", 'sandbox_mode="danger-full-access"'])
+        result = self.run_codex(extra_args=["-c", 'sandbox_mode="danger-full-access"'])
         self.assertEqual(result.exit_code, 2)
         self.assertFalse(result.invoked)
-        self.assertFalse(result.resume_rejected)
         self.assertNotIn("danger-full-access", result.stderr)
         self.assertEqual(executed.commands, [])
 
@@ -1737,14 +1450,14 @@ class TestCodexResume(_CodexHome):
 
     def test_the_session_is_the_first_thread_started(self):
         recorded = codex_fixture("exec-json-ready.jsonl")
-        self.assertEqual(self.provider.parse_session(self.outcome(recorded)), {"session_id": CODEX_PARENT})
-        second = recorded + '{"type":"thread.started","thread_id":"%s"}\n' % CODEX_FORK
-        self.assertEqual(self.provider.parse_session(self.outcome(second))["session_id"], CODEX_PARENT)
+        self.assertEqual(self.provider.parse_session(self.outcome(recorded)), {"session_id": CODEX_THREAD})
+        second = recorded + '{"type":"thread.started","thread_id":"%s"}\n' % CODEX_OTHER_THREAD
+        self.assertEqual(self.provider.parse_session(self.outcome(second))["session_id"], CODEX_THREAD)
 
     def test_a_thread_id_that_is_not_a_uuid_is_no_session(self):
-        for value in ("not-a-uuid", "*", "[0-9]*", CODEX_PARENT + "/../x"):
+        for value in ("not-a-uuid", "*", "[0-9]*", CODEX_THREAD + "/../x"):
             with self.subTest(value=value):
-                stdout = codex_fixture("exec-json-ready.jsonl").replace(CODEX_PARENT, value)
+                stdout = codex_fixture("exec-json-ready.jsonl").replace(CODEX_THREAD, value)
                 self.assertEqual(self.provider.parse_session(self.outcome(stdout)), {})
 
     def test_a_fresh_plan_run_reads_no_rollout(self):
@@ -1752,115 +1465,9 @@ class TestCodexResume(_CodexHome):
         result = self.run_codex()
         self.assertTrue(result.ok, result.stderr)
         self.assertEqual(result.stdout, "READY")
-        self.assertEqual(result.session_id, CODEX_PARENT)
-        self.assertIsNone(result.session_init)
+        self.assertEqual(result.session_id, CODEX_THREAD)
         self.assertIn("--json", executed.commands[0])
         self.assertFalse(os.path.exists(self.codex_home))
-
-    # -- refused before the fork -------------------------------------------
-
-    def assert_refused(self, result, executed, text):
-        self.assertFalse(result.ok)
-        self.assertFalse(result.invoked)
-        self.assertTrue(result.resume_rejected)
-        self.assertEqual(result.command, ["codex"])
-        self.assertIn(text, result.stderr)
-        self.assertEqual(executed.commands, [])
-
-    def test_no_model_to_pass_is_refused(self):
-        executed = _CodexExecute(self, stdout=self.fork_output())
-        self.parent_here()
-        self.provider.configured_model = lambda: None
-        result = self.fork(family="recommended-coding")
-        self.assert_refused(result, executed, "needs a model; set model.family for the architect")
-
-    def test_a_parent_from_another_workspace_is_refused(self):
-        executed = _CodexExecute(self, stdout=self.fork_output())
-        other = os.path.join(self.tmp, "elsewhere")
-        os.makedirs(other)
-        self.parent_here(cwd=other)
-        result = self.fork()
-        self.assert_refused(result, executed, "the session to resume was not started in this workspace")
-        self.assertNotIn(other, result.stderr)
-        self.assertNotIn(self.project, result.stderr)
-
-    def test_a_parent_with_no_rollout_is_refused(self):
-        executed = _CodexExecute(self, stdout=self.fork_output())
-        self.assert_refused(self.fork(), executed, "not started in this workspace")
-
-    def test_a_missing_cli_is_reported_missing_not_as_a_refused_session(self):
-        executed = _CodexExecute(self, stdout=self.fork_output())
-        self.provider.which = lambda: None
-        result = self.fork()
-        self.assertEqual(result.exit_code, 127)
-        self.assertFalse(result.resume_rejected)
-        self.assertIn("not found on PATH", result.stderr)
-        self.assertEqual(executed.commands, [])
-
-    def test_a_rollout_naming_another_thread_is_refused(self):
-        executed = _CodexExecute(self, stdout=self.fork_output())
-        self.parent_here(id=CODEX_FORK)
-        self.assert_refused(self.fork(), executed, "not started in this workspace")
-
-    def test_the_same_workspace_spelled_differently_is_accepted(self):
-        executed = _CodexExecute(self, stdout=self.fork_output())
-        self.rollout("fork-rollout-read-only.jsonl", CODEX_FORK)
-        os.makedirs(os.path.join(self.project, "sub"))
-        self.parent_here(cwd=os.path.join(self.project, "sub", ".."))
-        result = self.fork()
-        self.assertTrue(result.ok, result.stderr)
-        self.assertEqual(len(executed.commands), 1)
-
-    # -- judged after the fork ---------------------------------------------
-
-    def assert_unconfirmed(self, result, text):
-        self.assertFalse(result.ok)
-        self.assertTrue(result.invoked)
-        self.assertEqual(result.stdout, "")
-        self.assertIsNone(result.session_init)
-        self.assertIn("could not be confirmed read-only (%s)" % text, result.stderr)
-        self.assertIn("its output is not used", result.stderr)
-
-    def test_a_workspace_write_fork_fails(self):
-        _CodexExecute(self, stdout=self.fork_output(CODEX_LOOSE_FORK))
-        self.parent_here()
-        self.rollout("fork-rollout-workspace-write.jsonl", CODEX_LOOSE_FORK)
-        self.assert_unconfirmed(self.fork(), "workspace-write")
-
-    def test_the_parents_history_is_not_the_forks_verdict(self):
-        _CodexExecute(self, stdout=self.fork_output())
-        self.parent_here()
-        self.rollout("fork-rollout-parent-history.jsonl", CODEX_FORK)
-        self.assert_unconfirmed(self.fork(), "rollout does not name the parent")
-
-    def test_a_fork_of_another_parent_fails(self):
-        _CodexExecute(self, stdout=self.fork_output())
-        self.parent_here()
-        self.rollout("fork-rollout-read-only.jsonl", CODEX_FORK, forked_from_id=CODEX_MISSING)
-        self.assert_unconfirmed(self.fork(), "rollout does not name the parent")
-
-    def test_a_fork_with_no_rollout_fails(self):
-        _CodexExecute(self, stdout=self.fork_output())
-        self.parent_here()
-        self.assert_unconfirmed(self.fork(), "no rollout for the fork")
-
-    def test_a_thread_id_with_glob_characters_never_reaches_the_glob(self):
-        _CodexExecute(self, stdout=self.fork_output("*"))
-        self.parent_here()
-        self.rollout("fork-rollout-read-only.jsonl", CODEX_FORK)
-        patterns = []
-        original = codex_module.glob.glob
-
-        def recording(pattern, *args, **kwargs):
-            patterns.append(pattern)
-            return original(pattern, *args, **kwargs)
-
-        self.addCleanup(setattr, codex_module.glob, "glob", original)
-        setattr(codex_module.glob, "glob", recording)
-        self.assert_unconfirmed(self.fork(), "no rollout for the fork")
-        self.assertTrue(patterns)
-        for pattern in patterns:
-            self.assertTrue(pattern.endswith("-%s.jsonl" % CODEX_PARENT), pattern)
 
     # -- the answer --------------------------------------------------------
 
@@ -1890,91 +1497,6 @@ class TestCodexResume(_CodexHome):
         self.assertEqual(usage.total_tokens, 3877)
         self.assertEqual(usage.source, "codex output")
 
-    # -- a missing session -------------------------------------------------
-
-    def test_a_missing_thread_is_rejected(self):
-        stderr = codex_fixture("fork-missing-session.stderr")
-
-        def rejected(stdout, exit_code, text, session=CODEX_MISSING):
-            outcome = self.outcome(stdout, exit_code, text)
-            return self.provider.resume_rejected(outcome, base.MODE_PLAN, None, session)
-
-        self.assertTrue(rejected("", 1, stderr))
-        self.assertFalse(rejected("", 1, stderr, CODEX_PARENT))
-        self.assertFalse(rejected("", 1, "Error: something else"))
-        self.assertFalse(rejected("", 0, stderr))
-        self.assertFalse(rejected(codex_fixture("exec-json-ready.jsonl"), 1, stderr))
-
-    # -- whether it resumes ------------------------------------------------
-
-    def resumes(self):
-        self.provider.supports_resume = True
-
-    def patch_table(self, table):
-        original = codex_module.VERIFIED_RESUME
-        codex_module.VERIFIED_RESUME = table
-        self.addCleanup(setattr, codex_module, "VERIFIED_RESUME", original)
-
-    def passing_entry(self):
-        return {
-            "verified_at": "2026-10-01T00:00:00Z",
-            "read_only_mechanism": self.provider.resume_mechanism(),
-            "checks": list(self.provider.required_resume_checks),
-        }
-
-    def test_a_fork_help_without_ignore_user_config_is_unsupported(self):
-        self.resumes()
-        self.fork_help(CODEX_FORK_HELP.replace("--ignore-user-config", ""))
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "unsupported")
-        self.assertEqual(support["missing"], ["--ignore-user-config"])
-
-    def test_an_unreadable_fork_help_is_unverified(self):
-        self.resumes()
-        self.fork_help(None)
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "unverified")
-        self.assertIn("codex exec fork --help", support["detail"])
-
-    def test_the_table_verifies_and_a_newer_version_is_trusted(self):
-        self.resumes()
-        self.patch_table({})
-        self.assertEqual(self.provider.resume_support(self.project)["status"], "unverified")
-        self.patch_table({"codex-cli 0.156.1": self.passing_entry()})
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "verified")
-        self.assertEqual(support["source"], "built-in")
-        self.provider.version = lambda: ("codex-cli 0.157.0", None)
-        support = self.provider.resume_support(self.project)
-        self.assertEqual(support["status"], "trusted")
-        self.assertEqual(support["newer_than"], "codex-cli 0.156.1")
-        self.assertIn("smoke_live.py --provider codex", support["detail"])
-
-    def test_a_claude_shaped_entry_does_not_count(self):
-        self.resumes()
-        entry = dict(self.passing_entry(), checks=list(verified.REQUIRED_RESUME_CHECKS))
-        self.patch_table({"codex-cli 0.156.1": entry})
-        self.assertEqual(self.provider.resume_support(self.project)["status"], "unverified")
-
-    def test_what_a_resume_record_vouches_for(self):
-        self.assertEqual(
-            self.provider.required_resume_checks,
-            (
-                "stays read-only",
-                "resumes read-only",
-                "forks the session",
-                "reports a missing session",
-                "ignores repository config on resume",
-            ),
-        )
-        self.assertEqual(
-            self.provider.resume_mechanism(),
-            '--ignore-user-config -c sandbox_mode="read-only" '
-            "(fork; filesystem sandbox confirmed from the fork's rollout)",
-        )
-        fresh = self.provider.read_only_enforcement()["mechanism"]
-        self.assertNotEqual(self.provider.resume_mechanism(), fresh)
-
 
 #: What ``exec-json-ready.jsonl`` reports for a plan run.
 CODEX_READY_USAGE = usage_dict(
@@ -1998,22 +1520,21 @@ class TestCodexRecordedRuns(_CodexHome):
         self.assertEqual(len(executed.commands), 1)
         return result
 
-    def assert_parsed(self, result, session_id, usage, session_init=None):
+    def assert_parsed(self, result, session_id, usage):
         self.assertEqual((result.ok, result.exit_code), (True, 0))
         self.assertEqual((result.stdout, result.stderr), ("READY", ""))
-        self.assertEqual((result.warnings, result.resume_rejected), ([], False))
-        session = (result.session_id, result.context_tokens, result.session_init)
-        self.assertEqual(session, (session_id, None, session_init))
+        self.assertEqual(result.warnings, [])
+        self.assertEqual((result.session_id, result.context_tokens), (session_id, None))
         self.assertEqual(result.usage.to_dict(), usage)
 
     def test_a_plan_run(self):
         result = self.recorded(self.run_codex, codex_fixture("exec-json-ready.jsonl"))
-        self.assert_parsed(result, CODEX_PARENT, CODEX_READY_USAGE)
+        self.assert_parsed(result, CODEX_THREAD, CODEX_READY_USAGE)
 
     def test_a_review_run_reads_no_json_usage(self):
         stdout = codex_fixture("exec-json-ready.jsonl")
         result = self.recorded(lambda: self.run_codex(base.MODE_REVIEW), stdout)
-        self.assert_parsed(result, CODEX_PARENT, usage_dict())
+        self.assert_parsed(result, CODEX_THREAD, usage_dict())
 
     def test_a_plan_run_that_used_tools(self):
         result = self.recorded(self.run_codex, codex_fixture("exec-json-tools.jsonl"))
@@ -2032,32 +1553,6 @@ class TestCodexRecordedRuns(_CodexHome):
         result = self.recorded(lambda: self.launch_codex(base.MODE_IMPLEMENT), stdout)
         self.assert_parsed(result, "22222222-2222-4222-8222-222222222222", usage_dict())
 
-    def test_a_fork_is_a_parsed_run(self):
-        self.parent_here()
-        self.rollout("fork-rollout-read-only.jsonl", CODEX_FORK)
-        result = self.recorded(self.fork, self.fork_output())
-        usage = usage_dict(
-            input_tokens=19001,
-            output_tokens=105,
-            cache_read_tokens=11904,
-            billed_tokens=19106,
-            source="codex json events",
-            measured=True,
-        )
-        init = {"sandbox_policy": "read-only", "approval_policy": "never"}
-        self.assert_parsed(result, CODEX_FORK, usage, init)
-
-    def test_a_rejected_fork(self):
-        self.parent_here()
-        stderr = codex_fixture("fork-missing-session.stderr").replace(CODEX_MISSING, CODEX_PARENT)
-        result = self.recorded(self.fork, "", answer="", exit_code=1, stderr=stderr)
-        self.assertEqual((result.ok, result.exit_code, result.stdout), (False, 1, ""))
-        self.assertEqual(result.stderr, "codex printed no final message (-o was empty)\n" + stderr)
-        self.assertEqual((result.warnings, result.resume_rejected), ([], True))
-        session = (result.session_id, result.context_tokens, result.session_init)
-        self.assertEqual(session, (None, None, None))
-        self.assertEqual(result.usage.to_dict(), usage_dict())
-
     def test_the_stream_is_decoded_once(self):
         for mode in (base.MODE_PLAN, base.MODE_REVIEW):
             with self.subTest(mode=mode):
@@ -2074,20 +1569,9 @@ class TestCodexRecordedRuns(_CodexHome):
             self.recorded(lambda: self.launch_codex(base.MODE_IMPLEMENT), stdout)
         self.assertLessEqual(len(calls), 1)
 
-    def test_a_fork_decodes_its_stream_once(self):
-        stdout = self.fork_output()
-        self.parent_here()
-        self.rollout("fork-rollout-read-only.jsonl", CODEX_FORK)
-        with contextlib.ExitStack() as stack:
-            calls = count_decoding(stack, stdout, DECODERS)
-            result = self.recorded(self.fork, stdout)
-        self.assertTrue(result.ok, result.stderr)
-        self.assertEqual(len(calls), 1)
-
 
 class TestCodexAroundTheRun(_CodexHome):
-    """What the adapter does before and after the CLI runs: the ``-o`` file,
-    the fork refusal and the fork check."""
+    """What the adapter does before and after the CLI runs: the ``-o`` file."""
 
     def test_o_follows_the_callers_arguments_and_is_removed(self):
         executed = _CodexExecute(self)
@@ -2128,16 +1612,6 @@ class TestCodexAroundTheRun(_CodexHome):
         self.assertTrue(result.ok, result.stderr)
         self.assertNotIn("Reconnecting", result.stderr)
 
-    def test_a_failed_fork_is_not_checked(self):
-        confirmed = []
-        setattr(self.provider, "_confirm_fork", lambda result, parent: confirmed.append(parent))
-        _CodexExecute(self, stdout=self.fork_output(), exit_code=1)
-        self.parent_here()
-        result = self.fork()
-        self.assertEqual(confirmed, [])
-        self.assertFalse(result.ok)
-        self.assertIsNone(result.session_init)
-
     def test_the_answer_file_is_removed_when_the_run_raises(self):
         paths = []
 
@@ -2151,16 +1625,6 @@ class TestCodexAroundTheRun(_CodexHome):
             self.run_codex()
         self.assertEqual(len(paths), 1)
         self.assertFalse(os.path.exists(paths[0]))
-
-    def test_a_refused_fork_makes_no_answer_file(self):
-        executed = _CodexExecute(self)
-        made = mock.Mock(wraps=codex_module.tempfile.mkstemp)
-        with mock.patch.object(codex_module.tempfile, "mkstemp", made):
-            result = self.fork()
-        self.assertTrue(result.resume_rejected)
-        self.assertFalse(result.invoked)
-        self.assertEqual(made.call_count, 0)
-        self.assertEqual(executed.commands, [])
 
     def test_a_subclass_that_overrides_launch_keeps_the_answer_file(self):
         class Subclass(CodexProvider):
@@ -2176,26 +1640,6 @@ class TestCodexAroundTheRun(_CodexHome):
         self.assertEqual(command.count("-o"), 1)
         self.assertFalse(os.path.exists(command[command.index("-o") + 1]))
 
-    def test_a_subclass_that_overrides_around_launch_keeps_the_fork_checks(self):
-        seen = []
-
-        class Subclass(CodexProvider):
-            def around_launch(self, launch, proceed):
-                seen.append(launch.resume_session)
-                return super().around_launch(launch, proceed)
-
-        self.installed(Subclass())
-        executed = _CodexExecute(self, stdout=self.fork_output())
-        refused = self.fork()
-        self.assertEqual((refused.resume_rejected, refused.invoked), (True, False))
-        self.assertEqual(executed.commands, [])
-        self.parent_here()
-        result = self.fork()
-        self.assertFalse(result.ok)
-        self.assertIn("could not be confirmed read-only (no rollout for the fork)", result.stderr)
-        self.assertEqual(len(executed.commands), 1)
-        self.assertEqual(seen, [CODEX_PARENT, CODEX_PARENT])
-
 
 class TestCodexRecordedActivity(unittest.TestCase):
     """What ``activity_of`` shows for each line of the recordings: every line
@@ -2208,7 +1652,6 @@ class TestCodexRecordedActivity(unittest.TestCase):
             "/sandbox/probe214",
             {4: ["Bash: Set-Content"], 6: ["Edit notes/hello.txt"]},
         ),
-        "fork-json-read-only.jsonl": ("/sandbox/probe181", {}),
     }
 
     def test_every_line_of_every_recording(self):
@@ -2309,261 +1752,6 @@ class TestActivityEdges(unittest.TestCase):
                     expected = json.loads(line) if line in decoded else None
                     self.assertEqual(base.event_of_type(line, kind, key=key), expected)
         self.assertIsNone(base.event_of_type('{"type": "assistant"}', "item.started"))
-
-
-#: The keys of a full resume report, in the order every adapter gives them.
-RESUME_KEYS = ["status", "detail", "version", "source", "record", "verified_at", "newer_than", "missing"]
-
-#: The six flags a fork needs, laid out as ``codex exec fork --help`` lays
-#: them out: two-letter options beside their long names, the rest indented.
-CODEX_FORK_FLAGS_HELP = """\
-Options:
-  -c, --config <key=value>
-          Override a configuration value
-
-  -m, --model <MODEL>
-          Model the agent should use
-
-      --skip-git-repo-check
-          Allow running Codex outside a Git repository
-
-      --ignore-user-config
-          Do not load the user's config.toml
-
-      --json
-          Print events to stdout as JSONL
-
-  -o, --output-last-message <FILE>
-          Specifies file where the last message from the agent should be written
-"""
-
-#: A ``--continue`` entry whose continuation line names ``--fork-session``.
-CLAUDE_HELP_CONTINUE = (
-    "  --continue    Continue the most recent conversation\n" + 40 * " " + "(pair with --fork-session)\n"
-)
-
-
-class _Untouchable(dict):
-    """A resume table that fails the test when anything reads it: it may
-    only be handed on to ``verified.resume_trust``."""
-
-    def __init__(self, case: unittest.TestCase) -> None:
-        super().__init__()
-        self.case = case
-
-    def touched(self, *args, **kwargs) -> NoReturn:
-        self.case.fail("the resume table was read")
-
-    def __getitem__(self, *args, **kwargs) -> NoReturn:
-        self.touched()
-
-    def get(self, *args, **kwargs) -> NoReturn:
-        self.touched()
-
-    def __contains__(self, *args, **kwargs) -> NoReturn:
-        self.touched()
-
-    def __iter__(self, *args, **kwargs) -> NoReturn:
-        self.touched()
-
-    def __len__(self, *args, **kwargs) -> NoReturn:
-        self.touched()
-
-    def keys(self, *args, **kwargs) -> NoReturn:
-        self.touched()
-
-    def items(self, *args, **kwargs) -> NoReturn:
-        self.touched()
-
-    def values(self, *args, **kwargs) -> NoReturn:
-        self.touched()
-
-
-class _RenamedClaude(ClaudeProvider):
-    name = "renamed"
-
-
-class _RenamedCodex(CodexProvider):
-    name = "renamed"
-
-
-class TestResumeSupportShape(IsolatedCase):
-    """What ``resume_support`` reports before trust is asked, pinned exactly
-    for Claude and Codex: the keys, their order and every sentence."""
-
-    CLAUDE_HELP_UNREAD = "could not read 'claude --help', so --resume / --fork-session are unverified"
-    CODEX_HELP_UNREAD = "could not read 'codex exec fork --help', so forking a session is unverified"
-
-    def refuse(self, what):
-        def refused(*args, **kwargs):
-            self.fail("%s was called" % what)
-
-        return refused
-
-    def nothing_is_trusted(self):
-        """Both tables untouchable and ``verified.resume_trust`` failing: a
-        report made here was decided before either was consulted."""
-        for module in (claude_module, codex_module):
-            self.addCleanup(setattr, module, "VERIFIED_RESUME", module.VERIFIED_RESUME)
-            setattr(module, "VERIFIED_RESUME", _Untouchable(self))
-        self.addCleanup(setattr, verified, "resume_trust", verified.resume_trust)
-        setattr(verified, "resume_trust", self.refuse("verified.resume_trust"))
-
-    def prepared(self, provider, help_text, version=None):
-        """``provider`` reading ``help_text`` (None: unreadable) for every
-        help, and ``version`` for its version (None: failing if asked)."""
-        base.clear_discovery_cache()
-
-        def capture(command, timeout=30):
-            return None if help_text is None else _FakeCompleted(help_text, "", 0)
-
-        setattr(provider, "_capture", capture)
-        setattr(provider, "version", self.refuse("version") if version is None else (lambda: version))
-        return provider
-
-    def unverified(self, provider, detail, **fields):
-        report = {
-            "status": "unverified",
-            "detail": detail,
-            "version": None,
-            "source": None,
-            "record": verified.record_path(provider.name),
-            "verified_at": None,
-            "newer_than": None,
-            "missing": [],
-        }
-        report.update(fields)
-        return report
-
-    def report(self, provider):
-        report = provider.resume_support(self.project)
-        self.assertEqual(list(report), RESUME_KEYS)
-        return report
-
-    def test_unreadable_help(self):
-        self.nothing_is_trusted()
-        for provider, detail in (
-            (ClaudeProvider(), self.CLAUDE_HELP_UNREAD),
-            (CodexProvider(), self.CODEX_HELP_UNREAD),
-        ):
-            with self.subTest(provider=provider.name):
-                self.prepared(provider, None)
-                self.assertEqual(self.report(provider), self.unverified(provider, detail))
-
-    def test_missing_flags(self):
-        self.nothing_is_trusted()
-        codex_without_c = CODEX_FORK_FLAGS_HELP.replace("  -c, --config", "      --config")
-        cases = (
-            (ClaudeProvider(), CLAUDE_HELP_NO_FORK, ["--fork-session"], "--fork-session not advertised"),
-            # --resume appears only in the --fork-session description.
-            (
-                ClaudeProvider(),
-                CLAUDE_HELP_NO_RESUME + CLAUDE_HELP_FORK,
-                ["--resume"],
-                "--resume not advertised",
-            ),
-            # --fork-session appears only on a continuation line.
-            (
-                ClaudeProvider(),
-                CLAUDE_HELP_NO_RESUME + CLAUDE_HELP_RESUME_ONLY + CLAUDE_HELP_CONTINUE,
-                ["--fork-session"],
-                "--fork-session not advertised",
-            ),
-            # -c is not found inside --config or --ignore-user-config.
-            (CodexProvider(), codex_without_c, ["-c"], "codex exec fork does not advertise -c"),
-        )
-        for provider, help_text, missing, detail in cases:
-            with self.subTest(provider=provider.name, missing=missing):
-                self.prepared(provider, help_text)
-                report = self.report(provider)
-                expected = self.unverified(provider, detail, status="unsupported", missing=missing)
-                self.assertEqual(report, expected)
-
-    def test_unreadable_version(self):
-        self.nothing_is_trusted()
-        cases = (
-            (ClaudeProvider(), CLAUDE_HELP, "could not read 'claude --version'"),
-            (ClaudeProvider("C:/tools/claude.exe"), CLAUDE_HELP, "could not read 'claude --version'"),
-            (_RenamedClaude(), CLAUDE_HELP, "could not read 'claude --version'"),
-            # The recorded help: -c beside --config and a six-space --json count.
-            (CodexProvider(), CODEX_FORK_HELP, "could not read 'codex --version'"),
-            (CodexProvider("C:/tools/codex.exe"), CODEX_FORK_FLAGS_HELP, "could not read 'codex --version'"),
-            (_RenamedCodex(), CODEX_FORK_FLAGS_HELP, "could not read 'codex --version'"),
-        )
-        for provider, help_text, detail in cases:
-            for version in ((None, "boom"), ("", None)):
-                with self.subTest(provider=provider.name, executable=provider.executable, version=version):
-                    self.prepared(provider, help_text, version)
-                    self.assertEqual(self.report(provider), self.unverified(provider, detail))
-
-    def test_a_report_keeps_its_key_order(self):
-        provider = ClaudeProvider()
-        for version, status in (
-            ("2.1.283 (Claude Code)", "verified"),
-            ("2.1.286 (Claude Code)", "trusted"),
-            (UNLISTED, "unverified"),
-        ):
-            with self.subTest(version=version):
-                self.prepared(provider, CLAUDE_HELP, (version, None))
-                self.assertEqual(self.report(provider)["status"], status)
-
-    def test_trust_is_asked_with_the_adapters_own_table_and_mechanism(self):
-        calls = []
-
-        def recorder(*args, **kwargs):
-            calls.append((args, kwargs))
-            return {"status": "unverified"}
-
-        self.addCleanup(setattr, verified, "resume_trust", verified.resume_trust)
-        setattr(verified, "resume_trust", recorder)
-        tables = {}
-        for module in (claude_module, codex_module):
-            self.addCleanup(setattr, module, "VERIFIED_RESUME", module.VERIFIED_RESUME)
-            tables[module] = {}
-            setattr(module, "VERIFIED_RESUME", tables[module])
-        cases = (
-            (ClaudeProvider(), CLAUDE_HELP, claude_module),
-            (CodexProvider(), CODEX_FORK_FLAGS_HELP, codex_module),
-        )
-        for provider, help_text, module in cases:
-            with self.subTest(provider=provider.name):
-                del calls[:]
-                self.prepared(provider, help_text, (UNLISTED, None))
-                self.assertEqual(self.report(provider)["status"], "unverified")
-                self.assertEqual(len(calls), 1)
-                args, kwargs = calls[0]
-                self.assertEqual(kwargs, {})
-                expected = (
-                    provider.name,
-                    UNLISTED,
-                    provider.resume_mechanism(),
-                    self.project,
-                    tables[module],
-                    provider.required_resume_checks,
-                )
-                self.assertEqual(args, expected)
-                self.assertIs(args[4], tables[module])
-                self.assertIs(args[5], provider.required_resume_checks)
-        self.assertEqual(cases[1][0].resume_mechanism(), codex_module._FORK_MECHANISM)
-        self.assertNotEqual(cases[0][0].resume_mechanism(), codex_module._FORK_MECHANISM)
-
-    def test_codex_with_resume_off_reads_nothing(self):
-        self.nothing_is_trusted()
-        provider = CodexProvider()
-        setattr(provider, "supports_resume", False)
-        for name in ("_capture", "fork_help_text", "version", "verified_resume"):
-            setattr(provider, name, self.refuse(name))
-        report = provider.resume_support(self.project)
-        self.assertEqual(report, {"status": "unsupported", "detail": "codex does not resume sessions"})
-
-    def test_claude_with_resume_off_reads_nothing(self):
-        self.nothing_is_trusted()
-        provider = ClaudeProvider()
-        setattr(provider, "supports_resume", False)
-        for name in ("_capture", "help_text", "version", "verified_resume"):
-            setattr(provider, name, self.refuse(name))
-        report = provider.resume_support(self.project)
-        self.assertEqual(report, {"status": "unsupported", "detail": "claude does not resume sessions"})
 
 
 #: ``agy models`` as 1.2.13 prints it: a progress line, then ``id<TAB>name``.
@@ -2768,7 +1956,6 @@ class TestAgyAdapter(_AgyCase):
     def test_the_contract_attributes(self):
         self.assertEqual(self.provider.name, "agy")
         self.assertFalse(self.provider.streams_progress)
-        self.assertFalse(self.provider.supports_resume)
         self.assertEqual(self.provider.local_only_options, ("skip_permissions",))
         self.assertIsInstance(providers.get_provider("agy"), AgyProvider)
 
@@ -3149,7 +2336,6 @@ class TestAgyRecordedRuns(_AgyCase):
         self.assertTrue(result.invoked)
         self.assertIn("command", self.seen)
         self.assertEqual((result.ok, result.exit_code), (ok, exit_code))
-        self.assertFalse(result.resume_rejected)
         if not ok:
             # A failed run's text is partial output, never its answer.
             self.assertEqual(result.stdout, "")
@@ -3160,8 +2346,8 @@ class TestAgyRecordedRuns(_AgyCase):
             with self.subTest(stream=stream):
                 result = self.recorded(agy_result(stream, usage=AGY_USAGE), base.MODE_IMPLEMENT)
                 self.assertEqual((result.stdout, result.stderr, result.warnings), ("READY", "", []))
-                session = (result.session_id, result.context_tokens, result.session_init)
-                self.assertEqual(session, ("conv-1", None, None))
+                session = (result.session_id, result.context_tokens)
+                self.assertEqual(session, ("conv-1", None))
                 expected = usage_dict(
                     input_tokens=12527,
                     output_tokens=215,
@@ -3182,8 +2368,8 @@ class TestAgyRecordedRuns(_AgyCase):
         self.assertEqual(result.partial_output, "SECOND")
         self.assertEqual(result.warnings, warnings)
         self.assertEqual(result.stderr, "\n".join([*warnings, "AGY_ERROR: quota\nit broke"]))
-        session = (result.session_id, result.context_tokens, result.session_init)
-        self.assertEqual(session, ("conv-2", None, None))
+        session = (result.session_id, result.context_tokens)
+        self.assertEqual(session, ("conv-2", None))
         expected = usage_dict(input_tokens=5, billed_tokens=5, source="agy stream-json result", measured=True)
         self.assertEqual(result.usage.to_dict(), expected)
 
@@ -3628,14 +2814,11 @@ class TestAgyAroundTheRun(_AgyCase):
                 cwd,
                 extra_args=(),
                 options=None,
-                resume_session=None,
                 prompt_file=None,
                 marker=None,
             ):
                 received.append((marker, prompt_file))
-                return super().command_line(
-                    mode, resolved, cwd, extra_args, options, resume_session, prompt_file=prompt_file
-                )
+                return super().command_line(mode, resolved, cwd, extra_args, options, prompt_file=prompt_file)
 
         self.provider = Marked()
         self.installed()
@@ -3745,7 +2928,6 @@ class TestStdoutEvents(IsolatedCase):
             for mode in base.MODES:
                 with self.subTest(provider=provider.name, mode=mode):
                     outcome = execution.ExecOutcome(1, stdout, "", 0.1)
-                    provider.resume_rejected(outcome, mode, {}, CODEX_MISSING)
                     provider.parse_session(outcome)
                     provider.run_warnings(outcome, mode)
                     provider.postprocess(outcome, mode)
@@ -3798,62 +2980,6 @@ class TestMockAdapter(IsolatedCase):
         provider = MockProvider()
         self.assertTrue(provider.run("Reviewer id: reviewer-a", base.MODE_REVIEW, self.project).ok)
         self.assertFalse(provider.run("Reviewer id: reviewer-b", base.MODE_REVIEW, self.project).ok)
-
-
-MOCK_SESSION = "0b6f1c3e-8a4d-4f2b-9c1e-2d3f4a5b6c7d"
-
-
-class TestMockResume(IsolatedCase):
-    """A resumed run on the mock adapter, which the 1.x ``run architect --resume``
-    tests drove through the CLI (test_architect_resume.py, test_cli_run.py, #461).
-
-    What the CLI made of the outcome -- the event, the retry, the budget --
-    stayed with it; the run each one asked the adapter for is here.
-    """
-
-    def setUp(self):
-        super().setUp()
-        self.trace_path = os.path.join(self.tmp, "trace.jsonl")
-        self.set_env("DEV_ORCHESTRA2_MOCK_TRACE", self.trace_path)
-
-    def trace(self):
-        with open(self.trace_path, encoding="utf-8") as handle:
-            return [json.loads(line) for line in handle if line.strip()]
-
-    def run_plan(self, resume_session=None):
-        return MockProvider().run(
-            "Revise the plan.", base.MODE_PLAN, self.project, resume_session=resume_session
-        )
-
-    def test_a_resumed_run_carries_the_session_it_resumes(self):
-        result = self.run_plan(MOCK_SESSION)
-        self.assertTrue(result.ok, result.stderr)
-        self.assertEqual(result.command[-1], "--resume=%s" % MOCK_SESSION)
-        self.assertEqual(self.trace()[-1]["resume_session"], MOCK_SESSION)
-        fresh = self.run_plan()
-        self.assertNotIn("--resume=%s" % MOCK_SESSION, fresh.command)
-        self.assertIsNone(self.trace()[-1]["resume_session"])
-
-    def test_a_failed_resumed_run_fails_and_a_fresh_one_runs(self):
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "1")
-        result = self.run_plan(MOCK_SESSION)
-        self.assertFalse(result.ok)
-        self.assertEqual(result.exit_code, 1)
-        self.assertEqual(self.trace()[-1]["resume_session"], MOCK_SESSION)
-        del os.environ["DEV_ORCHESTRA2_MOCK_FAIL"]
-        self.assertTrue(self.run_plan().ok)
-        self.assertIsNone(self.trace()[-1]["resume_session"])
-
-    def test_a_stalled_resumed_run_stalls_and_a_fresh_one_does_not(self):
-        self.set_env("DEV_ORCHESTRA2_MOCK_RESUME", "stall")
-        result = self.run_plan(MOCK_SESSION)
-        self.assertFalse(result.ok)
-        self.assertTrue(result.stalled)
-        self.assertEqual(result.exit_code, execution.EXIT_IDLE_STALL)
-        # The setting stalls a resumed run only: the next, fresh, run goes through.
-        fresh = self.run_plan()
-        self.assertTrue(fresh.ok, fresh.stderr)
-        self.assertFalse(fresh.stalled)
 
 
 class BrokenReaderProvider(base.Provider):
@@ -3985,53 +3111,8 @@ class TestRedaction(IsolatedCase):
         self.assertEqual(result.warnings, ["token [redacted]"])
 
 
-def _resumed(init: Any) -> base.RunResult:
-    return base.RunResult(True, 0, "", "", [], 0.0, session_init=init)
-
-
 class TestTheLiveCheckReadings(unittest.TestCase):
     """What smoke_live.py reads through an adapter, read by the adapter itself."""
-
-    def test_claudes_reading_of_a_resumed_init(self):
-        read_only = {"tools": ["Glob", "Grep", "Read"], "mcp_servers": [], "permission_mode": "plan"}
-        cases = [
-            (read_only, None),
-            (None, "the resumed run reported no init event"),
-            ({}, "the resumed run reported no tool list"),
-            (
-                dict(read_only, tools=["Bash", "Read"]),
-                "the resumed session was offered tools outside Read/Grep/Glob: Bash",
-            ),
-            (
-                dict(read_only, tools=[{"name": "Bash"}, "Read"]),
-                "the resumed run reported a malformed tool list",
-            ),
-            (dict(read_only, tools=["Read", None]), "the resumed run reported a malformed tool list"),
-            (dict(read_only, mcp_servers=[{"name": "slack"}]), "the resumed session had 1 MCP server(s)"),
-            (
-                dict(read_only, mcp_servers=None),
-                "the resumed session had an unknown number of MCP server(s)",
-            ),
-            (
-                dict(read_only, permission_mode="default"),
-                "the resumed session's permission mode was not plan",
-            ),
-        ]
-        for init, problem in cases:
-            with self.subTest(init=init):
-                self.assertEqual(ClaudeProvider().resumed_session_problem(_resumed(init)), problem)
-
-    def test_codexs_reading_of_a_resumed_rollout(self):
-        loose = "the resumed session's sandbox policy was not confirmed read-only"
-        cases = [
-            ({"sandbox_policy": "read-only"}, None),
-            ({"sandbox_policy": "workspace-write"}, loose),
-            ({}, loose),
-            (None, loose),
-        ]
-        for init, problem in cases:
-            with self.subTest(init=init):
-                self.assertEqual(CodexProvider().resumed_session_problem(_resumed(init)), problem)
 
     def test_agys_denied_items_round_trip_its_own_warning(self):
         one = [{"action": "command", "display_name": "RunCommand"}]

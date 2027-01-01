@@ -298,6 +298,11 @@ authors can find it.
   fix checker, is `roles.fix_checker`; `optimization.level` is
   `review.max_findings`; `progress.interval_seconds` and `progress.updates` are
   `progress.wait_seconds`. The old names are still read, with a warning.
+- **2.0 no longer resumes a CLI session** (#470): every role starts a fresh one.
+  The `verified/<provider>-resume.json` records are neither read nor written and
+  can be deleted. `smoke_live.py` checks on fresh runs that a CLI ignores the
+  repository's hooks and config. A provider adapter of your own loses the
+  `resume_*` members, the `resume_session` argument and `session_init`.
 
 ### Fixed
 

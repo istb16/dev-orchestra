@@ -14,16 +14,12 @@ Never touches the network or a real CLI. Responses come from, in order:
 makes it take a measurable amount of time. ``$DEV_ORCHESTRA2_MOCK_SUSPENDED``
 makes it report that many seconds of sleep on top of what it measured.
 
-Resuming, for the tests of an architect continuing its session:
 ``$DEV_ORCHESTRA2_MOCK_SESSION`` is the session id every run reports (a new
 UUID otherwise), ``$DEV_ORCHESTRA2_MOCK_CONTEXT_TOKENS`` its context size, and
-``$DEV_ORCHESTRA2_MOCK_RESUME`` makes a resumed run fail the way the real CLI
-does for a missing session (``reject``) or stall (``stall``).
-``$DEV_ORCHESTRA2_MOCK_COST_USD`` is the cost a run reports (``0.0``
-otherwise), as it is on every run: nothing is added up. A test resuming a
-session sets it to the chain total a real CLI would report for that run.
+``$DEV_ORCHESTRA2_MOCK_COST_USD`` the cost a run reports (``0.0`` otherwise),
+as it is on every run: nothing is added up.
 ``$DEV_ORCHESTRA2_MOCK_TRACE`` names a file each run appends one JSON line to:
-its mode, command, directory, the session it resumed and the prompt's length and sha256; a run
+its mode, command, directory and the prompt's length and sha256; a run
 launched with a role adds the role and the environment a child would get
 (the push guard's keys with their values, and every name).
 
@@ -114,10 +110,6 @@ class MockProvider(Provider):
 
     #: Set by tests to force a failure without touching the environment.
     fail = False
-    supports_resume = True
-    #: Imitates Claude: ``$DEV_ORCHESTRA2_MOCK_COST_USD`` is read as a chain
-    #: total, set so by each test (the mock reports it unchanged).
-    resume_cost_cumulative = True
     #: Records argv and env and runs nothing; every option is allowed.
     push_guard_sandbox = True
     #: Starts no process, so it has no sandbox to lack on any platform.
@@ -173,12 +165,6 @@ class MockProvider(Provider):
             "detail": "no CLI is started",
         }
 
-    def resume_support(self, root: str) -> Dict[str, Any]:
-        return {"status": "verified", "detail": "runs nothing (offline mock)"}
-
-    def resume_args(self, session_id: str) -> List[str]:
-        return ["--resume=%s" % session_id]
-
     def _launch(
         self,
         prompt: str,
@@ -190,7 +176,6 @@ class MockProvider(Provider):
         env: Optional[Dict[str, str]] = None,
         options: Optional[Dict[str, Any]] = None,
         idle_timeout: Optional[float] = None,
-        resume_session: Optional[str] = None,
         command_kwargs: Optional[Dict[str, Any]] = None,
     ) -> RunResult:
         watch = Stopwatch()
@@ -198,12 +183,10 @@ class MockProvider(Provider):
         watch.start()
 
         resolved = self.resolve_model(model_spec)
-        command = self.command_line(
-            mode, resolved, cwd, extra_args, options, resume_session, **(command_kwargs or {})
-        )
+        command = self.command_line(mode, resolved, cwd, extra_args, options, **(command_kwargs or {}))
         role = (command_kwargs or {}).get("role")
         child_env = self._child_env(env) if role else None
-        _trace(mode, command, resume_session, prompt, role, child_env, self.name, cwd)
+        _trace(mode, command, prompt, role, child_env, self.name, cwd)
         # Before the delay and every early return, so a test can watch a
         # running job's activity, and a failed run's.
         sink = activity.current()
@@ -216,46 +199,7 @@ class MockProvider(Provider):
         elapsed = time.monotonic() - started
         simulated = _mock_suspended()
         duration, suspended = elapsed + simulated, watch.read(elapsed) + simulated
-        resume = os.environ.get("DEV_ORCHESTRA2_MOCK_RESUME") if resume_session is not None else None
-        if resume == "reject":
-            # The shape the real CLI gives a session that does not exist: no
-            # output, a zero usage it still reports, and a new id it discards.
-            return RunResult(
-                False,
-                1,
-                "",
-                "No conversation found with session ID: %s" % resume_session,
-                command,
-                duration,
-                resolved,
-                usage=Usage(
-                    input_tokens=0,
-                    output_tokens=0,
-                    cache_read_tokens=0,
-                    cache_write_tokens=0,
-                    cost_usd=0.0,
-                    source="mock",
-                    prompt_chars=len(prompt),
-                ),
-                session_id=str(uuid.uuid4()),
-                resume_rejected=True,
-                suspended=suspended,
-            )
         session = {"session_id": _mock_session(), "context_tokens": _mock_context(prompt)}
-        if resume == "stall":
-            return RunResult(
-                False,
-                EXIT_IDLE_STALL,
-                "",
-                "no output (mock stall)",
-                command,
-                duration,
-                resolved,
-                stalled=True,
-                usage=_mock_usage(prompt, ""),
-                suspended=suspended,
-                **session,
-            )
         scripted = _scripted_failure(self.name)
         if scripted:
             if scripted == QUOTA_AFTER_EDIT and role and verified.is_probing():
@@ -307,7 +251,6 @@ TRACE_TAIL_CHARS = 2000
 def _trace(
     mode: str,
     command: Sequence[str],
-    resume_session: Optional[str],
     prompt: str,
     role: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
@@ -320,7 +263,6 @@ def _trace(
     line: Dict[str, Any] = {
         "mode": mode,
         "command": list(command),
-        "resume_session": resume_session,
         "prompt_chars": len(prompt),
         "prompt_sha256": hashlib.sha256(prompt.encode("utf-8", "surrogateescape")).hexdigest(),
         "cwd": cwd,

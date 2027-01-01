@@ -487,7 +487,7 @@ class _ForwardingLaunch(_UserAdapter):
     """Overrides ``_launch`` and forwards ``command_kwargs`` to a
     ``command_line`` written before roles existed."""
 
-    def command_line(self, mode, resolved, cwd, extra_args=(), options=None, resume_session=None):  # pyright: ignore[reportIncompatibleMethodOverride]
+    def command_line(self, mode, resolved, cwd, extra_args=(), options=None):  # pyright: ignore[reportIncompatibleMethodOverride]
         return ["mine", mode]
 
     def _launch(  # pyright: ignore[reportIncompatibleMethodOverride]
@@ -501,12 +501,9 @@ class _ForwardingLaunch(_UserAdapter):
         env=None,
         options=None,
         idle_timeout=None,
-        resume_session=None,
         command_kwargs=None,
     ):
-        command = self.command_line(
-            mode, _MODEL, cwd, extra_args, options, resume_session, **(command_kwargs or {})
-        )
+        command = self.command_line(mode, _MODEL, cwd, extra_args, options, **(command_kwargs or {}))
         return base.RunResult(True, 0, "ok", "", command, 0.0)
 
 
@@ -559,16 +556,6 @@ class TestThePlatform(IsolatedCase):
 
 
 class TestRunGuards(RoleCase):
-    def test_a_fresh_session_role_may_not_resume(self):
-        result = MockProvider().run(
-            "prompt", base.MODE_REVIEW, self.project, role="judge_cast", resume_session=SESSION
-        )
-        self.assert_refused(result, "fresh session")
-        resumed = MockProvider().run(
-            "prompt", base.MODE_REVIEW, self.project, role="code_reviewer", resume_session=SESSION
-        )
-        self.assertTrue(resumed.ok, resumed.stderr)
-
     def test_the_fixer_runs_only_in_a_linked_worktree(self):
         main = os.path.join(self.tmp, "main")
         os.makedirs(os.path.join(main, ".git"))

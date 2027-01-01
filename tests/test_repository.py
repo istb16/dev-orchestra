@@ -129,14 +129,6 @@ class TestReadme(IsolatedCase):
                     self.assertIn(phrase, text)
 
 
-class TestContributing(IsolatedCase):
-    def test_the_release_steps_say_to_update_the_resume_table(self):
-        """A version smoke_live.py cleared on a maintainer's machine reaches
-        users only through the table, so a release has to copy it there."""
-        releases = read("CONTRIBUTING.md").split("## Releases", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("VERIFIED_RESUME", releases)
-
-
 class TestLinksInTheTree(IsolatedCase):
     """A project install made in the checkout puts a link to it inside it."""
 

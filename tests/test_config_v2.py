@@ -427,7 +427,7 @@ class TestOneHome(IsolatedCase):
         os.environ[config_paths.HOME_ENV] = self.config_home
         for path in (
             verified.roles_record_path("claude"),
-            verified.record_path("claude"),
+            verified.smoke_record_path("claude"),
             smoke_live.verified.roles_record_path("codex"),
             claude_hooks.hooks_dir(),
             config_mod.global_config_path(),
