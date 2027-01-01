@@ -1451,9 +1451,14 @@ def inside_root(path: str, root: str) -> str:
     return relative.replace(os.sep, "/")
 
 
+def real_key(path: str) -> str:
+    """``path`` as one place is compared: links resolved, and case folded where the OS folds it."""
+    return os.path.normcase(os.path.realpath(path))
+
+
 def same_path(one: str, other: str) -> bool:
     """Whether two paths are one place: links resolved, and case folded where the OS folds it."""
-    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
+    return real_key(one) == real_key(other)
 
 
 def is_link(path: str) -> bool:

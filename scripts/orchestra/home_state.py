@@ -146,17 +146,13 @@ def main_checkout(root: str) -> Optional[str]:
             back = os.path.normpath(os.path.join(git_dir, handle.readline().strip()))
         agree = (
             os.path.normcase(os.path.basename(common)) == ".git"
-            and _same_dir(os.path.dirname(git_dir), os.path.join(common, "worktrees"))
+            and ws.same_path(os.path.dirname(git_dir), os.path.join(common, "worktrees"))
             and os.path.normcase(os.path.basename(back)) == ".git"
-            and _same_dir(os.path.dirname(back), root)
+            and ws.same_path(os.path.dirname(back), root)
         )
     except (HomeStateError, OSError, ValueError):  # ValueError: a path with a NUL in it
         return None
     return os.path.dirname(common) if agree else None
-
-
-def _same_dir(one: str, other: str) -> bool:
-    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
 
 
 def _pointed_git_dir(marker: str, may_open: Optional[Callable[[str], bool]]) -> str:
@@ -181,7 +177,7 @@ def _named_dir(base: str, name: str, file: str, may_open: Optional[Callable[[str
 
 def repo_id_of(common: str) -> str:
     """The store name of a repository whose common directory is ``common``."""
-    key = os.path.normcase(os.path.realpath(common))
+    key = ws.real_key(common)
     return hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
 
 
@@ -244,7 +240,7 @@ class Store(NamedTuple):
 
     def worktree_path(self, root: str) -> str:
         """The registry entry of the worktree at ``root``, the same however its path is written."""
-        key = os.path.normcase(os.path.realpath(root))
+        key = ws.real_key(root)
         name = hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:16]
         return os.path.join(self.base, "worktrees", "%s.json" % name)
 
@@ -514,7 +510,7 @@ def record_config_change(store: Store, entry: Dict[str, Any]) -> None:
 
 def home_id(store: Store) -> str:
     """A short name of this home for a record in the repository, without its path."""
-    key = os.path.normcase(os.path.realpath(store.home))
+    key = ws.real_key(store.home)
     return hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:12]
 
 

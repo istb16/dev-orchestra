@@ -218,7 +218,7 @@ def bind(workspace: ws.Workspace) -> None:
 
 def dirkey(directory: str) -> str:
     """``sha256(normcase(realpath(directory)))[:12]``: the workflow directory, in the head's name."""
-    key = os.path.normcase(os.path.realpath(directory))
+    key = ws.real_key(directory)
     return hashlib.sha256(key.encode("utf-8", errors="surrogateescape")).hexdigest()[:12]
 
 

@@ -229,8 +229,8 @@ def _outside_repo(root: str, path: str) -> str:
     directories = list(parts[:-1])
     if ws.linked_on_path(root, directories):
         return "%s goes through a link in the working tree" % path
-    real_root = os.path.normcase(os.path.realpath(root))
-    parent = os.path.normcase(os.path.realpath(os.path.join(root, *directories)))
+    real_root = ws.real_key(root)
+    parent = ws.real_key(os.path.join(root, *directories))
     if parent != real_root and not parent.startswith(os.path.join(real_root, "")):
         return "%s resolves outside the working tree" % path
     return ""

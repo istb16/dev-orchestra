@@ -65,10 +65,6 @@ def job_path(workspace: ws.Workspace, job_id: str) -> str:
     return os.path.join(jobs_dir(workspace), "%s.json" % job_id)
 
 
-def _same_path(a: str, b: str) -> bool:
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
-
-
 def _containers_of(root: str) -> List[str]:
     """The containers ``root`` may keep jobs in: its default ``.ai``, then its configured one."""
     found = [ws.Workspace(root).container]
@@ -109,7 +105,7 @@ def workspace_of(job_file: str, job: Dict[str, Any], root: str) -> Optional[ws.W
         return None
     if not isinstance(container, str) or not os.path.isabs(container):
         return None
-    if not any(_same_path(container, each) for each in allowed):
+    if not any(ws.same_path(container, each) for each in allowed):
         return None
     return _workspace_in(directory, job, root, container)
 
@@ -119,12 +115,12 @@ def _workspace_in(directory: str, job: Dict[str, Any], root: str, container: str
     workflow = job.get("workflow")
     if workflow is None:
         parent = os.path.dirname(directory)
-        in_workflows = _same_path(os.path.dirname(parent), os.path.join(container, ws.WORKFLOWS))
+        in_workflows = ws.same_path(os.path.dirname(parent), os.path.join(container, ws.WORKFLOWS))
         workflow = os.path.basename(parent) if in_workflows else ""
     if not isinstance(workflow, str) or workflow in (".", "..") or os.path.basename(workflow) != workflow:
         return None
     candidate = ws.Workspace(root, container, workflow)
-    return candidate if _same_path(directory, jobs_dir(candidate)) else None
+    return candidate if ws.same_path(directory, jobs_dir(candidate)) else None
 
 
 def placement_refusal(root: str, cwd: Any, worktree: Any) -> str:
@@ -145,15 +141,15 @@ def placement_refusal(root: str, cwd: Any, worktree: Any) -> str:
             )
         allowed.append(worktree)
     absolute = isinstance(cwd, str) and os.path.isabs(cwd)
-    if not absolute or not any(_same_path(str(cwd), place) for place in allowed):
+    if not absolute or not any(ws.same_path(str(cwd), place) for place in allowed):
         return "the job's cwd is neither the workspace root nor the job's worktree"
     return ""
 
 
 def _in_units_dir(path: str, root: str) -> bool:
     """Whether ``path`` resolves to a directory below the units directory of ``root``."""
-    base = os.path.normcase(os.path.realpath(worktrees.units_dir(root)))
-    real = os.path.normcase(os.path.realpath(path))
+    base = ws.real_key(worktrees.units_dir(root))
+    real = ws.real_key(path)
     try:
         return real != base and os.path.commonpath([real, base]) == base
     except ValueError:  # another drive
@@ -249,13 +245,13 @@ def checked_output(workspace: ws.Workspace, job: Dict[str, Any]) -> Optional[str
     recorded = str(job.get("output_file") or "")
     # Compared resolved: the record and this reader may spell the workspace
     # differently (macOS /var and /private/var, a Windows 8.3 name).
-    if os.path.normcase(os.path.realpath(recorded)) != os.path.normcase(os.path.realpath(expected)):
+    if not ws.same_path(recorded, expected):
         return None
-    real_dir = os.path.normcase(os.path.realpath(jobs_dir(workspace)))
+    real_dir = ws.real_key(jobs_dir(workspace))
     own_dir = os.path.normcase(os.path.join(os.path.realpath(workspace.dir), "jobs"))
     if real_dir != own_dir:
         return None
-    if os.path.dirname(os.path.normcase(os.path.realpath(expected))) != real_dir:
+    if os.path.dirname(ws.real_key(expected)) != real_dir:
         return None
     return expected
 

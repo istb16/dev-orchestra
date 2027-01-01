@@ -159,8 +159,8 @@ _UNTOLD_SKIPS = ("not in the main tree", "outside the repository")
 
 def _within(base: str, path: str) -> bool:
     """Whether ``path``, every link resolved, is ``base`` or below it."""
-    real_base = os.path.normcase(os.path.realpath(base))
-    real = os.path.normcase(os.path.realpath(path))
+    real_base = ws.real_key(base)
+    real = ws.real_key(path)
     try:
         return os.path.commonpath([real_base, real]) == real_base
     except ValueError:
@@ -353,10 +353,6 @@ def _git_remove(root: str, path: str) -> None:
         raise PermissionError("git worktree remove failed: %s" % err.strip())
 
 
-def _same_path(one: str, other: str) -> bool:
-    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
-
-
 def _commit_message(name: str) -> str:
     return "dev-orchestra unit %s" % name
 
@@ -388,7 +384,7 @@ def _is_unit_worktree(root: str, path: str, base_commit: Any, name: str) -> bool
     expected = location(root, str(base_commit), name)
     if ws.is_link(os.path.dirname(expected)):
         return False
-    return _same_path(path, expected)
+    return ws.same_path(path, expected)
 
 
 def remove(root: str, record: Dict[str, Any], name: str) -> bool:
@@ -602,7 +598,7 @@ def _listed_at(root: str, path: str, head: str) -> bool:
     for block in out.split("\n\n"):
         lines = block.strip().split("\n")
         where = lines[0]
-        if where.startswith("worktree ") and _same_path(where[len("worktree ") :], path):
+        if where.startswith("worktree ") and ws.same_path(where[len("worktree ") :], path):
             return "HEAD %s" % head in lines
     return False
 
@@ -618,7 +614,7 @@ def remove_inert(root: str, path: str, head: str) -> bool:
     if not isinstance(path, str) or not path or not ws.is_tree_id(head):
         return False
     expected = inert_location(root, head)
-    if not _same_path(path, expected) or ws.is_link(os.path.dirname(expected)):
+    if not ws.same_path(path, expected) or ws.is_link(os.path.dirname(expected)):
         return False
     if not os.path.lexists(expected):
         ws.git(["worktree", "prune"], root)

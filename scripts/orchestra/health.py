@@ -175,7 +175,7 @@ def _ranges(ctx: Any, found: Findings) -> None:
     for marker, _ in markers:
         if not marker["path"]:
             found.note("ranges", "the range marker %s cannot be read: it is ignored" % marker["file"])
-    held = {os.path.normcase(os.path.realpath(str(m["path"]))) for m, live in markers if live}
+    held = {ws.real_key(str(m["path"])) for m, live in markers if live}
     left = [str(m["path"]) for m, live in markers if not live and os.path.lexists(str(m["path"]))]
     directory = worktrees.units_dir(ctx.root)
     if os.path.isdir(directory) and not ws.is_link(directory):
@@ -184,7 +184,7 @@ def _ranges(ctx: Any, found: Findings) -> None:
                 left.append(os.path.join(directory, name))
     seen: Dict[str, str] = {}
     for path in left:
-        seen.setdefault(os.path.normcase(os.path.realpath(path)), path)
+        seen.setdefault(ws.real_key(path), path)
     for key, path in seen.items():
         if key not in held:
             text = "%s was left by a range review; the next one removes it, if git lists it" % path

@@ -82,10 +82,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _same_path(a: str, b: str) -> bool:
-    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
-
-
 #: The flag that routes a worker to ``stage_worker`` (T2 plan, 4b).
 STAGE_FLAG = "--stage"
 
@@ -135,13 +131,13 @@ def check_job(argv: Sequence[str], job: Dict[str, Any], workspace: ws.Workspace)
     if (
         prompt_file is None
         or not isinstance(recorded_prompt, str)
-        or not _same_path(prompt_file, recorded_prompt)
+        or not ws.same_path(prompt_file, recorded_prompt)
     ):
         raise Refusal("the prompt file is not the one the job recorded")
     recorded_output = job.get("output_file")
     if recorded_output is not None and (
         not isinstance(recorded_output, str)
-        or not _same_path(recorded_output, jobs_mod.output_path(workspace, str(job.get("id"))))
+        or not ws.same_path(recorded_output, jobs_mod.output_path(workspace, str(job.get("id"))))
     ):
         raise Refusal("the output file is not in the job's own jobs directory")
     refused = jobs_mod.placement_refusal(workspace.root, job.get("cwd"), job.get("worktree"))
