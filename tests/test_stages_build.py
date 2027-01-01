@@ -1671,6 +1671,7 @@ class TestFix(ImplementCase):
         self.assertEqual(code, 7, out + err)
         self.assertEqual(self.worktree_dirs(), ["fix-r1"])
         event = self.events("review_fixer")[-1]
+        self.assertIn("is kept until you delete it: %s" % event["worktree_kept"], err)
         self.assertEqual(event["conflicts"], ["src/app.py"])
         self.assertTrue(os.path.isfile(os.path.join(self.project, *event["brief"].split("/"))))
 

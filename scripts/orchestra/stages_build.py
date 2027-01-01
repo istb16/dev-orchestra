@@ -1948,7 +1948,7 @@ def _say_fix(
             % (len(conflicts), ", ".join(conflicts))
         )
         err("resolve them with the brief %s, then run: test" % fields["brief"])
-        err("the fixer's worktree is kept until then: %s" % fields["worktree_kept"])
+        err("the fixer's worktree is kept until you delete it: %s" % fields["worktree_kept"])
         err("the fix check waits for them: that test runs it first")
 
 
