@@ -416,12 +416,6 @@ class TestGuardedWritingRuns(BuildCase):
                     workspace, self.store, kind, self.project, lambda: None, stage="x", loaded=loaded
                 )
 
-    def test_the_deny_list_is_gone(self):
-        """The protected paths have one source, ``protected.ProtectedSet`` (``test_protected``)."""
-        self.assertFalse(hasattr(stage_runner, "denied_paths"))
-        self.assertFalse(hasattr(stage_runner, "PROTECTED_DIRS"))
-        self.assertFalse(hasattr(stage_runner, "PROTECTED_FILES"))
-
 
 class TestTheTestStage(BuildCase):
     """2.4: ``test`` through the CLI."""

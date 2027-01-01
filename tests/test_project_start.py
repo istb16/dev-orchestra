@@ -530,49 +530,41 @@ class TestRefused(StartCase):
         self.assertIn("it was rejected", self.refused_start(root, "--task", "orders.schema"))
 
     def test_a_dependency_that_is_not_in_head(self):
+        """Every case on one accepted change, each in a worktree of its own."""
         self.confirmed()
         one = self.worktree("one")
-        two = self.worktree("two")
-        self.accepted(one, {"new.txt": "new\n", "shared.txt": self.shared(l2="task")})
-        err = self.refused_start(two, "--task", "orders.report")
-        self.assertIn("depends on orders.schema", err)
-        self.assertIn("not in HEAD here: new.txt, shared.txt", err)
-        self.assertIn("without that dependency", err)
-
-    def test_a_dependency_whose_accepted_tree_is_lost(self):
-        self.confirmed()
-        one, two = self.worktree("one"), self.worktree("two")
-        self.accepted(one, {"new.txt": "new\n"})
-        self.lose(self.record()["tasks"]["schema"]["decisions"][-1]["tree"])
-        err = self.refused_start(two, "--task", "orders.report")
-        self.assertIn("git can no longer tell whether its change is in HEAD here", err)
+        accepted = {"new.txt": "new\n", "shared.txt": self.shared(l2="task", l6="task too")}
+        bare = self.worktree("bare")
+        self.accepted(one, accepted)
+        with self.subTest("none of it"):
+            err = self.refused_start(bare, "--task", "orders.report")
+            self.assertIn("depends on orders.schema", err)
+            self.assertIn("not in HEAD here: new.txt, shared.txt", err)
+            self.assertIn("without that dependency", err)
+        with self.subTest("merged and then reverted"):
+            root = self.worktree("reverted", "one")
+            self.at(root, "revert", "--no-edit", "HEAD")
+            err = self.refused_start(root, "--task", "orders.report")
+            self.assertIn("not in HEAD here: new.txt, shared.txt", err)
+        for name, text in (
+            ("half of a file", self.shared(l2="task", l11="other")),
+            ("a conflicting edit", self.shared(l2="theirs")),
+        ):
+            with self.subTest(name):
+                if not has_merge_tree():
+                    self.skipTest("needs git merge-tree --write-tree")
+                root = self.worktree(name.replace(" ", "-"), "bare")
+                for path, content in dict(accepted, **{"shared.txt": text}).items():
+                    ws.write_text(os.path.join(root, path), content)
+                self.commit(root)
+                err = self.refused_start(root, "--task", "orders.report")
+                self.assertIn("not in HEAD here: shared.txt", err)
+        # Last: it takes the accepted tree from every worktree.
+        with self.subTest("the accepted tree is lost"):
+            self.lose(self.record()["tasks"]["schema"]["decisions"][-1]["tree"])
+            err = self.refused_start(bare, "--task", "orders.report")
+            self.assertIn("git can no longer tell whether its change is in HEAD here", err)
         self.assertEqual((self.registered(), self.runs("report")), ({}, []))
-
-    def test_a_dependency_merged_and_then_reverted(self):
-        self.confirmed()
-        one = self.worktree("one")
-        self.accepted(one, {"new.txt": "new\n"})
-        self.at(one, "revert", "--no-edit", "HEAD")
-        two = self.worktree("two", "one")
-        self.assertIn("not in HEAD here: new.txt", self.refused_start(two, "--task", "orders.report"))
-
-    @unittest.skipUnless(has_merge_tree(), "needs git merge-tree --write-tree")
-    def test_half_present_change_in_edited_file_is_refused(self):
-        self.confirmed()
-        one, two = self.worktree("one"), self.worktree("two")
-        self.accepted(one, {"shared.txt": self.shared(l2="task", l6="task too")})
-        ws.write_text(os.path.join(two, "shared.txt"), self.shared(l2="task", l11="other"))
-        self.at(two, "commit", "-qam", "half of it")
-        self.assertIn("not in HEAD here: shared.txt", self.refused_start(two, "--task", "orders.report"))
-
-    @unittest.skipUnless(has_merge_tree(), "needs git merge-tree --write-tree")
-    def test_conflicting_merge_tree_is_not_contained(self):
-        self.confirmed()
-        one, two = self.worktree("one"), self.worktree("two")
-        self.accepted(one, {"shared.txt": self.shared(l2="task")})
-        ws.write_text(os.path.join(two, "shared.txt"), self.shared(l2="theirs"))
-        self.at(two, "commit", "-qam", "clash")
-        self.assertIn("not in HEAD here: shared.txt", self.refused_start(two, "--task", "orders.report"))
 
     def test_max_parallel_reached(self):
         self.confirmed(changed("max_parallel: 2", "max_parallel: 1", APART))
@@ -602,7 +594,8 @@ class TestRefused(StartCase):
         """A follow-up holds no slot, so only the claim's own check tells them apart."""
         self.confirmed()
         one, two = self.worktree("one"), self.worktree("two")
-        self.accepted(one, {"new.txt": "new\n"})
+        self.begin(one, "orders.schema")
+        self.accept("schema")
         first = present(project_start.prepare(one, "orders.schema", request=self.request_file))
         second = present(project_start.prepare(two, "orders.schema", request=self.request_file))
         self.assertEqual((first.workflow, second.workflow), ("orders.schema-2", "orders.schema-2"))
@@ -612,32 +605,42 @@ class TestRefused(StartCase):
         found = [run["workflow"] for run in self.runs("schema")]
         self.assertEqual(found, ["orders.schema-1", "orders.schema-2"])
 
-    def test_busy_lock_exits_2_and_writes_nothing(self):
-        self.confirmed()
-        root = self.worktree("one")
-        with project_store.locked(project_store.locate(self.project), "orders"):
-            self.assertIn("another command", self.refused_start(root, "--task", "orders.schema"))
-
-    def test_running_task_refused_in_second_worktree(self):
-        self.confirmed()
+    def test_a_task_that_runs(self):
+        self.confirmed(APART)
         one, two = self.worktree("one"), self.worktree("two")
         self.begin(one, "orders.schema")
-        self.assertIn("runs already, in ", self.refused_start(two, "--task", "orders.schema"))
+        with self.subTest("in a second worktree"):
+            self.assertIn("runs already, in ", self.refused_start(two, "--task", "orders.schema"))
+        plain = ["--request", self.request_file]
+        for argv in (plain, [*plain, "--task", "463"], ["--task", "orders.report"]):
+            with self.subTest("another start in its worktree", argv=argv):
+                err = self.refused_start(one, *argv)
+                self.assertIn("this worktree runs orders.schema", err)
+                self.assertIn("`task accept` or `task reject`", err)
+        with self.subTest("another session in its worktree"):
+            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_SESSION": "session-two"}):
+                self.assertIn("this worktree runs orders.schema", self.refused_start(one, *plain))
         self.assertEqual(self.registered(), {"one": "orders.schema-1"})
         self.assertEqual(len(self.runs("schema")), 1)
 
-    def test_another_start_in_a_running_tasks_worktree(self):
-        self.confirmed(APART)
+    def test_a_ready_task_refused_for_how_it_is_started(self):
+        self.confirmed()
         root = self.worktree("one")
+        schema = ["--task", "orders.schema"]
+        with self.subTest("a busy lock"):
+            with project_store.locked(project_store.locate(self.project), "orders"):
+                self.assertIn("another command", self.refused_start(root, *schema))
+        for name, value, said in (
+            ("DEV_ORCHESTRA2_DELEGATED", "1", "launched role"),
+            (workflow_mod.WORKFLOW_ENV, "mine", "without %s set" % workflow_mod.WORKFLOW_ENV),
+        ):
+            with self.subTest(variable=name), mock.patch.dict(os.environ, {name: value}):
+                self.assertIn(said, self.refused_start(root, *schema))
+        for task in ("orders.gone", "orders.schema.more"):
+            with self.subTest(task=task):
+                err = self.refused_start(root, "--task", task, "--request", self.request_file)
+                self.assertIn("project orders has no task", err)
         self.begin(root, "orders.schema")
-        plain = ["--request", self.request_file]
-        for argv in (plain, [*plain, "--task", "463"], ["--task", "orders.report"]):
-            with self.subTest(argv=argv):
-                err = self.refused_start(root, *argv)
-                self.assertIn("this worktree runs orders.schema", err)
-                self.assertIn("`task accept` or `task reject`", err)
-        os.environ["DEV_ORCHESTRA2_SESSION"] = "session-two"
-        self.assertIn("this worktree runs orders.schema", self.refused_start(root, *plain))
 
     def test_an_entry_a_command_cut_short_left_does_not_hold_the_worktree(self):
         self.confirmed()
@@ -656,12 +659,6 @@ class TestRefused(StartCase):
         found = self.ok("start", "--request", self.request_file)
         self.assertEqual(found["workflow"], workflow_mod.from_session(SESSION))
         self.assertEqual(self.registered(), {})
-
-    def test_a_roles_environment(self):
-        self.confirmed()
-        root = self.worktree("one")
-        self.set_env("DEV_ORCHESTRA2_DELEGATED", "1")
-        self.assertIn("launched role", self.refused_start(root, "--task", "orders.schema"))
 
     def test_a_worktree_a_live_run_watches(self):
         """Refused before anything is copied: the copy itself would read as the role's."""
@@ -766,21 +763,6 @@ class TestRefused(StartCase):
         with mock.patch.object(home_state, "add_worktree", registers_beside_another):
             with self.assertRaisesRegex(project_store.ProjectError, "which holds this worktree"):
                 project_start.claim(found)
-
-    def test_a_dotted_id_that_names_a_project_but_no_task(self):
-        self.confirmed()
-        root = self.worktree("one")
-        for task in ("orders.gone", "orders.schema.more"):
-            with self.subTest(task=task):
-                err = self.refused_start(root, "--task", task, "--request", self.request_file)
-                self.assertIn("project orders has no task", err)
-
-    def test_a_workflow_of_the_callers_own(self):
-        self.confirmed()
-        root = self.worktree("one")
-        os.environ[workflow_mod.WORKFLOW_ENV] = "mine"
-        err = self.refused_start(root, "--task", "orders.schema")
-        self.assertIn("without %s set" % workflow_mod.WORKFLOW_ENV, err)
 
     def test_a_plain_start_without_a_request(self):
         for argv in ([], ["--task", "463"]):

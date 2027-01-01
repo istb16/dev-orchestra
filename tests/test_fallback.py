@@ -59,6 +59,18 @@ def install_othermock(case: CliCase) -> None:
     provider_base.clear_discovery_cache()
 
 
+class OtherMockCase(CliCase):
+    """``othermock`` is installed, and sits the roles of ``ROLES``."""
+
+    ROLES: ClassVar[Dict[str, Any]] = {}
+
+    def configure(
+        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
+    ) -> None:
+        install_othermock(self)
+        super().configure(dict(self.ROLES, **(roles or {})), drop, **blocks)
+
+
 def install_thirdmock(case: CliCase) -> None:
     """``thirdmock``, the same adapter under a third name: a vendor only a fallback reaches."""
     install_othermock(case)
@@ -458,7 +470,7 @@ class TestIgnoredManifest(CliCase):
 # --------------------------------------------------------------------------- review rows
 
 
-class FallbackReviewCase(ReviewCase):
+class FallbackReviewCase(OtherMockCase, ReviewCase):
     """A code round whose ``correctness`` seat is on ``mock``, with ``fallback: [othermock]``.
 
     ``othermock`` sits the design review, so it is an allowed vendor of the
@@ -466,12 +478,6 @@ class FallbackReviewCase(ReviewCase):
     """
 
     ROLES: ClassVar[Dict[str, Any]] = {"design_reviewer": {"provider": OTHER}}
-
-    def configure(
-        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
-    ) -> None:
-        install_othermock(self)
-        super().configure(dict(self.ROLES, **(roles or {})), drop, **blocks)
 
     def round(self, failures: Dict[str, List[str]], change: Tuple[str, str] = DOCS) -> Tuple[int, str]:
         """A change, its test, then ``review`` with ``failures`` scripted: its exit, and its output."""
@@ -696,16 +702,10 @@ class DiversityLost(FallbackReviewCase):
 # --------------------------------------------------------------------------- writing rows
 
 
-class FallbackImplementCase(ImplementCase):
+class FallbackImplementCase(OtherMockCase, ImplementCase):
     """The implementer on ``mock``; ``othermock`` sits the fixer, so it is the implementer's fallback."""
 
     ROLES: ClassVar[Dict[str, Any]] = {"fixer": {"provider": OTHER}}
-
-    def configure(
-        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
-    ) -> None:
-        install_othermock(self)
-        super().configure(dict(self.ROLES, **(roles or {})), drop, **blocks)
 
     def ran(self, failures: Dict[str, List[str]], *argv: str) -> Tuple[int, str]:
         script(self, failures)
@@ -945,16 +945,10 @@ class FixSequences(FallbackImplementCase):
 # --------------------------------------------------------------------------- design and preflight
 
 
-class DesignSequence(CliCase):
+class DesignSequence(OtherMockCase):
     """Row 18: the architect through ``run_seat``; ``othermock`` sits the questioner."""
 
     ROLES: ClassVar[Dict[str, Any]] = {"questioner": {"provider": OTHER}}
-
-    def configure(
-        self, roles: Optional[Dict[str, Any]] = None, drop: Sequence[str] = (), **blocks: Any
-    ) -> None:
-        install_othermock(self)
-        super().configure(dict(self.ROLES, **(roles or {})), drop, **blocks)
 
     def start(self) -> None:
         """A cast without the casting judge, so the scripted failures are the architect's."""

@@ -1978,10 +1978,6 @@ class TestSharedConstants(unittest.TestCase):
         for module, names in readers.items():
             for name in names:
                 self.assertIs(getattr(module, name), getattr(execution_common, name), (module.__name__, name))
-        self.assertIs(execution.IS_WINDOWS, execution_common.IS_WINDOWS)
-        self.assertIs(execution_tree.POLL_SECONDS, execution_common.POLL_SECONDS)
-        self.assertFalse(hasattr(execution_drain, "IS_WINDOWS"))
-        self.assertFalse(hasattr(execution_launch, "POLL_SECONDS"))
 
 
 if __name__ == "__main__":

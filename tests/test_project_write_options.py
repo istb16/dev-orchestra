@@ -8,10 +8,9 @@ loosen a write role just as far, so they are taken the same way.
 
 from __future__ import annotations
 
-import os
 import unittest
 
-from helpers import IsolatedCase
+from helpers import ConfigTextCase
 
 from orchestra import config as config_mod
 from orchestra import config_policy as policy_mod
@@ -22,19 +21,10 @@ CODEX_ROLE = "    provider: codex\n    model:\n      family: recommended-coding\
 REFUSED = "permission bypass and raw arguments"
 
 
-class _Case(IsolatedCase):
+class _Case(ConfigTextCase):
     def setUp(self):
         super().setUp()
         self.fake_clis(claude=True, codex=True)
-
-    def write_global(self, text):
-        path = config_mod.global_config_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 2\n" + text)
-
-    def write_project(self, text):
-        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
 
     def refusals(self):
         return policy_mod.project_write_refusals(config_mod.load(self.project))

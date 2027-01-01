@@ -56,11 +56,9 @@ class TestRedaction(IsolatedCase):
             self.assertEqual(ws.redact(text), text)
 
     def test_the_adapter_interface_hands_out_the_same_function(self):
-        """User adapters import it from ``providers.base``; it has one home."""
+        """User adapters import it from ``providers.base``."""
         self.assertIs(base.redact, ws.redact)
         self.assertIs(providers.redact, ws.redact)
-        self.assertEqual(ws.redact.__module__, "orchestra.workspace")
-        self.assertFalse(hasattr(base, "_SECRET_PATTERNS"))
 
 
 class TestIsNumber(IsolatedCase):

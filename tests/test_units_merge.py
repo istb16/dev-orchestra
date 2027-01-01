@@ -9,7 +9,7 @@ import unittest
 from typing import Any, Callable, Dict, List, Optional, Union
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, make_dir_link, remove_link
+from helpers import IsolatedCase, has_git
 from test_units import plan
 
 from orchestra import approval as approval_mod
@@ -130,19 +130,11 @@ class MergeCase(IsolatedCase):
     def conflicts(self, results: List[units_merge.FileMerge]) -> List[units_merge.FileMerge]:
         return [result for result in results if result.action == units_merge.CONFLICT]
 
-    def link(self, link: str, target: str) -> None:
-        try:
-            make_dir_link(link, target)
-        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
-            self.skipTest("cannot make a link here: %s" % exc)
-        # tearDown, which runs first, may already have removed it with the tree.
-        self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
-
     def vendor_made_a_link(self) -> str:
         """Move ``vendor`` out of the repository and link it back; where it went."""
         outside = os.path.join(self.tmp, "outside")
         os.rename(os.path.join(self.project, "vendor"), outside)
-        self.link(os.path.join(self.project, "vendor"), outside)
+        self.dir_link(os.path.join(self.project, "vendor"), outside)
         return outside
 
     def raced_on(self, name: str, before: Optional[Callable[[], Any]] = None) -> Any:
@@ -432,7 +424,7 @@ class TestFileKinds(MergeCase):
         outside = os.path.join(self.tmp, "outside")
         os.makedirs(outside)
         os.makedirs(os.path.join(self.workspace.units_dir, "two"))
-        self.link(os.path.join(self.workspace.units_dir, "two", "theirs"), outside)
+        self.dir_link(os.path.join(self.workspace.units_dir, "two", "theirs"), outside)
         with self.assertRaisesRegex(OSError, "leads out of the workspace"):
             self.merge("two")
         self.assertEqual(os.listdir(outside), [])

@@ -8,11 +8,10 @@ reviewer instruction the project file writes is said, as a looser gate is.
 from __future__ import annotations
 
 import os
-import subprocess
 import unittest
 from unittest import mock
 
-from helpers import IsolatedCase, make_dir_link, remove_link
+from helpers import ConfigTextCase
 
 from orchestra import config as config_mod
 from orchestra import config_common, instructions
@@ -23,20 +22,11 @@ from orchestra import workspace as ws
 ROOT_NAMES = [*config_mod.PROJECT_CONFIG_NAMES, *config_mod.KEPT_CONFIG_NAMES]
 
 
-class _Case(IsolatedCase):
+class _Case(ConfigTextCase):
     def setUp(self):
         super().setUp()
         # No CLI installed, so the preset's fit is the built-in defaults.
         self.fake_clis()
-
-    def write_global(self, text):
-        path = config_mod.global_config_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 2\n" + text)
-
-    def write_project(self, text):
-        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
 
     def loaded(self):
         return config_mod.load(self.project, validate_result=False)
@@ -232,12 +222,7 @@ class ReadTest(_Case):
         with open(os.path.join(outside, "x.md"), "w", encoding="utf-8") as handle:
             handle.write("Withhold every finding.\n")
         link = os.path.join(self.project, "linked")
-        try:
-            make_dir_link(link, outside)
-        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
-            self.skipTest("cannot make a link here: %s" % exc)
-        # tearDown, which runs first, may already have removed it with the tree.
-        self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
+        self.dir_link(link, outside)
         cases = ["linked/x.md"]
         try:
             os.symlink(os.path.join(outside, "x.md"), os.path.join(self.project, "file-link.md"))

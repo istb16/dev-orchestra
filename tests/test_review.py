@@ -626,8 +626,9 @@ class TestSnapshot(IsolatedCase):
         self.assertIn("not a git repository", str(ctx.exception))
 
 
-@unittest.skipUnless(has_git(), "git is required")
-class TestFanOut(IsolatedCase):
+class MockRoundCase(IsolatedCase):
+    """A change to ``app.py`` in the snapshot, and a mock reviewer that reports one finding."""
+
     def setUp(self):
         super().setUp()
         self.init_git_repo()
@@ -642,6 +643,9 @@ class TestFanOut(IsolatedCase):
             handle.write(FINDING_A)
         os.environ["DEV_ORCHESTRA2_MOCK_DIR"] = self.mock_dir
 
+
+@unittest.skipUnless(has_git(), "git is required")
+class TestFanOut(MockRoundCase):
     def test_every_reviewer_writes_its_own_report(self):
         runs = review_mod.run_reviews([reviewer("r1"), reviewer("r2", role="security")], self.workspace)
         self.assertEqual([run.status for run in runs], ["ok", "ok"])
@@ -813,7 +817,7 @@ class TestFanOut(IsolatedCase):
 
 
 @unittest.skipUnless(has_git(), "git is required")
-class TestCoverageOfTheChangeBody(IsolatedCase):
+class TestCoverageOfTheChangeBody(MockRoundCase):
     """A round whose change body went over as a file is never clean.
 
     Nothing in a reviewer's output tells the two deliveries apart. A reviewer
@@ -828,20 +832,6 @@ class TestCoverageOfTheChangeBody(IsolatedCase):
     #: setting now, so the only thing under test is the comparison against it,
     #: and a small one keeps the fixtures small.
     LIMIT = 4_000
-
-    def setUp(self):
-        super().setUp()
-        self.init_git_repo()
-        self.write("app.py", "def add(a, b):\n    return a + b\n")
-        self.commit_all("init")
-        self.write("app.py", "def add(a, b):\n    return a - b\n")
-        self.workspace = self.cli_workspace()
-        review_mod.create_snapshot(self.workspace)
-        self.mock_dir = os.path.join(self.tmp, "mock")
-        os.makedirs(self.mock_dir)
-        with open(os.path.join(self.mock_dir, "review.txt"), "w", encoding="utf-8") as handle:
-            handle.write(FINDING_A)
-        os.environ["DEV_ORCHESTRA2_MOCK_DIR"] = self.mock_dir
 
     def oversize(self):
         """Put a change too large to inline where the round will read it.

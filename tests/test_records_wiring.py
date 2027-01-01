@@ -32,7 +32,7 @@ import unittest
 from typing import Any, Dict, Iterator, List, Optional
 from unittest import mock
 
-from helpers import SCRIPTS_DIR, IsolatedCase, git_shim, mock_writing, run_cli
+from helpers import SCRIPTS_DIR, IsolatedCase, git_shim, journaled, mock_writing, run_cli
 from test_acceptance import CommandCase as AcceptCommandCase
 from test_commands import DesignCase
 from test_review_pipeline2 import PipelineCase
@@ -100,17 +100,6 @@ def record_bytes(workspace: ws.Workspace) -> Dict[str, Optional[bytes]]:
     found = {name: raw(os.path.join(workspace.dir, name)) for name in sorted(names)}
     found["<head>"] = raw(records.head_path(workspace))
     return found
-
-
-@contextlib.contextmanager
-def journaled() -> Iterator[None]:
-    """The writes of a fixture that stands for a CLI command, journaled as the CLI's are."""
-    previous = ws.write_hook()
-    records.install()
-    try:
-        yield
-    finally:
-        ws.set_write_hook(previous)
 
 
 def as_if(

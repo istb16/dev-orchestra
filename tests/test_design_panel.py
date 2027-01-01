@@ -157,16 +157,6 @@ class TestComposition(ExtrasCase):
 
 
 class TestValidation(ExtrasCase):
-    def problems(self):
-        loaded = config_mod.load(self.project, validate_result=False)
-        return config_mod.validate(
-            loaded.data,
-            project_layer=loaded.project_layer,
-            global_layer=loaded.global_layer,
-            origins=loaded.reviewer_origins,
-            design_origins=loaded.design_reviewer_origins,
-        )
-
     def test_a_design_block_that_is_not_a_mapping_is_reported(self):
         """Not replaced by an empty mapping, which would hide it and the global panel."""
         self.write_global(design(reviewers=[mock("d1")]))

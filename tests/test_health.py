@@ -17,10 +17,10 @@ import sys
 import tempfile
 import types
 import unittest
-from typing import Any, Dict, Iterator
+from typing import Any, Dict
 from unittest import mock
 
-from helpers import CliCase, git_shim, run_cli
+from helpers import CliCase, git_shim, journaled, run_cli
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import claude_hooks, health, home_state, metrics, records, stage_context, stage_runner
@@ -28,17 +28,6 @@ from orchestra import config as config_mod
 from orchestra import tasks as tasks_mod
 from orchestra import workflow as workflow_mod
 from orchestra import workspace as ws
-
-
-@contextlib.contextmanager
-def journaled() -> Iterator[None]:
-    """The writes of a fixture that stands for a CLI command, journaled as the CLI's are."""
-    previous = ws.write_hook()
-    records.install()
-    try:
-        yield
-    finally:
-        ws.set_write_hook(previous)
 
 
 class DoctorCase(CliCase):

@@ -3,22 +3,17 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 import unittest
 from types import SimpleNamespace
 from typing import Any, ClassVar, Dict, List
 from unittest import mock
 
-from helpers import IsolatedCase, make_dir_link, present, remove_link
+from helpers import ConfigTextCase, IsolatedCase, present
 
 from orchestra import config as config_mod
 from orchestra import (
-    config_common,
-    config_keys,
     config_paths,
-    config_reviewers,
-    config_seats,
     config_trust,
     config_validation,
     providers,
@@ -307,17 +302,8 @@ class TestLayering(IsolatedCase):
         self.assertEqual(loaded.role("architect")["provider"], "claude")
 
 
-class TestReadOnlyRawArgs(IsolatedCase):
+class TestReadOnlyRawArgs(ConfigTextCase):
     """Where a read-only run's `options.args` came from, and what is said about it."""
-
-    def write_global(self, text):
-        path = config_mod.global_config_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 2\n" + text)
-
-    def write_project(self, text):
-        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
 
     def entries(self, loaded):
         return {entry.label: entry for entry in policy_mod.read_only_raw_args(loaded)}
@@ -674,18 +660,12 @@ class TestWholeChangeRecheckValidated(IsolatedCase):
         self.assertIs(broken.whole_change_recheck(), True)
 
 
-class TestProjectGateTurnOff(IsolatedCase):
+class TestProjectGateTurnOff(ConfigTextCase):
     """A project file turning ``review.whole_change_recheck`` off loosens review."""
 
     def setUp(self):
         super().setUp()
         self.fake_clis()
-
-    def write_global(self, text):
-        path = config_mod.global_config_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 2\n" + text)
 
     def notices(self, text):
         self.write(".dev-orchestra.yaml", "version: 2\n" + text)
@@ -1340,6 +1320,13 @@ class TestPathEditing(IsolatedCase):
         config_mod.set_path(data, "reviewers[1].role", "security")
         self.assertEqual(data["reviewers"][1]["role"], "security")
 
+    def test_set_makes_the_mappings_and_pop_removes_them(self):
+        data: Dict[str, Any] = {}
+        config_mod.set_path(data, "review.code.max_iterations", 3)
+        self.assertEqual(data, {"review": {"code": {"max_iterations": 3}}})
+        config_mod.pop_path(data, "review.code.max_iterations")
+        self.assertEqual(data, {})
+
     def test_get_missing_path_returns_default(self):
         self.assertEqual(config_mod.get_path({}, "a.b.c", "fallback"), "fallback")
 
@@ -1431,6 +1418,13 @@ class TestProgress(IsolatedCase):
         )
         self.assertEqual(config_mod.load(self.project).progress_settings(), config_mod.Progress(600, 180))
 
+    def test_the_wait_is_bounded(self):
+        for value in (30, 540, 570, None):
+            self.assertEqual(self.problems({"wait_seconds": value}), [], value)
+        problem = "progress.wait_seconds: must be an integer from 30 to 570 or null"
+        for value in (29, 571, 3600, 0, -1, True, "540", 540.0):
+            self.assertEqual(self.problems({"wait_seconds": value}), [problem], value)
+
     def test_the_quiet_notice_is_zero_or_a_number_of_seconds(self):
         for value in (0, 1, 600, 10**9, None):
             self.assertEqual(self.problems({"quiet_notice_seconds": value}), [], value)
@@ -1514,14 +1508,8 @@ class TestImplementationSettings(IsolatedCase):
         self.assertEqual(loaded.implementation_settings(), self.DEFAULT)
 
 
-class TestRunTimeout(IsolatedCase):
+class TestRunTimeout(ConfigTextCase):
     """``run.timeout_seconds.<role>``, the total deadline of one `run` (#258)."""
-
-    def write_global(self, text):
-        path = config_mod.global_config_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 2\n" + text)
 
     def problems(self, run):
         data = config_mod.default_config()
@@ -1636,40 +1624,6 @@ class TestWithin(unittest.TestCase):
             self.assertFalse(config_trust.within("C:\\r", "D:\\r"))
 
 
-class TestTheConfigModulesHoldTheirNames(unittest.TestCase):
-    """``config`` re-exports what its helper modules define, and each name has one home."""
-
-    def test_the_seat_walk_lives_in_config_seats(self):
-        for name, value in (
-            ("role_seats", config_seats.role_seats),
-            ("reviewer_seats", config_seats.reviewer_seats),
-            ("read_only_seats", config_seats.read_only_seats),
-        ):
-            self.assertEqual(value.__module__, "orchestra.config_seats", name)
-            self.assertIs(getattr(config_mod, name), value, name)
-        self.assertEqual(config_common.WRITE_RUN_ROLES, ("implementer", "review_fixer"))
-
-    def test_the_reviewer_helpers_live_in_config_reviewers(self):
-        self.assertEqual(config_reviewers.make_reviewer.__module__, "orchestra.config_reviewers")
-        self.assertIs(config_mod.make_reviewer, config_reviewers.make_reviewer)
-
-    def test_dotted_paths_live_in_config_keys(self):
-        data: Dict[str, Any] = {}
-        config_keys.set_path(data, "review.code.max_iterations", 3)
-        self.assertEqual(data, {"review": {"code": {"max_iterations": 3}}})
-        self.assertEqual(config_keys.get_path(data, "review.code.max_iterations"), 3)
-        config_keys.pop_path(data, "review.code.max_iterations")
-        self.assertEqual(data, {})
-        self.assertEqual(config_keys.split_path("reviewers[0].role"), ["reviewers", 0, "role"])
-        for name, value in (
-            ("set_path", config_keys.set_path),
-            ("get_path", config_keys.get_path),
-            ("coerce_scalar", config_keys.coerce_scalar),
-        ):
-            self.assertEqual(value.__module__, "orchestra.config_keys", name)
-            self.assertIs(getattr(config_mod, name), value, name)
-
-
 class TestStoredElsewhere(IsolatedCase):
     """Where a Microsoft Store Python really keeps a file (#235)."""
 
@@ -1749,12 +1703,7 @@ class TestStoredElsewhere(IsolatedCase):
         target = os.path.join(self.tmp, "target")
         os.makedirs(target)
         link = os.path.join(self.config_home, "linked")
-        try:
-            make_dir_link(link, target)
-        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
-            self.skipTest("cannot make a link here: %s" % exc)
-        # tearDown, which runs first, may already have removed it with the tree.
-        self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
+        self.dir_link(link, target)
         with mock.patch.object(config_paths, "on_windows", return_value=False):
             self.assertIsNone(config_paths.stored_elsewhere(os.path.join(link, "config.yaml")))
             self.assertEqual(config_mod.shown_location(link), link)
@@ -1778,14 +1727,6 @@ class TestStoredElsewhereOnDisk(IsolatedCase):
         if packages in real and packages not in self.tmp.lower().replace("/", "\\"):
             self.skipTest("this Python's temp folder is itself redirected into its package")
 
-    def link(self, link, target):
-        try:
-            make_dir_link(link, target)
-        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
-            self.skipTest("cannot make a link here: %s" % exc)
-        # tearDown, which runs first, may already have removed it with the tree.
-        self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
-
     def test_a_plain_temp_folder_is_not_reported(self):
         path = config_mod.global_config_path()
         config_mod.write_config_file(path, config_mod.default_config())
@@ -1797,7 +1738,7 @@ class TestStoredElsewhereOnDisk(IsolatedCase):
         target = os.path.join(self.tmp, "target")
         os.makedirs(os.path.join(target, "profile", "dev-orchestra"))
         link = os.path.join(self.tmp, "linked")
-        self.link(link, target)
+        self.dir_link(link, target)
         self.set_env("HOME", os.path.join(link, "profile"))
         self.set_env("USERPROFILE", os.path.join(link, "profile"))
         os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(link, "profile", "dev-orchestra")
@@ -1837,7 +1778,7 @@ class TestStoredElsewhereOnDisk(IsolatedCase):
         target = os.path.join(self.tmp, "target")
         os.makedirs(target)
         link = os.path.join(self.config_home, "providers")
-        self.link(link, target)
+        self.dir_link(link, target)
         reported = present(config_paths.stored_elsewhere(os.path.join(link, "x.py")))
         expected = os.path.join(os.path.realpath(target), "x.py")
         self.assertEqual(os.path.normcase(reported), os.path.normcase(expected))

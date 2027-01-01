@@ -11,31 +11,21 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import unittest
 from unittest import mock
 
-from helpers import IsolatedCase, make_dir_link, remove_link
+from helpers import ConfigTextCase
 
 from orchestra import config as config_mod
 from orchestra import config_policy as policy_mod
 from orchestra import config_trust, reply_language
 
 
-class _Case(IsolatedCase):
+class _Case(ConfigTextCase):
     def setUp(self):
         super().setUp()
         # No CLI installed, so the preset's fit is the built-in defaults.
         self.fake_clis()
-
-    def write_global(self, text):
-        path = config_mod.global_config_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("version: 2\n" + text)
-
-    def write_project(self, text):
-        self.write(".dev-orchestra.yaml", "version: 2\n" + text)
 
     def loaded(self):
         return config_mod.load(self.project, validate_result=False)
@@ -52,16 +42,8 @@ class _Case(IsolatedCase):
         os.makedirs(elsewhere)
         link = os.path.join(self.project, *name.split("/"))
         os.makedirs(os.path.dirname(link), exist_ok=True)
-        self.link(link, elsewhere)
+        self.dir_link(link, elsewhere)
         return elsewhere
-
-    def link(self, link, target):
-        try:
-            make_dir_link(link, target)
-        except (OSError, subprocess.CalledProcessError, NotImplementedError) as exc:
-            self.skipTest("cannot make a link here: %s" % exc)
-        # tearDown, which runs first, may already have removed it with the tree.
-        self.addCleanup(lambda: os.path.lexists(link) and remove_link(link))
 
 
 class TestOutsideTheRepository(unittest.TestCase):
@@ -176,7 +158,7 @@ class TestGlobalOnly(_Case):
     def test_a_link_inside_the_repository_is_kept(self):
         self.init_git_repo()
         os.makedirs(os.path.join(self.project, "real"))
-        self.link(os.path.join(self.project, "inner"), os.path.join(self.project, "real"))
+        self.dir_link(os.path.join(self.project, "inner"), os.path.join(self.project, "real"))
         self.write_project("workspace:\n  dir: inner\n")
         loaded = self.loaded()
         self.assertEqual(loaded.workspace_dir(self.project), os.path.join(self.project, "inner"))

@@ -5,12 +5,11 @@ from __future__ import annotations
 import os
 import shutil
 import stat
-import subprocess
 import unittest
 from typing import Any, Dict, Sequence
 from unittest import mock
 
-from helpers import IsolatedCase, has_git, is_link, make_dir_link, read_file, remove_link
+from helpers import IsolatedCase, has_git, read_file
 
 from orchestra import workspace as ws
 from orchestra import worktrees
@@ -89,11 +88,7 @@ class TestWorktreeFiles(IsolatedCase):
         target = os.path.join(self.tmp, "elsewhere")
         ws.write_text(os.path.join(target, "secret.txt"), "secret\n")
         link = os.path.join(self.project, "linked")
-        try:
-            make_dir_link(link, target)
-        except (OSError, subprocess.CalledProcessError):
-            self.skipTest("cannot make a link here")
-        self.addCleanup(lambda: is_link(link) and remove_link(link))
+        self.dir_link(link, target)
         record = self.create(["linked/secret.txt"])
         self.assertEqual(record["copies_skipped"], [{"path": "linked/secret.txt", "reason": "a link"}])
         self.assertFalse(os.path.lexists(os.path.join(record["worktree"], "linked")))
@@ -108,11 +103,7 @@ class TestWorktreeFiles(IsolatedCase):
         target = os.path.join(self.tmp, "elsewhere")
         ws.write_text(os.path.join(target, "secret.txt"), "secret\n")
         link = os.path.join(self.project, "linked")
-        try:
-            make_dir_link(link, target)
-        except (OSError, subprocess.CalledProcessError):
-            self.skipTest("cannot make a link here")
-        self.addCleanup(lambda: is_link(link) and remove_link(link))
+        self.dir_link(link, target)
         record = self.create([], copies=["linked/secret.txt"])
         self.assertEqual(record["copies_skipped"], [{"path": "linked/secret.txt", "reason": "a link"}])
         self.assertFalse(os.path.lexists(os.path.join(record["worktree"], "linked")))
@@ -215,18 +206,11 @@ class TestCheckedSkip(IsolatedCase):
         ws.write_text(os.path.join(self.root, "local", "config.json"), "{}\n")
         os.makedirs(self.tree)
 
-    def link(self, link: str, target: str) -> None:
-        try:
-            make_dir_link(link, target)
-        except (OSError, subprocess.CalledProcessError):
-            self.skipTest("cannot make a link here")
-        self.addCleanup(lambda: is_link(link) and remove_link(link))
-
     def test_a_link_on_the_worktree_side_is_skipped(self):
         """The copy would be written through it, outside the worktree."""
         elsewhere = os.path.join(self.tmp, "elsewhere")
         os.makedirs(elsewhere)
-        self.link(os.path.join(self.tree, "local"), elsewhere)
+        self.dir_link(os.path.join(self.tree, "local"), elsewhere)
         self.assertEqual(worktrees._check_copy(self.root, self.tree, "local/config.json").reason, "a link")
 
     def test_a_plain_path_can_be_copied(self):
