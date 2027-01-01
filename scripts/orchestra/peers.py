@@ -27,7 +27,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import home_state, project_store, push_guard, worktrees
+from . import git_pointers, home_state, project_store, push_guard, worktrees
 from . import workspace as ws
 from .console import err, plain
 from .project_file import task_name
@@ -372,7 +372,7 @@ def nested_problem(place: project_store.Place, store: home_state.Store, root: st
         except _UNREADABLE:
             pass
         return said(task_name(entry["project"], entry["task"]), entry["root"], how)
-    for other in worktrees.linked_roots(place.common):
+    for other in git_pointers.linked_roots(place.common):
         # git's own files name it, and a role can write those: looked at by its text first.
         try:
             if project_store.may_look_at(place, other) and home_state.unreadable_worktree(store, other):
@@ -417,7 +417,7 @@ def main_run_problem(store: home_state.Store, workspace: ws.Workspace) -> str:
         except _UNREADABLE as exc:
             doubt = " (whether it still does cannot be told: %s)" % exc
         return _beside(task_name(entry["project"], entry["task"]), entry["root"], why, remedy) + doubt
-    for root in worktrees.linked_roots(common):
+    for root in git_pointers.linked_roots(common):
         # git's own files name it, and a role can write those: looked at by its text first.
         if project_store.may_look_at(place, root) and home_state.unreadable_worktree(store, root):
             why, remedy = in_the_way(place, root)

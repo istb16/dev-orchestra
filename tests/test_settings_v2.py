@@ -446,7 +446,9 @@ class TestMerging(LoadCase):
         view = config_v2.seats(self.load(named, loose))
         self.assertEqual([seat.source for seat in view.of("implementer")], ["roles.implementer"])
         self.assertIn(("implementer", "roles.implementer"), view.refused)
-        self.assertTrue(any("is set in the project config" in line for line in view.problems), view.problems)
+        self.assertTrue(
+            any("is set in the project config" in line for line in view.problems()), view.problems()
+        )
 
 
 class TestTheCommands(CliCase):

@@ -1,6 +1,6 @@
 """The shape of a reviewer panel, and the edits a command makes to one.
 
-``config`` re-exports its public names.
+``config`` re-exports the names other modules read through it.
 """
 
 from __future__ import annotations
@@ -65,17 +65,13 @@ def make_reviewer(
     provider: str,
     family: Optional[str],
     role: str = "general",
-    version: str = "latest",
-    model_id: Optional[str] = None,
     effort: Optional[str] = None,
 ) -> Dict[str, Any]:
     reviewer: Dict[str, Any] = {"id": reviewer_id, "provider": provider}
     model: Dict[str, Any] = {}
     if family:
         model["family"] = family
-    model["version"] = version
-    if model_id:
-        model["id"] = model_id
+    model["version"] = "latest"
     if effort:
         model["effort"] = effort
     reviewer["model"] = model

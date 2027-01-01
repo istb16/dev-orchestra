@@ -70,6 +70,7 @@ from . import cast as cast_mod
 from . import (
     casting,
     fix_states,
+    git_pointers,
     handoffs,
     home_state,
     host,
@@ -1839,7 +1840,7 @@ def _no_test_commands(loaded: LoadedConfig) -> List[str]:
 
     A linked worktree is told its main checkout's path: that entry serves every worktree.
     """
-    checkout = home_state.main_checkout(loaded.root) or loaded.root
+    checkout = git_pointers.main_checkout(loaded.root) or loaded.root
     return [
         "no tests.commands in the global config, and no command for this repository in tests.repositories: "
         "`test` would have nothing to run",

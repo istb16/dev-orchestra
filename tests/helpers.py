@@ -474,14 +474,13 @@ class IsolatedCase(unittest.TestCase):
         ``<profile>/AppData/Local/Packages/X/LocalCache/Roaming/dev-orchestra``;
         the profile and AppData stay where they are. Nothing on disk is moved.
         """
-        from orchestra import config as config_mod
         from orchestra import config_paths
 
         profile = os.path.join(self.tmp, "profile")
         roaming = os.path.join(profile, "AppData", "Roaming")
-        home = os.path.join(roaming, config_mod.APP_DIR_NAME)
+        home = os.path.join(roaming, config_paths.APP_DIR_NAME)
         packages = os.path.join(profile, "AppData", "Local", "Packages", "X", "LocalCache")
-        real = os.path.join(packages, "Roaming", config_mod.APP_DIR_NAME)
+        real = os.path.join(packages, "Roaming", config_paths.APP_DIR_NAME)
         os.makedirs(home, exist_ok=True)
         self.set_env("HOME", profile)
         self.set_env("USERPROFILE", profile)

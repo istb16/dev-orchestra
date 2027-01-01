@@ -190,7 +190,7 @@ class TestGlobalOnly(_Case):
         os.chdir(os.path.join(self.project, "sub"))
         loaded = config_mod.load(None, validate_result=False)
         self.assertEqual(loaded.root, os.getcwd())
-        self.assertEqual(loaded.workspace_dir(), os.path.join(os.getcwd(), ".ai"))
+        self.assertEqual(loaded.workspace_dir(loaded.root), os.path.join(os.getcwd(), ".ai"))
         [line] = policy_mod.project_ignored_warnings(loaded)
         self.assertIn("workspace.dir: inner is set in the project config", line)
         self.assertIn("where a link takes it outside the repository", line)
@@ -253,9 +253,9 @@ class TestWorkspaceDir(_Case):
                 self.assertEqual(got, expected)
 
     def test_the_loaded_config_says_where_it_came_from(self):
-        self.assertEqual(self.loaded().workspace_setting(self.project)[1], "default")
+        self.assertEqual(self.loaded().workspace_setting()[1], "default")
         self.write_global("workspace:\n  dir: work\n")
-        self.assertEqual(self.loaded().workspace_setting(self.project)[1], "global")
+        self.assertEqual(self.loaded().workspace_setting()[1], "global")
 
     def test_the_workspace_wording_is_unchanged(self):
         self.write_project("workspace:\n  dir: ../elsewhere\n")

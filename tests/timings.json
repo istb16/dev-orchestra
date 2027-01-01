@@ -647,7 +647,7 @@
   "test_reviewers_extra.TestEntryIdentity": 0.0,
   "test_reviewers_extra.TestLayering": 0.07,
   "test_reviewers_extra.TestProjectRefusals": 0.02,
-  "test_reviewers_extra.TestValidateDraft": 0.01,
+  "test_reviewers_extra.TestProblemsAs": 0.01,
   "test_reviewers_extra.TestValidation": 0.02,
   "test_role_relevance.TestArchitecture": 0.0,
   "test_role_relevance.TestInteractions": 0.01,

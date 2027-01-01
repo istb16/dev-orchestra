@@ -1,7 +1,7 @@
 """What every part of the configuration reads: its constants, the built-in
 defaults, ``ConfigError`` and the readers of a few values.
 
-The lowest of the ``config_*`` modules; ``config`` re-exports its public names.
+The lowest of the ``config_*`` modules; ``config`` re-exports the names other modules read through it.
 """
 
 from __future__ import annotations
@@ -33,15 +33,6 @@ def role_key(role: str) -> str:
     return "%s.%s" % (ROLES_KEY, role)
 
 
-def finish_layer(layer: Dict[str, Any]) -> Dict[str, Any]:
-    """``layer`` with the version it is saved under, which every writer calls last.
-
-    A version the file says is its own and is kept, for validation to judge.
-    """
-    layer.setdefault("version", CONFIG_VERSION)
-    return layer
-
-
 #: Bounds on ``progress.wait_seconds``, the default wait of ``jobs wait``. A
 #: host runs it as one command, and Claude Code's Bash tool stops a command at
 #: 600 s, so a longer wait would be cut off before it printed anything.
@@ -53,15 +44,6 @@ PROGRESS_WAIT_MAX = 570
 #: charges measured to be safe.
 MAX_PARALLEL_UNITS = 8
 
-#: What ``run.timeout_seconds`` and ``instructions`` call the roles that plan, build and fix.
-RUN_ROLES = ("architect", "implementer", "review_fixer")
-
-#: The ones of :data:`RUN_ROLES` that write.
-WRITE_RUN_ROLES = ("implementer", "review_fixer")
-
-#: The keys of ``instructions``: the run roles, then the two review panels.
-INSTRUCTION_ROLES = (*RUN_ROLES, "reviewers", "design_reviewers")
-
 #: The total deadline of one ``run`` of each role, in seconds. The implementer
 #: gets an hour: measured implementer runs went past half an hour, and one was
 #: killed at 1800. Reviewers are bounded by ``review.timeout_seconds`` instead.
@@ -70,6 +52,15 @@ RUN_TIMEOUT_DEFAULTS = {
     "implementer": 3600,
     "review_fixer": 1800,
 }
+
+#: What ``run.timeout_seconds`` and ``instructions`` call the roles that plan, build and fix.
+RUN_ROLES = tuple(RUN_TIMEOUT_DEFAULTS)
+
+#: The ones of :data:`RUN_ROLES` that write.
+WRITE_RUN_ROLES = ("implementer", "review_fixer")
+
+#: The keys of ``instructions``: the run roles, then the two review panels.
+INSTRUCTION_ROLES = (*RUN_ROLES, "reviewers", "design_reviewers")
 
 #: The no-output deadline of a ``run`` that may change files, unless
 #: ``review.idle_timeout_seconds`` is larger. Such a run runs the tests or a
@@ -87,11 +78,6 @@ def is_valid_id(value: Any) -> TypeGuard[str]:
     The rule for any id this tool names things by (a reviewer's, a task's).
     """
     return isinstance(value, str) and bool(_ID_RE.match(value))
-
-
-def is_valid_reviewer_id(value: Any) -> TypeGuard[str]:
-    """The same rule ``validate`` applies, exposed for input-time checking."""
-    return is_valid_id(value)
 
 
 def whole_seconds(value: Any) -> bool:
@@ -215,8 +201,7 @@ def is_usd(value: Any) -> TypeGuard[float]:
 
 def issue_usd_of(data: Dict[str, Any]) -> float:
     """``budget.issue_usd`` of ``data``, or the default where it is absent or unusable."""
-    block = data.get("budget")
-    value = block.get("issue_usd") if isinstance(block, dict) else None
+    value = config_trust.setting_at(data, "budget.issue_usd")
     return float(value) if is_usd(value) else DEFAULT_ISSUE_USD
 
 
@@ -227,8 +212,7 @@ DEFAULT_GATE_LEVEL = "C"
 
 def gate_level_of(data: Dict[str, Any]) -> str:
     """``gates.level`` of ``data``, or the default where it is absent or unusable."""
-    block = data.get("gates")
-    value = block.get("level") if isinstance(block, dict) else None
+    value = config_trust.setting_at(data, "gates.level")
     return value if isinstance(value, str) and value in GATE_LEVELS else DEFAULT_GATE_LEVEL
 
 
@@ -341,21 +325,13 @@ def workspace_dir_of(data: Dict[str, Any]) -> str:
     Commands and the hooks read the files unvalidated, and a ``dir: 5`` that
     ``validate`` refuses must not reach ``os.path`` and crash them.
     """
-    workspace = data.get("workspace")
-    directory = workspace.get("dir") if isinstance(workspace, dict) else None
-    return directory if isinstance(directory, str) and directory.strip() else ".ai"
+    return _written_dir(data) or ".ai"
 
 
-def vetted_project_layer(project_layer: Dict[str, Any], root: Optional[str] = None) -> Dict[str, Any]:
-    """The project layer less what only the global file may set (``config_trust``).
-
-    The one place the rules are applied: ``compose`` merges this, the
-    reply-language hook reads it, and ``config_policy`` reports what it left
-    out. With ``root``, the repository a command runs in, a ``workspace.dir``
-    a link takes out of it goes too; ``compose`` is not given one, so
-    ``workspace_dir_in`` drops that one where the workspace is resolved.
-    """
-    return config_trust.without_ignored(project_layer, root)
+def _written_dir(data: Dict[str, Any]) -> Optional[str]:
+    """``workspace.dir`` as written when it is a non-empty string, else None."""
+    directory = config_trust.setting_at(data, config_trust.WORKSPACE_DIR)
+    return directory if isinstance(directory, str) and directory.strip() else None
 
 
 def workspace_dir_in(
@@ -364,7 +340,7 @@ def workspace_dir_in(
     """``workspace.dir`` as the commands use it in ``root``, before it is joined to it.
 
     ``workspace_dir_of(data)``, unless that is the project file's value and
-    ``vetted_project_layer`` drops it in ``root``: then the global file's
+    ``config_trust`` drops it in ``root``: then the global file's
     value, or ``.ai``. The global file's value and the default are the user's
     own and are not checked, so a ``.ai`` the user links elsewhere keeps
     working.
@@ -375,27 +351,20 @@ def workspace_dir_in(
     return directory
 
 
-def _dir_setting(data: Dict[str, Any], block_name: str) -> Optional[str]:
-    """``<block_name>.dir`` as written when it is a non-empty string, else None."""
-    block = data.get(block_name)
-    directory = block.get("dir") if isinstance(block, dict) else None
-    return directory if isinstance(directory, str) and directory.strip() else None
-
-
 def workspace_dir_origin(
     root: str, data: Dict[str, Any], global_layer: Dict[str, Any], project_layer: Dict[str, Any]
 ) -> str:
     """Which file the ``workspace_dir_in`` value came from: ``project``, ``global`` or ``default``.
 
-    A project value ``vetted_project_layer`` drops in ``root`` is not the
+    A project value ``config_trust`` drops in ``root`` is not the
     project's: the global file's value, or the default, is used instead.
     """
     directory = workspace_dir_in(root, data, global_layer, project_layer)
-    if _dir_setting(project_layer, "workspace") == directory and (
+    if _written_dir(project_layer) == directory and (
         (config_trust.WORKSPACE_DIR, directory) not in config_trust.ignored(project_layer, root)
     ):
         return "project"
-    if _dir_setting(global_layer, "workspace") == directory:
+    if _written_dir(global_layer) == directory:
         return "global"
     return "default"
 

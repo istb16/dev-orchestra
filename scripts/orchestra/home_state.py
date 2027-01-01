@@ -54,7 +54,7 @@ import os
 import time
 from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
-from . import config_paths, execution_tree, stop_kinds, verified
+from . import config_paths, execution_tree, git_pointers, stop_kinds, verified
 from . import workspace as ws
 from .providers.base import writable_roots
 
@@ -94,85 +94,11 @@ def home_dir() -> str:
 
 
 def common_dir(root: str, may_open: Optional[Callable[[str], bool]] = None) -> str:
-    """git's common directory for ``root``, absolute; ``HomeStateError`` outside a repository.
-
-    Read from the filesystem, as git itself finds it -- the nearest ``.git``
-    up from ``root``: a directory is the common directory, and a linked
-    worktree's ``gitdir:`` file names its own git dir, whose ``commondir``
-    names the shared one -- and never by running git: a recorded scope stop
-    is read through the store, and that check makes no git call.
-
-    ``may_open`` is for a ``root`` nobody vouches for: it is asked of each
-    directory a file names, before anything there is opened, and one it says
-    no to is a ``HomeStateError``.
-    """
-    current = os.path.abspath(root)
-    while not os.path.lexists(os.path.join(current, ".git")):
-        parent = os.path.dirname(current)
-        if parent == current:
-            raise HomeStateError("%s is not inside a git repository" % root)
-        current = parent
-    marker = os.path.join(current, ".git")
-    if os.path.isdir(marker):
-        return marker
-    git_dir = _pointed_git_dir(marker, may_open)
+    """:func:`git_pointers.common_dir`, its refusal a ``HomeStateError``."""
     try:
-        with open(os.path.join(git_dir, "commondir"), encoding="utf-8", errors="surrogateescape") as handle:
-            shared = handle.readline().strip()
-    except OSError:
-        return git_dir  # a submodule's git dir, or a worktree git dir without one: its own
-    return _named_dir(git_dir, shared, os.path.join(git_dir, "commondir"), may_open)
-
-
-def main_checkout(root: str) -> Optional[str]:
-    """The main checkout ``root`` is a linked worktree of; None unless git's pointers say so both ways.
-
-    ``root``'s ``.git`` file is no proof of belonging: anyone can write one
-    that names a trusted repository. So its git dir must lie directly under
-    the common directory's ``worktrees/``, where only that repository's owner
-    writes, and the ``gitdir`` file there must point back to ``root``. A
-    relative path in it, as ``worktree.useRelativePaths`` writes, is read
-    from the git dir. A ``.git`` that is a link is refused: resolved, it would
-    be the worktree it was linked to. None too for a main checkout, a
-    submodule, and a worktree of a repository whose git dir is not a ``.git``.
-    """
-    marker = os.path.join(root, ".git")
-    if os.path.islink(marker) or not os.path.isfile(marker):
-        return None
-    try:
-        git_dir = os.path.realpath(_pointed_git_dir(marker, None))
-        common = os.path.realpath(common_dir(root))
-        with open(os.path.join(git_dir, "gitdir"), encoding="utf-8", errors="surrogateescape") as handle:
-            back = os.path.normpath(os.path.join(git_dir, handle.readline().strip()))
-        agree = (
-            os.path.normcase(os.path.basename(common)) == ".git"
-            and ws.same_path(os.path.dirname(git_dir), os.path.join(common, "worktrees"))
-            and os.path.normcase(os.path.basename(back)) == ".git"
-            and ws.same_path(os.path.dirname(back), root)
-        )
-    except (HomeStateError, OSError, ValueError):  # ValueError: a path with a NUL in it
-        return None
-    return os.path.dirname(common) if agree else None
-
-
-def _pointed_git_dir(marker: str, may_open: Optional[Callable[[str], bool]]) -> str:
-    """The git dir the ``gitdir:`` file ``marker`` names; ``HomeStateError`` when it is no such file."""
-    try:
-        with open(marker, encoding="utf-8", errors="surrogateescape") as handle:
-            first = handle.readline().strip()
-    except OSError as exc:
-        raise HomeStateError("%s cannot be read: %s" % (marker, exc)) from exc
-    if not first.startswith("gitdir:"):
-        raise HomeStateError("%s is neither a git directory nor a gitdir file" % marker)
-    return _named_dir(os.path.dirname(marker), first[len("gitdir:") :].strip(), marker, may_open)
-
-
-def _named_dir(base: str, name: str, file: str, may_open: Optional[Callable[[str], bool]]) -> str:
-    """The directory ``file`` names as ``name``, seen from ``base``; refused when ``may_open`` says no."""
-    found = os.path.normpath(os.path.join(base, name))
-    if may_open is not None and not may_open(found):
-        raise HomeStateError("%s names %s, which is not opened" % (file, found))
-    return found
+        return git_pointers.common_dir(root, may_open)
+    except git_pointers.PointerError as exc:
+        raise HomeStateError(str(exc)) from exc
 
 
 def repo_id_of(common: str) -> str:

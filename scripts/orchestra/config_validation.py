@@ -1,12 +1,12 @@
 """Checking a configuration: ``validate``, and the keys a file holds that nothing reads.
 
-``config`` re-exports its public names.
+``config`` re-exports the names other modules read through it.
 """
 
 from __future__ import annotations
 
 import difflib
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 from . import roles as roles_mod
 from . import workspace as ws
@@ -25,7 +25,7 @@ from .config_common import (
     UNIT_TESTS_MODES,
     default_config,
     is_usd,
-    is_valid_reviewer_id,
+    is_valid_id,
     normalise_language_tag,
     progress_seconds,
     repository_key,
@@ -38,7 +38,7 @@ from .config_paths import user_providers_hint
 from .config_reviewers import CODE_PANEL, DESIGN_PANEL, PanelKeys, ReviewerOrigin
 from .review_common import SEVERITIES
 
-# Three imports stay inside the functions that need them, and each one points
+# Two imports stay inside the functions that need them, and each one points
 # back here. The provider registry: importing it runs its bootstrap, which asks
 # ``config_paths`` for ``user_providers_dir`` and imports every user adapter, and
 # configuration must stay loadable without the provider registry. Presets:
@@ -87,6 +87,17 @@ def _check(block: Dict[str, Any], rules: Sequence[_Rule]) -> List[str]:
         value = block.get(rule.path.rsplit(".", 1)[-1], rule.default)
         problems.extend(_check_value(rule.check, value, rule.path))
     return problems
+
+
+def _block_problems(
+    block: Any, path: str, how: Union[Sequence[_Rule], Callable[[Dict[str, Any]], List[str]]]
+) -> List[str]:
+    """The problems of the mapping at ``path``, by its table or its own function; null has none."""
+    if block is None:
+        return []
+    if not isinstance(block, dict):
+        return ["%s: must be a mapping" % path]
+    return how(block) if callable(how) else _check(block, how)
 
 
 def _check_value(check: _Check, value: Any, path: str) -> List[str]:
@@ -196,7 +207,6 @@ _CHECKS = (*(rule.check for table in _RULE_TABLES for rule in table), _BUDGET, _
 
 def validate(
     data: Dict[str, Any],
-    known_providers: Optional[List[str]] = None,
     project_layer: Optional[Dict[str, Any]] = None,
     global_layer: Optional[Dict[str, Any]] = None,
     origins: Optional[Sequence[ReviewerOrigin]] = None,
@@ -225,7 +235,7 @@ def validate(
     from . import presets
     from .providers import available_providers
 
-    providers = known_providers if known_providers is not None else available_providers()
+    providers = available_providers()
     problems = _validate_version_and_preset(data, project_layer, presets.NAMES, global_layer, layer_paths)
     if global_layer is None and project_layer is None:
         problems.extend(_unknown_key_problems(data))
@@ -233,13 +243,13 @@ def validate(
         label = file_label(name, (layer_paths or {}).get(name))
         problems.extend(_unknown_key_problems(layer or {}, label))
     problems.extend(_validate_roles(data, providers))
-    problems.extend(_validate_reviewers(data, providers, origins, global_layer, project_layer))
-    problems.extend(_validate_design_panel(data, providers, design_origins, global_layer, project_layer))
-    for key, check in (
+    for keys, written in ((CODE_PANEL, origins), (DESIGN_PANEL, design_origins)):
+        problems.extend(_validate_panel(data, providers, keys, written, global_layer, project_layer))
+    for key, how in (
         ("run", _validate_run),
         ("review", _validate_review),
-        ("design", _validate_design),
-        ("optimization", _validate_optimization),
+        ("design", _DESIGN_RULES),
+        ("optimization", _OPTIMIZATION_RULES),
         ("budget", _validate_budget),
         ("gates", _validate_gates),
         ("budgets", _validate_budgets),
@@ -250,9 +260,7 @@ def validate(
         ("tests", _validate_tests),
         ("instructions", _validate_instructions),
     ):
-        block = data.get(key)
-        if block is not None:
-            problems.extend(check(block))
+        problems.extend(_block_problems(data.get(key), key, how))
     if data.get("providers") is not None:
         problems.extend(_validate_providers(data["providers"], providers))
     return problems
@@ -450,24 +458,25 @@ def _validate_roles(data: Dict[str, Any], providers: List[str]) -> List[str]:
     return problems
 
 
-def _validate_reviewers(
+def _validate_panel(
     data: Dict[str, Any],
     providers: List[str],
+    keys: PanelKeys,
     origins: Optional[Sequence[ReviewerOrigin]],
     global_layer: Optional[Dict[str, Any]],
     project_layer: Optional[Dict[str, Any]],
 ) -> List[str]:
+    """One composed panel's own entries, then each file's extras of it."""
     problems: List[str] = []
-    reviewers = data.get("reviewers")
-    if reviewers is None:
-        reviewers = []
-    if not isinstance(reviewers, list):
+    reviewers = get_path(data, keys.reviewers)
+    if isinstance(reviewers, list):
+        problems.extend(_validate_panel_entries(reviewers, origins, providers, keys))
+    elif reviewers is not None and keys == CODE_PANEL:
+        # A design panel that is not a list is ``_validate_review_design``'s to report.
         problems.append("reviewers: must be a list (use [] for none)")
-    else:
-        problems.extend(_validate_panel_entries(reviewers, origins, providers, CODE_PANEL))
     for name, layer in (("global", global_layer), ("project", project_layer)):
         if layer:
-            problems.extend(_validate_extras_file(layer, name, providers))
+            problems.extend(_validate_extras_file(layer, name, providers, keys))
     return problems
 
 
@@ -481,7 +490,7 @@ def _entry_identity(reviewer: Any, label: str, seen: Set[str], own: bool = True)
         return False, ["%s: must be a mapping" % label] if own else []
     problems: List[str] = []
     rid = reviewer.get("id")
-    if not is_valid_reviewer_id(rid):
+    if not is_valid_id(rid):
         if own:
             got = ws.redact_value(rid)
             problems.append("%s: id must match [a-z0-9][a-z0-9._-]* (got %r)" % (label, got))
@@ -525,35 +534,7 @@ def _validate_panel_entries(
     return problems
 
 
-def _validate_design_panel(
-    data: Dict[str, Any],
-    providers: List[str],
-    origins: Optional[Sequence[ReviewerOrigin]],
-    global_layer: Optional[Dict[str, Any]],
-    project_layer: Optional[Dict[str, Any]],
-) -> List[str]:
-    """The design panel, when a file sets one: what ``_validate_reviewers`` checks of the code panel.
-
-    Its own entries are checked here; a seat it copied from the code panel was
-    checked there, and a design extra in its file -- both known by their
-    origin (``_validate_panel_entries``).
-    """
-    problems: List[str] = []
-    review = data.get("review")
-    design = review.get("design") if isinstance(review, dict) else None
-    reviewers = design.get("reviewers") if isinstance(design, dict) else None
-    # A design panel that is not a list is ``_validate_review_design``'s to report.
-    if isinstance(reviewers, list):
-        problems.extend(_validate_panel_entries(reviewers, origins, providers, DESIGN_PANEL))
-    for name, layer in (("global", global_layer), ("project", project_layer)):
-        if layer:
-            problems.extend(_validate_extras_file(layer, name, providers, DESIGN_PANEL))
-    return problems
-
-
-def _validate_run(run: Any) -> List[str]:
-    if not isinstance(run, dict):
-        return ["run: must be a mapping"]
+def _validate_run(run: Dict[str, Any]) -> List[str]:
     timeouts = run.get("timeout_seconds", {})
     if not isinstance(timeouts, dict):
         return ["run.timeout_seconds: must be a mapping of role to seconds"]
@@ -564,27 +545,14 @@ def _validate_run(run: Any) -> List[str]:
     return problems
 
 
-def _validate_review(review: Any) -> List[str]:
-    if not isinstance(review, dict):
-        return ["review: must be a mapping"]
-    # The code review's budget first, where it was before it moved to review.code.
-    code = review.get("code")
-    problems = _validate_review_code(code) if code is not None else []
+def _validate_review(review: Dict[str, Any]) -> List[str]:
+    problems = _block_problems(review.get("code"), "review.code", _REVIEW_CODE_RULES)
     problems.extend(_check(review, _REVIEW_RULES))
     problems.extend(_validate_severities(review.get("re_review_severities")))
     problems.extend(_check(review, _REVIEW_LIMIT_RULES))
-    design = review.get("design")
-    if design is not None:
-        problems.extend(_validate_review_design(design))
-    context = review.get("context")
-    if context is not None:
-        problems.extend(_validate_review_context(context))
-    scope = review.get("scope")
-    if scope is not None:
-        if isinstance(scope, dict):
-            problems.extend(_check(scope, _REVIEW_SCOPE_RULES))
-        else:
-            problems.append("review.scope: must be a mapping")
+    problems.extend(_block_problems(review.get("design"), "review.design", _validate_review_design))
+    problems.extend(_block_problems(review.get("context"), "review.context", _validate_review_context))
+    problems.extend(_block_problems(review.get("scope"), "review.scope", _REVIEW_SCOPE_RULES))
     problems.extend(_check(review, _REVIEW_EXCLUDE_RULES))
     return problems
 
@@ -611,15 +579,7 @@ def _validate_severities(severities: Any) -> List[str]:
     ]
 
 
-def _validate_review_code(code: Any) -> List[str]:
-    if not isinstance(code, dict):
-        return ["review.code: must be a mapping"]
-    return _check(code, _REVIEW_CODE_RULES)
-
-
-def _validate_review_design(design: Any) -> List[str]:
-    if not isinstance(design, dict):
-        return ["review.design: must be a mapping"]
+def _validate_review_design(design: Dict[str, Any]) -> List[str]:
     problems = _check(design, _REVIEW_DESIGN_RULES)
     # The entries are checked with the panel; here only the shape, for data
     # validated without being composed.
@@ -630,9 +590,7 @@ def _validate_review_design(design: Any) -> List[str]:
     return problems
 
 
-def _validate_review_context(context: Any) -> List[str]:
-    if not isinstance(context, dict):
-        return ["review.context: must be a mapping"]
+def _validate_review_context(context: Dict[str, Any]) -> List[str]:
     # No cross-check between the two. `inline_chars` above
     # `max_chars` only says "nothing is ever handed over as a
     # file except a forced round", and below it says "I will
@@ -651,51 +609,35 @@ def _validate_review_context(context: Any) -> List[str]:
     return problems
 
 
-def _validate_design(design: Any) -> List[str]:
-    if not isinstance(design, dict):
-        return ["design: must be a mapping"]
-    return _check(design, _DESIGN_RULES)
-
-
-def _validate_budget(budget: Any) -> List[str]:
-    if not isinstance(budget, dict):
-        return ["budget: must be a mapping"]
+def _validate_budget(budget: Dict[str, Any]) -> List[str]:
     value = budget.get("issue_usd")
     if value is None or is_usd(value):
         return []
     return ["budget.issue_usd: must be a number of USD above 0, or null"]
 
 
-def _validate_gates(gates: Any) -> List[str]:
-    if not isinstance(gates, dict):
-        return ["gates: must be a mapping"]
+def _validate_gates(gates: Dict[str, Any]) -> List[str]:
     value = gates.get("level")
     if value is None or (isinstance(value, str) and value in GATE_LEVELS):
         return []
     return ["gates.level: must be one of %s, or null" % ", ".join(GATE_LEVELS)]
 
 
-def _validate_budgets(budgets: Any) -> List[str]:
-    if not isinstance(budgets, dict):
-        return ["budgets: must be a mapping"]
+def _validate_budgets(budgets: Dict[str, Any]) -> List[str]:
     problems: List[str] = []
     for key, value in budgets.items():
         problems.extend(_check_value(_BUDGET, value, "budgets.%s" % key))
     return problems
 
 
-def _validate_workspace(workspace: Any) -> List[str]:
-    if not isinstance(workspace, dict):
-        return ["workspace: must be a mapping"]
+def _validate_workspace(workspace: Dict[str, Any]) -> List[str]:
     directory = workspace.get("dir")
     if directory is None or (isinstance(directory, str) and directory.strip()):
         return []
     return ["workspace.dir: must be a non-empty string or null (got %r)" % (ws.redact_value(directory),)]
 
 
-def _validate_language(language: Any) -> List[str]:
-    if not isinstance(language, dict):
-        return ["language: must be a mapping"]
+def _validate_language(language: Dict[str, Any]) -> List[str]:
     problems: List[str] = []
     reply = language.get("reply")
     if reply is not None and normalise_language_tag(reply) is None:
@@ -708,9 +650,7 @@ def _validate_language(language: Any) -> List[str]:
     return problems
 
 
-def _validate_progress(progress: Any) -> List[str]:
-    if not isinstance(progress, dict):
-        return ["progress: must be a mapping"]
+def _validate_progress(progress: Dict[str, Any]) -> List[str]:
     problems: List[str] = []
     seconds = progress.get("wait_seconds")
     if seconds is not None and progress_seconds(seconds) is None:
@@ -727,9 +667,7 @@ def _validate_progress(progress: Any) -> List[str]:
     return problems
 
 
-def _validate_implementation(implementation: Any) -> List[str]:
-    if not isinstance(implementation, dict):
-        return ["implementation: must be a mapping"]
+def _validate_implementation(implementation: Dict[str, Any]) -> List[str]:
     problems: List[str] = []
     cap = implementation.get("max_parallel")
     if cap is not None and not (_int_at_least(cap, 1) and cap <= MAX_PARALLEL_UNITS):
@@ -754,14 +692,12 @@ def _validate_implementation(implementation: Any) -> List[str]:
     return problems
 
 
-def _validate_tests(tests: Any) -> List[str]:
+def _validate_tests(tests: Dict[str, Any]) -> List[str]:
     """``tests.commands``, a list of argv lists, ``tests.guard``, true or false, and both per repository.
 
     Checked in whichever file sets them; a project file's are then left out
     (``config_trust``) and reported as such, not as invalid.
     """
-    if not isinstance(tests, dict):
-        return ["tests: must be a mapping"]
     problems = _check(tests, _TESTS_RULES)
     problems.extend(_test_commands_problems(tests.get("commands"), "tests.commands"))
     problems.extend(_test_repositories_problems(tests.get("repositories")))
@@ -840,9 +776,7 @@ def _instruction_problems(value: Any, label: str) -> List[str]:
     return []
 
 
-def _validate_instructions(block: Any) -> List[str]:
-    if not isinstance(block, dict):
-        return ["instructions: must be a mapping"]
+def _validate_instructions(block: Dict[str, Any]) -> List[str]:
     problems: List[str] = []
     for role, value in block.items():
         if role in INSTRUCTION_ROLES:
@@ -865,7 +799,7 @@ def _validate_reviewer_entry(reviewer: Dict[str, Any], label: str, providers: Li
 
 
 def _validate_extras_file(
-    layer: Dict[str, Any], name: str, providers: List[str], panel_keys: PanelKeys = CODE_PANEL
+    layer: Dict[str, Any], name: str, providers: List[str], panel_keys: PanelKeys
 ) -> List[str]:
     """One file's extras of one panel, entry by entry: the only check of an extra's entry.
 
@@ -887,12 +821,6 @@ def _validate_extras_file(
             continue
         problems.extend(_validate_reviewer_entry(reviewer, label, providers))
     return problems
-
-
-def _validate_optimization(data: Any) -> List[str]:
-    if not isinstance(data, dict):
-        return ["optimization: must be a mapping"]
-    return _check(data, _OPTIMIZATION_RULES)
 
 
 def _validate_role(spec: Dict[str, Any], providers: List[str]) -> List[str]:

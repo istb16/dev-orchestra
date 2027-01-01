@@ -17,10 +17,10 @@ import copy
 import json
 import os
 import re
-from typing import Any, Dict, Iterator, List, NamedTuple, Sequence
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence
 
 from . import config as config_mod
-from . import config_layers, config_policy, config_trust, home_state, miniyaml, stage_gate
+from . import config_policy, config_trust, home_state, miniyaml, presets, stage_gate
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .config_common import tests_settings_of
@@ -32,9 +32,6 @@ EXIT_REFUSED = stage_gate.EXIT_REFUSED
 
 
 _MISSING = object()
-
-#: The path lists a project file can only add to (``LoadedConfig.casting_patterns``).
-_PATTERNS = ("high_risk_paths", "security_paths", "architecture_paths")
 
 #: How deep a value may nest: far past any setting, far short of what copying it can take.
 _MAX_DEPTH = 20
@@ -71,7 +68,7 @@ def settings(loaded: config_mod.LoadedConfig) -> List[Setting]:
     force. So is a key nothing reads, which a problem names.
     """
     fit = config_mod.compose(loaded.global_layer, loaded.project_layer, loaded.installed or ())[1].values
-    vetted = config_mod.vetted_project_layer(loaded.project_layer, loaded.root)
+    vetted = config_trust.without_ignored(loaded.project_layer, loaded.root)
     unknown = {name for name, _close in config_mod.unknown_keys(loaded.data)}
     preset = "preset %s" % loaded.preset
 
@@ -125,34 +122,25 @@ def _worked_out(loaded: config_mod.LoadedConfig) -> Dict[str, Setting]:
     def lists(layer: Dict[str, Any], *names: str) -> bool:
         return any(isinstance(config_mod.get_path(layer, "optimization." + name), list) for name in names)
 
-    for name in _PATTERNS:
+    for name in config_mod.CASTING_PATHS:
         extra = "extra_" + name
         base = "global" if lists(loaded.global_layer, name) else "default"
         found.append(Setting("optimization." + name, patterns[name], base))
         layers = ["global"] if lists(loaded.global_layer, extra) else []
         layers += ["project"] if lists(loaded.project_layer, name, extra) else []
         found.append(Setting("optimization." + extra, patterns[extra], ", ".join(layers) or "default"))
-    if _own_tests(loaded):
+    if _own_tests_keys(loaded):
         tests = loaded.tests_settings()
         found.append(Setting(config_trust.TESTS_COMMANDS, [list(c) for c in tests.commands], "global"))
         found.append(Setting(config_trust.TESTS_GUARD, tests.guard, "global"))
     return {setting.key: setting for setting in found}
 
 
-def _own_tests(loaded: config_mod.LoadedConfig) -> bool:
-    """Whether a ``tests.repositories`` entry changes what ``test`` runs in this repository."""
-    return loaded.tests_settings() != tests_settings_of(loaded.data)
-
-
-def _warnings(loaded: config_mod.LoadedConfig) -> List[str]:
-    return [*config_policy.project_loosening_notices(loaded), *config_policy.read_only_arg_warnings(loaded)]
-
-
 def show(ctx: Context) -> int:
     """``config show``: each value in force with its origin, then what is ignored, wrong or doubtful."""
     loaded = ctx.loaded
     notes = list(loaded.preset_notes)
-    if _own_tests(loaded):
+    if _own_tests_keys(loaded):
         notes.append("tests.commands and tests.guard are what tests.repositories gives this repository")
     rows = [
         {
@@ -169,7 +157,10 @@ def show(ctx: Context) -> int:
     said = {
         "ignored": [entry.line for entry in config_policy.project_ignored(loaded)],
         "problems": config_mod.validate_loaded(loaded),
-        "warnings": _warnings(loaded),
+        "warnings": [
+            *config_policy.project_loosening_notices(loaded),
+            *config_policy.read_only_arg_warnings(loaded),
+        ],
         "notes": notes,
     }
     said = {name: [_line(line) for line in lines] for name, lines in said.items()}
@@ -317,10 +308,10 @@ def _checked(
         hint = " -- set the whole list first" if any(isinstance(part, int) for part in parts) else ""
         raise _Refused("%s cannot be set in %s: %s%s" % (key, path, exc, hint)) from None
     if key != "version":  # a version the human names is theirs, for validation to judge
-        config_layers.finish_layer(after)
+        after.setdefault("version", config_mod.CONFIG_VERSION)
 
-    known = set(config_layers.validate_draft(scope, layer).problems)
-    found = config_layers.validate_draft(scope, after).problems
+    known = set(_problems_as(scope, layer))
+    found = _problems_as(scope, after)
     problems = [problem for problem in found if problem not in known or _is_about(problem, key, scope)]
     if not problems and scope == "global":
         problems = _problems_here(loaded, layer, after)
@@ -336,6 +327,17 @@ def _checked(
     return _Change(path, rendered, _masked(layer, parts), _masked(after, parts))
 
 
+def _problems_as(scope: str, layer: Dict[str, Any], project: Optional[Dict[str, Any]] = None) -> List[str]:
+    """What is wrong once ``layer`` is the file of ``scope``: a global one alone or under ``project``,
+    a project one over the global file as it is."""
+    if scope == "global":
+        layers = layer, project or {}
+    else:
+        path = config_mod.global_config_path()
+        layers = config_mod.read_config_file(path) if os.path.isfile(path) else {}, layer
+    return config_mod.validate_loaded(config_mod.compose_loaded(*layers, presets.installed_providers()))
+
+
 def _problems_here(
     loaded: config_mod.LoadedConfig, layer: Dict[str, Any], after: Dict[str, Any]
 ) -> List[str]:
@@ -348,11 +350,11 @@ def _problems_here(
     project = loaded.project_layer
     if not project:
         return []
-    known = set(config_layers.validate_draft("global", layer, project).problems)
+    known = set(_problems_as("global", layer, project))
     name = os.path.basename(loaded.project_path or "")
     return [
         "%s (with this repository's project file, %s)" % (problem, name)
-        for problem in config_layers.validate_draft("global", after, project).problems
+        for problem in _problems_as("global", after, project)
         if problem not in known
     ]
 
@@ -513,7 +515,7 @@ def _after(old: config_mod.LoadedConfig, key: str, scope: str) -> List[str]:
     now = [*config_policy.file_warnings(loaded), *config_policy.read_only_arg_warnings(loaded)]
     found = [line for line in now if line not in before]
     if scope == "global":
-        vetted = config_mod.vetted_project_layer(loaded.project_layer, loaded.root)
+        vetted = config_trust.without_ignored(loaded.project_layer, loaded.root)
         if config_mod.get_path(vetted, key) is not None:
             name = os.path.basename(loaded.project_path or "")
             found.append("%s is set in the project file (%s) too, which has the last word here" % (key, name))

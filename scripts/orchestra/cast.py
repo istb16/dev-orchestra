@@ -544,7 +544,7 @@ def resolve(
     view = config_v2.seats(loaded)
     table = pipeline.KIND_STAGES[kind]
     used = {role for stage, role in table.stages.items() if stage not in pipeline.OPTIONAL_STAGES}
-    problems = [p for p in view.problems if p.split(" (", 1)[0] in used]
+    problems = view.problems(used)
     warnings: List[str] = []
     skipped: List[str] = []
     why: Dict[SeatKey, str] = {}
@@ -610,11 +610,11 @@ def resolve(
     if "fix_check" in table.stages and correctness is not None:
         role = table.stages["fix_check"]
         allowed = [seat for seat in view.of(role) if not view.is_refused(seat)]
-        warnings.extend(
-            "fix_check: %s; the review correctness seat checks the fixes" % problem
-            for problem in view.problems
-            if not allowed and problem.split(" (", 1)[0] == role
-        )
+        if not allowed:
+            warnings.extend(
+                "fix_check: %s; the review correctness seat checks the fixes" % problem
+                for problem in view.problems((role,))
+            )
         picker = _Picker(allowed, probe, skipped, why)
         checker = picker.take(0) if picker.seats else correctness[0]
         pairs.append(("fix_check", role, allowed[0] if allowed else correctness[1], checker))
@@ -770,9 +770,7 @@ def _judge_seat(
         family = presets.light_family(architect.provider)
         seat = architect._replace(model={"family": family}) if family else architect
     if view.is_refused(seat):
-        label = "%s (%s): " % (seat.role, seat.source)
-        found = next((text[len(label) :] for text in view.problems if text.startswith(label)), "")
-        return {"refused": found or "the configuration refuses it"}
+        return {"refused": view.reason(seat)}
     why = unavailable_reason(seat._replace(role=JUDGE_ROLE), probe)
     return {"refused": why} if why else _seat_entry(seat, None)
 
@@ -828,9 +826,7 @@ def _approver_seat(
 
     def seated(seat: config_v2.Seat) -> Dict[str, Any]:
         if alone.is_refused(seat):
-            label = "%s (%s): " % (seat.role, seat.source)
-            found = next((text[len(label) :] for text in alone.problems if text.startswith(label)), "")
-            return {"refused": found or "the configuration refuses it"}
+            return {"refused": alone.reason(seat)}
         why = unavailable_reason(seat._replace(role=APPROVER_ROLE), probe)
         return {"refused": why} if why else entry(seat)
 
