@@ -25,7 +25,15 @@ from test_stages_build import BuildCase, _Spawned
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import cast as cast_mod
-from orchestra import execution_tree, home_state, review, review_scope, stages_review, worker
+from orchestra import (
+    execution_tree,
+    home_state,
+    review,
+    review_base,
+    review_scope,
+    stages_review,
+    worker,
+)
 from orchestra import jobs as jobs_mod
 from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
@@ -199,6 +207,7 @@ class TestScopeBlock(ReviewCase):
         self.write("src/lib.py", "def save(data):\n    return data\n")
         self.write("src/use.py", "from src.lib import save\n\n\ndef main():\n    return save(1)\n")
         self.commit_all("code")
+        self.starts_here()
         self.reply("code_reviewer", "NO_FINDINGS\n")
 
     def prompts_of_a_round(self, expected: int) -> List[str]:
@@ -322,6 +331,7 @@ class TestDocsOnly(ReviewCase):
         self.write("README.md", "# App\n")
         self.write("docs/guide.md", "# Guide\n")
         self.commit_all("docs")
+        self.starts_here()
         self.reply("code_reviewer", "NO_FINDINGS\n")
 
     def round_skipped(self) -> List[Dict[str, Any]]:
@@ -365,6 +375,141 @@ class TestDocsOnly(ReviewCase):
         renamed = {"files": ["docs/new.md"], "changed_paths": ["docs/new.md", "docs/old.md"]}
         self.assertEqual(stages_review.docs_only_reason(renamed), "")
         self.assertEqual(stages_review.docs_only_reason({"files": []}), "")
+
+
+class TestReviewBase(ReviewCase):
+    """The whole change is taken from the commit ``start`` recorded, committed meanwhile or not."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.started = self.head()
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+
+    def head(self) -> str:
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def round(self) -> Dict[str, Any]:
+        """One round over the tested tree, which must run; the snapshot's metadata, with its stderr."""
+        self.run_tests()
+        code, out, err = self.review()
+        self.assertEqual(code, 0, out + err)
+        return dict(self.workspace().read_snapshot_meta(), err=err)
+
+    def test_start_pins_the_commit_in_the_home(self):
+        self.assertEqual(home_state.review_base(self.store, self.workspace().workflow), self.started)
+        with self.assertRaises(home_state.HomeStateError):
+            review_base.record(self.store, self.workspace())
+
+    def test_what_was_committed_between_the_stages_is_reviewed(self):
+        self.change("src/auth.py", "TOKEN = 1\n")
+        self.commit_all("first step")
+        self.change("src/b.py", "B = 1\n")
+        meta = self.round()
+        self.assertEqual(sorted(meta["changed_paths"]), ["src/auth.py", "src/b.py"])
+        self.assertEqual(meta["base_commit"], self.started)
+        diff = ws.read_text(self.workspace().snapshot_path)
+        for line in ("+TOKEN = 1", "+B = 1"):
+            self.assertEqual(diff.count(line), 1, line)
+        self.assertEqual(self.events("review")[-1]["high_risk"], ["src/auth.py"])
+
+    def test_a_change_committed_whole_is_reviewed_and_accepted(self):
+        self.change()
+        self.commit_all("all of it")
+        self.assertEqual(self.round()["changed_paths"], ["src/app.py"])
+        code, out, err = run_cli("accept", "--note", NOTE)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("note: the change is everything since commit %s" % self.started[:12], err)
+
+    def test_what_a_merge_brought_in_is_said(self):
+        branch = self.git("symbolic-ref", "--short", "HEAD").stdout.strip()
+        self.git("checkout", "-q", "-b", "other")
+        self.write("src/other.py", "OTHER = 1\n")
+        self.commit_all("other")
+        self.git("checkout", "-q", branch)
+        self.change()
+        self.commit_all("mine")
+        self.git("merge", "-q", "--no-edit", "other")
+        meta = self.round()
+        self.assertEqual(sorted(meta["changed_paths"]), ["src/app.py", "src/other.py"])
+        self.assertIn(
+            "What a merge, a pull or a rebase brought in from elsewhere is part of it", meta["covers"]
+        )
+        self.assertIn(meta["covers"], meta["err"])
+        self.assertIn(meta["covers"], review.render_round_context(self.workspace(), meta))
+
+    def test_a_rebased_branch_is_compared_with_what_it_still_shares(self):
+        self.write("src/old.py", "OLD = 1\n")
+        self.commit_all("dropped by the rebase")
+        self.starts_here()
+        dropped = self.head()
+        self.git("reset", "-q", "--soft", self.started)
+        self.git("rm", "-q", "--cached", "src/old.py")
+        os.remove(os.path.join(self.project, "src", "old.py"))
+        self.write("src/new.py", "NEW = 1\n")
+        self.commit_all("rebased")
+        base = review_base.of_workflow(self.store, self.workspace())
+        self.assertEqual(base.commit, self.started)
+        self.assertIn(dropped[:12], base.covers)
+
+    def test_a_head_with_no_shared_history_takes_the_recorded_commit(self):
+        self.git("checkout", "-q", "--orphan", "fresh")
+        for commit in (False, True):
+            if commit:
+                self.commit_all("orphan")
+            base = review_base.of_workflow(self.store, self.workspace())
+            self.assertEqual(base.commit, self.started)
+            self.assertIn("shares no history", base.covers)
+
+    def recorded(self, value: Any) -> None:
+        path = self.store.workflow_path(self.workspace().workflow)
+        entry = ws.read_json(path, {})
+        entry.pop(home_state.REVIEW_BASE_KEY)
+        if value is not None:
+            entry[home_state.REVIEW_BASE_KEY] = value
+        ws.write_json(path, entry)
+
+    def test_a_workflow_from_before_the_record_takes_head_and_says_so(self):
+        self.recorded(None)
+        self.change("src/a.py", "A = 1\n")
+        self.commit_all("first step")
+        self.change("src/b.py", "B = 1\n")
+        meta = self.round()
+        self.assertEqual(meta["changed_paths"], ["src/b.py"])
+        self.assertIn(review_base.NOT_RECORDED, meta["err"])
+
+    def test_a_workflow_started_before_the_first_commit_takes_everything(self):
+        self.recorded("")
+        self.change()
+        self.assertIn(".gitignore", self.round()["changed_paths"])
+
+    def test_a_recorded_commit_that_is_gone_is_refused(self):
+        self.recorded("0" * 40)
+        self.change()
+        self.run_tests()
+        code, out, err = self.review()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("fetch it from where it still is", err)
+
+    def test_the_whole_change_recheck_takes_the_committed_part_too(self):
+        self.change("src/a.py", "A = 1\n")
+        self.commit_all("first step")
+        self.change()
+        self.run_tests()
+        self.reply("code_reviewer", FINDING)
+        self.assertEqual(self.review()[0], 0)
+        ids = [str(f["id"]) for f in self.report()["findings"]]
+        self.assertEqual(run_cli("triage", *ids, "--status", "accepted", "--note", "Fix it.")[0], 0)
+        self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
+        with mock_writing():
+            self.assertEqual(run_cli("fix")[0], 0)
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        fix = self.round()
+        self.assertEqual((fix["scope"], fix["changed_paths"]), ("fix", ["src/app.py"]))
+        full = ws.read_text(self.workspace().full_snapshot_path)
+        self.assertEqual(full.count("+A = 1"), 1)
+        whole = self.round()
+        self.assertEqual(whole["scope"], "whole")
+        self.assertEqual(sorted(whole["changed_paths"]), ["src/a.py", "src/app.py"])
 
 
 class TestTriage(ReviewCase):

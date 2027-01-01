@@ -21,6 +21,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     List,
     Mapping,
     NamedTuple,
@@ -259,7 +260,7 @@ def git_bytes(
 
 
 @functools.lru_cache(maxsize=None)
-def _empty_tree(root: str) -> str:
+def empty_tree(root: str) -> str:
     """The id of the empty tree in the repository at ``root`` (its hash may be SHA-256); "" when git fails."""
     code, out, _ = git(["hash-object", "-t", "tree", "--stdin"], root)
     tree = out.strip()
@@ -276,7 +277,7 @@ def no_attributes(root: str) -> Dict[str, str]:
     text then goes by the content (:func:`holds_nul`); a ``-`` of
     ``--numstat`` is only a missing count, with no text hidden.
     """
-    tree = _empty_tree(root) if _reads_attr_source() else ""
+    tree = empty_tree(root) if _reads_attr_source() else ""
     return {"GIT_ATTR_SOURCE": tree} if tree else {}
 
 
@@ -292,6 +293,11 @@ def _reads_attr_source() -> bool:
 _BINARY_PROBE = 8000
 
 
+def nul_in(content: bytes) -> bool:
+    """Whether git calls a blob with this ``content`` binary."""
+    return b"\0" in content[:_BINARY_PROBE]
+
+
 def holds_nul(root: str, tree: str, path: str) -> bool:
     """Whether ``path`` in ``tree`` is binary by its content, as git judges it.
 
@@ -299,9 +305,47 @@ def holds_nul(root: str, tree: str, path: str) -> bool:
     """
     code, out, _ = git_bytes(["cat-file", "blob", "%s:%s" % (tree, path)], root)
     if code == 0:
-        return b"\0" in out[:_BINARY_PROBE]
+        return nul_in(out)
     code, out, _ = git_bytes(["ls-tree", "-z", "--full-tree", tree, "--", path], root)
     return code != 0 or b" blob " in out.split(b"\t")[0]
+
+
+#: What ``git cat-file --batch`` says of an object it found: its id, type and size.
+_BATCH_HEADER = re.compile(rb"[0-9a-f]{40,64} (\w+) (\d+)")
+
+
+def read_blobs(root: str, names: Iterable[str]) -> Dict[str, bytes]:
+    """The content of each blob ``names`` names (an id, or ``<tree>:<path>``), from one git call.
+
+    One git cannot find, or that is no blob, is left out; every one is when git fails.
+    """
+    wanted = list(dict.fromkeys(names))
+    found: Dict[str, bytes] = {}
+    # The batch takes one name a line, so a path with a newline in it is asked for alone.
+    alone = [name for name in wanted if "\n" in name]
+    for name in alone:
+        code, out, _ = git_bytes(["cat-file", "blob", name], root)
+        if code == 0:
+            found[name] = out
+    batch = [name for name in wanted if "\n" not in name]
+    if not batch:
+        return found
+    asked = b"".join(os.fsencode(name) + b"\n" for name in batch)
+    code, out, _ = git_bytes(["cat-file", "--batch"], root, timeout=TREE_TIMEOUT, input=asked)
+    at = 0
+    for name in batch if code == 0 else ():
+        end = out.find(b"\n", at)
+        if end < 0:
+            break
+        header = _BATCH_HEADER.fullmatch(out, at, end)
+        at = end + 1
+        if header is None:
+            continue  # missing: it has no body
+        size = int(header.group(2))
+        if header.group(1) == b"blob":
+            found[name] = out[at : at + size]
+        at += size + 1
+    return found
 
 
 #: How long each git call that writes a tree may take. An index with no stat

@@ -29,7 +29,8 @@ def render_round_context(workspace: ws.Workspace, meta: Dict[str, Any]) -> str:
     """
     units = render_units(meta)
     if not meta.get("incremental_from"):
-        return units
+        covers = str(meta.get("covers") or "")
+        return "\n\n".join(part for part in ("Base: %s." % covers if covers else "", units) if part)
     lines = [
         "Re-review. The diff above is the fix only, not the whole change.",
         # The Category line's "this change" would otherwise read as the fix

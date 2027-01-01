@@ -436,14 +436,16 @@ class TestTheReviewPipeline(PipelineCase):
         self.assertIn("changed nothing", err)
         self.assertEqual(repeats, 2)
 
-    def test_a_change_already_committed_leaves_nothing_to_review(self):
-        self.write("src/app.py", "print('committed')\n")
-        self.commit_all("the change")
+    def test_a_change_undone_by_a_later_commit_leaves_nothing_to_review(self):
+        before = ws.read_text(os.path.join(self.project, "src", "app.py"))
+        for text in ("print('committed')\n", before):
+            self.write("src/app.py", text)
+            self.commit_all("a step")
         self.implemented()
         self.run_tests()
         code, out, err = self.review()
         self.assertEqual(code, 2, out + err)
-        self.assertIn("empty", (out + err).lower())
+        self.assertIn("there is no change to review", err)
         self.assertEqual([line for line in self.traced() if line.get("role") == "code_reviewer"], [])
 
     def test_the_workspace_ignores_itself(self):

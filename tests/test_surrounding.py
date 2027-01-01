@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import unittest
+from unittest import mock
 
 from helpers import IsolatedCase, has_git
 
@@ -276,16 +277,22 @@ class TestEnclosingNodes(unittest.TestCase):
 
 
 class FakeGit:
-    """``ws.git`` for ``extract``: a tree listing, blob bodies, working-tree hashes."""
+    """``ws.git`` for ``extract``: a tree listing, with ``read`` for ``ws.read_blobs``."""
 
-    def __init__(self, entries, sources, hashes=None, hash_fails=(), list_fails=()):
+    def __init__(self, entries, sources, list_fails=()):
         self.entries = entries
         self.sources = sources
-        self.hashes = hashes or {}
-        self.hash_fails = set(hash_fails)
         #: Paths whose listing fails; "*" fails any call naming more than one path.
         self.list_fails = set(list_fails)
         self.calls = []
+        #: The ids of each ``read``.
+        self.reads = []
+
+    def read(self, root, blobs):
+        self.reads.append(list(blobs))
+        named = {entry[2]: path for path, entry in self.entries.items()}
+        found = {blob: self.sources.get(named[blob]) for blob in blobs}
+        return {blob: text.encode("utf-8") for blob, text in found.items() if text is not None}
 
     def __call__(self, args, cwd, **_):
         self.calls.append(list(args))
@@ -299,16 +306,6 @@ class FakeGit:
                 if path in wanted
             )
             return 0, out, ""
-        if args[0] == "show":
-            path = args[1].split(":", 1)[1]
-            if path in self.sources:
-                return 0, self.sources[path], ""
-            return 128, "", "fatal: bad object"
-        if args[0] == "hash-object":
-            paths = args[2:]
-            if any(path in self.hash_fails for path in paths):
-                return 128, "", "fatal: could not open"
-            return 0, "".join("%s\n" % self.hashes.get(p, self.entries[p][2]) for p in paths), ""
         raise AssertionError("unexpected git call %r" % (args,))
 
 
@@ -320,9 +317,9 @@ def blob(letter, size="100"):
 
 
 class TestExtract(unittest.TestCase):
-    def extract(self, git, diff=None, files=("x.py",), tree="t" * 40, working=False):
+    def extract(self, git, diff=None, files=("x.py",), tree="t" * 40):
         diff = diff or block("x.py", TOP_EDIT, start=4)
-        return context_mod.extract("/repo", tree, diff, list(files), working, git)
+        return context_mod.extract("/repo", tree, diff, list(files), git, git.read)
 
     def reasons(self, frozen):
         return {entry["path"]: entry["reason"] for entry in frozen["skipped"]}
@@ -330,7 +327,7 @@ class TestExtract(unittest.TestCase):
     def two_files(self, **fake):
         git = FakeGit({"x.py": blob("a"), "y.py": blob("f")}, {"x.py": SOURCE, "y.py": SOURCE}, **fake)
         diff = block("x.py", TOP_EDIT, start=4) + block("y.py", TOP_EDIT, start=4)
-        return git, self.extract(git, diff, ["x.py", "y.py"], working=True)
+        return git, self.extract(git, diff, ["x.py", "y.py"])
 
     def test_a_python_file_gives_its_candidate(self):
         frozen = self.extract(FakeGit({"x.py": blob("a")}, {"x.py": SOURCE}))
@@ -375,6 +372,11 @@ class TestExtract(unittest.TestCase):
         self.assertEqual(frozen["candidates"], [])
         self.assertEqual([entry["path"] for entry in frozen["skipped"]], sorted(paths))
 
+    def test_every_file_is_read_in_one_call(self):
+        git, frozen = self.two_files()
+        self.assertEqual([c["path"] for c in frozen["candidates"]], ["x.py", "y.py"])
+        self.assertEqual(git.reads, [["a" * 40, "f" * 40]])
+
     def test_a_failed_tree_listing_is_retried_per_path(self):
         """A command line too long for one call is not a file missing from the tree."""
         git, frozen = self.two_files(list_fails=["*"])
@@ -393,26 +395,6 @@ class TestExtract(unittest.TestCase):
         frozen = self.extract(git, tree="")
         self.assertEqual(self.reasons(frozen), {"x.py": "no tree object (git write-tree failed)"})
         self.assertEqual(git.calls, [])
-
-    def test_a_file_edited_after_the_tree_was_written_is_dropped(self):
-        git, frozen = self.two_files(hashes={"x.py": "0" * 40})
-        self.assertEqual(self.reasons(frozen), {"x.py": context_mod.DRIFTED})
-        self.assertEqual([c["path"] for c in frozen["candidates"]], ["y.py"])
-        hashed = [call for call in git.calls if call[0] == "hash-object"]
-        self.assertEqual(hashed, [["hash-object", "--", "x.py", "y.py"]])
-
-    def test_a_failed_hash_is_retried_per_path_and_only_the_failure_drops(self):
-        git, frozen = self.two_files(hash_fails=["x.py"])
-        self.assertEqual(self.reasons(frozen), {"x.py": context_mod.DRIFTED})
-        self.assertEqual([c["path"] for c in frozen["candidates"]], ["y.py"])
-        hashed = [call for call in git.calls if call[0] == "hash-object"]
-        self.assertEqual(hashed[1:], [["hash-object", "--", "x.py"], ["hash-object", "--", "y.py"]])
-
-    def test_a_tree_to_tree_round_hashes_nothing(self):
-        git = FakeGit({"x.py": blob("a")}, {"x.py": SOURCE}, hashes={"x.py": "0" * 40})
-        frozen = self.extract(git, working=False)
-        self.assertEqual(len(frozen["candidates"]), 1)
-        self.assertFalse(any(call[0] == "hash-object" for call in git.calls))
 
     def test_candidates_are_in_path_and_line_order(self):
         git = FakeGit({"b.py": blob("b"), "a.py": blob("a")}, {"a.py": SOURCE, "b.py": SOURCE})
@@ -698,12 +680,10 @@ class TestRenderSurrounding(AdoptCase):
             {"path": "n.py", "reason": context_mod.NEW_FILE},
             {"path": "x.py", "reason": reason},
             {"path": "b/x.py", "reason": reason},
-            {"path": "d.py", "reason": context_mod.DRIFTED},
         ]
         self.freeze([candidate("a.py", "f", 1, 2, 10)], skipped=skipped)
         self.assertIn(
-            "Not extracted: 6 file(s) (not python: 2, new file: 1, ambiguous path: 2 -- x.py, b/x.py, "
-            "changed while the snapshot was taken: 1 -- d.py).",
+            "Not extracted: 5 file(s) (not python: 2, new file: 1, ambiguous path: 2 -- x.py, b/x.py).",
             self.render(),
         )
 
@@ -794,7 +774,7 @@ class GitCase(IsolatedCase):
 
 
 class TestFrozenAtTheSnapshot(GitCase):
-    def test_an_untracked_new_file_is_named_and_nothing_drifts(self):
+    def test_an_untracked_new_file_is_named(self):
         for incremental in (True, False):
             self.edit_add()
             self.write("new.py", "def one():\n    return 1\n\n\ndef two():\n    return 2\n")
@@ -803,22 +783,26 @@ class TestFrozenAtTheSnapshot(GitCase):
             self.assertIn("new.py", meta["untracked_included"])
             self.assertIn({"path": "new.py", "reason": context_mod.NEW_FILE}, frozen["skipped"])
             self.assertEqual([c["path"] for c in frozen["candidates"]], ["app.py"])
-            self.assertFalse(any(entry["reason"] == context_mod.DRIFTED for entry in frozen["skipped"]))
             if not incremental:
                 self.assertEqual(meta["tree"], "")
                 self.assertRegex(meta["surrounding"]["tree"], r"^[0-9a-f]{40}$")
 
-    def test_a_file_edited_between_the_tree_and_the_hash_is_dropped(self):
-        self.write("lib.py", "def mul(a, b):\n    return a * b\n")
-        self.commit_all("lib")
+    def test_a_file_edited_after_the_tree_was_written_is_shown_as_it_was(self):
+        """The diff and the symbols are both of the tree, so neither sees the later edit."""
         self.edit_add()
-        self.write("lib.py", "def mul(a, b):\n    return b * a\n")
-        tree = review_snapshot._write_tree(self.project).tree
-        _, diff, _ = review_snapshot._diff(self.project, ["HEAD"], [])
-        self.edit_add("return 0")
-        frozen = context_mod.extract(self.project, tree, diff, ["app.py", "lib.py"], working_tree_diff=True)
-        self.assertEqual(frozen["skipped"], [{"path": "app.py", "reason": context_mod.DRIFTED}])
-        self.assertEqual([c["path"] for c in frozen["candidates"]], ["lib.py"])
+        real = review_snapshot._write_tree
+
+        def written(root):
+            tree = real(root)
+            self.edit_add("return 0")
+            return tree
+
+        with mock.patch.object(review_snapshot, "_write_tree", written):
+            self.snapshot()
+        diff = ws.read_text(self.workspace.snapshot_path)
+        self.assertIn("return a * b", diff)
+        self.assertNotIn("return 0", diff)
+        self.assertIn("return a * b", self.frozen()["candidates"][0]["text"])
 
     def test_both_x_py_and_b_x_py_are_read_from_their_own_file(self):
         self.write("x.py", "def top_level():\n    return 1\n")

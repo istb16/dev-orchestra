@@ -471,6 +471,7 @@ class ScopeInARound(ReviewCase):
         self.write("lib.py", "def save(a):\n    return a\n")
         self.write("user.py", "def user(lib):\n    return lib.save(1)\n")
         self.commit_all("lib")
+        self.starts_here()
         self.reply("code_reviewer", "NO_FINDINGS\n")
         self.change("lib.py", "def save(a, b):\n    return a\n")
 

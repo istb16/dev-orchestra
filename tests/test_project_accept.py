@@ -290,13 +290,14 @@ class TestStartedAgain(AcceptCase):
         self.merge("one")
         self.assertEqual(self.states()["orders.schema"], "merged")
 
-    def test_a_last_run_with_no_net_change(self):
+    def test_a_last_run_that_undoes_the_one_before(self):
         self.confirmed()
         one, two = self.worktree("one"), self.worktree("two")
         self.again(one)
         first = self.at(one, "rev-parse", "HEAD^{tree}")
         ws.write_text(os.path.join(one, "shared.txt"), self.shared(l2="tried"))
         self.commit(one, "tried")
+        self.assertEqual(self.begin(one, "orders.schema")["workflow"], "orders.schema-3")
         self.accepted(one, {"shared.txt": self.shared()})
         self.assertEqual(self.decided()[0]["tree"], first)
         self.assertIn("not in HEAD here: first.txt", self.refused_start(two, "--task", "orders.report"))

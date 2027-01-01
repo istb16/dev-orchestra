@@ -77,6 +77,7 @@ class RecheckCase(ImplementCase):
         super().setUp()
         self.write(CONFIG, "LIMIT = 1\n")
         self.commit_all("config")
+        self.starts_here()
 
     def ok(self, *argv: str) -> Tuple[str, str]:
         code, out, err = run_cli(*argv)
