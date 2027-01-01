@@ -691,6 +691,24 @@ class TestFileLock(IsolatedCase):
         with ws.file_lock(path, timeout=0.2) as again:
             self.assertTrue(again.acquired)
 
+    def test_a_lock_file_whose_age_cannot_be_read_is_waited_for(self):
+        """One that is there but cannot be looked at is contention, not a free lock."""
+        path = os.path.join(self.project, "state.json")
+        with open(path + ".lock", "w", encoding="utf-8") as handle:
+            handle.write("99999")
+        with mock.patch.object(ws.os, "lstat", side_effect=PermissionError("denied")):
+            with ws.file_lock(path, timeout=0.2) as lock:
+                self.assertFalse(lock.acquired)
+
+    def test_a_link_that_leads_nowhere_is_waited_for_until_it_is_stale(self):
+        path = os.path.join(self.project, "state.json")
+        try:
+            os.symlink(os.path.join(self.project, "absent"), path + ".lock")
+        except (OSError, NotImplementedError):
+            self.skipTest("no symbolic links here")
+        with ws.file_lock(path, timeout=0.2) as lock:
+            self.assertFalse(lock.acquired)
+
     def test_a_stale_lock_is_broken_rather_than_waited_out(self):
         path = os.path.join(self.project, "state.json")
         lock_file = os.path.abspath(path) + ".lock"
