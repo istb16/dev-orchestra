@@ -78,6 +78,14 @@ class RoundCapReached(Exception):
         self.rounds = rounds
 
 
+def cap_line(rounds: int, limit: Any) -> str:
+    """What an architect round past ``design.max_question_rounds`` is refused with."""
+    return (
+        "round cap reached (%d of %s, design.max_question_rounds): present the open points together "
+        "and ask the human how to proceed" % (rounds, limit)
+    )
+
+
 class QuestionsOpen(Exception):
     """An approval refused under the state lock: a recorded question is still open."""
 

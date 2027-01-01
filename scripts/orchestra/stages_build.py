@@ -133,6 +133,7 @@ from .providers import MODE_IMPLEMENT, Provider, RunResult, get_provider, launch
 from .providers.base import platform_refusal, static_writing_problems
 from .stage_context import (
     Context,
+    budget_spent,
     cast_and_gate,
     mirror_approval,
     observe_records,
@@ -419,11 +420,8 @@ def _record_test(
     with ws.file_lock(workspace.state_path):
         state = workspace.read_state()
         ws.append_event(state, event)
-        try:
-            name = stage_gate.TEST_EVENTS
-            home_state.record_gate(store, workspace.workflow, name, stage_gate.gate_value(state, name))
-        except OSError as exc:
-            raise home_state.HomeStateError(str(exc)) from exc
+        pin, _ = home_state.gate_pin(store, workspace.workflow, stage_gate.TEST_EVENTS)
+        pin(stage_gate.gate_value(state, stage_gate.TEST_EVENTS))
         workspace.write_state(state)
     return event
 
@@ -500,9 +498,7 @@ class _Spending:
         try:
             receipt = self.book.take(self.stage, piece=piece, key=key)
         except ledger_mod.BudgetExhausted as exc:
-            err("budget spent: %s" % exc)
-            err("Report what is still open to the human instead of retrying. Exit 3.")
-            return ledger_mod.EXIT_BUDGET_EXHAUSTED
+            return budget_spent(exc)
         self.receipts.append(receipt)
         return None
 
@@ -554,10 +550,9 @@ def _decisions_text(ctx: Context, extra: str = "") -> str:
     """``## Human decisions``: the design answers, the approval note, then ``extra`` (the fix brief)."""
     workspace = ctx.workspace
     parts: List[str] = []
-    if os.path.isfile(workspace.decisions_path):
-        answers = ws.read_text(workspace.decisions_path).strip()
-        if answers:
-            parts.append(answers)
+    answers = ws.read_text(workspace.decisions_path).strip()
+    if answers:
+        parts.append(answers)
     approved = workspace.read_state().get(approval_mod.STAGE)
     note = approved.get("note") if isinstance(approved, dict) else None
     if isinstance(note, str) and note.strip() and not approval_mod.delegated(approved):
@@ -568,8 +563,7 @@ def _decisions_text(ctx: Context, extra: str = "") -> str:
 
 
 def _request_text(ctx: Context) -> str:
-    path = stage_gate.request_path(ctx.workspace)
-    return ws.read_text(path) if os.path.isfile(path) else ""
+    return ws.read_text(stage_gate.request_path(ctx.workspace))
 
 
 def implementer_prompt(ctx: Context, plan_text: str, header: str = "") -> str:
@@ -717,15 +711,11 @@ def _usage_sum(usages: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             continue
         for key, value in usage.items():
             before = total.get(key)
-            if _number(value) and _number(before):
+            if ws.is_number(value, finite=False) and ws.is_number(before, finite=False):
                 total[key] = before + value
             elif value is not None or key not in total:
                 total[key] = value
     return total
-
-
-def _number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _say_stop(stop: Dict[str, Any]) -> int:

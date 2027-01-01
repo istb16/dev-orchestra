@@ -319,7 +319,6 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
         return to_human(
             [*rows, delegation.Condition("record", False, why)], run, answer=answered, approver=who
         )
-    has_decisions = os.path.isfile(workspace.decisions_path)
     mirror_approval(
         ctx,
         "design_approve",
@@ -328,7 +327,7 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
         confirmed_by=approval_mod.DELEGATED_CONFIRMED_BY,
         gate_basis=approval_mod.DELEGATED_GATE_BASIS,
         plan_sha256=digest,
-        decisions_sha256=home_state.file_sha256(workspace.decisions_path) if has_decisions else None,
+        decisions_sha256=home_state.file_sha256(workspace.decisions_path),
         approver=who,
         approver_answer=answered,
         conditions=conditions,

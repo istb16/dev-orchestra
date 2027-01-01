@@ -799,11 +799,7 @@ def _questions_ask(
     rounds = questions_mod.architect_rounds(questions_mod.read(state))
     limit = loaded.design_settings().get("max_question_rounds")
     if questions_mod.cap_reached({"architect_rounds": rounds, "max_rounds": limit}):
-        return Refusal(
-            EXIT_REFUSED,
-            "round cap reached (%d of %s, design.max_question_rounds): present the open points together "
-            "and ask the human how to proceed" % (rounds, limit),
-        )
+        return Refusal(EXIT_REFUSED, questions_mod.cap_line(rounds, limit))
     return None
 
 

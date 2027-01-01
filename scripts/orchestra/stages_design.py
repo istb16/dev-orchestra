@@ -68,7 +68,14 @@ from .config_policy import file_warnings
 from .console import emit_json, err, out, plain
 from .providers import MODE_PLAN, MODE_REVIEW
 from .review_fanout import fenced
-from .stage_context import Context, cast_and_checked, cast_and_gate, mirror_approval, redaction_refused
+from .stage_context import (
+    Context,
+    budget_spent,
+    cast_and_checked,
+    cast_and_gate,
+    mirror_approval,
+    redaction_refused,
+)
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
 from .stage_detach import detach_stage
@@ -371,11 +378,11 @@ def _start(
 # --------------------------------------------------------------------------- questions
 
 
-def _deadlines(ctx: Context, mode: str) -> "tuple[int, int]":
+def _deadlines(ctx: Context) -> "tuple[int, int]":
     """The total and the no-output deadline of a planning run (the architect's)."""
     return (
         config_mod.run_timeout(ctx.loaded, "architect").seconds,
-        config_mod.idle_timeout(ctx.loaded, mode).seconds,
+        config_mod.idle_timeout(ctx.loaded, MODE_PLAN).seconds,
     )
 
 
@@ -403,18 +410,8 @@ def _spend(ctx: Context, stage: str) -> Optional[int]:
     try:
         ledger_mod.book_of(ctx.workspace, ctx.loaded).consume(stage)
     except ledger_mod.BudgetExhausted as exc:
-        err("budget spent: %s" % exc)
-        err("Report what is still open to the human instead of retrying. Exit 3.")
-        return ledger_mod.EXIT_BUDGET_EXHAUSTED
+        return budget_spent(exc)
     return None
-
-
-def _cap_line(rounds: int, limit: Any) -> str:
-    """A question round refused under the state lock, worded as ``stage_gate``'s check before it."""
-    return (
-        "round cap reached (%d of %s, design.max_question_rounds): present the open points together "
-        "and ask the human how to proceed" % (rounds, limit)
-    )
 
 
 def _say_question(question: Mapping[str, Any]) -> None:
@@ -454,7 +451,7 @@ def questions_ask(ctx: Context, detach: bool = False) -> int:
         return spent
     workspace, loaded = ctx.workspace, ctx.loaded
     seat = cast_mod.seats(cast, "questions")[0]
-    timeout, idle = _deadlines(ctx, MODE_PLAN)
+    timeout, idle = _deadlines(ctx)
     prompt = questioner_prompt(ctx)
     detail = {"provider": seat.get("provider")}
     token = stage_runner.begin(workspace, loaded, "questions", detail, timeout, cast=cast)
@@ -508,7 +505,7 @@ def questions_ask(ctx: Context, detach: bool = False) -> int:
     try:
         recorded = questions_mod.record(workspace, parsed, "architect", max_rounds=info["max_rounds"])
     except questions_mod.RoundCapReached as exc:
-        err(_cap_line(exc.rounds, info["max_rounds"]))
+        err(questions_mod.cap_line(exc.rounds, info["max_rounds"]))
         return EXIT_REFUSED
     if ctx.as_json:
         emit_json({"round": recorded["round"], "ids": recorded["ids"], "workflow": workspace.workflow})
@@ -546,7 +543,7 @@ def questions_record(ctx: Context, file_arg: str, by: str = "orchestrator") -> i
     try:
         result = questions_mod.record(workspace, parsed, by, max_rounds=info["max_rounds"])
     except questions_mod.RoundCapReached as exc:
-        err(_cap_line(exc.rounds, info["max_rounds"]))
+        err(questions_mod.cap_line(exc.rounds, info["max_rounds"]))
         return EXIT_REFUSED
     decisions = workspace.relative(workspace.decisions_path)
     if result["ids"]:
@@ -768,7 +765,7 @@ def design(ctx: Context, detach: bool = False) -> int:
         return spent
     workspace, loaded = ctx.workspace, ctx.loaded
     seat = cast_mod.seats(cast, "design")[0]
-    timeout, idle = _deadlines(ctx, MODE_PLAN)
+    timeout, idle = _deadlines(ctx)
     prompt = architect_prompt(ctx, cast)
     detail = {"provider": seat.get("provider")}
     token = stage_runner.begin(workspace, loaded, "design", detail, timeout, cast=cast)
@@ -944,7 +941,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     cap = loaded.design_max_iterations()
     context = loaded.context_settings()
     inline = context.get("inline_chars")
-    inline_chars = inline if isinstance(inline, int) and not isinstance(inline, bool) else None
+    inline_chars = inline if ws.is_int(inline) else None
     budget_chars = len(plan_text) + len(request_text) + len(decisions)
     meta = review.write_design_snapshot(scope, scope.plan_path, request_path, plan_text, digest, decisions)
     reviewers = stage_runner.reviewers_for(cast, "design_review")
@@ -1238,13 +1235,12 @@ def design_approve(ctx: Context, note: Any) -> int:
     except home_state.HomeStateError as exc:
         err("not recording an approval: its digest could not be pinned in the 2.0 home (%s)" % exc)
         return EXIT_REFUSED
-    has_decisions = os.path.isfile(workspace.decisions_path)
     mirror_approval(
         ctx,
         "design_approve",
         note,
         plan_sha256=digest or None,
-        decisions_sha256=home_state.file_sha256(workspace.decisions_path) if has_decisions else None,
+        decisions_sha256=home_state.file_sha256(workspace.decisions_path),
         recheck=recheck,
         # Why the approver did not approve this plan, when it was asked to.
         fallback_reason=approval_mod.failed_text(

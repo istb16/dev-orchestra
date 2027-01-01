@@ -16,6 +16,7 @@ from typing import Any, Dict, Mapping, NamedTuple, Optional, Tuple, Union
 from . import cast as cast_mod
 from . import config as config_mod
 from . import config_paths, home_state, interventions, records, stage_gate
+from . import ledger as ledger_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
 from .console import err, plain
@@ -168,6 +169,13 @@ def store_of(ctx: Context) -> home_state.Store:
     if ctx.store is None:  # open_context(need_store=True) never leaves it so
         raise ContextError("the 2.0 home cannot be opened", "home")
     return ctx.store
+
+
+def budget_spent(exc: ledger_mod.BudgetExhausted) -> int:
+    """Say that an attempt was refused for its budget; exit 3."""
+    err("budget spent: %s" % exc)
+    err("Report what is still open to the human instead of retrying. Exit 3.")
+    return ledger_mod.EXIT_BUDGET_EXHAUSTED
 
 
 def refuse(refusal: stage_gate.Refusal) -> int:
