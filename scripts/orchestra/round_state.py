@@ -260,9 +260,11 @@ def _code_final_pass(
     Only accepted findings are fixed, so with none accepted the spent budget
     stops as it always did (``unaccepted``). A review that finished on a
     clean whole-change round owes the same fix and re-test to the accepted
-    findings it left -- Lows -- and nothing when it left none.
+    findings it left -- Lows -- and nothing when it left none. So does the
+    last round that left accepted findings and no blocking one: no review
+    could follow their fix, and ``accept`` would refuse the unreviewed tree.
     """
-    owed = accepted if finish else bool(wanted) and not budget_left
+    owed = accepted if finish else (bool(wanted) or accepted) and not budget_left
     if not owed:
         state = None
     elif fixed_since:

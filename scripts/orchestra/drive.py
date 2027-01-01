@@ -374,6 +374,18 @@ def after_step(command: str, code: Optional[int]) -> Optional[Stop]:
     return stop(EXIT_HOST_STEP, "%s exited %d, which drive does not know" % (command, code))
 
 
+def unmoved(step: Mapping[str, Any]) -> Stop:
+    """The stop when ``next.json`` is as it was before the last ``step``, as ``Driver.steps`` holds it.
+
+    A ``review`` its gate refused with 3 (the round cap, the runtime budget)
+    writes none: its own exit and reason are the stop.
+    """
+    if step.get("exit") == EXIT_BUDGET and step.get("command") == "review":
+        said = "review exited %d: %s" % (EXIT_BUDGET, plain(str(step.get("detail") or "?")))
+        return stop(EXIT_BUDGET, said)
+    return stop(EXIT_HOST_STEP, "next.json did not move after the last step")
+
+
 # --------------------------------------------------------------------------- files
 
 
@@ -781,7 +793,7 @@ class Driver:
                 current = self.read_next()
                 seq = current.get("seq") if current is not None and ws.is_int(current.get("seq")) else None
                 if last_seq is not None and seq == last_seq:
-                    return self._end(stop(EXIT_HOST_STEP, "next.json did not move after the last step"), seq)
+                    return self._end(unmoved(self.steps[-1]), seq)
                 # Before the pick: a step killed after it approved may leave nothing proposed.
                 untold = self._unannounced()
                 if untold is not None:
@@ -803,6 +815,7 @@ class Driver:
                         "args": dict(picked.args),
                         "job": result.job or None,
                         "exit": result.exit,
+                        "detail": result.detail,
                         "seconds": round(result.seconds, 1),
                     }
                 )

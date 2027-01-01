@@ -109,6 +109,18 @@ class TestAccept(AcceptCase):
         self.assertIn("orders.schema: accepted", out)
         self.assertIsNone(self.decided()[0]["summary"])
 
+    def test_accepting_again_with_no_summary_keeps_the_earlier_one_and_says_so(self):
+        self.confirmed()
+        root = self.worktree("one")
+        self.accepted(root, {"new.txt": "new\n"})
+        self.reviewed(root, {"new.txt": "newer\n"}, workflow="orders.schema-1")
+        code, out, err = run_cli("task", "accept", "--note", NOTE, "--workflow", "orders.schema-1")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("orders.schema keeps the one of its earlier acceptance", err)
+        first, second = self.decided()
+        self.assertTrue(first["summary"])
+        self.assertEqual(second["summary"], first["summary"])
+
     def test_accept_repairs_partial_write(self):
         self.confirmed()
         root = self.worktree("one")
@@ -289,6 +301,30 @@ class TestStartedAgain(AcceptCase):
         self.assertEqual(self.states()["orders.schema"], "accepted")
         self.merge("one")
         self.assertEqual(self.states()["orders.schema"], "merged")
+
+    def test_an_earlier_run_that_committed_nothing_adds_no_other_work(self):
+        """What came to main between the two starts is not the task's: changing it later undoes nothing."""
+        self.assertEqual(self.after_an_empty_run(gone=False), "merged")
+
+    def test_it_was_empty_though_its_worktree_is_gone_by_the_next_start(self):
+        self.assertEqual(self.after_an_empty_run(gone=True), "merged")
+
+    def after_an_empty_run(self, gone: bool) -> str:
+        self.confirmed()
+        one = self.worktree("one")
+        self.begin(one, "orders.schema")
+        self.rejected(one)
+        os.chdir(self.project)
+        if gone:
+            self.git("worktree", "remove", "--force", one)
+        self.on_main({"other.txt": "v1\n"})
+        self.ok("task", "confirm", "orders.schema", "--note", NOTE)
+        two = self.worktree("two")
+        self.accepted(two, {"new.txt": "new\n"})
+        os.chdir(self.project)
+        self.on_main({"other.txt": "v2\n"})
+        self.merge("two")
+        return self.states()["orders.schema"]
 
     def test_a_last_run_with_no_net_change(self):
         self.confirmed()

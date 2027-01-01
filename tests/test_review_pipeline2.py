@@ -488,6 +488,24 @@ class TestTheLastRoundsFix(PipelineCase):
         self.assertIn("re-tested, not re-reviewed", err)
         self.assert_no_interventions()
 
+    def accepted_after_the_fix_of(self, severity: str) -> None:
+        self.change()
+        self.round_ok(FINDING.replace("Severity: high", "Severity: %s" % severity))
+        self.triage_all()
+        self.assertEqual(self.final_pass(), "pending")
+        self.fix(FIXED % 1)
+        self.run_tests()
+        self.assertEqual(self.final_pass(), "done")
+        self.assertIn("accept", [entry["command"] for entry in self.status()["next"]["allowed"]])
+        code, out, err = run_cli("accept", "--note", "Accepted after the final fix.")
+        self.assertEqual(code, 0, out + err)
+
+    def test_a_last_round_with_a_medium_finding_is_accepted_after_its_fix(self):
+        self.accepted_after_the_fix_of("medium")
+
+    def test_a_last_round_with_a_low_finding_is_accepted_after_its_fix(self):
+        self.accepted_after_the_fix_of("low")
+
     def test_a_re_test_without_a_fix_is_still_owed_the_fix(self):
         self.last_round()
         self.run_tests()

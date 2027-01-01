@@ -397,7 +397,10 @@ def claim(found: TaskStart) -> None:
             "snapshot": None,
         }
         entry = project_store.ensure_entry(project, found.task.id)
-        entry["runs"] = [*project_store.items(project.record, found.task.id, "runs"), run]
+        earlier = project_store.items(project.record, found.task.id, "runs")
+        if earlier and not found.follow_up:
+            project_store.note_commits(place, earlier[-1])
+        entry["runs"] = [*earlier, run]
         if not found.follow_up:
             own = (project.id, found.task.id)
             found.previous = [e for e in home_state.worktrees(store) if (e["project"], e["task"]) == own]

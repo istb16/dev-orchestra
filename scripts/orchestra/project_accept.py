@@ -168,7 +168,9 @@ def _base_of(project: project_store.Project, task_id: str, own: Any) -> Any:
     """The commit the accepted change is counted from: ``own``, or an older one an earlier run started from.
 
     A task started again starts from a ``HEAD`` that may hold what its
-    earlier runs committed, which is part of the change too. ``runs[]`` can
+    earlier runs committed, which is part of the change too. One known to have
+    committed nothing (``project_store.note_commits``) is passed over: what
+    lies between the two starts is other work then. ``runs[]`` can
     be edited by hand, so a run's base is only taken when it is in the
     history of the one held so far: an edit then makes the change larger than
     this workflow's own, never smaller.
@@ -177,6 +179,8 @@ def _base_of(project: project_store.Project, task_id: str, own: Any) -> Any:
     for run in project_store.items(project.record, task_id, "runs"):
         started = run.get("base_sha")
         if run.get("kind") == workflow_mod.TASK_POST_ACCEPTANCE or started == base:
+            continue
+        if run.get("committed") is False:
             continue
         if _is_ancestor(project.place.root, started, base):
             base = started
@@ -234,10 +238,13 @@ def accept(
 
     def record(acceptance: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
         """The Project's half, once the workflow's acceptance is recorded."""
+        notes: List[str] = []
 
         def change(project: project_store.Project) -> project_store.Project:
             run = _own_run(project, store, task_id, workspace.workflow)
             _task, link, _problem = workflow_mod.read_task(workspace.dir, workspace.workflow)
+            earlier = (project_store.last_accept(project, task_id) or {}).get("summary")
+            kept = earlier if not summary and isinstance(earlier, str) else ""
             project_store.add_decision(
                 project,
                 store,
@@ -248,8 +255,17 @@ def accept(
                 tree=acceptance["tree"],
                 base_sha=_base_of(project, task_id, link.get("base_sha") or run.get("base_sha")),
                 root=ctx.root,
-                summary=summary or None,
+                summary=summary or kept or None,
             )
+            if kept:
+                notes.append(
+                    "no summary was given (--summary-file): %s keeps the one of its earlier acceptance, "
+                    "which may not say what changed since" % name
+                )
+            elif not summary:
+                notes.append(
+                    "no summary was given (--summary-file): tasks that depend on %s will be told so" % name
+                )
             run["snapshot"] = project_store.snapshot(workspace)
             entry = project_store.ensure_entry(project, task_id)
             _add_prs(entry, prs)
@@ -258,7 +274,7 @@ def accept(
 
         project = project_store.update_held(place, store, project_id, change)
         _unregister(store, project_id, task_id, workspace.workflow)
-        return _accepted(project, store, task_id, bool(summary))
+        return _accepted(project, store, task_id, notes)
 
     try:
         place = project_store.locate(ctx.root)
@@ -278,7 +294,7 @@ def accept(
 
 
 def _accepted(
-    project: project_store.Project, store: home_state.Store, task_id: str, summarised: bool
+    project: project_store.Project, store: home_state.Store, task_id: str, notes: Sequence[str]
 ) -> Tuple[Dict[str, Any], List[str]]:
     """What ``task accept`` adds to the output of ``accept``, as JSON and as text."""
     name = task_name(project.id, task_id)
@@ -293,8 +309,8 @@ def _accepted(
     lines += [project_cost.describe(cost, budget), *project_view.left_lines(left)]
     for line in (*project.warnings, *project_cost.warnings(name, cost, budget)):
         err("warning: %s" % plain(line))
-    if not summarised:
-        err("note: no summary was given (--summary-file): tasks that depend on %s will be told so" % name)
+    for line in notes:
+        err("note: %s" % line)
     return payload, lines
 
 
@@ -379,6 +395,8 @@ def reject(ctx: Context, name: Optional[str], note: Any) -> int:
             raise ProjectError("%s is %s already" % (task_name(project.id, task_id), state))
         runs = project_store.items(project.record, task_id, "runs")
         workflow = runs[-1].get("workflow") if runs else None
+        if runs:
+            project_store.note_commits(project.place, runs[-1])  # its worktree may be gone by the next start
         # The run it ends: one started within the same second is another (``project_store._open_run``).
         kind = project_store.REJECT
         project_store.add_decision(project, store, task_id, kind, str(note), workflow=workflow)

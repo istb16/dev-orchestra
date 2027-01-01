@@ -107,6 +107,10 @@ JUDGE_EVENT = "cast_judge"
 #: its budget and its live marker too.
 APPROVER_EVENT = "approver"
 
+#: Every run-log stage a run ends with, and so what a workflow's cost is read from: each cast seat's, the
+#: casting judge's and the approver's.
+RUN_EVENTS: Tuple[str, ...] = (*CAST_EVENTS.values(), JUDGE_EVENT, APPROVER_EVENT)
+
 #: The kind of a cast that names none: one task, from ``start`` to ``accept``.
 TASK = "task"
 

@@ -297,7 +297,8 @@ def _same_scalar(given: Any, allowed: Any) -> bool:
 def entry_matches(allowed: Mapping[str, Any], invocation: InvocationLike) -> bool:
     """Whether ``invocation`` is the ``allowed`` entry: the name equal; each key argument, a list
     one a subset of the entry's and a scalar one equal. ``invocation.args`` holds only key arguments,
-    so ``--note``, ``--detach`` and the like play no part."""
+    so ``--note``, ``--detach`` and the like play no part. Nor does the sweep a finding is named with
+    (``NAME:c01/F1``): a newer sweep changes how it is reached, as it does ``--since``."""
     if str(allowed.get("command") or "") != invocation.command:
         return False
     found = allowed.get("args")
@@ -310,7 +311,7 @@ def entry_matches(allowed: Mapping[str, Any], invocation: InvocationLike) -> boo
             bound = list(limit) if isinstance(limit, (list, tuple)) else ([] if _unset(limit) else [limit])
             if key not in wanted:
                 continue  # an entry that names no list allows any
-            if not set(map(str, items)) <= set(map(str, bound)):
+            if not {str(v).rpartition(":")[2] for v in items} <= {str(v).rpartition(":")[2] for v in bound}:
                 return False
         elif not _same_scalar(value, limit):
             return False

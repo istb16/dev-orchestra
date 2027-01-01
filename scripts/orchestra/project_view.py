@@ -40,10 +40,18 @@ def overview(project: project_store.Project, store: home_state.Store) -> Dict[st
     for task_id, cost in costs.items():
         budget = project_cost.budget_for(project, task_id)
         warnings += project_cost.warnings(task_name(project.id, task_id), cost, budget)
-    ran = [task_id for task_id in found if project_store.items(project.record, task_id, "runs")]
+    # A task taken out of the definition once it was rejected cost what it cost.
+    removed = [
+        task_id
+        for task_id in project.record["tasks"]
+        if task_id not in found and project_store.items(project.record, task_id, "runs")
+    ]
+    costs.update({task_id: project_cost.figures(project, task_id) for task_id in removed})
+    ran = [task_id for task_id in found if project_store.items(project.record, task_id, "runs")] + removed
     total = project_cost.total(costs, ran)
     if total is not None:
-        total["unmeasured"] = [task_name(project.id, task_id) for task_id in total["unmeasured"]]
+        total["unmeasured"] = [plain(task_name(project.id, task_id)) for task_id in total["unmeasured"]]
+        total["removed"] = [plain(task_name(project.id, task_id)) for task_id in removed]
     return {
         "project": project.id,
         "title": project.definition.title if project.definition else "",
@@ -136,7 +144,10 @@ def _total_line(cost: Optional[Dict[str, Any]]) -> str:
         return "cost: nothing measured yet"
     spent = project_cost.amount(cost["total_usd"], cost["floor"])
     missing = " (not measured: %s)" % ", ".join(cost["unmeasured"]) if cost["unmeasured"] else ""
-    return "cost: %s in all%s" % (spent, missing)
+    removed = (
+        " (with %s, no longer in the definition)" % ", ".join(cost["removed"]) if cost["removed"] else ""
+    )
+    return "cost: %s in all%s%s" % (spent, removed, missing)
 
 
 def _task_lines(task: Dict[str, Any]) -> List[str]:

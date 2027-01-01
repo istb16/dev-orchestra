@@ -16,13 +16,8 @@ from . import workspace as ws
 from .review_common import PERSPECTIVES
 from .tasks import Member
 
-#: The run-log stages a run ends with: each cast seat's, the casting judge's and the approver's. The
-#: reviewing ones hold a round.
-RUN_STAGES: Tuple[str, ...] = (
-    *pipeline.CAST_EVENTS.values(),
-    pipeline.JUDGE_EVENT,
-    pipeline.APPROVER_EVENT,
-)
+#: The run-log stages a run ends with. The reviewing ones hold a round.
+RUN_STAGES: Tuple[str, ...] = pipeline.RUN_EVENTS
 REVIEW_STAGES = (pipeline.CAST_EVENTS["design_review"], pipeline.CAST_EVENTS["review"])
 
 
