@@ -335,7 +335,7 @@ class ValidateTest(unittest.TestCase):
         """``validate`` of the defaults with ``blocks`` in place of theirs."""
         data = config_mod.default_config()
         data.update(blocks)
-        return config_mod.validate(data, known_providers=["claude", "codex", "agy"])
+        return config_mod.validate(data)
 
     def test_outside_path_rejected(self):
         paths = [
@@ -381,9 +381,7 @@ class ValidateTest(unittest.TestCase):
         def extras(seat):
             # Extras are checked per file, from the layer that holds them.
             layer = {"reviewers_extra": [seat]}
-            return config_mod.validate(
-                config_mod.default_config(), known_providers=["claude", "codex", "agy"], project_layer=layer
-            )
+            return config_mod.validate(config_mod.default_config(), project_layer=layer)
 
         def design_panel(seat):
             return self.problems(design(seat))

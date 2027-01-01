@@ -1004,7 +1004,6 @@ class TestTheEdges(MetricsCase):
         for value in ("a.b-1", "463", "A", "-x", "", "a b"):
             with self.subTest(value=value):
                 valid = config_common.is_valid_id(value)
-                self.assertEqual(config_common.is_valid_reviewer_id(value), valid)
                 if valid:
                     self.assertEqual(workflow_mod.parse_task(value), value)
                 else:

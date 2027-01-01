@@ -89,11 +89,6 @@ def is_valid_id(value: Any) -> TypeGuard[str]:
     return isinstance(value, str) and bool(_ID_RE.match(value))
 
 
-def is_valid_reviewer_id(value: Any) -> TypeGuard[str]:
-    """The same rule ``validate`` applies, exposed for input-time checking."""
-    return is_valid_id(value)
-
-
 def whole_seconds(value: Any) -> bool:
     """A deadline in whole seconds: a positive int, not a bool, that a wait can hold."""
     return isinstance(value, int) and is_seconds(value)

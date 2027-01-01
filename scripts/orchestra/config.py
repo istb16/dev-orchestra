@@ -49,7 +49,6 @@ from .config_common import (  # noqa: F401 - re-exported
     gate_level_of,
     implementation_settings_of,
     is_usd,
-    is_valid_reviewer_id,
     issue_usd_of,
     join_workspace_dir,
     language_settings_of,
