@@ -152,7 +152,10 @@ class TestCodeFinalPass(unittest.TestCase):
 
     def test_each_state(self):
         rows = (
-            ({"wanted": []}, None),
+            ({"wanted": [], "accepted": False}, None),
+            # Accepted findings that block nothing: no round is left to see their fix either.
+            ({"wanted": []}, "pending"),
+            ({"wanted": [], "budget_left": True}, None),
             ({"budget_left": True}, None),
             ({"fixed_since": True}, "retest"),
             ({"fixed_since": True, "retested_since": True}, "done"),

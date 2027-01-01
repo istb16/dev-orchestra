@@ -10,7 +10,9 @@ cannot disagree.
 
 The functions are copied from 1.6.0's ``round_progress`` with their bodies
 byte-identical, but for ``capped_revision_from`` and
-``fixed_since_last_round``, which 2.0 adds beside them, and the
+``fixed_since_last_round``, which 2.0 adds beside them, what
+``_code_final_pass`` owes the accepted findings below the blocking
+severities, and the
 ``rewriting`` argument of ``design_final_pass_from``, which only ``design
 approve`` passes. The design half came with T2 PR 1; the code
 half -- ``code_loop_decision``, ``recheck_next``,
@@ -272,9 +274,11 @@ def _code_final_pass(
     Only accepted findings are fixed, so with none accepted the spent budget
     stops as it always did (``unaccepted``). A review that finished on a
     clean whole-change round owes the same fix and re-test to the accepted
-    findings it left -- Lows -- and nothing when it left none.
+    findings it left -- Lows -- and nothing when it left none. So does the
+    last round that left accepted findings and no blocking one: no review
+    could follow their fix, and ``accept`` would refuse the unreviewed tree.
     """
-    owed = accepted if finish else bool(wanted) and not budget_left
+    owed = accepted if finish else (bool(wanted) or accepted) and not budget_left
     if not owed:
         state = None
     elif fixed_since:
