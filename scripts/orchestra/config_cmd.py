@@ -33,9 +33,6 @@ EXIT_REFUSED = stage_gate.EXIT_REFUSED
 
 _MISSING = object()
 
-#: The path lists a project file can only add to (``LoadedConfig.casting_patterns``).
-_PATTERNS = ("high_risk_paths", "security_paths", "architecture_paths")
-
 #: How deep a value may nest: far past any setting, far short of what copying it can take.
 _MAX_DEPTH = 20
 
@@ -125,7 +122,7 @@ def _worked_out(loaded: config_mod.LoadedConfig) -> Dict[str, Setting]:
     def lists(layer: Dict[str, Any], *names: str) -> bool:
         return any(isinstance(config_mod.get_path(layer, "optimization." + name), list) for name in names)
 
-    for name in _PATTERNS:
+    for name in config_mod.CASTING_PATHS:
         extra = "extra_" + name
         base = "global" if lists(loaded.global_layer, name) else "default"
         found.append(Setting("optimization." + name, patterns[name], base))

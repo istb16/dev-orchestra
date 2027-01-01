@@ -127,6 +127,9 @@ if TYPE_CHECKING:
 
 _MISSING = object()
 
+#: The path lists of ``optimization`` a project file can only add to (``casting_patterns``).
+CASTING_PATHS = ("high_risk_paths", "security_paths", "architecture_paths")
+
 
 # --------------------------------------------------------------------------- io
 
@@ -652,8 +655,7 @@ class LoadedConfig:
 
     def has_design_panel(self) -> bool:
         """Whether a file or the fit set a design panel, so ``review.design.reviewers`` is composed."""
-        design = (self.data.get("review") or {}).get("design")
-        return isinstance(design, dict) and design.get("reviewers") is not None
+        return get_path(self.data, DESIGN_PANEL.reviewers) is not None
 
     def design_reviewers(self) -> List[Dict[str, Any]]:
         """The panel a design round runs.
@@ -662,7 +664,7 @@ class LoadedConfig:
         a design panel; otherwise a copy of the code panel.
         """
         if self.has_design_panel():
-            panel = self.data["review"]["design"]["reviewers"]
+            panel = get_path(self.data, DESIGN_PANEL.reviewers)
             return list(panel) if isinstance(panel, list) else []
         return copy.deepcopy(self.reviewers())
 
@@ -687,8 +689,7 @@ class LoadedConfig:
         letter at a time, and ``[crit]`` would match no finding at all.
         """
         fallback = tuple(default_config()["review"]["re_review_severities"])
-        review = self.data.get("review")
-        value = review.get("re_review_severities") if isinstance(review, dict) else None
+        value = get_path(self.data, "review.re_review_severities")
         if not isinstance(value, list) or not value:
             return fallback
         names = tuple(item.strip().lower() if isinstance(item, str) else item for item in value)
@@ -696,34 +697,35 @@ class LoadedConfig:
             return fallback
         return names
 
-    def _review_flag(self, key: str) -> bool:
-        """``review.<key>``, or its default for anything but a boolean.
+    def whole_change_recheck(self) -> bool:
+        """``review.whole_change_recheck``, or its default for anything but a boolean.
 
         Commands load unvalidated, as for ``blocking_severities``: a string
         ``"false"`` would otherwise read as true.
         """
-        review = self.data.get("review")
-        value = review.get(key) if isinstance(review, dict) else None
-        if not isinstance(value, bool):
-            return bool(default_config()["review"][key])
-        return value
+        value = get_path(self.data, "review.whole_change_recheck")
+        return value if isinstance(value, bool) else default_config()["review"]["whole_change_recheck"]
 
-    def whole_change_recheck(self) -> bool:
-        """``review.whole_change_recheck``."""
-        return self._review_flag("whole_change_recheck")
+    def _block(self, dotted: str, drop_null: bool = True) -> Dict[str, Any]:
+        """The block at ``dotted``, with anything absent filled in from the defaults.
+
+        ``drop_null`` reads a null as "use the default" too, as it does on
+        ``review.max_findings``.
+        """
+        settings = get_path(default_config(), dotted)
+        configured = get_path(self.data, dotted)
+        if isinstance(configured, dict):
+            settings.update({k: v for k, v in configured.items() if v is not None or not drop_null})
+        return settings
 
     def design_review_settings(self) -> Dict[str, Any]:
-        """The ``review.design`` block, with anything absent filled in.
+        """The ``review.design`` block; a null in it stays one.
 
         Its own accessor rather than a lookup inside ``review_settings``: that
         one updates shallowly, so a file naming only ``enabled`` would drop
         ``max_iterations`` and refuse the first round.
         """
-        settings = default_config()["review"]["design"]
-        configured = (self.data.get("review") or {}).get("design")
-        if isinstance(configured, dict):
-            settings.update(configured)
-        return settings
+        return self._block("review.design", drop_null=False)
 
     def design_skip(self) -> Optional[Dict[str, Optional[str]]]:
         """The ``key``, ``from`` and ``file`` of a ``review.design.enabled: false``; None when it is on.
@@ -744,12 +746,8 @@ class LoadedConfig:
         return {"key": key, "from": "preset %s" % self.preset, "file": None}
 
     def code_review_settings(self) -> Dict[str, Any]:
-        """The ``review.code`` block, with anything absent filled in, as ``design_review_settings``."""
-        settings = default_config()["review"]["code"]
-        configured = (self.data.get("review") or {}).get("code")
-        if isinstance(configured, dict):
-            settings.update(configured)
-        return settings
+        """The ``review.code`` block; a null in it stays one."""
+        return self._block("review.code", drop_null=False)
 
     def code_max_iterations(self) -> int:
         """``review.code.max_iterations``: how many code review rounds the budget allows."""
@@ -760,42 +758,16 @@ class LoadedConfig:
         return int(self.design_review_settings()["max_iterations"])
 
     def design_settings(self) -> Dict[str, Any]:
-        """The top-level ``design`` block, with anything absent filled in."""
-        settings = default_config()["design"]
-        configured = self.data.get("design")
-        if isinstance(configured, dict):
-            # An explicit ``null`` means "use the default", as it does in
-            # ``context_settings``.
-            settings.update({key: value for key, value in configured.items() if value is not None})
-        return settings
+        """The top-level ``design`` block."""
+        return self._block("design")
 
     def context_settings(self) -> Dict[str, Any]:
-        """The ``review.context`` block, with anything absent filled in.
-
-        Its own accessor for the reason ``design_review_settings`` has one:
-        ``review_settings`` updates shallowly, so a file naming one key of
-        this block would drop the rest of it.
-        """
-        settings = default_config()["review"]["context"]
-        configured = (self.data.get("review") or {}).get("context")
-        if isinstance(configured, dict):
-            # An explicit ``null`` means "use the default", which is what it
-            # already means on ``review.max_findings`` next door, and the one
-            # thing it must not mean is "no limit": the zero
-            # ``over_context`` reads that way is for a configuration written
-            # before the setting existed, and a file that names the key is not
-            # that. Dropped here rather than rejected in ``validate`` so both
-            # keys accept the same file.
-            settings.update({key: value for key, value in configured.items() if value is not None})
-        return settings
+        """The ``review.context`` block: a null limit is the default one, never "no limit"."""
+        return self._block("review.context")
 
     def scope_settings(self) -> Dict[str, Any]:
-        """The ``review.scope`` block, with anything absent or null filled in, as ``context_settings``."""
-        settings = default_config()["review"]["scope"]
-        configured = (self.data.get("review") or {}).get("scope")
-        if isinstance(configured, dict):
-            settings.update({key: value for key, value in configured.items() if value is not None})
-        return settings
+        """The ``review.scope`` block."""
+        return self._block("review.scope")
 
     def trusted_review_exclude(self) -> List[str]:
         """``review.exclude`` as the global config has it, or its default: never the project's.
@@ -806,8 +778,7 @@ class LoadedConfig:
         hide it; ``review_settings`` has the value a task's own diff is taken
         with.
         """
-        section = self.global_layer.get("review")
-        found = section.get("exclude") if isinstance(section, dict) else None
+        found = get_path(self.global_layer, "review.exclude")
         if not isinstance(found, list):
             found = default_config()["review"]["exclude"]
         return [str(pattern) for pattern in found]
@@ -823,12 +794,11 @@ class LoadedConfig:
         """
 
         def listed(layer: Dict[str, Any], key: str) -> Optional[List[Any]]:
-            block = layer.get("optimization")
-            found = block.get(key) if isinstance(block, dict) else None
+            found = get_path(layer, "optimization." + key)
             return list(found) if isinstance(found, list) else None
 
         settings: Dict[str, Any] = {}
-        for key in ("high_risk_paths", "security_paths", "architecture_paths"):
+        for key in CASTING_PATHS:
             extra = "extra_" + key
             chosen = listed(self.global_layer, key)
             settings[key] = default_config()["optimization"][key] if chosen is None else chosen
@@ -845,9 +815,8 @@ class LoadedConfig:
 
     def issue_budget(self) -> Tuple[float, str]:
         """``(budget.issue_usd, "global" | "default")``: what one issue may cost, never the project's."""
-        block = self.global_layer.get("budget")
-        value = block.get("issue_usd") if isinstance(block, dict) else None
-        return issue_usd_of(self.global_layer), "global" if is_usd(value) else "default"
+        written = is_usd(get_path(self.global_layer, "budget.issue_usd"))
+        return issue_usd_of(self.global_layer), "global" if written else "default"
 
     def gate_level(self) -> str:
         """``gates.level`` (``A``, ``B`` or ``C``), never the project's."""
