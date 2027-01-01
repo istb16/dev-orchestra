@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import os
 import unittest
-from typing import Any, Dict, FrozenSet, List, Tuple
+from typing import Any, Dict, FrozenSet, List, Set, Tuple
 from unittest import mock
 
-from helpers import IsolatedCase, run_cli
+from helpers import IsolatedCase, read_file, run_cli
 from test_approver import DelegateCase
 from test_commands import QUESTION
 from test_recheck import CONFIG, PLAN, plan_of
@@ -52,6 +53,20 @@ NEVER: Dict[str, Tuple[str, ...]] = {
         "delegation.py",
         "approver.py",
         "push_guard.py",
+        "git_pointers.py",
+        "review_base.py",
+        "stage_context.py",
+        "stage_worker.py",
+        "stages_review.py",
+        "acceptance.py",
+        "records.py",
+        "fix_check.py",
+        "fix_states.py",
+        "round_state.py",
+        "review_tests.py",
+        "cast.py",
+        "casting.py",
+        "peers.py",
         "providers/codex.py",
     ),
     "logins, permissions, payments": ("login.py", "rbac.py", "user_role.py", "payment_form.py"),
@@ -93,6 +108,12 @@ NEVER: Dict[str, Tuple[str, ...]] = {
     ),
 }
 
+#: The modules the gate imports that hold none of its checks or records.
+PLAIN = frozenset(
+    "atomic_file console handoffs host interventions jobs ledger miniyaml next_steps pipeline questions "
+    "review_common review_consolidation review_snapshot units workflow workspace".split()
+)
+
 KNOWN = ["src/app.py", "src/upload.py", "README.md", "docs/guide.md"]
 
 
@@ -127,6 +148,17 @@ class TestMatch(DelegationCase):
                 for asked in (path, "some/where/" + path, path.upper(), path.replace("/", "\\")):
                     with self.subTest(cls=name, path=asked):
                         self.assertEqual(self.matched([asked], loaded), [asked.replace("\\", "/")])
+
+    def test_every_module_the_gate_imports_is_listed_or_plain(self) -> None:
+        folder = os.path.dirname(delegation.__file__)
+        imported: Set[str] = set()
+        for name in ("stage_gate", "stage_context", "records"):
+            for node in ast.walk(ast.parse(read_file(os.path.join(folder, name + ".py")))):
+                if isinstance(node, ast.ImportFrom) and node.level == 1:
+                    imported.update([node.module] if node.module else [alias.name for alias in node.names])
+        paths = sorted(name + ".py" for name in imported - PLAIN)
+        self.assertIn("home_state.py", paths)
+        self.assertEqual(self.matched(paths), paths)
 
     def test_each_match_says_why_and_once(self) -> None:
         loaded = self.loaded()
