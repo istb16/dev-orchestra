@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from . import scorecard as opt_report
+from . import scorecard
 from . import workspace as ws
 
 _OPT_LABEL_WIDTH = 22
@@ -20,8 +20,6 @@ def _usd(value: Optional[float]) -> str:
     # read as a price, and a fraction of a cent on it is noise to the reader.
     return "-" if value is None else "$%.2f" % value
 
-
-_SCORECARD_OUTCOMES = ("reported", "accepted", "rejected", "duplicate", "open")
 
 #: Under a stage whose recorded rounds were not all readable. The rounds that
 #: were lost are not a random few: they are the early rounds, before the fixes,
@@ -73,16 +71,14 @@ _SCORECARD_TOTAL = (
 
 
 def _scorecard_counts(group: Dict[str, Any], alone: bool) -> str:
-    counts = tuple(int(group.get(field) or 0) for field in _SCORECARD_OUTCOMES)
+    counts = tuple(int(group.get(field) or 0) for field in scorecard.SCORE_FINDINGS)
     row = "%d reported: %d accepted, %d rejected, %d duplicate, %d open" % counts
     if alone:
         accepted = int(group.get("alone_accepted") or 0)
         note = "%d accepted" % accepted
         split = group.get("alone_accepted_by_severity") or {}
         # Only the buckets that hold something: an all-zero split adds nothing.
-        parts = [
-            "%d %s" % (int(split[name]), name) for name in opt_report.SEVERITY_BUCKETS if split.get(name)
-        ]
+        parts = ["%d %s" % (int(split[name]), name) for name in scorecard.SEVERITY_BUCKETS if split.get(name)]
         if accepted and parts:
             note += ": " + ", ".join(parts)
         row += "; %d found alone (%s)" % (int(group.get("alone") or 0), note)
@@ -118,7 +114,7 @@ def _scorecard_spend(group: Dict[str, Any], panel: bool, per_run: bool = False) 
 def _scorecard_per_accepted(group: Dict[str, Any]) -> str:
     per = group.get("billed_per_accepted")
     if per is None:
-        return "per accepted withheld under %d accepted" % opt_report.SCORECARD_MIN_DECIDED
+        return "per accepted withheld under %d accepted" % scorecard.SCORECARD_MIN_DECIDED
     cost = group.get("cost_per_accepted")
     if cost is None:
         # Said, not left out: a reviewer that prices nothing did not find its
@@ -131,7 +127,7 @@ def _scorecard_rates(group: Dict[str, Any]) -> str:
     rate = group.get("rejection_rate")
     if rate is None:
         # Accepted is a part of decided, so under this threshold both are.
-        return "rates withheld under %d decided" % opt_report.SCORECARD_MIN_DECIDED
+        return "rates withheld under %d decided" % scorecard.SCORECARD_MIN_DECIDED
     return "%.0f%% rejected, %s" % (rate * 100, _scorecard_per_accepted(group))
 
 
@@ -174,7 +170,7 @@ def _scorecard_model_rows(models: Dict[str, Any]) -> List[str]:
     return lines
 
 
-def _scorecard_rows(scorecard: Dict[str, Any]) -> List[str]:
+def rows(figures: Dict[str, Any]) -> List[str]:
     """The scorecard: one block per stage, then both together.
 
     A stage with no report to read is left out rather than printed as zeroes,
@@ -182,7 +178,7 @@ def _scorecard_rows(scorecard: Dict[str, Any]) -> List[str]:
     """
     lines: List[str] = []
     for stage, label, subject in (("code", "code review", "code"), ("design", "design review", "plan")):
-        block = scorecard.get(stage) or {}
+        block = figures.get(stage) or {}
         read = int(block.get("rounds_read") or 0)
         if not read:
             continue
@@ -207,12 +203,12 @@ def _scorecard_rows(scorecard: Dict[str, Any]) -> List[str]:
         if recorded - read - unreviewed > 0:
             lines.extend((_SCORECARD_BIAS % subject).splitlines())
         lines.extend(_SCORECARD_FLOORS.splitlines())
-        lines.extend((_SCORECARD_ALONE % opt_report.SCORECARD_MIN_DECIDED).splitlines())
+        lines.extend((_SCORECARD_ALONE % scorecard.SCORECARD_MIN_DECIDED).splitlines())
         if model_rows:
             lines.extend(_SCORECARD_MODELS.splitlines())
     if not lines:
         return lines
-    total = scorecard.get("total") or {}
+    total = figures.get("total") or {}
     priced = int(total.get("priced_runs") or 0)
     cost = "no cost reported"
     if priced:
@@ -228,7 +224,3 @@ def _scorecard_rows(scorecard: Dict[str, Any]) -> List[str]:
     lines.append("  %s; %s" % (cost, _scorecard_per_accepted(total)))
     lines.extend(_SCORECARD_TOTAL.splitlines())
     return lines
-
-
-#: The name other modules call (``metrics``); the body above is the copied one.
-rows = _scorecard_rows

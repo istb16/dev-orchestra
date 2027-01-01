@@ -369,7 +369,7 @@ class TestScorecardModels(unittest.TestCase):
         return scorecard(events, rounds)["code"]
 
     def rows(self, card):
-        return scorecard_render._scorecard_rows({"code": card})
+        return scorecard_render.rows({"code": card})
 
     def test_the_models_add_up_to_the_reviewer(self):
         group = self.two_models()["reviewers"]["a"]
@@ -637,7 +637,7 @@ class ScorecardSeverityAndModels(unittest.TestCase):
         self.assertEqual((first["reported"], first["accepted"], first["rejected"]), (1, 1, 0))
         self.assertEqual((second["reported"], second["accepted"], second["rejected"]), (2, 1, 1))
         self.assertEqual(second["alone_accepted_by_severity"], severities(high=1))
-        for field in opt_report._SCORE_SPEND + opt_report._SCORE_FINDINGS + ("alone", "alone_accepted"):
+        for field in opt_report._SCORE_SPEND + opt_report.SCORE_FINDINGS + ("alone", "alone_accepted"):
             self.assertAlmostEqual(first[field] + second[field], seat[field], msg=field)
         for entry in per_model.values():
             self.assertNotIn("per_model", entry)

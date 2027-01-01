@@ -7,11 +7,11 @@ result.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Sequence, Tuple, cast
+from typing import Any, Dict, List, Sequence, Tuple
 
 from .review_common import SEVERITIES
 from .review_consolidation import round_key
-from .workspace import is_int
+from .workspace import is_int, is_number
 
 
 def _int(value: Any) -> int:
@@ -34,7 +34,7 @@ _REVIEWED = ("ok", "partial")
 _EXPLICIT_TRIAGE = ("accepted", "rejected", "duplicate", "needs-investigation")
 
 _SCORE_SPEND = ("runs", "failed_runs", "measured_runs", "priced_runs", "billed_tokens", "cost_usd")
-_SCORE_FINDINGS = ("reported", "accepted", "rejected", "duplicate", "open")
+SCORE_FINDINGS = ("reported", "accepted", "rejected", "duplicate", "open")
 _SCORE_ROUNDS = ("rounds_recorded", "rounds_read", "rounds_unreviewed")
 #: The buckets a found-alone, accepted count is split by, in the order they print.
 SEVERITY_BUCKETS = (*SEVERITIES, "other")
@@ -100,7 +100,7 @@ def reviewer_scorecard(inputs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         stage["reviewers"] = {name: _finish_score(group) for name, group in stage["reviewers"].items()}
         stage["panel"] = _finish_score(stage["panel"])
     total = _score_group()
-    for field in _SCORE_SPEND + _SCORE_FINDINGS:
+    for field in _SCORE_SPEND + SCORE_FINDINGS:
         total[field] = stages["code"]["panel"][field] + stages["design"]["panel"][field]
     total = _finish_score(total)
     for field in _SCORE_ROUNDS:
@@ -253,7 +253,7 @@ def _alone_pairs(finding: Dict[str, Any], by_id: Dict[str, Dict[str, Any]], ours
 
 
 def _score_group() -> Dict[str, Any]:
-    group: Dict[str, Any] = dict.fromkeys(_SCORE_SPEND + _SCORE_FINDINGS, 0)
+    group: Dict[str, Any] = dict.fromkeys(_SCORE_SPEND + SCORE_FINDINGS, 0)
     group["cost_usd"] = 0.0
     return group
 
@@ -318,7 +318,6 @@ def _add_spend(stage: Dict[str, Any], event: Dict[str, Any]) -> None:
         usage = raw_usage if isinstance(raw_usage, dict) else {}
         billed = _int(usage.get("billed_tokens"))
         cost = usage.get("cost_usd")
-        priced = isinstance(cost, (int, float)) and not isinstance(cost, bool)
         reviewer = _score_reviewer(stage, str(run.get("id") or "?"))
         for group in (reviewer, _score_model(reviewer, _model_of(run)), stage["panel"]):
             group["runs"] += 1
@@ -327,9 +326,9 @@ def _add_spend(stage: Dict[str, Any], event: Dict[str, Any]) -> None:
             if usage.get("measured") is True or billed > 0:
                 group["measured_runs"] += 1
             group["billed_tokens"] += billed
-            if priced:
+            if is_number(cost):
                 group["priced_runs"] += 1
-                group["cost_usd"] += float(cast(float, cost))
+                group["cost_usd"] += float(cost)
 
 
 def _final_triage(record: Dict[str, Any]) -> str:
@@ -367,7 +366,7 @@ def _finish_score(group: Dict[str, Any]) -> Dict[str, Any]:
     ``cost_per_accepted`` is None as well where no run was priced: a panel of
     reviewers that report no price has not found findings for free.
     """
-    finished: Dict[str, Any] = {field: group[field] for field in _SCORE_SPEND + _SCORE_FINDINGS}
+    finished: Dict[str, Any] = {field: group[field] for field in _SCORE_SPEND + SCORE_FINDINGS}
     finished["cost_usd"] = round(float(group["cost_usd"]), 4)
     measured = group["measured_runs"]
     priced = group["priced_runs"]
