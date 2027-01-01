@@ -979,22 +979,23 @@ def record_scope_stop(
 
     The 2.0 home's ``stop.json`` first (a run can write ``state.json``, not
     the home), then the records' ``scope-stop`` (``interventions
-    .record_scope_stop``, de-duplicated by the stop's ``at``; ``stage`` is
+    .record_scope_stop``, once for each stop; ``stage`` is
     its stage), then ``state["scope_stop"]`` -- left as it is when the run
     made ``state.json`` unreadable, which the home's record outlasts -- then,
     for a batch, its stop flag under its lock and a signal to each of its
     other jobs (``jobs.cancel``: no worktree is removed, nothing is merged).
     """
     entry = home_state.record_stop(store, kind, workspace.workflow, detail)
+    at = home_state.recorded_at(entry, workspace.workflow, kind, detail)
     # The records' ``scope-stop``, next to the home's record (and to the
     # segment rotation of a broken chain, which the check just made); one per
-    # stop, whichever process of a batch records it first (by its ``at``).
+    # stop, whichever process of a batch records it first.
     try:
-        interventions.record_scope_stop(workspace, kind, detail, entry.get("at"), stage)
+        interventions.record_scope_stop(workspace, kind, detail, at, stage)
     except records.RecordsError as exc:
         with contextlib.suppress(Exception):
             sys.stderr.write("dev-orchestra: the scope-stop record was not written: %s\n" % exc)
-    recorded = {"kind": kind, "detail": detail, "at": entry.get("at"), "pid": os.getpid()}
+    recorded = {"kind": kind, "detail": detail, "at": at, "pid": os.getpid()}
     with contextlib.suppress(OSError), ws.file_lock(workspace.state_path):
         data = ws.read_json(workspace.state_path, None)
         if isinstance(data, dict) or not os.path.lexists(workspace.state_path):

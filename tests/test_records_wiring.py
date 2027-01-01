@@ -620,6 +620,17 @@ class TestTheDesignHalf(StageWorkerCase):
         self.assertEqual((self.state_bytes(), record_bytes(self.workspace())), before)
         self.assertIsNotNone(home_state.read_stop(store))
 
+    def test_a_second_different_stop_is_recorded_too(self):
+        store = home_state.open_store(self.project)
+        with journaled(), mock.patch.object(ws, "utcnow", return_value="2027-01-01T00:00:00Z"):
+            stage_runner.record_scope_stop(self.workspace(), store, "ref", ["x"])
+            stage_runner.record_scope_stop(self.workspace(), store, "protected", ["y"])
+        with journaled():
+            stage_runner.record_scope_stop(self.workspace(), store, "workflow", ["z"])
+            for kind, detail in (("ref", ["x"]), ("protected", ["y"]), ("workflow", ["z"])):
+                stage_runner.record_scope_stop(self.workspace(), store, kind, detail)
+        self.assertEqual(self.kinds(), [interventions.SCOPE_STOP] * 3)
+
     def test_n6b_a_worker_refused_in_checked_writes_next_json_at_that_exit(self):
         job = self.detach("questions", "ask")
         ws.write_text(str(job["prompt_file"]), '{"stage": "design", "args": {}}')
