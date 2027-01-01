@@ -158,9 +158,9 @@ def replace_with_retry(temporary: str, target: str, attempts: int = 25, fallback
     # Out of retries. Writing in place gives up atomicity, but losing the write
     # would be worse, and readers already retry on a parse error.
     try:
-        with open(temporary, "r", encoding="utf-8") as source:
+        with open(temporary, "rb") as source:
             content = source.read()
-        with open(target, "w", encoding="utf-8", newline="\n") as stream:
+        with open(target, "wb") as stream:
             stream.write(content)
         os.unlink(temporary)
         return

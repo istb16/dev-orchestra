@@ -269,11 +269,11 @@ class TestReplaceWithRetry(AtomicFileCase):
         self.write_bytes(b"old")
         temporary = os.path.join(self.directory, "temporary")
         with open(temporary, "wb") as handle:
-            handle.write(b"new")
+            handle.write(b"new\r\nline\n")
         calls = self.recording_replace()
         atomic_file.replace_with_retry(temporary, self.path, attempts=0)
         self.assertEqual(calls, [])
-        self.assertEqual(self.read_bytes(), b"new")
+        self.assertEqual(self.read_bytes(), b"new\r\nline\n")
         self.assertEqual(self.others(), [])
 
     def test_no_attempts_and_a_failed_write_in_place_return_quietly(self):

@@ -331,6 +331,19 @@ class TestProviderClassification(unittest.TestCase):
                 self.assertEqual(provider.classify_failure(failed(stderr, timed_out=True)), "quota")
                 self.assertEqual(provider.classify_failure(failed(stderr, stalled=True)), "quota")
 
+    def test_codex_transcript_on_stderr_is_no_limit(self):
+        """Without ``--json`` stderr holds the prompt, the model's text and its commands' output."""
+        transcript = (
+            "OpenAI Codex v0.140.0\n--------\nmodel: gpt-x\n--------\nuser\nwhy a rate limit?\n"
+            "codex\nThe client raises 401 Unauthorized after too many requests.\n"
+        )
+        provider = get_provider("codex")
+        self.assertEqual(provider.classify_failure(failed(transcript, timed_out=True)), "timeout")
+        self.assertEqual(provider.classify_failure(failed(transcript)), "crash")
+        for line in ("ERROR: You've hit your usage limit.", "2026-12-01T00:00:00Z ERROR codex: usage limit"):
+            with self.subTest(line=line):
+                self.assertEqual(provider.classify_failure(failed(transcript + line + "\n")), "quota")
+
     def test_the_models_own_text_is_no_limit(self):
         """A timeout or crash whose reply mentions 429, quota or a rate limit stays what it was."""
         text = (

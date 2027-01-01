@@ -106,9 +106,13 @@ SESSION_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a
 
 
 def json_lines(text: str) -> List[Dict[str, Any]]:
-    """Every JSON object on its own line, skipping anything unparseable."""
+    """Every JSON object on its own line, skipping anything unparseable.
+
+    Split at ``\\n`` alone: ``splitlines`` also breaks at U+2028 and its like,
+    which a JSON string may hold as they are.
+    """
     events: List[Dict[str, Any]] = []
-    for line in (text or "").splitlines():
+    for line in (text or "").split("\n"):
         line = line.strip()
         if not line.startswith("{"):
             continue

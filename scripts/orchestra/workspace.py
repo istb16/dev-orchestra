@@ -1035,12 +1035,13 @@ def read_json(path: str, default: Any = None) -> Any:
 def read_jsonl(path: str) -> List[Dict[str, Any]]:
     """The JSON objects of a ``.jsonl`` record file.
 
-    An unreadable file, or a line that is no object, is left out.
+    An unreadable file, or a line that is no object, is left out. A line ends
+    at ``\\n`` alone: a JSON string may hold U+2028 and the like as they are.
     """
     found: List[Dict[str, Any]] = []
     try:
         with open(path, encoding="utf-8") as handle:
-            lines = handle.read().splitlines()
+            lines = handle.read().split("\n")
     except (OSError, UnicodeDecodeError):
         return found
     for line in lines:

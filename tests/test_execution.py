@@ -1193,7 +1193,7 @@ class TestStopOnSigterm(IsolatedCase):
 
     def assert_left_clean(self) -> None:
         self.assertEqual(execution_tree._stop.active, [])
-        self.assertIs(execution_tree._stop.spawning, False)
+        self.assertEqual(execution_tree._stop.spawning, [])
 
     def test_sigterm_ends_the_active_cli_then_exits(self):
         execution_tree._stop.active.append(self.running_cli())
@@ -1235,7 +1235,47 @@ class TestStopOnSigterm(IsolatedCase):
         # The real os._exit never returns, so the CLI is still registered here
         # only because the fake one raised; the flag is what must be reset.
         self.assertEqual(execution_tree._stop.active, [fake])
-        self.assertIs(execution_tree._stop.spawning, False)
+        self.assertEqual(execution_tree._stop.spawning, [])
+
+    def test_a_stop_waits_for_the_last_cli_being_started(self):
+        """Another thread of the round may be between its Popen and its registration."""
+        execution_tree._stop.spawning.append(object())
+        execution_tree._stop.requested = True
+        execution_tree._honour_stop()
+        self.assertEqual(self.ended, [])
+        execution_tree._stop.spawning.clear()
+        with self.assertRaises(_Exited):
+            execution_tree._honour_stop()
+
+    def test_the_clis_of_a_round_share_the_grace(self):
+        for pid in (4242, 4243):
+            execution_tree._stop.active.append(mock.Mock(pid=pid, returncode=None))
+        sent: List[int] = []
+        with (
+            mock.patch.object(execution_tree.os, "killpg", lambda pid, _sig: sent.append(pid), create=True),
+            self.assertRaises(_Exited),
+        ):
+            execution_tree._on_sigterm(signal.SIGTERM, None)
+        self.assertEqual(sent, [4242, 4243])
+        half = execution_tree._STOP_GRACE_SECONDS / 2
+        self.assertEqual(self.ended, [(4242, half), (4243, half)])
+
+    def test_ctrl_c_ends_the_cli(self):
+        fake = self.running_cli()
+        fake.stdout, fake.stderr = io.BytesIO(), io.BytesIO()
+        with (
+            mock.patch.object(execution, "_spawn", side_effect=lambda *_a: self.register(fake)),
+            mock.patch.object(execution, "_watch", side_effect=KeyboardInterrupt),
+            mock.patch.object(execution_tree, "terminate_tree") as ended,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            execution.execute([sys.executable], cwd=self.project, timeout=5)
+        ended.assert_called_once_with(fake, execution_tree._STOP_GRACE_SECONDS)
+        self.assert_left_clean()
+
+    def register(self, proc):
+        execution_tree._stop.active.append(proc)
+        return proc
 
     def test_sigterm_during_a_failed_spawn_is_honoured(self):
         def popen(*args, **kwargs):
@@ -1266,11 +1306,11 @@ class TestStopOnSigterm(IsolatedCase):
 
         class Recording(list):
             def append(self, item):
-                seen.append(("append", execution_tree._stop.spawning))
+                seen.append(("append", bool(execution_tree._stop.spawning)))
                 super().append(item)
 
         def honour():
-            seen.append(("honour", execution_tree._stop.spawning))
+            seen.append(("honour", bool(execution_tree._stop.spawning)))
             raise _Exited(0)
 
         with (

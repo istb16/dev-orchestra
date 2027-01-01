@@ -230,6 +230,11 @@ def execute(
             lingering=lingering,
             left_behind=left_behind,
         )
+    except BaseException:
+        # Ctrl-C does not reach the CLI, which runs in a group of its own: left alone it would
+        # go on writing after the command has ended.
+        execution_tree.terminate_tree(proc, execution_tree._STOP_GRACE_SECONDS)
+        raise
     finally:
         execution_tree._stop.active.remove(proc)
 
@@ -243,7 +248,8 @@ def _spawn(command: Sequence[str], cwd: str, env: Optional[Dict[str, str]]) -> s
         raise OSError("interrupted: no further CLI is started")
     # A SIGTERM that arrives before the CLI is registered is deferred to
     # _honour_stop() below, so it cannot miss the CLI being started.
-    execution_tree._stop.spawning = True
+    starting: Optional[object] = object()
+    execution_tree._stop.spawning.append(starting)
     try:
         proc = subprocess.Popen(
             execution_launch.launchable(command),
@@ -256,11 +262,13 @@ def _spawn(command: Sequence[str], cwd: str, env: Optional[Dict[str, str]]) -> s
         )
         execution_tree._stop.active.append(proc)
     except OSError:
-        execution_tree._stop.spawning = False
+        execution_tree._stop.spawning.remove(starting)
+        starting = None
         execution_tree._honour_stop()
         raise
     finally:
-        execution_tree._stop.spawning = False
+        if starting is not None:
+            execution_tree._stop.spawning.remove(starting)
     execution_tree._honour_stop()
     if execution_tree.interrupted():
         # Interrupted while it was starting: the handler may have looked before it was registered.

@@ -39,7 +39,7 @@ from orchestra.providers.agy import AgyProvider
 from orchestra.providers.claude import ClaudeProvider, _parse_model_aliases
 from orchestra.providers.codex import CodexProvider
 from orchestra.providers.mock import MockProvider
-from orchestra.workspace import redact
+from orchestra.workspace import read_jsonl, redact
 
 #: Every adapter module that could decode a run's stdout.
 DECODERS = (base, agy_module, claude_module, codex_module)
@@ -1186,6 +1186,29 @@ class TestCodexAdapter(IsolatedCase):
     def test_configured_model_is_accepted_as_a_family(self):
         resolved = self.provider.resolve_model({"family": "gpt-example-1", "version": "latest"})
         self.assertEqual(resolved.argument, "gpt-example-1")
+
+    def test_a_profiles_model_is_not_the_configured_one(self):
+        home = os.path.join(self.tmp, "codex-profile")
+        os.makedirs(home)
+        provider = CodexProvider("codex")
+        for text, expected in (
+            ('approval = ["a"]\n\n[profiles.fast]\nmodel = "gpt-tiny"\n', None),
+            ('model = "gpt-big"\n[profiles.fast]\nmodel = "gpt-tiny"\n', "gpt-big"),
+        ):
+            with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as handle:
+                handle.write(text)
+            with mock.patch.dict(os.environ, {"CODEX_HOME": home}):
+                self.assertEqual(provider.configured_model(), expected)
+
+    def test_json_lines_end_at_a_newline_alone(self):
+        """A JSON string may hold U+2028 as it is, where ``splitlines`` would cut it."""
+        line = '{"result": "one\u2028two\u0085three"}'
+        expected = [{"result": "one\u2028two\u0085three"}]
+        self.assertEqual(base.json_lines(line + "\r\n"), expected)
+        path = os.path.join(self.tmp, "records.jsonl")
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(line + "\n")
+        self.assertEqual(read_jsonl(path), expected)
 
     def test_unverifiable_family_is_refused(self):
         with self.assertRaises(base.ModelResolutionError) as ctx:

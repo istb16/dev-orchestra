@@ -604,7 +604,7 @@ def _reanchored_at(workspace: ws.Workspace) -> Optional[str]:
     """The ``ts`` of the newest ``reanchor`` node of the journal: nothing before it is verified."""
     found: Optional[str] = None
     text = ws.read_text(workspace.chain_path, "")
-    for line in text.splitlines():
+    for line in text.split("\n"):
         try:
             node = json.loads(line)
         except ValueError:

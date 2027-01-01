@@ -33,8 +33,9 @@ class _StopState:
         #: module's bytecodes, never alongside them. No lock: a handler waiting on a
         #: lock held by the code it interrupted would deadlock.
         self.active: List[subprocess.Popen] = []
-        #: Set while a CLI is being started and not yet in ``active``.
-        self.spawning = False
+        #: One entry for each CLI being started and not yet in ``active``: the threads of a
+        #: parallel round start theirs at the same time.
+        self.spawning: List[object] = []
         self.requested = False
         #: Set by :func:`interrupt_on_stop`'s handler, before it ends the CLIs, until that block is
         #: over: the threads of a parallel round start no CLI and make no further attempt meanwhile.
@@ -162,21 +163,29 @@ def _interrupt(signum: int, frame: Any) -> None:
 def _on_sigterm(signum: int, frame: Any) -> None:
     _stop.requested = True
     if _stop.spawning:
-        # execute() registers the new CLI, then honours the request.
+        # The last _spawn() to register its CLI honours the request.
         return
     _stop_now()
 
 
 def _honour_stop() -> None:
     """Act on a SIGTERM that arrived while a CLI was being started."""
-    if _stop.requested:
+    if _stop.requested and not _stop.spawning:
         _stop_now()
 
 
 def _stop_now() -> None:
-    for proc in _stop.active[:]:
-        # Already reaped: taken as gone, as terminate_tree does.
-        if proc.returncode is None and not _stop_group(proc.pid, _STOP_GRACE_SECONDS):
+    # Already reaped: taken as gone, as terminate_tree does.
+    running = [proc for proc in _stop.active[:] if proc.returncode is None]
+    if len(running) > 1:
+        # All at once, and the grace shared: one after another, the CLIs of a parallel round
+        # could take longer than kill_tree gives this process before SIGKILL.
+        for proc in running:
+            if proc.pid > 1:
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+    for proc in running:
+        if not _stop_group(proc.pid, _STOP_GRACE_SECONDS / len(running)):
             _note("warning: the CLI's process group (pid %d) may still be running\n" % proc.pid)
     # As the default action would: no cleanup, no record written.
     os._exit(128 + signal.SIGTERM)

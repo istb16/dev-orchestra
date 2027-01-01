@@ -587,7 +587,7 @@ def _torn(stdout: Optional[str], events: Sequence[Dict[str, Any]]) -> int:
     ``events`` are those lines decoded (:func:`stdout_events` keeps only
     objects from lines starting with ``{``), so nothing is decoded twice.
     """
-    braced = sum(1 for line in (stdout or "").splitlines() if line.strip().startswith("{"))
+    braced = sum(1 for line in (stdout or "").split("\n") if line.strip().startswith("{"))
     return braced - len(events)
 
 

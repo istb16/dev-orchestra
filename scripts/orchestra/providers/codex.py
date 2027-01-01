@@ -115,6 +115,7 @@ _HEADER_EFFORT_RE = re.compile(r"^reasoning effort:[ \t]*(\S+)[ \t]*$", re.MULTI
 #: Sandbox policies `codex exec -s` accepts, per its own --help.
 SANDBOX_POLICIES = ("read-only", "workspace-write", "danger-full-access")
 
+_TOML_TABLE_RE = re.compile(r"^\s*\[+[^\[\],]+\]+\s*(#.*)?$", re.MULTILINE)
 _TOML_MODEL_RE = re.compile(r"^\s*model\s*=\s*[\"']([^\"']+)[\"']", re.MULTILINE)
 
 #: The sandbox a writing role runs in, and its pinned ``-c`` overrides (TOML
@@ -143,6 +144,11 @@ _AUTH_REJECTIONS = (
     r"refresh[_ ]token",
     r"invalid api key",
 )
+#: A line the CLI reports an error of its own on; ``codex:`` is this adapter's (``stream_errors``).
+_ERROR_LINE_RE = re.compile(
+    r"^\s*(error\b|stream error\b|codex:|\d{4}-\d\d-\d\dT\S+\s+ERROR\b)", re.IGNORECASE
+)
+
 #: How the CLI says a usage or rate limit stopped the run (T4: the failure
 #: class ``quota``; best known wording, a miss is a ``crash``). Read on stderr
 #: only (``Provider.failure_lines``); a 429 only as a status, and "quota" only
@@ -256,6 +262,18 @@ class CodexProvider(Provider):
             return "present", "CLI credential store found"
         return "unknown", "no credential file found; run `codex login` if runs fail"
 
+    def failure_lines(self, result: RunResult) -> List[str]:
+        """The CLI's own error lines. Without ``--json`` the CLI writes its transcript to stderr after
+        the header: the prompt, the model's text and what its commands printed, none of it an error."""
+        stderr = (result.stderr or "").replace("\r\n", "\n")
+        header = _HEADER_RE.search(stderr)
+        if header is None:
+            return stderr.split("\n")
+        transcript = stderr[header.end() :].split("\n")
+        return stderr[: header.start()].split("\n") + [
+            line for line in transcript if _ERROR_LINE_RE.match(line)
+        ]
+
     def configured_model(self) -> Optional[str]:
         """The model the installed CLI is configured to use, read from its config."""
         config_path = os.path.join(codex_home(), "config.toml")
@@ -266,7 +284,8 @@ class CodexProvider(Provider):
                 text = handle.read()
         except OSError:
             return None
-        match = _TOML_MODEL_RE.search(text)
+        # The top level only: a profile's table has a ``model`` of its own.
+        match = _TOML_MODEL_RE.search(_TOML_TABLE_RE.split(text, maxsplit=1)[0])
         return match.group(1) if match else None
 
     def _catalog_models(self) -> List[ModelCandidate]:
