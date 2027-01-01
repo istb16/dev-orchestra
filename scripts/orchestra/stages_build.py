@@ -127,7 +127,15 @@ from . import protected as protected_mod
 from . import units as units_mod
 from . import workspace as ws
 from .console import emit_json, err, out, plain
-from .providers import MODE_IMPLEMENT, Provider, RunResult, get_provider, launch_problems
+from .providers import (
+    MODE_IMPLEMENT,
+    ModelResolutionError,
+    Provider,
+    RunResult,
+    UnknownProviderError,
+    get_provider,
+    launch_problems,
+)
 from .providers.base import platform_refusal, static_writing_problems
 from .stage_context import (
     Context,
@@ -629,16 +637,19 @@ def _launcher(
     idle = config_mod.idle_timeout(ctx.loaded, MODE_IMPLEMENT).seconds
 
     def run(text: str) -> RunResult:
-        return provider.run(
-            text,
-            MODE_IMPLEMENT,
-            cwd,
-            seat.get("model"),
-            timeout=timeout,
-            options=_options(seat),
-            idle_timeout=idle,
-            role=role,
-        )
+        try:
+            return provider.run(
+                text,
+                MODE_IMPLEMENT,
+                cwd,
+                seat.get("model"),
+                timeout=timeout,
+                options=_options(seat),
+                idle_timeout=idle,
+                role=role,
+            )
+        except (ModelResolutionError, UnknownProviderError) as exc:
+            return stage_runner.missing_run(str(exc))
 
     def launch() -> List[RunResult]:
         first = run(prompt)
@@ -764,17 +775,26 @@ def _run_writing(
     fallback: ``prepare(seat, provider)`` readies it (a fresh worktree for the
     fixer) and says what refuses it, which ends the chain exhausted; else the
     switch is written to ``fallbacks.jsonl`` and the run made again. Any other
-    failure is the run's. ``GuardError`` is the caller's. No budget attempt
-    is spent on a fallback.
+    failure is the run's. ``GuardError`` is the caller's while nothing was
+    launched; after that it ends the chain exhausted, on the run before it.
+    No budget attempt is spent on a fallback.
     """
     chain = fallback_mod.Chain(seat, cast_mod.fallback_allow(ctx.loaded), writes=True)
-    earlier: List[Dict[str, Any]] = []
+    earlier: List[_Writing] = []
     while True:
         current = chain.seat
-        found = guard(current, provider)
+        try:
+            found = guard(current, provider)
+        except stage_runner.GuardError as exc:
+            if not any(each.ran.summary["invoked"] for each in earlier):
+                raise
+            chain.refuse_switch()
+            err("the %s's fallback to %s cannot run: %s" % (role, current.get("provider"), exc))
+            return earlier[-1]
         ran = _ran(current, found.value)
+        writing = _Writing(found, ran, current, chain, tuple(each.ran.summary for each in earlier))
         if found.stop is not None:
-            return _Writing(found, ran, current, chain, tuple(earlier))
+            return writing
         result = ran.result
         # ``fallback.classify``, as a reading seat's; a report with no ``## Conflicts`` is the
         # run's own failure, not its provider's, so an answered run is "" here.
@@ -787,7 +807,7 @@ def _run_writing(
                 "(fallback: %s)" % (role, found_class, fallback_mod.BLOCKED_DIRTY)
             )
         if action != fallback_mod.SWITCH:
-            return _Writing(found, ran, current, chain, tuple(earlier))
+            return writing
         following = chain.seat
         try:
             following_provider = get_provider(str(following.get("provider")))
@@ -800,7 +820,7 @@ def _run_writing(
             chain.refuse_switch()
             for problem in problems:
                 err("the %s's fallback to %s cannot run: %s" % (role, following.get("provider"), problem))
-            return _Writing(found, ran, current, chain, tuple(earlier))
+            return writing
         fallback_mod.record(
             ctx.workspace,
             cast,
@@ -813,7 +833,7 @@ def _run_writing(
             "the %s on %s failed (%s); handing it to %s"
             % (role, current.get("provider"), found_class, following.get("provider"))
         )
-        earlier.append(ran.summary)
+        earlier.append(writing)
         provider = following_provider
 
 

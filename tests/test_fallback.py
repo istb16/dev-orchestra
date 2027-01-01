@@ -41,6 +41,7 @@ from orchestra import optimization as opt_mod
 from orchestra import workspace as ws
 from orchestra.providers import base as provider_base
 from orchestra.providers import get_provider
+from orchestra.providers import mock as mock_provider
 
 OTHER = "othermock"
 THIRD = "thirdmock"
@@ -696,6 +697,32 @@ class DiversityLost(FallbackReviewCase):
 # --------------------------------------------------------------------------- writing rows
 
 
+def unresolvable(*names: str) -> Any:
+    """The providers ``names`` resolve no model."""
+    real = mock_provider.MockProvider.resolve_latest
+
+    def resolve(provider: Any, family: str) -> Any:
+        if provider.name in names:
+            raise provider_base.ModelResolutionError("no such model")
+        return real(provider, family)
+
+    return mock.patch.object(mock_provider.MockProvider, "resolve_latest", resolve)
+
+
+def guarded_once() -> Any:
+    """The guard lets one writing run through, and refuses the next."""
+    real = stage_runner.guarded
+    calls: List[int] = []
+
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) > 1:
+            raise stage_runner.GuardError("cannot guard")
+        return real(*args, **kwargs)
+
+    return mock.patch.object(stage_runner, "guarded", side_effect=guarded)
+
+
 class FallbackImplementCase(ImplementCase):
     """The implementer on ``mock``; ``othermock`` sits the fixer, so it is the implementer's fallback."""
 
@@ -818,6 +845,43 @@ class WritingSequences(FallbackImplementCase):
         self.assertNotIn("attempts", event, "one run was made")
         self.assertEqual(self.app(), "print('app')\n")
 
+    def test_a_model_that_cannot_be_resolved_switches(self):
+        self.approve()
+        self.edits("implementer", files={"src/app.py": "print('changed')\n"})
+        with unresolvable("mock"):
+            code, said = self.ran({})
+        self.assertEqual(code, 0, said)
+        self.assertEqual(runs_of(self, "implementer"), [OTHER])
+        self.assertEqual([shape(line) for line in lines(self)], [("mock", OTHER, "missing", 1, "run")])
+        self.assertEqual([a["class"] for a in self.events("implementer")[-1]["attempts"]], ["missing", "ok"])
+        self.assertEqual(self.app(), "print('changed')\n")
+
+    def spent(self) -> Tuple[int, int]:
+        """The implementer's attempts and the delegated runs the ledger holds."""
+        found = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({})).load()
+        return (found.get("attempts") or {}).get("implementer", 0), found.get("total_delegated_runs") or 0
+
+    def test_a_guard_error_on_the_fallback_records_the_run_before_it(self):
+        self.approve()
+        before = charged_runs(self)
+        with guarded_once():
+            code, said = self.ran({"mock": ["quota"]})
+        self.assertEqual(code, 1, said)
+        self.assertIn("the implementer's fallback to %s cannot run: cannot guard" % OTHER, said)
+        event = self.events("implementer")[-1]
+        self.assertEqual((event["status"], event["provider"]), ("failed", "mock"))
+        self.assertIs(event.get("fallbacks_exhausted"), True)
+        self.assertEqual(self.spent(), (1, 1))
+        self.assertEqual(more_runs(before, charged_runs(self)), {"mock": 1})
+
+    def test_a_guard_error_after_no_launch_gives_the_attempt_back(self):
+        self.approve()
+        with unresolvable("mock"), guarded_once():
+            code, said = self.ran({})
+        self.assertEqual(code, 2, said)
+        self.assertEqual(self.spent(), (0, 0))
+        self.assertEqual(self.events("implementer"), [])
+
     def test_every_fallback_used_by_a_writing_seat(self):
         self.approve()
         code, said = self.ran({"mock": ["quota"], OTHER: ["quota"]})
@@ -909,26 +973,31 @@ class FixSequences(FallbackImplementCase):
         self.assertEqual(self.worktree_dirs(), [], "the first worktree went before the second was tried")
 
     def test_a_guard_error_on_the_fallback_leaves_no_worktree(self):
-        """The fallback's run cannot be guarded after ``prepare`` made it a fresh worktree: refused,
-        and that fresh worktree (``held["made"]``) is removed as well."""
+        """The fallback's run cannot be guarded after ``prepare`` made it a fresh worktree: the fix
+        failed on the run before it, and that fresh worktree is removed as well."""
         self.fix_ready()
-        real = stage_runner.guarded
-        calls: List[str] = []
-
-        def guarded(*args: Any, **kwargs: Any) -> Any:
-            calls.append(str(args[3]))
-            if len(calls) > 1:
-                raise stage_runner.GuardError("the fallback's tree cannot be guarded")
-            return real(*args, **kwargs)
-
-        with mock.patch.object(stage_runner, "guarded", side_effect=guarded):
+        with guarded_once() as guarded:
             code, said = self.fix({"mock": ["quota"]})
-        self.assertEqual(code, 2, said)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(code, 1, said)
+        self.assertEqual(guarded.call_count, 2)
         self.assertEqual(runs_of(self, "fixer"), ["mock"])
-        self.assertIn("not running the fixer: the fallback's tree cannot be guarded", said)
+        self.assertIn("the fixer's fallback to %s cannot run: cannot guard" % OTHER, said)
+        event = self.events("review_fixer")[-1]
+        self.assertEqual((event["status"], event["provider"]), ("failed", "mock"))
         self.assertEqual(self.app(), "print('app')\n", "nothing was applied")
         self.assertEqual(self.worktree_dirs(), [], "the fresh worktree went too")
+
+    def test_a_model_no_seat_can_resolve_fails_the_fix_and_leaves_no_worktree(self):
+        self.fix_ready()
+        with unresolvable("mock", OTHER):
+            code, said = self.fix({})
+        self.assertEqual(code, 1, said)
+        self.assertIn("the fixer failed: no such model", said)
+        event = self.events("review_fixer")[-1]
+        self.assertEqual(
+            (event["status"], [a["class"] for a in event["attempts"]]), ("failed", ["missing"] * 2)
+        )
+        self.assertEqual(self.worktree_dirs(), [])
 
     def test_row_17_quota_after_an_edit_keeps_the_worktree(self):
         self.fix_ready()

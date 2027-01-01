@@ -158,7 +158,7 @@ class SeatRun(NamedTuple):
     earlier: Tuple[Tuple[Dict[str, Any], RunResult], ...] = ()
 
 
-def _missing(error: str) -> RunResult:
+def missing_run(error: str) -> RunResult:
     """The result of a run that could not be started: its provider or its model is not there."""
     return RunResult(False, MISSING_EXIT, "", error, [], 0.0, invoked=False)
 
@@ -197,7 +197,7 @@ def run_seat_falling_back(
                 workspace, store, stage, current, text, timeout, idle_timeout, cast=cast, cwd=cwd
             )
         except (ModelResolutionError, UnknownProviderError) as exc:
-            result = _missing(str(exc))
+            result = missing_run(str(exc))
         found = fallback_mod.classify(str(current.get("provider")), result, unreadable)
         if execution_tree.interrupted():
             # It was ended, it did not fail: no run follows it.
@@ -419,7 +419,7 @@ def run_judge(
                 role=row.name,
             )
     except (ModelResolutionError, UnknownProviderError) as exc:
-        result = _missing(str(exc))
+        result = missing_run(str(exc))
     answer, error = None, ""
     if result.ok:
         try:
