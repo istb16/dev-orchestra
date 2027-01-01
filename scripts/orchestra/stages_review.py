@@ -75,7 +75,7 @@ from .stage_context import (
     redaction_refused,
 )
 from .stage_context import store_of as _store
-from .stages_design import detach_stage
+from .stage_detach import detach_stage
 
 EXIT_OK = 0
 EXIT_FAILED = 1

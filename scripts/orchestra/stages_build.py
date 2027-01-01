@@ -142,7 +142,8 @@ from .stage_context import (
 )
 from .stage_context import refuse as _refuse
 from .stage_context import store_of as _store
-from .stages_design import detach_stage, recheck_value, stage_run_record, write_recheck
+from .stage_detach import detach_stage, stage_run_record
+from .stages_design import recheck_value, write_recheck
 from .worker import STAGE_FLAG
 
 EXIT_OK = 0
@@ -203,9 +204,6 @@ _FIX = pipeline.by_command("fix")
 
 #: Where the output of the last ``test`` is kept, beside the frozen commands.
 TEST_LOG = "test.log"
-
-#: How long one test command may run.
-TEST_TIMEOUT = 3600.0
 
 #: Said, logged and recorded when the commands left the working tree other
 #: than they found it: the run is ``failed``, whatever the commands exited with.
@@ -331,7 +329,7 @@ def test(ctx: Context, detach: bool = False) -> int:
     def run_all() -> List[execution.ExecOutcome]:
         outcomes: List[execution.ExecOutcome] = []
         for command in commands:
-            outcome = execution.execute(command, workspace.root, timeout=TEST_TIMEOUT, env=env)
+            outcome = execution.execute(command, workspace.root, timeout=pipeline.TEST_TIMEOUT, env=env)
             outcomes.append(outcome)
             if not outcome.ok:
                 break

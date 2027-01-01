@@ -182,6 +182,9 @@ def by_command(command: str) -> Stage:
 #: How many runs one seat may make in a stage: the run, and one retry or reminder (``fallback.decide``).
 RUNS_PER_SEAT = 2
 
+#: How long one test command may run.
+TEST_TIMEOUT = 3600.0
+
 #: A :data:`RUN_TIMEOUTS` value: the stage's seat runs under ``review.timeout_seconds``.
 REVIEW_TIMEOUT = "review"
 
@@ -204,7 +207,7 @@ RUN_TIMEOUTS: Mapping[str, str] = MappingProxyType(
 def run_seconds(loaded: Any, stage: str) -> Optional[float]:
     """The deadline of one run of ``stage``'s seat under ``loaded``; None for a stage that runs none.
 
-    The one rule both a detached stage's bound (``stages_design.job_seconds``)
+    The one rule both a detached stage's bound (``stage_detach.job_seconds``)
     and the bound of a job that records none (``jobs.job_deadline``) read.
     """
     key = RUN_TIMEOUTS.get(stage)

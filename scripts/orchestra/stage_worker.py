@@ -4,7 +4,7 @@
 ``review`` and ``fix``, each with ``--detach``, make every check the
 foreground command makes, then start ``__worker --stage <name> --prompt-file
 P --job-file J`` with a ``stage_run`` in the job record
-(``stages_design.detach_stage``). ``implement`` starts one ``--stage unit``
+(``stage_detach.detach_stage``). ``implement`` starts one ``--stage unit``
 worker per unit of a batch the same way, with the batch in its
 ``stage_run`` (``stages_build``). The worker is the same handler run again,
 in-process, with the arguments the job recorded, once it has made sure
@@ -81,7 +81,7 @@ def detachable() -> Dict[str, "tuple[str, Handler]"]:
     so is a ``pipeline.DETACHED`` row no module registers (its handler
     missing, or its module not in :data:`STAGE_MODULES`) or a registered
     command that is no such row: ``RuntimeError``, which ``--detach``
-    reports before it starts a job (``stages_design.detach_stage``).
+    reports before it starts a job (``stage_detach.detach_stage``).
     """
     merged: Dict[str, "tuple[str, Handler]"] = {}
     for module in STAGE_MODULES:

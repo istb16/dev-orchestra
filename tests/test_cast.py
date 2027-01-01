@@ -1559,6 +1559,7 @@ STAGE_MODULES = (
     "host.py",
     "commands.py",
     "stages_design.py",
+    "stage_detach.py",
     "stages_build.py",
     "stages_review.py",
     "status.py",
