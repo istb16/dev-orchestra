@@ -470,12 +470,9 @@ def lock_state(paths: Paths, lock: Optional[Mapping[str, Any]], now: Optional[fl
     heartbeat under :data:`STALE_HEARTBEAT_SECONDS` old too.
     """
     pid = (lock or {}).get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not execution_tree.pid_alive(pid):
-        return ORPHANED
-    recorded = (lock or {}).get("pid_started")
-    current = execution_tree.process_started(pid)
-    if recorded and current:
-        return RUNNING if recorded == current else ORPHANED
+    same = execution_tree.same_process(pid, (lock or {}).get("pid_started")) if ws.is_pid(pid) else False
+    if same is not None:
+        return RUNNING if same else ORPHANED
     beat = ws.read_object(paths.heartbeat) or {}
     at = ws.epoch_of(beat.get("ts"))
     if driver_of(beat) != driver_of(lock) or at is None:
@@ -515,12 +512,8 @@ def _claim_stale(claim: str, seen: Optional[Mapping[str, Any]]) -> bool:
     once it is :data:`CLAIM_GRACE_SECONDS` old.
     """
     pid = (seen or {}).get("pid")
-    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
-        if not execution_tree.pid_alive(pid):
-            return True
-        recorded = (seen or {}).get("pid_started")
-        current = execution_tree.process_started(pid)
-        return bool(recorded and current and recorded != current)
+    if ws.is_pid(pid):
+        return execution_tree.same_process(pid, (seen or {}).get("pid_started")) is False
     try:
         age = time.time() - os.path.getmtime(claim)
     except OSError:

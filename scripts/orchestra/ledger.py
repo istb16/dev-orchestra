@@ -160,7 +160,7 @@ def _accumulate(account: Dict[str, Any], usage: Dict[str, Any]) -> Dict[str, Any
                     merged[str(name)] = int(merged.get(str(name)) or 0) + int(count)
             account["tool_uses_by_name"] = merged
     cost = usage.get("cost_usd")
-    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+    if ws.is_number(cost, finite=False):
         account["cost_usd"] = round(float(account.get("cost_usd") or 0.0) + float(cost), 6)
         if float(cost) > 0:
             account["priced_runs"] = int(account.get("priced_runs") or 0) + 1

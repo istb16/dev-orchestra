@@ -494,6 +494,20 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def same_process(pid: int, started: Any) -> Optional[bool]:
+    """Whether ``pid`` still is the process recorded as started at ``started``.
+
+    False once it is gone, or is another process that was given the pid. None
+    when it is alive and nothing says whose it is: no start was recorded, or
+    none can be read now (macOS; on Windows, when opening the process is
+    denied). What None means is the caller's to decide.
+    """
+    if not pid_alive(pid):
+        return False
+    now = process_started(pid) if started else None
+    return None if now is None else now == str(started)
+
+
 def process_started(pid: int) -> Optional[str]:
     """When the process ``pid`` started, as an opaque token, or None where that
     cannot be read.

@@ -124,6 +124,11 @@ def is_int(value: Any) -> TypeGuard[int]:
 HEX_ID = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 
 
+def is_pid(value: Any) -> TypeGuard[int]:
+    """Whether a recorded value can be the pid of a process."""
+    return is_int(value) and value > 0
+
+
 def short_hash(text: str, length: int = 16) -> str:
     """The first ``length`` hex digits of ``text``'s sha256: a file name that shows nothing of it."""
     return hashlib.sha256(text.encode("utf-8", errors="surrogateescape")).hexdigest()[:length]

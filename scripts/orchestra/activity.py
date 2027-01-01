@@ -36,7 +36,7 @@ import unicodedata
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence
 from urllib.parse import urlsplit
 
-from .workspace import is_int, redact
+from .workspace import is_int, is_number, redact
 
 #: Entries one activity file holds before it is rotated to ``<path>.1``.
 ENTRY_LIMIT = 500
@@ -443,11 +443,7 @@ def _bounded(value: Any, high: int) -> int:
 
 
 def _seconds(value: Any) -> Optional[float]:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    if value != value or value < 0 or value == float("inf"):
-        return None
-    return float(value)
+    return float(value) if is_number(value) and value >= 0 else None
 
 
 def read(path: str, since: int = 0, latest: int = 10) -> Optional[Dict[str, Any]]:

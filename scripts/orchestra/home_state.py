@@ -841,13 +841,7 @@ def marker_live(marker: Dict[str, Any], pid: int) -> bool:
     The pid must be alive, and its start token must be the recorded one.
     With no token to read now (macOS), or none recorded, an alive pid is live.
     """
-    if not execution_tree.pid_alive(pid):
-        return False
-    now = execution_tree.process_started(pid)
-    recorded = marker.get("started")
-    if now is None or recorded is None:
-        return True
-    return str(recorded) == now
+    return execution_tree.same_process(pid, marker.get("started")) is not False
 
 
 def _markers(store: Store) -> Iterator["tuple[str, Dict[str, Any], bool]"]:
@@ -940,6 +934,6 @@ def read_range_marker(file: str) -> "tuple[Dict[str, Any], bool]":
     marker = ws.read_object(file) or {}
     head, path, pid = marker.get("head"), marker.get("path"), marker.get("pid")
     known = ws.is_tree_id(head) and isinstance(path, str) and str(head)[:12] == os.path.splitext(name)[0]
-    if not known or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+    if not known or not ws.is_pid(pid):
         return {"file": name, "path": "", "head": ""}, False
     return marker, marker_live({"started": marker.get("pid_started")}, pid)
