@@ -491,6 +491,7 @@ def run_round(
             "skipped": skipped,
             "tested_tree": meta.get("tested_tree"),
             "scope": meta.get("scope"),
+            "seats": stage_gate.review_seats(cast),
             "callers_scope": callers_scope,
             **(
                 {}

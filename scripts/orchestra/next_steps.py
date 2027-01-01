@@ -45,6 +45,8 @@ reads as empty):
 * ``plan_fixed``: whether code was written in a workflow whose settings skip the design review:
   ``design`` refuses then, so what stands in its place is the review owed, or the human's approval.
   Absent when not;
+* ``round_done``: whether ``review`` would be refused because the tree had its round
+  (``stage_gate.round_done``): the steps after that round stand in its place. Absent when not;
 * ``project_task``: whether the workflow is the own one of a Project's task
   (``project_store.own_task``), which ``task accept`` ends instead of ``accept``.
 
@@ -110,7 +112,15 @@ def _ids(section: Mapping[str, Any], key: str) -> List[str]:
 
 
 def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    """``allowed[]`` after ``issued_by`` ran.
+    """``allowed[]`` after ``issued_by`` ran, with no ``review`` in it that the gate would refuse."""
+    found = _proposed(view, issued_by)
+    if view.get("round_done") and any(item["command"] == "review" for item in found):
+        return _after_success(view, "review")
+    return found
+
+
+def _proposed(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The table of :func:`propose`.
 
     A crash or a detached foreground (``exit`` null) proposes nothing; so do
     exit 1 and a budget's exit 3. A refusal (exit 2) proposes the refused
@@ -260,6 +270,9 @@ def _after_success(view: Mapping[str, Any], command: str) -> List[Dict[str, Any]
     if command in ("implement", "fix"):
         return [entry("test")]
     if command == "test":
+        unsettled = _ids(code, "unsettled")
+        if unsettled:  # the next round waits for them
+            return [entry("triage", ids=unsettled)]
         found = [entry("review")]
         if code.get("final_pass") == "done":
             found.append(_accept(view))

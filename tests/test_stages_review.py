@@ -25,12 +25,14 @@ from test_stages_build import BuildCase, _Spawned
 
 from orchestra import acceptance as acceptance_mod
 from orchestra import cast as cast_mod
+from orchestra import config as config_mod
 from orchestra import (
     execution_tree,
     home_state,
     review,
     review_base,
     review_scope,
+    stage_gate,
     stages_review,
     worker,
 )
@@ -510,6 +512,91 @@ class TestReviewBase(ReviewCase):
         whole = self.round()
         self.assertEqual(whole["scope"], "whole")
         self.assertEqual(sorted(whole["changed_paths"]), ["src/a.py", "src/app.py"])
+
+
+class TestASecondRoundOnOneTree(ReviewCase):
+    """A round that was reviewed stands: a second one over the same tree would drop its findings."""
+
+    def proposed(self) -> List[str]:
+        found = ws.read_json(os.path.join(self.workspace().dir, "next.json"), {}) or {}
+        return [str(item["command"]) for item in found.get("allowed") or []]
+
+    def accept_all(self) -> None:
+        ids = [str(f["id"]) for f in self.report()["findings"]]
+        self.assertEqual(run_cli("triage", *ids, "--status", "accepted", "--note", "Fix it.")[0], 0)
+
+    def test_it_is_refused_and_the_accepted_finding_stays(self):
+        self.reviewed()
+        self.accept_all()
+        before = self.report()["findings"]
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        said = self.refused_untouched(2, "review")
+        self.assertIn("this tree already had its review (round 1)", said)
+        self.assertIn("Run `fix` next", said)
+        self.assertEqual(self.report()["findings"], before)
+        self.assertIn("accepted findings are not fixed", self.refused_untouched(2, "accept", "--note", NOTE))
+
+    def test_a_clean_round_goes_on_to_accept(self):
+        self.reviewed("NO_FINDINGS\n")
+        self.assertIn("Run `accept` next", self.refused_untouched(2, "review"))
+
+    def test_next_json_never_names_the_refused_round(self):
+        """``test`` run again over the reviewed tree: the steps after the round come next."""
+        self.reviewed()
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["triage"])
+        self.accept_all()
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["fix"])
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        ids = [str(f["id"]) for f in self.report()["findings"]]
+        self.assertEqual(run_cli("triage", *ids, "--status", "rejected")[0], 0)
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["accept"])
+        self.change(text="print('another')\n")
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["review"])
+        self.assertEqual(self.review()[0], 0)
+
+    def test_a_round_no_seat_came_back_from_runs_again(self):
+        self.reply("code_reviewer", "NO_FINDINGS\n")
+        self.change()
+        self.run_tests()
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+            self.assertEqual(self.review()[0], 1)
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["review"])
+        self.assertEqual(self.review()[0], 0)
+
+    def test_a_seat_that_failed_may_run_again_while_nothing_is_accepted(self):
+        self.reviewed()
+        path = self.workspace().consolidated_json_path
+        report = ws.read_json(path, {})
+        report["reviewers"][0]["status"] = "failed"
+        for status, step in (("accepted", "fix"), ("rejected", "")):
+            for finding in report["findings"]:
+                finding["triage"] = status
+            ws.write_json(path, report)
+            cast = cast_mod.load(self.workspace(), self.store)
+            loaded = config_mod.load(self.project)
+            self.assertEqual(stage_gate.round_done(self.workspace(), loaded, cast), step)
+
+    def test_other_review_seats_get_their_round(self):
+        self.reviewed("NO_FINDINGS\n")
+        with mock.patch.object(stage_gate, "review_seats", return_value="of another cast"):
+            self.assertEqual(self.review()[0], 0)
+        self.assertEqual(self.report()["iteration"], 1)
+
+    def test_a_fix_put_back_by_hand_is_reviewed_again(self):
+        self.reviewed()
+        self.accept_all()
+        self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
+        with mock_writing():
+            self.assertEqual(run_cli("fix")[0], 0)
+        self.write("src/app.py", "print('changed')\n")
+        self.run_tests()
+        self.assertEqual(self.proposed(), ["review"])
+        self.assertEqual(self.review()[0], 0)
 
 
 class TestEveryFileWithheld(ReviewCase):
