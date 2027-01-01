@@ -272,6 +272,20 @@ class DriverTable(DriveCase):
         self.assertEqual(code, 13, said)
         self.assertEqual(len(fake.calls), 1)
 
+    def test_a_review_its_gate_refused_stops_with_its_exit_and_reason(self):
+        why = "the round cap is reached"
+
+        class Refused(FakeSteps):
+            def __call__(self, command: str, args: Dict[str, Any]) -> drive.StepResult:
+                return super().__call__(command, args)._replace(detail=why)
+
+        self.offer({"command": "review"})
+        code, said = self.driven(Refused(self, [(3, None)]))
+        self.assertEqual(code, 3, said)
+        self.assertIn(why, said)
+        stop = (ws.read_json(self.paths.status, {}) or {})["stop"]
+        self.assertEqual((stop["exit"], why in stop["detail"]), (3, True))
+
     def test_step_cap(self):
         """T-D4: 13 after 50 steps, and no 51st."""
         self.offer({"command": "review"})
