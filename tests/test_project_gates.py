@@ -335,6 +335,33 @@ class TestLoosened(_Case):
         )
         self.assert_notice("review.design.reviewers", "drops d2 from the design review panel")
 
+    def test_a_panel_kept_in_name_only(self):
+        """The ids of the global panel, on other models or another perspective."""
+        seat = "  - id: %s\n    provider: claude\n    role: %s\n    model:\n      family: %s\n"
+        self.write_global(
+            "reviewers:\n" + seat % ("gen", "general", "opus") + seat % ("sec", "security", "opus")
+        )
+        self.write_project(
+            "reviewers:\n" + seat % ("gen", "general", "haiku") + seat % ("sec", "docs", "opus")
+        )
+        self.assert_notice(
+            "reviewers", "changes the provider, model, options or role of gen, sec in the code"
+        )
+        self.write_project(
+            "reviewers:\n" + seat % ("gen", "general", "opus") + seat % ("sec", "security", "opus")
+        )
+        self.assertEqual(self.notices(), [])
+
+    def test_a_role_entry_that_takes_a_whole_panel_or_a_check(self):
+        text = "roles:\n  %s:\n    provider: claude\n    model:\n      family: haiku\n"
+        for role in ("code_reviewer", "design_reviewer", "sweep_reviewer", "fix_checker", "approver"):
+            with self.subTest(role=role):
+                self.write_global("")
+                self.write_project(text % role)
+                self.assert_notice("roles.%s" % role, "puts every seat of the role on claude/haiku")
+                self.write_global(text % role)
+                self.assertEqual(self.notices(), [])
+
     def test_stricter_or_equal_values_are_not_reported(self):
         self.write_project(
             "review:\n  code:\n    max_iterations: 5\n  re_review_severities: [critical, high, medium]\n"

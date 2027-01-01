@@ -26,6 +26,7 @@ from .config import (
     get_path,
     read_only_seats,
     reviewer_seats,
+    role_key,
     role_seats,
     workspace_dir_in,
 )
@@ -466,8 +467,18 @@ class _Gate(NamedTuple):
     looser: Callable[[LoadedConfig, LoadedConfig], str]
 
 
-def _ids(panel: Sequence[Any]) -> List[str]:
-    return [str(seat["id"]) for seat in panel if isinstance(seat, dict) and seat.get("id")]
+def _by_id(panel: Sequence[Any]) -> Dict[str, Tuple[Any, ...]]:
+    """Each seat of ``panel`` by its id: what it runs, and what it looks for."""
+    return {
+        str(seat["id"]): (
+            seat.get("provider"),
+            seat.get("model") or None,
+            seat.get("options") or None,
+            seat.get("role") or "general",
+        )
+        for seat in panel
+        if isinstance(seat, dict) and seat.get("id")
+    }
 
 
 def _dropped(now: Sequence[Any], before: Sequence[Any]) -> List[Any]:
@@ -485,16 +496,41 @@ def _int(value: Any) -> Optional[int]:
     return value if is_int(value) else None
 
 
+def _panel_changes(now: Sequence[Any], before: Sequence[Any], name: str) -> str:
+    """The seats of ``before`` gone from ``now``, and the ones kept in name only."""
+    new, old = _by_id(now), _by_id(before)
+    dropped = [seat for seat in old if seat not in new]
+    changed = [seat for seat in old if seat in new and new[seat] != old[seat]]
+    said = ["drops %s from the %s panel" % (_listed(dropped), name)] if dropped else []
+    if changed:
+        said.append(
+            "changes the provider, model, options or role of %s in the %s panel" % (_listed(changed), name)
+        )
+    return " and ".join(said)
+
+
 def _code_panel(now: LoadedConfig, before: LoadedConfig) -> str:
-    dropped = _dropped(_ids(now.reviewers()), _ids(before.reviewers()))
-    return "drops %s from the code review panel" % _listed(dropped) if dropped else ""
+    return _panel_changes(now.reviewers(), before.reviewers(), "code review")
+
+
+def _one_seat(role: str) -> Callable[[LoadedConfig, LoadedConfig], str]:
+    """A ``roles:`` entry, which takes every seat of ``role``, whatever the panel says."""
+
+    def replaced(now: LoadedConfig, before: LoadedConfig) -> str:
+        entry = get_path(now.data, role_key(role))
+        if not isinstance(entry, dict) or entry == get_path(before.data, role_key(role)):
+            return ""
+        model = entry.get("model")
+        family = model.get("family") if isinstance(model, dict) else None
+        return "puts every seat of the role on %s/%s" % (entry.get("provider"), family or "its default model")
+
+    return replaced
 
 
 def _design_panel(now: LoadedConfig, before: LoadedConfig) -> str:
     if not (now.has_design_panel() or before.has_design_panel()):
         return ""  # both run the code panel, which is reported on its own
-    dropped = _dropped(_ids(now.design_reviewers()), _ids(before.design_reviewers()))
-    return "drops %s from the design review panel" % _listed(dropped) if dropped else ""
+    return _panel_changes(now.design_reviewers(), before.design_reviewers(), "design review")
 
 
 def _lower(read: Callable[[LoadedConfig], Any]) -> Callable[[LoadedConfig, LoadedConfig], str]:
@@ -571,6 +607,10 @@ def _recheck(now: LoadedConfig, before: LoadedConfig) -> str:
 _GATES = (
     _Gate("reviewers", ("reviewers",), _code_panel),
     _Gate("review.design.reviewers", ("reviewers", "review.design.reviewers"), _design_panel),
+    *(
+        _Gate(role_key(role), (role_key(role),), _one_seat(role))
+        for role in ("code_reviewer", "design_reviewer", "sweep_reviewer", "fix_checker", "approver")
+    ),
     _Gate(
         "review.code.max_iterations",
         ("review.code.max_iterations",),
