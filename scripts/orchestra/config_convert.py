@@ -381,7 +381,7 @@ def _pending_global() -> str:
     return path if os.path.isfile(path) and os.path.getsize(path) else ""
 
 
-def _pending_project(start: str) -> str:
+def pending_project(start: str) -> str:
     """The project file in force at ``start`` when it is 1.x's; "" otherwise.
 
     One that cannot be read is the loader's to report. Outside a repository
@@ -404,7 +404,7 @@ def before_load(start: str) -> str:
     """
     if os.environ.get(DELEGATED_ENV):
         return ""
-    project, old_global = _pending_project(start), _pending_global()
+    project, old_global = pending_project(start), _pending_global()
     if not project and not old_global:
         return ""
     store = home_state.Store(home_state.home_dir(), "")
@@ -443,7 +443,7 @@ def before_load(start: str) -> str:
                     _convert_global(old_global)
                 except _Refused as exc:
                     err(_not_yet(old_global, str(exc)))
-            project = _pending_project(start)
+            project = pending_project(start)
             if project:
                 try:
                     _convert_project(project, str(config_paths.repository_root(start)))
