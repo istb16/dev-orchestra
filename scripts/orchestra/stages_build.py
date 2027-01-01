@@ -90,6 +90,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
+from collections import Counter
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import (
@@ -224,6 +226,38 @@ def test_log_path(workspace: ws.Workspace) -> str:
     return os.path.join(workspace.execution_dir, TEST_LOG)
 
 
+#: What another session's work looks like to the guard: a worktree the Claude app makes, and a branch.
+_APP_WORKTREE = re.compile(r"cwd:(\.claude/worktrees/[^/]+)/")
+_APP_WORKTREE_DIRS = ("cwd:.claude", "cwd:.claude/worktrees")
+_BRANCH = re.compile(r"(?:ref |reflog common:logs/)refs/heads/")
+ANOTHER_SESSION = (
+    "another session that starts, commits or changes its worktree in this repository during a run causes "
+    "this too; so can the run itself: find out which before asking the human to lift it"
+)
+
+
+def _shown_detail(items: Sequence[Any]) -> List[str]:
+    """A stop's detail as printed: the paths below one ``.claude/worktrees`` directory are one line with
+    their count (the record keeps them all), and a stop of nothing but such paths and branches says
+    that another session may be the cause. Makes no git call, so it cannot say which it was."""
+    texts = [str(item) for item in items if item]
+    worktrees = [_APP_WORKTREE.match(text) for text in texts]
+    counts = Counter(found.group(1) for found in worktrees if found)
+    lines: List[str] = []
+    for text, found in zip(texts, worktrees, strict=True):
+        line = text
+        if found:
+            line = "cwd:%s: %d path(s) changed" % (found.group(1), counts[found.group(1)])
+        if "  %s" % line not in lines:
+            lines.append("  %s" % line)
+    if texts and all(
+        found or text in _APP_WORKTREE_DIRS or _BRANCH.match(text)
+        for text, found in zip(texts, worktrees, strict=True)
+    ):
+        lines.append(ANOTHER_SESSION)
+    return lines
+
+
 def _stop_lines(stop: Dict[str, Any]) -> List[str]:
     detail = stop.get("detail")
     shown = detail if isinstance(detail, list) else [detail]
@@ -234,7 +268,7 @@ def _stop_lines(stop: Dict[str, Any]) -> List[str]:
         kind, shown = latest.get("kind"), latest.get("detail")
         shown = shown if isinstance(shown, list) else [shown]
     lines = ["scope stop (%s): touch nothing and report this to the human" % kind]
-    lines += ["  %s" % item for item in shown if item]
+    lines += _shown_detail(shown)
     lines.append('only `stop clear --note "<the human\'s words>"` lifts it')
     return lines
 
@@ -243,6 +277,10 @@ def _command_entry(command: List[str], outcome: execution.ExecOutcome) -> Dict[s
     entry: Dict[str, Any] = {"command": list(command), "status": "ok" if outcome.ok else "failed"}
     entry.update(outcome.to_dict())
     return entry
+
+
+def _say_outcome(entry: Mapping[str, Any]) -> str:
+    return "%s: %s (exit %s)" % (" ".join(entry["command"]), entry["status"], entry["exit_code"])
 
 
 def _log_text(commands: List[List[str]], outcomes: List[execution.ExecOutcome]) -> str:
@@ -321,6 +359,12 @@ def test(ctx: Context, detach: bool = False) -> int:
     if found.stop is not None:
         for line in _stop_lines(found.stop):
             err(line)
+        # Said, not recorded: nothing vouches for a run that was stopped.
+        ended = list(found.value or [])
+        if ended:
+            err("how the commands ended, not recorded (run `test` again once the stop is lifted):")
+        for command, outcome in zip(commands, ended, strict=False):
+            err("  %s" % _say_outcome(_command_entry(command, outcome)))
         return EXIT_SCOPE_STOP
     outcomes: List[execution.ExecOutcome] = list(found.value)
     ok = len(outcomes) == len(commands) and all(outcome.ok for outcome in outcomes)
@@ -355,7 +399,7 @@ def test(ctx: Context, detach: bool = False) -> int:
         emit_json(dict(event, workflow=workspace.workflow))
     else:
         for entry in detail["commands"]:
-            out("%s: %s (exit %s)" % (" ".join(entry["command"]), entry["status"], entry["exit_code"]))
+            out(_say_outcome(entry))
         if not guard:
             out("note: tests.guard is false -- the commands ran with the full environment")
         out("%s %s; log: %s" % (event_stage, status, detail["log"]))
