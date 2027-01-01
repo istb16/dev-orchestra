@@ -1454,7 +1454,7 @@ class TestImplementUnits(ImplementCase):
         """The implementer's pass already open with another piece, and the ledger before the run."""
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
-        book.consume("implementer", piece="zeta", key=units_mod.pass_key(self.workspace(), "implementer"))
+        book.consume("implementer", piece="zeta", key=units_mod.pass_key(self.workspace()))
         return book, book.load()
 
     def assert_spent_as_before(self, book: ledger_mod.Ledger, before: Dict[str, Any]) -> None:
@@ -1466,17 +1466,17 @@ class TestImplementUnits(ImplementCase):
         """The 2nd unit's ``BudgetExhausted`` refunds the 1st's piece; the open pass stays as it was,
         and what another coordinator spent in between survives the refund."""
         book, before = self.pre_opened_pass()
-        key = units_mod.pass_key(self.workspace(), "implementer")
+        key = units_mod.pass_key(self.workspace())
         real_take = ledger_mod.Ledger.take
         calls: List[str] = []
 
-        def take(ledger, stage, force=False, piece="", key=""):
+        def take(ledger, stage, piece="", key=""):
             calls.append(piece)
             if len(calls) == 2:
                 # Another coordinator's unit, spent between this run's spend and its refund.
                 real_take(ledger, stage, piece="gamma", key=key)
                 raise ledger_mod.BudgetExhausted("implementer has used its budget")
-            return real_take(ledger, stage, force, piece, key)
+            return real_take(ledger, stage, piece, key)
 
         with mock.patch.object(ledger_mod.Ledger, "take", take):
             code, out, err, inline = self.implement()

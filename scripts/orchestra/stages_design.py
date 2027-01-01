@@ -205,10 +205,6 @@ This plan had no design review. Give the whole revised plan, not a list of edits
 """
 
 
-def _book(ctx: Context) -> ledger_mod.Ledger:
-    return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
-
-
 # --------------------------------------------------------------------------- start
 
 
@@ -416,7 +412,7 @@ def questioner_prompt(ctx: Context) -> str:
 def _spend(ctx: Context, stage: str) -> Optional[int]:
     """Consume one attempt of ``stage``'s budget; exit 3 when it is spent."""
     try:
-        _book(ctx).consume(stage)
+        ledger_mod.book_of(ctx.workspace, ctx.loaded).consume(stage)
     except ledger_mod.BudgetExhausted as exc:
         err("budget spent: %s" % exc)
         err("Report what is still open to the human instead of retrying. Exit 3.")
@@ -432,6 +428,16 @@ def _cap_line(rounds: int, limit: Any) -> str:
     )
 
 
+def _say_question(question: Mapping[str, Any]) -> None:
+    """A question's text, its options and the recommended one, under its heading."""
+    out("  %s" % question.get("question"))
+    for option in question.get("options") or []:
+        out("  %s: %s" % (option.get("key"), option.get("text")))
+    recommended = question.get("recommended")
+    if isinstance(recommended, dict):
+        out("  recommended: %s" % recommended.get("key"))
+
+
 def _show_questions(ids: Sequence[str], workspace: ws.Workspace) -> None:
     data = questions_mod.read(workspace.read_state())
     for question in data["questions"]:
@@ -439,12 +445,7 @@ def _show_questions(ids: Sequence[str], workspace: ws.Workspace) -> None:
             continue
         out("")
         out("%s %s" % (question.get("id"), question.get("topic")))
-        out("  %s" % question.get("question"))
-        for option in question.get("options") or []:
-            out("  %s: %s" % (option.get("key"), option.get("text")))
-        recommended = question.get("recommended")
-        if isinstance(recommended, dict):
-            out("  recommended: %s" % recommended.get("key"))
+        _say_question(question)
 
 
 def questions_ask(ctx: Context, detach: bool = False) -> int:
@@ -668,12 +669,7 @@ def questions_show(ctx: Context, open_only: bool = False) -> int:
             "%s [%s] %s (asked by the %s)"
             % (question.get("id"), status, question.get("topic"), question.get("by"))
         )
-        out("  %s" % question.get("question"))
-        for option in question.get("options") or []:
-            out("  %s: %s" % (option.get("key"), option.get("text")))
-        recommended = question.get("recommended")
-        if isinstance(recommended, dict):
-            out("  recommended: %s" % recommended.get("key"))
+        _say_question(question)
         if isinstance(given, dict):
             out("  answer: %s" % given.get("text"))
     return EXIT_OK
@@ -683,8 +679,7 @@ def questions_show(ctx: Context, open_only: bool = False) -> int:
 
 
 def _design_data(workspace: ws.Workspace) -> Dict[str, Any]:
-    data = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
-    return data if isinstance(data, dict) else {}
+    return ws.read_object(workspace.design_review().consolidated_json_path) or {}
 
 
 def _history(root: str) -> str:
@@ -955,7 +950,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     except cast_points.ERRORS as exc:
         err(str(exc))
         return EXIT_REFUSED
-    book = _book(ctx)
+    book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
     book.clear_stalls()
     cap = loaded.design_max_iterations()
     context = loaded.context_settings()
@@ -1294,7 +1289,7 @@ def _new_cast_text(cast: Dict[str, Any]) -> str:
     return "\n".join([*lines, *("  %s" % plain(line) for line in casting.shown_lines(cast))])
 
 
-def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
+def design_approve(ctx: Context, note: Any) -> int:
     """``design approve --note "<human's words>"``: record the human's yes to the plan as it is.
 
     Every refusal of the order is ``stage_gate``'s (the human-gate checks
@@ -1329,7 +1324,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     ``design_review_skipped``. Where the review is owed the exit is 2 and
     ``next.json`` is written all the same: the next step is ``design review``.
     """
-    cast = cast_and_gate(ctx, "design_approve", {"note": note}, env)
+    cast = cast_and_gate(ctx, "design_approve", {"note": note})
     if isinstance(cast, int):
         return cast
     peers.note_passed_over(_store(ctx), ctx.workspace)
@@ -1361,14 +1356,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     round_id, unreviewed = bound.round_id, bound.unreviewed
     open_findings = [str(f.get("id")) for f in approval_mod.open_findings(data)]
 
-    def pin(entry: Dict[str, Any]) -> None:
-        try:
-            home_state.record_gate(store, workspace.workflow, approval_mod.STAGE, entry)
-        except OSError as exc:
-            raise home_state.HomeStateError(str(exc)) from exc
-
-    def pin_holds(entry: Any) -> bool:
-        return not home_state.gate_problem(store, workspace.workflow, approval_mod.STAGE, entry)
+    pin, pin_holds = home_state.gate_pin(store, workspace.workflow, approval_mod.STAGE)
 
     recheck = _recheck_over_approval(ctx)
     of_plan = approval_mod.findings_of_current_plan(workspace, plan_text)
@@ -1772,14 +1760,7 @@ def design_delegate(ctx: Context, detach: bool = False) -> int:
     def still_so(held: Dict[str, Any]) -> None:
         _still_as_judged(ctx, digests, held)
 
-    def pin(entry: Dict[str, Any]) -> None:
-        try:
-            home_state.record_gate(store, workspace.workflow, approval_mod.STAGE, entry)
-        except OSError as exc:
-            raise home_state.HomeStateError(str(exc)) from exc
-
-    def pin_holds(entry: Any) -> bool:
-        return not home_state.gate_problem(store, workspace.workflow, approval_mod.STAGE, entry)
+    pin, pin_holds = home_state.gate_pin(store, workspace.workflow, approval_mod.STAGE)
 
     open_findings = [str(f.get("id")) for f in approval_mod.open_findings(report)]
     approved, marks = plan_checks(ctx, judged.plan)

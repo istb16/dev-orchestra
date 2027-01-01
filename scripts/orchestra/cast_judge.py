@@ -49,7 +49,7 @@ _KEYS = ("risk", "perspectives", "risky_parts")
 _PERSPECTIVE_KEYS = ("name", "reason")
 _PART_KEYS = ("unit", "reason")
 
-_FENCED_REPLY = re.compile(r"\A```(?:json)?[ \t]*\n(.*)\n```\Z", re.DOTALL)
+FENCED_REPLY = re.compile(r"\A```(?:json)?[ \t]*\n(.*)\n```\Z", re.DOTALL)
 
 PROMPT = """\
 You are the casting judge for a software change. Reviewers of fixed perspectives will read the \
@@ -157,7 +157,7 @@ def parse(text: str, units: Sequence[str]) -> Answer:
     off; the answer still counts.
     """
     reply = text.strip()
-    wrapped = _FENCED_REPLY.match(reply)
+    wrapped = FENCED_REPLY.match(reply)
     try:
         data = json.loads(wrapped.group(1) if wrapped else reply)
         # A lone surrogate is valid JSON and nothing can write it down.
@@ -240,9 +240,7 @@ def _ask(
     request, decisions, plan = texts
     units = [unit.name for unit in casting.units_of(plan)]
     try:
-        ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data)).consume(
-            pipeline.JUDGE_EVENT
-        )
+        ledger_mod.book_of(ctx.workspace, ctx.loaded).consume(pipeline.JUDGE_EVENT)
         body = prompt(request, decisions, plan, units, _stats(ctx, history))
         with tempfile.TemporaryDirectory(
             prefix="dev-orchestra-judge-", ignore_cleanup_errors=True

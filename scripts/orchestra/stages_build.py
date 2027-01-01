@@ -325,7 +325,7 @@ def test(ctx: Context, detach: bool = False) -> int:
     guard = ctx.loaded.tests_settings().guard
     env = push_guard.guard_env(os.environ) if guard else dict(os.environ)
     writer = stage_gate.last_writer(workspace.read_state()) or {}
-    event_stage = review_tests.TEST_STAGES[1 if writer.get("stage") == "review_fixer" else 0]
+    event_stage = pipeline.TEST_STAGES[1 if writer.get("stage") == pipeline.FIX_EVENT else 0]
     log = test_log_path(workspace)
 
     def run_all() -> List[execution.ExecOutcome]:
@@ -431,7 +431,7 @@ def _record_test(
     return event
 
 
-def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
+def stop_clear(ctx: Context, note: Any) -> int:
     """``stop clear --note "<human's words>"``: lift the recorded stop, on the human's say-so.
 
     Refused (2) when no stop is recorded, and by the human-gate checks. Every
@@ -444,7 +444,7 @@ def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
     busy = observe_records(ctx)
     if busy is not None:
         return busy
-    refusal = stage_gate.check("stop_clear", workspace, None, ctx.loaded, store, {"note": note}, env)
+    refusal = stage_gate.check("stop_clear", workspace, None, ctx.loaded, store, {"note": note})
     if refusal:
         return refused_by_gate(ctx, _refuse(refusal))
     refused = redaction_refused(note)
@@ -488,16 +488,12 @@ def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
 # --------------------------------------------------------------------------- the writing runs
 
 
-def _book(ctx: Context) -> ledger_mod.Ledger:
-    return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
-
-
 class _Spending:
     """The attempts of ``stage`` one command consumes (a unit is a piece of its plan's pass), given
     back when what they were for never launched."""
 
     def __init__(self, ctx: Context, stage: str) -> None:
-        self.book = _book(ctx)
+        self.book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
         self.stage = stage
         #: What each spend changed in the ledger: all :meth:`give_back` undoes.
         self.receipts: List[Dict[str, Any]] = []
@@ -835,7 +831,7 @@ def _summary_with_earlier(ctx: Context, event_stage: str, writing: _Writing) -> 
     """The last run's summary with the time of the runs handed over from; their usage is charged here,
     each under its own provider."""
     summary = dict(writing.ran.summary)
-    book = _book(ctx)
+    book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
     for before in writing.earlier:
         usage = before.get("usage")
         if before.get("invoked") and isinstance(usage, dict):
@@ -1249,15 +1245,13 @@ class _UnitsRun:
         passed, so a refused batch leaves the budget as it found it.
         """
         workspace, loaded = self.workspace, self.ctx.loaded
-        key = units_mod.pass_key(workspace, "implementer")
+        key = units_mod.pass_key(workspace)
         copies = worktrees.copies_for(workspace.root, self.provider.worktree_files, loaded.project_path)
         claims: List[units_run.Claimed] = []
         self.spending = _Spending(self.ctx, "implementer")
 
         def refused(code: int) -> "tuple[Optional[int], List[units_run.Claimed]]":
-            self.spending.give_back()
-            for claimed in claims:
-                units_run.release(workspace, claimed.name, claimed.previous)
+            self.abandon(claims)
             return code, []
 
         for name in names:
@@ -1300,6 +1294,12 @@ class _UnitsRun:
                 return refused(spent)
         return None, claims
 
+    def abandon(self, claims: Sequence[units_run.Claimed]) -> None:
+        """Give back what the batch spent, and release every unit it claimed."""
+        self.spending.give_back()
+        for claimed in claims:
+            units_run.release(self.workspace, claimed.name, claimed.previous)
+
     def batch(self, names: Sequence[str]) -> int:
         """Run ``names`` as one batch of unit workers, check it, finish it; 0, 1, 2, 3, 5 or 10.
 
@@ -1321,9 +1321,7 @@ class _UnitsRun:
         for claimed in claims:
             record = records.get(claimed.name) or {}
             if not record.get("base_tree"):
-                self.spending.give_back()
-                for each in claims:
-                    units_run.release(workspace, each.name, each.previous)
+                self.abandon(claims)
                 return _refuse_lines(["unit %s: its base tree could not be recorded" % claimed.name])
             links = [str(link) for link in (record.get("links") or [])]
             places.append(
@@ -1340,9 +1338,7 @@ class _UnitsRun:
             )
         recheck = _Recheck(self.ctx, paths)
         if not recheck.begin():
-            self.spending.give_back()
-            for each in claims:
-                units_run.release(workspace, each.name, each.previous)
+            self.abandon(claims)
             return EXIT_REFUSED
         batch = jobs_mod.new_job_id("batch")
         # Each unit's job id is made, and recorded in the home, before its job's files

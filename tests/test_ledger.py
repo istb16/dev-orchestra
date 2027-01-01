@@ -62,12 +62,6 @@ class TestAttemptBudgets(LedgerCase):
             book.consume("test")
         self.assertIn("budget of 2", str(ctx.exception))
 
-    def test_force_overrides_an_exhausted_budget(self):
-        book = self.book(test=1)
-        book.consume("test")
-        book.consume("test", force=True)
-        self.assertEqual(book.remaining("test"), 0)
-
     def test_an_unbudgeted_stage_is_never_refused(self):
         book = self.book()
         for _ in range(3):

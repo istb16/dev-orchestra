@@ -597,7 +597,7 @@ class DriverFiles(DriveCase):
         """The orphan's lock is removed between step 2's read and step 3: nothing to move aside, and
         the takeover still creates its lock."""
         self.orphan()
-        real_read = drive._read
+        real_read = ws.read_object
 
         def read_then_vanish(path: str) -> Optional[Dict[str, Any]]:
             found = real_read(path)
@@ -605,7 +605,7 @@ class DriverFiles(DriveCase):
                 os.remove(path)
             return found
 
-        with mock.patch.object(drive, "_read", side_effect=read_then_vanish):
+        with mock.patch.object(ws, "read_object", side_effect=read_then_vanish):
             drive.takeover(self.paths, "drive-orphan", {"driver": "drive-a", "pid": os.getpid()})
         self.assertEqual(drive.driver_of(ws.read_json(self.paths.lock, None)), "drive-a")
         self.assertFalse(os.path.exists(self.paths.stale("drive-orphan")))

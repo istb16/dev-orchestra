@@ -339,16 +339,13 @@ class TestRecordingAndAnswering(IsolatedCase):
             questions_mod.record(self.workspace, [], "architect", max_rounds=1)
         self.assertEqual(raised.exception.rounds, 1)
         self.assertEqual(len(self.data()["rounds"]), 1)
-        questions_mod.record(self.workspace, [], "architect", max_rounds=1, force=True)
-        self.assertEqual(len(self.data()["rounds"]), 2)
 
-    def test_the_cap_refuses_a_round_unless_forced(self):
+    def test_the_cap_refuses_an_architect_round_only(self):
         self.record("architect", ARCHITECT_QUESTION, max_rounds=1)
         with self.assertRaises(questions_mod.RoundCapReached):
             self.record("architect", SECOND_QUESTION, max_rounds=1)
         # An orchestrator's questions are never a round, so never capped.
         self.record("orchestrator", ORCHESTRATOR_QUESTION, max_rounds=1)
-        self.assertEqual(self.record("architect", SECOND_QUESTION, max_rounds=1, force=True)["round"], 2)
 
     def test_decisions_md_is_rendered(self):
         self.record("orchestrator", ORCHESTRATOR_QUESTION)

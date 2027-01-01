@@ -566,7 +566,7 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
         try:
             project = project_start.prepare(cwd, args.task, _workflow(args), args.request)
         except project_start.ProjectError as exc:
-            return stage_context.refuse(stage_gate.Refusal(EXIT_REFUSED, str(exc)))
+            return stage_context.refuse_with(exc)
         if project is None and args.request is None:
             err("start needs --request FILE: only a Project's task starts without one")
             return EXIT_REFUSED

@@ -32,7 +32,7 @@ Their order is ``stage_gate``'s:
 from __future__ import annotations
 
 import os
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
 from . import approval as approval_mod
@@ -86,10 +86,6 @@ TESTS_PERSPECTIVE = "tests"
 
 #: The note ``review`` prints when ``review.whole_change_recheck`` took the whole change.
 RECHECK_NOTE = "note: snapshot scope: whole change (review.whole_change_recheck)"
-
-
-def _book(ctx: Context) -> ledger_mod.Ledger:
-    return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
 
 
 def docs_only_reason(meta: Dict[str, Any]) -> str:
@@ -295,7 +291,7 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     settings = loaded.review_settings()
     context_settings = dict(loaded.context_settings())
     scope_settings = loaded.scope_settings()
-    _book(ctx).clear_stalls()
+    ledger_mod.book_of(ctx.workspace, ctx.loaded).clear_stalls()
     restore: Optional[Callable[[], None]] = None
     if loaded.gate_level() == approval_mod.CAST_LEVEL:
         # Asked before the snapshot too: a refusal must not leave one that no round reviewed.
@@ -371,7 +367,7 @@ def run_round(
     workspace, loaded = ctx.workspace, ctx.loaded
     settings = loaded.review_settings()
     context_settings = dict(loaded.context_settings())
-    book = _book(ctx)
+    book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
     max_chars = int(context_settings.get("max_chars") or 0)
     inline_chars = int(context_settings.get("inline_chars") or 0)
     change_chars = review.snapshot_chars(workspace)
@@ -618,7 +614,7 @@ def triage(
     return EXIT_OK
 
 
-def triage_confirm(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None) -> int:
+def triage_confirm(ctx: Context, note: Any) -> int:
     """``triage --confirm --note "<human's words>"``: record the human's yes to the triage before a fix.
 
     A human gate of ``gates.level: A``, every refusal of it ``stage_gate``'s.
@@ -628,7 +624,7 @@ def triage_confirm(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     state lock, before ``state.json`` is written, as ``design approve`` pins
     the approval: a write cut short is repaired by running this again.
     """
-    checked = cast_and_checked(ctx, "triage_confirm", {"note": note}, env)
+    checked = cast_and_checked(ctx, "triage_confirm", {"note": note})
     if isinstance(checked, int):
         return checked
     refused = redaction_refused(note)
@@ -667,9 +663,7 @@ def triage_confirm(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
 TaskRecord = Callable[[Dict[str, Any]], Tuple[Dict[str, Any], List[str]]]
 
 
-def accept(
-    ctx: Context, note: Any, env: Optional[Mapping[str, str]] = None, task: Optional[TaskRecord] = None
-) -> int:
+def accept(ctx: Context, note: Any, task: Optional[TaskRecord] = None) -> int:
     """``accept --note "<human's words>"``: record the human's acceptance of the working tree.
 
     ``task`` is ``task accept``'s second record (``project_accept``), made
@@ -686,7 +680,7 @@ def accept(
     if own is not None:
         err("workflow %s is the task %s.%s of a Project: use `task accept`" % (ctx.workspace.workflow, *own))
         return EXIT_REFUSED
-    checked = cast_and_checked(ctx, "accept", {"note": note}, env)
+    checked = cast_and_checked(ctx, "accept", {"note": note})
     if isinstance(checked, int):
         return checked
     cast, view = checked
@@ -702,11 +696,7 @@ def accept(
     if unstored:
         err("warning: the review gaps could not be stored, so status will not show them: %s" % unstored)
 
-    def pin(entry: Dict[str, Any]) -> None:
-        try:
-            home_state.record_gate(store, workspace.workflow, acceptance_mod.STAGE, entry)
-        except OSError as exc:
-            raise home_state.HomeStateError(str(exc)) from exc
+    pin, _ = home_state.gate_pin(store, workspace.workflow, acceptance_mod.STAGE)
 
     try:
         entry, previous = acceptance_mod.record(

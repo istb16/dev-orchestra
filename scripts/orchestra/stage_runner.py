@@ -257,14 +257,10 @@ def run_reviewers(
         return review_fanout.run_reviews(list(reviewers), workspace, options)
 
 
-def _book(workspace: ws.Workspace, loaded: LoadedConfig) -> ledger_mod.Ledger:
-    return ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
-
-
 def _charge(
     workspace: ws.Workspace, loaded: LoadedConfig, event_stage: str, usage: Dict[str, Any], label: str
 ) -> None:
-    _book(workspace, loaded).record_usage(event_stage, usage, label)
+    ledger_mod.book_of(workspace, loaded).record_usage(event_stage, usage, label)
 
 
 def begin(
@@ -283,7 +279,7 @@ def begin(
     ends.
     """
     _reading_role(stage, cast)
-    return _book(workspace, loaded).begin(EVENT_STAGES[stage], detail, deadline=deadline)
+    return ledger_mod.book_of(workspace, loaded).begin(EVENT_STAGES[stage], detail, deadline=deadline)
 
 
 def _record(
@@ -299,7 +295,7 @@ def _record(
     """The event, through the ledger's ``end`` when a :func:`begin` token is given, else appended."""
     if token is None:
         return workspace.record_event(event_stage, status, fields)
-    return _book(workspace, loaded).end(
+    return ledger_mod.book_of(workspace, loaded).end(
         token, status, fields, charged_seconds=charged, suspended_seconds=suspended
     )
 
@@ -406,7 +402,7 @@ def run_judge(
     """
     row = roles_mod.role(role)
     name = str(seat.get("provider") or "")
-    token = _book(workspace, loaded).begin(event, dict(detail, provider=name), timeout)
+    token = ledger_mod.book_of(workspace, loaded).begin(event, dict(detail, provider=name), timeout)
     marker = (event, workspace.workflow, workspace.root, workspace.container)
     try:
         with home_state.holding_live(store, *marker):
@@ -1003,11 +999,11 @@ def record_scope_stop(
             workspace.write_state(state)
     if batch:
         home_state.set_batch_stop(store, batch, kind, detail)
-        _cancel_batch(workspace, store, batch)
+        cancel_batch(workspace, store, batch)
     return entry
 
 
-def _cancel_batch(workspace: ws.Workspace, store: home_state.Store, batch: str) -> List[str]:
+def cancel_batch(workspace: ws.Workspace, store: home_state.Store, batch: str) -> List[str]:
     """Signal every other unfinished job of ``batch`` to stop; the ids signalled.
 
     The batch's jobs are the ids its coordinator recorded in the 2.0 home
@@ -1388,7 +1384,7 @@ def charge_writing(
     The in-flight entry is opened and closed here at once, so the run's
     measured time, less its sleep, is charged as any run's is.
     """
-    book = _book(workspace, loaded)
+    book = ledger_mod.book_of(workspace, loaded)
     usage = summary.get("usage") if isinstance(summary.get("usage"), dict) else {}
     if summary.get("invoked"):
         book.record_usage(event_stage, dict(usage or {}), str(summary.get("provider") or ""))
@@ -1399,8 +1395,3 @@ def charge_writing(
     charged = max(float(summary.get("duration_seconds") or 0.0) - suspended, 0.0)
     token = book.begin(event_stage, {"provider": summary.get("provider")})
     return book.end(token, status, detail, charged_seconds=charged, suspended_seconds=suspended)
-
-
-def cancel_batch(workspace: ws.Workspace, store: home_state.Store, batch: str) -> List[str]:
-    """Signal every unfinished job of ``batch`` but this process's own to stop (``jobs.cancel``)."""
-    return _cancel_batch(workspace, store, batch)

@@ -71,12 +71,6 @@ def resolve_commit(root: str, ref: str) -> str:
     return lines[0]
 
 
-def is_ancestor(root: str, older: str, newer: str) -> bool:
-    """Whether commit ``older`` is ``newer`` or an ancestor of it; both are full ids."""
-    code, _, _ = ws.git(["merge-base", "--is-ancestor", older, newer], root)
-    return code == 0
-
-
 def resolve(root: str, argument: str) -> Tuple[str, str]:
     """``A..B`` as two commit ids, A an ancestor of B; :class:`RangeError` otherwise."""
     if argument.count("..") != 1 or "..." in argument:
@@ -86,7 +80,7 @@ def resolve(root: str, argument: str) -> Tuple[str, str]:
         if not side or side.startswith("-"):
             raise RangeError("%r is not a range: neither side is empty or starts with -" % argument)
     base, head = resolve_commit(root, left), resolve_commit(root, right)
-    if not is_ancestor(root, base, head):
+    if not ws.is_ancestor(root, base, head):
         raise RangeError("%s is not an ancestor of %s" % (left, right))
     return base, head
 
@@ -304,7 +298,7 @@ def scope_request(ctx: Context) -> review.ScopeRequest:
 def first_round(ctx: Context, cast: Dict[str, Any], meta: Dict[str, Any], root: str, large: bool) -> ChunkRun:
     """The one round of the workflow ``ctx`` is in, over the snapshot ``meta``, run in ``root``."""
     workspace = ctx.workspace
-    book = ledger.Ledger(workspace, ledger.budget_settings(ctx.loaded.data))
+    book = ledger.book_of(workspace, ctx.loaded)
     lineage = review.review_lineage(workspace, book.workflow_id())
     info = stages_review.RoundInfo(1, lineage)
     result = stages_review.run_round(ctx, cast, meta, info, root=root, oversized=large)

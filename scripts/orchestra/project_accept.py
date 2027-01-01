@@ -36,7 +36,7 @@ from . import workspace as ws
 from .console import emit_json, err, out, plain
 from .project_file import task_name
 from .project_store import ProjectError
-from .stage_context import Context, redaction_refused, refuse, store_of
+from .stage_context import Context, redaction_refused, refuse, refuse_with, store_of
 
 EXIT_OK = 0
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
@@ -44,10 +44,6 @@ EXIT_REFUSED = stage_gate.EXIT_REFUSED
 _LEFT_ID = re.compile(r"L([1-9][0-9]*)")
 #: What no URL and no leftover text holds: controls and lone surrogates.
 _UNUSABLE = re.compile("[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
-
-
-def _refused(message: Any) -> int:
-    return refuse(stage_gate.Refusal(EXIT_REFUSED, str(message)))
 
 
 # --------------------------------------------------------------------------- the arguments
@@ -72,10 +68,10 @@ def _checked(prs: Sequence[str], left: Sequence[str]) -> Optional[int]:
     for url in prs:
         problem = _url_problem(url)
         if problem:
-            return _refused(problem)
+            return refuse_with(problem)
     for text in left:
         if not text.strip() or _UNUSABLE.search(text):
-            return _refused("--left takes one line of text that says what is left")
+            return refuse_with("--left takes one line of text that says what is left")
     for text in (*prs, *left):
         refused = redaction_refused(text)
         if refused is not None:
@@ -93,7 +89,7 @@ def _checked_note(store: home_state.Store, note: Any, asking: Optional[ws.Worksp
         return refuse(refusal)
     refused = redaction_refused(note)
     if refused is None and any("\ud800" <= char <= "\udfff" for char in note):
-        return _refused("--note is not valid UTF-8 on the command line")
+        return refuse_with("--note is not valid UTF-8 on the command line")
     return refused
 
 
@@ -165,8 +161,7 @@ def _is_ancestor(root: str, older: Any, newer: Any) -> bool:
     """Whether commit ``older`` is in ``newer``'s history; False when git cannot resolve one of them."""
     if not ws.is_tree_id(older) or not ws.is_tree_id(newer):
         return False
-    code, _, _ = ws.git(["merge-base", "--is-ancestor", older, newer], root)
-    return code == 0
+    return ws.is_ancestor(root, older, newer)
 
 
 def _base_of(project: project_store.Project, task_id: str, own: Any) -> Any:
@@ -219,7 +214,7 @@ def accept(
         return refused
     found = project_store.own_task(workspace, store)
     if found is None:
-        return _refused(
+        return refuse_with(
             "workflow %s is not a Project task's own (a follow-up is none either): end it with `accept`"
             % workspace.workflow
         )
@@ -228,9 +223,9 @@ def accept(
         try:
             summary = _summary(summary_file)
         except (OSError, UnicodeDecodeError) as exc:
-            return _refused("--summary-file cannot be read: %s" % exc)
+            return refuse_with("--summary-file cannot be read: %s" % exc)
         if not summary:
-            return _refused("--summary-file is empty")
+            return refuse_with("--summary-file is empty")
         refused = redaction_refused(summary)
         if refused is not None:
             return refused
@@ -279,7 +274,7 @@ def accept(
                 )
             return stages_review.accept(ctx, note, task=record)
     except (ProjectError, home_state.HomeStateError) as exc:
-        return _refused(exc)
+        return refuse_with(exc)
 
 
 def _accepted(
@@ -324,7 +319,7 @@ def update(
 ) -> int:
     """``task update [ID]``: add pull requests and leftover work, or mark leftover work done."""
     if not (prs or left or done):
-        return _refused("nothing to change: give --pr, --left or --done")
+        return refuse_with("nothing to change: give --pr, --left or --done")
     refused = _checked(prs, left)
     if refused is not None:
         return refused
@@ -350,7 +345,7 @@ def update(
         project_id, task_id = _named(ctx, store, name)
         project = project_store.update(project_store.locate(ctx.root), store, project_id, change)
     except (ProjectError, home_state.HomeStateError) as exc:
-        return _refused(exc)
+        return refuse_with(exc)
     urls = project_store.entry(project.record, task_id)["prs"]
     left_over = project_view.left_items(project, task_id)
     payload = {
@@ -397,7 +392,7 @@ def reject(ctx: Context, name: Optional[str], note: Any) -> int:
             project, workflow = project_store.update_held(place, store, project_id, change)
             _unregister(store, project_id, task_id, workflow)
     except (ProjectError, home_state.HomeStateError) as exc:
-        return _refused(exc)
+        return refuse_with(exc)
     payload = {
         "project": project.id,
         "task_id": task_name(project.id, task_id),

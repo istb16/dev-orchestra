@@ -337,7 +337,7 @@ def tree_matches(workspace: ws.Workspace) -> Optional[bool]:
     if not checked:
         return None
     for event in events[index + 1 :]:
-        if event.get("stage") in review_tests.TEST_STAGES:
+        if event.get("stage") in pipeline.TEST_STAGES:
             tested = str(event.get("tree") or "")
             return review_tests.same_tree(workspace, checked, tested) if tested else None
     return None
@@ -653,7 +653,7 @@ def _blank(ctx: Context, inputs: Inputs, status: str) -> Dict[str, Any]:
         "prompt_sha256": None,
         "seat": None,
         "attempts": [],
-        "budget": _budget(_book(ctx)),
+        "budget": _budget(ledger_mod.book_of(ctx.workspace, ctx.loaded)),
         "inputs": {
             "findings": [str(f.get("id")) for f in inputs.findings],
             "applied": list(inputs.applied),
@@ -669,10 +669,6 @@ def _blank(ctx: Context, inputs: Inputs, status: str) -> Dict[str, Any]:
         "stop": None,
         "report": None,
     }
-
-
-def _book(ctx: Context) -> ledger_mod.Ledger:
-    return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
 
 
 def _sha256(text: str) -> str:
@@ -834,7 +830,7 @@ def run(ctx: Context, cast: Dict[str, Any], inputs: Inputs) -> Record:
         diff_sha256=_sha256(applied.diff),
         protected_diffstat_only=[*(path for path, _ in applied.withheld), *left_out.diffstat_only],
     )
-    book = _book(ctx)
+    book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
     try:
         book.consume(STAGE)
     except ledger_mod.BudgetExhausted as exc:

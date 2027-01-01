@@ -227,15 +227,14 @@ def record(
     questions: List[Dict[str, Any]],
     by: str,
     max_rounds: Any = None,
-    force: bool = False,
 ) -> Dict[str, Any]:
     """Add ``questions`` as asked by ``by``; return ``{"ids", "round"}``.
 
     An architect record is a round, whether or not it asked anything. An
     orchestrator's questions take the number of architect rounds so far, so 0
     is "about the requirements, before the architect looked". An architect
-    round at ``max_rounds`` raises RoundCapReached unless ``force``: checked
-    under the lock, so two records at once cannot both pass it.
+    round at ``max_rounds`` raises RoundCapReached: checked under the lock,
+    so two records at once cannot both pass it.
     """
     now = ws.utcnow()
     with ws.file_lock(workspace.state_path):
@@ -243,7 +242,7 @@ def record(
         data = read(state)
         if by == "architect":
             rounds = architect_rounds(data)
-            if not force and cap_reached({"architect_rounds": rounds, "max_rounds": max_rounds}):
+            if cap_reached({"architect_rounds": rounds, "max_rounds": max_rounds}):
                 raise RoundCapReached(rounds)
             round_number = rounds + 1
             data["rounds"].append(

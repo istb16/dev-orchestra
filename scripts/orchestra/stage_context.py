@@ -179,6 +179,11 @@ def refuse(refusal: stage_gate.Refusal) -> int:
     return refusal.exit
 
 
+def refuse_with(message: Any) -> int:
+    """:func:`refuse` with ``message`` alone: exit 2."""
+    return refuse(stage_gate.Refusal(stage_gate.EXIT_REFUSED, str(message)))
+
+
 def recast_refused(ctx: Context, cast: Mapping[str, Any], what: str) -> Optional[int]:
     """Exit 5, said, when what the command itself changed in ``cast`` ended the approval; None otherwise.
 
@@ -195,16 +200,14 @@ def cast_and_gate(
     ctx: Context,
     gate: str,
     args: Optional[Dict[str, Any]] = None,
-    env: Optional[Mapping[str, str]] = None,
 ) -> Union[int, Dict[str, Any]]:
     """The cast, once the scope stop, the cast's own checks and ``stage_gate.check`` let ``gate`` run.
 
     The exit code of the first refusal otherwise, said on stderr. The scope
     stop is asked before the cast is read, so it is the refusal a stopped
-    workflow gives whatever else is wrong with it. ``env`` is the
-    environment a human gate is judged in (this process's by default).
+    workflow gives whatever else is wrong with it.
     """
-    found = cast_and_checked(ctx, gate, args, env)
+    found = cast_and_checked(ctx, gate, args)
     return found if isinstance(found, int) else found[0]
 
 
@@ -256,7 +259,6 @@ def cast_and_checked(
     ctx: Context,
     gate: str,
     args: Optional[Dict[str, Any]] = None,
-    env: Optional[Mapping[str, str]] = None,
 ) -> Union[int, Tuple[Dict[str, Any], Any]]:
     """:func:`cast_and_gate`, with what the row checked (``stage_gate.evaluate``) beside the cast.
 
@@ -277,7 +279,7 @@ def cast_and_checked(
     except cast_mod.CastError as exc:
         err(str(exc))
         return refused_by_gate(ctx, stage_gate.EXIT_REFUSED)
-    found = stage_gate.evaluate(gate, ctx.workspace, cast, ctx.loaded, store, args or {}, env)
+    found = stage_gate.evaluate(gate, ctx.workspace, cast, ctx.loaded, store, args or {})
     if isinstance(found, stage_gate.Refusal):
         if found.moved:  # the observation stays: ``conclude`` writes the step that comes first now
             interventions.note_step_moved(ctx)

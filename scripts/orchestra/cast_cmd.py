@@ -299,7 +299,7 @@ def _replace(
         }
         records.append(ctx.workspace, ws.CAST_LOG_FILE, line)
         if forced:
-            interventions.cast_override(ctx, str(change.stage), [change.remove], after, reason, True, True)
+            interventions.cast_override(ctx, str(change.stage), [change.remove], after, reason)
 
     cast_mod.replace(ctx.workspace, store_of(ctx), changed, old_sha, record)
     return forced

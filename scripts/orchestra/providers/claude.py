@@ -563,11 +563,9 @@ class ClaudeProvider(Provider):
         problems: List[str] = []
         for key, value in (options or {}).items():
             if key == "args":
-                problems += [
-                    "raw argument %s (options.args) is refused for a writing role"
-                    % self.describe_raw_argument(str(token))
-                    for token in (value if isinstance(value, list) else [value])
-                ]
+                problems += self.refused_writing_args(
+                    value if isinstance(value, list) else [value], "options.args"
+                )
             elif key not in _WRITING_OPTION_KEYS:
                 problems.append("options.%s is refused for a writing role" % key)
             elif key == "permission_mode" and value is not None and value != _WRITING_PERMISSION_MODE:
@@ -583,11 +581,7 @@ class ClaudeProvider(Provider):
                         "options.tools %r is refused for a writing role (only a list within %s)"
                         % (value, listed)
                     )
-        problems += [
-            "raw argument %s (--extra) is refused for a writing role" % self.describe_raw_argument(str(token))
-            for token in extra_args
-        ]
-        return problems
+        return problems + self.refused_writing_args(extra_args, "--extra")
 
     def role_options(self, role: str, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         found = super().role_options(role, options)

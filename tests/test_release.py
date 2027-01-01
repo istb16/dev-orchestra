@@ -1073,7 +1073,7 @@ class FixCheck(ReleaseCase):
         events = [e for e in workspace.read_state()["events"] if e.get("stage") == "fix_check"]
         self.assertEqual(len(events), 1)
         path = os.path.join(workspace.execution_dir, "fix-checks", "%s.json" % commit[:12])
-        self.assertEqual(events[0]["record_sha256"], release._file_sha256(path))
+        self.assertEqual(events[0]["record_sha256"], home_state.file_sha256(path))
         record = ws.read_json(path, {}) or {}
         self.assertEqual(record["budget"], {"used": 1, "limit": 50})
         seat = cast_mod.seats(cast_mod.load(workspace, self.store()), "fix_check")[0]

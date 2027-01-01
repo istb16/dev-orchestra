@@ -453,45 +453,29 @@ class TestTheLockBusy(InterventionsCase):
 
 
 class TestRecorders(InterventionsCase):
-    def test_force(self):
-        """``cast_override(forced=True)``: one ``force``."""
-        interventions.cast_override(self.ctx, "review", ["correctness"], ["correctness"], "why", False, True)
-        found = self.found()
-        self.assertEqual([r["kind"] for r in found], ["force"])
-        self.assertEqual(found[0]["detail"], {"flag": "--force-required", "command": "cast set"})
-
     def test_force_and_required_removed(self):
-        """With ``removed_required=True`` as well: one ``required-removed`` and one ``force``."""
+        """One ``required-removed`` and one ``force``."""
         interventions.cast_override(
-            self.ctx, "review", ["correctness", "security"], ["correctness"], "too slow", True, True
+            self.ctx, "review", ["correctness", "security"], ["correctness"], "too slow"
         )
         self.assertEqual(sorted(self.kinds()), ["force", "required-removed"])
 
-    def test_required_removed_alone(self):
+    def test_the_records_of_a_required_removal(self):
+        """Each says what was removed, and the flag that let it."""
         written = interventions.cast_override(
             self.ctx,
             "review",
             [{"perspective": "security"}, {"perspective": "tests"}],
             [{"perspective": "tests"}],
             "not needed",
-            True,
-            False,
         )
-        self.assertEqual(len(written), 1)
+        self.assertEqual(len(written), 2)
         found = self.found()
-        self.assertEqual([r["kind"] for r in found], ["required-removed"])
+        self.assertEqual([r["kind"] for r in found], ["required-removed", "force"])
         self.assertEqual(
             found[0]["detail"], {"stage": "review", "perspective": "security", "reason": "not needed"}
         )
-
-    def test_an_override_with_a_reason_and_no_removal_records_nothing(self):
-        """Then a proposed command: 0 records."""
-        self.seed("implement", 0)
-        self.assertEqual(
-            interventions.cast_override(self.ctx, "review", ["a"], ["a", "b"], "added one", False, False), []
-        )
-        self.run_command("test", 0)
-        self.assertEqual(self.kinds(), [])
+        self.assertEqual(found[1]["detail"], {"flag": "--force-required", "command": "cast set"})
 
     def test_wait_loop_at_each_exit_4(self):
         interventions.note_wait_out(self.ctx, "j1", 0)

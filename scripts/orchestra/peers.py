@@ -146,8 +146,7 @@ def _pattern(ref: str) -> str:
 def _fast_forward(cwd: str, older: Optional[str], newer: Optional[str]) -> bool:
     if not ws.is_tree_id(older) or not ws.is_tree_id(newer):
         return False  # created, deleted, or a symbolic ref
-    code, _, _ = ws.git(["merge-base", "--is-ancestor", str(older), str(newer)], cwd)
-    return code == 0
+    return ws.is_ancestor(cwd, str(older), str(newer))
 
 
 def compare(

@@ -1060,13 +1060,6 @@ class TestStartRecordsWhatTheWorkerCannotKnow(JobCase):
         with spawning(_Spawned):
             return jobs_mod.start(self.workspace, "architect", list(argv), prompt="F", **kwargs)
 
-    def test_force_is_recorded(self):
-        self.assertIs(self.start(force=True)["force"], True)
-        self.assertIs(self.start()["force"], False)
-        job = self.start(force=True)
-        claimed = jobs_mod.claim(jobs_mod.job_path(self.workspace, job["id"]))
-        self.assertIs(claimed["force"], True)
-
     def test_the_deadline_is_recorded_for_the_worker(self):
         """The worker reads its deadline from the record, not from a flag (#258)."""
         job = self.start(timeout=120)

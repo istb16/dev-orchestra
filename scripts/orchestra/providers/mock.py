@@ -503,17 +503,17 @@ def edit_target(cwd: str, relative: Any) -> str:
     parts = [p for p in relative.replace("\\", "/").split("/") if p not in ("", ".")]
     if not parts or ".." in parts:
         raise MockEditError("an edit leaves the run's directory: %s" % relative)
-    base = os.path.normcase(os.path.realpath(cwd))
+    base = ws.real_key(cwd)
     current = os.path.abspath(cwd)
     for part in parts:
         current = os.path.join(current, part)
         if os.path.islink(current) or (
             os.path.lexists(current)
-            and os.path.normcase(os.path.realpath(current))
+            and ws.real_key(current)
             != os.path.normcase(os.path.join(os.path.realpath(os.path.dirname(current)), part))
         ):
             raise MockEditError("an edit goes through a link: %s" % relative)
-    resolved = os.path.normcase(os.path.realpath(current))
+    resolved = ws.real_key(current)
     if not resolved.startswith(base + os.sep):
         raise MockEditError("an edit leaves the run's directory: %s" % relative)
     return current

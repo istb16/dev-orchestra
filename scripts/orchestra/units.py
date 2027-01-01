@@ -607,17 +607,12 @@ def runs_in_place(units: Sequence[Unit], state: Dict[str, Any], name: str) -> bo
     return True
 
 
-def pass_key(workspace: ws.Workspace, stage: str) -> str:
-    """What a pass of ``stage`` is keyed on in the ledger (``Ledger.consume``).
+def pass_key(workspace: ws.Workspace) -> str:
+    """What a pass of the implementer is keyed on in the ledger (``Ledger.consume``).
 
-    For the implementer, the approved plan's sha256 and, once a question was
-    asked, the digest of the answers: a plan approved anew is a new pass, and
-    so are its units run again under other answers. For the architect,
-    the sha256 of the last approved plan, or "" before any approval: there is
-    no plan yet when the per-unit architects run.
+    The approved plan's sha256 and, once a question was asked, the digest of
+    the answers: a plan approved anew is a new pass, and so are its units run
+    again under other answers.
     """
-    if stage == "architect":
-        approved = workspace.read_state().get(approval_mod.STAGE)
-        return str(approved.get("sha256") or "") if isinstance(approved, dict) else ""
     answers = questions_mod.decisions_digest(workspace.read_state())
     return approval_mod.read_plan(workspace)[1] + (":%s" % answers if answers else "")

@@ -127,6 +127,12 @@ def is_tree_id(value: Any) -> bool:
     return isinstance(value, str) and bool(HEX_ID.fullmatch(value))
 
 
+def is_ancestor(root: str, older: str, newer: str) -> bool:
+    """Whether commit ``older`` is ``newer`` or an ancestor of it; False when git resolves no such commit."""
+    code, _, _ = git(["merge-base", "--is-ancestor", older, newer], root)
+    return code == 0
+
+
 def is_number(value: Any, finite: bool = True) -> TypeGuard[Union[int, float]]:
     """Whether a recorded value is a number. ``True`` is an ``int``, and is not.
 
@@ -1031,6 +1037,12 @@ def read_json(path: str, default: Any = None) -> Any:
     return default
 
 
+def read_object(path: str) -> Optional[Dict[str, Any]]:
+    """The JSON object in ``path``, or None when there is none to read."""
+    data = read_json(path, None)
+    return data if isinstance(data, dict) else None
+
+
 def read_jsonl(path: str) -> List[Dict[str, Any]]:
     """The JSON objects of a ``.jsonl`` record file.
 
@@ -1451,9 +1463,14 @@ def inside_root(path: str, root: str) -> str:
     return relative.replace(os.sep, "/")
 
 
+def real_key(path: str) -> str:
+    """``path`` as one place is compared: links resolved, and case folded where the OS folds it."""
+    return os.path.normcase(os.path.realpath(path))
+
+
 def same_path(one: str, other: str) -> bool:
     """Whether two paths are one place: links resolved, and case folded where the OS folds it."""
-    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
+    return real_key(one) == real_key(other)
 
 
 def is_link(path: str) -> bool:

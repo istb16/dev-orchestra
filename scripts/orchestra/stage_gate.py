@@ -138,9 +138,6 @@ GATE_RECORDS = (
     stop_kinds.RECHECK,
 )
 
-#: The writing stages whose ``ok`` event gives ``test`` something to test.
-TESTED_WRITERS = ("implementer", "review_fixer")
-
 #: Findings that block a design approval, a new revision, or a fix.
 UNSETTLED = ("needs-triage", "needs-investigation")
 
@@ -252,9 +249,7 @@ REWRITES: Mapping[str, str] = {
 def recorded_tests(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Every ``test`` and ``re-test`` event of ``state``, in order."""
     return [
-        e
-        for e in state.get("events") or []
-        if isinstance(e, dict) and e.get("stage") in review_tests.TEST_STAGES
+        e for e in state.get("events") or [] if isinstance(e, dict) and e.get("stage") in pipeline.TEST_STAGES
     ]
 
 
@@ -407,9 +402,7 @@ def _design(
 ) -> _Design:
     """``level`` is the ``gates.level`` in force, which the approval's state depends on; ``cast`` is given
     by a caller that asks whether the approval still covers it."""
-    data = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
-    if not isinstance(data, dict):
-        data = {}
+    data = ws.read_object(workspace.design_review().consolidated_json_path) or {}
     plan_text, digest = approval_mod.read_plan(workspace)
     of_current = approval_mod.findings_of_current_plan(workspace, plan_text, state) if plan_text else None
     shown = _shown_under(level, cast)
@@ -511,7 +504,7 @@ def design_final_pass(
     leave it False, and see that approval as ``approved``.
     """
     events = [e for e in state.get("events") or [] if isinstance(e, dict)]
-    book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
+    book = ledger_mod.book_of(workspace, loaded)
     blocking = unresolved_blocking(design.data, loaded.blocking_severities())
     iteration = int(design.data.get("iteration", 0) or 0)
     max_iterations = loaded.design_max_iterations()
@@ -850,7 +843,7 @@ def _design_run(workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, 
             "implement is recorded for this workflow: its plan is no longer revised; start a new run for "
             "another plan",
         )
-    book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
+    book = ledger_mod.book_of(workspace, loaded)
     reasons = book.check("architect")
     if reasons:
         return Refusal(ledger_mod.EXIT_BUDGET_EXHAUSTED, "budget spent: %s" % "; ".join(reasons))
@@ -884,7 +877,7 @@ def _design_review(
             "that reached the limit still gets its revision; only the re-review is refused."
             % (planned.iteration, cap),
         )
-    spent = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data)).runtime_refusal()
+    spent = ledger_mod.book_of(workspace, loaded).runtime_refusal()
     if spent:
         return Refusal(ledger_mod.EXIT_BUDGET_EXHAUSTED, "refusing to run the design review: %s" % spent)
     size = len(planned.plan_text) + len(planned.request_text) + len(planned.decisions)
@@ -1041,9 +1034,13 @@ def _triage_design(workspace: ws.Workspace, args: Mapping[str, Any]) -> Optional
 
 
 def last_writer(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The latest ``ok`` event of a writing stage (:data:`TESTED_WRITERS`), or None."""
+    """The latest ``ok`` event of a writing stage (:data:`pipeline.WRITING_EVENTS`), or None."""
     for event in reversed(state.get("events") or []):
-        if isinstance(event, dict) and event.get("stage") in TESTED_WRITERS and event.get("status") == "ok":
+        if (
+            isinstance(event, dict)
+            and event.get("stage") in pipeline.WRITING_EVENTS
+            and event.get("status") == "ok"
+        ):
             return event
     return None
 
@@ -1104,8 +1101,7 @@ def _stop_clear(
 
 def code_report(workspace: ws.Workspace) -> Dict[str, Any]:
     """The code review's consolidated report, or ``{}`` when no round has one."""
-    data = ws.read_json(workspace.consolidated_json_path, {}) or {}
-    return data if isinstance(data, dict) else {}
+    return ws.read_object(workspace.consolidated_json_path) or {}
 
 
 def cast_refusal(
@@ -1290,7 +1286,7 @@ def whole_change_owed(workspace: ws.Workspace, loaded: LoadedConfig, lineage: Op
     if not loaded.review_settings().get("incremental_rounds", True):
         return False
     if lineage is None:
-        book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
+        book = ledger_mod.book_of(workspace, loaded)
         lineage = review_lineage(workspace, book.workflow_id())
     return round_state.recheck_next(loaded, workspace, None, lineage)
 
@@ -1306,7 +1302,7 @@ def code_round(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, An
     tree the clean fix-only round reviewed, and takes a snapshot of another
     scope: the next round, not a retry.
     """
-    book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
+    book = ledger_mod.book_of(workspace, loaded)
     lineage = review_lineage(workspace, book.workflow_id())
     recheck = whole_change_owed(workspace, loaded, lineage)
     snapshot = data.get("snapshot") if isinstance(data.get("snapshot"), dict) else {}
@@ -1362,7 +1358,7 @@ def _review_run(
             "reached the limit still gets its fix and re-test; only the re-review is refused."
             % (planned.iteration, planned.cap),
         )
-    spent = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data)).runtime_refusal()
+    spent = ledger_mod.book_of(workspace, loaded).runtime_refusal()
     if spent:
         return Refusal(ledger_mod.EXIT_BUDGET_EXHAUSTED, "refusing to run the code review: %s" % spent)
     return planned
@@ -1445,7 +1441,7 @@ def _fix_run(
     refusal = cast_refusal(loaded, state, cast, "refusing to fix") or _fixable_refusal(state, data)
     if refusal:
         return refusal
-    reasons = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data)).check("review_fixer")
+    reasons = ledger_mod.book_of(workspace, loaded).check("review_fixer")
     if reasons:
         return Refusal(ledger_mod.EXIT_BUDGET_EXHAUSTED, "budget spent: %s" % "; ".join(reasons))
     return unconfirmed_refusal(loaded, state, data)
@@ -1580,7 +1576,7 @@ def code_final_pass(
     The loop is decided on the report and the snapshot on disk; the fixer's
     attempts left come from the ledger, read only.
     """
-    book = ledger_mod.Ledger(workspace, ledger_mod.budget_settings(loaded.data))
+    book = ledger_mod.book_of(workspace, loaded)
     loop = code_loop(workspace, loaded, data)
     return round_state.code_final_pass_from(
         _events(state),

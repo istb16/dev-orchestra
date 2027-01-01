@@ -373,7 +373,7 @@ class TestStatus(UnitsCase):
         self.write_plan(text)
         with units_mod.locked(self.workspace):
             state = units_mod.load_state(self.workspace)
-            state["plan_sha256"] = units_mod.pass_key(self.workspace, "implementer")
+            state["plan_sha256"] = units_mod.pass_key(self.workspace)
             state["units"]["a"] = {"status": "failed", "job": "job-1"}
             units_mod.save_state(self.workspace, state)
         entries = self.entries()
@@ -390,21 +390,16 @@ class TestStatus(UnitsCase):
 
     def entries(self) -> Dict[str, Dict[str, Any]]:
         """The records of the plan as it is now, as a status reads them."""
-        return units_mod.records(
-            units_mod.load_state(self.workspace), units_mod.pass_key(self.workspace, "implementer")
-        )
+        return units_mod.records(units_mod.load_state(self.workspace), units_mod.pass_key(self.workspace))
 
 
 class TestPassKey(UnitsCase):
     def test_units_pass_key(self):
-        self.assertEqual(units_mod.pass_key(self.workspace, "architect"), "")
         self.write_plan("# Plan\n")
-        key = units_mod.pass_key(self.workspace, "implementer")
+        key = units_mod.pass_key(self.workspace)
         self.assertEqual(len(key), 64)
-        state = self.workspace.read_state()
-        state["design_approval"] = {"sha256": key}
-        self.workspace.write_state(state)
-        self.assertEqual(units_mod.pass_key(self.workspace, "architect"), key)
+        self.write_plan("# Another plan\n")
+        self.assertNotEqual(units_mod.pass_key(self.workspace), key)
 
 
 class TestScope(unittest.TestCase):
