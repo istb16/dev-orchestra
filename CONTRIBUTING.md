@@ -337,14 +337,14 @@ In `scripts/orchestra/` unless a path says otherwise.
 | --- | --- |
 | The entry (`--version`, the worker and the commands) | `scripts/dev_orchestra2.py`; `bin/dev-orchestra2` and `bin/dev-orchestra2.ps1` find a Python and run it |
 | The name 2.0 is run as | `PROGRAM` in `scripts/orchestra/__init__.py`, which the entry, the worker and the hooks print |
-| Detached jobs and what the worker runs | `jobs.py`; the worker, whose single runs are of reading modes only, in `worker.py` |
+| Detached jobs and what the worker runs | `jobs.py`; the `jobs` commands, in `jobs_cmd.py`; what `--detach` starts and its deadline, in `stage_detach.py`; the worker, whose single runs are of reading modes only, in `worker.py` |
 | Console output that survives an unencodable character | `console.py` (`out`, `err`, `emit_json`) |
 | A new CLI | `providers/` + `register()` (a user's own adapter goes in `<config dir>/providers/` instead, without a change here) |
 | Config schema | `config_common.py` (defaults) **and** `config_validation.py` (`validate`) |
 | Where the config files are, the variables that move them (`DEV_ORCHESTRA2_HOME`, `DEV_ORCHESTRA2_CONFIG`), and `ENV_NAMES`, the one tuple of every `DEV_ORCHESTRA2_*` variable (a test checks the package against it) | `config_paths.py` |
 | Read-only seat / write-role refusals | `config_policy.py` |
 | The reply-language hooks: the settings entries and relay, and what the hook decides | `claude_hooks.py`, `reply_language.py`; the script the relay runs is `scripts/hooks/orchestra_reply_language.py` |
-| Review snapshot, fan-out, parsing, consolidation, coverage wording | `review_snapshot.py`, `review_fanout.py`, `review_parsing.py`, `review_consolidation.py`, `review_coverage.py`, plan tokens in `review_plan.py`, re-review context in `review_round_context.py`; constants and prompt templates in `review_common.py` |
+| Review snapshot, fan-out, parsing, consolidation, `consolidated.md`, coverage wording | `review_snapshot.py`, `review_fanout.py`, `review_parsing.py`, `review_consolidation.py`, `review_render.py`, `review_coverage.py`, plan tokens in `review_plan.py`, re-review context in `review_round_context.py`; constants and prompt templates in `review_common.py` |
 | The callers scope: what is searched for, ranked, cut and shown | `review_scope.py`; which symbols a diff changed, in `context.py` (`changed_symbols`) |
 | The fix check: its prompt, how its answer is read, its record and stop | `fix_check.py`; its statuses and whether one is owed, in `fix_states.py`; the stop's kinds in `stop_kinds.py` |
 | A review of a commit range: resolving it, its parts, its rounds | `range_review.py`; the inert worktree itself in `worktrees.py`, its marker in `home_state.py` |
@@ -353,7 +353,7 @@ In `scripts/orchestra/` unless a path says otherwise.
 | The stages and review perspectives of each kind of workflow | `pipeline.py` (`KIND_STAGES`), read by `cast.py` |
 | What a task's cast becomes after `start`: the rules, the order of the cuts, the ceiling | `casting.py` (pure); when it is asked and re-pinned, in `cast_points.py`; the one way to replace `cast.json`, `cast.replace` |
 | The casting judge: its prompt, how its answer is read, what a failure leaves | `cast_judge.py`; the counts it is told, in `perspective_stats.py` |
-| What may be approved without the human: the never-delegable paths, the conditions | `delegation.py`; the approver's prompt, answer and run, in `approver.py`; `design delegate`, in `stages_design.py`; what `accept` shows of it, in `delegated_history.py` |
+| What may be approved without the human: the never-delegable paths, the conditions | `delegation.py`; the approver's prompt, answer and run, in `approver.py`; `design delegate`, in `stages_delegate.py`; what `accept` shows of it, in `delegated_history.py` |
 | The host's changes of a cast (`cast set`): what is refused, what is recorded first | `cast_cmd.py` |
 | What a run is expected to cost, and what a task has spent | `cost_estimate.py` (the built-in table, the medians); each seat's past runs, in `run_log.py` |
 

@@ -776,8 +776,7 @@ class JobBound(DriveCase):
 
     def test_the_bound_per_stage(self):
         from orchestra import config as config_mod
-        from orchestra import stages_design
-        from orchestra.stages_build import TEST_TIMEOUT
+        from orchestra import stage_detach
 
         ctx = self.ctx()
         slack = jobs_mod.DEADLINE_SLACK_SECONDS
@@ -787,30 +786,30 @@ class JobBound(DriveCase):
         # the three seats of the round and the security seat it may add, each with no fallback
         # on one vendor, are in series.
         self.assertIs(ctx.loaded.review_settings().get("parallel"), False)
-        self.assertEqual(stages_design.job_seconds(ctx, "review", {}), review * runs * 4 + slack)
+        self.assertEqual(stage_detach.job_seconds(ctx, "review", {}), review * runs * 4 + slack)
         with mock.patch.object(ctx.loaded, "review_settings", return_value={"parallel": True}):
-            self.assertEqual(stages_design.job_seconds(ctx, "review", {}), review * runs + slack)
+            self.assertEqual(stage_detach.job_seconds(ctx, "review", {}), review * runs + slack)
         architect = config_mod.run_timeout(ctx.loaded, "architect").seconds
         # The casting judge's two runs, 300 s each, are inside ``design`` too.
-        self.assertEqual(stages_design.job_seconds(ctx, "design", {}), architect * runs + 600 + slack)
-        with mock.patch.object(stages_design.cast_mod, "judge_seat", return_value={}):
-            self.assertEqual(stages_design.job_seconds(ctx, "design", {}), architect * runs + slack)
+        self.assertEqual(stage_detach.job_seconds(ctx, "design", {}), architect * runs + 600 + slack)
+        with mock.patch.object(stage_detach.cast_mod, "judge_seat", return_value={}):
+            self.assertEqual(stage_detach.job_seconds(ctx, "design", {}), architect * runs + slack)
         implementer = config_mod.run_timeout(ctx.loaded, "implementer").seconds
-        with mock.patch.object(stages_design, "_waves", return_value=3):
-            self.assertEqual(stages_design.job_seconds(ctx, "implement", {}), implementer * runs * 3 + slack)
-        self.assertEqual(stages_design._waves(ctx, {"unit": "a"}), 1)
+        with mock.patch.object(stage_detach, "_waves", return_value=3):
+            self.assertEqual(stage_detach.job_seconds(ctx, "implement", {}), implementer * runs * 3 + slack)
+        self.assertEqual(stage_detach._waves(ctx, {"unit": "a"}), 1)
         commands = len(ctx.loaded.tests_settings().commands)
-        self.assertEqual(stages_design.job_seconds(ctx, "test", {}), TEST_TIMEOUT * commands + slack)
-        self.assertIsNone(stages_design.job_seconds(ctx, "accept", {}))
-        with mock.patch.object(stages_design.cast_mod, "load", side_effect=OSError("gone")):
-            self.assertIsNone(stages_design.job_seconds(ctx, "review", {}))
+        self.assertEqual(stage_detach.job_seconds(ctx, "test", {}), pipeline.TEST_TIMEOUT * commands + slack)
+        self.assertIsNone(stage_detach.job_seconds(ctx, "accept", {}))
+        with mock.patch.object(stage_detach.cast_mod, "load", side_effect=OSError("gone")):
+            self.assertIsNone(stage_detach.job_seconds(ctx, "review", {}))
 
     def test_the_unit_batches_of_a_real_plan(self):
         """``units.check`` and ``units.schedule`` on a written plan of five independent units, at
         most two a batch: three batches, each every run of the implement seat; no units is one."""
         from test_stages_build import units_plan
 
-        from orchestra import stages_design
+        from orchestra import stage_detach
 
         ctx = self.ctx()
         names = ["u%d" % n for n in range(1, 6)]
@@ -820,41 +819,41 @@ class JobBound(DriveCase):
         implementer = pipeline.run_seconds(ctx.loaded, "implement")
         assert implementer is not None
         with mock.patch.object(ctx.loaded, "implementation_settings", return_value=settings):
-            self.assertEqual(stages_design._waves(ctx, {}), math.ceil(len(names) / 2))
-            self.assertEqual(stages_design._waves(ctx, {"unit": "u1"}), 1)
+            self.assertEqual(stage_detach._waves(ctx, {}), math.ceil(len(names) / 2))
+            self.assertEqual(stage_detach._waves(ctx, {"unit": "u1"}), 1)
             self.assertEqual(
-                stages_design.job_seconds(ctx, "implement", {}),
+                stage_detach.job_seconds(ctx, "implement", {}),
                 implementer * pipeline.RUNS_PER_SEAT * 3 + jobs_mod.DEADLINE_SLACK_SECONDS,
             )
         ws.write_text(self.workspace().plan_path, PLAN)
-        self.assertEqual(stages_design._waves(ctx, {}), 1)
+        self.assertEqual(stage_detach._waves(ctx, {}), 1)
         self.assertEqual(
-            stages_design.job_seconds(ctx, "implement", {}),
+            stage_detach.job_seconds(ctx, "implement", {}),
             implementer * pipeline.RUNS_PER_SEAT + jobs_mod.DEADLINE_SLACK_SECONDS,
         )
 
     def test_a_chain_of_fallbacks_lengthens_the_bound(self):
-        from orchestra import stages_design
+        from orchestra import stage_detach
 
         ctx = self.ctx()
         seat = {"provider": "mock", "fallback": [{"provider": "a"}, {"provider": "b"}]}
         with (
-            mock.patch.object(stages_design.cast_mod, "seats", return_value=[seat]),
-            mock.patch.object(stages_design.cast_mod, "fallback_allow", return_value=["mock", "a", "b"]),
+            mock.patch.object(stage_detach.cast_mod, "seats", return_value=[seat]),
+            mock.patch.object(stage_detach.cast_mod, "fallback_allow", return_value=["mock", "a", "b"]),
         ):
-            three = stages_design.job_seconds(ctx, "design", {})
+            three = stage_detach.job_seconds(ctx, "design", {})
         with (
-            mock.patch.object(stages_design.cast_mod, "seats", return_value=[seat]),
-            mock.patch.object(stages_design.cast_mod, "fallback_allow", return_value=["mock", "a"]),
+            mock.patch.object(stage_detach.cast_mod, "seats", return_value=[seat]),
+            mock.patch.object(stage_detach.cast_mod, "fallback_allow", return_value=["mock", "a"]),
         ):
-            two = stages_design.job_seconds(ctx, "design", {})
+            two = stage_detach.job_seconds(ctx, "design", {})
         assert three is not None and two is not None
         # What is the same for both: the slack, and the casting judge's two runs.
         fixed = jobs_mod.DEADLINE_SLACK_SECONDS + 600
         self.assertEqual((three - fixed) / (two - fixed), 1.5)
 
     def test_the_detached_job_records_it_and_the_deadline_reads_it(self):
-        from orchestra import stages_design
+        from orchestra import stage_detach
 
         self.reply("questioner", "No questions.\n")
         code, out, err = run_cli("--json", "questions", "ask", "--detach")
@@ -866,7 +865,7 @@ class JobBound(DriveCase):
             return job if job is not None and job.get("status") in jobs_mod.FINISHED else None
 
         job = wait_until(self, ended, "job %s to end" % job_id)
-        expected = stages_design.job_seconds(self.ctx(), "questions ask", {})
+        expected = stage_detach.job_seconds(self.ctx(), "questions ask", {})
         self.assertIsNotNone(expected)
         self.assertEqual(job.get(jobs_mod.DEADLINE_KEY), expected)
         self.assertIsNone(job.get("timeout_seconds"), "the run timeout is the worker's, not the bound")

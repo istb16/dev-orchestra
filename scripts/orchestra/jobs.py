@@ -559,7 +559,7 @@ def entry_point() -> str:
 
 # --------------------------------------------------------------------------- deadlines and exits
 
-#: The job key a detached 2.0 stage records its whole-job bound under (``stages_design.job_seconds``);
+#: The job key a detached 2.0 stage records its whole-job bound under (``stage_detach.job_seconds``);
 #: ``timeout_seconds`` stays the run timeout a single-run worker enforces.
 DEADLINE_KEY = "deadline_seconds"
 
@@ -584,7 +584,7 @@ def job_deadline(loaded: Any, job: Dict[str, Any]) -> float:
 
     The job's own :data:`DEADLINE_KEY` when it has one: a 2.0 stage's
     ``--detach`` records the bound of every run it may make in series
-    (``stages_design.job_seconds``). A single-run job's ``timeout_seconds``
+    (``stage_detach.job_seconds``). A single-run job's ``timeout_seconds``
     is the run timeout its worker enforces: that plus
     :data:`DEADLINE_SLACK_SECONDS`, so the wait outlasts the run being ended.
     A job with neither gets a bound from its stage's run deadline

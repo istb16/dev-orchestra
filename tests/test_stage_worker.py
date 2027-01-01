@@ -21,7 +21,7 @@ from unittest import mock
 from helpers import CliCase, run_cli
 
 from orchestra import cast as cast_mod
-from orchestra import casting, home_state, pipeline, stage_context, stages_design, worker
+from orchestra import casting, home_state, pipeline, stage_context, stage_detach, stages_design, worker
 from orchestra import jobs as jobs_mod
 from orchestra import workspace as ws
 
@@ -144,7 +144,7 @@ class TestItRunsTheStage(StageWorkerCase):
         self.assertIs(ctx.loaded.review_settings()["parallel"], False)
 
         def seats_timed() -> float:
-            bound = stages_design.job_seconds(ctx, "review", {})
+            bound = stage_detach.job_seconds(ctx, "review", {})
             one = pipeline.run_seconds(ctx.loaded, "review")
             assert bound is not None and one is not None
             return (bound - jobs_mod.DEADLINE_SLACK_SECONDS) / (one * pipeline.RUNS_PER_SEAT)

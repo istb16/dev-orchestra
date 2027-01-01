@@ -256,7 +256,7 @@ class TestJobs(CliCase):
         )
         for job, expected in rows:
             with self.subTest(job=job):
-                self.assertEqual(status_mod.job_exit(job), expected)
+                self.assertEqual(jobs_mod.job_exit(job), expected)
 
 
 class TestCoverageValues(unittest.TestCase):

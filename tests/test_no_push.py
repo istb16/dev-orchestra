@@ -80,9 +80,11 @@ class TestNoPush(unittest.TestCase):
             "host",
             "commands",
             "stages_design",
+            "stage_detach",
             "stages_build",
             "stages_review",
             "status",
+            "jobs_cmd",
             "review_tests",
             "review_loop",
             "review_decisions",
@@ -117,7 +119,7 @@ class TestNoPush(unittest.TestCase):
     def test_the_scan_covers_the_delegation_modules(self):
         """Nothing of a delegated approval pushes or merges (``test_approver`` watches one run)."""
         relative = {os.path.relpath(path, SCRIPTS_DIR).replace(os.sep, "/") for path in scripts()}
-        for name in ("approval", "approver", "delegation", "delegated_history"):
+        for name in ("approval", "approver", "delegation", "delegated_history", "stages_delegate"):
             with self.subTest(module=name):
                 self.assertIn("orchestra/%s.py" % name, relative)
                 self.assertNotIn("orchestra/%s.py" % name, EXCEPTIONS)

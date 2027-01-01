@@ -39,6 +39,8 @@ NEVER: Dict[str, Tuple[str, ...]] = {
         "stage_runner.py",
         "stages_build.py",
         "stages_design.py",
+        "stages_delegate.py",
+        "stage_detach.py",
         "stop_kinds.py",
         "home_state.py",
         "changeset.py",

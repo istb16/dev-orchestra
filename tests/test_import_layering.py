@@ -89,7 +89,9 @@ _ALLOWED = {
     ("commands.py", "main", ".worker"),
     ("commands.py", "dispatch", ".stage_context"),
     ("commands.py", "_handle", ".stages_design"),
+    ("commands.py", "_handle", ".stages_delegate"),
     ("commands.py", "_status_or_jobs", ".status"),
+    ("commands.py", "_status_or_jobs", ".jobs_cmd"),
     # ``hooks`` and ``--version`` load no records.
     ("commands.py", "main", ".records"),
     ("commands.py", "main", ".workspace"),
@@ -123,8 +125,8 @@ _ALLOWED = {
     ("commands.py", "_report_or_doctor", ".metrics"),
     # A single run never needs the stage handlers.
     ("worker.py", "_main", ".stage_worker"),
-    # Cycle: stage_worker imports stages_design.
-    ("stages_design.py", "detach_stage", ".stage_worker"),
+    # Cycle: stage_worker imports the stage modules, which import stage_detach.
+    ("stage_detach.py", "detach_stage", ".stage_worker"),
     # Only ``drive`` loads the driver; it reads the frozen test commands only for a pick of ``test``.
     ("commands.py", "_handle", ".drive"),
     ("drive.py", "infra", ".cast"),
@@ -148,8 +150,6 @@ _ALLOWED = {
     ("commands.py", "dispatch", ".project_start"),
     # The stage table stays free of the package but for one read of the configuration.
     ("pipeline.py", "run_seconds", ".config"),
-    # Cycle: stages_build imports stages_design.
-    ("stages_design.py", "job_seconds", ".stages_build"),
 }
 
 

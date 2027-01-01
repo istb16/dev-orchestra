@@ -16,7 +16,7 @@ from typing import Any, Dict, List
 from helpers import IsolatedCase
 
 from orchestra import context as context_mod
-from orchestra import review_consolidation, review_coverage, review_snapshot
+from orchestra import review_consolidation, review_coverage, review_render, review_snapshot
 from orchestra import workspace as ws
 
 
@@ -122,27 +122,27 @@ class TestSurroundingRecordWalk(unittest.TestCase):
     """How a surrounding block is walked, and which entries of its lists are read."""
 
     def test_listed_keeps_only_mappings(self):
-        self.assertEqual(review_consolidation.listed({"k": [1, {}, None, {"a": 1}]}, "k"), [{}, {"a": 1}])
+        self.assertEqual(review_render.listed({"k": [1, {}, None, {"a": 1}]}, "k"), [{}, {"a": 1}])
 
     def test_listed_with_nothing_under_the_key(self):
         for record in ({}, {"k": None}, {"k": []}):
             with self.subTest(record=record):
-                self.assertEqual(review_consolidation.listed(record, "k"), [])
+                self.assertEqual(review_render.listed(record, "k"), [])
 
     def test_a_block_split_by_reviewer_without_records(self):
         for block in ({"shared": False}, {"shared": False, "by_reviewer": None}):
             with self.subTest(block=block):
-                self.assertEqual(review_consolidation.surrounding_records(block), [])
+                self.assertEqual(review_render.surrounding_records(block), [])
 
     def test_a_block_split_by_reviewer(self):
         block = {"shared": False, "by_reviewer": {"r1": {"mode": "enclosing"}, "r2": None}}
         expected = [("r1", {"mode": "enclosing"}), ("r2", None)]
-        self.assertEqual(review_consolidation.surrounding_records(block), expected)
+        self.assertEqual(review_render.surrounding_records(block), expected)
 
     def test_a_shared_block_is_its_own_record(self):
         for block in ({"shared": True}, {"mode": "enclosing"}):
             with self.subTest(block=block):
-                self.assertEqual(review_consolidation.surrounding_records(block), [("", block)])
+                self.assertEqual(review_render.surrounding_records(block), [("", block)])
 
 
 #: A carried mark with the round it started at, in every unclean state but
@@ -263,7 +263,7 @@ class TestConsolidationLines(unittest.TestCase):
     def test_surrounding_names(self):
         record = {"adopted": [candidate(1234)], "adopted_chars": 12345}
         expected = ["Shown (1 symbol(s), 12,345 chars):", "- app.py:1-40 add (function, 1,234 chars)"]
-        self.assertEqual(review_consolidation._surrounding_names(record, "Shown")[:2], expected)
+        self.assertEqual(review_render._surrounding_names(record, "Shown")[:2], expected)
 
 
 def crowded_record() -> Dict[str, Any]:
@@ -299,17 +299,17 @@ class TestSurroundingWords(unittest.TestCase):
 
     def test_headline(self):
         block = {"shared": True, **context_record()}
-        self.assertEqual(review_consolidation._surrounding_line(block), SHARED_LINE)
+        self.assertEqual(review_render._surrounding_line(block), SHARED_LINE)
         split = (
             "- Surrounding context: differs by reviewer -- m1: 1 symbol(s), 12,345 chars adopted, "
             "1 left out; m2: none"
         )
-        self.assertEqual(review_consolidation._surrounding_line(self.by_reviewer()), split)
+        self.assertEqual(review_render._surrounding_line(self.by_reviewer()), split)
 
     def test_section_shared(self):
         expected = ["", "## Surrounding context", "", *SHOWN]
         block = {"shared": True, **context_record()}
-        self.assertEqual(review_consolidation._surrounding_section(block), expected)
+        self.assertEqual(review_render._surrounding_section(block), expected)
 
     def test_section_by_reviewer(self):
         expected = [
@@ -325,7 +325,7 @@ class TestSurroundingWords(unittest.TestCase):
             "",
             "None (ran with review.context.surrounding none).",
         ]
-        self.assertEqual(review_consolidation._surrounding_section(self.by_reviewer()), expected)
+        self.assertEqual(review_render._surrounding_section(self.by_reviewer()), expected)
 
     def test_section_with_nothing_adopted_and_a_file_not_extracted(self):
         skipped = [{"path": "bad.py", "reason": "syntax error"}]
@@ -339,7 +339,7 @@ class TestSurroundingWords(unittest.TestCase):
             "Not extracted (1 file(s)):",
             "- `bad.py` -- syntax error",
         ]
-        self.assertEqual(review_consolidation._surrounding_section({"shared": True, **record}), expected)
+        self.assertEqual(review_render._surrounding_section({"shared": True, **record}), expected)
 
     def test_section_with_no_name_to_give(self):
         for block in (
@@ -347,7 +347,7 @@ class TestSurroundingWords(unittest.TestCase):
             {"shared": False, "by_reviewer": {"m1": None, "m2": {"adopted": []}}},
         ):
             with self.subTest(block=block):
-                self.assertEqual(review_consolidation._surrounding_section(block), [])
+                self.assertEqual(review_render._surrounding_section(block), [])
 
 
 #: A report holding one of everything ``render_consolidation`` prints.
@@ -454,7 +454,7 @@ class TestTheConsolidatedReport(IsolatedCase):
             # The document is right-stripped, so the last label loses its space.
             "- Recommended fix:",
         ]
-        self.assertEqual(review_consolidation.render_consolidation(FULL_REPORT), "\n".join(expected) + "\n")
+        self.assertEqual(review_render.render_consolidation(FULL_REPORT), "\n".join(expected) + "\n")
 
     def test_an_empty_report_verbatim(self):
         expected = (
@@ -463,7 +463,7 @@ class TestTheConsolidatedReport(IsolatedCase):
             "## Reviewers\n\n\n## Findings\n\nNo findings were reported.\n"
         )
         empty = {"counts": {}, "reviewers": []}
-        self.assertEqual(review_consolidation.render_consolidation(empty), expected)
+        self.assertEqual(review_render.render_consolidation(empty), expected)
 
     def build(self, runs: List[Dict[str, Any]], **kwargs: Any) -> Dict[str, Any]:
         workspace = ws.Workspace(self.tmp).ensure()

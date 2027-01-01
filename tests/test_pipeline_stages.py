@@ -10,10 +10,9 @@ from test_fallback import OTHER, install_othermock, runs_of, script, script_left
 from test_fix_handoff import HandoffCase
 
 from orchestra import cast as cast_mod
-from orchestra import fallback, fix_check, pipeline, stage_context, stages_design
+from orchestra import fallback, fix_check, pipeline, stage_context, stage_detach
 from orchestra import jobs as jobs_mod
 from orchestra.pipeline import RUNS_PER_SEAT
-from orchestra.stages_build import TEST_TIMEOUT
 
 
 class FixDeadline(HandoffCase):
@@ -43,7 +42,7 @@ class FixDeadline(HandoffCase):
         self.assertEqual([entry["provider"] for entry in fallback.candidates(checker, self.allow)], ["mock"])
         checking = self.chain(fix_check.STAGE, fix_check.COMMAND)
         self.assertEqual(
-            stages_design.job_seconds(self.ctx, "fix", {}),
+            stage_detach.job_seconds(self.ctx, "fix", {}),
             self.chain("fix", "fix") + checking + jobs_mod.DEADLINE_SLACK_SECONDS,
         )
 
@@ -63,15 +62,15 @@ class FixDeadline(HandoffCase):
 
     def test_test_deadline_with_and_without_a_pending_check(self):
         """``test`` allows for the check only while one is owed."""
-        alone = float(TEST_TIMEOUT) * len(self.COMMANDS) + jobs_mod.DEADLINE_SLACK_SECONDS
+        alone = pipeline.TEST_TIMEOUT * len(self.COMMANDS) + jobs_mod.DEADLINE_SLACK_SECONDS
         checking = self.chain(fix_check.STAGE, fix_check.COMMAND)
         self.assertGreater(checking, 0)
-        self.assertEqual(stages_design.job_seconds(self.ctx, "test", {}), alone)
+        self.assertEqual(stage_detach.job_seconds(self.ctx, "test", {}), alone)
         workspace = self.workspace()
         workspace.record_event("review_fixer", "ok", {"iteration": 1, "check_owed": True})
-        self.assertEqual(stages_design.job_seconds(self.ctx, "test", {}), alone + checking)
+        self.assertEqual(stage_detach.job_seconds(self.ctx, "test", {}), alone + checking)
         workspace.record_event("fix_check", "ok", {"iteration": 1, "check": "ok"})
-        self.assertEqual(stages_design.job_seconds(self.ctx, "test", {}), alone)
+        self.assertEqual(stage_detach.job_seconds(self.ctx, "test", {}), alone)
 
 
 if __name__ == "__main__":

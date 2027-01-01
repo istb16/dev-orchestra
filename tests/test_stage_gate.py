@@ -33,6 +33,7 @@ from orchestra import (
     push_guard,
     review_snapshot,
     roles,
+    stage_detach,
     stage_gate,
     stage_runner,
     stage_worker,
@@ -443,16 +444,16 @@ class TestTheStageTable(unittest.TestCase):
         ctx = SimpleNamespace(workspace=None, as_json=False)
         with (
             mock.patch.object(pipeline, "DETACHED", dict(pipeline.DETACHED, deploy=row)),
-            mock.patch.object(stages_design.jobs_mod, "start", side_effect=AssertionError("a job started")),
+            mock.patch.object(stage_detach.jobs_mod, "start", side_effect=AssertionError("a job started")),
             contextlib.redirect_stderr(io.StringIO()) as said,
         ):
-            self.assertEqual(stages_design.detach_stage(ctx, "deploy", {}), stage_gate.EXIT_REFUSED)  # type: ignore[arg-type]
+            self.assertEqual(stage_detach.detach_stage(ctx, "deploy", {}), stage_gate.EXIT_REFUSED)  # type: ignore[arg-type]
         self.assertIn("not detaching deploy", said.getvalue())
         with (
-            mock.patch.object(stages_design.jobs_mod, "start", side_effect=AssertionError("a job started")),
+            mock.patch.object(stage_detach.jobs_mod, "start", side_effect=AssertionError("a job started")),
             contextlib.redirect_stderr(io.StringIO()) as said,
         ):
-            code = stages_design.detach_stage(ctx, "design approve", {})  # type: ignore[arg-type]
+            code = stage_detach.detach_stage(ctx, "design approve", {})  # type: ignore[arg-type]
         self.assertEqual(code, stage_gate.EXIT_REFUSED)
         self.assertIn("not a stage a stage worker runs", said.getvalue())
 

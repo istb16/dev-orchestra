@@ -12,9 +12,8 @@ from unittest import mock
 from helpers import IsolatedCase
 
 from orchestra import config as config_mod
-from orchestra import config_common, pipeline
+from orchestra import config_common, jobs_cmd, pipeline
 from orchestra import jobs as jobs_mod
-from orchestra import status as status_mod
 from orchestra import workspace as ws
 
 
@@ -221,7 +220,7 @@ class TestJobDeadline(IsolatedCase):
             mock.patch.object(jobs_mod, "remaining_seconds", return_value=1.2),
             contextlib.redirect_stderr(err),
         ):
-            found, total = status_mod._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, None, 1.0)
+            found, total = jobs_cmd._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, None, 1.0)
         self.assertLess(time.monotonic() - begun, 30)
         self.assertEqual(total, 1.2)
         self.assertTrue(found[0].get("waited_out"))
@@ -231,7 +230,7 @@ class TestJobDeadline(IsolatedCase):
         self.running("a-1")
         self.running("b-2")
         with mock.patch.object(jobs_mod, "remaining_seconds", side_effect=[0.1, 0.4]) as left:
-            found, total = status_mod._wait_to_deadline(self.ctx, ["a-1", "b-2"], False, 0.05, None, 1.0)
+            found, total = jobs_cmd._wait_to_deadline(self.ctx, ["a-1", "b-2"], False, 0.05, None, 1.0)
         self.assertEqual(left.call_count, 2)
         self.assertEqual(total, 0.4)
         self.assertEqual([job.get("waited_out") for job in found], [True, True])
@@ -250,12 +249,12 @@ class TestJobDeadline(IsolatedCase):
             mock.patch.object(time, "sleep", side_effect=sleep),
             mock.patch.object(time, "monotonic", side_effect=lambda: clock[0]),
         ):
-            found, _ = status_mod._wait_to_deadline(self.ctx, ["a-1", "b-2"], True, 0.05, None, 30.0)
+            found, _ = jobs_cmd._wait_to_deadline(self.ctx, ["a-1", "b-2"], True, 0.05, None, 30.0)
             self.assertLess(clock[0] - 1000.0, 1.5 / 2, "--any returns once one job has ended")
             self.assertEqual([job.get("status") for job in found], ["running", "succeeded"])
             self.assertEqual([job.get("waited_out") for job in found], [None, None])
             clock[0] = 1000.0
-            found, _ = status_mod._wait_to_deadline(self.ctx, ["a-1", "b-2"], False, 0.05, None, 30.0)
+            found, _ = jobs_cmd._wait_to_deadline(self.ctx, ["a-1", "b-2"], False, 0.05, None, 30.0)
             waited = clock[0] - 1000.0
         self.assertGreaterEqual(waited, 1.5, "without --any it waits to the deadline")
         self.assertEqual([job.get("waited_out") for job in found], [True, None])
@@ -263,11 +262,11 @@ class TestJobDeadline(IsolatedCase):
     def wait(self, *job_ids: str, timeout: Any = None) -> Any:
         ctx: Any = types.SimpleNamespace(workspace=self.workspace, loaded=self.loaded, as_json=True)
         with (
-            mock.patch.object(status_mod, "_note_wait_out") as noted,
+            mock.patch.object(jobs_cmd, "_note_wait_out") as noted,
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            code = status_mod.jobs_wait(ctx, list(job_ids), timeout=timeout, poll=0.05)
+            code = jobs_cmd.jobs_wait(ctx, list(job_ids), timeout=timeout, poll=0.05)
         return code, noted
 
     def test_jobs_wait_exits_4_only_past_the_deadline_with_the_total_recorded(self):
@@ -303,7 +302,7 @@ class TestJobDeadline(IsolatedCase):
     def test_a_job_with_no_record_mid_wait_is_read_by_its_id(self):
         """A record gone by the time the deadline is read is waited for as ``{"id": job_id}``."""
         with mock.patch.object(jobs_mod, "remaining_seconds", return_value=0.1) as left:
-            found, _ = status_mod._wait_to_deadline(self.ctx, ["gone-1"], False, 0.05, None, 1.0)
+            found, _ = jobs_cmd._wait_to_deadline(self.ctx, ["gone-1"], False, 0.05, None, 1.0)
         self.assertEqual(left.call_args.args[1], {"id": "gone-1"})
         self.assertEqual(found[0].get("id"), "gone-1")
 
@@ -311,7 +310,7 @@ class TestJobDeadline(IsolatedCase):
         job = {"id": "a-1", "stage": "implement", "status": "succeeded", "started_at": ws.utcnow()}
         jobs_mod.write_job(self.workspace, dict(job, stage_exit=0))
         begun = time.monotonic()
-        found, _ = status_mod._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, None, 30.0)
+        found, _ = jobs_cmd._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, None, 30.0)
         self.assertLess(time.monotonic() - begun, 10)
         self.assertNotIn("waited_out", found[0])
 
@@ -321,6 +320,6 @@ class TestJobDeadline(IsolatedCase):
             {"id": "a-1", "stage": "implement", "status": "running", "started_at": ws.utcnow()},
         )
         begun = time.monotonic()
-        found, _ = status_mod._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, lambda job: True, 30.0)
+        found, _ = jobs_cmd._wait_to_deadline(self.ctx, ["a-1"], False, 0.05, lambda job: True, 30.0)
         self.assertLess(time.monotonic() - begun, 10)
         self.assertTrue(found[0].get("waited_out"))

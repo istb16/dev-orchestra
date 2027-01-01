@@ -516,6 +516,155 @@ def _replacement(
     }
 
 
+class _Seating:
+    """The seats :func:`resolve` has given out so far, and what it has to say about them.
+
+    The ``seat_*`` methods run in the order they are written: the reviewers
+    differ from a seat that already sits, and the fix check may take one of
+    theirs. ``problems`` and ``warnings`` are shown in the order they are added.
+    """
+
+    def __init__(self, view: config_v2.SeatView, kind: str, probe: Probe) -> None:
+        self.view = view
+        self.kind = kind
+        self.probe = probe
+        self.table = pipeline.KIND_STAGES[kind]
+        used = {role for stage, role in self.table.stages.items() if stage not in pipeline.OPTIONAL_STAGES}
+        self.problems = view.problems(used)
+        self.warnings: List[str] = []
+        self.skipped: List[str] = []
+        self.why: Dict[SeatKey, str] = {}
+        self.stages: Dict[str, Any] = {}
+        #: By stage with one seat: the seat that sits, and the one asked for.
+        self.chosen: Dict[str, config_v2.Seat] = {}
+        self.asked: Dict[str, config_v2.Seat] = {}
+        #: (stage, seat name, the seat asked for, the seat that sits).
+        self.pairs: List[Tuple[str, str, config_v2.Seat, config_v2.Seat]] = []
+        #: The review stage's correctness seat: the one that sits, and the one asked for.
+        self.correctness: Optional[Tuple[config_v2.Seat, config_v2.Seat]] = None
+
+    def _picker(self, role: str) -> _Picker:
+        return _Picker(self.view.of(role), self.probe, self.skipped, self.why)
+
+    def seat_single(self) -> None:
+        """The stages of one seat."""
+        for stage, role in self.table.stages.items():
+            if stage in self.table.perspectives or stage in pipeline.OPTIONAL_STAGES:
+                continue
+            configured = self.view.of(role)
+            picker = self._picker(role)
+            if not picker.seats:
+                self.problems.append("%s: no available %s seat" % (stage, role))
+                continue
+            seat = picker.take(0)
+            self.chosen[stage] = seat
+            self.asked[stage] = configured[0]
+            self.pairs.append((stage, role, configured[0], seat))
+            self.stages[stage] = _stage(role, [_seat_entry(seat, None)])
+
+    def seat_reviewers(self) -> None:
+        """The reviewing stages."""
+        for stage, names in self.table.perspectives.items():
+            if self.kind in pipeline.TWO_VENDOR_KINDS:
+                self._seat_on_two_vendors(stage, names)
+            else:
+                self._seat_reviewing(stage, names)
+
+    def _seat_on_two_vendors(self, stage: str, names: Sequence[str]) -> None:
+        role = self.table.stages[stage]
+        seated = _on_two_vendors(names, self._picker(role).seats)
+        wanted = _on_two_vendors(names, self.view.of(role))
+        if seated is None or wanted is None:
+            self.problems.append(NEEDS_TWO_VENDORS)
+            return
+        self.stages[stage] = _reviewing_stage(stage, role, seated, None, self.warnings)
+        self._pair(stage, seated, wanted)
+        self.correctness = (seated.seats[0][1], wanted.seats[0][1])
+
+    def _seat_reviewing(self, stage: str, names: Sequence[str]) -> None:
+        role = self.table.stages[stage]
+        lends = BORROWS_FROM.get(stage)
+        writer = DIFFERS_FROM[stage] if DIFFERS_FROM[stage] in self.table.stages else None
+        against = self.chosen.get(writer) if writer else None
+        found = _choose_reviewers(
+            names,
+            self._picker(role),
+            against.provider if against is not None else None,
+            # Its own skips are the lending stage's to report.
+            _Picker(self.view.of(lends), self.probe, [], self.why) if lends else None,
+        )
+        if found is None:
+            self.problems.append("%s: no available %s seat" % (stage, role))
+            return
+        self.stages[stage] = _reviewing_stage(stage, role, found, writer, self.warnings)
+        wanted_against = self.asked.get(writer) if writer else None
+        wanted = _choose_reviewers(
+            names,
+            _Picker(self.view.of(role), None, []),
+            wanted_against.provider if wanted_against is not None else None,
+            _Picker(self.view.of(lends), None, []) if lends else None,
+        )
+        if wanted is not None:
+            self._pair(stage, found, wanted)
+            if stage == "review":
+                self.correctness = (found.seats[0][1], wanted.seats[0][1])
+
+    def _pair(self, stage: str, seated: _Reviewers, wanted: _Reviewers) -> None:
+        for (name, seat), (_, want) in zip(seated.seats, wanted.seats, strict=True):
+            self.pairs.append((stage, name, want, seat))
+
+    def seat_fix_check(self) -> None:
+        """The fix check, on the review correctness seat when no ``fix_checker`` seat can take it."""
+        if "fix_check" not in self.table.stages or self.correctness is None:
+            return
+        role = self.table.stages["fix_check"]
+        allowed = [seat for seat in self.view.of(role) if not self.view.is_refused(seat)]
+        if not allowed:
+            self.warnings.extend(
+                "fix_check: %s; the review correctness seat checks the fixes" % problem
+                for problem in self.view.problems((role,))
+            )
+        picker = _Picker(allowed, self.probe, self.skipped, self.why)
+        correctness, correctness_asked = self.correctness
+        checker = picker.take(0) if picker.seats else correctness
+        self.pairs.append(("fix_check", role, allowed[0] if allowed else correctness_asked, checker))
+        entry = _seat_entry(checker, None)
+        if not picker.seats:
+            entry["borrowed_from"] = "review"
+        self.stages["fix_check"] = _stage(role, [entry])
+
+    def configured_vendors(self) -> Set[str]:
+        """Every vendor the configured cast itself sends code to."""
+        return {want.provider for _, _, want, _ in self.pairs}
+
+    def replacements(self, allow: Sequence[str]) -> List[Dict[str, Any]]:
+        """``Resolution.replaced``; a move to a vendor nothing allows is a problem."""
+        configured = self.configured_vendors()
+        replaced: List[Dict[str, Any]] = []
+        for stage, name, want, seat in self.pairs:
+            entry = _replacement(stage, name, want, seat, self.why, self.probe)
+            if entry is None:
+                continue
+            replaced.append(entry)
+            if seat.provider not in allow and seat.provider not in configured:
+                self.problems.append(
+                    "%s %s: %s is unavailable (%s); the seat would move to %s, "
+                    "which providers.fallback_allow does not allow"
+                    % (stage, name, want.provider, entry["error"], seat.provider)
+                )
+        return replaced
+
+    def warn_of_missing_credentials(self) -> None:
+        for stage in self.table.stages:
+            for entry in (self.stages.get(stage) or {}).get("perspectives") or []:
+                detection = self.probe.detect(str(entry["provider"]))
+                if detection.authenticated == "missing":
+                    self.warnings.append(
+                        "%s: %s reports no credentials (%s); a run may fail to authenticate"
+                        % (stage, entry["provider"], detection.auth_detail or "authentication missing")
+                    )
+
+
 def resolve(
     loaded: LoadedConfig, workflow: str, probe: Optional[Probe] = None, kind: str = pipeline.TASK
 ) -> Resolution:
@@ -542,111 +691,17 @@ def resolve(
     """
     probe = probe or Probe()
     view = config_v2.seats(loaded)
-    table = pipeline.KIND_STAGES[kind]
-    used = {role for stage, role in table.stages.items() if stage not in pipeline.OPTIONAL_STAGES}
-    problems = view.problems(used)
-    warnings: List[str] = []
-    skipped: List[str] = []
-    why: Dict[SeatKey, str] = {}
-    stages: Dict[str, Any] = {}
-    chosen: Dict[str, config_v2.Seat] = {}
-    asked: Dict[str, config_v2.Seat] = {}
-    #: (stage, seat name, the seat asked for, the seat that sits).
-    pairs: List[Tuple[str, str, config_v2.Seat, config_v2.Seat]] = []
-    for stage, role in table.stages.items():
-        if stage in table.perspectives or stage in pipeline.OPTIONAL_STAGES:
-            continue
-        configured = view.of(role)
-        picker = _Picker(configured, probe, skipped, why)
-        if not picker.seats:
-            problems.append("%s: no available %s seat" % (stage, role))
-            continue
-        seat = picker.take(0)
-        chosen[stage] = seat
-        asked[stage] = configured[0]
-        pairs.append((stage, role, configured[0], seat))
-        stages[stage] = _stage(role, [_seat_entry(seat, None)])
-    #: The review stage's correctness seat: the one that sits, and the one asked for.
-    correctness: Optional[Tuple[config_v2.Seat, config_v2.Seat]] = None
-    for stage, names in table.perspectives.items():
-        role = table.stages[stage]
-        lends = BORROWS_FROM.get(stage)
-        writer = DIFFERS_FROM[stage] if DIFFERS_FROM[stage] in table.stages else None
-        against = chosen.get(writer) if writer else None
-        if kind in pipeline.TWO_VENDOR_KINDS:
-            seated = _on_two_vendors(names, _Picker(view.of(role), probe, skipped, why).seats)
-            asked_for = _on_two_vendors(names, view.of(role))
-            if seated is None or asked_for is None:
-                problems.append(NEEDS_TWO_VENDORS)
-                continue
-            stages[stage] = _reviewing_stage(stage, role, seated, None, warnings)
-            for (name, seat), (_, want) in zip(seated.seats, asked_for.seats, strict=True):
-                pairs.append((stage, name, want, seat))
-            correctness = (seated.seats[0][1], asked_for.seats[0][1])
-            continue
-        found = _choose_reviewers(
-            names,
-            _Picker(view.of(role), probe, skipped, why),
-            against.provider if against is not None else None,
-            # Its own skips are the lending stage's to report.
-            _Picker(view.of(lends), probe, [], why) if lends else None,
-        )
-        if found is None:
-            problems.append("%s: no available %s seat" % (stage, role))
-            continue
-        stages[stage] = _reviewing_stage(stage, role, found, writer, warnings)
-        wanted_against = asked.get(writer) if writer else None
-        wanted = _choose_reviewers(
-            names,
-            _Picker(view.of(role), None, []),
-            wanted_against.provider if wanted_against is not None else None,
-            _Picker(view.of(lends), None, []) if lends else None,
-        )
-        if wanted is not None:
-            for (name, seat), (_, want) in zip(found.seats, wanted.seats, strict=True):
-                pairs.append((stage, name, want, seat))
-            if stage == "review":
-                correctness = (found.seats[0][1], wanted.seats[0][1])
-    if "fix_check" in table.stages and correctness is not None:
-        role = table.stages["fix_check"]
-        allowed = [seat for seat in view.of(role) if not view.is_refused(seat)]
-        if not allowed:
-            warnings.extend(
-                "fix_check: %s; the review correctness seat checks the fixes" % problem
-                for problem in view.problems((role,))
-            )
-        picker = _Picker(allowed, probe, skipped, why)
-        checker = picker.take(0) if picker.seats else correctness[0]
-        pairs.append(("fix_check", role, allowed[0] if allowed else correctness[1], checker))
-        entry = _seat_entry(checker, None)
-        if not picker.seats:
-            entry["borrowed_from"] = "review"
-        stages["fix_check"] = _stage(role, [entry])
     allow = fallback_allow(loaded, kind)
-    #: Every vendor the configured cast itself sends code to.
-    configured_vendors = {want.provider for _, _, want, _ in pairs}
-    replaced: List[Dict[str, Any]] = []
-    for stage, name, want, seat in pairs:
-        entry = _replacement(stage, name, want, seat, why, probe)
-        if entry is None:
-            continue
-        replaced.append(entry)
-        if seat.provider not in allow and seat.provider not in configured_vendors:
-            problems.append(
-                "%s %s: %s is unavailable (%s); the seat would move to %s, "
-                "which providers.fallback_allow does not allow"
-                % (stage, name, want.provider, entry["error"], seat.provider)
-            )
-    for stage in table.stages:
-        for entry in (stages.get(stage) or {}).get("perspectives") or []:
-            detection = probe.detect(str(entry["provider"]))
-            if detection.authenticated == "missing":
-                warnings.append(
-                    "%s: %s reports no credentials (%s); a run may fail to authenticate"
-                    % (stage, entry["provider"], detection.auth_detail or "authentication missing")
-                )
+    seating = _Seating(view, kind, probe)
+    seating.seat_single()
+    seating.seat_reviewers()
+    seating.seat_fix_check()
+    replaced = seating.replacements(allow)
+    seating.warn_of_missing_credentials()
+    table, stages = seating.table, seating.stages
+    problems, warnings = seating.problems, seating.warnings
     if problems:
-        problems.extend(skipped)
+        problems.extend(seating.skipped)
     for stage in stages:
         for entry in stages[stage]["perspectives"]:
             entry["fallback"] = _fallbacks(view, probe, table.stages[stage], str(entry["provider"]), allow)
@@ -666,13 +721,15 @@ def resolve(
     }
     if kind == pipeline.TASK:
         cast.update(mandatory_est=None, infeasible_ack=None, over_ceiling=None, gaps=[], host=[])
-        seated_vendors = {seat.provider for _, _, _, seat in pairs}
-        judge = _judge_seat(loaded, view, probe, chosen.get("design"), seated_vendors, warnings)
-        approver = _approver_seat(loaded, view, probe, chosen.get("design"), seated_vendors, warnings)
+        seated_vendors = {seat.provider for _, _, _, seat in seating.pairs}
+        architect = seating.chosen.get("design")
+        judge = _judge_seat(loaded, view, probe, architect, seated_vendors, warnings)
+        approver = _approver_seat(loaded, view, probe, architect, seated_vendors, warnings)
         bench: Dict[str, Any] = {"judge": judge, "approver": approver}
+        vendors = seating.configured_vendors()
         for stage in table.perspectives:
             if stage in stages:
-                bench[stage] = _bench(view, probe, why, stage, stages[stage], allow, configured_vendors)
+                bench[stage] = _bench(view, probe, seating.why, stage, stages[stage], allow, vendors)
         cast["bench"] = bench
     return Resolution(cast, warnings, problems, tuple(replaced))
 

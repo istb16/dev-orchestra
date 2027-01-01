@@ -89,6 +89,7 @@ GATE_PATTERNS: Tuple[str, ...] = (
     "*worktrees*",
     "*stage_runner*",
     "*stages_design*",
+    "*stage_detach*",
     "*stages_build*",
     "*stop_kinds*",
     "*home_state*",

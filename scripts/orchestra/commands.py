@@ -167,12 +167,7 @@ def _sub(parent: Any, name: str, help_text: str) -> argparse.ArgumentParser:
     return parser
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = _Parser(prog=PROGRAM, allow_abbrev=False, description="dev-orchestra 2.0")
-    parser.add_argument("--workflow", default=None, metavar="ID", help="the workflow to act on")
-    parser.add_argument("--json", action="store_true", help="machine-readable output")
-    commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
-
+def _add_start(commands: Any) -> None:
     start = _sub(commands, "start", "resolve the cast, freeze the tests and keep the request")
     start.add_argument(
         "--request",
@@ -188,8 +183,8 @@ def build_parser() -> argparse.ArgumentParser:
         "(PROJECT.TASK)",
     )
 
-    _sub(commands, "status", "where this workflow is")
 
+def _add_questions(commands: Any) -> None:
     questions = _sub(commands, "questions", "the questions asked before the plan")
     q_sub = questions.add_subparsers(dest="questions_command", metavar="ACTION", required=True)
     ask = _sub(q_sub, "ask", "run the questioner seat and record what it asks")
@@ -210,6 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
     show = _sub(q_sub, "show", "the recorded questions and answers")
     show.add_argument("--open", dest="open_only", action="store_true")
 
+
+def _add_design(commands: Any) -> None:
     design = _sub(commands, "design", "run the architect seat; or review / approve the plan")
     design.add_argument("--detach", dest="design_detach", action="store_true", help="run as a job")
     d_sub = design.add_subparsers(dest="design_command", metavar="ACTION")
@@ -220,6 +217,8 @@ def build_parser() -> argparse.ArgumentParser:
     approve = _sub(d_sub, "approve", "record the human's yes to the plan, with their words")
     approve.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
 
+
+def _add_triage(commands: Any) -> None:
     triage = _sub(commands, "triage", "the conductor's decision on review findings")
     triage.add_argument("ids", nargs="*", metavar="ID")
     triage.add_argument("--design", action="store_true", help="findings of the design review")
@@ -258,6 +257,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="accepted only: what not to change",
     )
 
+
+def _add_implement(commands: Any) -> None:
     implement = _sub(commands, "implement", "run the implementer seat on the approved plan, guarded")
     implement.add_argument("--unit", default=None, metavar="NAME", help="run this one unit of ## Units again")
     implement.add_argument(
@@ -275,9 +276,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     implement.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
 
+
+def _add_test(commands: Any) -> None:
     test = _sub(commands, "test", "run the frozen test commands, guarded")
     test.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
 
+
+def _add_review(commands: Any) -> None:
     code_review = _sub(commands, "review", "one code review round over the tested tree; or over a range")
     code_review.add_argument(
         "--detach", dest="review_detach", action="store_true", help="run as a job; follow it with `jobs wait`"
@@ -286,6 +291,8 @@ def build_parser() -> argparse.ArgumentParser:
     rv_range = _sub(rv_sub, "range", "one round over the commits A..B; nothing of theirs is run")
     rv_range.add_argument("range", metavar="A..B")
 
+
+def _add_release(commands: Any) -> None:
     release = _sub(commands, "release", "is everything since the last tag fit to release?")
     rl_sub = release.add_subparsers(dest="release_command", metavar="ACTION", required=True)
     rl_sweep = _sub(rl_sub, "sweep", "review everything since a tag once more, on two vendors")
@@ -305,12 +312,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rl_fix.add_argument("--since", default=None, metavar="TAG", help="the sweep since TAG, not the latest")
 
+
+def _add_fix(commands: Any) -> None:
     fix = _sub(commands, "fix", "run the fixer seat on the accepted findings, in a worktree of its own")
     fix.add_argument("--detach", action="store_true", help="run as a job; follow it with `jobs wait`")
 
+
+def _add_accept(commands: Any) -> None:
     accept = _sub(commands, "accept", "record the human's acceptance of the working tree, with their words")
     accept.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
 
+
+def _add_cast(commands: Any) -> None:
     cast = _sub(commands, "cast", "the task's cast")
     c_sub = cast.add_subparsers(dest="cast_command", metavar="ACTION", required=True)
     c_set = _sub(c_sub, "set", "change one thing in the cast, for the stages still to run")
@@ -324,6 +337,8 @@ def build_parser() -> argparse.ArgumentParser:
     c_set.add_argument("--proceed", action="store_true", help="go on with a cast that does not fit")
     c_set.add_argument("--reason", default=None, metavar="TEXT", help="why, on one line; required")
 
+
+def _add_project(commands: Any) -> None:
     project = _sub(commands, "project", "several tasks as one Project")
     p_sub = project.add_subparsers(dest="project_command", metavar="ACTION", required=True)
     p_save = _sub(p_sub, "save", "create a Project, or replace its definition")
@@ -331,6 +346,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_show = _sub(p_sub, "show", "its tasks: their states, what is ready, what waits and for what")
     p_show.add_argument("project_id", nargs="?", default=None, metavar="ID", help="default: the only one")
 
+
+def _add_task(commands: Any) -> None:
     task = _sub(commands, "task", "the tasks of a Project")
     t_sub = task.add_subparsers(dest="task_command", metavar="ACTION", required=True)
     t_confirm = _sub(t_sub, "confirm", "record the human's yes to the tasks as defined, with their words")
@@ -356,11 +373,15 @@ def build_parser() -> argparse.ArgumentParser:
         each.add_argument("--pr", action="append", default=[], metavar="URL", help="a pull request of it")
         each.add_argument("--left", action="append", default=[], metavar="TEXT", help="work left for later")
 
+
+def _add_stop(commands: Any) -> None:
     stop = _sub(commands, "stop", "the recorded scope stop")
     s_sub = stop.add_subparsers(dest="stop_command", metavar="ACTION", required=True)
     s_clear = _sub(s_sub, "clear", "lift the scope stop, on the human's say-so")
     s_clear.add_argument("--note", default=None, help="the human's own words, verbatim, on one line")
 
+
+def _add_jobs(commands: Any) -> None:
     jobs = _sub(commands, "jobs", "detached stages")
     j_sub = jobs.add_subparsers(dest="jobs_command", metavar="ACTION", required=True)
     _sub(j_sub, "list", "every recorded job, newest first")
@@ -379,12 +400,16 @@ def build_parser() -> argparse.ArgumentParser:
     j_cancel = _sub(j_sub, "cancel", "stop a running job")
     j_cancel.add_argument("job_id")
 
+
+def _add_intervene(commands: Any) -> None:
     intervene = _sub(commands, "intervene", "record a hand action taken outside the CLI")
     intervene.add_argument(
         "--kind", required=True, metavar="KIND", help="hand-git, hand-worktree, hand-edit-code or other"
     )
     intervene.add_argument("--reason", default=None, help="what was done by hand, on one line")
 
+
+def _add_hooks(commands: Any) -> None:
     hooks = _sub(commands, "hooks", "the reply-language hooks of Claude Code")
     h_sub = hooks.add_subparsers(dest="hooks_command", metavar="ACTION", required=True)
     h_install = _sub(h_sub, "install", "add the hooks, or bring them up to date")
@@ -393,6 +418,8 @@ def build_parser() -> argparse.ArgumentParser:
     h_uninstall.add_argument("--dry-run", action="store_true")
     _sub(h_sub, "status", "whether they are installed")
 
+
+def _add_report(commands: Any) -> None:
     report = _sub(commands, "report", "what the records measure")
     r_sub = report.add_subparsers(dest="report_command", metavar="ACTION", required=True)
     r_metrics = _sub(r_sub, "metrics", "per task: merged, cost, interventions, the reviewer scorecard")
@@ -401,8 +428,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--main", default=None, metavar="REF", help="main's ref (else origin/HEAD, main, master)"
     )
 
-    _sub(commands, "doctor", "check the configuration, the home, the hooks and the records")
 
+def _add_config(commands: Any) -> None:
     config = _sub(commands, "config", "the settings in force, and changing one")
     cf_sub = config.add_subparsers(dest="config_command", metavar="ACTION", required=True)
     _sub(cf_sub, "show", "each setting in force and where it comes from")
@@ -419,12 +446,44 @@ def build_parser() -> argparse.ArgumentParser:
         "--drop-comments", action="store_true", help="write the file even though its comments are lost"
     )
 
+
+def _add_drive(commands: Any) -> None:
     drive = _sub(commands, "drive", "run the proposed steps as jobs until one needs the host or the human")
     dr_sub = drive.add_subparsers(dest="drive_command", metavar="ACTION")
     dr_status = _sub(dr_sub, "status", "the driver's state, its step and job, and its last stop")
     dr_status.add_argument(
         "--log", type=_bounded(0, 1000), default=0, metavar="N", help="also the log's last N lines"
     )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = _Parser(prog=PROGRAM, allow_abbrev=False, description="dev-orchestra 2.0")
+    parser.add_argument("--workflow", default=None, metavar="ID", help="the workflow to act on")
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
+
+    _add_start(commands)
+    _sub(commands, "status", "where this workflow is")
+    _add_questions(commands)
+    _add_design(commands)
+    _add_triage(commands)
+    _add_implement(commands)
+    _add_test(commands)
+    _add_review(commands)
+    _add_release(commands)
+    _add_fix(commands)
+    _add_accept(commands)
+    _add_cast(commands)
+    _add_project(commands)
+    _add_task(commands)
+    _add_stop(commands)
+    _add_jobs(commands)
+    _add_intervene(commands)
+    _add_hooks(commands)
+    _add_report(commands)
+    _sub(commands, "doctor", "check the configuration, the home, the hooks and the records")
+    _add_config(commands)
+    _add_drive(commands)
     return parser
 
 
@@ -743,7 +802,10 @@ def _handle(
         if action == "review":
             return stages.design_review(ctx, args.detach)
         if action == "delegate":
-            return stages.design_delegate(ctx, args.detach)
+            # lazy: as ``stages_design`` above
+            from . import stages_delegate
+
+            return stages_delegate.design_delegate(ctx, args.detach)
         return stages.design_approve(ctx, args.note)
     if args.scope or args.not_:
         err("--scope and --not are for code findings: not with triage --design")
@@ -921,18 +983,21 @@ def _workflow_given(args: argparse.Namespace) -> Optional[str]:
 
 def _status_or_jobs(ctx: Any, args: argparse.Namespace) -> int:
     """``status`` and ``jobs *``: read-only, so no stage module is loaded for them."""
-    # lazy: only these two commands read it
-    from . import status as status_mod
-
     if args.command == "status":
+        # lazy: no other command shows it
+        from . import status as status_mod
+
         return status_mod.status(ctx)
+    # lazy: only ``jobs`` runs them
+    from . import jobs_cmd
+
     action = args.jobs_command
     if action == "list":
-        return status_mod.jobs_list(ctx)
+        return jobs_cmd.jobs_list(ctx)
     if action == "show":
-        return status_mod.jobs_show(ctx, args.job_id, args.since, args.activity, args.output)
+        return jobs_cmd.jobs_show(ctx, args.job_id, args.since, args.activity, args.output)
     if action == "wait":
-        return status_mod.jobs_wait(
+        return jobs_cmd.jobs_wait(
             ctx, args.job_ids, args.any, args.timeout, args.poll, args.since, args.activity
         )
-    return status_mod.jobs_cancel(ctx, args.job_id)
+    return jobs_cmd.jobs_cancel(ctx, args.job_id)
