@@ -240,9 +240,7 @@ def _ask(
     request, decisions, plan = texts
     units = [unit.name for unit in casting.units_of(plan)]
     try:
-        ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data)).consume(
-            pipeline.JUDGE_EVENT
-        )
+        ledger_mod.book_of(ctx.workspace, ctx.loaded).consume(pipeline.JUDGE_EVENT)
         body = prompt(request, decisions, plan, units, _stats(ctx, history))
         with tempfile.TemporaryDirectory(
             prefix="dev-orchestra-judge-", ignore_cleanup_errors=True

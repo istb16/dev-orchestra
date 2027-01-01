@@ -93,10 +93,6 @@ TESTS_PERSPECTIVE = "tests"
 RECHECK_NOTE = "note: snapshot scope: whole change (review.whole_change_recheck)"
 
 
-def _book(ctx: Context) -> ledger_mod.Ledger:
-    return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
-
-
 def docs_only_reason(meta: Dict[str, Any]) -> str:
     """Why the ``tests`` seat sits this snapshot out, or "" when it runs.
 
@@ -300,7 +296,7 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     settings = loaded.review_settings()
     context_settings = dict(loaded.context_settings())
     scope_settings = loaded.scope_settings()
-    _book(ctx).clear_stalls()
+    ledger_mod.book_of(ctx.workspace, ctx.loaded).clear_stalls()
     restore: Optional[Callable[[], None]] = None
     if loaded.gate_level() == approval_mod.CAST_LEVEL:
         # Asked before the snapshot too: a refusal must not leave one that no round reviewed.
@@ -376,7 +372,7 @@ def run_round(
     workspace, loaded = ctx.workspace, ctx.loaded
     settings = loaded.review_settings()
     context_settings = dict(loaded.context_settings())
-    book = _book(ctx)
+    book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
     max_chars = int(context_settings.get("max_chars") or 0)
     inline_chars = int(context_settings.get("inline_chars") or 0)
     change_chars = review.snapshot_chars(workspace)

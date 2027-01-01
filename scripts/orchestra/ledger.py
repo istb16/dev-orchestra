@@ -39,6 +39,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from . import execution_tree
 from . import workspace as ws
+from .config import LoadedConfig
 from .config_common import MAX_PARALLEL_UNITS
 
 #: How many pieces may join one pass of a stage without spending an attempt.
@@ -325,6 +326,11 @@ def budget_settings(config: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(configured, dict):
         settings.update({key: value for key, value in configured.items() if value is not None})
     return settings
+
+
+def book_of(workspace: ws.Workspace, loaded: LoadedConfig) -> Ledger:
+    """The ledger of ``workspace``, under the budgets ``loaded`` configures."""
+    return Ledger(workspace, budget_settings(loaded.data))
 
 
 # --------------------------------------------------------------------------- ledger

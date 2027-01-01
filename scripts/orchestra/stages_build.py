@@ -485,16 +485,12 @@ def stop_clear(ctx: Context, note: Any, env: Any = None) -> int:
 # --------------------------------------------------------------------------- the writing runs
 
 
-def _book(ctx: Context) -> ledger_mod.Ledger:
-    return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
-
-
 class _Spending:
     """The attempts of ``stage`` one command consumes (a unit is a piece of its plan's pass), given
     back when what they were for never launched."""
 
     def __init__(self, ctx: Context, stage: str) -> None:
-        self.book = _book(ctx)
+        self.book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
         self.stage = stage
         #: What each spend changed in the ledger: all :meth:`give_back` undoes.
         self.receipts: List[Dict[str, Any]] = []
@@ -832,7 +828,7 @@ def _summary_with_earlier(ctx: Context, event_stage: str, writing: _Writing) -> 
     """The last run's summary with the time of the runs handed over from; their usage is charged here,
     each under its own provider."""
     summary = dict(writing.ran.summary)
-    book = _book(ctx)
+    book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
     for before in writing.earlier:
         usage = before.get("usage")
         if before.get("invoked") and isinstance(usage, dict):

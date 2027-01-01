@@ -304,7 +304,7 @@ def scope_request(ctx: Context) -> review.ScopeRequest:
 def first_round(ctx: Context, cast: Dict[str, Any], meta: Dict[str, Any], root: str, large: bool) -> ChunkRun:
     """The one round of the workflow ``ctx`` is in, over the snapshot ``meta``, run in ``root``."""
     workspace = ctx.workspace
-    book = ledger.Ledger(workspace, ledger.budget_settings(ctx.loaded.data))
+    book = ledger.book_of(workspace, ctx.loaded)
     lineage = review.review_lineage(workspace, book.workflow_id())
     info = stages_review.RoundInfo(1, lineage)
     result = stages_review.run_round(ctx, cast, meta, info, root=root, oversized=large)

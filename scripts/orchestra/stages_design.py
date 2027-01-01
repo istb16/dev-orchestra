@@ -210,10 +210,6 @@ This plan had no design review. Give the whole revised plan, not a list of edits
 """
 
 
-def _book(ctx: Context) -> ledger_mod.Ledger:
-    return ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data))
-
-
 # --------------------------------------------------------------------------- start
 
 
@@ -421,7 +417,7 @@ def questioner_prompt(ctx: Context) -> str:
 def _spend(ctx: Context, stage: str) -> Optional[int]:
     """Consume one attempt of ``stage``'s budget; exit 3 when it is spent."""
     try:
-        _book(ctx).consume(stage)
+        ledger_mod.book_of(ctx.workspace, ctx.loaded).consume(stage)
     except ledger_mod.BudgetExhausted as exc:
         err("budget spent: %s" % exc)
         err("Report what is still open to the human instead of retrying. Exit 3.")
@@ -962,7 +958,7 @@ def design_review(ctx: Context, detach: bool = False) -> int:
     except cast_points.ERRORS as exc:
         err(str(exc))
         return EXIT_REFUSED
-    book = _book(ctx)
+    book = ledger_mod.book_of(ctx.workspace, ctx.loaded)
     book.clear_stalls()
     cap = loaded.design_max_iterations()
     context = loaded.context_settings()

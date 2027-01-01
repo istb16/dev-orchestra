@@ -184,9 +184,7 @@ def ask(
     if not seat.get("provider"):
         return stage_runner.JudgeRun(None, str(seat.get("refused") or "the cast holds no approver"))
     try:
-        ledger_mod.Ledger(ctx.workspace, ledger_mod.budget_settings(ctx.loaded.data)).consume(
-            pipeline.APPROVER_EVENT
-        )
+        ledger_mod.book_of(ctx.workspace, ctx.loaded).consume(pipeline.APPROVER_EVENT)
         with tempfile.TemporaryDirectory(
             prefix="dev-orchestra-approver-", ignore_cleanup_errors=True
         ) as directory:

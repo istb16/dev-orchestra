@@ -155,7 +155,7 @@ def _deferrals(workspace: ws.Workspace, data: Mapping[str, Any]) -> List[Dict[st
 
 
 def _cost(ctx: Context, workspace: ws.Workspace) -> float:
-    book = ledger.Ledger(workspace, ledger.budget_settings(ctx.loaded.data))
+    book = ledger.book_of(workspace, ctx.loaded)
     try:
         return float((book.token_report().get("totals") or {}).get("cost_usd") or 0)
     except (ValueError, TypeError, AttributeError):
