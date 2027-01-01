@@ -196,7 +196,7 @@ class TestSnapshotExclusions(IsolatedCase):
         with self.assertRaises(review_mod.ReviewError) as ctx:
             review_mod.run_reviews([{"id": "r", "provider": "mock"}], self.workspace)
         self.assertIn("withheld", str(ctx.exception))
-        self.assertIn("--no-exclude", str(ctx.exception))
+        self.assertIn("review.exclude", str(ctx.exception))
 
     def test_a_binary_file_is_withheld_without_inventing_a_line_count(self):
         self.write("logo.min.js", "\x00\x01binary-ish\x00")
@@ -331,16 +331,16 @@ class TestUntrackedFileNames(IsolatedCase):
         self.assertTrue(meta["empty"])  # nothing else changed, so nothing to review
         note = review_mod.render_withheld(meta["withheld"])
         self.assertIn("big.bin (over 512,000 bytes, not read)", note)
-        self.assertNotIn("--no-exclude", note)
+        self.assertNotIn("review.exclude", note)
         with self.assertRaises(review_mod.ReviewError) as ctx:
             review_mod.run_reviews([{"id": "r", "provider": "mock"}], self.workspace)
         self.assertIn(
             "unread -- review them by hand: big.bin (over 512,000 bytes, not read)", str(ctx.exception)
         )
-        self.assertNotIn("--no-exclude", str(ctx.exception))
+        self.assertNotIn("review.exclude", str(ctx.exception))
 
     def test_excluded_and_unread_files_get_their_own_advice(self):
-        """--no-exclude brings back what a pattern withheld, never what was not read."""
+        """Changing ``review.exclude`` brings back what a pattern withheld, never what was not read."""
         self.write("big.bin", "#" * (review_snapshot.MAX_UNTRACKED_BYTES + 1))
         self.write("yarn.lock", "# resolved\n" * 3)
         meta = review_mod.create_snapshot(self.workspace, incremental=False)
@@ -351,7 +351,7 @@ class TestUntrackedFileNames(IsolatedCase):
         with self.assertRaises(review_mod.ReviewError) as ctx:
             review_mod.run_reviews([{"id": "r", "provider": "mock"}], self.workspace)
         message = str(ctx.exception)
-        self.assertIn("as generated or vendored (yarn.lock) -- re-snapshot with --no-exclude", message)
+        self.assertIn("as generated or vendored (yarn.lock) -- take them out of review.exclude", message)
         self.assertIn("unread -- review them by hand: big.bin (over 512,000 bytes, not read)", message)
 
     def test_an_oversize_file_a_pattern_matches_is_withheld_for_its_size(self):

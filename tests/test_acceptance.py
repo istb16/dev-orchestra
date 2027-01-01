@@ -162,7 +162,7 @@ class TestReviewedRelation(AcceptanceCase):
         self.assertEqual(info, {"state": "unknown", "tree": None, "files": None, "orchestrator_files": None})
         text = acceptance.relation_text(info, acceptance.REVIEWED_SUBJECT, acceptance.REVIEWED_UNKNOWN)
         self.assertEqual(text, acceptance.REVIEWED_UNKNOWN)
-        self.assertIn("--full", text)
+        self.assertIn("kept no tree", text)
         self.assertIn("review.incremental_rounds", text)
 
     def test_a_tree_that_is_not_a_hex_id_is_unknown_and_not_passed_to_git(self):

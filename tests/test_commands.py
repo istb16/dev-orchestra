@@ -10,10 +10,12 @@ byte-identical; ``triage --design``; the design round cap's exit 3; and
 
 from __future__ import annotations
 
+import argparse
 import ast
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -23,8 +25,8 @@ from unittest import mock
 from helpers import CliCase, run_cli
 
 from orchestra import approval as approval_mod
+from orchestra import commands, config_paths, execution_tree, home_state, push_guard
 from orchestra import config as config_mod
-from orchestra import config_paths, execution_tree, home_state, push_guard
 from orchestra import jobs as jobs_mod
 from orchestra import questions as questions_mod
 from orchestra import workspace as ws
@@ -869,6 +871,82 @@ class TestStart(CliCase):
         )
         with open(os.path.join(self.workspace().execution_dir, "request.md"), encoding="utf-8") as handle:
             self.assertEqual(handle.read(), self.REQUEST)
+
+
+# --------------------------------------------------------------------------- what the messages name
+
+#: Programs a message may name between backticks besides this tool.
+OTHER_PROGRAMS = ("codex", "agy")
+
+
+def _literals(path: str) -> List[Tuple[int, str]]:
+    """Every string literal of a module that is no docstring, with its line."""
+    with open(path, encoding="utf-8") as handle:
+        tree = ast.parse(handle.read())
+    bare = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+    return [
+        (node.lineno, node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in bare
+    ]
+
+
+def unknown_command(span: str) -> str:
+    """Why ``span``, the text between two backticks, is a command 2.0 lacks; "" when it is not.
+
+    Judged only when it reads as a command: two words or more, the first in
+    lower case. One word alone may be a key or a file.
+    """
+    words = re.sub(r"^(%s|dev-orchestra2) ", "", span).split()
+    if len(words) < 2 or not re.fullmatch(r"[a-z][a-z-]*", words[0]) or words[0] in OTHER_PROGRAMS:
+        return ""
+    parser: argparse.ArgumentParser = commands.build_parser()
+    for place, word in enumerate(words):
+        subs = [action for action in parser._actions if isinstance(action, argparse._SubParsersAction)]
+        if word.startswith("--"):
+            if word.partition("=")[0] not in parser._option_string_actions:
+                return "no option %s" % word
+        elif subs and word in subs[0].choices:
+            parser = subs[0].choices[word]
+        elif subs and re.fullmatch(r"[a-z][a-z-]*", word) and not words[place - 1].startswith("--"):
+            return "no command %s" % word
+    return ""
+
+
+class TestCommandsNamedInMessages(unittest.TestCase):
+    """A message that names a command between backticks names one the parser has."""
+
+    def test_every_named_command_exists(self):
+        wrong = []
+        for directory, _, names in os.walk(PACKAGE_DIR):
+            for name in sorted(names):
+                if name.endswith(".py"):
+                    path = os.path.join(directory, name)
+                    for line, text in _literals(path):
+                        for span in re.findall(r"`([^`\n]+)`", text):
+                            why = unknown_command(span)
+                            if why:
+                                where = os.path.relpath(path, PACKAGE_DIR)
+                                wrong.append("%s:%d `%s`: %s" % (where, line, span, why))
+        self.assertEqual(wrong, [])
+
+    def test_what_it_catches(self):
+        for span in (
+            "review triage <id>",
+            "units merge",
+            "%s design questions answer",
+            "design approve --force",
+        ):
+            with self.subTest(span=span):
+                self.assertNotEqual(unknown_command(span), "")
+        for span in (
+            "triage <ID> --status duplicate",
+            "jobs cancel %s",
+            "%s questions answer",
+            "codex login",
+        ):
+            with self.subTest(span=span):
+                self.assertEqual(unknown_command(span), "")
 
 
 if __name__ == "__main__":

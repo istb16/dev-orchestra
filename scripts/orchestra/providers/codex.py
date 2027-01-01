@@ -48,7 +48,7 @@ import re
 import tempfile
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .. import PROGRAM, activity
+from .. import activity
 from ..execution import ExecOutcome
 from .base import (
     EFFORTS,
@@ -374,9 +374,9 @@ class CodexProvider(Provider):
             )
         raise ModelResolutionError(
             "codex: the installed Codex CLI does not vouch for %r, so it cannot be verified. "
-            "Run `%s model list` to see what it offers, use family "
+            "Run `codex debug models` to see what it offers, use family "
             "'recommended-coding' to let the CLI choose, or set model.version: pinned "
-            "with an explicit model.id." % (family, PROGRAM)
+            "with an explicit model.id." % family
         )
 
     def _effort_args(self, resolved: ResolvedModel) -> List[str]:

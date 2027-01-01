@@ -1048,7 +1048,8 @@ def _duplicates_section(candidates: Sequence[Dict[str, Any]]) -> List[str]:
         "",
         "Different reviewers quoting the same code. Auto-merge stays conservative on",
         "purpose -- collapsing two distinct bugs hides one -- so these are suggestions.",
-        "Mark a confirmed one with `review triage <id> --status duplicate`.",
+        "Mark a confirmed one with `triage <ID> --status duplicate`, a plan's with",
+        "`triage --design <ID> --status duplicate`.",
         "",
     ]
     for pair in candidates:

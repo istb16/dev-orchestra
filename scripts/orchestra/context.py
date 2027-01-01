@@ -1080,7 +1080,7 @@ def render_surrounding(adoption: Optional[Adoption]) -> str:
         lines += ["- %s" % describe(candidate) for candidate in members]
     unnamed = len(adoption.trimmed) - LEFT_OUT_SHOWN
     if unnamed > 0:
-        lines.append("- and %d more, named in `review status` and consolidated.md" % unnamed)
+        lines.append("- and %d more, named in consolidated.md" % unnamed)
     note = not_extracted(adoption.skipped)
     if note:
         lines.append(note)

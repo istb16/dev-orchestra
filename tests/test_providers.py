@@ -1920,7 +1920,7 @@ class TestAgyAdapter(_AgyCase):
                 with self.assertRaises(base.ModelResolutionError) as ctx:
                     self.resolve(family)
                 self.assertIn("does not list", str(ctx.exception))
-                self.assertIn("model list --provider agy", str(ctx.exception))
+                self.assertIn("`agy models`", str(ctx.exception))
 
     def test_offline_only_the_default_resolves(self):
         with self.assertRaises(base.ModelResolutionError):

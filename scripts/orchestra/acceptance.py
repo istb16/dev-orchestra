@@ -38,7 +38,7 @@ CHANGED = "changed"
 UNKNOWN = "unknown"
 
 #: Why the reviewed tree is not known: the last snapshot kept none.
-REVIEWED_UNKNOWN = "unknown (the last snapshot kept no tree: --full or review.incremental_rounds off)"
+REVIEWED_UNKNOWN = "unknown (the last snapshot kept no tree: review.incremental_rounds off)"
 
 #: Why the tested tree is not known: the newest test result carries none.
 TESTED_UNKNOWN = "unknown (the last test result does not say which tree it ran on)"

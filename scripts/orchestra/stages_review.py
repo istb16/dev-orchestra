@@ -391,9 +391,7 @@ def run_round(
     )
     budget_chars = change_chars + adoption.context_chars
     if review.over_context(budget_chars, max_chars) and not large:
-        for line in review.over_budget_note(
-            budget_chars, max_chars, change_chars, inline_chars, design=False
-        ):
+        for line in review.over_budget_note(budget_chars, max_chars):
             err(line)
         return RoundResult(ledger_mod.EXIT_BUDGET_EXHAUSTED, (), {}, ())
     left = max(max_chars - budget_chars, 0) if max_chars > 0 else None

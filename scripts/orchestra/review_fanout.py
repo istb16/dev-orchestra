@@ -121,10 +121,8 @@ def prompt_delivery(change_text: str, inline_chars: Optional[int] = None) -> str
 def delivery_of(change_chars: int, inline_chars: Optional[int] = None) -> str:
     """The same rule, for a caller that holds a size rather than the text.
 
-    Split out for the refusal below, which has to say what forcing the round
-    would get without building a 400,000-character string to ask. Public for
-    ``stages_review``, which has to know the delivery before any prompt is
-    built: the surrounding context is budgeted against it.
+    Public for ``stages_review``, which has to know the delivery before any
+    prompt is built: the surrounding context is budgeted against it.
     """
     return "inline" if change_chars <= _inline_limit(inline_chars) else "file"
 
@@ -152,79 +150,22 @@ def snapshot_chars(workspace: ws.Workspace) -> int:
     return len(ws.read_text(workspace.snapshot_path))
 
 
-def over_budget_note(
-    budget_chars: int,
-    max_chars: int,
-    delivery_chars: int,
-    inline_chars: Optional[int] = None,
-    design: bool = False,
-) -> List[str]:
+def over_budget_note(budget_chars: int, max_chars: int) -> List[str]:
     """Why a round was refused for size, and what the reader can do about it.
 
-    Three things, in the order they are needed: the size against the limit,
-    the ways to make the change smaller, and what ``--force`` would do. The
-    middle one differs between the two paths because ``review snapshot`` has
-    no ``--design`` form -- ``--base`` and ``review.exclude`` cannot be aimed
-    at a plan, and pointing a reader at them would send them nowhere.
-
-    Two sizes, and neither can stand in for the other. ``budget_chars`` is
-    what this limit measures -- the plan *and* the request on the design path,
-    because both go into every prompt unconditionally -- and it is the number
-    the refusal states. ``delivery_chars`` is the body that would actually be
-    handed over, the plan alone there, and only it can say what forcing would
-    do. On the code path they are the same number and are still passed
-    separately, so that every call site reads the same.
+    The size against the limit first, then the ways to make the change
+    smaller. ``budget_chars`` is what the limit measures: the change body and
+    the surrounding context.
     """
-    if design:
-        narrow = (
-            "Shorten it: the plan, the request it answers and any recorded design decisions "
-            "are measured together, and all go into every reviewer's prompt."
-        )
-    else:
-        narrow = (
-            "Narrow it: --base <rev>, review.exclude, or split the change and review the "
-            "parts, then take the snapshot again."
-        )
     return [
         "refusing to review a change body of %s chars: the limit is %s "
         "(review.context.max_chars)." % (ws.fmt_int(budget_chars), ws.fmt_int(max_chars)),
-        narrow,
+        "Narrow it: leave generated files out with review.exclude, or split the change and review the parts.",
         "Nothing was reviewed, and in an automated workflow that is the answer to report: "
         "this change was not reviewed. Saying so is the point of the limit -- the "
         "alternative is calling an incomplete review complete.",
-        "--force runs it anyway. It belongs to a human who has decided to pay for the "
-        "round, not to the orchestrator. %s" % _forced_consequence(delivery_chars, inline_chars),
+        "Raising the limit belongs to a human who has decided to pay for the round, not to the orchestrator.",
     ]
-
-
-def _forced_consequence(delivery_chars: int, inline_chars: Optional[int] = None) -> str:
-    """What forcing *this* round would record -- not what forcing records.
-
-    Whether the reviewers come back ``partial`` is decided by
-    ``prompt_delivery`` and ``review.context.inline_chars``, never by this
-    budget. The shipped defaults make the two limits equal, so a change over
-    ``max_chars`` is over the inline limit too and every reviewer is partial
-    -- but that is a fact about *this* configuration, not about this code.
-    ``inline_chars`` raised above ``max_chars``, or ``max_chars`` lowered
-    below it, refuses rounds whose body would still have gone into the prompt
-    whole, and promising partial there would be a promise this code does not
-    keep. So it is computed, both ways, from the numbers actually in force.
-
-    The size handed in is the one ``prompt_delivery`` decides on -- the plan
-    alone on the design path, where the budget counted the request too. A
-    plan that fits inline is delivered inline however far the pair went over.
-    """
-    limit = ws.fmt_int(_inline_limit(inline_chars))
-    if delivery_of(delivery_chars, inline_chars) == "file":
-        return (
-            "The round is then recorded as over budget, and every reviewer comes back "
-            "partial: the body is over review.context.inline_chars (%s), so it goes over "
-            "as a file." % limit
-        )
-    return (
-        "The round is then recorded as over budget. The body still fits in the prompt "
-        "(review.context.inline_chars is %s), so it is not partial for that reason." % limit
-    )
 
 
 def _handover_note(change_chars: int, inline_chars: Optional[int] = None) -> str:
@@ -646,7 +587,7 @@ def run_reviews(
             parts = []
             if excluded:
                 parts.append(
-                    "as generated or vendored (%s) -- re-snapshot with --no-exclude to review them"
+                    "as generated or vendored (%s) -- take them out of review.exclude to review them"
                     % ", ".join(str(entry.get("path")) for entry in excluded[:5])
                 )
             if unread:
@@ -657,10 +598,7 @@ def run_reviews(
             raise ReviewError(
                 "review snapshot is empty because every changed file was withheld: %s." % "; ".join(parts)
             )
-        raise ReviewError(
-            "review snapshot is empty -- run `review snapshot` after making changes, "
-            "or pass --base to compare against a different revision"
-        )
+        raise ReviewError("review snapshot is empty: there is no change to review")
 
     # Read once, before the fan-out: every run in this round answers for the
     # same snapshot, and its entry and its report are stamped with it alike.

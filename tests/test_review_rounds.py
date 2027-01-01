@@ -555,7 +555,7 @@ class TestCoverageInTheConsolidatedReport(IsolatedCase):
         self.render([run("partial", "file", 130_412)])
         text = self.render([run("ok", "inline", 400)], iteration=2, incremental=True)
         self.assertIn("change unverified since round 1", text)
-        self.assertIn("snapshot --full", text)
+        self.assertIn("a round that inlines the whole change clears it", text)
 
     def test_a_report_from_before_this_version_gets_no_coverage_line(self):
         """Saying `round none` would claim it had been measured."""
@@ -614,27 +614,26 @@ class TestTheReportNamesWhatIsMissing(IsolatedCase):
         return review_mod.build_consolidation(self.workspace, runs, [], 2)
 
     def test_a_snapshot_nobody_ran_against_names_the_missing_reviewer(self):
-        """A new whole snapshot nobody reviewed: sending the
-        reader to re-snapshot with --full tells them to redo what they just
-        did, and the reviewer they lack goes unmentioned."""
+        """A new whole snapshot nobody reviewed: the
+        line says no reviewer ran, not that the round was the fix only."""
         text = review_mod.render_consolidation(self.round_two([run("ok", "inline", 400)]))
         self.assertIn("no reviewer has run against this snapshot", text)
-        self.assertIn("review run", text)
-        self.assertNotIn("--full", text)
+        self.assertIn("run the round again", text)
+        self.assertNotIn("inlined the fix only", text)
 
     def test_a_round_no_reviewer_came_back_ok_for_names_the_reviewers(self):
         """The whole change was inlined and read by nobody: neither "inlined
-        the fix only" nor --full is true of it."""
+        the fix only" nor "no reviewer has run" is true of it."""
         data = self.round_two([run("failed", "inline", 400, snapshot="snapshot-two")])
         text = review_mod.render_consolidation(data)
         self.assertIn("no reviewer came back ok", text)
-        self.assertIn("re-run the reviewers that did not", text)
-        self.assertNotIn("--full", text)
+        self.assertIn("run the round again", text)
+        self.assertNotIn("inlined the fix only", text)
 
-    def test_a_fix_only_round_names_the_snapshot(self):
+    def test_a_fix_only_round_says_what_clears_the_mark(self):
         data = self.round_two([run("ok", "inline", 400, snapshot="snapshot-two")], incremental=True)
         text = review_mod.render_consolidation(data)
-        self.assertIn("--full", text)
+        self.assertIn("inlined the fix only", text)
         self.assertNotIn("no reviewer", text)
 
 
@@ -679,7 +678,7 @@ class TestTheDesignHeadline(IsolatedCase):
         data = review_mod.build_consolidation(self.workspace, [], [], 2)
         expected = (
             "- Coverage: change unverified since round 1 -- no reviewer has run against this snapshot; "
-            "run the reviewers against it with review run"
+            "run the round again"
         )
         self.assertEqual(self.headline(data), expected)
 
@@ -691,7 +690,7 @@ class TestTheDesignHeadline(IsolatedCase):
         )
         expected = (
             "- Coverage: change unverified since round 1 -- no reviewer came back ok for this snapshot; "
-            "re-run the reviewers that did not"
+            "run the round again"
         )
         self.assertEqual(self.headline(data), expected)
 
@@ -703,7 +702,7 @@ class TestTheDesignHeadline(IsolatedCase):
         data["counts"]["snapshot_reviewers_ok"] = 1
         expected = (
             "- Coverage: change unverified since round 1 -- this round inlined the fix only; "
-            "snapshot --full once the whole change fits inline"
+            "a round that inlines the whole change clears it"
         )
         self.assertEqual(self.headline(data), expected)
 

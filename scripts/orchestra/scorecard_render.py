@@ -42,8 +42,8 @@ _SCORECARD_FLOORS = (
 )
 
 _SCORECARD_PAIRS = (
-    "  %d round(s) %s a --surrounding pair: both runs' cost is in, and its findings and triage\n"
-    "  are the second run's. See the paired block for what it measured."
+    "  %d round(s) %s run twice over one snapshot: both runs' cost is in, and its findings and\n"
+    "  triage are the second run's."
 )
 
 _SCORECARD_ALONE = (

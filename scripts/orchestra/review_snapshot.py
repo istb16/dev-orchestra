@@ -837,7 +837,7 @@ def _remove_stale_diff(workspace: ws.Workspace, reason: str) -> None:
     except OSError as exc:
         raise ReviewError(
             "git could not record the working tree as a tree object (%s), and the earlier snapshot at %s "
-            "could not be removed either (%s): remove it before the next review run."
+            "could not be removed either (%s): remove it before the next review."
             % (reason, workspace.relative(workspace.snapshot_path), exc)
         ) from None
 
