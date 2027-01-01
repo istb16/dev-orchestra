@@ -53,7 +53,6 @@ class InterventionsCase(IsolatedCase):
             "exit": code,
             "job": None,
             "session_id": None,
-            "fallback": None,
             **extra,
         }
         found = list(allowed) if allowed is not None else next_steps.propose({}, issued)
@@ -186,12 +185,6 @@ class TestOffPathAndReruns(InterventionsCase):
         self.seed("implement", 1, args={"unit": "A"})
         self.run_command("implement", 0, unit="B")
         self.assertEqual(self.kinds(), ["off-path-command", "off-path-command"])
-
-    def test_a_handled_fallback_is_no_rerun(self):
-        """``issued_by.fallback = "handled"``, exit 1, the same command: 0 records."""
-        self.seed("review", 1, fallback="handled")
-        self.run_command("review", 0)
-        self.assertEqual(self.kinds(), [])
 
     def test_a_job_still_running_makes_a_rerun_off_path(self):
         """``exit: null`` with the job still running, then a re-run: ``off-path-command``."""

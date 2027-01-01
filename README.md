@@ -231,7 +231,10 @@ Covered:
   defines or calls -- `name`, `display_name`, `executable`, `fallback_models`,
   `fallback_updated`, `option_keys` (the `options` keys a role may set on it,
   which `validate_options` holds the role's `options` to), `resolve_latest`,
-  `build_command` and `option_args`.
+  `build_command` and `option_args`. In 2.0 `build_command` (and
+  `command_line`, when overridden) must take the keyword `role`, and an
+  overridden `_launch` the keyword `command_kwargs`; an adapter that does not
+  is not loaded, and `doctor` says so.
 - **What the reply-language hooks do** ([Reply-language hooks](https://github.com/istb16/dev-orchestra/blob/1.x/references/architecture.md#reply-language-hooks)):
   dev-orchestra adds them to your Claude Code user settings only when you set
   `language.reply` or run `hooks install`. It changes only its own entries

@@ -213,7 +213,9 @@ Antigravity は `./install/uninstall.sh --antigravity`（Windows は `-Antigravi
   を例と同じ呼び方で）、そして例が定義するか呼ぶメンバー（`name`、`display_name`、
   `executable`、`fallback_models`、`fallback_updated`、`option_keys`（ロールがそのアダプタに
   設定できる `options` のキーで、`validate_options` がロールの `options` をこれで確かめます）、
-  `resolve_latest`、`build_command`、`option_args`）。
+  `resolve_latest`、`build_command`、`option_args`）。2.0 では、`build_command`（上書きするなら
+  `command_line` も）はキーワード `role` を、上書きした `_launch` はキーワード `command_kwargs` を
+  受け取る必要があります。受け取らないアダプタは読み込まれず、`doctor` がそう伝えます。
 - **返答の言語のフックがすること**（[返答の言語のフック](https://github.com/istb16/dev-orchestra/blob/1.x/docs/ja/references/architecture.md#reply-language-hooks)）:
   dev-orchestra がこれを Claude Code のユーザー設定に加えるのは、`language.reply` を設定したときか
   `hooks install` を実行したときだけです。そこでは自分のエントリだけを変え、`hooks uninstall` か

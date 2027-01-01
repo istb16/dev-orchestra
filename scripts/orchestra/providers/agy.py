@@ -33,7 +33,7 @@ output. Every case but the first is a failed run:
 * neither a stream nor a result (plain text, a renamed shape): "".
 
 Partial output leaves stdout for ``RunResult.partial_output`` once the run
-fails, so it reaches only ``run --output``'s ``.rejected`` file. Lines that
+fails, so it is never printed, recorded or taken for a report. Lines that
 are not JSON go to stderr, clipped; JSON lines never do, as model text and
 tool output live there. Denied actions alone are a warning: an implementer
 may finish its task despite one.
@@ -81,6 +81,7 @@ import time
 from typing import Any, Callable, ClassVar, Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from .. import activity, execution_tree
+from ..workspace import is_int
 from .base import (
     MODE_IMPLEMENT,
     TOOL_ACTIVITY_CALLS,
@@ -312,6 +313,7 @@ class AgyProvider(Provider):
         cwd: str,
         extra_args: Sequence[str] = (),
         options: Optional[Dict[str, Any]] = None,
+        role: Optional[str] = None,
         prompt_file: Optional[str] = None,
     ) -> List[str]:
         """``-p`` last, naming ``prompt_file`` once ``around_launch`` has written
@@ -361,7 +363,7 @@ class AgyProvider(Provider):
         a writing role never gets here -- agy has no sandbox, declares no
         ``push_guard_sandbox``, and ``run`` refuses it (``skip_permissions``
         with it)."""
-        return self.build_command(mode, resolved, cwd, extra_args, options, prompt_file=prompt_file)
+        return self.build_command(mode, resolved, cwd, extra_args, options, role, prompt_file)
 
     def read_only_enforcement(self) -> Dict[str, Any]:
         """Static: measured, and nothing needs asking."""
@@ -591,11 +593,6 @@ def _torn(stdout: Optional[str], events: Sequence[Dict[str, Any]]) -> int:
     return braced - len(events)
 
 
-def _index(value: Any) -> bool:
-    """Whether ``value`` is a step index: an int, not a bool."""
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
 def _reconstructed(events: Sequence[Dict[str, Any]]) -> str:
     """The text of the last ``agent_response`` step that streamed any: its
     non-empty ``text_delta`` values, joined in order."""
@@ -605,7 +602,7 @@ def _reconstructed(events: Sequence[Dict[str, Any]]) -> str:
         index = step.get("step_index")
         if step.get("step_type") != "agent_response" or not isinstance(delta, str) or not delta:
             continue
-        if isinstance(index, int) and _index(index):
+        if is_int(index):
             texts.setdefault(index, []).append(delta)
     return "".join(texts[max(texts)]) if texts else ""
 
@@ -693,7 +690,7 @@ def _tool_counts(events: Sequence[Dict[str, Any]]) -> Tuple[int, Dict[str, int]]
         if step.get("step_type") != "tool":
             continue
         index = step.get("step_index")
-        if _index(index):
+        if is_int(index):
             if index in seen:
                 continue
             seen.add(index)

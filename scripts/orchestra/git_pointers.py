@@ -48,6 +48,21 @@ def common_dir(root: str, may_open: Optional[Callable[[str], bool]] = None) -> s
     return _named_dir(git_dir, shared, os.path.join(git_dir, "commondir"), may_open)
 
 
+def is_linked(top: str) -> bool:
+    """Whether the work tree at ``top`` is a linked one: its ``.git`` names a git dir with a ``commondir``.
+
+    A submodule's names one without, and a main checkout has a ``.git``
+    directory. Nothing is checked beyond that (:func:`main_checkout` does).
+    """
+    marker = os.path.join(top, ".git")
+    if not os.path.isfile(marker):
+        return False
+    try:
+        return os.path.isfile(os.path.join(_pointed_git_dir(marker, None), "commondir"))
+    except PointerError:
+        return False
+
+
 def main_checkout(root: str) -> Optional[str]:
     """The main checkout ``root`` is a linked worktree of; None unless git's pointers say so both ways.
 

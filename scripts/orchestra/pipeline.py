@@ -121,8 +121,8 @@ SWEEP_CROSS = "sweep-cross"
 #: The kinds every perspective of which sits on two vendors: a release sweep (design 4.3).
 TWO_VENDOR_KINDS: Tuple[str, ...] = (SWEEP, SWEEP_CROSS)
 
-#: The stages a cast may leave out: one written before the stage existed still runs.
-OPTIONAL_STAGES: Tuple[str, ...] = ("fix_check",)
+#: The stages no cast is refused over: without a seat of its own, the review correctness seat takes it.
+UNREFUSED_STAGES: Tuple[str, ...] = ("fix_check",)
 
 
 class KindStages(NamedTuple):

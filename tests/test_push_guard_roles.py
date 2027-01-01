@@ -394,7 +394,7 @@ class _UserAdapter(base.Provider):
     def resolve_latest(self, family: str) -> base.ResolvedModel:
         return base.ResolvedModel(self.name, "x", "latest", None, "default", "cli-default")
 
-    def build_command(self, mode, resolved, cwd, extra_args=(), options=None):
+    def build_command(self, mode, resolved, cwd, extra_args=(), options=None, role=None):
         return ["mine", mode, *extra_args]
 
 
@@ -445,82 +445,52 @@ class TestAdaptersWithoutASandbox(RoleCase):
         self.assertTrue(result.invoked, result.stderr)
         self.assertEqual(executed.calls[0]["command"], ["mine", base.MODE_REVIEW])
 
-    def test_an_adapter_overriding_launch_with_a_command_line_from_before_roles(self):
-        """The role reaches only a ``command_line`` that takes it, on every path."""
-        for adapter in (_ForwardingLaunch, _OldLaunch):
-            with self.subTest(adapter=adapter.__name__):
-                result = adapter().run("prompt", base.MODE_REVIEW, self.project, role="code_reviewer")
-                self.assertTrue(result.ok, result.stderr)
-                self.assertEqual(result.command, ["mine", base.MODE_REVIEW])
-        self.assertFalse(base.Provider._passes_role(_ForwardingLaunch()))
-        self.assertFalse(base.Provider._passes_role(_OldLaunch()))
-        self.assertTrue(base.Provider._passes_role(MockProvider()))
-        self.assertTrue(base.Provider._passes_role(_UserAdapter()))
+    def test_an_adapter_that_cannot_take_the_role_starts_nothing(self):
+        """Fail closed, sandbox declared and clearance aside: no run goes on without its role."""
 
-    def test_a_writing_role_on_an_adapter_that_cannot_carry_it_is_refused(self):
-        """Fail closed. The gate passed the launch as the writing role, so
-        one that would drop it is refused; a reading role still falls back."""
-
-        class Sandboxed(_ForwardingLaunch):
+        class Command(_UserAdapter):
             push_guard_sandbox = True
 
-        class OldSandboxed(_OldLaunch):
+            def build_command(self, mode, resolved, cwd, extra_args=(), options=None):  # pyright: ignore[reportIncompatibleMethodOverride]
+                return ["mine", mode]
+
+        class Line(_UserAdapter):
             push_guard_sandbox = True
 
-        for adapter in (Sandboxed, OldSandboxed):
-            with self.subTest(adapter=adapter.__name__):
-                self.assertFalse(base.Provider._passes_role(adapter()))
-                for role in ("implementer", None):
-                    result = self.probing_run(adapter(), role, base.MODE_IMPLEMENT)
-                    self.assert_refused(result, "role implementer", "cannot carry the writing role")
-                reading = adapter().run("prompt", base.MODE_REVIEW, self.project, role="code_reviewer")
-                self.assertTrue(reading.ok, reading.stderr)
-                self.assertEqual(reading.command, ["mine", base.MODE_REVIEW])
+            def command_line(self, mode, resolved, cwd, extra_args=(), options=None):  # pyright: ignore[reportIncompatibleMethodOverride]
+                return ["mine", mode]
 
+        class Launches(_UserAdapter):
+            push_guard_sandbox = True
 
-_MODEL = base.ResolvedModel("mine", "x", "latest", None, "default", "cli-default")
+            def _launch(  # pyright: ignore[reportIncompatibleMethodOverride]
+                self,
+                prompt,
+                mode,
+                cwd,
+                model_spec=None,
+                timeout=1800,
+                extra_args=(),
+                env=None,
+                options=None,
+                idle_timeout=None,
+            ):
+                return super()._launch(prompt, mode, cwd)
 
-
-class _ForwardingLaunch(_UserAdapter):
-    """Overrides ``_launch`` and forwards ``command_kwargs`` to a
-    ``command_line`` written before roles existed."""
-
-    def command_line(self, mode, resolved, cwd, extra_args=(), options=None):  # pyright: ignore[reportIncompatibleMethodOverride]
-        return ["mine", mode]
-
-    def _launch(  # pyright: ignore[reportIncompatibleMethodOverride]
-        self,
-        prompt,
-        mode,
-        cwd,
-        model_spec=None,
-        timeout=1800,
-        extra_args=(),
-        env=None,
-        options=None,
-        idle_timeout=None,
-        command_kwargs=None,
-    ):
-        command = self.command_line(mode, _MODEL, cwd, extra_args, options, **(command_kwargs or {}))
-        return base.RunResult(True, 0, "ok", "", command, 0.0)
-
-
-class _OldLaunch(_ForwardingLaunch):
-    """Overrides ``_launch`` with the signature it had before ``command_kwargs``."""
-
-    def _launch(  # pyright: ignore[reportIncompatibleMethodOverride]
-        self,
-        prompt,
-        mode,
-        cwd,
-        model_spec=None,
-        timeout=1800,
-        extra_args=(),
-        env=None,
-        options=None,
-        idle_timeout=None,
-    ):
-        return base.RunResult(True, 0, "ok", "", self.command_line(mode, _MODEL, cwd), 0.0)
+        executed = _Execute(self)
+        for adapter in (Command, Line, Launches):
+            for role, mode in (
+                ("implementer", base.MODE_IMPLEMENT),
+                (None, base.MODE_IMPLEMENT),
+                ("code_reviewer", base.MODE_REVIEW),
+            ):
+                with self.subTest(adapter=adapter.__name__, role=role), self.assertRaises(TypeError):
+                    self.probing_run(adapter(), role, mode)
+        for adapter in (Command, Line):
+            with self.subTest(adapter=adapter.__name__), mock.patch.object(base.sys, "platform", "linux"):
+                problems = base.launch_problems(adapter(), "implementer", base.MODE_IMPLEMENT, self.project)
+                self.assertTrue(any("could not be described" in problem for problem in problems), problems)
+        self.assertEqual(executed.calls, [])
 
 
 # -- the run guards -----------------------------------------------------
@@ -566,6 +536,17 @@ class TestRunGuards(RoleCase):
         self.assertTrue(base.linked_worktree(linked))
         result = self.probing_run(MockProvider(), "fixer", base.MODE_IMPLEMENT, cwd=linked)
         self.assertTrue(result.ok, result.stderr)
+
+    def test_a_git_dir_whose_path_is_not_utf8_is_still_read(self):
+        tree = os.path.join(self.tmp, "tree")
+        os.makedirs(tree)
+        with open(os.path.join(tree, ".git"), "wb") as handle:
+            handle.write(b"gitdir: /repo\xff/.git/worktrees/tree\n")
+        wanted = os.path.normpath(os.path.join(tree, "/repo\udcff/.git/worktrees/tree", "commondir"))
+        real = os.path.isfile
+        with mock.patch("os.path.isfile", side_effect=lambda path: path == wanted or real(path)):
+            self.assertTrue(base.linked_worktree(tree))
+        self.assertFalse(base.linked_worktree(tree))
 
     def test_a_submodule_is_not_a_linked_worktree(self):
         modules = os.path.join(self.tmp, "repo", ".git", "modules", "sub")

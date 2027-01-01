@@ -2,9 +2,9 @@
 
 The providers and the seats are checked by ``start`` (the cast). What is
 checked here, between workflows, is what no stage looks at by itself: that the
-configuration loads clean, that the 2.0 home can be used, that the
-reply-language hooks are not stale, that each workflow's records verify (the
-chain, an edit not yet recorded, a gate in ``state.json`` with no line in
+configuration loads clean, that every user adapter was loaded, that the 2.0
+home can be used, that the reply-language hooks are not stale, that each
+workflow's records verify (the chain, an edit not yet recorded, a gate in ``state.json`` with no line in
 ``approvals.jsonl``), that no range review left its worktree behind, and that a
 task cached as merged is still on main.
 
@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List
 
-from . import claude_hooks, config_policy, home_state, host, metrics, stage_gate, worktrees
+from . import claude_hooks, config_policy, home_state, host, metrics, providers, stage_gate, worktrees
 from . import config as config_mod
 from . import tasks as tasks_mod
 from . import workspace as ws
@@ -63,6 +63,12 @@ def _config(ctx: Any, found: Findings) -> None:
         found.note("config", line)
     if not errors:
         found.ok("config", "the configuration is valid")
+
+
+def _adapters(found: Findings) -> None:
+    for left_out in providers.user_provider_errors():
+        reason = ws.redact(left_out["error"])
+        found.problem("adapters", "%s was not loaded: %s" % (left_out["path"], reason))
 
 
 def _home(ctx: Any, found: Findings) -> None:
@@ -196,6 +202,7 @@ def check(ctx: Any, stopped: bool) -> Findings:
     """Every check, in order; under a stop (``stopped``) the merged check is skipped."""
     found = Findings()
     _config(ctx, found)
+    _adapters(found)
     _home(ctx, found)
     _hooks(found)
     every = tasks_mod.members(ctx.root, ctx.workspace.container)

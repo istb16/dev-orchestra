@@ -347,21 +347,6 @@ class TestTheCast(LevelCase):
         with mock.patch.object(cast_points, "approve_point", approve_point):
             self.shown_first_then_recorded()
 
-    def test_a_cast_that_still_holds_redundancy_is_approved(self):
-        """An earlier version wrote the key in every stage: it is neither shown nor asked about."""
-        self.level("A")
-        self.designed(PLAN)
-        old = {"n": 1, "wanted": 2, "reason": "pre judge: high", "pick": None, "units": []}
-
-        def hold(cast: Dict[str, Any]) -> None:
-            for stage in cast["stages"].values():
-                stage["redundancy"] = dict(old)
-
-        self.recast(hold)
-        self.assertNotIn("redundancy", self.ok("status")[0])
-        self.yes()
-        self.assertEqual(self.proposed(), ["implement"])
-
     def test_an_approval_of_another_level_does_not_cover_the_cast(self):
         self.level("B")
         self.designed(PLAN)

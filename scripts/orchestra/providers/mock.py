@@ -154,6 +154,7 @@ class MockProvider(Provider):
         cwd: str,
         extra_args: Sequence[str] = (),
         options: Optional[Dict[str, Any]] = None,
+        role: Optional[str] = None,
     ) -> List[str]:
         return ["mock", mode, resolved.argument or "default", *self.option_args(options), *extra_args]
 

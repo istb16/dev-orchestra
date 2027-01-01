@@ -270,7 +270,7 @@ class TestPresetsWithAgy(unittest.TestCase):
                     ("reviewers", "reviewer seat", SEAT_OPT_OUT),
                     ("review.design.reviewers", "design reviewer seat", DESIGN_SEAT_OPT_OUT),
                 ):
-                    seats = [n for n, s in zip(fit.notes, fit.subjects, strict=True) if s == subject]
+                    seats = [n for n, s in fit.noted if s == subject]
                     self.assertTrue(seats)
                     for note in seats:
                         self.assertTrue(note.startswith("claude, codex not found on PATH: %s" % word), note)
@@ -279,7 +279,6 @@ class TestPresetsWithAgy(unittest.TestCase):
                         else:
                             self.assertTrue(note.endswith(opt_out), note)
                 self.assertFalse([note for note in fit.notes if "NOT enforced" in note])
-                self.assertEqual(len(fit.notes), len(fit.subjects))
         self.assertIn(
             "claude, codex not found on PATH: reviewer seat 2 (general) was not added; it would repeat "
             "agy-general",
@@ -304,7 +303,7 @@ class TestPresetsWithAgy(unittest.TestCase):
         """The notes of the seats not added to the panel at ``subject``, repeats aside."""
         return [
             note
-            for note, about in zip(fit.notes, fit.subjects, strict=True)
+            for note, about in fit.noted
             if about == subject and "was not added" in note and "would repeat" not in note
         ]
 

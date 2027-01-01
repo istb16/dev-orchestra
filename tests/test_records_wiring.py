@@ -108,7 +108,7 @@ def as_if(
     workspace: ws.Workspace, command: str, code: int = 0, view: Optional[Dict[str, Any]] = None
 ) -> None:
     """``next.json`` as ``command``'s ``conclude`` would have left it."""
-    issued = {"command": command, "args": {}, "exit": code, "job": None, "session_id": None, "fallback": None}
+    issued = {"command": command, "args": {}, "exit": code, "job": None, "session_id": None}
     allowed = next_steps.propose(view or {}, issued)
     with records.locked(workspace) as held:
         held.commit(next_record=interventions.next_record(workspace, issued, allowed))

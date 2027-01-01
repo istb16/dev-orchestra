@@ -31,7 +31,7 @@ The interface:
 ``observe(ctx, invocation) -> Observation``
     ``records.RecordsBusy`` (exit 2) when the lock is held.
 ``conclude(ctx, code, *, view=None, job=None, worker=False, invocation=None,
-issued_by=None, fallback=None) -> Optional[dict]``
+issued_by=None) -> Optional[dict]``
     the ``next.json`` written, or None.
 ``note_wait_out(ctx, job, timeout)``, ``record_scope_stop(ctx, stop_kind,
 detail, stop_at, stage=None)``, ``cast_override(ctx, stage, before, after,
@@ -295,9 +295,9 @@ def classify(
     """The kinds ``invocation`` counts as against ``next.json`` (``current``), as (kind, detail).
 
     Only a mutating command is ever counted. The same command with the same
-    key arguments after an effective exit 1 is a ``manual-rerun`` -- or
-    nothing when the failure was a handled fallback; any other mutating
-    command that matches no ``allowed[]`` entry is an ``off-path-command``.
+    key arguments after an effective exit 1 is a ``manual-rerun`` (a failure a
+    fallback handled ended with exit 0); any other mutating command that
+    matches no ``allowed[]`` entry is an ``off-path-command``.
     """
     if command_class(invocation.command) != MUTATING or not isinstance(current, Mapping):
         return []
@@ -307,8 +307,6 @@ def classify(
     allowed: List[Any] = list(listed) if isinstance(listed, list) else []
     same = issued.get("command") == invocation.command and _same_args(issued.get("args"), invocation.args)
     if same and effective_exit(workspace, issued) == 1:
-        if issued.get("fallback") == "handled":
-            return []
         failed = {"exit": 1, "ts": current.get("ts"), "job": issued.get("job")}
         return [(MANUAL_RERUN, {"command": invocation.command, "failed": failed})]
     if next_steps.matches(allowed, invocation):
@@ -483,7 +481,6 @@ def conclude(
     worker: bool = False,
     invocation: Optional[Invocation] = None,
     issued_by: Optional[Mapping[str, Any]] = None,
-    fallback: Optional[str] = None,
     no_view: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Write the command's kinds and the new ``next.json``, under the lock; the ``next.json`` written.
@@ -507,8 +504,7 @@ def conclude(
       found, not reclassified against that outcome.
     * ``issued_by`` overrides keys of the ``issued_by`` written (``jobs
       cancel``: the cancelled job's command, ``exit: 1``, ``job``,
-      ``cancelled_by``); ``fallback`` is ``"handled"`` when an automatic
-      fallback absorbed a failure.
+      ``cancelled_by``).
 
     Tracked writes the hook could not journal (lock busy) are committed here
     as ``late`` nodes, whatever the exit.
@@ -534,7 +530,6 @@ def conclude(
         "exit": code,
         "job": job,
         "session_id": _session(),
-        "fallback": fallback,
     }
     if issued_by:
         issued.update(records.redact_value(dict(issued_by)))

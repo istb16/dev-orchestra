@@ -20,7 +20,6 @@ from typing import Any, ClassVar, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
 from helpers import CliCase, IsolatedCase, mock_writing, run_cli, user_adapter_source
-from test_fix_handoff import HandoffCase
 
 from orchestra import cast as cast_mod
 from orchestra import (
@@ -29,7 +28,6 @@ from orchestra import (
     config_trust,
     config_v2,
     fix_check,
-    handoffs,
     home_state,
     interventions,
     pipeline,
@@ -341,7 +339,6 @@ class TestResolution(CastCase):
             "workflow",
             "written_at",
             "written_by",
-            "tier",
             "status",
             "judge_points",
             "ceiling",
@@ -542,9 +539,18 @@ class TestKinds(CastCase):
         cast["stages"]["fix"] = task["stages"]["fix"]
         (problem,) = cast_mod.shape_problems(cast)
         self.assertIn("a range cast only reviews; stage fix names 'fixer'", problem)
-        self.assertEqual(
-            cast_mod.shape_problems(dict(task, kind="other")), ["cast.json has the unknown kind 'other'"]
-        )
+        for kind in ("other", None, ["task"]):
+            self.assertEqual(
+                cast_mod.shape_problems(dict(task, kind=kind)),
+                ["cast.json has the unknown kind %r" % (kind,)],
+            )
+
+    def test_a_cast_that_lacks_a_stage_is_refused(self):
+        loaded = self.two_vendors()
+        for stage in cast_mod.STAGES:
+            cast = cast_mod.resolve(loaded, "w", FakeProbe()).cast
+            del cast["stages"][stage]
+            self.assertEqual(cast_mod.shape_problems(cast), ["cast.json: stage %s is missing" % stage])
 
     def test_range_and_sweep_accept_only_default_and_carry_no_bench(self):
         loaded = self.two_vendors()
@@ -1142,8 +1148,8 @@ class TestReplace(LoadCase):
         ("promote", "after", True),
     )
 
-    def changed(self, tier: str) -> Dict[str, Any]:
-        return dict(copy.deepcopy(self.cast), tier=tier)
+    def changed(self, writer: str) -> Dict[str, Any]:
+        return dict(copy.deepcopy(self.cast), written_by=writer)
 
     @contextlib.contextmanager
     def cut_off(self, workspace: ws.Workspace, step: str, when: str) -> Iterator[None]:
@@ -1164,12 +1170,12 @@ class TestReplace(LoadCase):
         with mock.patch.object(owner, name, cut), self.assertRaises(CutOff):
             yield
 
-    def tier(self, workspace: ws.Workspace) -> str:
-        return str(cast_mod.load(workspace, self.store)["tier"])
+    def writer(self, workspace: ws.Workspace) -> str:
+        return str(cast_mod.load(workspace, self.store)["written_by"])
 
-    def replaced(self, workspace: ws.Workspace, tier: str) -> str:
+    def replaced(self, workspace: ws.Workspace, writer: str) -> str:
         loaded = cast_mod.load(workspace, self.store)
-        return cast_mod.replace(workspace, self.store, self.changed(tier), cast_mod.sha_of(loaded))
+        return cast_mod.replace(workspace, self.store, self.changed(writer), cast_mod.sha_of(loaded))
 
     def journaled(self) -> None:
         records.install()
@@ -1194,15 +1200,15 @@ class TestReplace(LoadCase):
                     with self.cut_off(workspace, step, when):
                         self.replaced(workspace, "two")
                     first = "two" if is_new else "one"
-                    self.assertEqual(self.tier(workspace), first)
+                    self.assertEqual(self.writer(workspace), first)
                     # The next replace finishes that one first; its own promote is then what is cut.
                     finishing = (step, when) in (("write", "after"), ("promote", "before"))
                     with self.cut_off(workspace, again, again_when):
                         self.replaced(workspace, "three")
                     took = again_new and not (finishing and again == "promote")
-                    self.assertEqual(self.tier(workspace), "three" if took else first)
+                    self.assertEqual(self.writer(workspace), "three" if took else first)
                     self.replaced(workspace, "four")
-                    self.assertEqual(self.tier(workspace), "four")
+                    self.assertEqual(self.writer(workspace), "four")
                     digest = home_state.file_sha256(cast_mod.cast_path(workspace))
                     self.assertEqual(
                         home_state.cast_digests(self.store, workspace.workflow, cast_mod.FILE), (digest,)
@@ -1217,7 +1223,7 @@ class TestReplace(LoadCase):
         with records.locked(workspace):
             self.replaced(workspace, "two")
         interventions.conclude(workspace, None)
-        self.assertEqual(self.tier(workspace), "two")
+        self.assertEqual(self.writer(workspace), "two")
         self.assert_no_edit(workspace)
 
     def test_a_replace_between_the_two_reads_still_loads(self):
@@ -1231,14 +1237,14 @@ class TestReplace(LoadCase):
             return found
 
         with mock.patch.object(cast_mod, "_accepted_digests", then_replaced):
-            self.assertEqual(self.tier(self.workspace), "two")
+            self.assertEqual(self.writer(self.workspace), "two")
         self.assertEqual(waiting, [])
 
     def test_a_hand_edit_is_still_refused(self):
         """Neither the recorded sha nor the pending one is the file's."""
         path = cast_mod.cast_path(self.workspace)
         home_state.begin_cast_change(self.store, self.workspace.workflow, "f" * 64)
-        self.assertEqual(self.tier(self.workspace), "standard")
+        self.assertEqual(self.writer(self.workspace), "start")
         ws.write_json(path, self.changed("edited"))
         self.assertIn("its digest differs from the one in the 2.0 home", self.refusal())
         edited = home_state.file_sha256(path) or ""
@@ -1251,7 +1257,7 @@ class TestReplace(LoadCase):
         self.replaced(self.workspace, "two")
         with self.assertRaises(cast_mod.CastMoved):
             cast_mod.replace(self.workspace, self.store, self.changed("three"), self.digests[cast_mod.FILE])
-        self.assertEqual(self.tier(self.workspace), "two")
+        self.assertEqual(self.writer(self.workspace), "two")
 
     def test_before_may_refuse(self):
         """The seam a host's change is recorded through: it sees the new sha, and raising changes nothing."""
@@ -1266,7 +1272,7 @@ class TestReplace(LoadCase):
                 self.workspace, self.store, self.changed("two"), self.digests[cast_mod.FILE], refuse
             )
         self.assertEqual(given, [cast_mod.sha_of(self.changed("two"))])
-        self.assertEqual(self.tier(self.workspace), "standard")
+        self.assertEqual(self.writer(self.workspace), "start")
 
     def test_a_cast_load_would_refuse_is_not_written(self):
         bad = self.changed("two")
@@ -1384,14 +1390,6 @@ class TestLoadRefusals(LoadCase):
                 self.with_source("review", source)
                 loaded = cast_mod.load(self.workspace, self.store)
                 self.assertEqual(cast_mod.seats(loaded, "review")[0]["source"], source)
-
-    def test_a_cast_that_still_holds_redundancy_loads(self):
-        """An earlier version wrote the key in every stage; nothing reads it now."""
-        old = {"n": 1, "wanted": 2, "reason": "pre judge: high", "pick": None, "units": []}
-        self.forge(lambda data: [stage.update(redundancy=dict(old)) for stage in data["stages"].values()])
-        loaded = cast_mod.load(self.workspace, self.store)
-        for stage in cast_mod.STAGES:
-            self.assertEqual(cast_mod.seats(loaded, stage), cast_mod.seats(self.cast, stage))
 
     def test_the_bytes_checked_are_the_bytes_read(self):
         """A file swapped after its digest is checked is not what is parsed."""
@@ -1514,29 +1512,6 @@ class TestAForgedSourceRunsNothing(CliCase):
                 ws.write_json(store.workflow_path(self.workspace().workflow), recorded)
         self.assertEqual(self.traced(), [])
         self.assertEqual(jobs_mod.list_jobs(self.workspace()), [], "a job was started")
-
-
-class TestAnOldCast(HandoffCase):
-    """A cast ``start`` wrote before ``fix_check`` was a stage still runs its workflow."""
-
-    def test_old_cast_without_fix_check_loads(self):
-        """``fix`` is checked by the review correctness seat, and the record says so."""
-        workspace = self.workspace()
-        path = cast_mod.cast_path(workspace)
-        data = ws.read_json(path, {})
-        del data["stages"]["fix_check"]
-        ws.write_json(path, data)
-        record = ws.read_json(self.store.workflow_path(workspace.workflow), {})
-        record["files"][cast_mod.FILE] = home_state.file_sha256(path)
-        ws.write_json(self.store.workflow_path(workspace.workflow), record)
-        self.assertEqual(cast_mod.seats(cast_mod.load(workspace, self.store), "fix_check"), [])
-
-        self.accepted()
-        self.edits("fixer", files={"lib.py": "RETRIES = 5\n"})
-        code, out, err = self.fix()
-        self.assertEqual(code, 0, out + err)
-        checked = ws.read_json(os.path.join(handoffs.fix_dir(workspace, 1), fix_check.RECORD), {})
-        self.assertEqual((checked["status"], checked["seat"]["source"]), ("ok", fix_check.FROM_REVIEW))
 
 
 #: The calls that read the seat configuration.

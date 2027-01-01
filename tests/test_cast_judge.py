@@ -15,11 +15,9 @@ import unittest
 from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 
-from helpers import mock_writing, run_cli
-from test_cast_points import BuildPointsCase, PointsCase, plan_of
+from test_cast_points import PointsCase, plan_of
 from test_casting import plan as units_plan
 from test_fallback import OTHER, install_othermock, script
-from test_stages_review import NOTE
 
 from orchestra import approval as approval_mod
 from orchestra import cast as cast_mod
@@ -33,8 +31,10 @@ from orchestra import (
     perspective_stats,
     plan_text,
     questions,
+    stage_context,
 )
 from orchestra import config as config_mod
+from orchestra import ledger as ledger_mod
 from orchestra import workspace as ws
 from orchestra.providers import get_provider
 
@@ -186,7 +186,7 @@ class TestTheAnswer(JudgeCase):
         for opening in ("```json", "```"):
             with self.subTest(opening=opening):
                 self.assertEqual(cast_judge.parse("%s\n%s\n```\n" % (opening, bare), []), expected)
-        with self.assertRaises(cast_judge.JudgeError):
+        with self.assertRaises(cast_judge.ReplyError):
             cast_judge.parse("Here it is:\n```json\n%s\n```" % bare, [])
 
     def test_text_that_is_not_utf8_fails_the_point_and_not_the_design(self):
@@ -462,6 +462,21 @@ class TestTheSeat(JudgeCase):
         self.assertEqual(self.point("pre")["error"], refused)
         self.assertEqual((self.judged(), self.events()), ([], []))
 
+    def test_a_seat_with_no_provider_spends_nothing(self):
+        for seat, why in (
+            ({"model": {"family": "x"}}, "the cast holds no judge_cast"),
+            ({"refused": "r", "provider": "mock"}, "r"),
+        ):
+            with self.subTest(seat=seat):
+                ctx = stage_context.open_context(self.project)
+                spent = ledger_mod.book_of(ctx.workspace, ctx.loaded).remaining("cast_judge")
+                with mock.patch.object(cast_judge.cast_mod, "judge_seat", return_value=seat):
+                    found = cast_judge.judge(ctx, self.cast(), casting.PRE, ("r", "", ""), [])
+                self.assertEqual((found.status, found.error), ("failed", why))
+                left = ledger_mod.book_of(ctx.workspace, ctx.loaded).remaining("cast_judge")
+                self.assertEqual(left, spent)
+                self.assertEqual((self.judged(), self.events()), ([], []))
+
     def test_a_refused_or_unheld_judge_seat_launches_nothing(self):
         install_othermock(self)
         self.configure(roles={"judge_cast": {"provider": OTHER}})
@@ -479,26 +494,6 @@ class TestTheSeat(JudgeCase):
                 found = self.point("pre")
                 self.assertEqual((found["status"], found["error"]), ("failed", refused))
                 self.assertEqual((self.judged(), self.events()), ([], []))
-
-
-class TestACastWithoutAJudge(BuildPointsCase):
-    def test_it_runs_to_the_end_without_one(self):
-        """Written by the release before the judge: a bench, and nobody to ask."""
-        self.settings(code=1)
-        priced = self.cast()["est_total"]
-        self.recast(lambda cast: cast["bench"].pop("judge"))
-        self.approved("src/app.py")
-        for point in casting.JUDGED:
-            found = self.cast()["judge_points"][point]
-            self.assertEqual((found["status"], found["risk"]), ("ok", None))
-        self.assertEqual(self.cast()["est_total"], round(priced - 0.20, 2))
-        self.implemented_as({"src/app.py": "print('changed')\n"})
-        self.code_round()
-        with mock_writing():
-            code, out, err = run_cli("accept", "--note", NOTE)
-        self.assertEqual(code, 0, out + err)
-        self.assertNotIn("judge_cast", [line.get("role") for line in self.traced()])
-        self.assertNotIn("casting judge", err)
 
 
 if __name__ == "__main__":

@@ -319,7 +319,6 @@ class TestNotes(unittest.TestCase):
             "codex-general",
             fit.notes,
         )
-        self.assertEqual(len(fit.notes), len(fit.subjects))
 
     def test_codex_alone_takes_no_cheap_seat_and_keeps_the_other_ids(self):
         fit = presets.expand("standard", ["codex"])
@@ -333,7 +332,7 @@ class TestNotes(unittest.TestCase):
                 "model named offline",
             ],
         )
-        subjects = [fit.subjects[fit.notes.index(note)] for note in skipped]
+        subjects = [dict(fit.noted)[note] for note in skipped]
         self.assertEqual(subjects, ["reviewers", "review.design.reviewers"])
         self.assertEqual([seat[0] for seat in panel(fit)], ["codex-general", "codex-security"])
 
@@ -352,7 +351,7 @@ class TestNotes(unittest.TestCase):
         fit = presets.expand("quality", ["claude"])
         reason = "it is a second vendor's opinion and nothing installed stands in for one"
         self.assertEqual(
-            list(zip(fit.notes, fit.subjects, strict=True)),
+            fit.noted,
             [
                 ("codex not found on PATH: reviewer seat 2 (general) was not added; " + reason, "reviewers"),
                 ("codex not found on PATH: reviewer seat 4 (security) was not added; " + reason, "reviewers"),
@@ -803,7 +802,7 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
             with self.subTest(layers=layers):
                 data, fit, _, _ = config_mod.compose(*layers, ["codex"])
                 self.assertIsNone(config_mod.get_path(data, config_mod.DESIGN_PANEL.reviewers))
-                self.assertNotIn("review.design.reviewers", fit.subjects)
+                self.assertNotIn("review.design.reviewers", dict(fit.noted).values())
                 self.assertNotIn("reviewers", (fit.values.get("review") or {}).get("design") or {})
                 self.assertEqual(fit.design_origins, ())
 
@@ -822,8 +821,8 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
         layer = {"review": {"design": {"reviewers": listed}}}
         data, fit, _, _ = config_mod.compose(layer, {}, ["codex"])
         self.assertEqual(config_mod.get_path(data, config_mod.DESIGN_PANEL.reviewers), listed)
-        self.assertNotIn("review.design.reviewers", fit.subjects)
-        self.assertIn("reviewers", fit.subjects)
+        self.assertNotIn("review.design.reviewers", dict(fit.noted).values())
+        self.assertIn("reviewers", dict(fit.noted).values())
         self.assertEqual([o.label() for o in fit.design_origins], ["global design"])
 
     def test_design_extras_join_fit_design_panel(self):
@@ -835,7 +834,7 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
         labels = [o.label() for o in fit.design_origins]
         self.assertEqual(labels, ["fit design", "fit design", "global design extra"])
         # The fit is still the base, so its notes still apply.
-        self.assertIn("review.design.reviewers", fit.subjects)
+        self.assertIn("review.design.reviewers", dict(fit.noted).values())
 
     def loaded(self, global_layer, project_layer, installed):
         data, fit, _, _ = config_mod.compose(global_layer, project_layer, installed)
@@ -854,8 +853,8 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
         project = {"review": {"design": {"reviewers": listed}}}
         data, fit, _ = self.loaded({}, project, ["codex"])
         self.assertEqual(config_mod.get_path(data, config_mod.DESIGN_PANEL.reviewers), listed)
-        self.assertNotIn("review.design.reviewers", fit.subjects)
-        self.assertIn("reviewers", fit.subjects)
+        self.assertNotIn("review.design.reviewers", dict(fit.noted).values())
+        self.assertIn("reviewers", dict(fit.noted).values())
         self.assertEqual([o.label() for o in fit.design_origins], ["project design"])
         # What the fit contributed: its design list went, as for a listed code panel.
         self.assertIsNone(config_mod.get_path(fit.values, config_mod.DESIGN_PANEL.reviewers))
@@ -867,8 +866,8 @@ class TestComposingTheFitDesignPanel(unittest.TestCase):
         data, fit, _ = self.loaded(global_layer, {"reviewers": reviewers}, ["codex"])
         self.assertEqual(config_mod.get_path(data, config_mod.DESIGN_PANEL.reviewers), listed)
         self.assertEqual(data["reviewers"], reviewers)
-        self.assertNotIn("review.design.reviewers", fit.subjects)
-        self.assertNotIn("reviewers", fit.subjects)
+        self.assertNotIn("review.design.reviewers", dict(fit.noted).values())
+        self.assertNotIn("reviewers", dict(fit.noted).values())
         self.assertEqual([o.label() for o in fit.design_origins], ["global design"])
 
     def test_the_one_rule_for_following_the_fit(self):

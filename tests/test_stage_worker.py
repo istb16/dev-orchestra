@@ -209,7 +209,7 @@ class TestRefusals(StageWorkerCase):
     def test_a_cast_edited_after_the_detach(self):
         job = self.detach("questions", "ask")
         path = cast_mod.cast_path(self.workspace())
-        ws.write_json(path, dict(ws.read_json(path, {}), tier="edited"))
+        ws.write_json(path, dict(ws.read_json(path, {}), written_by="edited"))
         self.assert_refused(job, "cast.json")
 
     def test_the_plan_edited_between_the_detach_and_the_worker(self):
