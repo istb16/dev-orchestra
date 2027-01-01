@@ -337,6 +337,7 @@ In `scripts/orchestra/` unless a path says otherwise.
 | Change | Location |
 | --- | --- |
 | The entry (`--version`, the worker and the commands) | `scripts/dev_orchestra.py`; `bin/dev-orchestra` and `bin/dev-orchestra.ps1` find a Python and run it |
+| What each host installs | `.claude-plugin/`, `.codex-plugin/` and `.agents/plugins/` (Codex), `plugin.json` (Antigravity); from a checkout, the scripts in `install/`, whose `.sh` and `.ps1` do the same |
 | The name 2.0 is run as | `PROGRAM` in `scripts/orchestra/__init__.py`, which the entry, the worker and the hooks print |
 | Detached jobs and what the worker runs | `jobs.py`; the `jobs` commands, in `jobs_cmd.py`; what `--detach` starts and its deadline, in `stage_detach.py`; the worker, whose single runs are of reading modes only, in `worker.py` |
 | What `status` shows, and which command is proposed next | `status.py`; the table of proposals, pure, in `next_steps.py`; what it is given, in `proposal_view.py`; the order itself in `stage_gate.py` |
@@ -443,7 +444,8 @@ is a major version.
    `compare/vX.Y.Z...HEAD` and add `[X.Y.Z]: .../compare/vW...vX.Y.Z`. Without
    the definition the new heading renders as literal `[X.Y.Z]` on GitHub.
 4. Bump `__version__` in `scripts/orchestra/__init__.py` and `version` in
-   `.claude-plugin/plugin.json`; a test holds them equal.
+   `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json`; a test holds
+   them equal.
 5. Tag `vX.Y.Z`.
 6. Publish the GitHub release for the tag with notes written in Japanese, as
    every release before it: not the `CHANGELOG.md` section pasted as it is.

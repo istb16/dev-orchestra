@@ -14,7 +14,7 @@ What 1.x does well stays: history, grill, parallel units, cheap judges, tiers an
 
 **Non-goals.**
 - Compatibility with 1.x `.ai/` records, commands or `--json`. A 1.x configuration file is converted once (8.5) and never read as it is.
-- Codex or agy as the host. Claude Code is the only host.
+- Codex or agy as a full host. 2.0 installs under both, but Claude Code is the only host it is developed for: the reply-language hooks and the session attribution are Claude Code's.
 - agy as a core provider. It is used only when it works.
 - Japanese translations, and promises about formats, while 2.0 is being built.
 - Making redundant building the center of the design.

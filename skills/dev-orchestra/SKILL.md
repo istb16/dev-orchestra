@@ -13,15 +13,18 @@ the human, and triage findings. You never write the code or the plan yourself.
 ## Before the first command
 
 - The entry is `dev-orchestra`: a plugin's `bin/` is on the Bash tool's `PATH`.
-  Where it is not (the PowerShell tool, a terminal), run
-  `${CLAUDE_PLUGIN_ROOT}/bin/dev-orchestra`, or `bin/dev-orchestra.ps1` there on
-  Windows; both run `scripts/dev_orchestra.py`. Check with `dev-orchestra --version`.
+  Elsewhere (the PowerShell tool, a terminal, Codex, Antigravity), run
+  `PLUGIN_ROOT/bin/dev-orchestra`, or `bin/dev-orchestra.ps1` there on Windows; both run
+  `scripts/dev_orchestra.py`. `PLUGIN_ROOT` is two levels above this file's directory
+  (`${CLAUDE_PLUGIN_ROOT}` in Claude Code). Check with `dev-orchestra --version`.
+- In Codex and Antigravity the roles are CLIs of their own, which need the network,
+  their logins and `.git`: run the commands outside the host's sandbox, with the
+  human's approval. Background Bash below is the host's own background command there.
 - The global 2.0 config sets `tests.commands`, or this repository's own under `tests.repositories`: `start` refuses without either. A 1.x configuration file is converted by the first command that would load it; what changed and what was not taken over is on stderr: tell the human.
 - The writing roles are cleared in that 2.0 home: `implement` refuses with
   "no role clearance record" until the human runs the role probe of
-  `${CLAUDE_PLUGIN_ROOT}/scripts/smoke_live.py` for each provider of the cast
-  (`${CLAUDE_PLUGIN_ROOT}/CONTRIBUTING.md` gives the command), again for every
-  new home. It spends tokens: ask first.
+  `PLUGIN_ROOT/scripts/smoke_live.py` for each provider of the cast
+  (`PLUGIN_ROOT/CONTRIBUTING.md` gives the command), again for every new home. It spends tokens: ask first.
 
 Run commands from the repository's top. Every command takes
 `[--workflow ID] [--json]`, before or after its name; `--json` is for you,
@@ -130,7 +133,7 @@ marker, not proof. Its known gaps:
 
 **(c)** Never run `git push` or `gh pr merge` without the human's yes for that
 push or that merge, and never put either in an allow rule or suggest one: they
-stay behind Claude Code's permission prompt.
+stay behind the host's permission prompt.
 
 **(d)** On exit 10, from a command or from `jobs wait`, touch nothing: no git command, no file
 edit, no other stage, no clean-up. Report the stop's kind and detail, as printed, to the

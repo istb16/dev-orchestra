@@ -30,7 +30,7 @@ jobs:
       - name: ruff format --check
         run: ruff format --check .
       - name: Shell scripts parse cleanly
-        run: sh -n bin/dev-orchestra
+        run: for script in bin/dev-orchestra install/*.sh; do sh -n "$script" || exit 1; done
       - name: PowerShell scripts parse cleanly
         shell: pwsh
         run: |

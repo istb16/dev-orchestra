@@ -17,8 +17,10 @@ authors can find it.
 
 ### Added
 
-- **2.0 is a Claude Code plugin named `dev-orchestra`, run as `dev-orchestra`**
-  (#470). `.claude-plugin/` holds its manifest and marketplace. 2.0's `hooks
+- **2.0 installs as the plugin `dev-orchestra`, run as `dev-orchestra`**
+  (#470): under Claude Code, Codex and Antigravity, or from a checkout with the
+  scripts in `install/`, as 1.x does. Claude Code is the host it is developed
+  for; the reply-language hooks work only there. 2.0's `hooks
   install` puts its entries in the place of those 1.x left in the Claude Code
   settings, and `hooks uninstall` removes either. 2.0's configuration and hook
   files keep names of their own, so 1.x's are left as they are.

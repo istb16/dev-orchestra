@@ -61,10 +61,30 @@ class TestPluginManifest(unittest.TestCase):
     def setUp(self):
         self.plugin = json.loads(read(".claude-plugin/plugin.json"))
         self.marketplace = json.loads(read(".claude-plugin/marketplace.json"))
+        self.codex = json.loads(read(".codex-plugin/plugin.json"))
+        self.antigravity = json.loads(read("plugin.json"))
 
     def test_the_version_is_the_one_the_command_prints(self):
-        """Claude Code updates an installed plugin only when this string changes."""
+        """A host updates an installed plugin only when this string changes."""
         self.assertEqual(self.plugin["version"], __version__)
+        self.assertEqual(self.codex["version"], __version__)
+
+    def test_every_host_is_told_of_the_same_plugin(self):
+        for manifest in (self.codex, self.antigravity):
+            for key in ("name", "description"):
+                self.assertEqual(manifest[key], self.plugin[key])
+
+    def test_the_codex_marketplace_lists_this_checkout(self):
+        (entry,) = json.loads(read(".agents/plugins/marketplace.json"))["plugins"]
+        self.assertEqual(entry["name"], self.codex["name"])
+        self.assertEqual(entry["source"], {"source": "local", "path": "./"})
+        self.assertEqual(self.codex["skills"], "./skills/", "Codex takes one path, not a list")
+
+    def test_antigravity_finds_only_what_its_schema_has_and_loads_nothing_but_the_skill(self):
+        """Its manifest has no version, and it loads these by itself from a linked checkout."""
+        self.assertLessEqual(set(self.antigravity), {"$schema", "name", "description"})
+        for entry in ("hooks.json", "hooks", "mcp_config.json", "plugins.json", "rules", "agents"):
+            self.assertFalse(os.path.lexists(os.path.join(REPO_ROOT, entry)), entry)
 
     def test_the_marketplace_lists_this_checkout_and_gives_no_version_of_its_own(self):
         (entry,) = self.marketplace["plugins"]
