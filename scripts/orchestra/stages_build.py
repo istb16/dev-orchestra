@@ -1017,6 +1017,10 @@ def _implement_in_place(
     return EXIT_OK
 
 
+#: A checked unit's changed paths and result tree, as ``stage_runner.check_units`` gives them.
+_Result = Tuple[Tuple[str, ...], str]
+
+
 class _UnitsRun:
     """One ``implement`` over a plan's units: its waves, each a batch of unit workers."""
 
@@ -1036,7 +1040,7 @@ class _UnitsRun:
         self.cast = cast
         #: The approval's set, every unit's change set is checked against.
         self.approved = approved
-        #: Set by :meth:`batch` when a unit's report had no ``## Conflicts``: no unit of it is merged.
+        #: Set by :meth:`_finish_units` when a unit's report had no ``## Conflicts``: no unit of it is merged.
         self.held = False
         self.workspace = ctx.workspace
         self.store = _store(ctx)
@@ -1184,7 +1188,7 @@ class _UnitsRun:
                     "note: %s: %s not copied into its worktree (%s)"
                     % (name, skipped.get("path"), skipped.get("reason"))
                 )
-        # 4d step 3, against each unit's own directory; a refusal removes every worktree just made.
+        # Against each unit's own directory; a refusal removes every worktree just made.
         for claimed in claims:
             problems = launch_problems(
                 self.provider, "implementer", MODE_IMPLEMENT, claimed.cwd, _options(self.seat)
@@ -1214,32 +1218,16 @@ class _UnitsRun:
         code, claims = self.claim(names)
         if code is not None:
             return code
-        records = self.entries()
         refs = push_guard.RefState.capture(workspace.root)
         beside = peers.eligible(store, workspace.root, refs)
         hooks = stage_runner.repository_hooks(workspace.root, refs)
         # Built once for the batch, with the configuration in force: each unit's
         # baseline and the coordinator's check after the batch read this object.
         paths = protected_mod.ProtectedSet.build(workspace, self.ctx.loaded, hooks)
-        places: List[stage_runner.UnitPlace] = []
-        for claimed in claims:
-            record = records.get(claimed.name) or {}
-            if not record.get("base_tree"):
-                self.abandon(claims)
-                return _refuse_lines(["unit %s: its base tree could not be recorded" % claimed.name])
-            links = worktrees.links_of(record)
-            places.append(
-                stage_runner.unit_place(
-                    workspace,
-                    claimed.name,
-                    claimed.cwd,
-                    str(record["base_tree"]),
-                    links,
-                    hooks,
-                    paths,
-                    str(record.get("check_tree") or ""),
-                )
-            )
+        places = self._places(claims, hooks, paths)
+        if places is None:
+            self.abandon(claims)
+            return EXIT_REFUSED
         recheck = design_recheck.Recheck(self.ctx, paths)
         if not recheck.begin():
             self.abandon(claims)
@@ -1256,83 +1244,29 @@ class _UnitsRun:
             list(job_ids.values()),
             coordinator_job=self.ctx.job_id or "",
         )
-        started = self.start(batch, claims, job_ids)
-        one = (
-            config_mod.run_timeout(self.ctx.loaded, "implementer").seconds
-            + config_mod.idle_timeout(self.ctx.loaded, MODE_IMPLEMENT).seconds
-        )
-        timeout = one * LAUNCH_RUNS + BATCH_WAIT_SLACK
-        ended = (
-            jobs_mod.wait_many(
-                workspace,
-                list(started.values()),
-                timeout=timeout,
-                until=lambda _job: home_state.batch_stopped(store, batch) is not None,
-            )
-            if started
-            else []
-        )
+        ended = self._wait(batch, self.start(batch, claims, job_ids))
         # Once, before the batch's outcome: what follows on a failing exit stays the last event.
         moved = self.report_moves(batch, claims)
-        stopped = self.stopped(batch, claims)
-        if stopped is not None:
-            self.ended_after_moves(moved, batch, "stopped")
-            return _say_stop(stopped)
+        stop = self.stopped(batch, claims)
+        results: Dict[str, _Result] = {}
         late = [str(job.get("id")) for job in ended if job.get("waited_out")]
-        if late:
+        if stop is None and late:
             stage_runner.cancel_batch(workspace, store, batch)
             # A worker that was ended checked nothing. The refs and git's files first, then the trees.
             stop = stage_runner.check_refs(workspace, store, batch, refs, beside)
-            results: Dict[str, "tuple[Tuple[str, ...], str]"] = {}
-            if stop is None:
-                stop, results = stage_runner.check_units(
-                    workspace, store, batch, places, hooks, self.approved
-                )
-            if stop is not None:
-                self.ended_after_moves(moved, batch, "stopped")
-                return _say_stop(stop)
-            if not any(claimed.in_place for claimed in claims):
-                recheck.restore()  # nothing of a worktree reaches the user's tree unmerged
-            err(
-                "units did not end in time (jobs %s): they were cancelled, and nothing was merged"
-                % ", ".join(late)
-            )
-            for claimed in claims:
-                # A unit that ended before the cancel is run again all the same; what it cost is not lost.
-                outcome = home_state.read_unit_outcome(store, batch, claimed.name)
-                if outcome and claimed.name in results:
-                    outcome = {"error": "its batch did not end in time", **outcome, "status": "cancelled"}
-                    self.charge(claimed, batch, outcome, units_mod.CANCELLED, *results[claimed.name])
-            self.ended_after_moves(moved, batch, "units did not end in time")
-            return EXIT_FAILED
-        stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
+        if stop is None:
+            stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
         if stop is not None:
             self.ended_after_moves(moved, batch, "stopped")
             return _say_stop(stop)
-        failed = False
         outcomes = {c.name: home_state.read_unit_outcome(store, batch, c.name) or {} for c in claims}
-        self.held = any(outcome.get("conflicts_missing") for outcome in outcomes.values())
-        for claimed in claims:
-            outcome = outcomes[claimed.name]
-            ok = outcome.get("status") == "ok"
-            failed = failed or not ok
-            changed, result_tree = results[claimed.name]
-            if outcome.get("conflicts_missing"):
-                # Failed, and its worktree kept with the edits it made: nothing of it is merged.
-                units_mod.update(
-                    workspace,
-                    claimed.name,
-                    {
-                        "status": units_mod.FAILED,
-                        "error": CONFLICTS_MISSING,
-                        "result_tree": result_tree,
-                        "finished_at": ws.utcnow(),
-                    },
-                )
-                self.charge(claimed, batch, outcome, units_mod.FAILED, changed, result_tree)
-                continue
-            status = units_run.finish(workspace, claimed.name, ok, result_tree)
-            self.charge(claimed, batch, outcome, status, changed, result_tree)
+        if late:
+            if not any(claimed.in_place for claimed in claims):
+                recheck.restore()  # nothing of a worktree reaches the user's tree unmerged
+            self._ended_late(batch, claims, late, outcomes, results)
+            self.ended_after_moves(moved, batch, "units did not end in time")
+            return EXIT_FAILED
+        self._finish_units(batch, claims, outcomes, results)
         # Only now: approved again, the finished units are merged with no second run or charge.
         if all(outcome.get("status") == "refused" for outcome in outcomes.values()):
             recheck.restore()
@@ -1340,7 +1274,97 @@ class _UnitsRun:
             held = recheck.settle([(results[p.name][0], p.base_tree, results[p.name][1]) for p in places])
             if held:
                 return design_recheck.say(held)
-        return EXIT_FAILED if failed else EXIT_OK
+        return EXIT_OK if all(outcome.get("status") == "ok" for outcome in outcomes.values()) else EXIT_FAILED
+
+    def _places(
+        self, claims: Sequence[units_run.Claimed], hooks: Tuple[str, ...], paths: protected_mod.ProtectedSet
+    ) -> Optional[List[stage_runner.UnitPlace]]:
+        """Each claimed unit's place and its baseline; None, said, when a base tree was not recorded."""
+        records = self.entries()
+        places: List[stage_runner.UnitPlace] = []
+        for claimed in claims:
+            record = records.get(claimed.name) or {}
+            if not record.get("base_tree"):
+                err("unit %s: its base tree could not be recorded" % claimed.name)
+                return None
+            places.append(
+                stage_runner.unit_place(
+                    self.workspace,
+                    claimed.name,
+                    claimed.cwd,
+                    str(record["base_tree"]),
+                    worktrees.links_of(record),
+                    hooks,
+                    paths,
+                    str(record.get("check_tree") or ""),
+                )
+            )
+        return places
+
+    def _wait(self, batch: str, started: Mapping[str, str]) -> List[Dict[str, Any]]:
+        """The ``started`` jobs' records once each has ended, the batch has stopped or the time is up."""
+        if not started:
+            return []
+        one = (
+            config_mod.run_timeout(self.ctx.loaded, "implementer").seconds
+            + config_mod.idle_timeout(self.ctx.loaded, MODE_IMPLEMENT).seconds
+        )
+        return jobs_mod.wait_many(
+            self.workspace,
+            list(started.values()),
+            timeout=one * LAUNCH_RUNS + BATCH_WAIT_SLACK,
+            until=lambda _job: home_state.batch_stopped(self.store, batch) is not None,
+        )
+
+    def _ended_late(
+        self,
+        batch: str,
+        claims: Sequence[units_run.Claimed],
+        late: Sequence[str],
+        outcomes: Mapping[str, Dict[str, Any]],
+        results: Mapping[str, _Result],
+    ) -> None:
+        """Say that the ``late`` jobs were cancelled, and charge the units that ended before that."""
+        err(
+            "units did not end in time (jobs %s): they were cancelled, and nothing was merged"
+            % ", ".join(late)
+        )
+        for claimed in claims:
+            # A unit that ended before the cancel is run again all the same; what it cost is not lost.
+            outcome = outcomes[claimed.name]
+            if outcome and claimed.name in results:
+                outcome = {"error": "its batch did not end in time", **outcome, "status": "cancelled"}
+                self.charge(claimed, batch, outcome, units_mod.CANCELLED, *results[claimed.name])
+
+    def _finish_units(
+        self,
+        batch: str,
+        claims: Sequence[units_run.Claimed],
+        outcomes: Mapping[str, Dict[str, Any]],
+        results: Mapping[str, _Result],
+    ) -> None:
+        """Record how each checked unit ended, then charge it, one after another; sets ``held``."""
+        self.held = any(outcome.get("conflicts_missing") for outcome in outcomes.values())
+        for claimed in claims:
+            outcome = outcomes[claimed.name]
+            changed, result_tree = results[claimed.name]
+            if outcome.get("conflicts_missing"):
+                # Failed, and its worktree kept with the edits it made: nothing of it is merged.
+                status = units_mod.FAILED
+                units_mod.update(
+                    self.workspace,
+                    claimed.name,
+                    {
+                        "status": status,
+                        "error": CONFLICTS_MISSING,
+                        "result_tree": result_tree,
+                        "finished_at": ws.utcnow(),
+                    },
+                )
+            else:
+                ok = outcome.get("status") == "ok"
+                status = units_run.finish(self.workspace, claimed.name, ok, result_tree)
+            self.charge(claimed, batch, outcome, status, changed, result_tree)
 
     def report_moves(self, batch: str, claims: Sequence[units_run.Claimed]) -> bool:
         """Say and keep what other tasks moved while the units that finished ran (``peers.report``)."""
