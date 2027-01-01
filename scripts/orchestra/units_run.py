@@ -371,7 +371,7 @@ def finish(workspace: ws.Workspace, name: str, ok: bool, result_tree: str) -> st
         return ""
     in_place = bool(record.get("in_place"))
     worktree = None if in_place else record.get("worktree")
-    links = [str(link) for link in (record.get("links") or [])]
+    links = worktrees_mod.links_of(record)
     fields: Dict[str, Any] = {"result_tree": result_tree, "finished_at": ws.utcnow()}
     if record.get("error"):
         fields["error"] = None  # an earlier run's

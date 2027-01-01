@@ -1140,7 +1140,7 @@ class _UnitsRun:
         return code
 
     def brief(self, name: str) -> str:
-        return self.workspace.relative(os.path.join(self.workspace.units_dir, "%s-conflicts.md" % name))
+        return self.workspace.relative(units_merge.brief_path(self.workspace, name))
 
     def resolved(self) -> None:
         """``--continue``: the conflicted units whose markers are gone (``stage_gate`` checked) are merged."""
@@ -1240,7 +1240,7 @@ class _UnitsRun:
             if not record.get("base_tree"):
                 self.abandon(claims)
                 return _refuse_lines(["unit %s: its base tree could not be recorded" % claimed.name])
-            links = [str(link) for link in (record.get("links") or [])]
+            links = worktrees.links_of(record)
             places.append(
                 stage_runner.unit_place(
                     workspace,
@@ -1487,7 +1487,7 @@ class _UnitsRun:
             base, result = entry.get("base_tree"), entry.get("result_tree")
             if unit.name == name or entry.get("status") != units_mod.MERGED or not base or not result:
                 continue
-            excludes = worktrees.excludes(self.workspace, [str(link) for link in (entry.get("links") or [])])
+            excludes = worktrees.excludes(self.workspace, worktrees.links_of(entry))
             try:
                 changed = units_merge.changed_paths(self.workspace.root, str(base), str(result), excludes)
             except units_merge.MergeError:
@@ -1505,7 +1505,7 @@ class _UnitsRun:
             if record.get("status") != units_mod.SUCCEEDED:
                 continue
             base, result = record.get("base_tree"), record.get("result_tree")
-            excludes = worktrees.excludes(workspace, [str(link) for link in (record.get("links") or [])])
+            excludes = worktrees.excludes(workspace, worktrees.links_of(record))
             try:
                 results = units_merge.plan_merge(workspace.root, name, str(base), str(result), excludes)
                 units_merge.apply(workspace, name, results)
@@ -1584,7 +1584,7 @@ def unit_job(ctx: Context, detach: bool = False, unit: str = "", batch: str = ""
         return ended({"status": "refused", "error": message}, EXIT_REFUSED)
     in_place = bool(record.get("in_place"))
     cwd = workspace.root if in_place else str(record.get("worktree") or "")
-    links = [str(link) for link in (record.get("links") or [])]
+    links = worktrees.links_of(record)
     seat, provider = _seat(cast, "implement")
     settings = ctx.loaded.implementation_settings()
     header = units_mod.header(spec, plan_text, bool(record.get("checks_skipped")), settings.unit_tests)
@@ -1685,7 +1685,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
     except (worktrees.WorktreeError, OSError) as exc:
         return _refuse_lines(["no worktree could be made for the fix: %s" % exc])
     tree = str(made["worktree"])
-    links = [str(link) for link in (made.get("links") or [])]
+    links = worktrees.links_of(made)
     problems = launch_problems(provider, "fixer", MODE_IMPLEMENT, tree, _options(seat))
     if problems:
         worktrees.remove(workspace.root, made, name)
@@ -1729,7 +1729,7 @@ def fix(ctx: Context, detach: bool = False) -> int:
         held.update(
             made=fresh,
             tree=str(fresh["worktree"]),
-            links=[str(link) for link in (fresh.get("links") or [])],
+            links=worktrees.links_of(fresh),
         )
         return []
 
@@ -1834,7 +1834,11 @@ def fix(ctx: Context, detach: bool = False) -> int:
         err("the fixer's worktree is kept: %s" % tree)
         return EXIT_FAILED
     if conflicts:
-        fields.update(conflicts=conflicts, worktree_kept=tree, brief=_fix_brief(workspace, name))
+        fields.update(
+            conflicts=conflicts,
+            worktree_kept=tree,
+            brief=workspace.relative(units_merge.brief_path(workspace, name)),
+        )
     else:
         worktrees.remove(workspace.root, made, name)
     fields[fix_states.CHECK_OWED] = True
@@ -1884,10 +1888,6 @@ def _say_check(record: fix_check.Record, quiet: bool = False) -> int:
     for line in fix_check.lines_of(record):
         err(line)
     return EXIT_SCOPE_STOP
-
-
-def _fix_brief(workspace: ws.Workspace, name: str) -> str:
-    return workspace.relative(os.path.join(workspace.units_dir, "%s-conflicts.md" % name))
 
 
 def _keep_rejected_content(ctx: Context) -> bool:

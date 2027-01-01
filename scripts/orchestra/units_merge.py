@@ -42,9 +42,6 @@ _LINK_MODE = "120000"
 _SUBMODULE_MODE = "160000"
 _EXECUTABLE_MODE = "100755"
 
-#: How much of a file is looked at for a NUL byte, as git does.
-_BINARY_PROBE = 8000
-
 _IS_WINDOWS = sys.platform.startswith("win")
 
 
@@ -167,10 +164,6 @@ def _stored(root: str, path: str, raw: bool = False) -> str:
     return out.decode("ascii", errors="replace").strip()
 
 
-def _is_binary(*versions: Optional[bytes]) -> bool:
-    return any(version is not None and b"\0" in version[:_BINARY_PROBE] for version in versions)
-
-
 def _merge_text(root: str, name: str, current: bytes, base: bytes, unit: bytes) -> "tuple[bytes, bool]":
     """(merged text, whether it holds conflict markers) from ``git merge-file -p``."""
     with tempfile.TemporaryDirectory(prefix="dev-orchestra-merge-") as scratch:
@@ -203,9 +196,8 @@ def _linked_parent(root: str, path: str) -> bool:
     the repository.
     """
     parts = path.split("/")
-    for depth in range(1, len(parts)):
-        if ws.is_link(os.path.join(root, *parts[:depth])):
-            return True
+    if ws.linked_on_path(root, parts[:-1]):
+        return True
     inside = os.path.realpath(os.path.join(root, *parts))
     return not inside.startswith(os.path.join(os.path.realpath(root), ""))
 
@@ -270,7 +262,7 @@ def _merge_file(root: str, name: str, change: "tuple[str, str, str, str, str]") 
     mine = current
     base = b"" if base_id is None else _blob(root, path, base_id, checkout=True)
     unit = theirs
-    if _is_binary(mine, base, unit):
+    if any(ws.nul_in(version) for version in (mine, base, unit)):
         return FileMerge(path, CONFLICT, None, current, unit_mode, theirs, "a binary file")
     merged, conflicted = _merge_text(root, name, mine, base, unit)
     if conflicted:
@@ -529,6 +521,11 @@ def untouched(root: str, recorded: object) -> List[str]:
     return found
 
 
+def brief_path(workspace: ws.Workspace, name: str) -> str:
+    """Where :func:`write_brief` writes unit ``name``'s conflicts: ``units/<name>-conflicts.md``."""
+    return os.path.join(workspace.units_dir, "%s-conflicts.md" % name)
+
+
 def write_brief(
     workspace: ws.Workspace,
     name: str,
@@ -536,7 +533,7 @@ def write_brief(
     plan_text: str,
     touched_by: Dict[str, List[str]],
 ) -> str:
-    """Write ``units/<name>-conflicts.md`` for the agent that resolves the conflicts; its path.
+    """Write :func:`brief_path` for the agent that resolves the conflicts; its path.
 
     ``touched_by`` maps each earlier-merged unit that changed one of the
     conflicting files to those files. The brief holds the files, the plan's
@@ -570,6 +567,6 @@ def write_brief(
             "",
             (units_mod.section(plan_text, other) or "(no section)\n").rstrip(),
         ]
-    path = os.path.join(workspace.units_dir, "%s-conflicts.md" % name)
+    path = brief_path(workspace, name)
     ws.write_text(path, "\n".join(lines) + "\n")
     return path

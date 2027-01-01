@@ -232,7 +232,7 @@ def unmerged_changes(workspace: ws.Workspace) -> Tuple[List[str], List[Tuple[str
             continue
         read = False
         if ws.is_tree_id(base) and ws.is_tree_id(result):
-            excludes = worktrees.excludes(workspace, [str(link) for link in (unit.get("links") or [])])
+            excludes = worktrees.excludes(workspace, worktrees.links_of(unit))
             try:
                 paths += units_merge.changed_paths(workspace.root, str(base), str(result), excludes)
                 trees.append((str(base), str(result)))
