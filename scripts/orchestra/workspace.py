@@ -287,6 +287,27 @@ def git_bytes(
     return completed.returncode, completed.stdout or b"", stderr
 
 
+def decode_name(raw: bytes) -> str:
+    """One path from git's ``-z`` output, decoded the way the file system does.
+
+    Where that cannot be done (Windows, for a name that is not UTF-8) the
+    result only shows the name: see :func:`misnamed`.
+    """
+    try:
+        return os.fsdecode(raw)
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", errors="replace")
+
+
+def misnamed(raw: bytes) -> bool:
+    """Whether :func:`decode_name` gives a name for ``raw`` that names no file."""
+    try:
+        os.fsdecode(raw)
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
 @functools.lru_cache(maxsize=None)
 def empty_tree(root: str) -> str:
     """The id of the empty tree in the repository at ``root`` (its hash may be SHA-256); "" when git fails."""

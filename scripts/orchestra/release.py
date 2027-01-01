@@ -328,7 +328,7 @@ def changed_paths(root: str, commit: str) -> Optional[List[str]]:
     code, raw, _ = ws.git_bytes(["diff", "--name-only", "--no-renames", "-z", parent, commit, "--"], root)
     if code != 0:
         return None
-    return [os.fsdecode(name) for name in raw.split(b"\0") if name]
+    return [ws.decode_name(name) for name in raw.split(b"\0") if name]
 
 
 # --------------------------------------------------------------------------- the contract inventory

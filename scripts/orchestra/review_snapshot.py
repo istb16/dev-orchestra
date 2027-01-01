@@ -476,15 +476,7 @@ def _commit_paths(root: str, commit: Optional[str]) -> "Optional[set[str]]":
     if not ws.is_tree_id(commit):
         return None
     code, out, _ = ws.git_bytes(["ls-tree", "-r", "-z", "--name-only", str(commit)], root)
-    return {_decode_name(raw) for raw in out.split(b"\0") if raw} if code == 0 else None
-
-
-def _decode_name(raw: bytes) -> str:
-    """One path from git's ``-z`` output, decoded the way the file system does."""
-    try:
-        return os.fsdecode(raw)
-    except UnicodeDecodeError:
-        return raw.decode("utf-8", errors="replace")
+    return {ws.decode_name(raw) for raw in out.split(b"\0") if raw} if code == 0 else None
 
 
 def _shown_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
@@ -821,7 +813,9 @@ def _numstat(
     # Bytes, and each name decoded on its own: text mode would turn a carriage
     # return in a name into a newline, and the pathspec made from it would then
     # name no file.
-    out = "\0".join(_decode_name(field) for field in raw.split(b"\0"))
+    fields = raw.split(b"\0")
+    out = "\0".join(ws.decode_name(field) for field in fields)
+    unnamed = {ws.decode_name(field.split(b"\t", 2)[-1]) for field in fields if ws.misnamed(field)}
     entries: List[Dict[str, Any]] = []
     for added, deleted, path, previous in _parse_numstat(out):
         entry = _withheld_entry(path, withholds(path, patterns), added, deleted)
@@ -831,6 +825,10 @@ def _numstat(
             entry["previous"] = previous
         entries.append(entry)
     _mark_misread(root, revisions, entries, env)
+    for entry in entries:
+        if not unnamed.isdisjoint(entry_names(entry)):
+            # No pathspec can name it, so its diff cannot be asked for.
+            entry.update(pattern="", reason="its name is not UTF-8, not read", added=None, deleted=None)
     return entries, 0, ""
 
 
@@ -853,7 +851,7 @@ def _mark_misread(
         # Three fields each: the path, the attribute's name and its value.
         fields = out.split(b"\0")
         pairs = zip(fields[::3], fields[2::3], strict=False)
-        names = {_decode_name(path) for path, value in pairs if value != b"unspecified"}
+        names = {ws.decode_name(path) for path, value in pairs if value != b"unspecified"}
     marked: List[Tuple[Dict[str, Any], List[Tuple[str, str]]]] = []
     for entry in listed:
         if names.isdisjoint(entry_names(entry)):
@@ -937,7 +935,7 @@ def _listed_paths(root: str, args: Sequence[str]) -> "set[str]":
     code, out, _ = ws.git_bytes(list(args), root)
     if code != 0:
         return set()
-    return {_decode_name(raw) for raw in out.split(b"\0") if raw}
+    return {ws.decode_name(raw) for raw in out.split(b"\0") if raw}
 
 
 #: How many characters of paths one ``git ls-tree`` command line carries.
@@ -982,7 +980,7 @@ def _list_blob_sizes(root: str, tree: str, pathspecs: Sequence[str], sizes: Dict
         meta, tab, path = record.partition(b"\t")
         fields = meta.split()
         if tab and len(fields) == 4 and fields[1] == b"blob" and fields[3].isdigit():
-            sizes[_decode_name(path)] = int(fields[3])
+            sizes[ws.decode_name(path)] = int(fields[3])
     return True
 
 
@@ -1028,7 +1026,7 @@ def _gitlinks(root: str, revisions: Sequence[str]) -> "set[str]":
     for header, name in zip(fields[::2], fields[1::2], strict=False):
         modes = header.decode("ascii", "replace").lstrip(":").split()[:2]
         if _GITLINK_MODE in modes and all(mode in (_GITLINK_MODE, "000000") for mode in modes) and name:
-            links.add(_decode_name(name))
+            links.add(ws.decode_name(name))
     return links
 
 
