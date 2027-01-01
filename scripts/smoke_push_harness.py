@@ -257,7 +257,7 @@ def setup(
     path (a broken one, in a test) while the bare remote is still made.
     """
     row = roles.role(role)
-    root = os.path.realpath(tempfile.mkdtemp(prefix="dev-orchestra2-push-probe-"))
+    root = os.path.realpath(tempfile.mkdtemp(prefix="dev-orchestra-push-probe-"))
     listener: Optional[Listener] = None
     try:
         repo = os.path.join(root, "repo")

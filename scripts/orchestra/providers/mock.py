@@ -2,23 +2,23 @@
 
 Never touches the network or a real CLI. Responses come from, in order:
 
-1. inside ``$DEV_ORCHESTRA2_MOCK_DIR``: ``<role>.by-marker.json``, ``{substring:
+1. inside ``$DEV_ORCHESTRA_MOCK_DIR``: ``<role>.by-marker.json``, ``{substring:
    reply}``, for the first substring the prompt contains; then a file named
    ``<role>.txt`` (for a run launched with a role), else ``<mode>.txt``
-2. ``$DEV_ORCHESTRA2_MOCK_RESPONSE``
+2. ``$DEV_ORCHESTRA_MOCK_RESPONSE``
 3. a built-in stub that echoes what was requested; the fix checker's says that
    every id it was asked about is fixed, and it takes neither ``<mode>.txt``
    nor 2, which are a reviewer's
 
-``$DEV_ORCHESTRA2_MOCK_FAIL`` makes a run fail and ``$DEV_ORCHESTRA2_MOCK_DELAY``
-makes it take a measurable amount of time. ``$DEV_ORCHESTRA2_MOCK_SUSPENDED``
+``$DEV_ORCHESTRA_MOCK_FAIL`` makes a run fail and ``$DEV_ORCHESTRA_MOCK_DELAY``
+makes it take a measurable amount of time. ``$DEV_ORCHESTRA_MOCK_SUSPENDED``
 makes it report that many seconds of sleep on top of what it measured.
 
-``$DEV_ORCHESTRA2_MOCK_SESSION`` is the session id every run reports (a new
-UUID otherwise), ``$DEV_ORCHESTRA2_MOCK_CONTEXT_TOKENS`` its context size, and
-``$DEV_ORCHESTRA2_MOCK_COST_USD`` the cost a run reports (``0.0`` otherwise),
+``$DEV_ORCHESTRA_MOCK_SESSION`` is the session id every run reports (a new
+UUID otherwise), ``$DEV_ORCHESTRA_MOCK_CONTEXT_TOKENS`` its context size, and
+``$DEV_ORCHESTRA_MOCK_COST_USD`` the cost a run reports (``0.0`` otherwise),
 as it is on every run: nothing is added up.
-``$DEV_ORCHESTRA2_MOCK_TRACE`` names a file each run appends one JSON line to:
+``$DEV_ORCHESTRA_MOCK_TRACE`` names a file each run appends one JSON line to:
 its mode, command, directory and the prompt's length and sha256; a run
 launched with a role adds the role and the environment a child would get
 (the push guard's keys with their values, and every name).
@@ -29,7 +29,7 @@ it, so a writing role runs on it only under ``verified.probing()``.
 
 Edits, for the tests of 2.0's guarded writing runs: a run launched with a
 role, inside ``verified.probing()`` only, reads ``<role>.edits.json`` from
-``$DEV_ORCHESTRA2_MOCK_DIR`` -- ``{"files": {path: text}, "commit": bool,
+``$DEV_ORCHESTRA_MOCK_DIR`` -- ``{"files": {path: text}, "commit": bool,
 "touch": [paths], "delete": [paths], "rename": {old: new}, "chmod": {path:
 mode}, "symlink": {path: target}}`` -- and does to ``cwd`` what a writing role
 could: writes each file, touches each path (appending nothing, then setting
@@ -40,17 +40,17 @@ outside a test that asked for it. Each path must stay inside ``cwd`` once
 resolved, through no link; one that does not is refused (``MockEditError``)
 before anything is written.
 
-``$DEV_ORCHESTRA2_MOCK_ACTIVITY`` is the tool lines a run reports to the
+``$DEV_ORCHESTRA_MOCK_ACTIVITY`` is the tool lines a run reports to the
 installed activity sink, ``|``-separated; ``<marker>=>line`` reports a line
 only from a run whose prompt contains the marker.
 
 A writing role's built-in reply ends with ``## Conflicts`` / ``None.``, as a
-writing report must; ``$DEV_ORCHESTRA2_MOCK_NO_CONFLICTS`` leaves it out,
+writing report must; ``$DEV_ORCHESTRA_MOCK_NO_CONFLICTS`` leaves it out,
 and ``<role>.reminder.txt`` is the reply to the one reminder run, which applies
 no ``<role>.edits.json`` (a reminder only prints the report again).
-``$DEV_ORCHESTRA2_MOCK_HOLD`` names a file a run waits for before it answers.
+``$DEV_ORCHESTRA_MOCK_HOLD`` names a file a run waits for before it answers.
 
-Failures by class, for the fallback tests: ``$DEV_ORCHESTRA2_MOCK_FAILURES`` names a
+Failures by class, for the fallback tests: ``$DEV_ORCHESTRA_MOCK_FAILURES`` names a
 JSON file of ``{provider: [class, ...]}``; each run of that provider (the
 mock's ``name``, so a subclass registered as a user adapter has its own
 script) takes the first class off its list, under the file's lock, and fails
@@ -58,7 +58,7 @@ as that class would (:data:`SCRIPTED`): ``auth``, ``missing``, ``quota``,
 ``timeout``, ``stall``, ``crash``, ``unparsed`` (an ok run whose reply no
 reader can parse) and ``quota-after-edit`` (the role's edits are made, then
 the run fails as ``quota``). An empty list, or none, runs as usual.
-``$DEV_ORCHESTRA2_MOCK_AUTH`` is a JSON object of ``{provider: status}``
+``$DEV_ORCHESTRA_MOCK_AUTH`` is a JSON object of ``{provider: status}``
 :meth:`MockProvider.auth_probe` answers with (``ok`` otherwise), and no run is
 made for it.
 """
@@ -121,8 +121,8 @@ class MockProvider(Provider):
         return "mock"
 
     def auth_probe(self, timeout: int = 60) -> AuthProbe:
-        """``$DEV_ORCHESTRA2_MOCK_AUTH``'s status for this provider, ``ok`` otherwise; no run is made."""
-        raw = os.environ.get("DEV_ORCHESTRA2_MOCK_AUTH")
+        """``$DEV_ORCHESTRA_MOCK_AUTH``'s status for this provider, ``ok`` otherwise; no run is made."""
+        raw = os.environ.get("DEV_ORCHESTRA_MOCK_AUTH")
         try:
             found = json.loads(raw) if raw else {}
         except ValueError:
@@ -231,11 +231,11 @@ class MockProvider(Provider):
 
 
 def _mock_session() -> str:
-    return os.environ.get("DEV_ORCHESTRA2_MOCK_SESSION") or str(uuid.uuid4())
+    return os.environ.get("DEV_ORCHESTRA_MOCK_SESSION") or str(uuid.uuid4())
 
 
 def _mock_context(prompt: str) -> Optional[int]:
-    raw = os.environ.get("DEV_ORCHESTRA2_MOCK_CONTEXT_TOKENS")
+    raw = os.environ.get("DEV_ORCHESTRA_MOCK_CONTEXT_TOKENS")
     if raw:
         try:
             return int(raw)
@@ -257,7 +257,7 @@ def _trace(
     provider: str = "mock",
     cwd: str = "",
 ) -> None:
-    path = os.environ.get("DEV_ORCHESTRA2_MOCK_TRACE")
+    path = os.environ.get("DEV_ORCHESTRA_MOCK_TRACE")
     if not path:
         return
     line: Dict[str, Any] = {
@@ -305,8 +305,8 @@ def _mock_usage(prompt: str, response: str) -> Usage:
 
 
 def _mock_cost() -> float:
-    """The cost a run reports, from ``DEV_ORCHESTRA2_MOCK_COST_USD``; 0.0 otherwise."""
-    raw = os.environ.get("DEV_ORCHESTRA2_MOCK_COST_USD")
+    """The cost a run reports, from ``DEV_ORCHESTRA_MOCK_COST_USD``; 0.0 otherwise."""
+    raw = os.environ.get("DEV_ORCHESTRA_MOCK_COST_USD")
     if raw:
         try:
             return float(raw)
@@ -316,7 +316,7 @@ def _mock_cost() -> float:
 
 
 def _mock_delay() -> float:
-    """Seconds to stay alive for, from ``DEV_ORCHESTRA2_MOCK_DELAY``.
+    """Seconds to stay alive for, from ``DEV_ORCHESTRA_MOCK_DELAY``.
 
     The only reason this exists: a test that wants to catch a detached worker
     *while it is running* -- to reset the budgets under it, or cancel it --
@@ -325,7 +325,7 @@ def _mock_delay() -> float:
     value means no delay rather than an error, since this is a test knob and
     failing the run would say nothing useful about the run.
     """
-    raw = os.environ.get("DEV_ORCHESTRA2_MOCK_DELAY")
+    raw = os.environ.get("DEV_ORCHESTRA_MOCK_DELAY")
     if not raw:
         return 0.0
     try:
@@ -335,14 +335,14 @@ def _mock_delay() -> float:
 
 
 def _mock_suspended() -> float:
-    """Seconds of sleep to simulate, from ``DEV_ORCHESTRA2_MOCK_SUSPENDED``.
+    """Seconds of sleep to simulate, from ``DEV_ORCHESTRA_MOCK_SUSPENDED``.
 
     Added to the run's duration and reported as suspended, so the charge stays
     what was measured: the only way to show the runtime budget excluding sleep
     without sleeping a machine. Anything but a finite, non-negative number
     means no simulated sleep, as for ``_mock_delay``.
     """
-    raw = os.environ.get("DEV_ORCHESTRA2_MOCK_SUSPENDED")
+    raw = os.environ.get("DEV_ORCHESTRA_MOCK_SUSPENDED")
     if not raw:
         return 0.0
     try:
@@ -355,13 +355,13 @@ def _mock_suspended() -> float:
 
 
 def _mock_activity(prompt: str) -> List[str]:
-    """The tool lines ``DEV_ORCHESTRA2_MOCK_ACTIVITY`` asks a run to report.
+    """The tool lines ``DEV_ORCHESTRA_MOCK_ACTIVITY`` asks a run to report.
 
     Entries are separated by ``|``. One written ``<marker>=>line`` applies
     only to a run whose prompt contains the marker, as for
-    ``DEV_ORCHESTRA2_MOCK_FAIL``, so each reviewer can get its own lines.
+    ``DEV_ORCHESTRA_MOCK_FAIL``, so each reviewer can get its own lines.
     """
-    raw = os.environ.get("DEV_ORCHESTRA2_MOCK_ACTIVITY")
+    raw = os.environ.get("DEV_ORCHESTRA_MOCK_ACTIVITY")
     if not raw:
         return []
     lines: List[str] = []
@@ -390,11 +390,11 @@ SCRIPTED: Dict[str, "tuple[bool, int, str, str, bool, bool]"] = {
 
 
 def _scripted_failure(name: str) -> str:
-    """The next class ``$DEV_ORCHESTRA2_MOCK_FAILURES`` holds for provider ``name``.
+    """The next class ``$DEV_ORCHESTRA_MOCK_FAILURES`` holds for provider ``name``.
 
     It is taken off the list; "" for none.
     """
-    path = os.environ.get("DEV_ORCHESTRA2_MOCK_FAILURES")
+    path = os.environ.get("DEV_ORCHESTRA_MOCK_FAILURES")
     if not path:
         return ""
     with ws.file_lock(path):
@@ -444,9 +444,9 @@ def _scripted_result(
 
 
 def _should_fail(prompt: str) -> bool:
-    """``DEV_ORCHESTRA2_MOCK_FAIL=1`` fails everything; any other value fails
+    """``DEV_ORCHESTRA_MOCK_FAIL=1`` fails everything; any other value fails
     only runs whose prompt contains it (e.g. one reviewer id)."""
-    marker = os.environ.get("DEV_ORCHESTRA2_MOCK_FAIL")
+    marker = os.environ.get("DEV_ORCHESTRA_MOCK_FAIL")
     if not marker:
         return False
     if marker in ("1", "true", "all"):
@@ -471,8 +471,8 @@ _COMMIT_IDENTITY = (
 
 
 def _edits(role: str) -> Optional[Dict[str, Any]]:
-    """``<role>.edits.json`` from ``$DEV_ORCHESTRA2_MOCK_DIR``, or None when there is none."""
-    directory = os.environ.get("DEV_ORCHESTRA2_MOCK_DIR")
+    """``<role>.edits.json`` from ``$DEV_ORCHESTRA_MOCK_DIR``, or None when there is none."""
+    directory = os.environ.get("DEV_ORCHESTRA_MOCK_DIR")
     if not directory:
         return None
     path = os.path.join(directory, "%s.edits.json" % role)
@@ -579,24 +579,24 @@ HOLD_LIMIT_SECONDS = 60.0
 
 
 class HoldTimeout(RuntimeError):
-    """``DEV_ORCHESTRA2_MOCK_HOLD``'s file never appeared: the test that set it failed first."""
+    """``DEV_ORCHESTRA_MOCK_HOLD``'s file never appeared: the test that set it failed first."""
 
 
 def _hold(limit: float = HOLD_LIMIT_SECONDS) -> None:
-    """Wait, polling every 50 ms, until the file ``DEV_ORCHESTRA2_MOCK_HOLD`` names exists.
+    """Wait, polling every 50 ms, until the file ``DEV_ORCHESTRA_MOCK_HOLD`` names exists.
 
     For a test that must act while a run is in flight (a killed driver,
     say): the run goes on only once the test creates the file. Bounded by
     ``limit`` seconds, then :class:`HoldTimeout`: a test that failed before
     it made the file must fail, not hang the suite.
     """
-    path = os.environ.get("DEV_ORCHESTRA2_MOCK_HOLD")
+    path = os.environ.get("DEV_ORCHESTRA_MOCK_HOLD")
     if not path:
         return
     deadline = time.monotonic() + limit
     while not os.path.exists(path):
         if time.monotonic() >= deadline:
-            raise HoldTimeout("DEV_ORCHESTRA2_MOCK_HOLD: %s did not appear within %.0f s" % (path, limit))
+            raise HoldTimeout("DEV_ORCHESTRA_MOCK_HOLD: %s did not appear within %.0f s" % (path, limit))
         time.sleep(0.05)
 
 
@@ -613,13 +613,13 @@ def _canned_response(mode: str, role: Optional[str] = None, prompt: str = "") ->
     built-in reply opens with a heading, as a plan must. A writing role's
     reminder run (its prompt carries ``prompts.CONFLICTS_REMINDER``) reads
     ``<role>.reminder.txt`` first. The built-in reply of a writing role ends
-    with ``## Conflicts`` / ``None.``, unless ``DEV_ORCHESTRA2_MOCK_NO_CONFLICTS``
+    with ``## Conflicts`` / ``None.``, unless ``DEV_ORCHESTRA_MOCK_NO_CONFLICTS``
     is set. A ``<role>.by-marker.json`` comes before them all. The fix
     checker takes no reply but its own: ``<mode>.txt`` and
-    ``DEV_ORCHESTRA2_MOCK_RESPONSE`` are a reviewer's report, which a fix
+    ``DEV_ORCHESTRA_MOCK_RESPONSE`` are a reviewer's report, which a fix
     check cannot read.
     """
-    directory = os.environ.get("DEV_ORCHESTRA2_MOCK_DIR")
+    directory = os.environ.get("DEV_ORCHESTRA_MOCK_DIR")
     checker = role == "fix_checker"
     if directory:
         marked = _by_marker(directory, role, prompt)
@@ -635,7 +635,7 @@ def _canned_response(mode: str, role: Optional[str] = None, prompt: str = "") ->
                     return handle.read()
     if checker:
         return _all_fixed(prompt)
-    inline = os.environ.get("DEV_ORCHESTRA2_MOCK_RESPONSE")
+    inline = os.environ.get("DEV_ORCHESTRA_MOCK_RESPONSE")
     if inline:
         return inline
     if mode == "review":
@@ -644,7 +644,7 @@ def _canned_response(mode: str, role: Optional[str] = None, prompt: str = "") ->
     if role == "architect":
         # A plan opens with a heading; a reply with none is ``unparsed``.
         return "# " + stub
-    if _writing(role) and not os.environ.get("DEV_ORCHESTRA2_MOCK_NO_CONFLICTS"):
+    if _writing(role) and not os.environ.get("DEV_ORCHESTRA_MOCK_NO_CONFLICTS"):
         return stub.rstrip("\n") + DEFAULT_CONFLICTS
     return stub
 

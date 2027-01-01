@@ -844,7 +844,7 @@ class TestApproveOverARecheck(RecheckCase):
         with self.subTest(after="a failed run"):
             self.edits("implementer")
             self.delegate()
-            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
                 self.assertEqual(self.implement()[0], 1)
             after("implement")
         with self.subTest(after="a finished run"):

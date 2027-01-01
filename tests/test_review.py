@@ -776,7 +776,7 @@ class MockRoundCase(IsolatedCase):
         os.makedirs(self.mock_dir)
         with open(os.path.join(self.mock_dir, "review.txt"), "w", encoding="utf-8") as handle:
             handle.write(FINDING_A)
-        os.environ["DEV_ORCHESTRA2_MOCK_DIR"] = self.mock_dir
+        os.environ["DEV_ORCHESTRA_MOCK_DIR"] = self.mock_dir
 
 
 @unittest.skipUnless(has_git(), "git is required")
@@ -793,7 +793,7 @@ class TestFanOut(MockRoundCase):
         self.assertNotIn("r1", report.split("---", 1)[1])
 
     def test_one_failure_does_not_fail_the_batch(self):
-        os.environ["DEV_ORCHESTRA2_MOCK_FAIL"] = "Reviewer: r2 |"
+        os.environ["DEV_ORCHESTRA_MOCK_FAIL"] = "Reviewer: r2 |"
         runs = review_mod.run_reviews([reviewer("r1"), reviewer("r2"), reviewer("r3")], self.workspace)
         ok, failed, partial = review_mod.summarise_runs(runs)
         self.assertEqual((ok, failed, partial), (2, 1, 0))
@@ -996,8 +996,8 @@ class TestCoverageOfTheChangeBody(MockRoundCase):
     def answers(self, text):
         """What every reviewer replies. The mock reads its directory first, so
         that has to go before the inline answer is seen."""
-        os.environ.pop("DEV_ORCHESTRA2_MOCK_DIR", None)
-        os.environ["DEV_ORCHESTRA2_MOCK_RESPONSE"] = text
+        os.environ.pop("DEV_ORCHESTRA_MOCK_DIR", None)
+        os.environ["DEV_ORCHESTRA_MOCK_RESPONSE"] = text
 
     def test_the_limit_is_inclusive_on_both_sides(self):
         self.assertEqual(review_mod.prompt_delivery("x" * self.LIMIT, self.LIMIT), "inline")

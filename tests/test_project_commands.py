@@ -291,16 +291,16 @@ class TestSave(ProjectCase):
     def test_a_project_saved_under_another_home_is_taken_over(self):
         self.save()
         theirs = changed("Add the column.", "Add two columns.")
-        mine = os.environ["DEV_ORCHESTRA2_HOME"]
+        mine = os.environ["DEV_ORCHESTRA_HOME"]
         other = os.path.join(self.tmp, "other-home")
         shutil.copytree(mine, other)
         store = self.store
-        os.environ["DEV_ORCHESTRA2_HOME"] = other
+        os.environ["DEV_ORCHESTRA_HOME"] = other
         self.store = home_state.open_store(self.project)
         self.save(theirs)
         self.ok("task", "confirm", "orders.schema", "--note", NOTE)
         self.start_task()
-        os.environ["DEV_ORCHESTRA2_HOME"], self.store = mine, store
+        os.environ["DEV_ORCHESTRA_HOME"], self.store = mine, store
 
         said = "\n".join(self.ok("project", "show")["warnings"])
         self.assertIn("saved under another 2.0 home, or edited by hand", said)
@@ -469,7 +469,7 @@ class TestConfirm(ProjectCase):
         container = os.path.join(self.project, ".ai")
         with home_state.holding_live(self.store, "design", "w", self.project, container):
             self.assertIn("a role run is live", self.refused("task", "confirm", "--note", NOTE))
-        self.set_env("DEV_ORCHESTRA2_DELEGATED", "1")
+        self.set_env("DEV_ORCHESTRA_DELEGATED", "1")
         self.assertIn("launched role", self.refused("task", "confirm", "--note", NOTE))
 
     def test_busy_lock_exits_2_and_writes_nothing(self):

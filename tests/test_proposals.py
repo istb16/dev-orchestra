@@ -122,7 +122,7 @@ class TestEveryEntryRuns(ProposalCase):
 
     def late_answer_after_a_failed_run(self) -> List[str]:
         self.approved_plan()
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
             self.step("implement", expected=1)
         self.revise()
         return self.proposed()

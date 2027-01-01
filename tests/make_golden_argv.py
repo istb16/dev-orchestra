@@ -181,7 +181,7 @@ def capture_in_child(role: Optional[str] = None, timeout: int = 120) -> Dict[str
     command = [sys.executable, "-I", os.path.abspath(__file__), "--child"]
     if role is not None:
         command += ["--role", role]
-    env = {**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"}
+    env = {**os.environ, "DEV_ORCHESTRA_NO_USER_PROVIDERS": "1"}
     completed = subprocess.run(
         command, capture_output=True, text=True, encoding="utf-8", env=env, timeout=timeout
     )

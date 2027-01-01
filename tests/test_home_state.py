@@ -192,10 +192,10 @@ class TestTheHomeIsOutsideTheRepository(HomeCase):
         for inside in (self.project, os.path.join(self.project, ".ai", "home")):
             with self.subTest(home=inside), self.assertRaises(home_state.HomeStateError) as caught:
                 home_state.open_store(self.project, inside)
-            self.assertIn("DEV_ORCHESTRA2_HOME", str(caught.exception))
+            self.assertIn("DEV_ORCHESTRA_HOME", str(caught.exception))
 
     def test_the_environment_variable_is_what_is_read(self):
-        self.set_env("DEV_ORCHESTRA2_HOME", os.path.join(self.project, "home"))
+        self.set_env("DEV_ORCHESTRA_HOME", os.path.join(self.project, "home"))
         with self.assertRaises(home_state.HomeStateError):
             home_state.open_store(self.project)
 
@@ -226,7 +226,7 @@ class TestTheHomeIsOutsideTheRepository(HomeCase):
         outside = os.path.join(self.tmp, "elsewhere")
         self.assertEqual(home_state.inside_refusal(outside, self.project), "")
         with mock.patch.object(verified, "record_outside", return_value=False) as asked:
-            self.assertIn("DEV_ORCHESTRA2_HOME", home_state.inside_refusal(outside, self.project))
+            self.assertIn("DEV_ORCHESTRA_HOME", home_state.inside_refusal(outside, self.project))
         asked.assert_called_once()
 
 

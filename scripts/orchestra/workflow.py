@@ -18,7 +18,7 @@ which gives a different repository root, and therefore a different `.ai/`, for
 free. The separated directories do not provide that safety.
 
 The identity is resolved, in order, from an explicit `--workflow`, the
-`DEV_ORCHESTRA2_WORKFLOW` environment variable, the host's session id, the
+`DEV_ORCHESTRA_WORKFLOW` environment variable, the host's session id, the
 pointer this directory last wrote, and finally a new id. A session id is
 hashed rather than used as the name: it keeps another tool's internal
 identifier out of our paths, it is short, and -- the reason it is preferred
@@ -48,14 +48,14 @@ from . import workspace as ws
 from .config_common import is_valid_id
 
 #: Environment variable a caller sets to name the workflow itself.
-WORKFLOW_ENV = "DEV_ORCHESTRA2_WORKFLOW"
+WORKFLOW_ENV = "DEV_ORCHESTRA_WORKFLOW"
 
 #: Session identifiers the known hosts export. First one set wins. These are
 #: other tools' internals, not an interface they promise us, so a missing one
 #: is ordinary: resolution simply falls through to the pointer file. The first
 #: is this tool's own.
 SESSION_ENV = (
-    "DEV_ORCHESTRA2_SESSION",
+    "DEV_ORCHESTRA_SESSION",
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_SESSION_ID",
 )

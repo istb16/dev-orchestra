@@ -688,7 +688,7 @@ class TestPreflightProbe(CastCase):
     def test_rejected_and_missing_are_unavailable(self):
         for status, failure in (("rejected", "auth"), ("missing", "auth")):
             with self.subTest(status=status):
-                self.set_env("DEV_ORCHESTRA2_MOCK_AUTH", json.dumps({"mock": status}))
+                self.set_env("DEV_ORCHESTRA_MOCK_AUTH", json.dumps({"mock": status}))
                 probe = cast_mod.PreflightProbe(["mock"])
                 found = probe.detect("mock")
                 self.assertTrue(found.installed)
@@ -702,7 +702,7 @@ class TestPreflightProbe(CastCase):
                 self.assertTrue(any(cast_mod.PREFLIGHT_PREFIX in p for p in resolution.problems))
 
     def test_an_error_keeps_the_provider_with_a_warning(self):
-        self.set_env("DEV_ORCHESTRA2_MOCK_AUTH", json.dumps({"mock": "error"}))
+        self.set_env("DEV_ORCHESTRA_MOCK_AUTH", json.dumps({"mock": "error"}))
         probe = cast_mod.PreflightProbe(["mock"])
         self.assertIsNone(probe.detect("mock").error)
         self.assertEqual(len(probe.warnings), 1)

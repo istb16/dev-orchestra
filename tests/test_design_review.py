@@ -125,14 +125,14 @@ class TestRunningIt(DesignReviewCase):
 
     def test_one_reviewer_failing_does_not_fail_the_round(self):
         self.ready()
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "mock-architecture")
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "mock-architecture")
         code, out, err = run_cli("design", "review")
         self.assertEqual(code, 0, out + err)
         self.assertIn("1 successful, 1 failed", out)
 
     def test_every_reviewer_failing_returns_non_zero(self):
         self.ready()
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "1")
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "1")
         code, out, err = run_cli("design", "review")
         self.assertEqual(code, 1, out + err)
         # Published as a round nobody reviewed, never as a completed one.
@@ -221,9 +221,9 @@ class TestTheFinalRevision(DesignReviewCase):
 
     def test_a_failed_revision_keeps_the_final_revision_pending(self):
         self.last_round()
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "1")
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "1")
         self.assertEqual(self.revise_plan()[0], 1)
-        os.environ.pop("DEV_ORCHESTRA2_MOCK_FAIL")
+        os.environ.pop("DEV_ORCHESTRA_MOCK_FAIL")
         self.assertEqual(ws.read_text(self.workspace().plan_path), PLAN)
         self.assertEqual(self.final_pass(), "pending")
 

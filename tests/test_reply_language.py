@@ -613,7 +613,7 @@ class TestScope(HookCase):
         for tool, command in (
             ("Bash", "cd /r && bin/dev-orchestra status"),
             ("Bash", "sh /p/bin/dev-orchestra status"),
-            ("Bash", "DEV_ORCHESTRA2_WORKFLOW=x dev-orchestra doctor"),
+            ("Bash", "DEV_ORCHESTRA_WORKFLOW=x dev-orchestra doctor"),
             ("Bash", "git status; /p/bin/dev-orchestra design review"),
             ("Bash", "dev-orchestra doctor 2>&1 | tail -5"),
             ("PowerShell", '& "C:\\Program Files\\p\\bin\\dev-orchestra.ps1" doctor'),

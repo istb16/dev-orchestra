@@ -4,7 +4,7 @@ The policy (``fallback.decide`` and ``Chain``) is checked on its own first.
 Then the plan's "Expected ``fallbacks.jsonl`` sequences": each row runs a
 stage as a user types it, with ``mock`` and ``othermock`` -- the mock under
 another name, installed as a user adapter from ``tests/fixtures/fallback/`` --
-failing as ``$DEV_ORCHESTRA2_MOCK_FAILURES`` scripts them. Each row checks the
+failing as ``$DEV_ORCHESTRA_MOCK_FAILURES`` scripts them. Each row checks the
 exit, which provider each run of the seat was made on (the mock's trace), the
 lines written, that the script was used up, and that no rerun was counted.
 """
@@ -86,13 +86,13 @@ def script(case: CliCase, failures: Dict[str, List[str]]) -> str:
     path = os.path.join(case.tmp, "failures.json")
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(failures, handle)
-    case.set_env("DEV_ORCHESTRA2_MOCK_FAILURES", path)
+    case.set_env("DEV_ORCHESTRA_MOCK_FAILURES", path)
     return path
 
 
 def script_left(case: CliCase) -> Dict[str, List[str]]:
     """What the script still holds: every class a run has not taken yet."""
-    path = os.environ.get("DEV_ORCHESTRA2_MOCK_FAILURES") or ""
+    path = os.environ.get("DEV_ORCHESTRA_MOCK_FAILURES") or ""
     data = ws.read_json(path, {}) if path else {}
     return {name: list(queue) for name, queue in (data or {}).items() if queue}
 
@@ -1168,7 +1168,7 @@ class PreflightSequences(CliCase):
             drop=("code_reviewer",),
             reviewers=[{"id": "c1", "provider": "mock"}, {"id": "c2", "provider": OTHER}],
         )
-        self.set_env("DEV_ORCHESTRA2_MOCK_AUTH", json.dumps({"mock": "rejected"}))
+        self.set_env("DEV_ORCHESTRA_MOCK_AUTH", json.dumps({"mock": "rejected"}))
         self.start()
         found = lines(self)
         # One line per replaced seat: the design review borrows its correctness seat from the code
@@ -1194,7 +1194,7 @@ class PreflightSequences(CliCase):
             reviewers=[{"id": "c1", "provider": "mock"}, {"id": "c2", "provider": OTHER}],
             providers={"fallback_allow": ["mock"]},
         )
-        self.set_env("DEV_ORCHESTRA2_MOCK_AUTH", json.dumps({"mock": "rejected"}))
+        self.set_env("DEV_ORCHESTRA_MOCK_AUTH", json.dumps({"mock": "rejected"}))
         code, out, err = run_cli("start", "--request", self.request_file)
         self.assertEqual(code, 0, out + err)
         moved = [("mock", OTHER, "auth", 0, "preflight")] * 3
@@ -1230,7 +1230,7 @@ class PreflightSequences(CliCase):
         """A seat the preflight would move to a vendor ``providers.fallback_allow`` leaves out and no
         configured seat uses refuses ``start``: no cast, no line, nothing sent anywhere."""
         self.configure_third(["mock", OTHER])
-        self.set_env("DEV_ORCHESTRA2_MOCK_AUTH", json.dumps({"mock": "rejected"}))
+        self.set_env("DEV_ORCHESTRA_MOCK_AUTH", json.dumps({"mock": "rejected"}))
         code, out, err = run_cli("start", "--request", self.request_file)
         self.assert_refused(code, out, err)
         self.assertIn("(mock: preflight: rejected)", err)
@@ -1253,7 +1253,7 @@ class PreflightSequences(CliCase):
     def test_row_14b_a_move_the_allowlist_names_is_recorded(self):
         """With ``thirdmock`` allowed the same rejected login moves the seats and ``start`` succeeds."""
         self.configure_third(["mock", OTHER, THIRD])
-        self.set_env("DEV_ORCHESTRA2_MOCK_AUTH", json.dumps({"mock": "rejected"}))
+        self.set_env("DEV_ORCHESTRA_MOCK_AUTH", json.dumps({"mock": "rejected"}))
         code, out, err = run_cli("start", "--request", self.request_file)
         self.assertEqual(code, 0, out + err)
         found = lines(self)
@@ -1268,7 +1268,7 @@ class PreflightSequences(CliCase):
             roles={"questioner": {"provider": OTHER}},
             providers={"fallback_allow": ["mock", OTHER, THIRD]},
         )
-        self.set_env("DEV_ORCHESTRA2_MOCK_AUTH", json.dumps({"mock": "rejected"}))
+        self.set_env("DEV_ORCHESTRA_MOCK_AUTH", json.dumps({"mock": "rejected"}))
         code, out, err = run_cli("start", "--request", self.request_file)
         self.assertEqual(code, 2, out + err)
         self.assertIn("design: no available architect seat", err)

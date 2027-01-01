@@ -46,7 +46,7 @@ _ON_LINE_GRACE_SECONDS = 2.0
 #: Set by ``Provider._child_env`` for every process this tool starts, so a
 #: delegated Claude run that loads the user's settings keeps dev-orchestra's
 #: own hooks silent (``reply_language``, ``claude_hooks.refresh``).
-DELEGATED_ENV = "DEV_ORCHESTRA2_DELEGATED"
+DELEGATED_ENV = "DEV_ORCHESTRA_DELEGATED"
 
 
 class ExecOutcome:

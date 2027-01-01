@@ -5,7 +5,7 @@ and probing is a context of one process that a child never inherits, so a
 detached stage or a unit of ``implement`` -- each a worker process of its own
 -- cannot run a writing role on the mock. This adapter can: its clearance is
 recorded under ``verified.probing()`` in the test's temp
-``DEV_ORCHESTRA2_HOME`` (``helpers.fakewriter_cleared``), which every worker
+``DEV_ORCHESTRA_HOME`` (``helpers.fakewriter_cleared``), which every worker
 inherits, and it is bound to ``sys.executable``, a native binary on
 every OS. ``sandbox_platforms = None`` lets it run on native Windows, where
 claude and codex are refused.
@@ -17,7 +17,7 @@ This one file is two things:
 * the fake CLI the adapter starts: ``python fakewriter.py run --role R --cwd
   C``. Run as a script it imports nothing from the package (a worker's child
   has none on its path), reads its prompt from stdin, and does to ``C`` what
-  ``<R>.edits.json`` in ``$DEV_ORCHESTRA2_MOCK_DIR`` asks.
+  ``<R>.edits.json`` in ``$DEV_ORCHESTRA_MOCK_DIR`` asks.
 
 The edits are the mock's format -- ``{"files": {path: text}, "commit": bool,
 "touch": [paths]}``, each path kept inside ``C`` -- with three keys a test
@@ -26,7 +26,7 @@ of several processes needs:
 * ``"places": {key: edits}`` -- the edits of the run whose directory's name
   holds ``key`` (a unit's worktree is ``<id>-<unit>``), else of ``"*"``;
 * ``"wait_for": glob`` -- wait, with a deadline, until ``glob`` matches a
-  file before doing anything (``{home}`` is ``$DEV_ORCHESTRA2_HOME``): how a
+  file before doing anything (``{home}`` is ``$DEV_ORCHESTRA_HOME``): how a
   test orders two units in two processes without a fixed sleep;
 * ``"config": {key: value}`` -- ``git config key value`` in ``C``: in a
   linked worktree that writes the repository's *common* config.
@@ -75,7 +75,7 @@ def _inside(cwd: str, relative: str) -> str:
 
 
 def _edits(role: str, cwd: str) -> dict:
-    directory = os.environ.get("DEV_ORCHESTRA2_MOCK_DIR") or ""
+    directory = os.environ.get("DEV_ORCHESTRA_MOCK_DIR") or ""
     path = os.path.join(directory, "%s.edits.json" % role)
     if not directory or not os.path.isfile(path):
         return {}
@@ -90,7 +90,7 @@ def _edits(role: str, cwd: str) -> dict:
 
 
 def _wait_for(pattern: str) -> None:
-    pattern = pattern.replace("{home}", os.environ.get("DEV_ORCHESTRA2_HOME") or "")
+    pattern = pattern.replace("{home}", os.environ.get("DEV_ORCHESTRA_HOME") or "")
     deadline = time.monotonic() + WAIT_SECONDS
     while not glob.glob(pattern):
         if time.monotonic() > deadline:

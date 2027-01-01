@@ -606,7 +606,7 @@ class ClaudeProvider(Provider):
         share one. Passed with the call, never on the instance."""
         if not writing_role(launch.role):
             return super().around_launch(launch, proceed)
-        directory = tempfile.mkdtemp(prefix="dev-orchestra2-claude-")
+        directory = tempfile.mkdtemp(prefix="dev-orchestra-claude-")
         try:
             path = os.path.join(directory, _SETTINGS_NAME)
             with open(path, "w", encoding="utf-8") as handle:

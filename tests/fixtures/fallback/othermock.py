@@ -1,8 +1,8 @@
 """A second offline vendor for the fallback tests: the mock provider under another name.
 
-Installed as a user adapter (``<DEV_ORCHESTRA2_HOME>/providers/othermock.py``),
+Installed as a user adapter (``<DEV_ORCHESTRA_HOME>/providers/othermock.py``),
 so a seat can be handed from ``mock`` to another vendor and every worker the
-test starts loads it too. ``$DEV_ORCHESTRA2_MOCK_FAILURES`` scripts it under
+test starts loads it too. ``$DEV_ORCHESTRA_MOCK_FAILURES`` scripts it under
 its own name.
 """
 

@@ -228,7 +228,7 @@ class TestAccept(AcceptCase):
                 self.assertIn(said, self.refused("task", "accept", *argv))
         err = self.refused("task", "accept", "--note", NOTE, "--summary-file", self.summary(secret))
         self.assertNotIn(secret, err)
-        self.set_env("DEV_ORCHESTRA2_DELEGATED", "1")
+        self.set_env("DEV_ORCHESTRA_DELEGATED", "1")
         self.assertIn("launched role", self.refused("task", "accept", "--note", NOTE))
 
     def test_outside_a_project_it_is_refused(self):
@@ -462,7 +462,7 @@ class TestUpdateAndReject(AcceptCase):
         self.assertIn("one line", self.refused(*argv, "one\ntwo"))
         with home_state.holding_live(self.store, "implement", "w", root, os.path.join(root, ".ai")):
             self.assertIn("a role run is live", self.refused(*argv, NOTE))
-        self.set_env("DEV_ORCHESTRA2_DELEGATED", "1")
+        self.set_env("DEV_ORCHESTRA_DELEGATED", "1")
         self.assertIn("launched role", self.refused(*argv, NOTE))
         self.assertEqual((self.registered(), self.decided()), ({"one": "orders.schema-1"}, []))
 

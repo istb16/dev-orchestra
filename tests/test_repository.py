@@ -68,6 +68,7 @@ class TestPluginManifest(unittest.TestCase):
         """A host updates an installed plugin only when this string changes."""
         self.assertEqual(self.plugin["version"], __version__)
         self.assertEqual(self.codex["version"], __version__)
+        self.assertEqual(self.antigravity["version"], __version__)
 
     def test_every_host_is_told_of_the_same_plugin(self):
         for manifest in (self.codex, self.antigravity):
@@ -80,9 +81,8 @@ class TestPluginManifest(unittest.TestCase):
         self.assertEqual(entry["source"], {"source": "local", "path": "./"})
         self.assertEqual(self.codex["skills"], "./skills/", "Codex takes one path, not a list")
 
-    def test_antigravity_finds_only_what_its_schema_has_and_loads_nothing_but_the_skill(self):
-        """Its manifest has no version, and it loads these by itself from a linked checkout."""
-        self.assertLessEqual(set(self.antigravity), {"$schema", "name", "description"})
+    def test_antigravity_would_load_nothing_but_the_skill(self):
+        """It loads each of these by itself from a linked checkout."""
         for entry in ("hooks.json", "hooks", "mcp_config.json", "plugins.json", "rules", "agents"):
             self.assertFalse(os.path.lexists(os.path.join(REPO_ROOT, entry)), entry)
 
@@ -265,9 +265,9 @@ class TestEnvNames(unittest.TestCase):
                 if not name.endswith(".py"):
                     continue
                 with open(os.path.join(dirpath, name), encoding="utf-8") as handle:
-                    found.update(re.findall(r"DEV_ORCHESTRA2_[A-Z0-9_]*[A-Z0-9]", handle.read()))
-        # ``DEV_ORCHESTRA2_MOCK_*`` in prose is the family, not a variable.
-        found.discard("DEV_ORCHESTRA2_MOCK")
+                    found.update(re.findall(r"DEV_ORCHESTRA_[A-Z0-9_]*[A-Z0-9]", handle.read()))
+        # ``DEV_ORCHESTRA_MOCK_*`` in prose is the family, not a variable.
+        found.discard("DEV_ORCHESTRA_MOCK")
         self.assertEqual(found, set(config_paths.ENV_NAMES))
 
     def test_the_list_has_no_repeats(self):

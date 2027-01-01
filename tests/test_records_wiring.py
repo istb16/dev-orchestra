@@ -210,7 +210,7 @@ class TestWhatIsCounted(PipelineCase):
 
     def test_every_reviewer_failing_then_review_again_is_a_manual_rerun(self):
         self.tested()
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
             self.assertEqual(self.review()[0], 1)
         found = next_of(self.workspace())
         self.assertEqual((found["issued_by"]["exit"], found["allowed"]), (1, []))
@@ -223,7 +223,7 @@ class TestWhatIsCounted(PipelineCase):
 
     def test_after_a_failure_another_command_is_off_path(self):
         self.tested()
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
             self.assertEqual(self.review()[0], 1)
         self.run_tests()
         self.assertEqual(self.kinds(), [interventions.OFF_PATH])
@@ -294,7 +294,7 @@ class TestWhatIsCounted(PipelineCase):
     def test_a_detached_review_whose_worker_exits_1_then_review_again(self):
         self.tested()
         job = detached("review")
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
             self.assertEqual(run_worker(self.project, str(job["id"]), self.workspace()), 1)
         found = next_of(self.workspace())
         self.assertEqual((found["issued_by"]["exit"], found["issued_by"]["job"]), (1, job["id"]))

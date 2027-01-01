@@ -715,7 +715,7 @@ DESIGN_REVIEW = "design"
 #: repository may still hold directories 1.x made at the same path, so the
 #: directory alone does not say which version ran: the reply-language hook and
 #: the tasks read only directories holding this file.
-WORKFLOW_MARKER = ".dev-orchestra2"
+WORKFLOW_MARKER = ".dev-orchestra"
 
 
 #: The record files of a workflow directory, by name.

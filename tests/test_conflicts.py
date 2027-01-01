@@ -117,7 +117,7 @@ class TestConflicts(ConflictsCase):
         self.commit_all("b")
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         self.edits("implementer", files={"src/app.py": "print('alpha')\n", "src/b.py": "b = 2\n"})
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_NO_CONFLICTS": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_NO_CONFLICTS": "1"}):
             code, out, err, _ = self.implement()
         self.assertEqual(code, 1, out + err)
         self.assertNotIn("merged", self.statuses().values())
@@ -131,7 +131,7 @@ class TestConflicts(ConflictsCase):
         self.reply("implementer", NO_SECTION)
         self.reply("implementer.reminder", WITH_SECTION)
         session = "11111111-2222-3333-4444-555555555555"
-        with self.recording(), mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_SESSION": session}):
+        with self.recording(), mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_SESSION": session}):
             code, out, err, _ = self.implement()
         self.assertEqual(code, 0, out + err)
         self.assertEqual(len(self.calls), 2)
@@ -216,7 +216,7 @@ class TestConflicts(ConflictsCase):
         self.approve()
         self.reply("implementer", NO_SECTION)
         marker = prompts.REMINDER_REPORT_HEADING
-        with self.recording(), mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": marker}):
+        with self.recording(), mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": marker}):
             code, out, err, _ = self.implement()
         self.assertEqual(code, 1, out + err)
         self.assertEqual(len(self.calls), 2)
@@ -229,7 +229,7 @@ class TestConflicts(ConflictsCase):
         """A first run that failed is not reminded: one run, exit 1."""
         self.approve()
         self.reply("implementer", NO_SECTION)
-        with self.recording(), mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+        with self.recording(), mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
             code, out, err, _ = self.implement()
         self.assertEqual(code, 1, out + err)
         self.assertEqual(len(self.calls), 1)
@@ -271,13 +271,13 @@ class TestMockHold(unittest.TestCase):
         """``_hold(limit)`` raises ``HoldTimeout`` once ``limit`` passes with no file."""
         with tempfile.TemporaryDirectory() as tmp:
             missing = os.path.join(tmp, "never-made")
-            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_HOLD": missing}):
+            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_HOLD": missing}):
                 with self.assertRaises(mock_provider.HoldTimeout):
                     mock_provider._hold(0.1)
 
     def test_a_hold_whose_file_is_there_returns(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_HOLD": tmp}):
+            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_HOLD": tmp}):
                 mock_provider._hold(0.1)
 
 

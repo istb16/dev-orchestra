@@ -772,7 +772,7 @@ class TestUserAdaptersInPresets(IsolatedCase):
 
     def test_turning_user_adapters_off_turns_them_out_of_the_fit(self):
         self.adapter(enforcement="partial")
-        os.environ["DEV_ORCHESTRA2_NO_USER_PROVIDERS"] = "1"
+        os.environ["DEV_ORCHESTRA_NO_USER_PROVIDERS"] = "1"
         self.load_user_providers()
         self.assertEqual(presets.installed_providers(), [])
 

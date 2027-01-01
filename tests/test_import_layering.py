@@ -345,7 +345,7 @@ def _imported_alone():
     as ``{module: completed process}``. Run once and shared by the tests."""
     if not _IMPORTED_ALONE:
         names = [info.name for info in pkgutil.walk_packages(orchestra.__path__, "orchestra.")]
-        env = {**os.environ, "DEV_ORCHESTRA2_NO_USER_PROVIDERS": "1"}
+        env = {**os.environ, "DEV_ORCHESTRA_NO_USER_PROVIDERS": "1"}
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = pool.map(lambda name: _python(_IMPORT_ALONE % (SCRIPTS_DIR, name), env), names)
             _IMPORTED_ALONE.update(zip(names, results, strict=True))
@@ -411,8 +411,8 @@ class TestImportLayering(IsolatedCase):
 
     def user_adapter_env(self):
         """The environment of a child that loads the user adapters in the config home."""
-        env = {key: value for key, value in os.environ.items() if key != "DEV_ORCHESTRA2_NO_USER_PROVIDERS"}
-        env["DEV_ORCHESTRA2_HOME"] = self.config_home
+        env = {key: value for key, value in os.environ.items() if key != "DEV_ORCHESTRA_NO_USER_PROVIDERS"}
+        env["DEV_ORCHESTRA_HOME"] = self.config_home
         return env
 
     def test_presets_reaches_the_policy_only_for_a_user_adapter(self):

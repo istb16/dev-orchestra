@@ -363,7 +363,7 @@ class TestOneHome(IsolatedCase):
         self.assertEqual(home, self.config_home)
         os.environ.pop(config_paths.HOME_ENV)
         default = config_paths.global_config_dir()
-        self.assertEqual(os.path.basename(default), "dev-orchestra2")
+        self.assertEqual(os.path.basename(default), "dev-orchestra")
         os.environ[config_paths.HOME_ENV] = self.config_home
         for path in (
             verified.roles_record_path("claude"),

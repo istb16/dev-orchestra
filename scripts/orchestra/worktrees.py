@@ -552,7 +552,7 @@ def create_inert(root: str, head: str) -> Inert:
     if os.path.lexists(path):
         raise WorktreeError("%s already exists" % path)
     _units_dir(path)
-    hooks = tempfile.mkdtemp(prefix="dev-orchestra2-no-hooks-")
+    hooks = tempfile.mkdtemp(prefix="dev-orchestra-no-hooks-")
     try:
         code, _, err = ws.git(
             ["worktree", "add", "--detach", path, head], root, timeout=600, env=_inert_env(root, hooks)

@@ -315,7 +315,7 @@ class TestRefusals(WorkerCase):
     def test_a_reading_role_reaches_the_mock_run(self):
         """Through ``Provider.run`` itself: the role's gates pass and the mock records it."""
         trace = os.path.join(self.tmp, "trace.jsonl")
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_TRACE": trace}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_TRACE": trace}):
             job, argv = self.with_role("design_reviewer", "review")
             code, err = self.run_worker(argv)
         self.assertEqual(code, 0, err)

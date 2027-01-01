@@ -30,41 +30,41 @@ if SCRIPTS_DIR not in sys.path:
 GONE_PID = 2**31 - 4
 
 # Importing the provider registry imports every `.py` in the user's config
-# directory. Nothing has pointed DEV_ORCHESTRA2_HOME anywhere yet at this point,
+# directory. Nothing has pointed DEV_ORCHESTRA_HOME anywhere yet at this point,
 # so that would be the real user's adapters -- which is why this module has to
 # be imported before anything from `orchestra`, and why tests that want a
 # user adapter write one and call `load_user_providers()` themselves.
-os.environ.setdefault("DEV_ORCHESTRA2_NO_USER_PROVIDERS", "1")
+os.environ.setdefault("DEV_ORCHESTRA_NO_USER_PROVIDERS", "1")
 if "orchestra.providers" in sys.modules:
     # Someone imported the registry first; drop whatever it picked up.
     sys.modules["orchestra.providers"].unload_user_providers()
 
 ENV_KEYS = (
-    "DEV_ORCHESTRA2_HOME",
-    "DEV_ORCHESTRA2_CONFIG",
-    "DEV_ORCHESTRA2_WORKFLOW",
-    "DEV_ORCHESTRA2_SESSION",
+    "DEV_ORCHESTRA_HOME",
+    "DEV_ORCHESTRA_CONFIG",
+    "DEV_ORCHESTRA_WORKFLOW",
+    "DEV_ORCHESTRA_SESSION",
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_SESSION_ID",
-    "DEV_ORCHESTRA2_MOCK_DIR",
-    "DEV_ORCHESTRA2_MOCK_RESPONSE",
-    "DEV_ORCHESTRA2_MOCK_FAIL",
-    "DEV_ORCHESTRA2_MOCK_DELAY",
-    "DEV_ORCHESTRA2_MOCK_SUSPENDED",
-    "DEV_ORCHESTRA2_MOCK_SESSION",
-    "DEV_ORCHESTRA2_MOCK_CONTEXT_TOKENS",
-    "DEV_ORCHESTRA2_MOCK_COST_USD",
-    "DEV_ORCHESTRA2_MOCK_TRACE",
-    "DEV_ORCHESTRA2_MOCK_ACTIVITY",
-    "DEV_ORCHESTRA2_MOCK_FAILURES",
-    "DEV_ORCHESTRA2_MOCK_AUTH",
-    "DEV_ORCHESTRA2_MOCK_HOLD",
-    "DEV_ORCHESTRA2_MOCK_NO_CONFLICTS",
-    "DEV_ORCHESTRA2_NO_USER_PROVIDERS",
-    "DEV_ORCHESTRA2_DELEGATED",
+    "DEV_ORCHESTRA_MOCK_DIR",
+    "DEV_ORCHESTRA_MOCK_RESPONSE",
+    "DEV_ORCHESTRA_MOCK_FAIL",
+    "DEV_ORCHESTRA_MOCK_DELAY",
+    "DEV_ORCHESTRA_MOCK_SUSPENDED",
+    "DEV_ORCHESTRA_MOCK_SESSION",
+    "DEV_ORCHESTRA_MOCK_CONTEXT_TOKENS",
+    "DEV_ORCHESTRA_MOCK_COST_USD",
+    "DEV_ORCHESTRA_MOCK_TRACE",
+    "DEV_ORCHESTRA_MOCK_ACTIVITY",
+    "DEV_ORCHESTRA_MOCK_FAILURES",
+    "DEV_ORCHESTRA_MOCK_AUTH",
+    "DEV_ORCHESTRA_MOCK_HOLD",
+    "DEV_ORCHESTRA_MOCK_NO_CONFLICTS",
+    "DEV_ORCHESTRA_NO_USER_PROVIDERS",
+    "DEV_ORCHESTRA_DELEGATED",
     # What says nobody is watching: a suite run in CI would otherwise differ
     # from one run by hand.
-    "DEV_ORCHESTRA2_UNATTENDED",
+    "DEV_ORCHESTRA_UNATTENDED",
     "CI",
     "CLAUDE_CONFIG_DIR",
     "XDG_CONFIG_HOME",
@@ -80,7 +80,7 @@ os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(
 )
 
 # Likewise the user's configuration directory: 1.x's global file is looked for
-# there, whatever DEV_ORCHESTRA2_HOME says.
+# there, whatever DEV_ORCHESTRA_HOME says.
 NO_USER_CONFIG = os.path.join(tempfile.gettempdir(), "devorchestra-test-no-config-%d" % os.getpid())
 os.environ["APPDATA"] = os.environ["XDG_CONFIG_HOME"] = NO_USER_CONFIG
 
@@ -356,7 +356,7 @@ class IsolatedCase(unittest.TestCase):
         os.makedirs(self.project)
         for key in ENV_KEYS:
             os.environ.pop(key, None)
-        os.environ["DEV_ORCHESTRA2_HOME"] = self.config_home
+        os.environ["DEV_ORCHESTRA_HOME"] = self.config_home
         # Where 1.x's global file would be: named, not created.
         self.user_config = os.path.join(self.tmp, "user-config")
         os.environ["APPDATA"] = os.environ["XDG_CONFIG_HOME"] = self.user_config
@@ -368,7 +368,7 @@ class IsolatedCase(unittest.TestCase):
         # the environment. Pinning it keeps every test's paths predictable and
         # keeps the host session this suite runs under out of them; the tests
         # that are *about* resolution set their own.
-        os.environ["DEV_ORCHESTRA2_WORKFLOW"] = TEST_WORKFLOW
+        os.environ["DEV_ORCHESTRA_WORKFLOW"] = TEST_WORKFLOW
         os.chdir(self.project)
         # Discovery is memoised per process; tests patch CLIs, so start clean.
         from orchestra import providers
@@ -495,7 +495,7 @@ class IsolatedCase(unittest.TestCase):
         self.set_env("HOME", profile)
         self.set_env("USERPROFILE", profile)
         os.environ["APPDATA"] = roaming
-        os.environ["DEV_ORCHESTRA2_HOME"] = home
+        os.environ["DEV_ORCHESTRA_HOME"] = home
         self.config_home = home
 
         def key(path: str) -> str:
@@ -629,7 +629,7 @@ FAKEWRITER = "fakewriter"
 def fakewriter_cleared(case: "IsolatedCase", roles: Sequence[str] = ("implementer", "fixer")) -> Any:
     """Install ``tests/fixtures/providers/fakewriter.py`` as a user adapter and clear ``roles`` for it.
 
-    The adapter is copied into ``<DEV_ORCHESTRA2_HOME>/providers/``, where every
+    The adapter is copied into ``<DEV_ORCHESTRA_HOME>/providers/``, where every
     worker the test starts loads it too, and its clearance is recorded under
     ``verified.probing()`` in that same home -- the test's temp one, which the
     workers inherit. Asserted here: the record resolves inside the test's temp
@@ -777,8 +777,8 @@ class CliCase(IsolatedCase):
         self.mock_dir = os.path.join(self.tmp, "mock")
         os.makedirs(self.mock_dir)
         self.trace = os.path.join(self.tmp, "mock-trace.jsonl")
-        os.environ["DEV_ORCHESTRA2_MOCK_DIR"] = self.mock_dir
-        os.environ["DEV_ORCHESTRA2_MOCK_TRACE"] = self.trace
+        os.environ["DEV_ORCHESTRA_MOCK_DIR"] = self.mock_dir
+        os.environ["DEV_ORCHESTRA_MOCK_TRACE"] = self.trace
         self.configure()
         self.request_file = os.path.join(self.tmp, "request.md")
         with open(self.request_file, "w", encoding="utf-8", newline="\n") as handle:

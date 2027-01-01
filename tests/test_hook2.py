@@ -83,7 +83,7 @@ class TestEndToEnd(Hook2Case):
         """The record was read, the 2.0 script found and ``orchestra`` imported."""
         change = ch.install(REPO_ROOT)
         self.assertTrue(change.changed)
-        self.assertEqual(os.path.basename(ch.relay_path()), "dev_orchestra2_hook.py")
+        self.assertEqual(os.path.basename(ch.relay_path()), "dev_orchestra_hook.py")
         result = self.run_relay()
         self.assertEqual(result.returncode, 0, result.stderr)
         context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]

@@ -1,10 +1,10 @@
 """The mock end-to-end test: one task through every stage.
 
 A temp repository with ``lib.py`` and ``test_lib.py``, a temp
-``DEV_ORCHESTRA2_HOME`` whose global configuration puts every seat on
+``DEV_ORCHESTRA_HOME`` whose global configuration puts every seat on
 ``mock`` and freezes ``[sys.executable, "-m", "unittest", "-q"]`` as the test
 command, and sixteen commands run as a user types them. Each step points
-``DEV_ORCHESTRA2_MOCK_DIR`` at its own ``tests/fixtures/pipeline/<step>/``,
+``DEV_ORCHESTRA_MOCK_DIR`` at its own ``tests/fixtures/pipeline/<step>/``,
 so what each seat answers -- and what a writing seat edits, under
 ``verified.probing()`` -- is read from a file a reviewer can open. Paths are
 compared after ``realpath`` (macOS's ``/private/var``, Windows' 8.3 names).
@@ -108,7 +108,7 @@ class TestPipelineEndToEnd(CliCase):
 
     def step(self, name: str, *argv: str, expected: int = 0, writing: bool = False) -> Tuple[str, str]:
         """Run ``argv`` with the mock reading ``tests/fixtures/pipeline/<name>/``; assert its exit."""
-        os.environ["DEV_ORCHESTRA2_MOCK_DIR"] = step_dir(name)
+        os.environ["DEV_ORCHESTRA_MOCK_DIR"] = step_dir(name)
         if writing:
             with mock_writing():
                 code, out, err = run_cli(*argv)
@@ -364,7 +364,7 @@ class TestPipelineEndToEnd(CliCase):
         # whole change has its clean round; the refusal leaves next.json as it was.
         with open(workspace.next_path, "rb") as handle:
             next_before = handle.read()
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_DIR": step_dir("14-review")}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_DIR": step_dir("14-review")}):
             self.assertIn("whole_change_recheck", self.refused_untouched(2, "accept", "--note", ACCEPT_NOTE))
         with open(workspace.next_path, "rb") as handle:
             self.assertEqual(handle.read(), next_before)

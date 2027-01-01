@@ -61,7 +61,7 @@ from .base import (  # noqa: F401 - re-exported as the adapter interface
 ProviderFactory = Callable[[Optional[str]], Provider]
 
 #: Set to anything but "" or "0" to skip the user's adapter directory entirely.
-USER_PROVIDERS_DISABLED_ENV = "DEV_ORCHESTRA2_NO_USER_PROVIDERS"
+USER_PROVIDERS_DISABLED_ENV = "DEV_ORCHESTRA_NO_USER_PROVIDERS"
 
 #: User modules are imported under this prefix, outside the package, so a
 #: relative import in one fails loudly instead of reaching into the plugin.

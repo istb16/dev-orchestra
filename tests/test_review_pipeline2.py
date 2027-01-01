@@ -301,7 +301,7 @@ class TestTheReviewPipeline(PipelineCase):
 
     def test_one_seat_failing_still_produces_a_report(self):
         failing = self.seat_ids()[-1]
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "Reviewer: %s |" % failing)
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "Reviewer: %s |" % failing)
         self.change()
         _code, out, _err = self.round_ok()
         self.assertIn("2 successful, 1 failed", out)
@@ -338,7 +338,7 @@ class TestTheReviewPipeline(PipelineCase):
         self.change()
         self.reply("code_reviewer", FINDING)
         self.run_tests()
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "1")
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "1")
         code, out, err = run_cli("--json", "review")
         self.assertEqual(code, 1, out + err)
         payload = json.loads(out)
@@ -346,8 +346,8 @@ class TestTheReviewPipeline(PipelineCase):
 
     def test_the_charge_is_the_panels_time_less_its_sleep(self):
         """Every seat's run is charged, not the batch's wall clock, and none of its sleep."""
-        self.set_env("DEV_ORCHESTRA2_MOCK_DELAY", "0.2")
-        self.set_env("DEV_ORCHESTRA2_MOCK_SUSPENDED", "90")
+        self.set_env("DEV_ORCHESTRA_MOCK_DELAY", "0.2")
+        self.set_env("DEV_ORCHESTRA_MOCK_SUSPENDED", "90")
         self.change()
         self.round_ok()
         event = self.events("review")[-1]
@@ -517,9 +517,9 @@ class TestTheLastRoundsFix(PipelineCase):
 
     def test_a_failed_or_empty_fixer_run_does_not_count(self):
         self.last_round()
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "1")
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "1")
         self.fix(FIXED % 1, expected=1)
-        os.environ.pop("DEV_ORCHESTRA2_MOCK_FAIL")
+        os.environ.pop("DEV_ORCHESTRA_MOCK_FAIL")
         self.assertEqual(self.final_pass(), "pending")
         self.fix(None)
         event = self.events("review_fixer")[-1]
@@ -563,7 +563,7 @@ class TestTheLastRoundsFix(PipelineCase):
     def test_a_repeated_final_round_still_gets_its_fix(self):
         """Round 2 finds what round 1 found: the last round, it still gets its fix."""
         self.settings(code={"max_iterations": 2}, whole_change_recheck=False)
-        self.set_env("DEV_ORCHESTRA2_MOCK_DELAY", "0.2")
+        self.set_env("DEV_ORCHESTRA_MOCK_DELAY", "0.2")
         self.last_round()
         self.assertIsNone(self.final_pass())
         self.fix(FIXED % 1)
@@ -801,14 +801,14 @@ class TestWhatTheDesignSeatsAreRunWith(DesignReviewCase):
 
     def test_every_seat_failed_says_so_in_the_json(self):
         self.ready()
-        self.set_env("DEV_ORCHESTRA2_MOCK_FAIL", "1")
+        self.set_env("DEV_ORCHESTRA_MOCK_FAIL", "1")
         code, out, err = run_cli("--json", "design", "review")
         self.assertEqual(code, 1, out + err)
         payload = json.loads(out)
         self.assertEqual((payload["ok"], payload["failed"], payload["partial"]), (0, 2, 0))
 
     def test_suspended_time_sits_after_the_charge(self):
-        self.set_env("DEV_ORCHESTRA2_MOCK_SUSPENDED", "90")
+        self.set_env("DEV_ORCHESTRA_MOCK_SUSPENDED", "90")
         self.ready()
         code, out, err = run_cli("design", "review")
         self.assertEqual(code, 0, out + err)

@@ -101,7 +101,7 @@ class TestDoctor(DoctorCase):
         self.assertIn("design_approval is recorded with no design_approve line in approvals.jsonl", out)
 
     def test_a_home_inside_the_workspace_exits_1(self):
-        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".home")
+        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".home")
         out = self.doctor(1)
         self.assertIn("problem home:", out)
 
@@ -355,7 +355,7 @@ class TestWhenNoContextOpens(DoctorCase):
         self.assertEqual(caught.exception.check, "repository")
 
     def test_a_home_that_cannot_be_opened_names_the_home_on_both_paths(self):
-        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(self.project, ".home")
+        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(self.project, ".home")
         for name, opener in (
             ("open_context", stage_context.open_context),
             ("open_context_without_git", stage_context.open_context_without_git),

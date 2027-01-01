@@ -5,7 +5,7 @@ The foreground cases run a writing role on ``mock`` under
 ``<role>.edits.json``, or ``test`` with a frozen command that does the same,
 and an in-process spy on ``workspace.git`` and ``subprocess`` that marks the
 moment the stop is recorded: no git call may follow it. The home is a temp
-``DEV_ORCHESTRA2_HOME``, checked to resolve inside the test's temp directory.
+``DEV_ORCHESTRA_HOME``, checked to resolve inside the test's temp directory.
 """
 
 from __future__ import annotations
@@ -429,12 +429,12 @@ class TestTheTestStage(BuildCase):
             block["guard"] = False
         self.configure(tests=block)
         self.started += 1
-        self.set_env("DEV_ORCHESTRA2_WORKFLOW", "w%d" % self.started)
+        self.set_env("DEV_ORCHESTRA_WORKFLOW", "w%d" % self.started)
         self.start()
         self.implemented()
 
     def workspace(self):  # type: ignore[override]
-        return ws.Workspace(self.project, workflow=os.environ["DEV_ORCHESTRA2_WORKFLOW"])
+        return ws.Workspace(self.project, workflow=os.environ["DEV_ORCHESTRA_WORKFLOW"])
 
     def next_state_path(self) -> str:
         """The ``state.json`` of the workflow the next :meth:`set_commands` starts."""
@@ -864,7 +864,7 @@ class TestMockEdits(BuildCase):
 
     def test_probing_cannot_be_set_by_the_environment_or_the_command_line(self):
         code = "from orchestra import verified; import sys; sys.exit(1 if verified.is_probing() else 0)"
-        env = dict(os.environ, DEV_ORCHESTRA2_PROBING="1", DEV_ORCHESTRA_PROBING="1", PROBING="1")
+        env = dict(os.environ, DEV_ORCHESTRA_PROBING="1", PROBING="1")
         scripts = os.path.dirname(os.path.dirname(os.path.abspath(verified.__file__)))
         env["PYTHONPATH"] = scripts
         found = subprocess.run(
@@ -1193,7 +1193,7 @@ class TestImplementUnits(ImplementCase):
 
     def fail_alpha(self) -> None:
         self.edits("implementer", files={"src/app.py": "print('alpha')\n"})
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: alpha"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "# Work unit: alpha"}):
             code, out, err, _ = self.implement()
         self.assertEqual((code, self.statuses()["alpha"]), (1, "failed"), out + err)
 
@@ -1369,7 +1369,7 @@ class TestImplementUnits(ImplementCase):
     def test_a_failed_unit_again_and_an_unknown_one(self):
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         self.edits("implementer", files={"src/b.py": "b = 2\n"})
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: beta"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "# Work unit: beta"}):
             code, out, err, inline = self.implement()
         self.assertEqual(code, 1, out + err)
         self.assertEqual(inline.codes, [0, 1])
@@ -1447,7 +1447,7 @@ class TestImplementUnits(ImplementCase):
     def test_a_unit_whose_worktree_was_left_runs_again(self):
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         self.edits("implementer", files={"src/b.py": "b = 2\n"})
-        failing = mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: beta"})
+        failing = mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "# Work unit: beta"})
         with failing, mock.patch.object(worktrees, "remove", return_value=False):
             self.assertEqual(self.implement()[0], 1)
         left = self.units()["beta"]["worktree"]
@@ -1584,7 +1584,7 @@ class TestImplementUnits(ImplementCase):
     def test_a_spent_budget_leaves_the_kept_worktree(self):
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))
         self.edits("implementer", files={"src/b.py": "b = 2\n"})
-        failing = mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: beta"})
+        failing = mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "# Work unit: beta"})
         with failing, mock.patch.object(worktrees, "remove", return_value=False):
             self.assertEqual(self.implement()[0], 1)
         left = self.units()["beta"]["worktree"]
@@ -1774,7 +1774,7 @@ class TestFix(ImplementCase):
 
     def test_a_failing_fixer_exits_1_and_its_worktree_goes(self):
         self.edits("fixer", files={"src/app.py": "print('fixed')\n"})
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
             code, out, err = self.fix()
         self.assertEqual(code, 1, out + err)
         self.assertIn("the fixer failed", err)

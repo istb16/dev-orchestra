@@ -431,9 +431,9 @@ class TestValidation(IsolatedCase):
     def test_an_unknown_provider_says_when_user_adapters_are_switched_off(self):
         data = config_mod.default_config()
         data["roles"]["implementer"]["provider"] = "mycli"
-        os.environ["DEV_ORCHESTRA2_NO_USER_PROVIDERS"] = "1"
+        os.environ["DEV_ORCHESTRA_NO_USER_PROVIDERS"] = "1"
         problems = config_mod.validate(data)
-        disabled = "(disabled by DEV_ORCHESTRA2_NO_USER_PROVIDERS)"
+        disabled = "(disabled by DEV_ORCHESTRA_NO_USER_PROVIDERS)"
         self.assertTrue(any(disabled in p for p in problems), problems)
 
     def test_duplicate_reviewer_id_is_rejected(self):
@@ -1586,7 +1586,7 @@ class TestTheJudge(IsolatedCase):
 class TestPaths(IsolatedCase):
     def test_env_override_wins(self):
         explicit = os.path.join(self.tmp, "explicit.yaml")
-        os.environ["DEV_ORCHESTRA2_CONFIG"] = explicit
+        os.environ["DEV_ORCHESTRA_CONFIG"] = explicit
         self.assertEqual(config_mod.global_config_path(), explicit)
 
     def test_user_providers_live_in_the_config_directory(self):
@@ -1594,11 +1594,11 @@ class TestPaths(IsolatedCase):
         self.assertEqual(config_paths.user_providers_dir(), expected)
         # A config file named explicitly may sit in a project checkout; the
         # code beside it is not imported.
-        os.environ["DEV_ORCHESTRA2_CONFIG"] = os.path.join(self.tmp, "elsewhere", "explicit.yaml")
+        os.environ["DEV_ORCHESTRA_CONFIG"] = os.path.join(self.tmp, "elsewhere", "explicit.yaml")
         self.assertEqual(config_paths.user_providers_dir(), expected)
 
     def test_global_dir_is_platform_appropriate(self):
-        os.environ.pop("DEV_ORCHESTRA2_HOME")
+        os.environ.pop("DEV_ORCHESTRA_HOME")
         directory = config_mod.global_config_dir()
         self.assertTrue(directory.endswith(config_paths.APP_DIR_NAME))
         self.assertTrue(os.path.isabs(directory))
@@ -1657,7 +1657,7 @@ class TestStoredElsewhere(IsolatedCase):
         self.assertTrue(config_paths.user_providers_hint().startswith(expected))
 
     def test_a_redirected_anchor_is_caught_by_the_packages_folder(self):
-        """DEV_ORCHESTRA2_HOME outside the profile, under a folder that is
+        """DEV_ORCHESTRA_HOME outside the profile, under a folder that is
         itself redirected: the anchor moves with the file, so only the
         Packages signal sees it."""
         self.windows()
@@ -1665,7 +1665,7 @@ class TestStoredElsewhere(IsolatedCase):
         self.set_env("USERPROFILE", os.path.join(self.tmp, "profile"))
         local = os.path.join(self.tmp, "elsewhere", "AppData", "Local")
         home = os.path.join(local, "dev-orchestra")
-        os.environ["DEV_ORCHESTRA2_HOME"] = home
+        os.environ["DEV_ORCHESTRA_HOME"] = home
         packages = os.path.join(local, "Packages", "X", "LocalCache", "Local")
 
         def fake(path):
@@ -1682,7 +1682,7 @@ class TestStoredElsewhere(IsolatedCase):
         self.set_env("HOME", os.path.join(self.tmp, "profile"))
         self.set_env("USERPROFILE", os.path.join(self.tmp, "profile"))
         explicit = os.path.join(self.tmp, "outside", "explicit.yaml")
-        os.environ["DEV_ORCHESTRA2_CONFIG"] = explicit
+        os.environ["DEV_ORCHESTRA_CONFIG"] = explicit
         with mock.patch.object(config_paths, "real_location", lambda path: path):
             self.assertIsNone(config_paths.stored_elsewhere(config_mod.global_config_path()))
         moved = os.path.join(self.tmp, "moved", "explicit.yaml")
@@ -1741,7 +1741,7 @@ class TestStoredElsewhereOnDisk(IsolatedCase):
         self.dir_link(link, target)
         self.set_env("HOME", os.path.join(link, "profile"))
         self.set_env("USERPROFILE", os.path.join(link, "profile"))
-        os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(link, "profile", "dev-orchestra")
+        os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(link, "profile", "dev-orchestra")
         path = config_mod.global_config_path()
         config_mod.write_config_file(path, config_mod.default_config())
         self.assertIsNone(config_paths.stored_elsewhere(path))
@@ -1768,7 +1768,7 @@ class TestStoredElsewhereOnDisk(IsolatedCase):
         self.set_env("USERPROFILE", short)
         for base in (short, long):
             with self.subTest(base):
-                os.environ["DEV_ORCHESTRA2_HOME"] = os.path.join(base, "cfg")
+                os.environ["DEV_ORCHESTRA_HOME"] = os.path.join(base, "cfg")
                 path = config_mod.global_config_path()
                 config_mod.write_config_file(path, config_mod.default_config())
                 self.assertIsNone(config_paths.stored_elsewhere(path))

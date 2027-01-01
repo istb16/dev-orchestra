@@ -3,7 +3,7 @@
 Each case runs the commands as a user types them, in this process, with every
 seat on ``mock``: a writing run is recorded as an event (``BuildCase``), the
 frozen test command passes, and the review seats answer what the test asks.
-The home is a temp ``DEV_ORCHESTRA2_HOME`` (``BuildCase`` checks it resolves
+The home is a temp ``DEV_ORCHESTRA_HOME`` (``BuildCase`` checks it resolves
 inside the test's temp directory).
 """
 
@@ -564,7 +564,7 @@ class TestASecondRoundOnOneTree(ReviewCase):
         self.reply("code_reviewer", "NO_FINDINGS\n")
         self.change()
         self.run_tests()
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
             self.assertEqual(self.review()[0], 1)
         self.run_tests()
         self.assertEqual(self.proposed(), ["review"])
@@ -869,7 +869,7 @@ class TestAccept(ReviewCase):
         self.reply("code_reviewer", FINDING)
         self.change()
         self.run_tests()
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
             code, out, err = self.review()
         self.assertEqual(code, 1, out + err)
         self.assertIn("0 successful", out)

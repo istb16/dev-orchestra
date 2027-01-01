@@ -16,40 +16,36 @@ from typing import Any, List, Optional
 # ``user_providers_dir`` and imports every user adapter, and configuration
 # must stay loadable without the provider registry.
 
-APP_DIR_NAME = "dev-orchestra2"
-#: Moves 2.0's config directory. 1.x reads ``DEV_ORCHESTRA_HOME``, which 2.0
-#: never does: a user who set that for 1.x would otherwise give both lines one
-#: directory, one hooks record and one ``providers/``.
-HOME_ENV = "DEV_ORCHESTRA2_HOME"
-#: Names 2.0's global config file; 1.x's ``DEV_ORCHESTRA_CONFIG`` is not read.
-CONFIG_ENV = "DEV_ORCHESTRA2_CONFIG"
-#: Every variable 2.0 reads has its own ``DEV_ORCHESTRA2_`` name, none is
-#: shared with 1.x: a value exported for 1.x would otherwise steer 2.0 onto
-#: 1.x's workflow, home or adapters. The constants that read them live with
+APP_DIR_NAME = "dev-orchestra"
+#: Moves the config directory.
+HOME_ENV = "DEV_ORCHESTRA_HOME"
+#: Names the global config file.
+CONFIG_ENV = "DEV_ORCHESTRA_CONFIG"
+#: Every variable the package reads. The constants that read them live with
 #: their owners (``workflow``, ``execution``, ``providers``, ``providers.mock``);
 #: this tuple is the one list, and a test checks the package against it, so a
 #: variable added anywhere is added here.
 ENV_NAMES = (
     HOME_ENV,
     CONFIG_ENV,
-    "DEV_ORCHESTRA2_WORKFLOW",
-    "DEV_ORCHESTRA2_SESSION",
-    "DEV_ORCHESTRA2_DELEGATED",
-    "DEV_ORCHESTRA2_NO_USER_PROVIDERS",
-    "DEV_ORCHESTRA2_MOCK_DIR",
-    "DEV_ORCHESTRA2_MOCK_RESPONSE",
-    "DEV_ORCHESTRA2_MOCK_FAIL",
-    "DEV_ORCHESTRA2_MOCK_DELAY",
-    "DEV_ORCHESTRA2_MOCK_SUSPENDED",
-    "DEV_ORCHESTRA2_MOCK_SESSION",
-    "DEV_ORCHESTRA2_MOCK_CONTEXT_TOKENS",
-    "DEV_ORCHESTRA2_MOCK_COST_USD",
-    "DEV_ORCHESTRA2_MOCK_TRACE",
-    "DEV_ORCHESTRA2_MOCK_ACTIVITY",
-    "DEV_ORCHESTRA2_MOCK_NO_CONFLICTS",
-    "DEV_ORCHESTRA2_MOCK_HOLD",
-    "DEV_ORCHESTRA2_MOCK_FAILURES",
-    "DEV_ORCHESTRA2_MOCK_AUTH",
+    "DEV_ORCHESTRA_WORKFLOW",
+    "DEV_ORCHESTRA_SESSION",
+    "DEV_ORCHESTRA_DELEGATED",
+    "DEV_ORCHESTRA_NO_USER_PROVIDERS",
+    "DEV_ORCHESTRA_MOCK_DIR",
+    "DEV_ORCHESTRA_MOCK_RESPONSE",
+    "DEV_ORCHESTRA_MOCK_FAIL",
+    "DEV_ORCHESTRA_MOCK_DELAY",
+    "DEV_ORCHESTRA_MOCK_SUSPENDED",
+    "DEV_ORCHESTRA_MOCK_SESSION",
+    "DEV_ORCHESTRA_MOCK_CONTEXT_TOKENS",
+    "DEV_ORCHESTRA_MOCK_COST_USD",
+    "DEV_ORCHESTRA_MOCK_TRACE",
+    "DEV_ORCHESTRA_MOCK_ACTIVITY",
+    "DEV_ORCHESTRA_MOCK_NO_CONFLICTS",
+    "DEV_ORCHESTRA_MOCK_HOLD",
+    "DEV_ORCHESTRA_MOCK_FAILURES",
+    "DEV_ORCHESTRA_MOCK_AUTH",
 )
 PROJECT_CONFIG_NAMES = (
     ".dev-orchestra.yaml",
@@ -59,7 +55,7 @@ PROJECT_CONFIG_NAMES = (
 
 
 def kept_name(name: str) -> str:
-    """What the original of the project file ``name`` is kept as, beside it, once it was converted."""
+    """What the original of the configuration file ``name`` is kept as, beside it, once it was converted."""
     stem, extension = os.path.splitext(name)
     return stem + ".1x" + extension
 
@@ -68,27 +64,22 @@ def kept_name(name: str) -> str:
 KEPT_CONFIG_NAMES = tuple(map(kept_name, PROJECT_CONFIG_NAMES))
 
 
-def user_config_base() -> str:
-    """The directory the user's applications keep their configuration under."""
-    if sys.platform.startswith("win"):
-        base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
-    else:
-        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.abspath(os.path.expanduser(base))
-
-
 def global_config_dir() -> str:
     override = os.environ.get(HOME_ENV)
     if override:
         return os.path.abspath(os.path.expanduser(override))
-    return os.path.join(user_config_base(), APP_DIR_NAME)
+    if sys.platform.startswith("win"):
+        base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(os.path.abspath(os.path.expanduser(base)), APP_DIR_NAME)
 
 
 def user_providers_dir() -> str:
     """Where a user's own provider adapters live; loaded by the provider registry.
 
-    Under the config directory, which ``DEV_ORCHESTRA2_HOME`` moves and
-    ``DEV_ORCHESTRA2_CONFIG`` does not: that one names a file, which may sit in
+    Under the config directory, which ``DEV_ORCHESTRA_HOME`` moves and
+    ``DEV_ORCHESTRA_CONFIG`` does not: that one names a file, which may sit in
     a project checkout, and code beside it is not the user's to import.
     """
     return os.path.join(global_config_dir(), "providers")

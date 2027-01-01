@@ -229,6 +229,11 @@ class TestFrontmatter(unittest.TestCase):
     def test_it_is_under_the_length_limit(self):
         self.assertLess(len(self.text.splitlines()), MAX_LINES)
 
+    def test_antigravity_loads_all_of_it(self):
+        """``agy plugin validate``: of a skill's body only the first 24000 bytes are loaded."""
+        body = self.text[self.text.index("\n---\n", 4) + 5 :]
+        self.assertLess(len(body.encode("utf-8")), 24000)
+
     def test_it_names_the_entry_bin_puts_on_path(self):
         self.assertEqual(PROGRAM, "dev-orchestra")
         for parts in (
@@ -413,7 +418,7 @@ class TestRules(unittest.TestCase):
         phrases = {
             "d": ("touch nothing", "`stop clear`", "start no other session in this repository"),
             "e": ("Do not resolve the conflicts",),
-            "f": ("native\nWindows", "DEV_ORCHESTRA2_HOME"),
+            "f": ("native\nWindows", "DEV_ORCHESTRA_HOME"),
             "g": (
                 "unsandboxed",
                 "scrubbed environment",

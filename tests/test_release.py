@@ -173,7 +173,7 @@ class Sweep(ReleaseCase):
     def test_the_run_count_comes_first_and_the_cost_is_recorded(self):
         """Question 9: no cap; the size is said before anything runs."""
         self.by_marker("sweep_reviewer", {})
-        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_COST_USD": "0.5"}):
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_COST_USD": "0.5"}):
             code, out, err = run_cli("release", "sweep", "--since", "v1")
         self.assertEqual(code, 0, out + err)
         self.assertIn("release sweep after-v1: 1 chunk(s), 10 reviewer run(s)", err)
@@ -712,7 +712,7 @@ class Check(ReleaseCase):
 
     def test_each_perspective_needs_two_vendors(self):
         with self.subTest(seat="failed"):
-            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "Reviewer: mock-docs |"}):
+            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "Reviewer: mock-docs |"}):
                 self.sweep()
             (line,) = self.assert_fails("failed")
             self.assertIn("reviewed on one vendor only: docs", line)
@@ -734,7 +734,7 @@ class Check(ReleaseCase):
         with self.subTest(failed_as="missing"):
             self.assert_fails("missing")
         with self.subTest(failed_as="failed"):
-            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "-docs | Role"}):
+            with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "-docs | Role"}):
                 self.sweep(finding())
             self.assertIn("no review from docs", " ".join(self.assert_fails("failed")))
         with self.subTest(failed_as="partial"):
@@ -1169,7 +1169,7 @@ class FixCheck(ReleaseCase):
             (fix_check.BUDGET_SPENT, "%s-2.json" % commit[:12], 3),
         ):
             with self.subTest(status=status):
-                with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "1"}):
+                with mock.patch.dict(os.environ, {"DEV_ORCHESTRA_MOCK_FAIL": "1"}):
                     self.fix_check(commit, "c01/F1", expected=expected)
                 record = ws.read_json(os.path.join(chunk.execution_dir, "fix-checks", name), {}) or {}
                 self.assertEqual((record["status"], record["stop"]), (status, None))

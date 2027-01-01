@@ -20,10 +20,8 @@ authors can find it.
 - **2.0 installs as the plugin `dev-orchestra`, run as `dev-orchestra`**
   (#470): under Claude Code, Codex and Antigravity, or from a checkout with the
   scripts in `install/`, as 1.x does. Claude Code is the host it is developed
-  for; the reply-language hooks work only there. 2.0's `hooks
-  install` puts its entries in the place of those 1.x left in the Claude Code
-  settings, and `hooks uninstall` removes either. 2.0's configuration and hook
-  files keep names of their own, so 1.x's are left as they are.
+  for; the reply-language hooks work only there. `hooks install`
+  replaces the hook 1.x left.
 - **2.0 takes one task through every stage, from `start` to `accept`**
   (#462). The entry `bin/dev-orchestra` runs the stage commands (`start`,
   `questions`, `design`, `design review`, `design approve`, `implement`,
@@ -310,10 +308,10 @@ authors can find it.
   converted, and in a 2.0 file an old name is refused as a key it does not
   know.
 - **2.0 converts a 1.x configuration file once, on first use** (#470). The
-  project file is rewritten and its original kept beside it as
-  `.dev-orchestra.1x.yaml`; 1.x cannot read the converted one. 1.x's global
-  file is left as it is, and a converted one written to 2.0's place when 2.0
-  has none. The command names each key it changed and each one it left out,
+  global file and a project's are rewritten where they are, and the originals
+  kept beside them as `config.1x.yaml` and `.dev-orchestra.1x.yaml`; 1.x cannot
+  read the converted ones. 2.0 uses 1.x's configuration directory, its
+  `DEV_ORCHESTRA_*` variables and its hook file. The command names each key it changed and each one it left out,
   with the reason. The file also lists those left out at its top. Comments are
   not taken over. Nothing is converted while a run is live in the repository.
 - **Messages name only what 2.0 has** (#470): a clash of reviewer ids no longer

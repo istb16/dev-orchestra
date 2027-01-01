@@ -369,8 +369,8 @@ class TestDetachedActivity(IsolatedCase):
             time.sleep(0.1)
 
     def test_a_running_job_shows_its_tool_uses(self):
-        os.environ["DEV_ORCHESTRA2_MOCK_ACTIVITY"] = "Read a.py|Bash: pytest"
-        os.environ["DEV_ORCHESTRA2_MOCK_DELAY"] = "30"
+        os.environ["DEV_ORCHESTRA_MOCK_ACTIVITY"] = "Read a.py|Bash: pytest"
+        os.environ["DEV_ORCHESTRA_MOCK_DELAY"] = "30"
         job_id = self.start()["id"]
         self.assertEqual([entry["line"] for entry in self.entries(job_id, 2)], ["Read a.py", "Bash: pytest"])
 
@@ -396,7 +396,7 @@ class TestDetachedActivity(IsolatedCase):
         self.assertNotIn("activity", record)
 
     def test_before_its_first_tool_use_a_job_shows_only_how_long_it_has_run(self):
-        os.environ["DEV_ORCHESTRA2_MOCK_DELAY"] = "30"
+        os.environ["DEV_ORCHESTRA_MOCK_DELAY"] = "30"
         job = self.claimed(self.start()["id"])
         out = jobs_mod.render(job, jobs_mod.read_activity(self.workspace, job))
         self.assertIn("  elapsed:  ", out)
@@ -412,7 +412,7 @@ class TestDetachedActivity(IsolatedCase):
             return job, output, jobs_mod.read_activity(self.workspace, job)
 
         plain = finished_run()
-        os.environ["DEV_ORCHESTRA2_MOCK_ACTIVITY"] = "Read a.py|Bash: pytest"
+        os.environ["DEV_ORCHESTRA_MOCK_ACTIVITY"] = "Read a.py|Bash: pytest"
         reporting = finished_run()
         self.assertIsNone(plain[2])
         self.assertIsNotNone(reporting[2])

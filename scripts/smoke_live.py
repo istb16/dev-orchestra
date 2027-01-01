@@ -926,7 +926,7 @@ def record_smoke(name: str, version: str, checks: List[Check]) -> List[Check]:
         verified.record_smoke(name, version, failed, skipped, checkout_root(), observed=observed or None)
     except verified.VerifiedRecordError:
         detail = (
-            "the live-check record would land inside this checkout (DEV_ORCHESTRA2_HOME); nothing recorded"
+            "the live-check record would land inside this checkout (DEV_ORCHESTRA_HOME); nothing recorded"
         )
         return [Check(name, label, False, detail)]
     except OSError as exc:

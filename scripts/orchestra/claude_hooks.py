@@ -33,8 +33,8 @@ CLAUDE_CONFIG_ENV = "CLAUDE_CONFIG_DIR"
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 
 SETTINGS_NAME = "settings.json"
-BACKUP_SUFFIX = ".dev-orchestra2-backup"
-RELAY_NAME = "dev_orchestra2_hook.py"
+BACKUP_SUFFIX = ".dev-orchestra-backup"
+RELAY_NAME = "dev_orchestra_hook.py"
 RECORD_NAME = "plugin.json"
 RECORD_VERSION = 1
 RELAY_VERSION = 2
@@ -49,11 +49,7 @@ HOOK_EVENTS: Tuple[Tuple[str, Optional[str], str], ...] = (
 _ARGUMENTS = frozenset(argument for _event, _matcher, argument in HOOK_EVENTS)
 
 #: The relay's first line starts with this; an entry naming a file that does not is not ours.
-RELAY_HEADER = "# dev-orchestra2 hook relay"
-#: Each relay an entry of ours may name, and how its file starts. 1.x's is the
-#: second: both lines are run as the same command, so an entry left from 1.x
-#: would remind and check a second time. ``install`` puts 2.0's in its place.
-RELAY_HEADERS = {RELAY_NAME: RELAY_HEADER, "dev_orchestra_hook.py": "# dev-orchestra hook relay"}
+RELAY_HEADER = "# dev-orchestra hook relay"
 
 RELAY_TEXT = """\
 %s (relay-version: %d). Written by `dev-orchestra hooks install`
@@ -246,23 +242,22 @@ def desired_entries(python: str, relay: str) -> Dict[str, Dict[str, Any]]:
 
 
 def _names_relay(arg: Any) -> bool:
-    """Whether ``arg`` is a relay, 2.0's or 1.x's, in whichever config directory.
+    """Whether ``arg`` is a relay, in whichever config directory.
 
-    A file of a relay's name under ``hooks/`` that is this relay, holds that
-    relay's header, or is gone -- an entry left behind when the config directory
+    A ``hooks/dev_orchestra_hook.py`` that is this relay, holds the relay's
+    header, or is gone -- an entry left behind when the config directory
     moved. A file of that name holding anything else is someone else's.
     """
     if not isinstance(arg, str):
         return False
     parts = _slashes(arg).lower().rsplit("/", 2)
-    if len(parts) < 3 or parts[-2] != "hooks" or parts[-1] not in RELAY_HEADERS:
+    if len(parts) < 3 or parts[-1] != RELAY_NAME or parts[-2] != "hooks":
         return False
-    header = RELAY_HEADERS[parts[-1]].encode("utf-8")
     if _same_path(arg, relay_path()):
         return True
     try:
         with open(arg, "rb") as handle:
-            return handle.read(len(header)) == header
+            return handle.read(len(RELAY_HEADER)) == RELAY_HEADER.encode("utf-8")
     except FileNotFoundError:
         return True
     except OSError:
@@ -272,7 +267,7 @@ def _names_relay(arg: Any) -> bool:
 def is_ours(hook: Any) -> bool:
     """A command hook running ``-I <relay> <event argument>``, wherever the relay lives.
 
-    Not tied to the config directory, so an install after ``DEV_ORCHESTRA2_HOME``
+    Not tied to the config directory, so an install after ``DEV_ORCHESTRA_HOME``
     moved replaces the old entries instead of adding a second set; nor to the
     command, so one naming a Python since removed is replaced too.
     """
@@ -562,7 +557,7 @@ def refresh(plugin_root: str, environ: Mapping[str, str]) -> None:
     a pull request's branch or a clone in a shared directory must not make
     that code the hook of every later session. Only the checkout moves; the
     config home and file stay those the record holds, so a one-off
-    ``DEV_ORCHESTRA2_CONFIG`` does not repoint the hooks. Nothing is created
+    ``DEV_ORCHESTRA_CONFIG`` does not repoint the hooks. Nothing is created
     where nothing is installed, and no error reaches the command.
     """
     if not environ.get(SESSION_ENV) or environ.get(DELEGATED_ENV):
