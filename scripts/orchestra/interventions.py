@@ -59,6 +59,7 @@ from . import home_state, next_steps, project_file, records, stop_kinds
 from . import jobs as jobs_mod
 from . import workflow as workflow_mod
 from . import workspace as ws
+from .approval import GATE_BASIS
 from .console import err
 
 SCHEMA = 1
@@ -168,7 +169,6 @@ GATE_RECORDS: Dict[str, Optional[str]] = {
     "questions_answer": None,
     "release_defer": None,
 }
-PINNED_BASIS = "attribution; live-run marker"
 UNPINNED_BASIS = "none (not a pinned gate)"
 
 
@@ -775,7 +775,7 @@ def approval_record(
         "session_id": _session(),
         "turn": None,
         "turn_source": "not exposed",
-        "gate_basis": gate_basis or (PINNED_BASIS if record_name is not None else UNPINNED_BASIS),
+        "gate_basis": gate_basis or (GATE_BASIS if record_name is not None else UNPINNED_BASIS),
         "pin": pin,
         "plan_sha256": plan_sha256,
         "decisions_sha256": decisions_sha256,

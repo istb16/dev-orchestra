@@ -54,6 +54,7 @@ RENAMED_KEYS: Tuple[Tuple[str, str], ...] = (("review.max_review_iterations", "r
 #: Keys whose value is worked out into another one's (:func:`_move`).
 MOVED_KEYS = ("optimization.level", "progress.updates", "progress.interval_seconds")
 
+#: What each level stood for in 1.x. Not ``optimization``'s table, which 2.0 may change.
 MAX_FINDINGS_BY_LEVEL = {"aggressive": 4, "balanced": 6, "quality": 10}
 
 #: The longest ``progress.interval_seconds`` 1.x took.
