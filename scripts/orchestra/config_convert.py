@@ -390,7 +390,7 @@ def _pending_project(start: str) -> str:
     path = config_paths.find_project_config(start) if config_paths.repository_root(start) else None
     try:
         return path if path and is_old(config_mod.read_config_file(path)) else ""
-    except (config_mod.ConfigError, OSError, UnicodeDecodeError):
+    except config_mod.ConfigError:
         return ""
 
 
@@ -466,7 +466,7 @@ def _convert_global(source: str) -> None:
             return
         converted = convert(data, "global")
         config_mod.write_config_text(target, _rendered(target, converted, "global"))
-    except (config_mod.ConfigError, OSError, UnicodeDecodeError) as exc:
+    except (config_mod.ConfigError, OSError) as exc:
         why = str(exc).removeprefix(source + ": ")
         raise _Refused("%s. Going on without it" % why) from None
     _say(
@@ -504,7 +504,7 @@ def _convert_project(path: str, root: str) -> None:
         if atomic_file.current_bytes(path) != original:
             raise _Refused("it changed meanwhile: try again")
         config_mod.write_config_text(path, text)
-    except (_Refused, config_mod.ConfigError, OSError, UnicodeDecodeError, atomic_file.Raced) as exc:
+    except (_Refused, config_mod.ConfigError, OSError, atomic_file.Raced) as exc:
         if made and atomic_file.current_bytes(path) == original:
             os.remove(kept)
         raise exc if isinstance(exc, _Refused) else _Refused(str(exc)) from None

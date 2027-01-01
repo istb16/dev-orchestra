@@ -134,8 +134,13 @@ _MISSING = object()
 def read_config_file(path: str) -> Dict[str, Any]:
     # utf-8-sig: Notepad and PowerShell 5's `Out-File -Encoding utf8` start the
     # file with a BOM, which would otherwise become part of the first key.
-    with open(path, "r", encoding="utf-8-sig") as handle:
-        raw = handle.read()
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            raw = handle.read()
+    except UnicodeDecodeError as exc:
+        raise ConfigError("%s: cannot be read: it is not UTF-8 (%s); save it as UTF-8" % (path, exc)) from exc
+    except OSError as exc:
+        raise ConfigError("%s: cannot be read: %s" % (path, exc.strerror or exc)) from exc
     try:
         data = miniyaml.loads(raw)
     except Exception as exc:
