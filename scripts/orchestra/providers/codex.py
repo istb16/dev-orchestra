@@ -618,12 +618,9 @@ class CodexProvider(Provider):
 def parse_usage_text(*streams: str) -> Optional[Usage]:
     """Scan the CLI's own output for its accounting footer. None if there is none.
 
-    Only a total is read, because a total is all this CLI prints. Patterns for
-    an input/output split used to be here too, speculatively, against a format
-    the CLI has never emitted -- and since the text being scanned includes the
-    agent's answer, the only thing they ever matched was a reviewer writing
-    about token accounting. Splitting a number we were told into two we were
-    not is not worth a parser that can be fed by the code under review.
+    Only a total is read, because a total is all this CLI prints. The text
+    scanned includes the agent's answer, so a pattern for an input/output
+    split could match nothing but a reviewer writing about token accounting.
     """
     for text in streams:
         if not text:

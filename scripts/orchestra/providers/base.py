@@ -431,8 +431,8 @@ class RunResult:
         self.exit_code = exit_code
         self.stdout = redact(stdout)
         #: Text a failed run produced that is not its answer, which an adapter
-        #: keeps out of ``stdout``: only ``run --output``'s ``.rejected`` file
-        #: receives it, never the print, the job or a review report.
+        #: keeps out of ``stdout``. Only :meth:`Provider.classify_auth` reads
+        #: it: it is never printed, recorded or taken for a report.
         self.partial_output = redact(partial_output)
         self.stderr = redact(stderr)
         self.command = list(command)
@@ -1367,9 +1367,7 @@ class Provider:
         except Exception as exc:
             # The child ran and was measured; only the reading of its output
             # failed. A failed run is not a free one, so the measurement
-            # travels with the failure instead of dying with the exception --
-            # an adapter raising here used to reach the caller as a run of
-            # unknown length, and the review path recorded it as taking 0s.
+            # travels with the failure instead of dying with the exception.
             # ``ok`` is False whatever the child exited with: what we cannot
             # read, we cannot use.
             stderr = _prefixed(notes, "%s\n%s" % (describe_exception(exc), outcome.stderr))
@@ -1656,8 +1654,8 @@ def _suspended_of(outcome: Any) -> float:
     """``outcome.suspended``, or 0 for an outcome built without one.
 
     An adapter or a test may hand back its own stand-in for
-    ``execution.ExecOutcome``; one written before the field existed measured
-    no sleep, so it is charged its whole duration, as it always was.
+    ``execution.ExecOutcome``; one without the field measured no sleep, so it
+    is charged its whole duration.
 
     Clamped to ``[0, outcome.duration]``, and 0 unless finite: callers charge
     ``duration - suspended``, so a NaN or an overlarge value would otherwise

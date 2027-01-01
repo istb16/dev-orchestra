@@ -33,7 +33,7 @@ output. Every case but the first is a failed run:
 * neither a stream nor a result (plain text, a renamed shape): "".
 
 Partial output leaves stdout for ``RunResult.partial_output`` once the run
-fails, so it reaches only ``run --output``'s ``.rejected`` file. Lines that
+fails, so it is never printed, recorded or taken for a report. Lines that
 are not JSON go to stderr, clipped; JSON lines never do, as model text and
 tool output live there. Denied actions alone are a warning: an implementer
 may finish its task despite one.

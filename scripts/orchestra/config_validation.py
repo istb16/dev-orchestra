@@ -841,8 +841,7 @@ def _validate_role(spec: Dict[str, Any], providers: List[str]) -> List[str]:
 
     # Options first, because the model checks below return early. A role may
     # legitimately omit `model` -- that is how you let a CLI pick its own --
-    # and doing so used to skip option validation entirely, so a typo in a
-    # sandbox policy passed the check and was discovered at run time.
+    # and a typo in its sandbox policy must be found here, not at run time.
     problems.extend(_validate_role_options(spec, provider, providers))
 
     model = spec.get("model")

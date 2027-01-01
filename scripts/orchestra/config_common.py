@@ -44,7 +44,7 @@ PROGRESS_WAIT_MAX = 570
 #: charges measured to be safe.
 MAX_PARALLEL_UNITS = 8
 
-#: The total deadline of one ``run`` of each role, in seconds. The implementer
+#: The total deadline of one run of each role, in seconds. The implementer
 #: gets an hour: measured implementer runs went past half an hour, and one was
 #: killed at 1800. Reviewers are bounded by ``review.timeout_seconds`` instead.
 RUN_TIMEOUT_DEFAULTS = {
@@ -62,7 +62,7 @@ WRITE_RUN_ROLES = ("implementer", "review_fixer")
 #: The keys of ``instructions``: the run roles, then the two review panels.
 INSTRUCTION_ROLES = (*RUN_ROLES, "reviewers", "design_reviewers")
 
-#: The no-output deadline of a ``run`` that may change files, unless
+#: The no-output deadline of a run that may change files, unless
 #: ``review.idle_timeout_seconds`` is larger. Such a run runs the tests or a
 #: build, which can be silent for longer than a reviewer ever is; with no
 #: deadline at all, a wedged implementer would run until its total one (#273).
@@ -424,7 +424,7 @@ def default_config() -> Dict[str, Any]:
                 "role": "test",
             },
         ],
-        # The total deadline of one `run`, per role. Top-level rather than in
+        # The total deadline of one run, per role. Top-level rather than in
         # the role's entry: a preset owns those entries whole, and a deadline is
         # not what a preset chooses.
         "run": {"timeout_seconds": dict(RUN_TIMEOUT_DEFAULTS)},
@@ -433,12 +433,12 @@ def default_config() -> Dict[str, Any]:
             "code": {"max_iterations": 2},
             "parallel": True,
             "re_review_severities": ["critical", "high"],
-            # Reviewers only: `review run` and `run <reviewer-id>`.
+            # Reviewing runs only.
             "timeout_seconds": 1800,
             # A wedged agent stops producing output while a slow one keeps
             # ticking, so this catches a stall in minutes instead of half an
             # hour -- but only for providers that stream progress at all.
-            # Shared with `run`; a run that may change files gets at least
+            # Shared by every role; a run that may change files gets at least
             # WRITE_RUN_IDLE_TIMEOUT_SECONDS (#273).
             "idle_timeout_seconds": 300,
             # Generated and vendored files whose diff body is withheld from
@@ -463,7 +463,7 @@ def default_config() -> Dict[str, Any]:
             # chars is roughly 100k tokens -- half a 200k window spent on the
             # change alone -- and four times the largest prompt this repository
             # has recorded (99,814 chars), so it refuses nothing anyone has
-            # run. Over it, `review run` exits 3 rather than reviewing part of
+            # run. Over it, a review is refused rather than reviewing part of
             # a change and calling the round complete.
             #
             # inline_chars: how much of that body goes into the prompt itself.

@@ -875,7 +875,7 @@ def validate_loaded(loaded: LoadedConfig) -> List[str]:
 
 
 class RunTimeout(NamedTuple):
-    """The total deadline of one ``run`` of a role, and where it was set."""
+    """The total deadline of one run of a role, and where it was set."""
 
     seconds: int
     #: ``project``, ``global`` or ``default``.
@@ -894,7 +894,7 @@ def run_timeout(loaded: LoadedConfig, role: str) -> RunTimeout:
 
 
 def review_timeout(loaded: LoadedConfig) -> RunTimeout:
-    """``review.timeout_seconds``: the deadline of a review round, and of ``run <reviewer>``.
+    """``review.timeout_seconds``: the deadline of a reviewing run.
 
     Read the way ``run_timeout`` reads a role's, so a value ``validate``
     would refuse -- or a ``review`` that is not a mapping -- reads as the
@@ -918,8 +918,8 @@ def idle_timeout(loaded: LoadedConfig, mode: str) -> RunTimeout:
     or a build, and Claude's stream is silent until a command returns, so a
     suite longer than the shared value would be killed as a stall (#273).
 
-    A role's ``options.idle_timeout`` and ``--idle-timeout`` come before this,
-    and are the caller's to apply.
+    A role's ``options.idle_timeout`` comes before this
+    (``Provider.idle_timeout``).
     """
     # lazy: the provider registry; see the note at the top of this module
     from .providers import MODE_IMPLEMENT
@@ -972,8 +972,8 @@ def compose(
     file's preset fitted to ``installed``, then the global file, then the
     project file. A project file's ``preset`` is never expanded (``validate``
     refuses it). The expansion loses every role a file sets any field of, and
-    the whole panel when a file lists ``reviewers``: those resolve exactly as
-    they did before presets existed, on the provider the files put them on.
+    the whole panel when a file lists ``reviewers``: those are on the provider
+    the files put them on.
 
     ``fit`` carries only the notes that still apply, plus one for each role a
     file took out of a fit that would have changed it. ``source`` is
