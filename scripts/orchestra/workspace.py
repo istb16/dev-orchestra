@@ -190,11 +190,14 @@ def fmt_usd(value: float) -> str:
 
 #: What :func:`_hardened_args` puts after a ``diff``, ``show`` or ``log`` subcommand.
 NO_DIFF_DRIVERS = ("--no-ext-diff", "--no-textconv")
-#: The subcommands that can run a repository's external diff or textconv driver, and what stops each.
+#: No setting leaves a submodule out of a listing: ``.gitmodules`` comes with the change it would hide.
+ALL_SUBMODULES = "--ignore-submodules=none"
+#: The subcommands that can run a repository's external diff or textconv driver, and what stops each,
+#: with what keeps a setting out of output that is parsed.
 _DIFFING: Mapping[str, Tuple[str, ...]] = {
-    "diff": NO_DIFF_DRIVERS,
-    "show": NO_DIFF_DRIVERS,
-    "log": NO_DIFF_DRIVERS,
+    "diff": (*NO_DIFF_DRIVERS, ALL_SUBMODULES),
+    "show": (*NO_DIFF_DRIVERS, "--no-show-signature"),
+    "log": (*NO_DIFF_DRIVERS, "--no-show-signature"),
     "blame": ("--no-textconv",),
 }
 #: git's own options before the subcommand that take a separate value.
@@ -226,7 +229,8 @@ def git(
     ``env`` is merged over the caller's environment rather than replacing it,
     so a caller can point ``GIT_INDEX_FILE`` at a scratch index without losing
     the git configuration the user's environment supplies. ``diff``, ``show``,
-    ``log`` and ``blame`` never run an external diff or a textconv driver.
+    ``log`` and ``blame`` never run an external diff or a textconv driver,
+    and a ``diff`` lists every submodule that differs.
     """
     try:
         completed = subprocess.run(

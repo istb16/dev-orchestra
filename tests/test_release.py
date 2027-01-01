@@ -269,6 +269,16 @@ class Sweep(ReleaseCase):
         self.assert_ready()
         self.assertEqual(self.check()[1]["withheld"], ["package-lock.json (package-lock.json)"])
 
+    def test_a_signed_commit_is_listed_whatever_git_shows_of_signatures(self):
+        self.git("config", "log.showSignature", "true")
+        plain = self.git("cat-file", "commit", "HEAD").stdout
+        head, body = plain.split("\n\n", 1)
+        block = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----"
+        self.write("signed", "%s\n%s\n\n%s" % (head, block, body))
+        commit = self.git("hash-object", "-t", "commit", "-w", "signed").stdout.strip()
+        (found,) = release.pull_requests(self.project, self.sha("v1"), commit)
+        self.assertEqual((found["merge_sha"], found["files"]), (commit, ["lib.py"]))
+
     def test_an_inventory_over_the_limit_is_handed_over_inside_the_worktree(self):
         self.panel(("mock", OTHER), review={"context": {"max_chars": 100000, "inline_chars": 20}})
         held: List[bytes] = []

@@ -63,6 +63,16 @@ def sites(found: Dict[str, Any], why: str = "caller") -> List[str]:
     return [entry["site"] for entry in found["entries"] if entry["why"] == why]
 
 
+class UserSettings(ScopeCase):
+    def test_grep_column_loses_no_importer(self):
+        self.git("config", "grep.column", "true")
+        found = self.scope(
+            {"lib.py": "def load():\n    return 1\n", "app.py": "from lib import load\n"},
+            {"lib.py": "def load(name):\n    return 1\n"},
+        )
+        self.assertEqual(sites(found, "importer"), ["app.py:1"])
+
+
 class ExactScope(ScopeCase):
     """1a to 1g."""
 

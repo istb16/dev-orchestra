@@ -285,7 +285,8 @@ class _Repo:
         # ``-I`` skips a file the tree's attributes call binary. Where git cannot leave them
         # aside (before 2.41) the content decides below instead, at a git call for each file hit.
         binaries = "-I" if env else "--text"
-        args = ["-c", "core.quotePath=false", "grep", "--no-color", "-n", binaries, "--null", *options]
+        shape = ["--no-color", "--no-column", "-n", binaries, "--null"]
+        args = ["-c", "core.quotePath=false", "grep", *shape, *options]
         code, out, err = ws.git_bytes(
             [*args, self.after, "--", *positives, *self.pathspec], self.root, env=env
         )
