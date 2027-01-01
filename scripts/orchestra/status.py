@@ -245,9 +245,8 @@ def coverage_of(data: Any) -> Optional[Dict[str, Any]]:
     """The ``coverage`` of a consolidated report.
 
     No report at all is the only real "none": nothing has been reviewed. A
-    report with no ``coverage`` block is a round from before coverage was
-    recorded, and calling it ``round none, change none`` would claim it had
-    been measured and found empty: it is None, and said as such.
+    report without the block is a damaged file, and ``round none, change
+    none`` would claim it had been measured and found empty: it is None.
     """
     if not isinstance(data, dict) or not data:
         return {
@@ -263,7 +262,7 @@ def coverage_of(data: Any) -> Optional[Dict[str, Any]]:
 
 def _coverage_line(label: str, coverage: Optional[Dict[str, Any]]) -> str:
     if coverage is None:
-        return "%s coverage: not recorded -- this report predates it" % label
+        return "%s coverage: unreadable" % label
     return "%s coverage: round %s, change %s" % (
         label,
         _coverage_value(coverage.get("round")),

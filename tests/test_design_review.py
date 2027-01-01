@@ -246,6 +246,7 @@ class TestTheFinalRevision(DesignReviewCase):
 
 #: A round that put the change in front of a reviewer.
 REVIEWED_ROUND = {"stage": "review", "status": "ok", "reviewers": [{"invoked": True}]}
+FIXED = {"stage": "review_fixer", "status": "ok", "answered": True}
 
 
 class TestRanSinceLastRound(unittest.TestCase):
@@ -257,16 +258,15 @@ class TestRanSinceLastRound(unittest.TestCase):
         return round_state._ran_since_last_round(list(events), "review", "review_fixer", ("test", "re-test"))
 
     def test_a_run_after_the_round_counts(self):
-        self.assertEqual(self.ran(self.ROUND, {"stage": "review_fixer", "status": "ok"}), (True, False))
+        self.assertEqual(self.ran(self.ROUND, FIXED), (True, False))
 
     def test_a_run_before_the_round_does_not(self):
-        self.assertEqual(self.ran({"stage": "review_fixer", "status": "ok"}, self.ROUND), (False, False))
+        self.assertEqual(self.ran(FIXED, self.ROUND), (False, False))
 
     def test_a_round_that_reviewed_nothing_is_not_the_round(self):
         refused = {"stage": "review", "status": "refused", "reviewers": []}
         abandoned = {"stage": "review", "status": "abandoned"}
-        fixed = {"stage": "review_fixer", "status": "ok"}
-        self.assertEqual(self.ran(self.ROUND, fixed, refused, abandoned), (True, False))
+        self.assertEqual(self.ran(self.ROUND, FIXED, refused, abandoned), (True, False))
 
     def test_an_ok_that_answered_nothing_does_not_count(self):
         silent = {"stage": "review_fixer", "status": "ok", "answered": False}
@@ -276,13 +276,11 @@ class TestRanSinceLastRound(unittest.TestCase):
 
     def test_a_test_before_the_run_is_not_its_re_test(self):
         test = {"stage": "test", "status": "ok"}
-        fixed = {"stage": "review_fixer", "status": "ok", "answered": True}
-        self.assertEqual(self.ran(self.ROUND, test, fixed), (True, False))
-        self.assertEqual(self.ran(self.ROUND, fixed, test), (True, True))
+        self.assertEqual(self.ran(self.ROUND, test, FIXED), (True, False))
+        self.assertEqual(self.ran(self.ROUND, FIXED, test), (True, True))
 
     def test_a_re_test_stage_is_accepted_too(self):
-        fixed = {"stage": "review_fixer", "status": "ok"}
-        self.assertEqual(self.ran(self.ROUND, fixed, {"stage": "re-test", "status": "failed"}), (True, True))
+        self.assertEqual(self.ran(self.ROUND, FIXED, {"stage": "re-test", "status": "failed"}), (True, True))
 
 
 if __name__ == "__main__":

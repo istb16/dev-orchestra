@@ -117,17 +117,17 @@ def _cursor(text: str) -> Tuple[Optional[str], int]:
     job_id, sep, count = text.rpartition("=")
     if sep and not job_id:
         raise argparse.ArgumentTypeError("%r names no job before its =" % text)
-    return (job_id if sep else None, _bounded(0, activity.SINCE_MAX)(count))
+    return (job_id if sep else None, _up_to(activity.SINCE_MAX)(count))
 
 
-def _bounded(low: int, high: int) -> Any:
+def _up_to(high: int) -> Any:
     def parse(text: str) -> int:
         try:
             value = int(text)
         except ValueError:
             raise argparse.ArgumentTypeError("%r is not a whole number" % text) from None
-        if not low <= value <= high:
-            raise argparse.ArgumentTypeError("%d is not between %d and %d" % (value, low, high))
+        if not 0 <= value <= high:
+            raise argparse.ArgumentTypeError("%d is not between 0 and %d" % (value, high))
         return value
 
     return parse
@@ -388,15 +388,15 @@ def _add_jobs(commands: Any) -> None:
     j_show = _sub(j_sub, "show", "one job")
     j_show.add_argument("job_id")
     j_show.add_argument("--output", action="store_true", help="also print its output")
-    j_show.add_argument("--since", type=_bounded(0, activity.SINCE_MAX), default=0)
-    j_show.add_argument("--activity", type=_bounded(0, activity.LATEST_MAX), default=10)
+    j_show.add_argument("--since", type=_up_to(activity.SINCE_MAX), default=0)
+    j_show.add_argument("--activity", type=_up_to(activity.LATEST_MAX), default=10)
     j_wait = _sub(j_sub, "wait", "wait for jobs, with a deadline of your own")
     j_wait.add_argument("job_ids", nargs="+", metavar="job_id")
     j_wait.add_argument("--any", action="store_true")
     j_wait.add_argument("--timeout", type=_seconds(allow_zero=True), default=None)
     j_wait.add_argument("--poll", type=_seconds(allow_zero=False), default=1.0)
     j_wait.add_argument("--since", type=_cursor, action="append", default=[], metavar="[ID=]N")
-    j_wait.add_argument("--activity", type=_bounded(0, activity.LATEST_MAX), default=10)
+    j_wait.add_argument("--activity", type=_up_to(activity.LATEST_MAX), default=10)
     j_cancel = _sub(j_sub, "cancel", "stop a running job")
     j_cancel.add_argument("job_id")
 
@@ -452,7 +452,7 @@ def _add_drive(commands: Any) -> None:
     dr_sub = drive.add_subparsers(dest="drive_command", metavar="ACTION")
     dr_status = _sub(dr_sub, "status", "the driver's state, its step and job, and its last stop")
     dr_status.add_argument(
-        "--log", type=_bounded(0, 1000), default=0, metavar="N", help="also the log's last N lines"
+        "--log", type=_up_to(1000), default=0, metavar="N", help="also the log's last N lines"
     )
 
 

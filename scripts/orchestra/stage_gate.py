@@ -99,7 +99,6 @@ from .config_trust import (
 from .console import plain
 from .review_common import OUTSIDE_RANGE, TRIAGE_STATUSES, accepted_findings
 from .review_consolidation import next_iteration, review_lineage, unresolved_blocking
-from .review_loop import LoopDecision
 from .review_snapshot import ReviewError, design_digest, snapshot_stamp
 
 #: Exit codes a refusal carries.
@@ -1340,7 +1339,7 @@ def round_done(workspace: ws.Workspace, loaded: LoadedConfig, cast: Mapping[str,
         return ""
     events = _events(state)
     last = next((event for event in reversed(events) if event.get("stage") == "review"), {})
-    if last.get("seats") not in (None, review_seats(cast)) or round_state.fixed_since_last_round(events):
+    if last.get("seats") != review_seats(cast) or round_state.fixed_since_last_round(events):
         return ""
     if whole_change_owed(workspace, loaded):
         return ""
@@ -1603,24 +1602,17 @@ def _triage_confirm(
     return _fixable_refusal(state, code_report(workspace))
 
 
-def code_loop(workspace: ws.Workspace, loaded: LoadedConfig, data: Dict[str, Any]) -> LoopDecision:
-    """``round_state.code_loop_decision`` on the report ``data`` and the snapshot on disk."""
-    iteration = int(data.get("iteration", 0) or 0)
-    return round_state.code_loop_decision(
-        loaded, workspace.read_snapshot_meta(), data, iteration, loaded.code_max_iterations()
-    )
-
-
 def code_final_pass(
     workspace: ws.Workspace, loaded: LoadedConfig, state: Dict[str, Any], data: Dict[str, Any]
 ) -> Dict[str, Any]:
     """``round_state.code_final_pass_from`` over this workflow's records.
 
-    The loop is decided on the report and the snapshot on disk; the fixer's
-    attempts left come from the ledger, read only.
+    The loop is decided on the report; the fixer's attempts left come from
+    the ledger, read only.
     """
     book = ledger_mod.book_of(workspace, loaded)
-    loop = code_loop(workspace, loaded, data)
+    iteration = int(data.get("iteration", 0) or 0)
+    loop = round_state.code_loop_decision(loaded, data, iteration, loaded.code_max_iterations())
     return round_state.code_final_pass_from(
         _events(state),
         loop.wanted,

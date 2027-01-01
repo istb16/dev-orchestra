@@ -777,7 +777,7 @@ class TestDesignApprove(GateCase):
         self.assertIsNone(self.approve_check())
         design = self.design_view()
         final = stage_gate.design_final_pass(self.workspace, self.loaded, self.workspace.read_state(), design)
-        self.assertEqual(final, {"state": "done", "pending": False, "plan_changed": True})
+        self.assertEqual(final, {"state": "done", "pending": False})
         # And with no finding at all.
         self.design_round(iteration=2)
         self.assertIsNone(self.approve_check())
@@ -812,7 +812,7 @@ class TestDesignApprove(GateCase):
         """Approved, built on, and no findings view at all."""
         self.design_round(iteration=2)
         self.plan(REVISED_PLAN)
-        self.assertEqual(self.final_pass(), {"state": "done", "pending": False, "plan_changed": True})
+        self.assertEqual(self.final_pass(), {"state": "done", "pending": False})
         # Already approved: no final pass to offer it again.
         self.approve()
         self.assertIsNone(self.final_pass()["state"])
@@ -830,7 +830,7 @@ class TestDesignApprove(GateCase):
         self.workspace.write_state(state)
         # No frozen plan to compare with: done, and whether the plan changed is not known.
         os.remove(self.workspace.design_review().snapshot_path)
-        self.assertEqual(self.final_pass(), {"state": "done", "pending": False, "plan_changed": None})
+        self.assertEqual(self.final_pass(), {"state": "done", "pending": False})
 
     def test_an_approved_capped_revision_may_be_approved_again_to_repair_its_pin(self):
         """With or without blocking findings in the capped round, the approval it has is no refusal."""
@@ -850,7 +850,7 @@ class TestDesignApprove(GateCase):
                 self.assertNotEqual(self.final_pass()["state"], "done")
                 self.assertEqual(
                     stage_gate.design_final_pass(self.workspace, self.loaded, state, design, rewriting=True),
-                    {"state": "done", "pending": False, "plan_changed": True},
+                    {"state": "done", "pending": False},
                 )
                 # A record whose pin is right: approving it again is allowed too.
                 home_state.record_gate(

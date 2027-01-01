@@ -316,9 +316,7 @@ def current(
         reviewed_since = approved.get("design_round") != round_id
         if digest:
             matches = approved.get("sha256") == digest
-        # Only an entry that recorded the answers can find them changed: one
-        # from before the design questions has no key and never goes stale by it.
-        if asking and "decisions_sha256" in approved:
+        if asking:
             decisions_changed = approved.get("decisions_sha256") != questions_mod.decisions_digest(state)
 
     stale_reason = None

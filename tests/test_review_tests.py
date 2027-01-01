@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
-from typing import Any, ClassVar, Dict, List
 from unittest import mock
 
 from orchestra import review_tests
@@ -105,68 +104,25 @@ class TestTreeDiffPaths(unittest.TestCase):
         self.assertEqual(orchestrator, [".ai/state.json", ".dev-orchestra.yaml"])
 
 
-TAKEN = "2026-01-01T00:00:04Z"
+class TestTestedStatus(unittest.TestCase):
+    """Only the newest result that says its tree is looked at."""
 
-
-class TestLastOn(unittest.TestCase):
-    def test_only_results_since_the_snapshot_and_the_newest_before_are_diffed(self):
-        events = [
-            {"stage": "test", "status": "ok", "tree": "old1", "at": "2026-01-01T00:00:01Z"},
-            {"stage": "test", "status": "ok", "tree": "old2", "at": "2026-01-01T00:00:02Z"},
-            {"stage": "test", "status": "ok", "tree": "new1", "at": "2026-01-01T00:00:05Z"},
-        ]
-        with mock.patch.object(review_tests, "same_tree", return_value=False) as same:
-            found = review_tests._last_on(None, events, "reviewed", TAKEN)  # type: ignore[arg-type]
-        self.assertIsNone(found)
-        self.assertEqual([call.args[2] for call in same.call_args_list], ["new1", "old2"])
-
-    def test_an_exact_match_asks_no_git(self):
-        events = [{"stage": "test", "status": "failed", "tree": "reviewed", "at": "2026-01-01T00:00:01Z"}]
-        with mock.patch.object(review_tests, "same_tree") as same:
-            found = review_tests._last_on(None, events, "reviewed", TAKEN)  # type: ignore[arg-type]
-        self.assertIs(found, events[0])
-        same.assert_not_called()
-
-    def test_an_older_exact_pass_does_not_outrank_a_newer_failure_on_the_same_tree(self):
-        events = [
-            {"stage": "test", "status": "ok", "tree": "reviewed", "at": "2026-01-01T00:00:01Z"},
-            {"stage": "test", "status": "failed", "tree": "artifacts", "at": "2026-01-01T00:00:02Z"},
-        ]
+    def status(self, *results, same=False):
+        events = [{"stage": "test", "status": status, "tree": tree} for status, tree in results]
         workspace = mock.Mock()
         workspace.read_state.return_value = {"events": events}
-        with mock.patch.object(review_tests, "same_tree", return_value=True):
-            self.assertEqual(review_tests.tested_status(workspace, "reviewed", TAKEN), "failed")
+        with mock.patch.object(review_tests, "same_tree", return_value=same) as asked:
+            return review_tests.tested_status(workspace, "reviewed"), asked.call_count
 
-    def test_an_exact_match_older_than_the_window_is_not_returned(self):
-        events = [
-            {"stage": "test", "status": "ok", "tree": "reviewed", "at": "2026-01-01T00:00:01Z"},
-            {"stage": "test", "status": "ok", "tree": "other", "at": "2026-01-01T00:00:02Z"},
-        ]
-        with mock.patch.object(review_tests, "same_tree", return_value=False):
-            found = review_tests._last_on(None, events, "reviewed", TAKEN)  # type: ignore[arg-type]
-        self.assertIsNone(found)
+    def test_an_exact_match_asks_no_git(self):
+        self.assertEqual(self.status(("ok", "other"), ("failed", "reviewed")), ("failed", 0))
 
+    def test_an_older_match_does_not_stand_in_for_the_newest_result(self):
+        self.assertEqual(self.status(("ok", "reviewed"), ("ok", "other")), ("", 1))
+        self.assertEqual(self.status(("ok", "reviewed"), ("failed", "artifacts"), same=True), ("failed", 1))
 
-class TestTestedStatus(unittest.TestCase):
-    EVENTS: ClassVar[List[Dict[str, Any]]] = [
-        {"stage": "test", "status": "failed", "tree": "reviewed", "at": "2026-01-01T00:00:01Z"},
-        {"stage": "test", "status": "ok", "tree": "other", "at": "2026-01-01T00:00:05Z"},
-    ]
-
-    def status(self, since):
-        workspace = mock.Mock()
-        workspace.read_state.return_value = {"events": self.EVENTS}
-        with mock.patch.object(review_tests, "same_tree", return_value=False):
-            return review_tests.tested_status(workspace, "reviewed", since)
-
-    def test_since_widens_the_window_to_every_result_after_it(self):
-        self.assertEqual(self.status("2026-01-01T00:00:00Z"), "failed")
-
-    def test_without_since_only_the_newest_result_is_looked_at(self):
-        self.assertEqual(self.status(""), "")
-
-    def test_a_result_before_the_newest_one_before_since_is_not_looked_at(self):
-        self.assertEqual(self.status("2026-01-01T00:00:09Z"), "")
+    def test_a_result_without_its_tree_is_passed_over(self):
+        self.assertEqual(self.status(("ok", "reviewed"), ("failed", "")), ("ok", 0))
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ def review(invoked: bool = True):
 
 
 def architect(status: str = "ok", **extra):
-    return dict({"stage": "architect", "status": status}, **extra)
+    return dict({"stage": "architect", "status": status, "answered": True}, **extra)
 
 
 class TestReviewedSomething(unittest.TestCase):
@@ -43,6 +43,7 @@ class TestRanSinceLastRound(unittest.TestCase):
     def test_a_failed_or_silent_run_does_not_count(self):
         self.assertEqual(self.ran([review(), architect("failed")]), (False, False))
         self.assertEqual(self.ran([review(), architect(answered=False)]), (False, False))
+        self.assertEqual(self.ran([review(), {"stage": "architect", "status": "ok"}]), (False, False))
 
     def test_counts_and_then_stages(self):
         events = [review(), architect(wrote_plan=False)]
@@ -86,11 +87,6 @@ class TestDesignFinalPass(unittest.TestCase):
                 self.assertEqual(found["state"], expected)
                 self.assertEqual(found["pending"], expected == "pending")
 
-    def test_plan_changed_says_how_the_pass_was_done(self):
-        self.assertIs(self.state(of_current_plan=False)["plan_changed"], True)
-        self.assertIs(self.state(ran_since=True)["plan_changed"], False)
-        self.assertIsNone(self.state(of_current_plan=None)["plan_changed"])
-
     def test_approved_as_recorded(self):
         self.assertTrue(
             round_state.approved_as_recorded({"matches_current_plan": True, "reviewed_since_approval": False})
@@ -131,7 +127,7 @@ def code_review(invoked: bool = True):
 
 
 def run(stage: str, status: str = "ok"):
-    return {"stage": stage, "status": status}
+    return {"stage": stage, "status": status, "answered": True}
 
 
 class TestCodeFinalPass(unittest.TestCase):
@@ -202,18 +198,9 @@ class TestCodeLoop(IsolatedCase):
     def test_the_loop_decision_is_review_loops_on_the_configured_settings(self):
         loaded = self.loaded()
         data = {"findings": [{"id": "F1", "severity": "high", "triage": "accepted"}]}
-        for meta in ({}, {"scope": "full"}, "not a dict"):
-            with self.subTest(meta=meta):
-                expected = review_loop.decide(
-                    loaded.whole_change_recheck(),
-                    data,
-                    meta if isinstance(meta, dict) else {},
-                    loaded.blocking_severities(),
-                    1,
-                    3,
-                )
-                self.assertEqual(round_state.code_loop_decision(loaded, meta, data, 1, 3), expected)
-        clean = round_state.code_loop_decision(loaded, {}, {"findings": []}, 1, 3)
+        expected = review_loop.decide(loaded.whole_change_recheck(), data, loaded.blocking_severities(), 1, 3)
+        self.assertEqual(round_state.code_loop_decision(loaded, data, 1, 3), expected)
+        clean = round_state.code_loop_decision(loaded, {"findings": []}, 1, 3)
         self.assertEqual(list(clean.wanted), [])
 
     def test_recheck_next_needs_a_report_of_the_same_lineage(self):
