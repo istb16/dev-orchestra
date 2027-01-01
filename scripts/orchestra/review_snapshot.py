@@ -401,7 +401,7 @@ def _sides(
         # Without it no test result can be matched to the round, and a round
         # that cannot be held back must not be taken. Nor may the diff an
         # earlier snapshot left stay on disk, where it could be reviewed in
-        # this round's place (#443). The metadata stays, and with it the tree a
+        # this round's place. The metadata stays, and with it the tree a
         # later round narrows from.
         reason = written.error or "no reason given"
         _remove_stale_diff(workspace, reason)
@@ -470,9 +470,8 @@ def _change(
     known = here | (before or set())
     # A nested repository or worktree nothing ignores is in the tree as a
     # gitlink: it is no part of the change, not even a path the risk check
-    # reads (#414). A submodule deleted since ``between.seen`` is kept. So is a
+    # reads. A submodule deleted since ``between.seen`` is kept. So is a
     # gitlink with a change below it: its exclusion would hide those files too
-    # (#454).
     nested = _gitlinks(root, revisions) - known if before is not None else set()
     nested = {link for link in nested if not _changed_below(link, tracked)}
     tracked = [

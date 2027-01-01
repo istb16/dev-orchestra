@@ -55,18 +55,15 @@ def _same_locus(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
     """Same file, and line numbers within 10 of each other -- or neither has one.
 
     A finding without a line number is about the file as a whole, which is
-    not the same as being at every line in it: it used to match any finding
-    in its file, and so absorbed a finding 300 lines away. Two without one
-    are at the same place -- a design finding names a plan section as its
-    file and has no line -- but one with a line and one without are not, and
-    such a pair is left to ``duplicate_candidates`` to suggest.
+    not the same as being at every line in it: taken for that, it would absorb
+    a finding 300 lines away. Two without one are at the same place -- a
+    design finding names a plan section as its file and has no line -- but one
+    with a line and one without are not, and such a pair is left to
+    ``duplicate_candidates`` to suggest.
     """
-    if left.get("file") != right.get("file"):
-        return False
-    lnum, rnum = _line_number(left.get("line", "")), _line_number(right.get("line", ""))
-    if lnum is None or rnum is None:
-        return lnum is None and rnum is None
-    return abs(lnum - rnum) <= 10
+    if _line_number(left.get("line", "")) is None and _line_number(right.get("line", "")) is None:
+        return left.get("file") == right.get("file")
+    return _near(left, right)
 
 
 def _reporters(finding: Dict[str, Any]) -> set:
@@ -74,7 +71,11 @@ def _reporters(finding: Dict[str, Any]) -> set:
     return set(finding.get("reported_by") or [finding.get("reviewer", "unknown")])
 
 
-def are_duplicates(left: Dict[str, Any], right: Dict[str, Any], threshold: float = 0.72) -> bool:
+#: How alike two findings' wording at one place has to be for them to be one.
+_SAME_WORDING = 0.72
+
+
+def are_duplicates(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
     """Two findings are the same issue when they sit at the same place and say the same thing.
 
     Never two from one reviewer, for the reason ``duplicate_candidates`` never
@@ -91,7 +92,7 @@ def are_duplicates(left: Dict[str, Any], right: Dict[str, Any], threshold: float
         return False
     if left.get("category") == right.get("category") and left_text == right_text:
         return True
-    return difflib.SequenceMatcher(None, left_text, right_text).ratio() >= threshold
+    return difflib.SequenceMatcher(None, left_text, right_text).ratio() >= _SAME_WORDING
 
 
 _BACKTICK_RE = re.compile(r"`([^`]{2,120})`")
@@ -202,12 +203,12 @@ def apply_tests_rule(findings: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]
     return ruled
 
 
-def consolidate_findings(findings: Sequence[Dict[str, Any]], threshold: float = 0.72) -> List[Dict[str, Any]]:
+def consolidate_findings(findings: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Merge duplicate findings across reviewers, keeping the strongest wording."""
     merged: List[Dict[str, Any]] = []
     for finding in sorted(findings, key=lambda f: SEVERITY_RANK.get(f.get("severity", "medium"), 2)):
         for existing in merged:
-            if are_duplicates(existing, finding, threshold):
+            if are_duplicates(existing, finding):
                 _absorb(existing, finding)
                 break
         else:
@@ -286,7 +287,7 @@ def read_reports(
     findings: List[Dict[str, Any]] = []
     stale: List[str] = []
     for reviewer_id in reviewer_ids:
-        # No isfile pre-check: it can miss a report mid-rename (#358), and an
+        # No isfile pre-check: it can miss a report mid-rename, and an
         # absent report reads as "", which yields no findings anyway.
         text = ws.read_text(workspace.reviewer_report_path(reviewer_id))
         if expected_snapshot:
@@ -457,60 +458,12 @@ def consolidation_from(
         consolidated, pre_existing = _split_pre_existing(merged, previous, blocking)
     for index, entry in enumerate(consolidated, 1):
         entry["id"] = "F%d" % index
-    for entry in consolidated:
         entry["key"] = finding_key(entry)
-        old = _prior_triage(entry, previous)
-        if old:
-            entry["triage"] = old.get("triage", entry["triage"])
-            entry["triage_note"] = old.get("triage_note", "")
-            for key in TRIAGE_EXTRA:
-                if key in old:
-                    entry[key] = old[key]
-            # Carried with the decision it marks, and only where there is one:
-            # its absence is what tells a rebuilt default from a decision.
-            if old.get("triage_set_at"):
-                entry["triage_set_at"] = old.get("triage_set_at")
-    candidates = duplicate_candidates(consolidated)
-    by_id = {entry["id"]: entry for entry in consolidated}
-    for pair in candidates:
-        for finding_id in pair["ids"]:
-            other = [other_id for other_id in pair["ids"] if other_id != finding_id]
-            by_id[finding_id].setdefault("possible_duplicates", []).extend(other)
+    _carry_triage(consolidated, previous)
+    candidates = _link_duplicates(consolidated)
     current = _current_runs(runs, meta)
     counts = _counts(consolidated, runs, current)
     counts["duplicate_candidates"] = len(candidates)
-    snapshot = {
-        "sha256": meta.get("sha256"),
-        "files": meta.get("files", []),
-        # Read off this snapshot's reviewer entries rather than off the
-        # snapshot's own metadata: what the limit measured is a fact about
-        # the run. See ``BuiltPrompt``.
-        "budget_chars": _budget_chars(current),
-    }
-    # Only from a snapshot that recorded them: a report without a scope is
-    # what tells ``review_loop.round_scope`` to look at the snapshot instead.
-    for key in ("scope", "recheck"):
-        if key in meta:
-            snapshot[key] = meta[key]
-    # What ``review_tests`` judges the round by, kept with its findings: the
-    # snapshot on disk moves on when the next round is taken, and a verdict
-    # read off it would be about that round instead.
-    if "tested_tree" in meta:
-        snapshot["tested_tree"] = meta["tested_tree"]
-        snapshot["taken_at"] = meta.get("generated_at")
-    # The round these findings belong to: the last one that got as far as a
-    # report, which is what a design approval is given over and what the
-    # archived copy of this report is filed under.
-    round_id = completed_round or (last.get("snapshot") or {}).get("round_id")
-    if round_id:
-        snapshot["round_id"] = round_id
-    # Kept across a re-consolidation of that same round, and only of it: the
-    # snapshot moves on the moment the next round starts.
-    ended = unreviewed_round
-    if ended is None and completed_round is None:
-        ended = (last.get("snapshot") or {}).get("unreviewed_round")
-    if ended and ended == meta.get("round_id"):
-        snapshot["unreviewed_round"] = ended
     data = {
         "generated_at": ws.utcnow(),
         "iteration": iteration,
@@ -518,7 +471,7 @@ def consolidation_from(
         #: tell a re-review from an unrelated change that happens to share a
         #: project directory.
         "lineage": lineage,
-        "snapshot": snapshot,
+        "snapshot": _snapshot_section(meta, last, current, completed_round, unreviewed_round),
         "coverage": _coverage(runs, meta, iteration, lineage, last),
     }
     surrounding = _surrounding(current)
@@ -534,6 +487,80 @@ def consolidation_from(
         }
     )
     return data
+
+
+def _carry_triage(entries: Sequence[Dict[str, Any]], previous: Dict[str, Dict[str, Any]]) -> None:
+    """Give each of ``entries`` the decision the last report holds on it (``_prior_triage``)."""
+    for entry in entries:
+        old = _prior_triage(entry, previous)
+        if not old:
+            continue
+        entry["triage"] = old.get("triage", entry["triage"])
+        entry["triage_note"] = old.get("triage_note", "")
+        for key in TRIAGE_EXTRA:
+            if key in old:
+                entry[key] = old[key]
+        # Carried with the decision it marks, and only where there is one:
+        # its absence is what tells a rebuilt default from a decision.
+        if old.get("triage_set_at"):
+            entry["triage_set_at"] = old.get("triage_set_at")
+
+
+def _link_duplicates(entries: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The ``duplicate_candidates`` of ``entries``, each finding naming the others of its pairs."""
+    candidates = duplicate_candidates(entries)
+    by_id = {entry["id"]: entry for entry in entries}
+    for pair in candidates:
+        left, right = pair["ids"]
+        for finding_id, other in ((left, right), (right, left)):
+            by_id[finding_id].setdefault("possible_duplicates", []).append(other)
+    return candidates
+
+
+def _snapshot_section(
+    meta: Dict[str, Any],
+    last: Dict[str, Any],
+    current: Sequence[Dict[str, Any]],
+    completed_round: Optional[str],
+    unreviewed_round: Optional[str],
+) -> Dict[str, Any]:
+    """What the report says of its snapshot, and the round its findings belong to.
+
+    ``completed_round`` and ``unreviewed_round`` are ``consolidation_from``'s.
+    """
+    snapshot = {
+        "sha256": meta.get("sha256"),
+        "files": meta.get("files", []),
+        # Read off this snapshot's reviewer entries rather than off the
+        # snapshot's own metadata: what the limit measured is a fact about
+        # the run. See ``BuiltPrompt``.
+        "budget_chars": _budget_chars(current),
+    }
+    # A plan's snapshot records neither.
+    for key in ("scope", "recheck"):
+        if key in meta:
+            snapshot[key] = meta[key]
+    # What ``review_tests`` judges the round by, kept with its findings: the
+    # snapshot on disk moves on when the next round is taken, and a verdict
+    # read off it would be about that round instead.
+    if "tested_tree" in meta:
+        snapshot["tested_tree"] = meta["tested_tree"]
+        snapshot["taken_at"] = meta.get("generated_at")
+    previous = last.get("snapshot") or {}
+    # The round these findings belong to: the last one that got as far as a
+    # report, which is what a design approval is given over and what the
+    # archived copy of this report is filed under.
+    round_id = completed_round or previous.get("round_id")
+    if round_id:
+        snapshot["round_id"] = round_id
+    # Kept across a re-consolidation of that same round, and only of it: the
+    # snapshot moves on the moment the next round starts.
+    ended = unreviewed_round
+    if ended is None and completed_round is None:
+        ended = previous.get("unreviewed_round")
+    if ended and ended == meta.get("round_id"):
+        snapshot["unreviewed_round"] = ended
+    return snapshot
 
 
 def _split_pre_existing(
@@ -690,8 +717,8 @@ def _surrounding(current: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     were shown something else. A ``null`` under ``by_reviewer`` is an entry
     that built its prompt with the setting off -- an entry that fell over
     before building one has no stamp, is not current, and so is not here at
-    all. None when no entry carries one: a round with the setting off, a design
-    round, a report from before it.
+    all. None when no entry carries one: a round with the setting off, or a
+    design round.
     """
     records = {str(run.get("id")): run.get("surrounding") for run in current}
     if not any(isinstance(record, dict) for record in records.values()):
@@ -712,7 +739,7 @@ def _coverage(
 ) -> Dict[str, Any]:
     """What was actually put in front of a reviewer -- this round, and overall.
 
-        ``coverage.round`` -- whether **this round's change body**
+    ``coverage.round`` -- whether **this round's change body**
     (``review-target.diff``, or ``review-target.md`` for a design round; on an
     incremental round that diff is the fix alone) was inlined whole into every
     reviewer's prompt this round.
@@ -723,7 +750,7 @@ def _coverage(
     * ``withheld``: every file of the round was withheld (``review.exclude``,
       or not read): the reviewers were given names and line counts only.
     * ``none``: no reviewer ran against this snapshot (none configured, none
-      run since it was taken, or every entry predates this version).
+      run since it was taken).
 
     ``coverage.change`` -- **the whole change under review**.
 
@@ -763,8 +790,7 @@ def _coverage(
     """
     current = _current_runs(runs, meta)
     # Entries with no delivery are left out rather than guessed at: a run that
-    # fell over before its prompt was built, and every round recorded before
-    # this version, genuinely have no answer to give.
+    # fell over before its prompt was built has no answer to give.
     deliveries = [str(run.get("delivery") or "") for run in current if run.get("delivery")]
     if "file" in deliveries:
         this_round = "unverified"
@@ -808,10 +834,8 @@ def _coverage(
         "change": change,
         "unverified_since": unverified_since,
         "change_chars": change_chars,
-        # The limit the size beside it was measured against. ``null`` where
-        # ``change_chars`` is, and for a round recorded before the limit was
-        # configurable -- the answer was 120,000 then, but nothing wrote it
-        # down and this will not invent it.
+        # The limit the size beside it was measured against, ``null`` where
+        # ``change_chars`` is.
         "inline_chars": inline_chars,
     }
 
@@ -997,7 +1021,7 @@ def round_key(data: Dict[str, Any]) -> Tuple[str, str]:
 
     Taken from the report's content, never its file name, so the archive and
     the live report of one round compare equal. ``("", "")`` for a report
-    written before anything was frozen.
+    that names no snapshot.
     """
     snapshot = data.get("snapshot")
     # A mangled entry is no round, rather than a crash in every reader of the archive.
@@ -1045,9 +1069,8 @@ def save_consolidation(workspace: ws.Workspace, data: Dict[str, Any]) -> str:
     a re-consolidation, a triage. Only the json is archived: the markdown is
     a rendering of it.
 
-    A report with no snapshot sha gets no copy and ``""`` back. It was written
-    before anything was frozen, so there is no round it could belong to, and
-    no reviewer event will ever ask for it. Nor does one built for another
+    A report with no snapshot sha gets no copy and ``""`` back: there is no
+    round it could belong to. Nor does one built for another
     round than its own -- see ``_built_for_another_round``.
     """
     ws.write_json(workspace.consolidated_json_path, data)
@@ -1084,11 +1107,9 @@ def recorded_rounds(workspace: ws.Workspace) -> List[Dict[str, Any]]:
 
     The archived copies and the live report, which wins where both name one
     round: it is the same record, and the live one is what ``status``
-    shows. A workflow from before the archive existed has only the live
-    report, and is read as one round. A live report built for another round
-    than its own is no round's, and is left out rather than standing in for
-    the round whose id it carries. Each entry is a copy of the report with
-    ``live`` added.
+    shows. A live report built for another round than its own is no round's,
+    and is left out rather than standing in for the round whose id it
+    carries. Each entry is a copy of the report with ``live`` added.
     """
     rounds: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for path in ws.list_files(workspace.rounds_dir, ".json"):

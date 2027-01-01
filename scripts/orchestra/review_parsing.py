@@ -16,7 +16,7 @@ _FIELD_RE = re.compile(
 )
 #: A finding header. Models reach for every emphasis style there is, so accept
 #: ``## Finding``, ``**Finding 2**``, ``Finding 3:`` and bare ``Finding``. Being
-#: strict here used to mean a report full of findings parsed as zero, which is
+#: strict here would read a report full of findings as zero, which is
 #: indistinguishable from a clean review -- the worst way for this to fail.
 _HEADER_RE = re.compile(r"^\s{0,3}(?:#{1,6}\s*)?\*{0,2}finding\b[^:]{0,40}?\*{0,2}\s*:?\s*$", re.IGNORECASE)
 _SEVERITY_LINE_RE = re.compile(r"^\s*(?:[-*+]\s*)?\*{0,2}severity\*{0,2}\s*:", re.IGNORECASE)
