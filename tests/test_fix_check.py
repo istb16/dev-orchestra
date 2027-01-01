@@ -897,6 +897,11 @@ class Parse(unittest.TestCase):
                 found = fix_check.parse("- F1: fixed -- a\n\n## New problems\n%s\n" % none, ["F1"])
                 self.assertEqual((found.problem, found.new_findings), ("", []))
 
+    def test_a_problem_beside_no_findings_is_read(self):
+        for text in (FINDING + "\nNO_FINDINGS\n", "NO_FINDINGS\n\n" + FINDING):
+            found = fix_check.parse("- F1: fixed -- a\n\n## New problems\n" + text, ["F1"])
+            self.assertEqual((found.problem, [f["severity"] for f in found.new_findings]), ("", ["high"]))
+
     def test_what_cannot_be_read(self):
         prose = "The change looks mostly right, although the retry loop reads oddly now.\n"
         both = "- F1: fixed -- a\n- F2: fixed -- b\n"
@@ -911,6 +916,8 @@ class Parse(unittest.TestCase):
             ("no heading", both),
             ("no heading, and a high finding", both + "\n" + FINDING),
             ("a high finding above the heading", both + "\n" + FINDING + clean),
+            ("... beside NO_FINDINGS", both + "\nNO_FINDINGS\n" + FINDING + clean),
+            ("a problem with no text", both + "\n## New problems\n- Severity: high\nNO_FINDINGS\n"),
             ("a heading that runs on", both + "\n## New problems" + " " * 5000 + "x\nNO_FINDINGS\n"),
             ("another heading, and a high finding", both + "\n## Issues introduced\n" + FINDING),
             ("nothing under the heading", both + "\n## New problems\n"),

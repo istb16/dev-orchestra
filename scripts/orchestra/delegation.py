@@ -388,7 +388,7 @@ def changed_since_head(workspace: ws.Workspace, base: str = "HEAD") -> Optional[
         code, raw, _ = ws.git_bytes(args, root)
         if code != 0:
             return None
-        found += [os.fsdecode(name) for name in raw.split(b"\0") if name]
+        found += [ws.decode_name(name) for name in raw.split(b"\0") if name]
     container = ws.inside_root(workspace.container, root)
     own = container.rstrip("/") + "/" if container else ""
     kept = [path for path in dict.fromkeys(found) if not (own and path.startswith(own))]

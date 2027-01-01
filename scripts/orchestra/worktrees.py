@@ -508,11 +508,14 @@ def _scrub(root: str, path: str, head: str) -> List[str]:
         header, tab, raw = entry.partition(b"\t")
         if not tab:
             continue
-        name = os.fsdecode(raw)
+        name = ws.decode_name(raw)
         parts = name.split("/")
         target = os.path.join(path, *parts)
         steers = ("/" + name.casefold()).endswith(files) or any(p.casefold() in directories for p in parts)
-        leaves = header.startswith(b"120000") and not ws.within(path, target)
+        link = header.startswith(b"120000")
+        if ws.misnamed(raw) and (steers or link):
+            raise WorktreeError("%s cannot be removed from the worktree: its name is not UTF-8" % plain(name))
+        leaves = link and not ws.within(path, target)
         if not steers and not leaves:
             continue
         if ws.linked_on_path(path, parts[:-1]):

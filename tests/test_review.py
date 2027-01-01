@@ -99,6 +99,48 @@ class TestParsing(IsolatedCase):
         report = "# Review\n\n- Reviewer: r1\n- Provider: mock\n\n---\n\nNO_FINDINGS\n"
         self.assertEqual(review_mod.parse_findings(report, "r1"), [])
 
+    def test_a_finding_is_read_whatever_says_no_findings_beside_it(self):
+        fenced = FINDING_A + "- Evidence:\n```\nNO_FINDINGS\n```\n"
+        for name, text in (
+            ("after", FINDING_A + "\nNO_FINDINGS\n"),
+            ("before", "NO_FINDINGS\n\n" + FINDING_A),
+            ("in its evidence", fenced),
+            ("no header", FINDING_A.replace("## Finding\n", "") + "\nNO_FINDINGS\n"),
+        ):
+            with self.subTest(name=name):
+                found = review_mod.parse_findings(text, "r1")
+                self.assertEqual([f["severity"] for f in found], ["high"])
+
+    def test_a_finding_nothing_could_be_read_from_is_no_clean_report(self):
+        text = "## Finding 1\n- Severity: high\n- File: a.py\n\nNO_FINDINGS\n"
+        self.assertEqual(review_mod.parse_findings(text, "r1"), [])
+        self.assertIn("could not be parsed", review_parsing.unparsed_report_warning(text, []))
+        for clean in (
+            "NO_FINDINGS\n",
+            "## Finding\nNO_FINDINGS\n",
+            "```\nSeverity: high\n```\nNO_FINDINGS\n",
+        ):
+            self.assertEqual(review_parsing.unparsed_report_warning(clean, []), "", clean)
+
+    def test_findings_under_one_header_are_told_apart(self):
+        titled = FINDING_B.replace("## Finding", "## Finding 2: wrong default")
+        self.assertNotEqual(titled, FINDING_B)
+        alone = [review_mod.parse_findings(text, "r1")[0] for text in (FINDING_A, FINDING_B)]
+        for name, text in (
+            ("a titled header", FINDING_A + "\n" + titled),
+            (
+                "a section heading",
+                "## Finding details\n\n" + FINDING_A.replace("## Finding", "### 1. one") + titled,
+            ),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(review_mod.parse_findings(text, "r1"), alone)
+
+    def test_a_severity_line_that_starts_no_finding_stays_with_the_one_before(self):
+        text = "## Finding\n- Severity: high\n- File: a.py\n- Problem: bad\n- Severity: as above\n- Fix: y\n"
+        (found,) = review_mod.parse_findings(text, "r1")
+        self.assertEqual((found["problem"], found["recommended_fix"]), ("bad", "y"))
+
     def test_paths_are_normalised(self):
         text = FINDING_A.replace("- File: app/models/user.rb", "- File: `./app\\models\\user.rb`")
         self.assertEqual(review_mod.parse_findings(text, "r1")[0]["file"], "app/models/user.rb")
@@ -468,6 +510,69 @@ class TestTriage(IsolatedCase):
 
     def test_an_untriaged_finding_carries_no_stamp(self):
         self.assertNotIn("triage_set_at", self._data()["findings"][0])
+
+
+class TestCarriedDuplicate(unittest.TestCase):
+    """A ``duplicate`` reported again: it stands beside its primary only."""
+
+    def setUp(self):
+        texts = ("the retry loses data", "a second writer clobbers the row", "the cache is never emptied")
+        self.found = [
+            {"reviewer": "r%d" % n, "severity": "high", "file": "a.py", "line": str(n * 100), "problem": text}
+            for n, text in enumerate(texts, 1)
+        ]
+
+    def round(self, number, found, last=None):
+        meta = {"sha256": str(number) * 64, "round_id": "r%d" % number, "strategy": "x"}
+        return review_consolidation.consolidation_from(meta, last or {}, [], found, number)
+
+    def triaged(self, *decisions):
+        data = self.round(1, self.found)
+        for finding_id, status, note in decisions:
+            review_mod.set_triage(data, finding_id, status, note)
+        return data
+
+    def outcome(self, data):
+        return [(f["problem"], f["triage"]) for f in data["findings"]]
+
+    def test_it_stands_beside_its_primary_round_after_round(self):
+        last = self.triaged(
+            ("F1", "accepted", "fix it"), ("F2", "duplicate", "of F1"), ("F3", "rejected", "no")
+        )
+        first, second, third = self.found
+        # The ids move: F1 is another finding now.
+        data = self.round(2, [third, first, second], last)
+        self.assertEqual(
+            {f["problem"]: f["triage"] for f in data["findings"]}[second["problem"]], "duplicate"
+        )
+        data = self.round(3, [third, first, second], data)
+        self.assertEqual(
+            {f["problem"]: f["triage"] for f in data["findings"]}[second["problem"]], "duplicate"
+        )
+        data = self.round(4, [third, second], data)
+        self.assertEqual(
+            self.outcome(data), [(third["problem"], "rejected"), (second["problem"], "accepted")]
+        )
+
+    def test_without_its_primary_it_takes_the_primarys_decision(self):
+        for status, blocks in (("accepted", 1), ("rejected", 0), ("needs-investigation", 1)):
+            with self.subTest(status=status):
+                last = self.triaged(("F1", status, "why"), ("F2", "duplicate", "of F1"))
+                data = self.round(2, self.found[1:2], last)
+                self.assertEqual(self.outcome(data), [(self.found[1]["problem"], status)])
+                self.assertEqual(data["findings"][0]["triage_note"], "why")
+                self.assertEqual(len(review_mod.unresolved_blocking(data)), blocks)
+
+    def test_with_no_primary_to_be_found_it_is_triaged_anew(self):
+        for name, decisions in (
+            ("no note", [("F2", "duplicate", "")]),
+            ("itself", [("F2", "duplicate", "of F2")]),
+            ("each other", [("F1", "duplicate", "of F2"), ("F2", "duplicate", "of F1")]),
+        ):
+            with self.subTest(name=name):
+                data = self.round(2, self.found[1:2], self.triaged(*decisions))
+                self.assertEqual(self.outcome(data), [(self.found[1]["problem"], "needs-triage")])
+                self.assertEqual(len(review_mod.unresolved_blocking(data)), 1)
 
 
 class TestDuplicateCandidates(IsolatedCase):

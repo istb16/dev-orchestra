@@ -65,7 +65,8 @@ def tree_diff_paths(root: str, a: str, b: str) -> Optional[List[str]]:
     if a == b:
         return []
     code, out, _ = ws.git_bytes(
-        ["diff-tree", "-r", "--no-renames", "--name-only", "-z", "--end-of-options", a, b], root
+        ["diff-tree", "-r", "--no-renames", ws.ALL_SUBMODULES, "--name-only", "-z", "--end-of-options", a, b],
+        root,
     )
     if code != 0:
         return None

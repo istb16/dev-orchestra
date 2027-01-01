@@ -25,7 +25,10 @@ from .review_snapshot import ReviewError, nothing_shown, snapshot_stamp
 
 #: A code finding's triage fields beside ``triage`` and ``triage_note``
 #: (``triage --scope/--not``): carried and dropped with them.
-TRIAGE_EXTRA = ("triage_note_sha256", "triage_scope", "triage_not")
+TRIAGE_EXTRA = ("triage_note_sha256", "triage_scope", "triage_not", "duplicate_of")
+
+#: On a ``duplicate`` carried over from an earlier round: the key of the finding it is one of.
+DUPLICATE_OF = "duplicate_of"
 
 #: A word in any language: a finding written in Japanese has no ASCII letter to tell it by.
 _WORD_RE = re.compile(r"[^\W_]+")
@@ -459,7 +462,7 @@ def consolidation_from(
     for index, entry in enumerate(consolidated, 1):
         entry["id"] = "F%d" % index
         entry["key"] = finding_key(entry)
-    _carry_triage(consolidated, previous)
+    _carry_triage(consolidated, previous, last)
     candidates = _link_duplicates(consolidated)
     current = _current_runs(runs, meta)
     counts = _counts(consolidated, runs, current)
@@ -489,10 +492,21 @@ def consolidation_from(
     return data
 
 
-def _carry_triage(entries: Sequence[Dict[str, Any]], previous: Dict[str, Dict[str, Any]]) -> None:
-    """Give each of ``entries`` the decision the last report holds on it (``_prior_triage``)."""
+def _carry_triage(
+    entries: Sequence[Dict[str, Any]], previous: Dict[str, Dict[str, Any]], last: Dict[str, Any]
+) -> None:
+    """Give each of ``entries`` the decision the last report holds on it (``_prior_triage``).
+
+    A ``duplicate`` stands only beside another entry that is its primary; see ``_standing``.
+    """
+    by_id = {str(f.get("id")): f for f in last.get("findings") or [] if isinstance(f, dict)}
+    duplicates = any(f.get("triage") == "duplicate" for f in previous.values())
     for entry in entries:
-        old = _prior_triage(entry, previous)
+        known = previous
+        if duplicates:
+            others = {key for other in entries if other is not entry for key in _keys_of(other)}
+            known = {key: _standing(found, others, previous, by_id) for key, found in previous.items()}
+        old = _prior_triage(entry, known)
         if not old:
             continue
         entry["triage"] = old.get("triage", entry["triage"])
@@ -504,6 +518,41 @@ def _carry_triage(entries: Sequence[Dict[str, Any]], previous: Dict[str, Dict[st
         # its absence is what tells a rebuilt default from a decision.
         if old.get("triage_set_at"):
             entry["triage_set_at"] = old.get("triage_set_at")
+
+
+def _keys_of(entry: Dict[str, Any]) -> List[str]:
+    """Every wording ``entry`` is known by."""
+    return [finding_key(entry), *report_keys(entry)]
+
+
+def _standing(
+    found: Dict[str, Any],
+    others: "set[str]",
+    previous: Dict[str, Dict[str, Any]],
+    by_id: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """The decision ``found`` of the last report gives a finding that is reported again beside ``others``.
+
+    A ``duplicate`` says only that another finding is the one decided on.
+    With that one not reported again, its own decision is the one that holds;
+    with none to be found, ``found`` is to be triaged anew.
+    """
+    primary, seen = found, [found]
+    while primary.get("triage") == "duplicate":
+        note = re.findall(r"\bF\d+\b", str(primary.get("triage_note") or ""))
+        ids = note or [str(other) for other in primary.get("possible_duplicates") or []]
+        known = [by_id[other] for other in ids if other in by_id]
+        if DUPLICATE_OF in primary:
+            known = [previous[key] for key in [primary[DUPLICATE_OF]] if key in previous]
+        known = [other for other in known if not any(other is one for one in seen)]
+        if not known:
+            return {"triage": "needs-triage"}
+        primary = known[0]
+        seen.append(primary)
+    if primary is not found and not others.isdisjoint(_keys_of(primary)):
+        # By its words: the ids of the note are the last report's.
+        return dict(found, **{DUPLICATE_OF: finding_key(primary)})
+    return primary
 
 
 def _link_duplicates(entries: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:

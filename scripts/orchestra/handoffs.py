@@ -337,7 +337,7 @@ def diffstats(root: str, base: str, result: str, paths: Sequence[str]) -> Dict[s
         fields = record.split(b"\t", 2)
         if len(fields) == 3:
             added, deleted = fields[0].decode("ascii", "replace"), fields[1].decode("ascii", "replace")
-            found[os.fsdecode(fields[2])] = "+%s -%s" % (added, deleted)
+            found[ws.decode_name(fields[2])] = "+%s -%s" % (added, deleted)
     return found
 
 

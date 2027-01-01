@@ -25,8 +25,8 @@ from unittest import mock
 from helpers import IsolatedCase, has_git, remove_tree
 
 from orchestra import config as config_mod
+from orchestra import release, review_snapshot, review_tests, worktrees
 from orchestra import review as review_mod
-from orchestra import review_snapshot
 from orchestra import workspace as ws
 
 LOCKFILE = json.dumps({"packages": {"p%d" % i: {"version": "1.0.%d" % i} for i in range(200)}}, indent=2)
@@ -900,6 +900,82 @@ class TestExcludeConfiguration(IsolatedCase):
         data = config_mod.default_config()
         data["review"]["exclude"] = ["  "]
         self.assertTrue(any("review.exclude[0]" in problem for problem in config_mod.validate(data)))
+
+
+@unittest.skipUnless(has_git(), "git is required")
+class TestNothingHidesItself(IsolatedCase):
+    """What the change itself could say to stay out of the listing."""
+
+    def setUp(self):
+        super().setUp()
+        self.init_git_repo()
+        self.workspace = self.cli_workspace()
+        self.write("a.py", "A = 1\n")
+
+    def git_in(self, where, *args):
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+        subprocess.run(["git", *identity, *args], cwd=where, check=True, capture_output=True)
+
+    def ignored_submodule(self):
+        """``lib``, a committed submodule ``.gitmodules`` says to ignore, moved to another commit."""
+        lib = os.path.join(self.project, "lib")
+        os.makedirs(lib)
+        self.git_in(lib, "init", "-q")
+        self.git_in(lib, "commit", "-q", "--allow-empty", "-m", "one")
+        self.write(".gitmodules", '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n')
+        self.git("add", "-f", "-A")
+        self.git("commit", "-qm", "submodule")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git_in(lib, "commit", "-q", "--allow-empty", "-m", "two")
+        return base
+
+    def test_a_submodule_it_says_to_ignore_is_listed(self):
+        base = self.ignored_submodule()
+        meta = review_mod.create_snapshot(self.workspace, start=base, tested=True)
+        self.assertEqual(meta["files"], ["lib"])
+        self.assertIn("+Subproject commit", ws.read_text(self.workspace.snapshot_path))
+        self.assertFalse(
+            review_tests.same_tree(
+                self.workspace, review_snapshot.tree_of(self.project, base), meta["tested_tree"]
+            )
+        )
+        self.git("add", "-f", "lib")
+        self.git("commit", "-qm", "bump")
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(
+            [e["path"] for e in review_snapshot.range_entries(self.project, base, head, [])], ["lib"]
+        )
+        self.assertEqual(release.changed_paths(self.project, head), ["lib"])
+
+    def test_a_name_that_is_not_utf_8_is_shown_or_withheld_with_a_reason(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        blob = self.git("hash-object", "-w", "a.py").stdout.strip()
+        subprocess.run(
+            ["git", "update-index", "-z", "--index-info"],
+            cwd=self.project,
+            input=b"100644 " + blob.encode() + b"\tcaf\xe9.py\0",
+            check=True,
+        )
+        self.git("commit", "-qm", "a name in latin-1")
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(len(release.changed_paths(self.project, head) or []), 1)
+        meta = review_snapshot.create_range_snapshot(self.workspace, self.project, base, head)
+        if ws.misnamed(b"caf\xe9.py"):
+            (entry,) = meta["withheld"]
+            self.assertEqual(entry["reason"], "its name is not UTF-8, not read")
+        else:
+            self.assertIn("+A = 1", ws.read_text(self.workspace.snapshot_path))
+
+    def test_a_steering_file_that_cannot_be_named_refuses_the_worktree(self):
+        listing = b"100644 blob %s\tcaf\xe9/CLAUDE.md\0" % (b"a" * 40)
+        with (
+            mock.patch.object(ws, "git_bytes", return_value=(0, listing, "")),
+            mock.patch.object(ws, "misnamed", return_value=True),
+            self.assertRaisesRegex(worktrees.WorktreeError, "its name is not UTF-8"),
+        ):
+            worktrees._scrub(self.project, self.project, "a" * 40)
 
 
 if __name__ == "__main__":

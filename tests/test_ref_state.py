@@ -773,11 +773,11 @@ class TestDiffingArguments(unittest.TestCase):
         cases = [
             # No --no-ext-diff: blame runs no external diff.
             (["blame", "-L", "1,1", "a"], ["blame", "--no-textconv", "-L", "1,1", "a"]),
-            (["diff", "--stat"], ["diff", "--no-ext-diff", "--no-textconv", "--stat"]),
-            (["show", "HEAD:a"], ["show", "--no-ext-diff", "--no-textconv", "HEAD:a"]),
-            (["log", "-1"], ["log", "--no-ext-diff", "--no-textconv", "-1"]),
-            (["-C", "x", "diff"], ["-C", "x", "diff", "--no-ext-diff", "--no-textconv"]),
-            (["-c", "a=b", "--no-pager", "log"], ["-c", "a=b", "--no-pager", "log", *ws.NO_DIFF_DRIVERS]),
+            (["diff", "--stat"], ["diff", *ws._DIFFING["diff"], "--stat"]),
+            (["show", "HEAD:a"], ["show", *ws._DIFFING["show"], "HEAD:a"]),
+            (["log", "-1"], ["log", *ws._DIFFING["log"], "-1"]),
+            (["-C", "x", "diff"], ["-C", "x", "diff", *ws._DIFFING["diff"]]),
+            (["-c", "a=b", "--no-pager", "log"], ["-c", "a=b", "--no-pager", "log", *ws._DIFFING["log"]]),
             (["status", "diff"], ["status", "diff"]),
             (["diff-tree", "HEAD"], ["diff-tree", "HEAD"]),
             ([], []),

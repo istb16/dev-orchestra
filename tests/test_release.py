@@ -247,7 +247,7 @@ class Sweep(ReleaseCase):
     def test_what_the_users_own_exclude_withheld_is_said(self):
         self.save({"app.py": "print(1)\n"}, "change app")
         self.panel(("mock", OTHER), review={"exclude": ["app.py"]})
-        said = "not reviewed, withheld by your review.exclude: app.py (app.py)"
+        said = "not reviewed, withheld (your review.exclude, or not read): app.py (app.py)"
         code, out, err = run_cli("release", "sweep", "--since", "v1")
         self.assertEqual(code, 0, out + err)
         self.assertIn(said, out)
@@ -256,6 +256,28 @@ class Sweep(ReleaseCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn(said, out)
         self.assertEqual(self.check()[1]["withheld"], ["app.py (app.py)"])
+
+    def test_a_release_of_withheld_files_alone_can_be_checked(self):
+        self.git("tag", "-f", "v1")
+        self.save({"package-lock.json": "{}\n"}, "bump")
+        prompts: List[str] = []
+        with self.looking(lambda _cwd, prompt: prompts.append(prompt)):
+            self.sweep()
+        self.assertTrue(any("package-lock.json" in prompt for prompt in prompts))
+        (chunk, _cross) = self.written()["chunks"]
+        self.assertEqual((chunk["module"], chunk["coverage"]), (range_review.ALL_WITHHELD, "withheld"))
+        self.assert_ready()
+        self.assertEqual(self.check()[1]["withheld"], ["package-lock.json (package-lock.json)"])
+
+    def test_a_signed_commit_is_listed_whatever_git_shows_of_signatures(self):
+        self.git("config", "log.showSignature", "true")
+        plain = self.git("cat-file", "commit", "HEAD").stdout
+        head, body = plain.split("\n\n", 1)
+        block = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----"
+        self.write("signed", "%s\n%s\n\n%s" % (head, block, body))
+        commit = self.git("hash-object", "-t", "commit", "-w", "signed").stdout.strip()
+        (found,) = release.pull_requests(self.project, self.sha("v1"), commit)
+        self.assertEqual((found["merge_sha"], found["files"]), (commit, ["lib.py"]))
 
     def test_an_inventory_over_the_limit_is_handed_over_inside_the_worktree(self):
         self.panel(("mock", OTHER), review={"context": {"max_chars": 100000, "inline_chars": 20}})

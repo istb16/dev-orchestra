@@ -204,7 +204,7 @@ def renamed_changes(cwd: str, base: str, result: str, excludes: Sequence[str] = 
         names = fields[index + 1 : index + (3 if two else 2)]
         if len(names) != (2 if two else 1):
             raise Unreadable("git diff -M ended inside an entry")
-        paths = [os.fsdecode(name) for name in names]
+        paths = [ws.decode_name(name) for name in names]
         if two:
             found.append(Change(paths[1], status, old_mode, new_mode, old_blob, new_blob, paths[0]))
         else:

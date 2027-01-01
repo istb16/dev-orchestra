@@ -777,7 +777,9 @@ class Chunks(RangeCase):
         self.assertTrue(all(c.chars <= 10 for c in found if not c.oversized))
         (whole,) = range_review.plan_chunks(entries, 0, measure)
         self.assertEqual((whole.module, whole.oversized), (range_review.WHOLE_RANGE, False))
-        self.assertEqual(range_review.plan_chunks(entries[-1:], 10, measure), [])
+        (hidden,) = range_review.plan_chunks(entries[-1:], 10, measure)
+        self.assertEqual((hidden.module, hidden.paths), (range_review.ALL_WITHHELD, [".env"]))
+        self.assertEqual(range_review.plan_chunks([], 10, measure), [])
 
 
 class OnARange(RangeCase):

@@ -328,7 +328,7 @@ def changed_paths(root: str, commit: str) -> Optional[List[str]]:
     code, raw, _ = ws.git_bytes(["diff", "--name-only", "--no-renames", "-z", parent, commit, "--"], root)
     if code != 0:
         return None
-    return [os.fsdecode(name) for name in raw.split(b"\0") if name]
+    return [ws.decode_name(name) for name in raw.split(b"\0") if name]
 
 
 # --------------------------------------------------------------------------- the contract inventory
@@ -442,7 +442,8 @@ def _withheld_line(withheld: Sequence[str]) -> str:
     if not withheld:
         return ""
     more = " and %d more" % (len(withheld) - MAX_WITHHELD) if len(withheld) > MAX_WITHHELD else ""
-    return "not reviewed, withheld by your review.exclude: %s%s" % (", ".join(withheld[:MAX_WITHHELD]), more)
+    names = ", ".join(withheld[:MAX_WITHHELD])
+    return "not reviewed, withheld (your review.exclude, or not read): %s%s" % (names, more)
 
 
 # --------------------------------------------------------------------------- release sweep
@@ -899,7 +900,8 @@ class Judge:
                 failed.append("%s: reviewed on one vendor only: %s" % (name, ", ".join(single)))
             if missing or single:
                 continue
-            if _coverage_word(member.report) != "complete":
+            # A chunk whose files were all withheld has nothing more to cover; ``withheld`` names them.
+            if _coverage_word(member.report) not in ("complete", "withheld"):
                 partial.append("%s: coverage is %s" % (name, _coverage_word(member.report)))
         if kinds.count(SWEEP_CROSS) != 1 and not failed:
             failed.append("the sweep has no cross-change round")
