@@ -70,6 +70,7 @@ from . import (
     records,
     review_fanout,
     stage_gate,
+    units_merge,
     worktrees,
 )
 from . import fallback as fallback_mod
@@ -979,22 +980,23 @@ def record_scope_stop(
 
     The 2.0 home's ``stop.json`` first (a run can write ``state.json``, not
     the home), then the records' ``scope-stop`` (``interventions
-    .record_scope_stop``, de-duplicated by the stop's ``at``; ``stage`` is
+    .record_scope_stop``, once for each stop; ``stage`` is
     its stage), then ``state["scope_stop"]`` -- left as it is when the run
     made ``state.json`` unreadable, which the home's record outlasts -- then,
     for a batch, its stop flag under its lock and a signal to each of its
     other jobs (``jobs.cancel``: no worktree is removed, nothing is merged).
     """
     entry = home_state.record_stop(store, kind, workspace.workflow, detail)
+    at = home_state.recorded_at(entry, workspace.workflow, kind, detail)
     # The records' ``scope-stop``, next to the home's record (and to the
     # segment rotation of a broken chain, which the check just made); one per
-    # stop, whichever process of a batch records it first (by its ``at``).
+    # stop, whichever process of a batch records it first.
     try:
-        interventions.record_scope_stop(workspace, kind, detail, entry.get("at"), stage)
+        interventions.record_scope_stop(workspace, kind, detail, at, stage)
     except records.RecordsError as exc:
         with contextlib.suppress(Exception):
             sys.stderr.write("dev-orchestra: the scope-stop record was not written: %s\n" % exc)
-    recorded = {"kind": kind, "detail": detail, "at": entry.get("at"), "pid": os.getpid()}
+    recorded = {"kind": kind, "detail": detail, "at": at, "pid": os.getpid()}
     with contextlib.suppress(OSError), ws.file_lock(workspace.state_path):
         data = ws.read_json(workspace.state_path, None)
         if isinstance(data, dict) or not os.path.lexists(workspace.state_path):
@@ -1226,6 +1228,9 @@ class UnitPlace(NamedTuple):
     protected: Dict[str, str]
     #: The protected set that baseline was taken of.
     paths: protected_mod.ProtectedSet
+    #: The tree its changes are checked against, when that is not ``base_tree``
+    #: (``units_run.claim``'s record); "" when it is.
+    check_tree: str = ""
 
 
 def unit_place(
@@ -1236,6 +1241,7 @@ def unit_place(
     links: Sequence[str],
     hooks: Sequence[str],
     paths: protected_mod.ProtectedSet,
+    check_tree: str = "",
 ) -> UnitPlace:
     """A unit's place, with its protected baseline taken now (before its worker starts).
 
@@ -1243,12 +1249,32 @@ def unit_place(
     (``protected.ProtectedSet.build`` with the configuration in force).
     """
     baseline = protected_baseline(workspace, cwd, hooks, paths)
-    return UnitPlace(name, cwd, base_tree, tuple(links), baseline, paths)
+    return UnitPlace(name, cwd, base_tree, tuple(links), baseline, paths, check_tree)
 
 
-def repository_hooks(cwd: str) -> Tuple[str, ...]:
-    """The ``core.hooksPath`` directories configured for the repository of ``cwd``."""
-    return _hooks_of(push_guard.RefState.capture(cwd))
+def repository_hooks(cwd: str, refs: Optional[push_guard.RefState] = None) -> Tuple[str, ...]:
+    """The ``core.hooksPath`` directories configured for the repository of ``cwd`` (``refs``, if captured)."""
+    return _hooks_of(refs if refs is not None else push_guard.RefState.capture(cwd))
+
+
+def check_refs(
+    workspace: ws.Workspace,
+    store: home_state.Store,
+    batch: str,
+    before: push_guard.RefState,
+    beside: Sequence[peers.Peer],
+) -> Optional[Dict[str, Any]]:
+    """The stop recorded when the refs or git's files moved since ``before``, or None.
+
+    For a batch that was cancelled: a worker that was ended made no compare.
+    The branches of ``beside`` (``peers.eligible``, asked before the batch) may
+    move forward, as in :func:`_check_unit`.
+    """
+    after = push_guard.RefState.capture(workspace.root)
+    moved, _moves = peers.compare(before, after, (), beside)
+    if not moved:
+        return None
+    return record_scope_stop(workspace, store, "ref", list(moved), batch)
 
 
 def _tagged(name: str, detail: Any) -> Any:
@@ -1271,8 +1297,9 @@ def check_units(
     unit's protected paths against the baseline taken before the batch (no
     git, so first, for every unit), then each one's result tree, classified
     by ``changeset.classify`` against the protected paths and ``approved``
-    (the approval's set). Returns the stop recorded -- or the one already
-    flagged -- and nothing else; or None and each unit's change set and
+    (the approval's set), from the place's ``check_tree`` when it has one.
+    Returns the stop recorded -- or the one already flagged -- and nothing
+    else; or None and each unit's change set (from its ``base_tree``) and
     result tree. After a stop no git call is made.
     """
     hit: Optional["tuple[str, Any]"] = None
@@ -1293,7 +1320,7 @@ def check_units(
                 found = result_check(
                     workspace,
                     place.cwd,
-                    place.base_tree,
+                    place.check_tree or place.base_tree,
                     excludes,
                     place.links,
                     kind="unit",
@@ -1303,7 +1330,17 @@ def check_units(
                 if found.hit is not None:
                     hit = (found.hit[0], _tagged(place.name, found.hit[1]))
                     break
-                results[place.name] = (found.changed, found.tree)
+                changed_paths = found.changed
+                if place.check_tree:
+                    # What an earlier run left is part of the unit's change all the same.
+                    try:
+                        changed_paths = tuple(
+                            units_merge.changed_paths(place.cwd, place.base_tree, found.tree, excludes)
+                        )
+                    except units_merge.MergeError as exc:
+                        hit = ("unreadable", _tagged(place.name, str(exc)))
+                        break
+                results[place.name] = (changed_paths, found.tree)
         if hit is not None:
             home_state.set_batch_stop_held(directory, batch, hit[0], hit[1])
     if hit is not None:

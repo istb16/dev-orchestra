@@ -617,7 +617,8 @@ def note_wait_out(ctx: Any, job: str, timeout: Optional[float]) -> Dict[str, Any
 def record_scope_stop(
     ctx: Any, stop_kind: str, detail: Any, stop_at: Optional[str], stage: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
-    """One ``scope-stop`` record per stop, de-duplicated by ``stop_at`` (its ``at``); the record, or None.
+    """One ``scope-stop`` record per stop, de-duplicated by its kind, detail and ``stop_at`` (its ``at``);
+    the record, or None.
 
     ``stage_runner.record_scope_stop`` calls it, a unit worker as well as the
     run that found the stop; a second call for the same stop writes nothing.
@@ -630,10 +631,10 @@ def record_scope_stop(
         "stage_runner.record_scope_stop",
         stage,
     )
+    same = json.loads(json.dumps(record["detail"]))  # as a line read back holds it
     with records.locked(workspace) as held:
         for line in held.record_lines(ws.INTERVENTIONS_FILE):
-            found = line.get("detail")
-            if line.get("kind") == SCOPE_STOP and isinstance(found, dict) and found.get("stop_at") == stop_at:
+            if line.get("kind") == SCOPE_STOP and line.get("detail") == same:
                 return None
         return held.append_record(ws.INTERVENTIONS_FILE, records.linked(record))
 

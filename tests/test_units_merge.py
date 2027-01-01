@@ -314,6 +314,19 @@ class TestMerge(MergeCase):
         self.assertEqual(self.read("a.py"), merged.replace("\n", "\r\n").encode())
         self.assertEqual(self.read("b.py"), b"b1\r\none\r\n")
 
+    def test_units_merge_deletes_a_file_committed_with_crlf(self):
+        self.write_bytes("crlf.txt", b"l1\r\nl2\r\n")
+        self.commit_all("crlf")
+        self.git("config", "core.autocrlf", "true")
+        self.unit("one", {"crlf.txt": None})
+        (result,) = self.merge("one")
+        self.assertEqual(result.action, units_merge.DELETE)
+        self.assertIsNone(self.read("crlf.txt"))
+        # Changed by the user, it is kept: the delete conflicts.
+        self.write_bytes("crlf.txt", b"l1\r\nmine\r\n")
+        (result,) = self.merge("one")
+        self.assertEqual(result.action, units_merge.CONFLICT)
+
     def test_units_merge_atomic_on_error(self):
         self.unit("one", {"a.py": A_PY.replace("a1", "one1"), "b.py": "b1\nmore\n"})
         original = units_merge._blob

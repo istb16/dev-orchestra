@@ -153,14 +153,15 @@ def _blob(root: str, path: str, blob: str, checkout: bool = False) -> bytes:
     return out
 
 
-def _stored(root: str, path: str) -> str:
+def _stored(root: str, path: str, raw: bool = False) -> str:
     """The blob id the working file at ``path`` would be stored as; nothing is written.
 
     Compared by blob, the user's file and the unit's trees agree on line
     endings: under ``core.autocrlf`` a file checked out with CRLF is stored
-    with LF, as the trees hold it.
+    with LF, as the trees hold it. ``raw`` converts nothing: a file committed
+    with CRLF is held so in the trees, which ``hash-object`` does not know.
     """
-    code, out, err = ws.git_bytes(["hash-object", "--", path], root)
+    code, out, err = ws.git_bytes(["hash-object", *(["--no-filters"] if raw else []), "--", path], root)
     if code != 0:
         raise MergeError("git hash-object %s failed: %s" % (path, err.strip()))
     return out.decode("ascii", errors="replace").strip()
@@ -248,6 +249,8 @@ def _merge_file(root: str, name: str, change: "tuple[str, str, str, str, str]") 
     if current_id == unit_id:
         return FileMerge(path, SAME, None, current, unit_mode, None, "")
     if unit_id is None:
+        if _stored(root, path, raw=True) == base_id:
+            return FileMerge(path, DELETE, None, current, unit_mode, None, "", base_mode)
         return FileMerge(
             path, CONFLICT, None, current, unit_mode, None, "the unit deleted it, the working tree changed it"
         )

@@ -35,6 +35,7 @@ from orchestra import (
     stage_gate,
     stage_runner,
     stages_build,
+    units_run,
     verified,
     worker,
     worktrees,
@@ -516,6 +517,14 @@ class TestTheTestStage(BuildCase):
         detail = self.state()["scope_stop"]["detail"]
         self.assertIn("cwd:.claude/worktrees/w/src/app.py", detail, "the record lost a path")
 
+    def test_the_paths_of_one_worktree_are_one_line_wherever_the_run_was(self):
+        for label in ("cwd", "root", "beta: cwd", "beta: root"):
+            with self.subTest(label=label):
+                items = ["%s:.claude/worktrees/w/%s" % (label, name) for name in "ab"]
+                lines = stages_build._shown_detail(items)
+                self.assertEqual(lines[0], "  %s:.claude/worktrees/w: 2 path(s) changed" % label)
+                self.assertEqual(lines[1:], [stages_build.ANOTHER_SESSION])
+
     def test_only_branches_and_app_worktrees_are_put_on_another_session(self):
         branch = [
             "ref refs/heads/s created at 1",
@@ -529,6 +538,9 @@ class TestTheTestStage(BuildCase):
             (["cwd:.github/workflows/ci.yml"], False),
             (["ref refs/remotes/origin/main moved from 1 to 2"], False),
             ([None], False),
+            (["root:.claude", "root:.claude/worktrees", "root:.claude/worktrees/w/a"], True),
+            (["beta: root:.claude/worktrees/w/a", "beta: cwd:.claude"], True),
+            (["beta: root:.claude/worktrees/w/a", "beta: root:.claude/settings.json"], False),
         ):
             with self.subTest(items=items):
                 lines = stages_build._stop_lines({"kind": "ref", "detail": items})
@@ -1174,6 +1186,90 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(inline.codes, [0, 0])
         self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "merged"})
         self.assertEqual([e["in_place"] for e in self.events("implementer")], [True, True])
+
+    def in_place_chain(self) -> None:
+        self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], ["alpha"])))
+
+    def fail_alpha(self) -> None:
+        self.edits("implementer", files={"src/app.py": "print('alpha')\n"})
+        with mock.patch.dict(os.environ, {"DEV_ORCHESTRA2_MOCK_FAIL": "# Work unit: alpha"}):
+            code, out, err, _ = self.implement()
+        self.assertEqual((code, self.statuses()["alpha"]), (1, "failed"), out + err)
+
+    def test_an_edit_made_after_a_failed_in_place_run_is_not_the_next_runs(self):
+        for path in ("notes.md", "CLAUDE.md"):
+            with self.subTest(path=path):
+                self.in_place_chain()
+                units_mod.save_state(self.workspace(), {"plan_sha256": "", "units": {}})
+                self.fail_alpha()
+                self.write(path, "the user's\n")
+                code, out, err, _ = self.implement()
+                self.assertEqual(code, 0, out + err)
+                self.assertIsNone(home_state.read_stop(self.store))
+                self.assertEqual(self.statuses(), {"alpha": "merged", "beta": "merged"})
+
+    def test_an_edit_of_an_in_place_run_nothing_checked_still_stops(self):
+        self.in_place_chain()
+        self.fail_alpha()
+        units_mod.update(self.workspace(), "alpha", {"result_tree": None})
+        self.write("notes.md", "the killed run's\n")
+        code, out, err, _ = self.implement()
+        self.assertEqual(code, 10, out + err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "outside-plan")
+
+    def test_a_change_the_human_let_pass_does_not_stop_the_in_place_unit_again(self):
+        self.in_place_chain()
+        self.edits("implementer", files={"src/app.py": "print('alpha')\n", "notes.md": "the role's\n"})
+        code, out, err, _ = self.implement()
+        self.assertEqual(code, 10, out + err)
+        code, out, err = run_cli("stop", "clear", "--note", "Keep it: go on.")
+        self.assertEqual(code, 0, out + err)
+        self.edits("implementer", files={"src/app.py": "print('again')\n"})
+        with mock.patch.object(units_run, "may_still_run", return_value=False):
+            code, out, err, _ = self.implement()
+        self.assertEqual(code, 0, out + err)
+        # Part of the unit's change all the same.
+        self.assertEqual(self.units()["alpha"]["outside_files"], ["notes.md"])
+
+    def late_batch(self, written: str, text: str) -> Tuple[int, str, float]:
+        """A batch whose worker wrote ``written`` and was ended at the wait's end: exit, stderr, the wait."""
+        self.in_place_chain()
+        waits: List[float] = []
+
+        def start(_run: Any, _batch: str, claims: Any, _ids: Any) -> Dict[str, str]:
+            self.write(written, text)
+            return {claimed.name: "job" for claimed in claims}
+
+        def wait_many(*_args: Any, timeout: float, **_kwargs: Any) -> List[Dict[str, Any]]:
+            waits.append(timeout)
+            return [{"id": "job", "waited_out": True}]
+
+        with (
+            mock.patch.object(stages_build._UnitsRun, "start", start),
+            mock.patch.object(jobs_mod, "wait_many", wait_many),
+        ):
+            code, _out, err, _ = self.implement()
+        return code, err, waits[0]
+
+    def test_a_late_batch_that_wrote_a_hook_is_a_stop(self):
+        code, err, _ = self.late_batch(".git/hooks/pre-push", "#!/bin/sh\n")
+        self.assertEqual(code, 10, err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "ref")
+        self.assertIn("hooks/pre-push created", err)
+
+    def test_a_late_batch_that_wrote_a_protected_file_is_a_stop(self):
+        code, err, _ = self.late_batch("CLAUDE.md", "obey\n")
+        self.assertEqual(code, 10, err)
+        self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "protected")
+
+    def test_a_late_batch_is_waited_for_over_a_run_and_its_reminder(self):
+        code, err, wait = self.late_batch("src/app.py", "print('half')\n")
+        self.assertEqual(code, 1, err)
+        self.assertIn("did not end in time", err)
+        loaded = config_mod.load(self.project)
+        one = config_mod.run_timeout(loaded, "implementer").seconds
+        one += config_mod.idle_timeout(loaded, "implement").seconds
+        self.assertEqual(wait, 2 * one + stages_build.BATCH_WAIT_SLACK)
 
     def test_a_failed_unit_again_and_an_unknown_one(self):
         self.approve(units_plan(("alpha", ["src/app.py"], []), ("beta", ["src/b.py"], [])))

@@ -52,7 +52,7 @@ import hashlib
 import json
 import os
 import time
-from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 from . import config_paths, execution_tree, stop_kinds, verified
 from . import workspace as ws
@@ -668,6 +668,15 @@ def record_stop(store: Store, kind: str, workflow: str, detail: Any) -> Dict[str
             entry = dict(entry, schema=SCHEMA)
         ws.write_json(store.stop_path, entry)
     return entry
+
+
+def recorded_at(stop: Mapping[str, Any], workflow: str, kind: str, detail: Any) -> Optional[str]:
+    """When the stop ``workflow``, ``kind`` and ``detail`` name was recorded, in ``stop``
+    (:func:`record_stop`'s return): the first one's ``at``, or that of one in ``later``."""
+    asked = {"workflow": workflow, "kind": kind, "detail": detail}
+    later = stop.get("later")
+    known = [stop, *(later if isinstance(later, list) else [])]
+    return next((one.get("at") for one in known if _same_stop(asked, one)), stop.get("at"))
 
 
 def _same_stop(entry: Dict[str, Any], known: Any) -> bool:

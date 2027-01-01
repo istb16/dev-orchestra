@@ -229,8 +229,15 @@ def claim(
         earlier = previous if isinstance(previous, dict) else {}
         kept = earlier.get("in_place") and earlier.get("status") in (units_mod.CANCELLED, units_mod.FAILED)
         base_tree = earlier.get("base_tree") if kept else None
+        check_tree = ""
         if not base_tree:
             base_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace)) or None
+        elif earlier.get("result_tree") or _stop_cleared_since(workspace, earlier):
+            # Its edits were checked, or shown to the human as a stop: what was changed
+            # since is not this run's, so this run is checked from the tree it starts in.
+            check_tree = ws.write_tree(workspace.root, worktrees_mod.excludes(workspace))
+        else:
+            check_tree = str(earlier.get("check_tree") or "")
         fields: Dict[str, Any] = {
             "base_tree": base_tree,
             "base_commit": None,
@@ -238,6 +245,8 @@ def claim(
             "links": [],
             "checks_skipped": False,
         }
+        if check_tree:
+            fields["check_tree"] = check_tree
     else:
         try:
             fields = worktrees_mod.create(workspace, name, copies, checked_copies)
@@ -253,6 +262,33 @@ def claim(
         bool(fields["checks_skipped"]),
         tuple(fields.get("copies_skipped") or ()),
     )
+
+
+#: The stops that show the human the paths a run changed in its tree.
+_TREE_STOPS = ("git-dir", "outside-repo", "protected", "symlink", "outside-plan")
+
+
+def _stop_cleared_since(workspace: ws.Workspace, record: Dict[str, Any]) -> bool:
+    """Whether a stop on the paths of this workflow's tree, recorded since ``record``'s run started, was
+    lifted by ``stop clear``."""
+    started = str(record.get("started_at") or "")
+    for event in workspace.read_state().get("events") or []:
+        if not isinstance(event, dict) or event.get("stage") != "stop_clear":
+            continue
+        cleared = event.get("cleared")
+        if not started or not isinstance(cleared, dict):
+            continue
+        later = cleared.get("later")
+        for stop in [cleared, *(later if isinstance(later, list) else [])]:
+            if (
+                isinstance(stop, dict)
+                and stop.get("kind") in _TREE_STOPS
+                and isinstance(stop.get("detail"), list)
+                and stop.get("workflow", workspace.workflow) == workspace.workflow
+                and str(stop.get("at") or "") >= started
+            ):
+                return True
+    return False
 
 
 def forget_other_answers(workspace: ws.Workspace, plan_sha256: str, decisions: Optional[str]) -> List[str]:

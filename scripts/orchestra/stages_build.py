@@ -195,6 +195,9 @@ _TIMEOUT_ROLE = {"implementer": "implementer", "fixer": "review_fixer"}
 #: How much longer than a unit's own deadlines the coordinator waits for its batch.
 BATCH_WAIT_SLACK = 600.0
 
+#: How many runs a writing launch makes at most: the run and its one reminder (:func:`_launcher`).
+LAUNCH_RUNS = 2
+
 _IMPLEMENT = pipeline.by_command("implement")
 _UNIT = pipeline.by_command("unit")
 _FIX = pipeline.by_command("fix")
@@ -224,8 +227,9 @@ def test_log_path(workspace: ws.Workspace) -> str:
 
 
 #: What another session's work looks like to the guard: a worktree the Claude app makes, and a branch.
-_APP_WORKTREE = re.compile(r"cwd:(\.claude/worktrees/[^/]+)/")
-_APP_WORKTREE_DIRS = ("cwd:.claude", "cwd:.claude/worktrees")
+#: Each below the run's directory or the repository's top, and after a unit's name when it is a batch's.
+_APP_WORKTREE = re.compile(r"((?:[a-z0-9][a-z0-9_-]*: )?(?:cwd|root):\.claude/worktrees/[^/]+)/")
+_APP_WORKTREE_DIR = re.compile(r"(?:[a-z0-9][a-z0-9_-]*: )?(?:cwd|root):\.claude(?:/worktrees)?")
 _BRANCH = re.compile(r"(?:ref |reflog common:logs/)refs/heads/")
 ANOTHER_SESSION = (
     "another session that starts, commits or changes its worktree in this repository during a run causes "
@@ -244,11 +248,11 @@ def _shown_detail(items: Sequence[Any]) -> List[str]:
     for text, found in zip(texts, worktrees, strict=True):
         line = text
         if found:
-            line = "cwd:%s: %d path(s) changed" % (found.group(1), counts[found.group(1)])
+            line = "%s: %d path(s) changed" % (found.group(1), counts[found.group(1)])
         if "  %s" % line not in lines:
             lines.append("  %s" % line)
     if texts and all(
-        found or text in _APP_WORKTREE_DIRS or _BRANCH.match(text)
+        found or _APP_WORKTREE_DIR.fullmatch(text) or _BRANCH.match(text)
         for text, found in zip(texts, worktrees, strict=True)
     ):
         lines.append(ANOTHER_SESSION)
@@ -1308,7 +1312,9 @@ class _UnitsRun:
         if code is not None:
             return code
         records = self.entries()
-        hooks = stage_runner.repository_hooks(workspace.root)
+        refs = push_guard.RefState.capture(workspace.root)
+        beside = peers.eligible(store, workspace.root, refs)
+        hooks = stage_runner.repository_hooks(workspace.root, refs)
         # Built once for the batch, with the configuration in force: each unit's
         # baseline and the coordinator's check after the batch read this object.
         paths = protected_mod.ProtectedSet.build(workspace, self.ctx.loaded, hooks)
@@ -1323,7 +1329,14 @@ class _UnitsRun:
             links = [str(link) for link in (record.get("links") or [])]
             places.append(
                 stage_runner.unit_place(
-                    workspace, claimed.name, claimed.cwd, str(record["base_tree"]), links, hooks, paths
+                    workspace,
+                    claimed.name,
+                    claimed.cwd,
+                    str(record["base_tree"]),
+                    links,
+                    hooks,
+                    paths,
+                    str(record.get("check_tree") or ""),
                 )
             )
         recheck = _Recheck(self.ctx, paths)
@@ -1345,11 +1358,11 @@ class _UnitsRun:
             coordinator_job=self.ctx.job_id or "",
         )
         started = self.start(batch, claims, job_ids)
-        timeout = (
+        one = (
             config_mod.run_timeout(self.ctx.loaded, "implementer").seconds
             + config_mod.idle_timeout(self.ctx.loaded, MODE_IMPLEMENT).seconds
-            + BATCH_WAIT_SLACK
         )
+        timeout = one * LAUNCH_RUNS + BATCH_WAIT_SLACK
         ended = (
             jobs_mod.wait_many(
                 workspace,
@@ -1369,6 +1382,13 @@ class _UnitsRun:
         late = [str(job.get("id")) for job in ended if job.get("waited_out")]
         if late:
             stage_runner.cancel_batch(workspace, store, batch)
+            # A worker that was ended checked nothing. The refs and git's files first, then the trees.
+            stop = stage_runner.check_refs(workspace, store, batch, refs, beside)
+            if stop is None:
+                stop, _ = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
+            if stop is not None:
+                self.ended_after_moves(moved, batch, "stopped")
+                return _say_stop(stop)
             if not any(claimed.in_place for claimed in claims):
                 recheck.restore()  # nothing of a worktree reaches the user's tree unmerged
             err(
@@ -1394,7 +1414,12 @@ class _UnitsRun:
                 units_mod.update(
                     workspace,
                     claimed.name,
-                    {"status": units_mod.FAILED, "error": CONFLICTS_MISSING, "finished_at": ws.utcnow()},
+                    {
+                        "status": units_mod.FAILED,
+                        "error": CONFLICTS_MISSING,
+                        "result_tree": result_tree,
+                        "finished_at": ws.utcnow(),
+                    },
                 )
                 self.charge(claimed, batch, outcome, units_mod.FAILED, changed, result_tree)
                 continue

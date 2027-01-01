@@ -265,6 +265,33 @@ class TestLayerThreeDetects(RepoCase):
         changes = self.changes(lambda: self.write(".githooks/pre-push", "#!/bin/sh\n"))
         self.assertEqual(changes, ("%s/pre-push created" % label,))
 
+    def test_a_hooks_path_set_in_an_included_file(self):
+        config = self.write("shared/git.cfg", "[include]\n\tpath = more.cfg\n")
+        more = self.write("shared/more.cfg", "[core]\n\thooksPath = .githooks\n")
+        self.run_git("config", "include.path", "../shared/git.cfg")
+        label = "core.hooksPath " + os.path.normpath(os.path.join(os.path.realpath(self.repo), ".githooks"))
+        changes = self.changes(lambda: self.write(".githooks/pre-push", "#!/bin/sh\n"))
+        self.assertEqual(changes, ("%s/pre-push created" % label,))
+        for path in (config, more):
+            with self.subTest(path=path):
+                relative = os.path.relpath(path, self.repo).replace(os.sep, "/")
+                text = helpers.read_file(path) + "[core]\n\tfsmonitor = planted\n"
+                changes = self.changes(lambda relative=relative, text=text: self.write(relative, text))
+                self.assertEqual(len(changes), 1, changes)
+                self.assertRegex(changes[0], r"^included config .*%s changed$" % os.path.basename(path))
+
+    def test_an_include_whose_condition_does_not_hold_is_not_read(self):
+        self.write("other.cfg", "[core]\n\thooksPath = .githooks\n")
+        self.run_git("config", "includeIf.onbranch:no-such-branch.path", "../other.cfg")
+        self.assertEqual(self.changes(lambda: self.write(".githooks/pre-push", "#!/bin/sh\n")), ())
+
+    def test_the_exclude_and_attributes_files(self):
+        for name in ("exclude", "attributes"):
+            with self.subTest(name=name):
+                changes = self.changes(lambda name=name: self.write(".git/info/" + name, "secret.py x\n"))
+                self.assertEqual(len(changes), 1, changes)
+                self.assertRegex(changes[0], "^info/%s (created|changed)$" % name)
+
     def test_agent_config_in_the_worktree(self):
         for relative in push_guard.WORKTREE_AGENT_CONFIG:
             with self.subTest(file=relative):
