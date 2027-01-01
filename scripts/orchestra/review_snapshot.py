@@ -6,7 +6,7 @@ import hashlib
 import os
 import re
 import uuid
-from typing import Any, Collection, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Collection, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import approval as approval_mod
 from . import context as context_mod
@@ -38,7 +38,6 @@ class ScopeRequest(NamedTuple):
 def create_snapshot(
     workspace: ws.Workspace,
     base: Optional[str] = None,
-    include_untracked: bool = True,
     exclude: Optional[Sequence[str]] = None,
     incremental: bool = True,
     surrounding: str = "none",
@@ -102,20 +101,20 @@ def create_snapshot(
     context_on = context_mod.surrounding_mode(surrounding) == "enclosing"
 
     sides = _sides(workspace, root, base, incremental, recheck, start)
-    change = _change(workspace, root, sides.previous or sides.whole, patterns, include_untracked)
+    change = _change(workspace, root, sides.previous or sides.whole, patterns)
     if sides.previous and not change.diff.strip() and not change.withheld:
         # Nothing a reviewer may see differs from the last round: the whole change is what is left to show.
         sides = sides._replace(previous=None)
-        change = _change(workspace, root, sides.whole, patterns, include_untracked)
+        change = _change(workspace, root, sides.whole, patterns)
     head, frozen_tree, tree = sides.head, sides.frozen_tree, sides.tree
     previous_tree = sides.previous.old if sides.previous else ""
-    tracked, withheld, suppressed, diff = change.tracked, change.withheld, change.suppressed, change.diff
+    tracked, withheld, diff = change.tracked, change.withheld, change.diff
     untracked = [] if previous_tree else change.untracked
 
     ws.write_text(workspace.snapshot_path, diff)
     full_diff_path = ""
     if previous_tree:
-        full = _change(workspace, root, sides.whole, patterns, include_untracked).diff
+        full = _change(workspace, root, sides.whole, patterns).diff
         if full.strip():
             # Read only by a reviewer that needs it, so it costs a prompt one line.
             ws.write_text(workspace.full_snapshot_path, full)
@@ -133,7 +132,6 @@ def create_snapshot(
         full_diff_path,
         tracked,
         withheld,
-        suppressed,
         untracked,
         patterns,
         recheck,
@@ -143,8 +141,8 @@ def create_snapshot(
     if context_on:
         # The names as they are on disk, as the diff names them: ``meta``
         # records them escaped.
-        reviewed = _reviewed_files(tracked, withheld, suppressed, untracked)
-        _freeze_surrounding(workspace, root, frozen_tree, diff, reviewed, previous_tree, meta)
+        reviewed = _reviewed_files(tracked)
+        _freeze_surrounding(workspace, root, frozen_tree, diff, reviewed, meta)
     elif os.path.isfile(workspace.surrounding_path):
         # A snapshot taken with the setting off has no context, and an older
         # file left beside it would describe a diff that is no longer there.
@@ -153,7 +151,7 @@ def create_snapshot(
         except OSError:
             pass
     if scope is not None:
-        reviewed = _reviewed_files(tracked, withheld, suppressed, untracked)
+        reviewed = _reviewed_files(tracked)
         _freeze_scope(workspace, root, frozen_tree, diff, reviewed, previous_tree, meta, scope)
     units = _units_meta(workspace)
     if units:
@@ -185,7 +183,7 @@ def range_entries(root: str, base: str, head: str, patterns: Sequence[str]) -> L
 
 def range_diff(root: str, base: str, head: str, entries: Sequence[Dict[str, Any]]) -> str:
     """The diff between two commits or trees of the files ``entries`` name, less the withheld ones."""
-    shown = [entry for entry in entries if not (entry.get("pattern") or entry.get("reason"))]
+    shown = [entry for entry in entries if not _is_withheld(entry)]
     parts: List[str] = []
     # A submodule or a file that is a directory now: its name alone must not bring what is below it.
     folders = {parent for entry in entries for name in entry_names(entry) for parent in _parents(name)}
@@ -279,17 +277,17 @@ def create_range_snapshot(
         for entry in range_entries(root, base, head, patterns)
         if wanted is None or str(entry.get("path")) in wanted
     ]
-    withheld = [entry for entry in tracked if entry.get("pattern") or entry.get("reason")]
+    withheld = [entry for entry in tracked if _is_withheld(entry)]
     diff = range_diff(root, base, head, tracked)
     ws.write_text(workspace.snapshot_path, diff)
     strategy = "range %s..%s" % (base[:12], head[:12])
     # No ``tree``: a range has one round, and nothing narrows from it.
-    meta = _snapshot_meta(diff, strategy, base, head, base, "", "", "", tracked, withheld, (), [], patterns)
-    reviewed = _reviewed_files(tracked, withheld, (), ())
-    # ``base`` is passed as the tree diffed from: both sides are objects.
+    meta = _snapshot_meta(diff, strategy, base, head, base, "", "", "", tracked, withheld, [], patterns)
+    reviewed = _reviewed_files(tracked)
     if context_mod.surrounding_mode(surrounding) == "enclosing":
-        _freeze_surrounding(workspace, root, head_tree, diff, reviewed, base, meta)
+        _freeze_surrounding(workspace, root, head_tree, diff, reviewed, meta)
     if scope is not None:
+        # ``base`` stands as the tree diffed from: both sides are objects.
         _freeze_scope(workspace, root, head_tree, diff, reviewed, base, meta, scope)
     ws.write_json(workspace.snapshot_meta_path, meta)
     return meta
@@ -317,7 +315,7 @@ def create_cross_snapshot(
     body = ws.redact(text)
     ws.write_text(workspace.snapshot_path, body)
     ws.write_text(os.path.join(workspace.reviews_dir, "snapshot.md"), body)
-    meta = _snapshot_meta("", "cross-change", base, head, base, "", "", "", (), (), (), [], [])
+    meta = _snapshot_meta("", "cross-change", base, head, base, "", "", "", (), (), [], [])
     meta.update(
         {
             "kind": CROSS_CHANGE,
@@ -403,7 +401,7 @@ def _sides(
         # Without it no test result can be matched to the round, and a round
         # that cannot be held back must not be taken. Nor may the diff an
         # earlier snapshot left stay on disk, where it could be reviewed in
-        # this round's place (#443). The metadata stays, and with it the tree a
+        # this round's place. The metadata stays, and with it the tree a
         # later round narrows from.
         reason = written.error or "no reason given"
         _remove_stale_diff(workspace, reason)
@@ -439,8 +437,6 @@ class _Change(NamedTuple):
 
     tracked: List[Dict[str, Any]]
     withheld: List[Dict[str, Any]]
-    #: New files the caller asked to leave out.
-    suppressed: List[str]
     #: The files shown that git does not track yet.
     untracked: List[str]
     diff: str
@@ -451,7 +447,6 @@ def _change(
     root: str,
     between: _Range,
     patterns: List[str],
-    include_untracked: bool,
 ) -> _Change:
     """What changed ``between`` two trees, less what is withheld or not under review.
 
@@ -468,16 +463,15 @@ def _change(
     if code != 0:
         raise ReviewError("git diff failed: %s" % (error.strip() or code))
     if not tracked:
-        return _Change([], [], [], [], "")
+        return _Change([], [], [], "")
     here = _listed_paths(root, ["ls-files", "-z"])
     here |= _listed_paths(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD"])
     before = _commit_paths(root, between.seen)
     known = here | (before or set())
     # A nested repository or worktree nothing ignores is in the tree as a
     # gitlink: it is no part of the change, not even a path the risk check
-    # reads (#414). A submodule deleted since ``between.seen`` is kept. So is a
+    # reads. A submodule deleted since ``between.seen`` is kept. So is a
     # gitlink with a change below it: its exclusion would hide those files too
-    # (#454).
     nested = _gitlinks(root, revisions) - known if before is not None else set()
     nested = {link for link in nested if not _changed_below(link, tracked)}
     tracked = [
@@ -485,19 +479,13 @@ def _change(
         for entry in tracked
         if entry["path"] not in nested and not _not_under_review(entry["path"], workspace, known)
     ]
-    if include_untracked:
-        _mark_unread_untracked(tracked, root, revisions, known)
-    suppressed = [] if include_untracked else [e["path"] for e in tracked if e["path"] not in known]
-    hidden = set(suppressed)
-    under_review = [entry for entry in tracked if entry["path"] not in hidden]
-    withheld = [entry for entry in under_review if entry.get("pattern") or entry.get("reason")]
+    _mark_unread_untracked(tracked, root, revisions, known)
+    withheld = [entry for entry in tracked if _is_withheld(entry)]
     untracked = [
-        str(entry["path"])
-        for entry in under_review
-        if entry["path"] not in known and not (entry.get("pattern") or entry.get("reason"))
+        str(entry["path"]) for entry in tracked if entry["path"] not in known and not _is_withheld(entry)
     ]
-    diff = range_diff(root, between.old, between.new, under_review)
-    return _Change(tracked, withheld, suppressed, untracked, diff)
+    diff = range_diff(root, between.old, between.new, tracked)
+    return _Change(tracked, withheld, untracked, diff)
 
 
 def _commit_paths(root: str, commit: Optional[str]) -> "Optional[set[str]]":
@@ -518,20 +506,11 @@ def _decode_name(raw: bytes) -> str:
         return raw.decode("utf-8", errors="replace")
 
 
-def _shown_name(name: str) -> str:
-    """``name`` as it can be recorded, printed and put into a prompt (``console.plain``)."""
-    return plain(name)
-
-
-#: The public name, for the acceptance record and its output.
-shown_name = _shown_name
-
-
 def _shown_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
-    """A withheld entry with its names as ``_shown_name`` records them."""
-    shown = dict(entry, path=_shown_name(str(entry.get("path") or "")))
+    """A withheld entry with its names as ``console.plain`` shows them."""
+    shown = dict(entry, path=plain(str(entry.get("path") or "")))
     if entry.get("previous"):
-        shown["previous"] = _shown_name(str(entry["previous"]))
+        shown["previous"] = plain(str(entry["previous"]))
     return shown
 
 
@@ -546,18 +525,17 @@ def _snapshot_meta(
     full_diff_path: str,
     tracked: Sequence[Dict[str, Any]],
     withheld: Sequence[Dict[str, Any]],
-    suppressed: Sequence[str],
     untracked: List[str],
     patterns: List[str],
     recheck: bool = False,
 ) -> Dict[str, Any]:
     """What the snapshot froze, from which revisions, and every path it touches.
 
-    Paths arrive as they are on disk and are recorded as ``_shown_name``
+    Paths arrive as they are on disk and are recorded as ``console.plain``
     shows them.
     """
     added_lines, deleted_lines = _diff_line_counts(diff)
-    reviewed = _reviewed_files(tracked, withheld, suppressed, untracked)
+    reviewed = _reviewed_files(tracked)
     # Two different lists, for two different questions.
     #
     # ``files`` is what a reviewer is being shown, and is what the size
@@ -566,13 +544,7 @@ def _snapshot_meta(
     # neither of which appears in the diff. Risk is judged from the second:
     # a withheld ``.env`` is still a secret, and a file renamed away from
     # ``auth.py`` was still an auth file a moment ago.
-    changed_paths = _touched_paths(reviewed, tracked, withheld, untracked, skip=set())
-    # A third list, for who joins the panel: a path-scoped reviewer is matched
-    # against the change as a reviewer sees it, the reviewed and withheld
-    # files and rename sources, but not what is suppressed. A suppressed file
-    # is in neither the diff nor the withheld notice, so a reviewer added for
-    # it would be handed a diff with no trace of what summoned it.
-    condition_paths = _touched_paths(reviewed, tracked, withheld, untracked, skip=set(suppressed))
+    changed_paths = _touched_paths(reviewed, tracked)
     return {
         "generated_at": ws.utcnow(),
         # New with every freeze, as for a design round: the sha repeats when
@@ -594,10 +566,9 @@ def _snapshot_meta(
         "scope": "fix" if previous_tree else "whole",
         "recheck": recheck,
         "full_diff": full_diff_path,
-        "files": [_shown_name(path) for path in reviewed],
-        "changed_paths": [_shown_name(path) for path in changed_paths],
-        "condition_paths": [_shown_name(path) for path in condition_paths],
-        "untracked_included": [_shown_name(path) for path in untracked],
+        "files": [plain(path) for path in reviewed],
+        "changed_paths": [plain(path) for path in changed_paths],
+        "untracked_included": [plain(path) for path in untracked],
         "withheld": sorted(
             (_shown_entry(entry) for entry in withheld), key=lambda entry: str(entry.get("path"))
         ),
@@ -616,18 +587,17 @@ def _freeze_surrounding(
     frozen_tree: str,
     diff: str,
     reviewed: List[str],
-    previous_tree: str,
     meta: Dict[str, Any],
 ) -> None:
     """Freeze the symbol around every hunk of ``reviewed``, read from ``frozen_tree``.
 
     ``reviewed`` names the files as they are on disk, as the diff does; the
-    names are written as ``_shown_name`` shows them. Written to
+    names are written as ``console.plain`` shows them. Written to
     ``review-surrounding.json``, and summarised into ``meta``.
     """
     frozen = context_mod.extract(root, frozen_tree, diff, reviewed)
     for entry in [*frozen["candidates"], *frozen["skipped"]]:
-        entry["path"] = _shown_name(str(entry["path"]))
+        entry["path"] = plain(str(entry["path"]))
     frozen["sha256"] = meta["sha256"]
     frozen["generated_at"] = ws.utcnow()
     ws.write_json(workspace.surrounding_path, frozen)
@@ -806,20 +776,6 @@ def _withheld_entry(path: str, pattern: str, added: Optional[int], deleted: Opti
     return {"path": path, "pattern": pattern, "added": added, "deleted": deleted}
 
 
-def partition_withheld(
-    withheld: Sequence[Dict[str, Any]],
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """``withheld`` split into ``(excluded, unread)``, each in its own order.
-
-    An entry with a ``reason`` was not read -- too large, not a regular file,
-    unreadable, or not diffable -- and only a person can review it. One
-    without was matched by a pattern (``review.exclude``).
-    """
-    excluded = [entry for entry in withheld if not entry.get("reason")]
-    unread = [entry for entry in withheld if entry.get("reason")]
-    return excluded, unread
-
-
 def render_withheld(withheld: Sequence[Dict[str, Any]]) -> str:
     """The note that tells a reviewer what it is not being shown.
 
@@ -828,8 +784,7 @@ def render_withheld(withheld: Sequence[Dict[str, Any]]) -> str:
     """
     if not withheld:
         return ""
-    _, unread = partition_withheld(withheld)
-    if unread:
+    if any(entry.get("reason") for entry in withheld):
         lines = ["Changed, diff withheld (generated, vendored, or not read):"]
     else:
         lines = ["Changed, diff withheld (generated or vendored):"]
@@ -955,17 +910,13 @@ def same_base(root: str, meta: Dict[str, Any], wanted: Optional[str]) -> bool:
     taken against (``base_commit``, or ``head`` for one taken without a base),
     not by the name: ``HEAD`` after a commit, or ``main`` after a pull, is
     another base under the same name, and a sha is the same base as a name
-    for it. A snapshot recorded before ``base_commit`` was kept is compared
-    by name, with no base read as ``HEAD``. Otherwise a name git cannot
-    resolve is never the same base.
+    for it. A name git cannot resolve is never the same base.
     """
     taken = meta.get("base") or None
     if not wanted:
         return taken is None
     recorded = str((meta.get("base_commit") if taken else meta.get("head")) or "")
-    if not recorded:
-        return (taken or "HEAD") == wanted
-    return commit_of(root, wanted) == recorded
+    return bool(recorded) and commit_of(root, wanted) == recorded
 
 
 def _mark_unread_untracked(
@@ -1185,69 +1136,23 @@ def _diff_line_counts(diff: str) -> "tuple[int, int]":
     return added, deleted
 
 
-def _reviewed_files(
-    tracked: Sequence[Dict[str, Any]],
-    withheld: Sequence[Dict[str, Any]],
-    suppressed: Sequence[str],
-    untracked: Sequence[str],
-) -> List[str]:
-    """The files a reviewer is being shown, from git's list rather than ours.
+def _is_withheld(entry: Mapping[str, Any]) -> bool:
+    """Whether a listed entry's contents are kept out of the diff: matched by a pattern, or not read."""
+    return bool(entry.get("pattern") or entry.get("reason"))
 
-    This was read out of the diff text, by looking for ``+++ b/`` headers.
-    Git does not print those for every kind of change: a binary file gets
-    "Binary files a/x and b/x differ" and a mode-only change gets nothing but
-    ``old mode`` / ``new mode``, so both were missing from the list entirely
-    -- which meant a change to three images and one source file counted as
-    one file, and could be handed a reduced review panel for being small.
 
-    ``git diff --numstat`` reports all of them, so the list comes from there
-    now, less the two kinds of file a reviewer will not see: what was withheld
-    as generated, and what is not part of the change at all. Untracked files
-    are added back because they are diffed separately, by name, and git's
-    listing of tracked changes cannot know about them.
+def _reviewed_files(tracked: Sequence[Mapping[str, Any]]) -> List[str]:
+    """The files a reviewer is being shown, from git's list.
+
+    Not from the diff's ``+++ b/`` headers: git prints none for a binary file
+    or for a change of mode alone.
     """
-    hidden = {str(entry.get("path")) for entry in withheld}
-    hidden.update(str(path) for path in suppressed)
-    files: List[str] = []
-    for entry in tracked:
-        path = str(entry.get("path") or "")
-        if path and path not in hidden and path not in files:
-            files.append(path)
-    for path in untracked:
-        if path and path not in files:
-            files.append(path)
-    return files
+    return [str(entry["path"]) for entry in tracked if not _is_withheld(entry)]
 
 
-def _touched_paths(
-    reviewed: Sequence[str],
-    tracked: Sequence[Dict[str, Any]],
-    withheld: Sequence[Dict[str, Any]],
-    untracked: Sequence[str],
-    skip: Set[str],
-) -> List[str]:
-    """``reviewed`` plus every other path the change touches, less ``skip``.
-
-    Rename sources and withheld files are added after the reviewed ones. A
-    tracked entry whose path is in ``skip`` contributes neither its path nor
-    the name it was renamed from. ``changed_paths`` and ``condition_paths``
-    are both built here, so the two cannot drift apart.
-    """
-    paths = list(reviewed)
-    for entry in tracked:
-        if str(entry.get("path") or "") in skip:
-            continue
-        for name in (entry.get("path"), entry.get("previous")):
-            if name and name not in paths:
-                paths.append(str(name))
-    for entry in withheld:
-        name = entry.get("path")
-        if name and name not in paths:
-            paths.append(str(name))
-    for name in untracked:
-        if name not in paths:
-            paths.append(name)
-    return paths
+def _touched_paths(reviewed: Sequence[str], tracked: Sequence[Dict[str, Any]]) -> List[str]:
+    """``reviewed`` plus every other path the change touches: withheld files and rename sources."""
+    return list(dict.fromkeys([*reviewed, *(name for entry in tracked for name in entry_names(entry))]))
 
 
 class ReviewError(RuntimeError):

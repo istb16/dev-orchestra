@@ -16,7 +16,6 @@ from helpers import IsolatedCase, has_git
 
 from orchestra import config as config_mod
 from orchestra import instructions, review_fanout, review_snapshot
-from orchestra import optimization as opt
 from orchestra import review as review_mod
 from orchestra import workspace as ws
 from orchestra.review_common import DESIGN_ROLE_GUIDANCE, ROLE_GUIDANCE
@@ -189,11 +188,6 @@ class RiskTest(IsolatedCase):
     def loaded(self):
         return config_mod.load(self.project, validate_result=False)
 
-    def test_watched_paths_are_high_risk_patterns(self):
-        loaded = self.loaded()
-        patterns = opt.risk_patterns(loaded.data["optimization"], instructions.watched_paths(loaded))
-        self.assertIn(".dev-orchestra.yaml", patterns)
-
     def test_deleting_the_project_file_in_force_is_recorded(self):
         """With it gone the next name is in force, and the deleted one is still watched."""
         self.write(".dev-orchestra.yml", "version: 2\n")
@@ -214,16 +208,6 @@ class RiskTest(IsolatedCase):
         self.write("docs/ai/r.md", "two\n")
         meta = review_mod.create_snapshot(self.workspace, watched=instructions.watched_paths(loaded))
         self.assertEqual(meta["instruction_changes"], ["docs/ai/r.md"])
-
-    def test_snapshot_records_what_round_plan_reads(self):
-        loaded = self.loaded()
-        self.write(".dev-orchestra.yaml", "version: 2\nreview: {}\n")
-        meta = review_mod.create_snapshot(self.workspace, watched=instructions.watched_paths(loaded))
-        self.assertEqual(meta["instruction_changes"], [".dev-orchestra.yaml"])
-        watched = instructions.watched_paths(loaded)
-        patterns = opt.risk_patterns(loaded.data["optimization"], watched)
-        hits = opt.high_risk_matches(meta["instruction_changes"], patterns)
-        self.assertIn(".dev-orchestra.yaml", [path for path, _ in hits])
 
 
 if __name__ == "__main__":

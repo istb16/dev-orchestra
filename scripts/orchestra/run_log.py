@@ -93,11 +93,6 @@ def rekeyed(item: Dict[str, Any]) -> Dict[str, Any]:
         for run in event.get("reviewers") or []:
             if isinstance(run, dict) and "id" in run:
                 run["id"] = perspective_of(run["id"])
-        plan = event.get("optimization")
-        if isinstance(plan, dict):
-            for record in plan.get("conditional") or []:
-                if isinstance(record, dict) and record.get("id"):
-                    record["id"] = perspective_of(record["id"])
     for report in item.get("rounds") or []:
         if not isinstance(report, dict):
             continue

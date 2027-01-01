@@ -39,7 +39,7 @@ class TestScorecardFigures(unittest.TestCase):
             "total": {"accepted": 3, "rounds_read": 1, "rounds_recorded": 1, "billed_tokens": 12345},
         }
         expected = "Review effort, code and design together: 3 accepted over 1 of 1 recorded round(s); "
-        self.assertIn(expected + "12,345 billed,", scorecard_render._scorecard_rows(scorecard))
+        self.assertIn(expected + "12,345 billed,", scorecard_render.rows(scorecard))
 
 
 class TestTheRowsOfAScorecard(unittest.TestCase):
@@ -47,7 +47,7 @@ class TestTheRowsOfAScorecard(unittest.TestCase):
 
     def test_nothing_read_prints_nothing(self):
         """A table of zeroes would read as a panel that found nothing."""
-        self.assertEqual(scorecard_render._scorecard_rows(opt_report.reviewer_scorecard([])), [])
+        self.assertEqual(scorecard_render.rows(opt_report.reviewer_scorecard([])), [])
 
     def test_a_stage_with_a_report_is_headed_and_noted(self):
         sha = "d" * 64
@@ -57,7 +57,7 @@ class TestTheRowsOfAScorecard(unittest.TestCase):
         finding = {"id": "F1", "key": "k", "reported_by": ["correctness"], "triage": "accepted"}
         report = {"iteration": 1, "snapshot": {"sha256": sha, "round_id": "r"}, "findings": [finding]}
         card = opt_report.reviewer_scorecard([{"stage": "code", "events": [event], "rounds": [report]}])
-        lines = scorecard_render._scorecard_rows(card)
+        lines = scorecard_render.rows(card)
         head = "Reviewer scorecard, code review: 1 of 1 recorded round(s) had a report to read."
         self.assertIn(head, lines)
         self.assertTrue(any(line.startswith("  correctness") for line in lines))

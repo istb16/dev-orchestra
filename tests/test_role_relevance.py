@@ -15,20 +15,18 @@ from orchestra import presets
 from orchestra import review as review_mod
 
 
-def settings(**overrides):
-    values = dict(config_mod.default_config()["optimization"])
-    values.update(overrides)
-    return values
+def settings():
+    return config_mod.default_config()["optimization"]
 
 
-def code(rule, reviewed, paths=None, stage_settings=None):
-    """``rule``'s ``(needed, reason)`` on a change of ``paths``, by default ``reviewed`` alone."""
-    evidence = opt.code_evidence(list(reviewed if paths is None else paths), list(reviewed))
-    return opt.rule_answer(rule, "code", evidence, stage_settings or settings())
+def code(rule, reviewed):
+    """``rule``'s ``(needed, reason)`` on a change of ``reviewed``."""
+    evidence = opt.code_evidence(list(reviewed), list(reviewed))
+    return opt.rule_answer(rule, "code", evidence, settings())
 
 
-def plan(files, proposed="Change what the files below say."):
-    lines = ["# Plan", "", "## Proposed Change", proposed, "", "## Files to Modify"]
+def plan(files):
+    lines = ["# Plan", "", "## Files to Modify"]
     lines += ["- `%s`" % path for path in files]
     return "\n".join(lines) + "\n"
 
@@ -40,7 +38,7 @@ def design(rule, text):
     if files.doubt:
         raise AssertionError(files.doubt)
     tests = [path for path in files.shaped if path.startswith(opt.DESIGN_TESTS_PREFIXES)]
-    evidence = opt.Evidence([item.token for item in scan.tokens], files.code, files.shaped, tests)
+    evidence = opt.Evidence(files.code, files.shaped, tests)
     return opt.rule_answer(rule, "design", evidence, settings())
 
 
@@ -51,75 +49,21 @@ def doubt(text):
 # --------------------------------------------------------------------------- security
 
 
-class TestSecurityCode(unittest.TestCase):
-    def test_security_code_needed_on_security_path(self):
-        record = code("security", ["src/api/routes.py"])
-        self.assertTrue(record[0])
-        self.assertEqual(record[1], "src/api/routes.py matches *api*")
+class TestSecurityPatterns(unittest.TestCase):
+    """What the cast seats an optional security reviewer for."""
 
-    def test_security_code_needed_on_manifest(self):
-        record = code("security", ["requirements.txt"])
-        self.assertTrue(record[0])
-        self.assertIn("requirements.txt matches", record[1])
-
-    def test_security_code_left_out_on_plain_module_with_reason(self):
-        record = code("security", ["src/calc.py"])
-        self.assertFalse(record[0])
-        self.assertEqual(
-            record[1],
-            "no security-relevant path changed (optimization.security_paths)",
-        )
-
-    def test_default_security_paths_cover_data_and_network_modules(self):
-        for path in ("src/db.py", "src/files.py", "src/client.py", "src/query.py", "src/fetch_url.py"):
+    def test_the_defaults_cover_data_network_and_manifests(self):
+        patterns = opt.security_patterns({})
+        for path in ("src/db.py", "src/files.py", "src/client.py", "src/query.py", "requirements.txt"):
             with self.subTest(path=path):
-                self.assertTrue(code("security", [path])[0])
+                self.assertTrue(opt.token_matches([path], patterns))
+        self.assertFalse(opt.token_matches(["src/calc.py"], patterns))
 
-    def test_security_code_user_patterns_replace_defaults_but_risk_patterns_still_count(self):
-        own = settings(security_paths=["*vault*"])
-
-        def record(path):
-            return code("security", [path], stage_settings=own)
-
-        self.assertFalse(record("src/api/routes.py")[0])
-        self.assertTrue(record("src/vault.py")[0])
-        # No hit is passed in, so only the rule can have kept it: through the
-        # high-risk patterns, which replacing security_paths does not remove.
-        kept = record("src/auth.py")
-        self.assertTrue(kept[0])
-        self.assertEqual(kept[1], "src/auth.py matches *auth*")
-
-    def test_a_withheld_path_counts_for_security(self):
-        """Judged on the whole change, as risk is: a withheld lockfile is still one."""
-        record = code("security", ["src/calc.py"], paths=["src/calc.py", "package-lock.json"])
-        self.assertTrue(record[0])
-
-
-class TestSecurityDesign(unittest.TestCase):
-    def test_security_design_needed_on_token_outside_files_section(self):
-        text = plan(["src/calc.py"], proposed="Route it through `src/api/routes.py` as well.")
-        record = design("security", text)
-        self.assertTrue(record[0])
-        self.assertIn("src/api/routes.py", record[1])
-
-    def test_security_design_left_out_when_no_token_matches(self):
-        record = design("security", plan(["src/calc.py"]))
-        self.assertFalse(record[0])
+    def test_a_list_of_the_user_s_own_replaces_them(self):
+        patterns = opt.security_patterns({"security_paths": ["*vault*"]})
         self.assertEqual(
-            record[1],
-            "no security-relevant token in the plan (optimization.security_paths)",
+            opt.token_matches(["src/api/routes.py", "Src/Vault.py"], patterns), [("Src/Vault.py", "*vault*")]
         )
-
-    def test_security_design_matches_mixed_case_tokens(self):
-        for path in ("Src/Auth.py", "SRC/API/Routes.py"):
-            with self.subTest(path=path):
-                record = design("security", plan([path]))
-                self.assertTrue(record[0], record)
-                self.assertTrue(record[1].startswith("%s matches " % path), record)
-
-    def test_security_design_needed_on_doubt_no_files_section(self):
-        text = "# Plan\n\n## Proposed Change\nTouch `src/calc.py`.\n"
-        self.assertEqual(doubt(text), "no Files to Modify section")
 
 
 # --------------------------------------------------------------------------- test
@@ -159,6 +103,11 @@ class TestTestRole(unittest.TestCase):
 
     def test_test_design_needed_on_glob_doubt(self):
         self.assertEqual(doubt(plan(["docs/*.md"])), "names a glob: docs/*.md")
+
+    def test_test_design_needed_on_doubt_no_files_section(self):
+        self.assertEqual(
+            doubt("# Plan\n\n## Proposed Change\nTouch `src/calc.py`.\n"), "no Files to Modify section"
+        )
 
 
 # --------------------------------------------------------------------------- architecture

@@ -350,7 +350,7 @@ class TestUntrackedFileNames(IsolatedCase):
         meta = review_mod.create_snapshot(self.workspace, incremental=False)
         self.assertTrue(meta["empty"])
         self.assertEqual(meta["withheld"], [])
-        for key in ("files", "changed_paths", "condition_paths"):
+        for key in ("files", "changed_paths"):
             self.assertEqual(meta[key], [], key)
 
     def test_only_a_gitlink_the_user_does_not_track_is_left_out_of_a_tree_diff(self):
@@ -466,7 +466,7 @@ class TestUntrackedFileNames(IsolatedCase):
     def change(self, revisions, seen: Optional[str] = ""):
         """``_change`` between two trees; by default no commit came before them."""
         between = review_snapshot._Range(revisions[0], revisions[1], seen, "tree diff")
-        return review_snapshot._change(self.workspace, self.project, between, [], True)
+        return review_snapshot._change(self.workspace, self.project, between, [])
 
     def test_an_attribute_hides_no_text_between_two_trees(self):
         self.write("plain.py", "X = 1\n")
@@ -508,7 +508,7 @@ class TestUntrackedFileNames(IsolatedCase):
         self.write("wt/go.sum", "secretly h1:x\n")
         after = ws.write_tree(self.project)
         between = review_snapshot._Range(before, after, "", "tree diff")
-        found = review_snapshot._change(self.workspace, self.project, between, ["*.sum"], True)
+        found = review_snapshot._change(self.workspace, self.project, between, ["*.sum"])
         self.assertEqual([entry["path"] for entry in found.withheld], ["wt/go.sum"])
         self.assertIn("-Subproject commit", found.diff)
         self.assertEqual(found.diff.count("+TEXT = 'one'"), 1)
@@ -710,9 +710,6 @@ class TestControlCharactersInEveryName(IsolatedCase):
         super().setUp()
         self.workspace = ws.Workspace(self.tmp).ensure()
 
-    def test_c1_controls_and_del_are_escaped(self):
-        self.assertEqual(review_snapshot._shown_name("a\x7fb\x85c\x9f.py"), "a\\x7fb\\x85c\\x9f.py")
-
     def meta(self):
         tracked = [
             {"path": "new\x85.py", "previous": "old\x1b[31m.py", "added": 1, "deleted": 1},
@@ -730,7 +727,6 @@ class TestControlCharactersInEveryName(IsolatedCase):
             ".ai/full.diff",
             tracked,
             withheld,
-            [],
             ["u\x9f.py"],
             ["*.min.js"],
         )

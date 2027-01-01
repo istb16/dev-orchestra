@@ -70,15 +70,6 @@ class TestHighRiskPaths(unittest.TestCase):
     def test_an_empty_pattern_list_matches_nothing(self):
         self.assertFalse(opt.high_risk_matches(["db/migrate/1.rb"], []))
 
-    def test_watched_paths_are_matched_literally_and_leave_the_settings_alone(self):
-        settings = {"high_risk_paths": ["*auth*"], "extra_high_risk_paths": ["*.tf"]}
-        patterns = opt.risk_patterns(settings, ["docs/ai/[review].md"])
-        self.assertEqual(patterns, ["*auth*", "*.tf", "docs/ai/[[]review].md"])
-        self.assertEqual(settings["extra_high_risk_paths"], ["*.tf"])
-        self.assertTrue(opt.high_risk_matches(["docs/ai/[review].md"], patterns))
-        self.assertFalse(opt.high_risk_matches(["docs/ai/r.md"], patterns))
-        self.assertEqual(opt.risk_patterns(settings), ["*auth*", "*.tf"])
-
 
 class TestPatternsNeedBothForms(unittest.TestCase):
     """``fnmatch`` has no ``**``, and a pattern containing a slash is matched
@@ -103,8 +94,8 @@ class TestTheReviewedFileList(unittest.TestCase):
     elsewhere. So the rule is tested against the record git produces.
     """
 
-    def reviewed(self, tracked, withheld=(), suppressed=(), untracked=()):
-        return review_snapshot._reviewed_files(tracked, withheld, suppressed, untracked)
+    def reviewed(self, tracked):
+        return review_snapshot._reviewed_files(tracked)
 
     def test_a_mode_only_change_is_counted(self):
         """`0\t0\trun.sh`: git reports it, and the diff for it is `old mode` /
@@ -118,20 +109,7 @@ class TestTheReviewedFileList(unittest.TestCase):
 
     def test_a_withheld_file_is_left_out(self):
         tracked = [{"path": "app.py"}, {"path": "yarn.lock", "pattern": "*.lock"}]
-        self.assertEqual(self.reviewed(tracked, withheld=[{"path": "yarn.lock"}]), ["app.py"])
-
-    def test_something_not_under_review_is_left_out(self):
-        tracked = [{"path": "app.py"}, {"path": ".dev-orchestra.yaml"}]
-        self.assertEqual(self.reviewed(tracked, suppressed=[".dev-orchestra.yaml"]), ["app.py"])
-
-    def test_untracked_files_are_added_back(self):
-        """They are diffed separately, by name; git's listing of tracked
-        changes cannot know about them."""
-        self.assertEqual(self.reviewed([{"path": "app.py"}], untracked=["new.py"]), ["app.py", "new.py"])
-
-    def test_a_path_is_listed_once(self):
-        tracked = [{"path": "app.py"}, {"path": "app.py"}]
-        self.assertEqual(self.reviewed(tracked, untracked=["app.py"]), ["app.py"])
+        self.assertEqual(self.reviewed(tracked), ["app.py"])
 
 
 # --------------------------------------------------------------------------- cap
@@ -266,7 +244,7 @@ class TestWhatTheSnapshotReportsAsChanged(IsolatedCase):
         self.assertIn("yarn.lock", meta["changed_paths"])
         self.assertNotIn("yarn.lock", meta["files"])
 
-    def test_the_membership_list_holds_reviewed_withheld_and_renamed_paths(self):
+    def test_the_changed_paths_hold_reviewed_withheld_and_renamed_ones(self):
         self.write("yarn.lock", "dep 1.0\n")
         self.commit_all("lock")
         self.write("yarn.lock", "dep 2.0\n")
@@ -274,16 +252,7 @@ class TestWhatTheSnapshotReportsAsChanged(IsolatedCase):
         self.write("app/main.py", "x = 2\n")
         meta = self.snapshot()
         for name in ("app/main.py", "yarn.lock", "app/helper.py", "app/auth.py"):
-            self.assertIn(name, meta["condition_paths"], name)
-
-    def test_on_a_first_round_the_membership_list_is_the_whole_change(self):
-        self.write(".dev-orchestra.yaml", "version: 2\n")
-        self.git("add", ".dev-orchestra.yaml")
-        self.git("commit", "-qm", "config")
-        self.write(".dev-orchestra.yaml", "version: 2\n# touched\n")
-        self.write("app/main.py", "x = 2\n")
-        meta = self.snapshot()
-        self.assertEqual(meta["condition_paths"], meta["changed_paths"])
+            self.assertIn(name, meta["changed_paths"], name)
 
 
 @unittest.skipUnless(has_git(), "git is required")
