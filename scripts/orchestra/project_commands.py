@@ -15,14 +15,10 @@ from . import workspace as ws
 from .console import emit_json, out, plain
 from .project_file import task_name
 from .project_store import ProjectError
-from .stage_context import Context, redaction_refused, refuse, store_of
+from .stage_context import Context, redaction_refused, refuse, refuse_with, store_of
 
 EXIT_OK = 0
 EXIT_REFUSED = stage_gate.EXIT_REFUSED
-
-
-def _refused(message: Any) -> int:
-    return refuse(stage_gate.Refusal(EXIT_REFUSED, str(message)))
 
 
 def _plain(warnings: Sequence[str]) -> List[str]:
@@ -43,17 +39,17 @@ def save(ctx: Context, file: str) -> int:
     try:
         text = project_file.normalised(_read(file))
     except (OSError, UnicodeDecodeError) as exc:
-        return _refused("--file cannot be read: %s" % exc)
+        return refuse_with("--file cannot be read: %s" % exc)
     refused = redaction_refused(text)
     if refused is not None:
         return refused
     try:
         definition = project_file.parse(text)
     except project_file.ProjectFileError as exc:
-        return _refused(exc)
+        return refuse_with(exc)
     problems = project_file.validate(definition)
     if problems:
-        return _refused("\n".join(problems))
+        return refuse_with("\n".join(problems))
     store = store_of(ctx)
     try:
         place = project_store.locate(ctx.root)
@@ -69,7 +65,7 @@ def save(ctx: Context, file: str) -> int:
             changed = _changed(before.definition if before else None, definition)
             saved = project_store.save_definition(project, store, definition, text)
     except (ProjectError, home_state.HomeStateError) as exc:
-        return _refused(exc)
+        return refuse_with(exc)
     found = project_store.states(saved, store)
     budgets = {
         task_name(saved.id, task.id): project_store.proposed_budget(place, task)
@@ -168,7 +164,7 @@ def show(ctx: Context, project_id: Optional[str]) -> int:
         project = project_store.load(place, store, project_id or _only(ctx, place, store))
         data = project_view.overview(project, store)
     except (ProjectError, home_state.HomeStateError) as exc:
-        return _refused(exc)
+        return refuse_with(exc)
     if ctx.as_json:
         emit_json(data)
     else:
@@ -207,7 +203,7 @@ def confirm(ctx: Context, ids: Sequence[str], project_id: Optional[str], note: A
     if refused is not None:
         return refused
     if any("\ud800" <= char <= "\udfff" for char in note):
-        return _refused("--note is not valid UTF-8 on the command line")
+        return refuse_with("--note is not valid UTF-8 on the command line")
     try:
         project_id, tasks = _named(ids, project_id)
         place = project_store.locate(ctx.root)
@@ -216,7 +212,7 @@ def confirm(ctx: Context, ids: Sequence[str], project_id: Optional[str], note: A
             place, store, found, lambda project: _confirm(project, store, tasks, str(note))
         )
     except (ProjectError, home_state.HomeStateError) as exc:
-        return _refused(exc)
+        return refuse_with(exc)
     if ctx.as_json:
         emit_json(payload)
         return EXIT_OK

@@ -46,6 +46,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import acceptance as acceptance_mod
 from . import (
+    casting,
     home_state,
     interventions,
     ledger,
@@ -911,10 +912,6 @@ def public(report: Dict[str, Any]) -> Dict[str, Any]:
 # --------------------------------------------------------------------------- the text
 
 
-def _usd(value: Any) -> str:
-    return "$%.2f" % float(value or 0.0)
-
-
 def _state_text(task: Dict[str, Any]) -> str:
     if task["state"] == MERGED:
         day = str(task["merged_at"] or "")[:10] or "?"
@@ -928,18 +925,18 @@ def _state_text(task: Dict[str, Any]) -> str:
 
 
 def _cost_text(task: Dict[str, Any]) -> str:
-    text = _usd(task["cost_usd"])
+    text = casting.usd_text(task["cost_usd"])
     notes: List[str] = []
     if task["cost_label"] == NO_DESIGN_RUN:
         notes.append("no design run recorded, so no window to count")
     if task["cost_label"] == "floor":
         notes.append("a floor: %d of %d runs priced" % (task["priced_runs"], task["runs"]))
     if task["pre_design_usd"]:
-        notes.append("pre-design %s" % _usd(task["pre_design_usd"]))
+        notes.append("pre-design %s" % casting.usd_text(task["pre_design_usd"]))
     if task["after_merge"]:
         notes.append("%d run(s) after the merge, not counted" % len(task["after_merge"]))
     if abs(task["unattributed"]) >= 0.005:
-        notes.append("%s unattributed" % _usd(task["unattributed"]))
+        notes.append("%s unattributed" % casting.usd_text(task["unattributed"]))
     if notes:
         text += " (%s)" % "; ".join(notes)
     if not task["in_comparison"]:
@@ -997,7 +994,7 @@ def render(report: Dict[str, Any]) -> List[str]:
             "Cost per issue through merge: %s, mean %s%s (%s)"
             % (
                 ws.plural(cost["merged_tasks"], "merged task"),
-                _usd(cost["mean_usd"]),
+                casting.usd_text(cost["mean_usd"]),
                 ", a floor" if cost["floor"] else "",
                 target,
             )
@@ -1011,7 +1008,7 @@ def render(report: Dict[str, Any]) -> List[str]:
             % (
                 entry["real_bugs"],
                 entry["release"],
-                "" if entry["cost_usd"] is None else " (sweep %s)" % _usd(entry["cost_usd"]),
+                "" if entry["cost_usd"] is None else " (sweep %s)" % casting.usd_text(entry["cost_usd"]),
             )
             for entry in bugs["releases"]
         )

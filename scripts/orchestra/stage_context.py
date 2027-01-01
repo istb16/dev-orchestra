@@ -179,6 +179,11 @@ def refuse(refusal: stage_gate.Refusal) -> int:
     return refusal.exit
 
 
+def refuse_with(message: Any) -> int:
+    """:func:`refuse` with ``message`` alone: exit 2."""
+    return refuse(stage_gate.Refusal(stage_gate.EXIT_REFUSED, str(message)))
+
+
 def recast_refused(ctx: Context, cast: Mapping[str, Any], what: str) -> Optional[int]:
     """Exit 5, said, when what the command itself changed in ``cast`` ended the approval; None otherwise.
 

@@ -299,11 +299,6 @@ def digest_of(value: Any) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _read(path: str) -> Optional[Dict[str, Any]]:
-    data = ws.read_json(path, None)
-    return data if isinstance(data, dict) else None
-
-
 def record_workflow(store: Store, workflow: str, files: Dict[str, str]) -> Dict[str, Any]:
     """Record the sha256 of each file ``start`` wrote (name -> digest), once.
 
@@ -322,7 +317,7 @@ def record_workflow(store: Store, workflow: str, files: Dict[str, str]) -> Dict[
 
 def workflow_digests(store: Store, workflow: str) -> Optional[Dict[str, str]]:
     """The digests ``start`` recorded for ``workflow``, or None when this home has none."""
-    data = _read(store.workflow_path(workflow))
+    data = ws.read_object(store.workflow_path(workflow))
     files = data.get("files") if data else None
     if not isinstance(files, dict):
         return None
@@ -336,7 +331,7 @@ def cast_digests(store: Store, workflow: str, name: str) -> Optional[Tuple[str, 
     file is then the old content or the new, never anything else. None when
     this home has no digest for the file.
     """
-    data = _read(store.workflow_path(workflow))
+    data = ws.read_object(store.workflow_path(workflow))
     files = data.get("files") if data else None
     if data is None or not isinstance(files, dict) or name not in files:
         return None
@@ -353,7 +348,7 @@ def begin_cast_change(store: Store, workflow: str, digest: str) -> None:
     """
     path = store.workflow_path(workflow)
     with ws.file_lock(path):
-        data = _read(path)
+        data = ws.read_object(path)
         if data is None:
             raise HomeStateError("workflow %s has no record in the 2.0 home" % workflow)
         data[CAST_PENDING_KEY] = digest
@@ -368,7 +363,7 @@ def promote_cast(store: Store, workflow: str, name: str, digest: str) -> None:
     """
     path = store.workflow_path(workflow)
     with ws.file_lock(path):
-        data = _read(path)
+        data = ws.read_object(path)
         files = data.get("files") if data else None
         if data is None or not isinstance(files, dict) or data.get(CAST_PENDING_KEY) != digest:
             raise HomeStateError("workflow %s has no such pending cast in the 2.0 home" % workflow)
@@ -385,7 +380,7 @@ def record_instructions(store: Store, workflow: str, digest: str) -> None:
     """
     path = store.workflow_path(workflow)
     with ws.file_lock(path):
-        data = _read(path)
+        data = ws.read_object(path)
         if data is None:
             raise HomeStateError("workflow %s has no record in the 2.0 home" % workflow)
         if data.get(INSTRUCTIONS_KEY) is not None:
@@ -396,7 +391,7 @@ def record_instructions(store: Store, workflow: str, digest: str) -> None:
 
 def instructions_digest(store: Store, workflow: str) -> Optional[str]:
     """The digest ``start`` recorded for ``instructions.json``; None for a workflow started before T4."""
-    data = _read(store.workflow_path(workflow))
+    data = ws.read_object(store.workflow_path(workflow))
     found = data.get(INSTRUCTIONS_KEY) if data else None
     return found if isinstance(found, str) and found else None
 
@@ -415,7 +410,7 @@ def record_gate(store: Store, workflow: str, name: str, value: Any) -> str:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     digest = digest_of(value)
     with ws.file_lock(path):
-        data = _read(path) or {"schema": SCHEMA, "workflow": workflow, "gates": {}}
+        data = ws.read_object(path) or {"schema": SCHEMA, "workflow": workflow, "gates": {}}
         found = data.get("gates")
         gates: Dict[str, Any] = found if isinstance(found, dict) else {}
         gates[name] = digest
@@ -430,7 +425,7 @@ def clear_gate(store: Store, workflow: str, name: str) -> None:
     if not os.path.lexists(path):
         return
     with ws.file_lock(path):
-        data = _read(path)
+        data = ws.read_object(path)
         gates = data.get("gates") if data else None
         if data is not None and isinstance(gates, dict) and gates.pop(name, None) is not None:
             ws.write_json(path, data)
@@ -438,7 +433,7 @@ def clear_gate(store: Store, workflow: str, name: str) -> None:
 
 def gate_digests(store: Store, workflow: str) -> Dict[str, str]:
     """Every gate digest recorded for ``workflow``; ``{}`` when none is."""
-    data = _read(store.gate_path(workflow))
+    data = ws.read_object(store.gate_path(workflow))
     gates = data.get("gates") if data else None
     return {str(k): str(v) for k, v in gates.items()} if isinstance(gates, dict) else {}
 
@@ -534,7 +529,7 @@ def project_record(store: Store, project: str) -> ProjectRecord:
     path = store.project_path(project)
     if not os.path.lexists(path):
         return ProjectRecord()
-    data = _read(path)
+    data = ws.read_object(path)
     decisions = data.get("decisions") if data else None
     sha = data.get("sha256") if data else None
     definition = data.get("definition") if data else None
@@ -579,7 +574,7 @@ def add_worktree(store: Store, root: str, project: str, task: str, workflow: str
 
 def _worktree_entry(store: Store, path: str) -> Optional[Dict[str, str]]:
     """The entry at ``path``, or None when a field is missing or the root is not the one it is named for."""
-    data = _read(path) or {}
+    data = ws.read_object(path) or {}
     entry = {name: data.get(name) for name in WORKTREE_FIELDS}
     if not all(isinstance(value, str) for value in entry.values()) or not entry["root"]:
         return None
@@ -631,7 +626,7 @@ def set_worktree_branch(store: Store, root: str, branch: str) -> bool:
     if not os.path.lexists(path):
         return False
     with ws.file_lock(path):
-        data = _read(path)
+        data = ws.read_object(path)
         if data is None:
             return False
         if data.get("branch") != branch:
@@ -672,7 +667,7 @@ def record_stop(store: Store, kind: str, workflow: str, detail: Any) -> Dict[str
     os.makedirs(store.base, exist_ok=True)
     entry = {"kind": kind, "workflow": workflow, "detail": detail, "at": ws.utcnow(), "pid": os.getpid()}
     with ws.file_lock(store.stop_path):
-        existing = _read(store.stop_path)
+        existing = ws.read_object(store.stop_path)
         if existing is not None:
             found = existing.get("later")
             later: List[Any] = found if isinstance(found, list) else []
@@ -702,7 +697,7 @@ def read_stop(store: Store) -> Optional[Dict[str, Any]]:
     """
     if not os.path.lexists(store.stop_path):
         return None
-    data = _read(store.stop_path)
+    data = ws.read_object(store.stop_path)
     if data is None:
         return {"kind": "unreadable", "detail": "%s cannot be read" % store.stop_path}
     return data
@@ -752,7 +747,7 @@ def set_batch_stop_held(directory: str, batch: str, kind: str, detail: Any) -> D
     the lock go, so no other unit's compare can come between the two.
     """
     path = os.path.join(directory, BATCH_STOP)
-    existing = _read(path)
+    existing = ws.read_object(path)
     if existing is not None:
         return existing
     entry = {
@@ -776,7 +771,7 @@ def batch_stopped(store: Store, batch: str) -> Optional[Dict[str, Any]]:
     path = os.path.join(store.batch_dir(batch), BATCH_STOP)
     if not os.path.lexists(path):
         return None
-    return _read(path) or {"kind": "unreadable", "detail": "%s cannot be read" % path}
+    return ws.read_object(path) or {"kind": "unreadable", "detail": "%s cannot be read" % path}
 
 
 #: The batch's own record: who coordinates it, and its units.
@@ -817,7 +812,7 @@ def record_batch(
 
 def read_batch(store: Store, batch: str) -> Optional[Dict[str, Any]]:
     """``batch``'s record, or None."""
-    return _read(os.path.join(store.batch_dir(batch), BATCH_RECORD))
+    return ws.read_object(os.path.join(store.batch_dir(batch), BATCH_RECORD))
 
 
 def _unit_outcome_path(store: Store, batch: str, unit: str) -> str:
@@ -839,7 +834,7 @@ def write_unit_outcome(store: Store, batch: str, unit: str, outcome: Dict[str, A
 
 def read_unit_outcome(store: Store, batch: str, unit: str) -> Optional[Dict[str, Any]]:
     """The outcome a unit worker wrote, or None when it wrote none (it died, or was cancelled)."""
-    return _read(_unit_outcome_path(store, batch, unit))
+    return ws.read_object(_unit_outcome_path(store, batch, unit))
 
 
 # --------------------------------------------------------------------------- live markers
@@ -870,7 +865,7 @@ def holding_live(
     pid = os.getpid()
     path = _marker_path(store, pid)
     if path in _HELD:
-        yield _read(path) or {}
+        yield ws.read_object(path) or {}
         return
     os.makedirs(store.live_dir, exist_ok=True)
     prune_dead_markers(store)
@@ -925,7 +920,7 @@ def _markers(store: Store) -> Iterator["tuple[str, Dict[str, Any], bool]"]:
             continue
         pid = int(stem)
         path = os.path.join(store.live_dir, name)
-        marker = _read(path) or {"pid": pid, "started": None, "stage": "unknown", "workflow": ""}
+        marker = ws.read_object(path) or {"pid": pid, "started": None, "stage": "unknown", "workflow": ""}
         if marker.get("pid") != pid:
             marker = {"pid": pid, "started": None, "stage": "unknown", "workflow": ""}
         yield path, marker, marker_live(marker, pid)
@@ -996,7 +991,7 @@ def range_markers(store: Store) -> List["tuple[Dict[str, Any], bool]"]:
 def read_range_marker(file: str) -> "tuple[Dict[str, Any], bool]":
     """The range marker at ``file`` as :func:`range_markers` gives it; one that is gone is not readable."""
     name = os.path.basename(file)
-    marker = _read(file) or {}
+    marker = ws.read_object(file) or {}
     head, path, pid = marker.get("head"), marker.get("path"), marker.get("pid")
     known = ws.is_tree_id(head) and isinstance(path, str) and str(head)[:12] == os.path.splitext(name)[0]
     if not known or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:

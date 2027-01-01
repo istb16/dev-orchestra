@@ -191,18 +191,26 @@ def _shown_models(figures: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _scorecard_labelled_rows(label: str, figures: Dict[str, Any]) -> List[str]:
+    """The two rows of a slot or a model: its counts, then its spend and rates."""
+    lines: List[str] = []
+    # A label wider than the column goes on a line of its own, so the figures
+    # stay aligned with the rows around them.
+    if len(label) > _OPT_LABEL_WIDTH:
+        lines.append("  " + label)
+        label = ""
+    lines.append(_OPT_ROW % (label, _scorecard_counts(figures, True)))
+    spend = _scorecard_spend(figures, False, per_run=True)
+    lines.append(_OPT_ROW % ("", "%s; %s" % (spend, _scorecard_rates(figures))))
+    return lines
+
+
 def _scorecard_model_rows(figures: Dict[str, Any], indent: str) -> List[str]:
     """A slot's rows per model, each the two lines a slot row has, labelled at ``indent``."""
     lines: List[str] = []
     # Ordered by runs already, as the report writes them.
     for model, group in _shown_models(figures).items():
-        label = indent + model
-        if len(label) > _OPT_LABEL_WIDTH:
-            lines.append("  " + label)
-            label = ""
-        lines.append(_OPT_ROW % (label, _scorecard_counts(group, True)))
-        spend = _scorecard_spend(group, False, per_run=True)
-        lines.append(_OPT_ROW % ("", "%s; %s" % (spend, _scorecard_rates(group))))
+        lines.extend(_scorecard_labelled_rows(indent + model, group))
     return lines
 
 
@@ -251,15 +259,7 @@ def _scorecard_rows(scorecard: Dict[str, Any]) -> List[str]:
             slot_rows = True
             # In slot order already, as the report writes them.
             for slot, figures in models.items():
-                label = "  " + _slot_label(slot, figures)
-                # A label wider than the column goes on a line of its own, so
-                # the figures stay aligned with the rows around them.
-                if len(label) > _OPT_LABEL_WIDTH:
-                    lines.append("  " + label)
-                    label = ""
-                lines.append(_OPT_ROW % (label, _scorecard_counts(figures, True)))
-                spend = _scorecard_spend(figures, False, per_run=True)
-                lines.append(_OPT_ROW % ("", "%s; %s" % (spend, _scorecard_rates(figures))))
+                lines.extend(_scorecard_labelled_rows("  " + _slot_label(slot, figures), figures))
                 if len(_shown_models(figures)) > 1:
                     model_rows = True
                     lines.extend(_scorecard_model_rows(figures, "    "))

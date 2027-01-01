@@ -1038,6 +1038,12 @@ def read_json(path: str, default: Any = None) -> Any:
     return default
 
 
+def read_object(path: str) -> Optional[Dict[str, Any]]:
+    """The JSON object in ``path``, or None when there is none to read."""
+    data = read_json(path, None)
+    return data if isinstance(data, dict) else None
+
+
 def read_jsonl(path: str) -> List[Dict[str, Any]]:
     """The JSON objects of a ``.jsonl`` record file.
 

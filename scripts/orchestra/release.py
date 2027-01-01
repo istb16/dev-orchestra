@@ -90,8 +90,7 @@ def _workspace(ctx: Context, chunk: Mapping[str, Any]) -> ws.Workspace:
 
 
 def _report(workspace: ws.Workspace) -> Dict[str, Any]:
-    data = ws.read_json(workspace.consolidated_json_path, {})
-    return data if isinstance(data, dict) else {}
+    return ws.read_object(workspace.consolidated_json_path) or {}
 
 
 def finding_class(finding: Mapping[str, Any], reported_apart: bool = False) -> str:
@@ -588,8 +587,7 @@ def _cross(
     base, head = str(data["base_sha"]), str(data["head_sha"])
     scopes: List[Tuple[str, Sequence[str], Mapping[str, Any]]] = []
     for chunk_id, done in zip(ids, runs, strict=True):
-        scope = ws.read_json(done.ctx.workspace.scope_path, {})
-        scopes.append((chunk_id, done.chunk.paths, scope if isinstance(scope, dict) else {}))
+        scopes.append((chunk_id, done.chunk.paths, ws.read_object(done.ctx.workspace.scope_path) or {}))
     text, cut = inventory(data["prs"], scopes, range_review.chunk_limit(ctx))
     bound = _binding(CROSS, str(data["release"]), head)
     fields = {"base": base, "head": head, "module": CROSS_MODULE, **bound}

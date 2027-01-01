@@ -410,9 +410,7 @@ def _design(
 ) -> _Design:
     """``level`` is the ``gates.level`` in force, which the approval's state depends on; ``cast`` is given
     by a caller that asks whether the approval still covers it."""
-    data = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
-    if not isinstance(data, dict):
-        data = {}
+    data = ws.read_object(workspace.design_review().consolidated_json_path) or {}
     plan_text, digest = approval_mod.read_plan(workspace)
     of_current = approval_mod.findings_of_current_plan(workspace, plan_text, state) if plan_text else None
     shown = _shown_under(level, cast)
@@ -1107,8 +1105,7 @@ def _stop_clear(
 
 def code_report(workspace: ws.Workspace) -> Dict[str, Any]:
     """The code review's consolidated report, or ``{}`` when no round has one."""
-    data = ws.read_json(workspace.consolidated_json_path, {}) or {}
-    return data if isinstance(data, dict) else {}
+    return ws.read_object(workspace.consolidated_json_path) or {}
 
 
 def cast_refusal(

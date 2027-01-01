@@ -16,7 +16,6 @@ interruption all leave the approval to the human.
 from __future__ import annotations
 
 import json
-import re
 import tempfile
 from typing import Any, Dict, List, Mapping, NamedTuple, Tuple
 
@@ -40,8 +39,6 @@ LOWEST, HIGHEST = 1, 5
 PASSING = 4
 
 _KEYS = ("verdict", "scores", "unresolved", "reason")
-
-_FENCED_REPLY = re.compile(r"\A```(?:json)?[ \t]*\n(.*)\n```\Z", re.DOTALL)
 
 PROMPT = """\
 You are the approver of a design for a software change. Rules have already checked what rules can \
@@ -132,7 +129,7 @@ def parse(text: str) -> Answer:
     and the five scores. Nothing is dropped, filled in or converted.
     """
     reply = text.strip()
-    wrapped = _FENCED_REPLY.match(reply)
+    wrapped = cast_judge.FENCED_REPLY.match(reply)
     try:
         data = json.loads(wrapped.group(1) if wrapped else reply, object_pairs_hook=_once)
         # A lone surrogate is valid JSON and nothing can write it down.

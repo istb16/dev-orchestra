@@ -424,11 +424,6 @@ def _step_name(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", str(text or "unknown"))[:80] or "unknown"
 
 
-def _read(path: str) -> Optional[Dict[str, Any]]:
-    found = ws.read_json(path, None)
-    return found if isinstance(found, dict) else None
-
-
 def new_driver_id() -> str:
     return "drive-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:4])
 
@@ -475,7 +470,7 @@ def lock_state(paths: Paths, lock: Optional[Mapping[str, Any]], now: Optional[fl
     current = execution_tree.process_started(pid)
     if recorded and current:
         return RUNNING if recorded == current else ORPHANED
-    beat = _read(paths.heartbeat) or {}
+    beat = ws.read_object(paths.heartbeat) or {}
     at = ws.epoch_of(beat.get("ts"))
     if driver_of(beat) != driver_of(lock) or at is None:
         return ORPHANED
@@ -485,7 +480,7 @@ def lock_state(paths: Paths, lock: Optional[Mapping[str, Any]], now: Optional[fl
 
 def _orphan_job_runs(workspace: ws.Workspace, paths: Paths) -> str:
     """The orphan's heartbeat job when it may still run; "" when none does."""
-    beat = _read(paths.heartbeat) or {}
+    beat = ws.read_object(paths.heartbeat) or {}
     job_id = str(beat.get("job") or "")
     if not job_id:
         return ""
@@ -534,7 +529,7 @@ def _clear_stale_claim(claim: str) -> bool:
     found stale (another driver's fresh claim, made in between), it is put
     back and nothing is cleared.
     """
-    seen = _read(claim)
+    seen = ws.read_object(claim)
     if not os.path.lexists(claim) or not _claim_stale(claim, seen):
         return False
     moved = "%s.%s.stale" % (claim, uuid.uuid4().hex)
@@ -542,7 +537,7 @@ def _clear_stale_claim(claim: str) -> bool:
         os.replace(claim, moved)
     except OSError:
         return False
-    if _read(moved) != seen:
+    if ws.read_object(moved) != seen:
         try:
             os.link(moved, claim)  # back, unless a newer claim is there already
         except OSError:
@@ -583,7 +578,7 @@ def takeover(paths: Paths, orphan: str, lock: Mapping[str, Any]) -> None:
     if not _create(claim, mine) and not (_clear_stale_claim(claim) and _create(claim, mine)):
         raise DriveRefused("another driver is taking over the orphaned driver %s" % label)
     try:
-        again = _read(paths.lock)
+        again = ws.read_object(paths.lock)
         if driver_of(again) != orphan:
             raise DriveRefused(
                 "the lock changed during the takeover: it names %s now" % (driver_of(again) or "nothing")
@@ -593,7 +588,7 @@ def takeover(paths: Paths, orphan: str, lock: Mapping[str, Any]) -> None:
                 os.replace(paths.lock, paths.stale(label))
         except OSError as exc:
             raise DriveRefused("the orphaned lock could not be moved aside: %s" % exc) from exc
-        if not _create(paths.lock, lock) or driver_of(_read(paths.lock)) != lock.get("driver"):
+        if not _create(paths.lock, lock) or driver_of(ws.read_object(paths.lock)) != lock.get("driver"):
             raise DriveRefused("another driver took the lock during the takeover")
     finally:
         try:
@@ -619,11 +614,11 @@ def acquire(workspace: ws.Workspace, paths: Paths, workflow: str) -> Dict[str, A
         "workflow": workflow,
     }
     if _create(paths.lock, lock):
-        if driver_of(_read(paths.lock)) != lock["driver"]:
+        if driver_of(ws.read_object(paths.lock)) != lock["driver"]:
             raise DriveRefused("another driver took the lock")
         _first_beat(paths, lock)
         return lock
-    current = _read(paths.lock)
+    current = ws.read_object(paths.lock)
     if lock_state(paths, current) == RUNNING:
         raise DriveRefused(
             "another drive is running for %s (driver %s, pid %s): wait for it, or stop its step with "
@@ -650,7 +645,7 @@ def _first_beat(paths: Paths, lock: Mapping[str, Any]) -> None:
 
 def release(paths: Paths, lock: Mapping[str, Any]) -> None:
     """Remove the lock if it still names this driver."""
-    if driver_of(_read(paths.lock)) == lock.get("driver"):
+    if driver_of(ws.read_object(paths.lock)) == lock.get("driver"):
         try:
             os.remove(paths.lock)
         except OSError:
@@ -750,7 +745,7 @@ class Driver:
     # -- reading -----------------------------------------------------------
 
     def read_next(self) -> Optional[Dict[str, Any]]:
-        return _read(self.workspace.next_path)
+        return ws.read_object(self.workspace.next_path)
 
     def infra(self) -> List[str]:
         state = self.workspace.read_state()
@@ -861,7 +856,7 @@ class Driver:
 
     def _told(self, entry: Any) -> bool:
         """Whether a driver told of ``entry``; :data:`ANNOUNCED` missing or unreadable means none did."""
-        return (_read(self.paths.announced) or {}).get("approval") == home_state.digest_of(entry)
+        return (ws.read_object(self.paths.announced) or {}).get("approval") == home_state.digest_of(entry)
 
     def _unannounced(self) -> Optional[Stop]:
         """Before a step: the stop for a delegated approval in force that no driver told of."""
@@ -884,7 +879,7 @@ class Driver:
         held = fix_stop(self.workspace.read_state())
         if held is not None:
             return held
-        if driver_of(_read(self.paths.lock)) != self.driver:
+        if driver_of(ws.read_object(self.paths.lock)) != self.driver:
             return stop(EXIT_HOST_STEP, "the drive lock no longer names this driver (%s)" % self.driver)
         return self._infeasible() if self.ctx.loaded.gate_level() == "A" else None
 
@@ -1080,9 +1075,9 @@ def read_status(store: home_state.Store, workflow: str, log_lines: int = 0) -> D
     driver ever ran.
     """
     paths = paths_of(store, workflow)
-    lock = _read(paths.lock)
-    status = _read(paths.status)
-    beat = _read(paths.heartbeat)
+    lock = ws.read_object(paths.lock)
+    status = ws.read_object(paths.status)
+    beat = ws.read_object(paths.heartbeat)
     if lock is not None or os.path.lexists(paths.lock):
         state = lock_state(paths, lock)
     elif status is not None:

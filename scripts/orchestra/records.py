@@ -382,8 +382,8 @@ def _read_journal(path: str) -> _Journal:
     return journal
 
 
-def _loose_nodes(raw: Optional[bytes]) -> List[Dict[str, Any]]:
-    """Every line of ``raw`` that parses as a node, links or not: what a broken journal still says."""
+def _objects_in(raw: Optional[bytes]) -> List[Dict[str, Any]]:
+    """Every line of ``raw`` that is a JSON object: of a broken journal, what it still says."""
     found: List[Dict[str, Any]] = []
     for line in (raw or b"").split(b"\n"):
         with contextlib.suppress(UnicodeDecodeError, ValueError):
@@ -628,13 +628,11 @@ class Held:
         """(whether the head file is there, its content when it is a head)."""
         if not os.path.lexists(self.head):
             return False, None
-        data = ws.read_json(self.head, None)
-        return True, data if isinstance(data, dict) else None
+        return True, ws.read_object(self.head)
 
     def read_next(self) -> Optional[Dict[str, Any]]:
         """``next.json``, or None when there is none (or it is not a JSON object)."""
-        data = ws.read_json(self.workspace.next_path, None)
-        return data if isinstance(data, dict) else None
+        return ws.read_object(self.workspace.next_path)
 
     def next_seq(self) -> Optional[int]:
         """The ``seq`` ``next.json`` carries, or None."""
@@ -643,13 +641,7 @@ class Held:
 
     def record_lines(self, name: str) -> List[Dict[str, Any]]:
         """Every record of the JSONL file ``name`` that parses."""
-        found: List[Dict[str, Any]] = []
-        for line in (_read_bytes(self._path(name)) or b"").split(b"\n"):
-            with contextlib.suppress(UnicodeDecodeError, ValueError):
-                value = json.loads(line.decode("utf-8"))
-                if isinstance(value, dict):
-                    found.append(value)
-        return found
+        return _objects_in(_read_bytes(self._path(name)))
 
     def mark(self) -> Optional[Mark]:
         return _mark_of(self._journal())
@@ -1083,7 +1075,7 @@ class Held:
             result.records.append(line)
         if dry_run:
             return result.done(dry_run)
-        loose = _loose_nodes(journal.raw)
+        loose = _objects_in(journal.raw)
         known = _known_files(_replay([n for n in loose if ws.is_int(n.get("seq"))])) if loose else []
         known = sorted(set(known) | {str(n["file"]) for n in loose if isinstance(n.get("file"), str)})
         seqs = [n["seq"] for n in loose if ws.is_int(n.get("seq"))]

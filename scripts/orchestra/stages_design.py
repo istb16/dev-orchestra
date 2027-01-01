@@ -433,6 +433,16 @@ def _cap_line(rounds: int, limit: Any) -> str:
     )
 
 
+def _say_question(question: Mapping[str, Any]) -> None:
+    """A question's text, its options and the recommended one, under its heading."""
+    out("  %s" % question.get("question"))
+    for option in question.get("options") or []:
+        out("  %s: %s" % (option.get("key"), option.get("text")))
+    recommended = question.get("recommended")
+    if isinstance(recommended, dict):
+        out("  recommended: %s" % recommended.get("key"))
+
+
 def _show_questions(ids: Sequence[str], workspace: ws.Workspace) -> None:
     data = questions_mod.read(workspace.read_state())
     for question in data["questions"]:
@@ -440,12 +450,7 @@ def _show_questions(ids: Sequence[str], workspace: ws.Workspace) -> None:
             continue
         out("")
         out("%s %s" % (question.get("id"), question.get("topic")))
-        out("  %s" % question.get("question"))
-        for option in question.get("options") or []:
-            out("  %s: %s" % (option.get("key"), option.get("text")))
-        recommended = question.get("recommended")
-        if isinstance(recommended, dict):
-            out("  recommended: %s" % recommended.get("key"))
+        _say_question(question)
 
 
 def questions_ask(ctx: Context, detach: bool = False) -> int:
@@ -669,12 +674,7 @@ def questions_show(ctx: Context, open_only: bool = False) -> int:
             "%s [%s] %s (asked by the %s)"
             % (question.get("id"), status, question.get("topic"), question.get("by"))
         )
-        out("  %s" % question.get("question"))
-        for option in question.get("options") or []:
-            out("  %s: %s" % (option.get("key"), option.get("text")))
-        recommended = question.get("recommended")
-        if isinstance(recommended, dict):
-            out("  recommended: %s" % recommended.get("key"))
+        _say_question(question)
         if isinstance(given, dict):
             out("  answer: %s" % given.get("text"))
     return EXIT_OK
@@ -684,8 +684,7 @@ def questions_show(ctx: Context, open_only: bool = False) -> int:
 
 
 def _design_data(workspace: ws.Workspace) -> Dict[str, Any]:
-    data = ws.read_json(workspace.design_review().consolidated_json_path, {}) or {}
-    return data if isinstance(data, dict) else {}
+    return ws.read_object(workspace.design_review().consolidated_json_path) or {}
 
 
 def _history(root: str) -> str:
