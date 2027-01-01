@@ -113,7 +113,7 @@ class TestCollisions(ExtrasCase):
             "as mock-general (reviewer set mock-general --id <name> keeps a name)",
             loaded.preset_notes,
         )
-        # What `--only claude-general` selects: the fitted seat, and only it.
+        # The id names the fitted seat, and only it.
         named = [reviewer for reviewer in loaded.reviewers() if reviewer["id"] == "claude-general"]
         self.assertEqual([reviewer["provider"] for reviewer in named], ["claude"])
 

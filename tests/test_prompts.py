@@ -1,4 +1,4 @@
-"""The preamble every launched role's prompt opens with (T2 1.2; P3, T2-N16).
+"""The preamble every launched role's prompt opens with.
 
 The block is rendered from the role's row of ``roles.ROLES`` and nothing
 else, so a run is never told it may do more than its role allows; outside
@@ -14,7 +14,7 @@ from orchestra import prompts, review_common, roles
 
 
 class TestTheRenderedPreamble(unittest.TestCase):
-    """P3: each role's preamble equals its rendered capabilities."""
+    """Each role's preamble equals its rendered capabilities."""
 
     def test_every_launched_role_is_rendered_from_its_row(self):
         for name in roles.LAUNCHED:
@@ -76,7 +76,7 @@ class TestTheRenderedPreamble(unittest.TestCase):
 
 
 class TestTheRendererTable(unittest.TestCase):
-    """T2-N16: the sentences are pinned, and nothing grants more than the row."""
+    """The sentences are pinned, and nothing grants more than the row."""
 
     def test_the_pinned_sentences(self):
         self.assertEqual(prompts.NO_FILES, "Do not create, edit or delete any file.")
@@ -112,7 +112,7 @@ _FORBIDDEN = re.compile(r"\b(commit|push|merge|save to|write to)\b", re.IGNORECA
 
 
 class TestTheTemplatesOutsideThePreamble(unittest.TestCase):
-    """T2-N16: only the preamble speaks of committing, pushing, merging or writing a file."""
+    """Only the preamble speaks of committing, pushing, merging or writing a file."""
 
     def templates(self):
         found = {

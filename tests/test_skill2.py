@@ -1,4 +1,4 @@
-"""The 2.0 skill, ``skills/dev-orchestra2/SKILL.md``, against the real CLI (T2 plan, section 6).
+"""The 2.0 skill, ``skills/dev-orchestra2/SKILL.md``, against the real CLI.
 
 The skill is what a host follows, so a command, a flag or an exit code it
 names that the parser does not have is a host told to do something that
@@ -24,7 +24,7 @@ from orchestra.review_common import TRIAGE_STATUSES
 
 SKILL = os.path.join(REPO_ROOT, "skills", "dev-orchestra2", "SKILL.md")
 
-#: T2's plan had 200 lines; the Projects (T7) and the two ``config`` rows take the rest.
+#: What a host is asked to read at once; raise it only for something a host must know.
 MAX_LINES = 232
 
 #: Parser commands a host does not run as a stage, so the stage table leaves
@@ -50,12 +50,12 @@ MEANINGS: Dict[str, str] = {
     "EXIT_CONFLICTS": "conflicts",
     "EXIT_NOT_READY": "a step of it fails",
     "EXIT_SCOPE_STOP": "scope stop",
-    # T4: drive's own stops.
+    # Drive's own stops.
     "EXIT_TRIAGE": "triage",
     "EXIT_ACCEPT_GATE": "accept gate",
     "EXIT_HOST_STEP": "host step",
     "EXIT_TEST_INFRA": "test infrastructure",
-    # T6: under ``gates.level: A``.
+    # Under ``gates.level: A``.
     "EXIT_CAST_INFEASIBLE": "do not fit",
 }
 
@@ -85,7 +85,7 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "design": {0, 1, 2, 3, 6, 10},
     "design review": {0, 1, 2, 3, 10},
     "triage": {0, 2, 10},
-    # T8: never 1, whatever becomes of the approver's run.
+    # Never 1, whatever becomes of the approver's run.
     "design delegate": {0, 2, 5, 6, 10},
     "design approve": {0, 2, 5, 6, 10},
     "implement": {0, 1, 2, 3, 5, 7, 10},
@@ -101,18 +101,18 @@ EXPECTED_EXITS: Dict[str, Set[int]] = {
     "intervene": {0, 2},
     "report metrics": {0, 2, 10},
     "doctor": {0, 1},
-    # T6: the host's change of the cast; nothing of it runs a seat.
+    # The host's change of the cast; nothing of it runs a seat.
     "cast set": {0, 2, 10},
-    # T4: a stage's stop as the stage gives it, and drive's own 11-15.
+    # A stage's stop as the stage gives it, and drive's own 11-15.
     "drive": {0, 1, 2, 3, 5, 6, 7, 10, 11, 12, 13, 14, 15},
     "drive status": {0, 2},
-    # T5: a range and a sweep end as a review does; only ``release check`` gives 9.
+    # A range and a sweep end as a review does; only ``release check`` gives 9.
     "review range": {0, 1, 2, 3, 10},
     "release sweep": {0, 1, 2, 3, 10},
     "release check": {0, 2, 9, 10},
     "release fix-check": {0, 1, 2, 3, 10},
     "release defer": {0, 2, 10},
-    # T7: the Projects.
+    # The Projects.
     "project save": {0, 2, 10},
     "project show": {0, 2, 10},
     "task confirm": {0, 2, 10},
@@ -419,7 +419,7 @@ class TestRules(unittest.TestCase):
                 "scrubbed environment",
                 "full environment",
                 "`tests.guard: false`",
-                # T4 decision 7: the drive stop covers the listed files only, and says so.
+                # The drive stop covers the listed files only, and says so.
                 "`drive` stops with 14 before `test` for the listed files only",
                 "`tests/*.py`, `sitecustomize.py`, helper scripts",
             ),
@@ -427,7 +427,7 @@ class TestRules(unittest.TestCase):
                 "needs-investigation",
                 "`accepted` needs `--note`",
                 "never\naccept or reject in bulk",
-                # T8: under level A the human confirms what the fix will be told.
+                # Under level A the human confirms what the fix will be told.
                 "Before `triage --confirm`, show the human every accepted finding with its note",
             ),
             "i": (
@@ -435,22 +435,22 @@ class TestRules(unittest.TestCase):
                 "Never loop on `jobs wait`",
                 "`jobs cancel` the job `drive status` names",
                 "stage's own exit",
-                # T8: the human is told of a delegated approval before the code, and holds nothing up.
+                # The human is told of a delegated approval before the code, and holds nothing up.
                 "ends with 13 after a delegated approval",
                 "run `drive` again at once, without waiting for an answer",
             ),
-            # T3: what the CLI cannot see is reported; what it proposes is followed.
+            # What the CLI cannot see is reported; what it proposes is followed.
             "j": ("with `intervene` before the next stage", "caused a scope stop"),
             "k": ("Follow `status`'s `next`", "manual re-run", "`jobs cancel`", "human gates never are"),
-            # T8: the Overrides-instruction marker changes no prompt, and keeps the plan the human's.
+            # The Overrides-instruction marker changes no prompt, and keeps the plan the human's.
             "l": (
                 "Overrides-instruction:",
                 "changes nothing in any prompt, and only the human may approve such a plan",
                 "`design approve`",
             ),
-            # T5: the deferral is the human's, and a pre-existing triage has a reason.
+            # The deferral is the human's, and a pre-existing triage has a reason.
             "m": ("`release defer` is a human gate", "only on the human's words", "it needs `--note`"),
-            # T7: the tasks of a Project run at once; what the guard does not let pass waits.
+            # The tasks of a Project run at once; what the guard does not let pass waits.
             "n": (
                 "Make the worktree first",
                 "outside the main checkout's `.claude`",
@@ -488,7 +488,7 @@ class TestRules(unittest.TestCase):
         self.assertIsNone(config.language_settings_of(undone)["reply"])
 
     def test_no_retired_stop_kind(self):
-        """T-P4: T2's ``denied`` is gone from the skill and the docs; rule (d) lists every kind recorded."""
+        """``denied`` is gone from the skill and the docs; rule (d) lists every kind recorded."""
         rule = next(block for block in paragraphs(self.text) if block.startswith("**(d)**"))
         listed = re.findall(r"`([a-z-]+)`", rule)
         for kind in home_state.STOP_KINDS:

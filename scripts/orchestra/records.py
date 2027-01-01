@@ -1,4 +1,4 @@
-"""The records of design 7 and the one journal every write to them goes through (T3 plan, sections 1-2).
+"""The records of design 7 and the one journal every write to them goes through.
 
 Why a journal. The Epic's measurements are read from files a role, or the
 host, can write: ``next.json``, ``interventions.jsonl``, ``approvals.jsonl``,
@@ -41,13 +41,12 @@ commit or one verify only, never across a handler or a run; it is not
 re-entrant, so nothing here that holds it calls a function that takes it.
 On a busy lock :class:`RecordsBusy` is raised.
 
-Interfaces for the commands (T3 PR 1, part B): :func:`install` (the hook
-on ``ws._atomic_write`` that journals every tracked write), :func:`locked`
-with :class:`Held` (``verify``, ``read_next``, ``commit``), :func:`verify`
-with ``dry_run`` for the read-only commands, :func:`chain_mark` and
-:func:`chain_check` for a guarded run, :func:`fallback`,
-:data:`RECORD_FILES` and :func:`digest_skip` for the guarded digest, and
-:func:`redaction_refusal` / :func:`redact_value`.
+Interfaces for the commands: :func:`install` (the hook on ``ws._atomic_write``
+that journals every tracked write), :func:`locked` with :class:`Held`
+(``verify``, ``read_next``, ``commit``), :func:`verify` with ``dry_run`` for
+the read-only commands, :func:`chain_mark` and :func:`chain_check` for a
+guarded run, :func:`fallback`, :data:`RECORD_FILES` and :func:`digest_skip` for
+the guarded digest, and :func:`redaction_refusal` / :func:`redact_value`.
 """
 
 from __future__ import annotations
@@ -84,7 +83,7 @@ JSONL_RECORDS: Tuple[str, ...] = (
 #: A rotated segment, kept as evidence of a break.
 _BROKEN = re.compile(r"^chain\.broken-(\d+)\.jsonl$")
 
-#: The lock's wait per holder, and in all (T3 plan, F1-F3).
+#: The lock's wait per holder, and in all.
 LOCK_TIMEOUT = 30.0
 LOCK_MAX_WAIT = 120.0
 
@@ -172,8 +171,7 @@ def tracked(relative: str) -> bool:
     """Whether a CLI write of ``relative`` (to the workflow directory) is journaled as a tracked file.
 
     Every file written through ``ws.write_json`` or ``ws.write_text`` except
-    the record files, ``jobs/**``, ``*.activity`` and ``execution/test.log``
-    (T3 plan, section 2).
+    the record files, ``jobs/**``, ``*.activity`` and ``execution/test.log``.
     """
     rel = relative.replace("\\", "/")
     if not rel or rel.startswith("../") or os.path.isabs(rel):
@@ -567,7 +565,7 @@ class Verification(NamedTuple):
         return self.broken is None and not self.edits
 
 
-#: Fault injection for the tests (P9c): called with each step's name; a raise is a kill there.
+#: Fault injection for the tests: called with each step's name; a raise is a kill there.
 _fault: Optional[Callable[[str], None]] = None
 
 
@@ -800,7 +798,7 @@ class Held:
     def _check(
         self, mode: str, dry_run: bool, record_break: bool = True, mark: Optional[Mark] = None
     ) -> Verification:
-        """The verification of section 2, as far as ``mode`` goes.
+        """The verification, as far as ``mode`` goes.
 
         ``prepare`` (before every commit): the structure, the head, and an
         interrupted commit; its ``reanchors`` are left empty. ``verify``:
@@ -1153,7 +1151,7 @@ class Held:
     # -- the public sections ---------------------------------------------
 
     def verify(self, dry_run: bool = False) -> Verification:
-        """Section 2's verification; with ``dry_run`` nothing is written (``status``, ``doctor``)."""
+        """The whole verification; with ``dry_run`` nothing is written (``status``, ``doctor``)."""
         return self._check("verify", dry_run)
 
     def chain_check(self, mark: Optional[Mark]) -> Optional[Dict[str, Any]]:
@@ -1397,12 +1395,12 @@ def fallback(
     phase: str = "run",
     attempts: int = 1,
 ) -> Dict[str, Any]:
-    """Append one ``fallbacks.jsonl`` line (section 5): a seat handed from one provider to another.
+    """Append one ``fallbacks.jsonl`` line: a seat handed from one provider to another.
 
-    T4 calls it; ``error`` is stored redacted. Counted as no intervention.
-    ``phase`` (``run``, or ``preflight`` for a seat ``start`` replaced) and
-    ``attempts`` (the runs made on the from-seat; 0 at preflight) are T4's
-    additive keys under schema 1; ``to`` is always a mapping.
+    ``fallback`` and ``start`` call it; ``error`` is stored redacted. Counted
+    as no intervention. ``phase`` (``run``, or ``preflight`` for a seat
+    ``start`` replaced) and ``attempts`` (the runs made on the from-seat; 0 at
+    preflight) say when it was handed over; ``to`` is always a mapping.
     """
     record = {
         "schema": SCHEMA,

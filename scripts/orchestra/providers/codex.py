@@ -23,20 +23,19 @@ comes from ``turn.completed``. The prose usage footer is not printed under
 ``--json``. The final answer is still read from ``-o``. Measured on 0.156.1;
 the recordings are in ``tests/fixtures/codex/``.
 
-Writing roles (2.0's implementer and fixer, T1 plan section 6) are held to
-layer 2 of the push guard: ``--ignore-user-config``, ``-s workspace-write``,
-``-c sandbox_workspace_write.network_access=false``, the two
-``sandbox_workspace_write.exclude_*`` keys that keep ``$TMPDIR`` and
-``/tmp`` out of its writable roots, and ``-c approval_policy="never"``, and
-never ``--approve-for-me``. ``-s``, ``-c`` and
-``--ignore-user-config`` are used by 1.x; the ``-c`` keys are
-**unconfirmed**. No ``--help`` can list a config key, so the precondition is
-that the help this adapter already reads (``codex exec fork --help``) lists
-``-c`` and ``--ignore-user-config``, and a writing role is refused otherwise;
-the live probe and the clearance bound to the launch decide the keys.
-Whether the repository's ``.codex/config.toml`` is still read is unconfirmed
-too, so its hash is part of the launch spec. No option may be set, bar
-``sandbox: workspace-write`` (the pinned value), and no raw argument.
+Writing roles (the implementer and the fixer) are held to layer 2 of the push
+guard: ``--ignore-user-config``, ``-s workspace-write``, ``-c
+sandbox_workspace_write.network_access=false``, the two
+``sandbox_workspace_write.exclude_*`` keys that keep ``$TMPDIR`` and ``/tmp``
+out of its writable roots, and ``-c approval_policy="never"``, and never
+``--approve-for-me``. The ``-c`` keys are **unconfirmed**. No ``--help`` can
+list a config key, so the precondition is that the help this adapter already
+reads (``codex exec fork --help``) lists ``-c`` and ``--ignore-user-config``,
+and a writing role is refused otherwise; the live probe and the clearance bound
+to the launch decide the keys. Whether the repository's ``.codex/config.toml``
+is still read is unconfirmed too, so its hash is part of the launch spec. No
+option may be set, bar ``sandbox: workspace-write`` (the pinned value), and no
+raw argument.
 """
 
 from __future__ import annotations
@@ -143,7 +142,7 @@ _AUTH_REJECTIONS = (
     r"refresh[_ ]token",
     r"invalid api key",
 )
-#: How the CLI says a usage or rate limit stopped the run (T4: the failure
+#: How the CLI says a usage or rate limit stopped the run (the failure
 #: class ``quota``; best known wording, a miss is a ``crash``). Read on stderr
 #: only (``Provider.failure_lines``); a 429 only as a status, and "quota" only
 #: as exceeded or insufficient, so a word in an error about something else is no limit.

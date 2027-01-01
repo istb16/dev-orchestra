@@ -1,7 +1,7 @@
 """Where the code review loop stands after a round, and what it does next.
 
-Pure: every input is read by the caller, so ``review status``, ``status`` and
-``review snapshot`` cannot disagree about the same report.
+Pure: every input is read by the caller, so ``status`` and ``review``
+cannot disagree about the same report.
 """
 
 from __future__ import annotations
@@ -100,7 +100,7 @@ def decide(
         budget_left = iteration < max_iterations
         next_review: Optional[str] = None
         if budget_left:
-            # What ``review snapshot`` will take: it narrows to the fix only
+            # What the next snapshot will take: it narrows to the fix only
             # when the report has accepted findings.
             next_review = "fix" if accepted_findings(data) else "whole"
         return LoopDecision(

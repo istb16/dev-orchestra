@@ -1,9 +1,8 @@
 """A work unit's run, from its claim to its clean: the state each step leaves in ``units.json``.
 
-The library side of ``run implementer --unit``, ``jobs cancel`` and the
-``units`` commands. It returns facts and raises refusals; the CLI prints them,
-as ``jobs.cancel`` and ``jobs cancel`` share the work. A refusal's reason is a
-sentence all the same: the CLI writes it into the job record too.
+The library side of ``implement`` and its units. It returns facts and raises
+refusals; the CLI prints them. A refusal's reason is a sentence all the same:
+the CLI writes it into the job record too.
 
 ``ws.write_tree`` and ``worktrees_mod.create`` are called through their
 modules, never imported by name, so a test can stand in for either.
@@ -169,12 +168,12 @@ def claim(
 ) -> Claimed:
     """Claim ``unit`` and make its worktree, given ``copies`` and ``checked_copies`` (``worktrees.create``).
 
-    Raises ``Refused`` when it may not start. The checks and the claim are
-    made under the units lock, so two units starting together cannot both
-    pass the parallelism cap. Runs that are gone are recorded failed first
-    (``reconcile``), so the checks see what ``units status`` shows. The git
-    work is done after the lock is let go, with the unit already recorded as
-    running. ``decisions`` is the digest of the answers it carries out
+    Raises ``Refused`` when it may not start. The checks and the claim are made
+    under the units lock, so two units starting together cannot both pass the
+    parallelism cap. Runs that are gone are recorded failed first
+    (``reconcile``), so the checks see them as such. The git work is done after
+    the lock is let go, with the unit already recorded as running.
+    ``decisions`` is the digest of the answers it carries out
     (:func:`forget_other_answers` reads it).
     """
     name = unit.name
@@ -362,7 +361,7 @@ def finish(workspace: ws.Workspace, name: str, ok: bool, result_tree: str) -> st
 
 
 def _outside_files(workspace: ws.Workspace, name: str, base: str, result: str, links: List[str]) -> List[str]:
-    """The files unit ``name`` changed outside its ``files``, as ``units merge`` records them."""
+    """The files unit ``name`` changed outside its ``files``, as its merge records them."""
     try:
         found = units_mod.parse(ws.read_text(workspace.plan_path))
         changed = units_merge.changed_paths(

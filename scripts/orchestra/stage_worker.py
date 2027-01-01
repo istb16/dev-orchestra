@@ -8,7 +8,7 @@ P --job-file J`` with a ``stage_run`` in the job record
 worker per unit of a batch the same way, with the batch in its
 ``stage_run`` (``stages_build``). The worker is the same handler run again,
 in-process, with the arguments the job recorded, once it has made sure
-nothing moved under it (T2 plan, 4b):
+nothing moved under it:
 
 1. its argv is the job's own (``worker.check_job``), and parses as exactly
    ``--stage``, ``--prompt-file`` and ``--job-file``;
@@ -25,9 +25,9 @@ job with the handler's exit code as ``stage_exit``: ``jobs wait`` exits with
 it, so a detached stage reports 3, 5, 6, 7 or 10 as the foreground one would.
 
 Whichever way it ends -- the handler's exit, 1 when the handler raised, or a
-refusal above at that refusal's own exit -- the worker writes ``next.json``
-for its stage (:func:`conclude`, T3 plan section 1), with no intervention
-kinds: the foreground counted those. A unit's worker writes none.
+refusal above at that refusal's own exit -- the worker writes ``next.json`` for
+its stage (:func:`conclude`), with no intervention kinds: the foreground
+counted those. A unit's worker writes none.
 
 A detached stage never reaches the single run's parser, its ``--mode`` or its
 ``--model``: the seat comes from the cast, as in the foreground.
@@ -147,7 +147,7 @@ def _checked(
     if asked != {"stage": args.stage, "args": stage_run.get("args")}:
         raise StageRefusal("the prompt file does not hold the stage and arguments the job recorded")
     # Before open_context, which asks git for the top: after a scope stop no git call may
-    # follow (T2 plan, 4a), and a unit started after its batch stopped is refused here.
+    # follow, and a unit started after its batch stopped is refused here.
     stopped = stage_context.stop_before_git(workspace.root, workspace.workflow)
     if stopped:
         raise StageRefusal(stopped.message, stopped.exit)
@@ -215,10 +215,10 @@ def conclude(
 ) -> None:
     """Write ``next.json`` for the stage this worker ran (or was refused), at ``code``; no kinds.
 
-    Every path of :func:`run` ends here (T3 plan, section 1): the handler's
-    exit, 1 when it raised, and a refusal in :func:`_checked` at its own exit
-    (2, 10, ...). The foreground counted the command's kinds already. A
-    unit's worker writes nothing: its coordinator concludes after the batch.
+    Every path of :func:`run` ends here: the handler's exit, 1 when it raised,
+    and a refusal in :func:`_checked` at its own exit (2, 10, ...). The
+    foreground counted the command's kinds already. A unit's worker writes
+    nothing: its coordinator concludes after the batch.
     """
     invocation = _invocation(job)
     if invocation is None:

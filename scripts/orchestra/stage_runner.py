@@ -6,13 +6,13 @@ the same way whichever command asked for it: the seat comes from
 preamble (``prompts``), the run is launched as its ``roles.ROLES`` row
 (``provider.run(role=)``), and the process holds its live-run marker
 (``home_state.holding_live``) for as long as a role runs, so no human gate
-can be recorded meanwhile (T2 plan, 4c).
+can be recorded meanwhile.
 
 The reading runs (the questioner, the architect, the reviewers) go through
-:func:`run_seat` and :func:`run_reviewers`, which refuse a writing role.
-Every writing run and every ``test`` run goes through :func:`guarded`
-instead (T2 plan, 4a), which takes what a run could change behind the CLI's
-back before it and again after it:
+:func:`run_seat` and :func:`run_reviewers`, which refuse a writing role. Every
+writing run and every ``test`` run goes through :func:`guarded` instead, which
+takes what a run could change behind the CLI's back before it and again after
+it:
 
 1. for a writing role, ``launch_problems`` (the platform, layer 2, the
    clearance) once more against the run's own directory;
@@ -91,8 +91,7 @@ from .providers import (
 )
 from .providers.base import MISSING_EXIT, ModelResolutionError
 
-#: The 1.x event stage each cast stage records, so ``round_state`` and the
-#: ported modules read 2.0's run log as they read 1.x's (``pipeline.TABLE``).
+#: The event stage each cast stage records (``pipeline.TABLE``).
 EVENT_STAGES: Mapping[str, str] = pipeline.CAST_EVENTS
 
 
@@ -278,9 +277,9 @@ def begin(
 ) -> str:
     """Open the ledger's in-flight entry for a reading stage's run; the token :func:`finish` closes.
 
-    Written before the run, as 1.x wrote it, so a run that outlives its
-    process is seen as a stall, and so its measured time is charged to the
-    runtime budget when it ends.
+    Written before the run, so a run that outlives its process is seen as a
+    stall, and so its measured time is charged to the runtime budget when it
+    ends.
     """
     _reading_role(stage, cast)
     return _book(workspace, loaded).begin(EVENT_STAGES[stage], detail, deadline=deadline)
@@ -318,7 +317,7 @@ def finish(
 ) -> Dict[str, Any]:
     """Record a reading seat's run: its cost in the ledger, then its event in the run log.
 
-    The event is the 1.x stage's (:data:`EVENT_STAGES`), ``ok`` or
+    The event is the stage's (:data:`EVENT_STAGES`), ``ok`` or
     ``failed``, with the provider, the model, the duration and whether a CLI
     started; ``detail`` adds the handler's own fields. With the ``token`` of
     :func:`begin` the in-flight entry is closed and the run's measured time,
@@ -674,7 +673,7 @@ def protected_baseline(
     hooks: Sequence[str],
     paths: protected_mod.ProtectedSet,
 ) -> Dict[str, str]:
-    """The protected paths as they are now, by a walk of the filesystem (T2 plan, 4a).
+    """The protected paths as they are now, by a walk of the filesystem.
 
     ``paths`` is the protected set (``protected.ProtectedSet``, built once by
     :func:`_capture` or the units coordinator with the configuration in
@@ -945,14 +944,13 @@ def result_check(
 ) -> ResultCheck:
     """The result tree of ``cwd`` against ``base_tree``, classified by ``changeset.classify``.
 
-    Returns the hit, or None, the change set, the result tree and, for a
-    fix, the entries outside ``allowed`` it leaves out. ``kind`` is the run
-    kind; ``allowed`` the fix brief's set, ``approved`` the approval's
-    (``implement`` and ``unit``); ``paths`` the protected set the baseline
-    was taken of (required: never a weaker one built here). The guarded run's own last
-    step, and what ``implement``'s coordinator runs for each unit once every
-    unit has ended (T2 plan, section 5): a unit worker writes no tree after
-    its run.
+    Returns the hit, or None, the change set, the result tree and, for a fix,
+    the entries outside ``allowed`` it leaves out. ``kind`` is the run kind;
+    ``allowed`` the fix brief's set, ``approved`` the approval's (``implement``
+    and ``unit``); ``paths`` the protected set the baseline was taken of
+    (required: never a weaker one built here). The guarded run's own last step,
+    and what ``implement``'s coordinator runs for each unit once every unit has
+    ended: a unit worker writes no tree after its run.
     """
     written = ws.write_tree_or_error(cwd, excludes)
     if not written.tree:
@@ -1071,16 +1069,15 @@ def guarded(
     refused before it starts; after a stop the caller makes no git call and
     exits :data:`EXIT_SCOPE_STOP`.
 
-    A ``unit`` (T2 plan, section 5) names its ``batch``, and after its run
-    uses git for one thing at most: its own ref compare, under the batch's lock
-    and only while no other unit has set the batch's stop flag. When nothing but
-    other tasks' branches changed, the compare also asks git once per branch
-    that moved (``peers.compare``), and captures the refs once more when a
-    reflog of one grew with its ref unmoved. A unit that
-    finds the flag set makes none, and returns it as ``elsewhere``; one whose
-    refs moved sets the flag before it lets the lock go. Its result tree, the
-    deny-list and the links are its coordinator's to check, once every unit
-    has ended.
+    A ``unit`` names its ``batch``, and after its run uses git for one thing at
+    most: its own ref compare, under the batch's lock and only while no other
+    unit has set the batch's stop flag. When nothing but other tasks' branches
+    changed, the compare also asks git once per branch that moved
+    (``peers.compare``), and captures the refs once more when a reflog of one
+    grew with its ref unmoved. A unit that finds the flag set makes none, and
+    returns it as ``elsewhere``; one whose refs moved sets the flag before it
+    lets the lock go. Its result tree, the deny-list and the links are its
+    coordinator's to check, once every unit has ended.
 
     Beside a Project's other tasks (``peers``): a run in the main checkout is
     refused while one works below a directory it watches, or elsewhere inside
@@ -1265,7 +1262,7 @@ def check_units(
     hooks: Sequence[str],
     approved: Optional[changeset.PathSet] = None,
 ) -> "tuple[Optional[Dict[str, Any]], Dict[str, tuple[Tuple[str, ...], str]]]":
-    """The coordinator's check of a batch whose every unit has ended (T2 plan, section 5).
+    """The coordinator's check of a batch whose every unit has ended.
 
     Under the batch's lock, and only while its stop flag is clear: each
     unit's protected paths against the baseline taken before the batch (no

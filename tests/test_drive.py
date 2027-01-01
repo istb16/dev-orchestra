@@ -1,4 +1,4 @@
-"""``drive``: the steps it takes, where it stops, its lock, and a full task with no wait loop (T4 PR 2).
+"""``drive``: the steps it takes, where it stops, its lock, and a full task with no wait loop.
 
 Most rows run the driver in this process with a fake ``run_step`` that
 writes the ``next.json`` a stage would (``DriverTable``), or ask ``choose``
@@ -137,7 +137,7 @@ class FakeSteps:
 
 
 class DriverTable(DriveCase):
-    """T-D1 to T-D10, the driver in this process."""
+    """The driver in this process."""
 
     def driven(self, fake: FakeSteps) -> Tuple[int, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -226,7 +226,7 @@ class DriverTable(DriveCase):
         self.assertIn("the workflow is accepted", said)
 
     def test_exit_rows(self):
-        """T-D1: a stage's exit 1, 2, 3 (not review), 7, 10 and an unknown one."""
+        """A stage's exit 1, 2, 3 (not review), 7, 10 and an unknown one."""
         for stage_exit, expected in ((1, 1), (2, 2), (3, 3), (7, 7), (10, 10), (42, 13)):
             with self.subTest(stage_exit=stage_exit):
                 self.offer({"command": "test"})
@@ -239,7 +239,7 @@ class DriverTable(DriveCase):
                 self.assertFalse(os.path.exists(self.paths.lock), "the lock is released")
 
     def test_gate_and_triage_rows(self):
-        """T-D2: 5, 6, 12, 11, and a gate stops before any step."""
+        """5, 6, 12, 11, and a gate stops before any step."""
         for allowed, expected in (
             ([{"command": "design approve", "gate": True}, {"command": "design"}], 5),
             ([{"command": "questions answer", "gate": True, "args": {"ids": ["Q1"]}}], 6),
@@ -265,7 +265,7 @@ class DriverTable(DriveCase):
         self.assertEqual(fake.calls, [])
 
     def test_seq_stall_stops(self):
-        """T-D3: a step after which ``next.json`` did not move."""
+        """A step after which ``next.json`` did not move."""
         self.offer({"command": "test"})
         fake = FakeSteps(self, [(0, None)])
         code, said = self.driven(fake)
@@ -273,7 +273,7 @@ class DriverTable(DriveCase):
         self.assertEqual(len(fake.calls), 1)
 
     def test_step_cap(self):
-        """T-D4: 13 after 50 steps, and no 51st."""
+        """13 after 50 steps, and no 51st."""
         self.offer({"command": "review"})
         fake = FakeSteps(self, [(0, [{"command": "review"}])])
         code, said = self.driven(fake)
@@ -282,8 +282,6 @@ class DriverTable(DriveCase):
         self.assertIn("cap", said)
 
     def test_precedence_pick(self):
-        """T-D5."""
-
         def pick(*names: str) -> Any:
             return drive.choose({"seq": 1, "allowed": [{"command": n} for n in names]}, lambda: [])
 
@@ -296,7 +294,7 @@ class DriverTable(DriveCase):
         self.assertEqual(found.exit, 13)
 
     def test_review_round_cap(self):
-        """T-D6: review's exit 3 is read through ``next.json``; another stage's 3 is ``budget``."""
+        """Review's exit 3 is read through ``next.json``; another stage's 3 is ``budget``."""
         self.assertIsNone(drive.after_step("review", 3))
         for stage in ("test", "fix", "implement", "design"):
             with self.subTest(stage=stage):
@@ -315,7 +313,7 @@ class DriverTable(DriveCase):
                 self.assertEqual([command for command, _ in fake.calls], calls)
 
     def test_args_whitelist(self):
-        """T-D7: an argument outside the whitelist stops with 13 and runs nothing."""
+        """An argument outside the whitelist stops with 13 and runs nothing."""
         for entry in (
             {"command": "test", "args": {"unit": "a"}},
             {"command": "implement", "args": {"unit": "not-a-unit"}},
@@ -335,7 +333,7 @@ class DriverTable(DriveCase):
         self.assertEqual(drive.args_problem(drive.Pick("implement", {"unit": "alpha"}), units), "")
 
     def test_scope_stop_before_first_step(self):
-        """T-D8: 10, and ``run_step`` is never called; ``drive status`` still answers."""
+        """10, and ``run_step`` is never called; ``drive status`` still answers."""
         home_state.record_stop(self.store, "protected", TEST_WORKFLOW, ["src/x"])
         self.offer({"command": "test"})
         fake = FakeSteps(self, [(0, None)])
@@ -347,7 +345,7 @@ class DriverTable(DriveCase):
         self.assertEqual(code, 0, out + err)
 
     def test_fix_stop_before_first_step(self):
-        """T5: a fix stop of this workflow is 10 as well, said with its kind and its report."""
+        """A fix stop of this workflow is 10 as well, said with its kind and its report."""
         workspace = self.workspace()
         for kind in ("fix-check", "unreviewed-fix"):
             with self.subTest(kind=kind):
@@ -368,7 +366,7 @@ class DriverTable(DriveCase):
                 self.assertIn(note, run_cli("drive", "status")[1])
 
     def test_a_step_that_records_a_fix_stop(self):
-        """T5: ``fix`` exits 10 with its check's stop recorded: the drive ends on that, not a scope stop."""
+        """``fix`` exits 10 with its check's stop recorded: the drive ends on that, not a scope stop."""
         stop = {"kind": "fix-check", "report": "x/fix-check.md"}
 
         def during(_command: str) -> None:
@@ -385,7 +383,7 @@ class DriverTable(DriveCase):
         self.assertEqual((ended["name"], ended["exit"], ended["detail"]), ("fix-check", 10, note))
 
     def test_test_infra_table(self):
-        """T-D9: the paths changed since the last test, against ``TEST_INFRA`` (the listed files only)."""
+        """The paths changed since the last test, against ``TEST_INFRA`` (the listed files only)."""
 
         def wrote(stage: str, *paths: str) -> Dict[str, Any]:
             return {"stage": stage, "status": "ok", "changed": list(paths)}
@@ -429,7 +427,7 @@ class DriverTable(DriveCase):
         self.assertEqual(fake.calls, [])
 
     def test_lock_rewritten_by_step_stops(self):
-        """T-D10: a step that rewrites the lock: the driver stops with 13 and leaves that lock alone."""
+        """A step that rewrites the lock: the driver stops with 13 and leaves that lock alone."""
         self.offer({"command": "test"})
 
         def rewrite(_command: str) -> None:
@@ -452,7 +450,7 @@ class DriverTable(DriveCase):
 
 
 class DriverFiles(DriveCase):
-    """T-D12 and T-D13: the lock and its takeover."""
+    """The lock and its takeover."""
 
     def orphan(self, driver: str = "drive-orphan") -> Dict[str, Any]:
         os.makedirs(self.paths.dir, exist_ok=True)
@@ -461,7 +459,7 @@ class DriverFiles(DriveCase):
         return lock
 
     def test_takeover_exclusive(self):
-        """T-D12 (a): two takers at ``takeover.<D>``: one wins. (b): B read the orphan, A took it first."""
+        """Two takers at ``takeover.<D>``: one wins. (b): B read the orphan, A took it first."""
         self.orphan()
         self.assertEqual(drive.lock_state(self.paths, ws.read_json(self.paths.lock, None)), drive.ORPHANED)
         a, b = {"driver": "drive-a", "pid": os.getpid()}, {"driver": "drive-b", "pid": os.getpid()}
@@ -526,7 +524,7 @@ class DriverFiles(DriveCase):
         self.assertFalse(os.path.exists(self.paths.lock))
 
     def test_macos_stale_heartbeat_orphan(self):
-        """T-D13: where a process's start cannot be read, a live pid needs a fresh heartbeat."""
+        """Where a process's start cannot be read, a live pid needs a fresh heartbeat."""
         lock = {"driver": "drive-mac", "pid": os.getpid(), "pid_started": None}
         os.makedirs(self.paths.dir, exist_ok=True)
 
@@ -550,7 +548,7 @@ class DriverFiles(DriveCase):
         self.assertEqual(json.loads(out)["state"], drive.ORPHANED)
 
     def test_an_unreadable_lock_is_taken_over(self):
-        """F8: a lock with no driver name (empty, half-written, garbage) is taken over as ``unreadable``."""
+        """A lock with no driver name (empty, half-written, garbage) is taken over as ``unreadable``."""
         for content in ("", '{"driv', "not json at all", "[]", '{"pid": 0}'):
             with self.subTest(content=content):
                 os.makedirs(self.paths.dir, exist_ok=True)
@@ -568,7 +566,7 @@ class DriverFiles(DriveCase):
                 os.remove(self.paths.stale(drive.UNREADABLE))
 
     def test_a_failed_move_aside_refuses_and_leaves_the_lock(self):
-        """F28: ``os.replace`` failing at step 3: refused, the orphan's lock and no claim left."""
+        """``os.replace`` failing at step 3: refused, the orphan's lock and no claim left."""
         self.orphan()
         with mock.patch.object(drive.os, "replace", side_effect=PermissionError("in use")):
             with self.assertRaises(drive.DriveRefused) as caught:
@@ -578,7 +576,7 @@ class DriverFiles(DriveCase):
         self.assertFalse(os.path.exists(self.paths.takeover("drive-orphan")))
 
     def test_a_lock_made_after_the_move_aside_wins(self):
-        """F28: another driver creates the lock between the rename and step 4: refused, its lock kept."""
+        """Another driver creates the lock between the rename and step 4: refused, its lock kept."""
         self.orphan()
         real_replace = os.replace
 
@@ -614,7 +612,7 @@ class DriverFiles(DriveCase):
         self.assertFalse(os.path.exists(self.paths.takeover("drive-orphan")))
 
     def test_a_lock_is_never_seen_before_its_content(self):
-        """F4: the lock appears whole (linked from a written file), so no reader sees it empty; a lock
+        """The lock appears whole (linked from a written file), so no reader sees it empty; a lock
         already there is left alone, and no staged file is left either way."""
         os.makedirs(self.paths.dir, exist_ok=True)
         real_link = os.link
@@ -634,7 +632,7 @@ class DriverFiles(DriveCase):
         self.assertEqual(glob.glob(os.path.join(self.paths.dir, "*.tmp")), [])
 
     def test_an_orphan_whose_job_may_run_is_not_taken_over(self):
-        """F28: the orphan's heartbeat job may still run: refused, and the orphan's lock is left."""
+        """The orphan's heartbeat job may still run: refused, and the orphan's lock is left."""
         self.orphan()
         jobs_mod.write_job(self.workspace(), {"id": "implement-1", "stage": "implement", "status": "running"})
         ws.write_json(
@@ -649,7 +647,7 @@ class DriverFiles(DriveCase):
 
 
 class StartAndWait(DriveCase):
-    """F15: the real ``start_and_wait`` and ``await_next``, with the foreground and the wait patched."""
+    """The real ``start_and_wait`` and ``await_next``, with the foreground and the wait patched."""
 
     def driver(self) -> drive.Driver:
         os.makedirs(self.paths.dir, exist_ok=True)
@@ -760,7 +758,7 @@ class StartAndWait(DriveCase):
 
 
 class JobBound(DriveCase):
-    """F7: a detached stage's job carries the bound of every run it may make in series."""
+    """A detached stage's job carries the bound of every run it may make in series."""
 
     def test_the_bound_per_stage(self):
         from orchestra import config as config_mod
@@ -772,14 +770,14 @@ class JobBound(DriveCase):
         runs = pipeline.RUNS_PER_SEAT
         review = config_mod.review_timeout(ctx.loaded).seconds
         # The tests' configuration runs the reviewers one after another (helpers.CliCase.configure):
-        # the three seats of the round and the security seat it may add (T6), each with no fallback
+        # the three seats of the round and the security seat it may add, each with no fallback
         # on one vendor, are in series.
         self.assertIs(ctx.loaded.review_settings().get("parallel"), False)
         self.assertEqual(stages_design.job_seconds(ctx, "review", {}), review * runs * 4 + slack)
         with mock.patch.object(ctx.loaded, "review_settings", return_value={"parallel": True}):
             self.assertEqual(stages_design.job_seconds(ctx, "review", {}), review * runs + slack)
         architect = config_mod.run_timeout(ctx.loaded, "architect").seconds
-        # The casting judge's two runs, 300 s each, are inside ``design`` too (T6).
+        # The casting judge's two runs, 300 s each, are inside ``design`` too.
         self.assertEqual(stages_design.job_seconds(ctx, "design", {}), architect * runs + 600 + slack)
         with mock.patch.object(stages_design.cast_mod, "judge_seat", return_value={}):
             self.assertEqual(stages_design.job_seconds(ctx, "design", {}), architect * runs + slack)
@@ -794,7 +792,7 @@ class JobBound(DriveCase):
             self.assertIsNone(stages_design.job_seconds(ctx, "review", {}))
 
     def test_the_unit_batches_of_a_real_plan(self):
-        """F7: ``units.check`` and ``units.schedule`` on a written plan of five independent units, at
+        """``units.check`` and ``units.schedule`` on a written plan of five independent units, at
         most two a batch: three batches, each every run of the implement seat; no units is one."""
         from test_stages_build import units_plan
 
@@ -837,7 +835,7 @@ class JobBound(DriveCase):
         ):
             two = stages_design.job_seconds(ctx, "design", {})
         assert three is not None and two is not None
-        # What is the same for both: the slack, and the casting judge's two runs (T6).
+        # What is the same for both: the slack, and the casting judge's two runs.
         fixed = jobs_mod.DEADLINE_SLACK_SECONDS + 600
         self.assertEqual((three - fixed) / (two - fixed), 1.5)
 
@@ -987,7 +985,7 @@ class ProcessCase(CliCase):
 
 
 class DriverLock(ProcessCase):
-    """T-D11, T-D15, and a second ``drive`` while one is live."""
+    """And a second ``drive`` while one is live."""
 
     def held_implement(self) -> Tuple[subprocess.Popen, str]:
         """A ``drive`` process whose ``implement`` step is running, held on the sentinel."""
@@ -1009,7 +1007,7 @@ class DriverLock(ProcessCase):
         self.assertIsNone(process.poll())
 
     def test_jobs_cancel_stops_a_step(self):
-        """T-D15: ``jobs cancel <heartbeat job>``: the driver stops with 1."""
+        """``jobs cancel <heartbeat job>``: the driver stops with 1."""
         process, job_id = self.held_implement()
         self.ran("jobs", "cancel", job_id)
         self.assertEqual(process.wait(timeout=DEADLINE), 1)
@@ -1018,7 +1016,7 @@ class DriverLock(ProcessCase):
         self.assertFalse(os.path.exists(self.paths().lock))
 
     def test_killed_driver_is_orphaned(self):
-        """T-D11: killed mid-step, the driver is ``orphaned``; its job finishes and records; then
+        """Killed mid-step, the driver is ``orphaned``; its job finishes and records; then
         ``drive`` takes over."""
         process, job_id = self.held_implement()
         process.kill()
@@ -1043,7 +1041,7 @@ class DriverLock(ProcessCase):
 
 class RerunAfterStop(ProcessCase):
     def test_rerun_after_scope_stop(self):
-        """T-D14: a scope stop, ``stop clear``, ``drive``: one ``scope-stop`` record, no rerun,
+        """A scope stop, ``stop clear``, ``drive``: one ``scope-stop`` record, no rerun,
         no off-path command."""
         self.to_implement()
         self.implementer_edits(files={"src/app.py": "print('committed')\n"}, commit=True)

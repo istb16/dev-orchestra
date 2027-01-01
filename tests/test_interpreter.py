@@ -4,8 +4,8 @@ Reported from real use: `python` is not a name every machine has. Recent Linux
 distributions and Homebrew install the interpreter as `python3` only, so
 anything that hardcodes `python` is a "command not found" there.
 
-The development wrappers in `bin/` resolve the name themselves, as the 1.x
-ones do, and the entry turns an interpreter older than 3.11 away by name.
+The development wrappers in `bin/` resolve the name themselves, and the entry
+turns an interpreter older than 3.11 away by name.
 """
 
 from __future__ import annotations

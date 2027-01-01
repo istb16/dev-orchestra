@@ -1,4 +1,4 @@
-"""``perspective_stats``: how often each perspective's findings were kept, as the judge is told (T6)."""
+"""``perspective_stats``: how often each perspective's findings were kept, as the judge is told."""
 
 from __future__ import annotations
 

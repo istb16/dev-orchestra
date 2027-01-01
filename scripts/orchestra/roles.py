@@ -1,9 +1,8 @@
 """The roles 2.0 launches, and what each one may do.
 
-1.x knew only three modes, and a seat's capabilities were whatever its mode
-implied. 2.0 names every seat a role -- the architect, each reviewer, the
-judge, the approver, the implementer and the fixer -- and the push guard, the
-clearance check and the stage runner all need one answer to "what may this role do":
+Every seat is named a role -- the architect, each reviewer, the judge, the
+approver, the implementer and the fixer -- and the push guard, the clearance
+check and the stage runner all need one answer to "what may this role do":
 whether it writes, where, what it may run, and that it never pushes, merges or
 reaches the network. That answer lives here, in one frozen table, so that no
 caller can loosen a role for one run.

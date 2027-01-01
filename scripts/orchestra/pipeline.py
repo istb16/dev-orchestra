@@ -3,12 +3,11 @@
 One stage is spelt several ways, each for a reader that was there first: the
 command a human types (``questions ask``), the row ``stage_gate`` checks
 (``questions_ask``), the key of ``cast.json`` and of the live marker
-(``questions``), the run-log stage the ported 1.x modules read
+(``questions``), the run-log stage of its events
 (``architect_questions``), and the id prefix of a detached job
-(``questions-ask``). They were string literals in four modules; here they are
-one row, and ``cast.STAGES``, ``stage_gate.STAGES``,
+(``questions-ask``). Here they are one row, and ``cast.STAGES``, ``stage_gate.STAGES``,
 ``stage_runner.EVENT_STAGES`` and each stage module's ``DETACHABLE`` (merged
-by ``stage_worker.detachable``) are read off it, so a stage added in PR 2 is
+by ``stage_worker.detachable``) are read off it, so a new stage is
 added once -- with its handler, in its own module.
 
 Nothing from this package is imported here, but for :func:`run_seconds`'s
@@ -26,13 +25,13 @@ class Stage(NamedTuple):
 
     #: What a human types after the program name.
     command: str
-    #: The row of ``stage_gate.check``; None for a stage PR 1 does not gate yet.
+    #: The row of ``stage_gate.check``; None for a stage no row gates.
     gate: Optional[str]
     #: Its key in ``cast.json`` (and the live marker's stage); None when it runs no seat.
     cast: Optional[str]
     #: The ``roles.ROLES`` row that sits in its cast seat.
     role: Optional[str]
-    #: The 1.x run-log stage its runs record, which ``round_state`` reads.
+    #: The run-log stage its runs record, which ``round_state`` reads.
     event: Optional[str]
     #: Whether ``--detach`` hands it to a stage worker.
     detachable: bool = False
@@ -86,7 +85,7 @@ CAST_ROLES: Mapping[str, str] = MappingProxyType(
     {s.cast: s.role for s in TABLE if s.cast is not None and s.role is not None}
 )
 
-#: The 1.x event stage each cast stage records.
+#: The event stage each cast stage records.
 CAST_EVENTS: Mapping[str, str] = MappingProxyType(
     {s.cast: s.event for s in TABLE if s.cast is not None and s.event is not None}
 )
@@ -174,7 +173,7 @@ RUNS_PER_SEAT = 2
 REVIEW_TIMEOUT = "review"
 
 #: The deadline one run of each seat-running stage is given, by command: :data:`REVIEW_TIMEOUT`, or
-#: the ``run.timeout_seconds`` role (1.x names). ``unit`` runs on the implement seat.
+#: the ``run.timeout_seconds`` role. ``unit`` runs on the implement seat.
 RUN_TIMEOUTS: Mapping[str, str] = MappingProxyType(
     {
         "questions ask": "architect",

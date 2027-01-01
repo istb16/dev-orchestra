@@ -1,37 +1,32 @@
 """The code review half of the 2.0 pipeline: ``review``, its ``triage``, and ``accept``.
 
-1.x ran a code round when the orchestrator judged one was due (``review
-run``), on a snapshot it may have taken earlier (``review snapshot``), with a
-panel the configuration's gates, trims and conditions decided. 2.0 makes it
-one command whose order is ``stage_gate``'s:
+Their order is ``stage_gate``'s:
 
 - ``review`` is refused unless the last test passed on the current tree
   (``review_tests.tested_status``), the previous round is fully triaged, and
-  the round is within its cap and the runtime budget -- all
-  ``stage_gate``'s, which hands this module the round it counted
-  (``stage_gate.CodeRound``). The snapshot is then always taken afresh with
-  ``tested=True``, so ``tested_tree`` -- the tree ``acceptance`` compares the
-  accepted tree with -- is kept whatever ``review.incremental_rounds`` says;
-  a change over ``review.context.max_chars`` is refused with 3 once it is
-  measured. The cast's review seats run through the fan-out (each launched
-  as ``code_reviewer`` with its preamble) and the round is consolidated as
-  1.x consolidated one. The panel is exactly the cast's seats: no gate, no
-  trim, no ``when``; the one seat left out is the ``tests`` perspective on a
-  change that is documentation only, and the round's event records it.
+  the round is within its cap and the runtime budget -- all ``stage_gate``'s,
+  which hands this module the round it counted (``stage_gate.CodeRound``). The
+  snapshot is then always taken afresh with ``tested=True``, so ``tested_tree``
+  -- the tree ``acceptance`` compares the accepted tree with -- is kept
+  whatever ``review.incremental_rounds`` says; a change over
+  ``review.context.max_chars`` is refused with 3 once it is measured. The
+  cast's review seats run through the fan-out (each launched as
+  ``code_reviewer`` with its preamble) and the round is consolidated. The panel
+  is exactly the cast's seats: no gate, no trim, no ``when``; the one seat left
+  out is the ``tests`` perspective on a change that is documentation only, and
+  the round's event records it.
 - ``triage`` records the conductor's decision on a code finding, through the
-  report's lock (``review.set_triage``), as 1.x ``review triage`` did:
-  ``accepted`` needs a note, a pre-existing ``P`` note is no finding, and
-  there is no ``deferred``.
+  report's lock (``review.set_triage``): ``accepted`` needs a note, a
+  pre-existing ``P`` note is no finding, and there is no ``deferred``.
 - ``triage --confirm --note`` records the human's yes to that triage, which
   ``gates.level: A`` wants before each ``fix``: a human gate, pinned as the
   acceptance is.
 - ``accept --note`` records the human's acceptance of the working tree
   (``acceptance.record``, with ``confirmed_by: human``, the note verbatim and
   the host session), its digest pinned in the 2.0 home under the state lock
-  before ``state.json`` is written. It is a human gate (T2 plan, 4c), and is
-  refused unless the code final pass and the trees allow it
-  (``stage_gate.AcceptView``). A cast that lost review diversity is said on
-  stderr.
+  before ``state.json`` is written. It is a human gate, and is refused unless
+  the code final pass and the trees allow it (``stage_gate.AcceptView``). A
+  cast that lost review diversity is said on stderr.
 """
 
 from __future__ import annotations
@@ -139,7 +134,7 @@ def _consolidate(
     round_id: Optional[str],
     blocking: Sequence[str],
 ) -> "tuple[Dict[str, Any], List[str]]":
-    """The round's report from the seats that ran, saved under its lock (1.x ``_consolidate_round``).
+    """The round's report from the seats that ran, saved under its lock.
 
     Every seat that runs runs every round on a fresh snapshot, so the round's
     own runs are the whole reviewer table: there is nothing of an earlier one
@@ -743,7 +738,7 @@ def accept(
             err("the workflow's acceptance is recorded, but not the task's: %s" % exc)
             err("run `task accept` again with the same words: it completes the record")
             return EXIT_REFUSED
-    # 1.x ``workflow accept``'s output, unchanged: what was replaced, then the two relations.
+    # What was replaced, then the two relations.
     replaced = (
         {"tree": previous.get("tree"), "accepted_at": previous.get("accepted_at")} if previous else None
     )

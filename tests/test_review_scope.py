@@ -1,6 +1,6 @@
-"""The callers scope of a code round: ``reviews/review-scope.json`` and its prompt block (T5 PR 1).
+"""The callers scope of a code round: ``reviews/review-scope.json`` and its prompt block.
 
-Done criterion 1: ``ExactScope`` compares the whole file with
+``ExactScope`` compares the whole file with
 ``tests/fixtures/scope/<case>/expected.json``. The ids git gives a run stand
 there as ``<before>``, ``<after>`` and ``<diff>``, checked against the
 snapshot's own, and ``<rendered>`` is the length of the block as rendered.

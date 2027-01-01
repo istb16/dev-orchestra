@@ -578,7 +578,7 @@ class TestTheCommandLine(IsolatedCase):
         self.addCleanup(setattr, smoke_live, "check_provider", original)
 
     def test_git_is_hardened_before_any_check_runs(self):
-        """F5: what a check's agent planted must not run from smoke_live's own git calls."""
+        """What a check's agent planted must not run from smoke_live's own git calls."""
         order: List[str] = []
 
         def check(name, root, model_spec=None, record=True):
@@ -611,7 +611,7 @@ class TestTheCommandLine(IsolatedCase):
         self.assertEqual(json.loads(out)["skipped"], 1)
 
     def test_a_cp932_console_does_not_lose_the_results(self):
-        """Reported from a 1.1.0 release run: every check had passed and spent
+        """Reported from a release run: every check had passed and spent
         its tokens, then printing one em dash in a detail raised
         `UnicodeEncodeError` and the run had to be repeated. The console is
         built as Windows hands it over, `surrogateescape` and all, and as a
@@ -1838,7 +1838,7 @@ class TestTheBypassOptions(IsolatedCase):
 class TestTheWritingRefusal(IsolatedCase):
     """agy has no sandbox, so 2.0 never launches it as a writing role: its
     implement checks became "is it refused", which no real run can fail by
-    being refused (the two part B left failing under a real run)."""
+    being refused."""
 
     def test_the_real_agy_is_refused_twice_and_nothing_starts(self):
         checks = smoke_live.check_implement(AgyProvider(), "agy", self.project)

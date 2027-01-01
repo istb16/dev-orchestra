@@ -460,7 +460,7 @@ class TestUntrackedFileNames(IsolatedCase):
         self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], head), {"wt"})
 
     def test_a_gitlink_only_in_head_is_kept(self):
-        """Removed from the index but not committed: ``HEAD`` alone still tracks it (F5)."""
+        """Removed from the index but not committed: ``HEAD`` alone still tracks it."""
         nested = self.nested_repo()
         self.git("add", "wt")
         self.git("commit", "-qm", "submodule")
@@ -471,7 +471,7 @@ class TestUntrackedFileNames(IsolatedCase):
         self.assertEqual(review_snapshot._untracked_gitlinks(self.project, [before, after], ""), set())
 
     def test_a_nested_repository_added_or_deleted_between_rounds_is_left_out(self):
-        """One side of the diff has no gitlink at all (F6)."""
+        """One side of the diff has no gitlink at all."""
         before = ws.write_tree(self.project)
         nested = self.nested_repo()
         after = ws.write_tree(self.project)

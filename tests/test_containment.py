@@ -1,4 +1,4 @@
-"""``containment``: whether an accepted change is in a commit, or was brought onto main (T7)."""
+"""``containment``: whether an accepted change is in a commit, or was brought onto main."""
 
 from __future__ import annotations
 

@@ -11,13 +11,13 @@ than both, so a file
 that comes with the branch under review can add to a review but not remove
 from it.
 
-The writing roles (T4 plan, 1.7; design 8.4) read their text **once, at
-``start``** (:func:`freeze`), from ``execution/instructions.json``, whose
-digest the 2.0 home keeps: every later unit and the fixer get that text
-(:func:`frozen`), whatever the working tree holds by then. Their block sits
-below the CLI's rules and the human's decisions and above the approved plan
-and the request (:func:`writing_block`). The reading roles keep the add-only
-block above, read from the current configuration.
+The writing roles (design 8.4) read their text **once, at ``start``**
+(:func:`freeze`), from ``execution/instructions.json``, whose digest the 2.0
+home keeps: every later unit and the fixer get that text (:func:`frozen`),
+whatever the working tree holds by then. Their block sits below the CLI's rules
+and the human's decisions and above the approved plan and the request
+(:func:`writing_block`). The reading roles keep the add-only block above, read
+from the current configuration.
 
 ``Overrides-instruction: <role> -- "<quoted line>"`` in the plan's
 ``## Decisions`` is read by :func:`markers`, recorded and shown. It changes
@@ -341,7 +341,7 @@ def project_notices(loaded: LoadedConfig) -> List[str]:
     ]
 
 
-# --------------------------------------------------------------------------- the writing roles (T4)
+# --------------------------------------------------------------------------- the writing roles
 
 #: Where ``start`` keeps the writing roles' instructions, under the workflow directory.
 FROZEN_FILE = ws.FROZEN_INSTRUCTIONS_FILE
@@ -358,7 +358,7 @@ _WRITING_PREAMBLE = (
 #: What a writing role is called in an ``Overrides-instruction:`` marker, and its ``instructions`` key.
 _MARKER_ROLES = {"implementer": "implementer", "fixer": "review_fixer", "review_fixer": "review_fixer"}
 
-#: An override marker (T4 plan, 1.7); a dash or an em dash between the role and the quote.
+#: An override marker; a dash or an em dash between the role and the quote.
 MARKER_RE = re.compile(r'^\s*[-*]?\s*Overrides-instruction:\s*(\w+)\s*[\u2014-]+\s*"(.+)"\s*$')
 
 
@@ -408,8 +408,8 @@ def frozen(
     """``role``'s instructions as ``start`` froze them, and "" or the warning to print.
 
     ``recorded`` is the digest the 2.0 home keeps (``home_state
-    .instructions_digest``). None is a workflow started before T4: the
-    current text is served, with a warning (open question 8). A file that is
+    .instructions_digest``). None is a workflow whose ``start`` recorded none:
+    the current text is served, with a warning. A file that is
     missing, does not match the digest, or does not parse raises
     :class:`InstructionsError` (the stage exits 2).
     """

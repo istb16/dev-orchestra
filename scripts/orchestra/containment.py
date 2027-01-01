@@ -1,4 +1,4 @@
-"""Whether an accepted change is in a commit, though other work changed the same files since (T7).
+"""Whether an accepted change is in a commit, though other work changed the same files since.
 
 ``metrics.carrier`` finds the accepted *content*: every path the change
 touched, byte for byte. Two tasks that edit one file defeat it, since no

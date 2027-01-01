@@ -370,14 +370,10 @@ def _revisions(
     # remembered to ignore is neither cheap nor invisible. Only
     # ``incremental: False`` says this round will not use one.
     #
-    # ``--base`` used to switch this off too, and that was a mistake that cost
-    # real money. The base decides what the *first* round covers; whether a
-    # *later* round may narrow to the fix is a separate question. Reviewing a
-    # branch against master -- which is what --base is for, and the ordinary
-    # way to use this tool -- therefore re-sent the whole branch every round.
-    # Measured on one real three-round review: the diff grew 1,867 -> 2,472 ->
-    # 3,228 lines while the findings fell 11 -> 6 -> 5, and the cost per
-    # finding went from $0.20 to $1.00.
+    # A base does not switch this off: it decides what the *first* round
+    # covers, and whether a *later* round may narrow to the fix is a separate
+    # question. Sending a whole branch every round makes the diff grow while
+    # the findings fall.
     wanted = bool(incremental)
     # Written before the diff whenever context is on, incremental or not: only
     # then does "the working tree still matches this tree" imply "and the diff
@@ -389,10 +385,9 @@ def _revisions(
     if tested and not frozen_tree:
         # Without it no test result can be matched to the round, and a round
         # that cannot be held back must not be taken. Nor may the diff an
-        # earlier snapshot left: ``review run`` reviews the one on disk, and
-        # would review that one in this round's place (#443). Without it,
-        # ``review run`` takes the snapshot itself and stops here too. The
-        # metadata stays, and with it the tree a later round narrows from.
+        # earlier snapshot left stay on disk, where it could be reviewed in
+        # this round's place (#443). The metadata stays, and with it the tree a
+        # later round narrows from.
         reason = written.error or "no reason given"
         _remove_stale_diff(workspace, reason)
         raise ReviewError(
@@ -850,8 +845,7 @@ def _remove_stale_diff(workspace: ws.Workspace, reason: str) -> None:
 def snapshot_tree(workspace: ws.Workspace) -> str:
     """The tree of the last review snapshot, or "" when it kept none.
 
-    ``tree`` is "" only after ``review snapshot --full`` or with
-    ``review.incremental_rounds`` off; ``tested_tree`` covers a round tied
+    ``tree`` is "" only with ``review.incremental_rounds`` off; ``tested_tree`` covers a round tied
     to its tests then.
     """
     meta = workspace.read_snapshot_meta()
@@ -907,7 +901,7 @@ def _reviewed_tree(
 def is_orchestrator_artifact(name: str, workspace: ws.Workspace) -> bool:
     """The skill's own files are not part of the change under review.
 
-    Without this, the config the setup wizard just wrote and the artifacts in
+    Without this, a config file just written and the artifacts in
     ``.ai/`` show up as untracked "changes" in every snapshot.
     """
     if in_workspace(name, workspace):
@@ -940,7 +934,7 @@ def partition_withheld(
 
     An entry with a ``reason`` was not read -- too large, not a regular file,
     unreadable, or not diffable -- and only a person can review it. One
-    without was matched by a pattern, and ``--no-exclude`` brings it back.
+    without was matched by a pattern (``review.exclude``).
     """
     excluded = [entry for entry in withheld if not entry.get("reason")]
     unread = [entry for entry in withheld if entry.get("reason")]
@@ -1494,11 +1488,9 @@ def write_design_snapshot(
     ``build_consolidation``); ``design approve`` only binds to a round
     whose report carries it.
 
-    ``declared_high_risk`` is ``--high-risk``, kept once any round of the
-    workflow was given it: a later round run without the flag does not make
-    the plan less risky (``approval_auto``). Written before any reviewer
-    runs, by this command alone, so neither a round still running nor a
-    ``state record`` can hide it.
+    ``declared_high_risk`` is kept once any round of the workflow was given it:
+    a later round without it does not make the plan less risky. Written before any reviewer runs, by
+    this command alone, so a round still running cannot hide it.
     """
     workspace.ensure()
     previous = workspace.read_snapshot_meta()
@@ -1519,7 +1511,7 @@ def write_design_snapshot(
         "bytes": len(plan_text.encode("utf-8")),
         "sha256": digest,
         "previous_sha": reviewed if reviewed and reviewed != digest else "",
-        # ``--base`` means nothing here, and the round counter keys on it.
+        # A plan has no base, and the round counter keys on it.
         "base": None,
         "empty": False,
     }

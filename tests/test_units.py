@@ -354,8 +354,7 @@ class TestInPlace(UnitsCase):
         state = {"units": {"a": {"status": "merged"}, "c": {"status": "merged"}}}
         self.assertTrue(units_mod.runs_in_place(found, state, "b"))
 
-    # What the implementer's unit end event recorded as ``in_place`` (#428),
-    # from test_cli_run_units_judge.py, which left with 1.x (#461).
+    # What the implementer's unit end event records as ``in_place`` (#428).
 
     def test_the_first_of_two_independent_units_runs_in_a_worktree(self):
         pair = units_mod.parse(plan([{"name": "a", "files": ["a.py"]}, {"name": "b", "files": ["b.py"]}]))

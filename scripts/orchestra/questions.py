@@ -1,14 +1,14 @@
 """The questions asked before the plan is written, and the user's answers.
 
-With ``design.ask_questions`` on, the orchestrator asks the user its own
-questions, then ``run architect --questions`` asks the architect's, and the run
+With ``design.ask_questions`` on, ``questions record`` keeps the orchestrator's
+own questions, ``questions ask`` runs the questioner seat for more, and the run
 that writes the plan is refused until every one recorded has an answer. Left
 to prose, the architect settles every open point silently while writing the
 plan and nothing records what it chose; this is the part that cannot be
 skipped.
 
 The record is kept under its own key in ``state.json``, written only by
-``design questions record`` and ``design questions answer``, as the approval is
+``questions ask``, ``questions record`` and ``questions answer``, as the approval is
 by ``design approve``. ``decisions.md`` is rendered from it after every write:
 it is what people and the architect read, never what the gate reads.
 """
@@ -28,7 +28,7 @@ from .config import ROUND_REQUIRED_MODES, LoadedConfig, ask_questions_mode
 #: The state key the questions are kept under, and the stage of their run-log events.
 STAGE = "design_questions"
 
-#: The ledger, budget and event stage of ``run architect --questions``.
+#: The ledger, budget and event stage of ``questions ask``.
 RUN_STAGE = "architect_questions"
 
 #: The plan run refused while a question is open, or a question round refused

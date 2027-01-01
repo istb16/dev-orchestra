@@ -1,10 +1,7 @@
 """Reviewing the plan before it is implemented, through the 2.0 commands.
 
-1.x ran the design review as ``review run --design`` over a panel the
-configuration named, whenever the orchestrator chose to. 2.0 runs it as
-``design review``, over the cast's design-review seats, when the order lets
-it. What these tests keep from 1.x is the part that did not change: the round
-keeps its own artifacts and its own counter, a failed seat does not fail the
+``design review`` runs over the cast's design-review seats, when the order lets
+it. The round keeps its own artifacts and its own counter, a failed seat does not fail the
 round, the round that reaches the limit still gets its revision, and only the
 re-review of that revision is refused.
 """

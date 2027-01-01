@@ -300,7 +300,7 @@ _SHELL_TOOLS = ("Bash", "PowerShell")
 
 
 def tool_line(name: Any, arguments: Any, cwd: str) -> str:
-    """The one line a tool use may show; see the table in ``references/cli.md``.
+    """The one line a tool use may show.
 
     Only the arguments named here are read, each through its own rule. Any
     other tool, or arguments that are not a mapping, give the name alone.

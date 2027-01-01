@@ -64,7 +64,7 @@ class TestJobRecords(JobCase):
 
 
 class TestReadingAJobsOutput(JobCase):
-    """F10, F17, F18: a job's ``output_file`` is read only when it is its own, in its own jobs dir."""
+    """A job's ``output_file`` is read only when it is its own, in its own jobs dir."""
 
     def own(self, job_id: str = "stage-1", text: str = "the review\n") -> Dict[str, Any]:
         job = self.record(job_id, status="succeeded")
@@ -91,12 +91,12 @@ class TestReadingAJobsOutput(JobCase):
                 self.assertIsNone(jobs_mod.read_output(self.workspace, job))
 
     def test_a_nul_in_the_id_is_refused_by_the_id_check_itself(self):
-        """F12: the NUL is ``_plain_id``'s to refuse, not left to a path call further on."""
+        """The NUL is ``_plain_id``'s to refuse, not left to a path call further on."""
         self.assertFalse(jobs_mod._plain_id("a\0b"))
         self.assertTrue(jobs_mod._plain_id("stage-1"))
 
     def test_the_recorded_path_is_compared_once_normalised(self):
-        """F12: a ``..`` step that comes back to the jobs directory names the same file."""
+        """A ``..`` step that comes back to the jobs directory names the same file."""
         job = self.own()
         jobs = jobs_mod.jobs_dir(self.workspace)
         roundabout = os.path.join(jobs, "..", "jobs", "stage-1.out")
@@ -109,7 +109,7 @@ class TestReadingAJobsOutput(JobCase):
         self.assertIsNone(jobs_mod.read_output(self.workspace, dict(job, output_file=away)))
 
     def test_an_output_file_hard_linked_to_a_file_elsewhere_is_refused(self):
-        """F8: a hard link in the jobs directory passes every check of its path; the open refuses it."""
+        """A hard link in the jobs directory passes every check of its path; the open refuses it."""
         outside = os.path.join(self.tmp, "secret.txt")
         ws.write_text(outside, "TOKEN=hunter2\n")
         job = self.record("stage-1", status="succeeded")
@@ -121,7 +121,7 @@ class TestReadingAJobsOutput(JobCase):
         self.assertIsNone(jobs_mod.read_output(self.workspace, job))
 
     def test_an_output_file_swapped_after_the_check_is_refused(self):
-        """F8: the file the check looked at is replaced before the read; the read is of the handle."""
+        """The file the check looked at is replaced before the read; the read is of the handle."""
         outside = os.path.join(self.tmp, "secret.txt")
         ws.write_text(outside, "TOKEN=hunter2\n")
         job = self.own()
@@ -164,7 +164,7 @@ class TestReadingAJobsOutput(JobCase):
         self.assertIsNone(jobs_mod.read_output(self.workspace, job))
 
     def test_a_jobs_directory_linked_elsewhere_is_refused(self):
-        """F17: ``jobs`` replaced by a link to a directory holding a planted record and output."""
+        """``jobs`` replaced by a link to a directory holding a planted record and output."""
         elsewhere = os.path.join(self.tmp, "elsewhere")
         os.makedirs(elsewhere)
         ws.write_text(os.path.join(elsewhere, "planted.out"), "TOKEN=hunter2\n")
@@ -666,7 +666,7 @@ class TestWriteBackUnderTheLock(JobCase):
             return jobs_mod.cancel_reporting(self.workspace, "a-1")
 
     def test_cancel_reporting_says_whether_this_call_ended_the_job(self):
-        """F7: True for a live worker this call killed; False for every cancel that did not end the job."""
+        """True for a live worker this call killed; False for every cancel that did not end the job."""
         self.record("a-1", pid=4242)
         job, ended = self.cancel_reporting(lambda *args, **kwargs: True)
         self.assertEqual((job["status"], ended), ("cancelled", True))
@@ -685,7 +685,7 @@ class TestWriteBackUnderTheLock(JobCase):
             self.assertEqual((job["status"], ended), ("succeeded", False))
 
     def test_of_two_overlapping_cancels_one_reports_the_end(self):
-        """F2: both reach the write; the one whose token is written first reports it, the other does not."""
+        """Both reach the write; the one whose token is written first reports it, the other does not."""
         self.record("a-1", pid=4242)
         inner = []
 
@@ -922,7 +922,7 @@ class TestWorkerSide(JobCase):
         self.assertEqual(present(jobs_mod.read_job(self.workspace, "a-1"))["error"], "it broke")
 
     def test_finish_writes_only_to_the_jobs_own_output_as_the_record_is_at_the_end(self):
-        """F1: a role can rewrite the record while the job runs; ``output_file`` is judged at the end."""
+        """A role can rewrite the record while the job runs; ``output_file`` is judged at the end."""
         target = os.path.join(self.tmp, "victim.txt")
         ws.write_text(target, "kept\n")
         others = (
@@ -1029,7 +1029,7 @@ class TestStartAgainstAFastWorker(JobCase):
         self.assertEqual(ws.read_json(jobs_mod.job_path(self.workspace, job["id"]))["pid_started"], "s4242")
 
     def test_a_given_job_id_that_already_exists_is_refused_before_its_prompt_is_written(self):
-        """F11: a pre-recorded id colliding with a job on disk overwrites neither its job nor its prompt."""
+        """A pre-recorded id colliding with a job on disk overwrites neither its job nor its prompt."""
         self.workspace.ensure()
         os.makedirs(jobs_mod.jobs_dir(self.workspace), exist_ok=True)
         existing = {"id": "x-1", "stage": "implementer", "status": "running"}
@@ -1086,7 +1086,7 @@ class TestStartRecordsWhatTheWorkerCannotKnow(JobCase):
         self.assertEqual(os.path.realpath(recorded), root)
 
     def test_a_cwd_the_worker_would_refuse_is_refused_before_the_spawn(self):
-        """The same rule the worker applies, raised here, where the caller still is (F12)."""
+        """The same rule the worker applies, raised here, where the caller still is."""
         jobs = jobs_mod.jobs_dir(self.workspace)
         before = sorted(os.listdir(jobs)) if os.path.isdir(jobs) else []
         os.makedirs(os.path.join(self.workspace.root, "pkg"), exist_ok=True)
@@ -1182,7 +1182,7 @@ class TestRendering(JobCase):
 
 
 def worker_argv(mode="plan", provider="mock"):
-    """What a caller hands :func:`jobs.start` for a read-only run of the T1 worker."""
+    """What a caller hands :func:`jobs.start` for a read-only run of the worker."""
     return [
         "__worker",
         "--mode",

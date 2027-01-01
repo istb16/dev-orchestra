@@ -1,4 +1,4 @@
-"""``cast set``: the host changes a running task's cast, one thing at a time and with a reason (T6 plan, 8).
+"""``cast set``: the host changes a running task's cast, one thing at a time and with a reason.
 
 ``cast.json`` is pinned, so editing it by hand is refused by every stage.
 This is the way instead: add or remove a reviewer, choose a seat's model on

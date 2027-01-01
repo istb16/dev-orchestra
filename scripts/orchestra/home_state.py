@@ -6,20 +6,20 @@ trust after such a run cannot live there: the digests ``start`` took of the
 cast and the frozen test commands, the digests of the human gates, a scope
 stop, and the markers of the runs still live. They live here, under
 ``DEV_ORCHESTRA2_HOME`` (``config_paths.global_config_dir``), and this module
-is the one owner of that state (T2 plan, section 4a):
+is the one owner of that state:
 
 ==========================  ============================================
 ``workflows/<wf>.json``     the cast and test-command digests; ``<wf>.cast.lock``
-                            beside it is held while a cast is written or replaced (T6)
+                            beside it is held while a cast is written or replaced
 ``gates/<wf>.json``         the digests of the gate records in ``state.json``
 ``stop.json``               the recorded scope stop
 ``live/<pid>.json``         live-run markers
 ``batches/<batch>/``        a unit batch's lock, stop flag and outcomes
-``tasks/<hash>.json``       a task's ``merged`` finding (``metrics``, T3)
-``drive/<wf>/``             ``drive``'s lock, heartbeat, status and log (T4)
-``ranges/<sha12>.json``     the inert worktree a range review is running in (T5)
-``projects/<hash>.json``    a Project's decision digests, and the sha of its record (T7)
-``worktrees/<hash>.json``   the Project task a worktree is running (T7)
+``tasks/<hash>.json``       a task's ``merged`` finding (``metrics``)
+``drive/<wf>/``             ``drive``'s lock, heartbeat, status and log
+``ranges/<sha12>.json``     the inert worktree a range review is running in
+``projects/<hash>.json``    a Project's decision digests, and the sha of its record
+``worktrees/<hash>.json``   the Project task a worktree is running
 ``config-log.jsonl``        what ``config set`` changed, and the human's words for it
 ==========================  ============================================
 
@@ -35,14 +35,14 @@ A workflow is run under one home. Native Windows and WSL are two homes, and
 a workflow started under one has no digest under the other, which
 ``cast.load`` names rather than guessing.
 
-The live-run marker is what a human gate checks (section 4c): a gate command
-is refused while any stage that launches a role or runs role-written code is
-live. A marker is live when its pid is alive and ``execution_tree
-.process_started`` still gives the token it was written with; where that
-token cannot be read (macOS), an alive pid counts as live -- failing closed,
-at the cost of an occasional false refusal when a pid is reused. Dead
-markers are removed when a run takes its own (``prune_dead_markers``); a
-reader of the markers removes nothing.
+The live-run marker is what a human gate checks: a gate command is refused
+while any stage that launches a role or runs role-written code is live. A
+marker is live when its pid is alive and ``process_started``
+still gives the token it was written with; where that token cannot be read
+(macOS), an alive pid counts as live -- failing closed, at the cost of an
+occasional false refusal when a pid is reused. Dead markers are removed when a
+run takes its own (``prune_dead_markers``); a reader of the markers removes
+nothing.
 """
 
 from __future__ import annotations
@@ -68,13 +68,13 @@ PARTIAL_APPLY = stop_kinds.PARTIAL_APPLY
 STOP_KINDS: Tuple[str, ...] = stop_kinds.STOP_KINDS
 
 #: Kinds an earlier version recorded, which ``read_stop`` and ``status`` still
-#: read and :func:`record_stop` no longer writes: T2's ``denied``.
+#: read and :func:`record_stop` does not write.
 LEGACY_STOP_KINDS: Tuple[str, ...] = ("denied",)
 
-#: The workflow record's key for the digest of ``execution/instructions.json`` (T4 plan, 1.7).
+#: The workflow record's key for the digest of ``execution/instructions.json``.
 INSTRUCTIONS_KEY = "instructions"
 
-#: The workflow record's key for the digest of a cast being replaced (T6; :func:`begin_cast_change`).
+#: The workflow record's key for the digest of a cast being replaced (:func:`begin_cast_change`).
 CAST_PENDING_KEY = "cast_pending"
 
 #: Why a home inside the repository is refused.
@@ -100,7 +100,7 @@ def common_dir(root: str, may_open: Optional[Callable[[str], bool]] = None) -> s
     up from ``root``: a directory is the common directory, and a linked
     worktree's ``gitdir:`` file names its own git dir, whose ``commondir``
     names the shared one -- and never by running git: a recorded scope stop
-    is read through the store, and that check makes no git call (T2 plan, 4a).
+    is read through the store, and that check makes no git call.
 
     ``may_open`` is for a ``root`` nobody vouches for: it is asked of each
     directory a file names, before anything there is opened, and one it says
@@ -229,7 +229,7 @@ class Store(NamedTuple):
         return os.path.join(self.base, "batches", _safe(batch))
 
     def drive_dir(self, workflow: str) -> str:
-        """Where ``drive`` keeps its lock, heartbeat, status and log for ``workflow`` (T4 plan, 2.6)."""
+        """Where ``drive`` keeps its lock, heartbeat, status and log for ``workflow``."""
         return os.path.join(self.base, "drive", _safe(workflow))
 
     def task_path(self, task: str) -> str:
@@ -399,7 +399,7 @@ def record_instructions(store: Store, workflow: str, digest: str) -> None:
 
 
 def instructions_digest(store: Store, workflow: str) -> Optional[str]:
-    """The digest ``start`` recorded for ``instructions.json``; None for a workflow started before T4."""
+    """The digest ``start`` recorded for ``instructions.json``; None when it recorded none."""
     data = _read(store.workflow_path(workflow))
     found = data.get(INSTRUCTIONS_KEY) if data else None
     return found if isinstance(found, str) and found else None

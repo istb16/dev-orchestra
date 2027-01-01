@@ -1,4 +1,4 @@
-"""How a Project's task ends: ``task accept`` and ``task reject``, and ``task update`` beside them (T7).
+"""How a Project's task ends: ``task accept`` and ``task reject``, and ``task update`` beside them.
 
 ``task accept`` is ``accept`` of the task's own workflow with a second record:
 ``stages_review.accept`` makes every check of the gate and writes the

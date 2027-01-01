@@ -13,9 +13,9 @@ Design rules enforced here:
   or a reviewer would be shown code the diff does not describe
 * a symbol that cannot be extracted exactly -- drift, a symlink, an ambiguous
   path, a syntax error -- is left out and named with its reason, never guessed
-* what does not fit the budget is left out by name: in the prompt, in the
-  consolidated report and in ``review status``. A review shown part of its
-  context must say which part
+* what does not fit the budget is left out by name: in the prompt and in
+  the consolidated report. A review shown part of its context must say which
+  part
 * Python only, through ``ast``. Other languages are not extracted rather than
   cut into line windows: a window that stops half way through a function is
   not "the enclosing symbol", and misleading context is worse than none
@@ -89,9 +89,8 @@ def surrounding_mode(value: Any) -> str:
     """``review.context.surrounding`` as one of ``SURROUNDING_MODES``.
 
     ``off`` reaches here as ``False`` -- YAML reads it that way -- and means
-    none. So does anything unrecognised: ``review snapshot`` and ``review
-    status`` read the configuration without validating it, and a broken
-    value must not switch extraction on.
+    none. So does anything unrecognised: a broken value must not switch
+    extraction on.
     """
     if isinstance(value, str) and value.strip().lower() in SURROUNDING_MODES:
         return value.strip().lower()

@@ -71,7 +71,7 @@ class BuiltPrompt(NamedTuple):
 
     The delivery is decided here and recorded nowhere else. It depends on the
     change's length *and* on the settings and flags that shape the round, and
-    none of those are known when ``review snapshot`` runs -- so writing it
+    none of those are known when the snapshot is taken -- so writing it
     into the snapshot's metadata would create a second source of truth that
     disagrees with this one the moment anything changes between the snapshot
     and the run. What the reviewer was actually handed is what this says.
@@ -123,7 +123,7 @@ def delivery_of(change_chars: int, inline_chars: Optional[int] = None) -> str:
 
     Split out for the refusal below, which has to say what forcing the round
     would get without building a 400,000-character string to ask. Public for
-    ``review run``, which has to know the delivery before any prompt is
+    ``stages_review``, which has to know the delivery before any prompt is
     built: the surrounding context is budgeted against it.
     """
     return "inline" if change_chars <= _inline_limit(inline_chars) else "file"
@@ -629,8 +629,7 @@ def run_reviews(
 
     A reviewer dict with a ``seat_role`` (a 2.0 cast seat) is launched as that
     ``roles.ROLES`` row (``provider.run(role=)``); without one it is launched
-    roleless, as 1.x launched every reviewer. A reading role builds the same
-    command either way (N20).
+    roleless. A reading role builds the same command either way.
     """
     if not reviewers:
         return []
@@ -836,9 +835,10 @@ def _attempt(fan: _Fanout, reviewer: Dict[str, Any], suffix: str = "") -> Review
     if not result.ok:
         status, error = _failure(result)
         failed = _finished(reviewer, status, error, result, carried)
-        # The rule of ``fallback.classify``, which every other seat's runs go through (this
-        # module is in the 1.x import base and does not import it): an adapter that cannot be
-        # loaded is ``missing`` (above), one that raises while classifying leaves a ``crash``.
+        # The rule of ``fallback.classify``, which every other seat's runs go
+        # through (not imported here): an adapter that cannot be loaded is
+        # ``missing`` (above), one that raises while classifying leaves a
+        # ``crash``.
         try:
             failed.failure_class = provider.classify_failure(result)
         except Exception:

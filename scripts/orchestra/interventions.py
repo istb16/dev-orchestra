@@ -1,4 +1,4 @@
-"""Which commands count as a manual intervention, found as each command runs (T3 plan, sections 3-5).
+"""Which commands count as a manual intervention, found as each command runs.
 
 Why. The Epic measures manual interventions per accepted task (design 7.3).
 Asking the conductor to report them would count only what it noticed, so
@@ -13,18 +13,18 @@ each kind is detected where it happens:
   moved meanwhile the command is classified again against it; its kinds
   (``off-path-command``, ``manual-rerun``) and the new ``next.json``
   (``next_steps.propose``) are written. Exit 2 writes neither, so a refused
-  command leaves ``next.json`` byte-identical. Once the lock is released, a
+  command leaves ``next.json`` as it was. Once the lock is released, a
   Project's task has its cost and branch refreshed (``project_cost.refresh``).
 * The recorders the other call sites use: ``note_wait_out`` (``jobs wait``
   exit 4), ``record_scope_stop`` (``stage_runner.record_scope_stop``),
-  ``cast_override`` (``force``, ``required-removed``; T6 calls it),
+  ``cast_override`` (``force``, ``required-removed``; ``cast set`` calls it),
   ``intervene`` (``outside-cli``, the self-report), and
   ``record_approval`` (``approvals.jsonl``, the mirror of the human gates).
 
 No lock is held while a handler runs, and no function here that holds the
 lock calls another that takes it.
 
-The interface T3 PR 1, part B wires:
+The interface:
 
 ``invocation(command, given, option_strings) -> Invocation``
     the command and its key arguments, ``detached`` from ``--detach``.
@@ -41,13 +41,12 @@ reason, removed_required, forced)``, ``intervene(ctx, sub_kind, reason)``,
 ``ctx`` is a ``stage_context.Context`` (or anything with a ``workspace``,
 and a ``store`` for the approvals' pins); this module does not import it.
 
-How the commands use it (T3 PR 1, part B): ``commands.dispatch`` names the
-command (``begin``); ``stage_context.cast_and_checked`` -- or a handler that
-never reaches it -- observes it (``observe_pending``); a refusal of the cast
-or the gate lets the observation go (``discard``: no kinds, no
-``next.json``); the detach helpers say what ``jobs.start`` did
-(``note_detached``), so ``dispatch`` concludes a started job with ``exit:
-null`` and writes nothing for one that never started.
+How the commands use it: ``commands.dispatch`` names the command (``begin``);
+``stage_context.cast_and_checked`` -- or a handler that never reaches it --
+observes it (``observe_pending``); a refusal of the cast or the gate lets the
+observation go (``discard``: no kinds, no ``next.json``); the detach helpers
+say what ``jobs.start`` did (``note_detached``), so ``dispatch`` concludes a
+started job with ``exit: null`` and writes nothing for one that never started.
 """
 
 from __future__ import annotations
@@ -64,7 +63,7 @@ from .console import err
 
 SCHEMA = 1
 
-# The command classes of section 3.
+# The command classes.
 GENESIS = "genesis"
 READ_ONLY = "read-only"
 WAIT = "wait"
@@ -73,11 +72,11 @@ GATE = "gate"
 SELF_REPORT = "self-report"
 OUTSIDE = "outside"
 OVERRIDE = "override"
-#: ``drive`` (T4): never observed or concluded, so it writes no record and no
+#: ``drive``: never observed or concluded, so it writes no record and no
 #: ``next.json``; each step it runs is the ``--detach`` foreground the host's own would be.
 DRIVER = "driver"
 
-#: Every command, by class (section 3). A command not listed is unclassified.
+#: Every command, by class. A command not listed is unclassified.
 CLASSES: Dict[str, str] = {
     "start": GENESIS,
     "status": READ_ONLY,
@@ -115,13 +114,13 @@ CLASSES: Dict[str, str] = {
     # A setting belongs to no workflow: neither is observed, and ``next.json`` stays as it is.
     "config show": READ_ONLY,
     "config set": OVERRIDE,
-    # T5: a range and a release sweep make workflows of their own.
+    # A range and a release sweep make workflows of their own.
     "review range": GENESIS,
     "release sweep": GENESIS,
     "release check": READ_ONLY,
     "release fix-check": MUTATING,
     "release defer": GATE,
-    # T7: these change a Project and no workflow. ``task accept`` is the gate of a task's own workflow.
+    # These change a Project and no workflow. ``task accept`` is the gate of a task's own workflow.
     "project save": OUTSIDE,
     "project show": READ_ONLY,
     "task confirm": OUTSIDE,
@@ -178,7 +177,7 @@ class InterventionError(ValueError):
 
 
 def command_class(command: str) -> Optional[str]:
-    """The class of ``command`` (section 3), or None for one the table does not list."""
+    """The class of ``command``, or None for one the table does not list."""
     return CLASSES.get(command)
 
 
@@ -440,7 +439,7 @@ def discard(ctx: Any) -> None:
     """Forget this process's observation of ``ctx``'s workflow, writing no kind and no ``next.json``.
 
     For a detached command whose ``jobs.start`` refused or failed to spawn:
-    the foreground writes nothing (F12). Tracked writes the hook could not
+    the foreground writes nothing. Tracked writes the hook could not
     journal are still committed, as ``late`` nodes.
     """
     workspace = _workspace(ctx)
@@ -459,7 +458,7 @@ def detached_job(ctx: Any) -> Optional[str]:
 def next_record(
     workspace: ws.Workspace, issued_by: Mapping[str, Any], allowed: Sequence[Mapping[str, Any]]
 ) -> Any:
-    """A ``build(seq, prev_hash)`` for ``next.json`` (section 5's shape)."""
+    """A ``build(seq, prev_hash)`` for ``next.json``."""
 
     def build(seq: int, prev_hash: str) -> Dict[str, Any]:
         return {
@@ -496,7 +495,7 @@ def conclude(
     ``no_view`` when it could not be built: ``allowed`` is ``[]`` too, as a
     proposal from no view could name a step the workflow is not at.
 
-    * Exit 2 writes no kinds and no ``next.json`` (byte-identical). After
+    * Exit 2 writes no kinds and no ``next.json``. After
       :func:`note_step_moved` it writes ``next.json``, and still no kinds;
       so does an override (``cast set``), which writes none without it, and
       the exit 5 of an ``implement`` the gate refused because the design
@@ -658,8 +657,8 @@ def cast_override(
 
     ``before`` and ``after`` are the stage's seats (perspective names, or
     seats with a ``perspective``). A required perspective removed is one
-    ``required-removed`` per removed perspective; ``forced`` (the
-    ``--force-required`` flag T6 adds) is one ``force``. An override with a
+    ``required-removed`` per removed perspective; ``forced`` (``cast set
+    --force-required``) is one ``force``. An override with a
     reason that removes nothing required records nothing.
     """
     workspace = _workspace(ctx)
@@ -751,7 +750,7 @@ def approval_record(
     fallback_reason: Optional[str] = None,
     recheck: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """The ``approvals.jsonl`` line for ``gate`` (section 5), before its link.
+    """The ``approvals.jsonl`` line for ``gate``, before its link.
 
     ``deferral`` is ``release_defer``'s alone; its fields are keys of the line.
 

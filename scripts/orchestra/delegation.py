@@ -1,5 +1,5 @@
 """What decides whether a design may be approved without the human: the never-delegable paths, and the
-bar (T8 plan, 1 and 2).
+bar.
 
 :func:`match` is the one check: the plan's files before an approval is
 delegated, and the diff after a delegated one (``stages_build``), are both

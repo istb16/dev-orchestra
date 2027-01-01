@@ -1,17 +1,8 @@
 """The user's acceptance of a workflow's result, recorded by git tree.
 
-Ported from 1.6.0 with ``acceptance`` (T2 PR 2): the module's own classes --
-the tree it takes, the note, how the accepted tree compares with the
-reviewed and the tested ones, and that a malformed or forged value is never
-an acceptance. Then 1.x's ``workflow accept`` classes, retargeted to 2.0's
-``accept`` (``CommandCase``); ``workflow check-accepted``, which 2.0 has
-not, stays out.
-
-Two of the classes changed with the module: the entry carries the 6.0
-fields of a human gate (``TestHistory``, ``TestTheGateFields``), and
-``approval.record`` takes the human's note (``TestSurvival``). A snapshot is
-taken through ``review_snapshot`` itself rather than 1.x's ``review
-snapshot`` command, with the same defaults.
+The module first: the tree it takes, the note, how the accepted tree compares
+with the reviewed and the tested ones, and that a malformed or forged value is
+never an acceptance. Then the ``accept`` command (``CommandCase``).
 """
 
 from __future__ import annotations
@@ -72,7 +63,7 @@ class AcceptanceCase(IsolatedCase):
         )
 
     def snapshot(self, *extra):
-        """A review snapshot as 1.x's ``review snapshot [--full]`` took it by default."""
+        """A review snapshot, incremental unless ``--full`` is given here."""
         review_snapshot.create_snapshot(self.workspace, incremental="--full" not in extra)
         return self.workspace.read_snapshot_meta()
 
@@ -312,7 +303,7 @@ class TestHistory(AcceptanceCase):
 
 
 class TestTheGateFields(AcceptanceCase):
-    """The 6.0 fields a human gate's record carries (T2 plan, 4c), as ``approval.record`` writes them."""
+    """The 6.0 fields a human gate's record carries, as ``approval.record`` writes them."""
 
     def test_the_record_is_attributed_to_the_human_with_its_session_and_basis(self):
         entry, _ = self.accept("Accepted after the second review.", session="session-1")
@@ -603,12 +594,7 @@ class TestDirtySubmodule(AcceptanceCase):
 
 
 class CommandCase(ReviewCase):
-    """1.x's command classes, retargeted to 2.0's ``accept``: a clean code round on the tested tree first.
-
-    2.0's ``accept`` is a human gate over a reviewed and tested tree, so each
-    case starts where it may run; what 1.x printed for any tree, and 2.0
-    refuses, stays out.
-    """
+    """``accept``, a human gate over a reviewed and tested tree: a clean code round on it first."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -653,7 +639,7 @@ class TestAcceptCommand(CommandCase):
             entry["tested"], acceptance.TESTED_SUBJECT, acceptance.TESTED_UNKNOWN
         )
         self.assertEqual(lines[1:3], ["Reviewed: %s" % reviewed, "Tested: %s" % tested])
-        # Then what the cast is estimated at (T6): no cut under the budget these tests run with.
+        # Then what the cast is estimated at: no cut under the budget these tests run with.
         self.assertEqual(len(lines), 4)
         self.assertRegex(lines[3], r"^estimate: \$\d+\.\d\d of the \$700\.00 limit ")
 
@@ -694,7 +680,7 @@ class TestForgedEvent(CommandCase):
 
 class TestAcceptCliEdges(CommandCase):
     def test_a_credential_note_is_redacted_in_the_output_and_the_state(self):
-        """2.0 (T3) refuses such a note instead, so nothing of it is stored."""
+        """2.0 refuses such a note instead, so nothing of it is stored."""
         secret = "sk-" + "a1b2c3d4e5f6a7b8c9d0e1f2"
         code, _out, _err = run_cli("accept", "--note", "yes " + secret)
         self.assertEqual(code, 2)

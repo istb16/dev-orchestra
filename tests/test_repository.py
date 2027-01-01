@@ -1,8 +1,4 @@
-"""The repository itself: the READMEs, CONTRIBUTING, and what a checkout holds.
-
-Moved from test_skill.py, test_docs.py and test_plugin.py, which left with 1.x
-(#461); the checks here read files that are still on main.
-"""
+"""The repository itself: the READMEs, CONTRIBUTING, and what a checkout holds."""
 
 from __future__ import annotations
 
@@ -209,7 +205,7 @@ class TestReadmeLinks(unittest.TestCase):
 
 
 class TestEnvNames(unittest.TestCase):
-    """``config_paths.ENV_NAMES`` is the one list of 2.0's own variables (F8)."""
+    """``config_paths.ENV_NAMES`` is the one list of 2.0's own variables."""
 
     def test_the_package_names_exactly_the_listed_variables(self):
         from orchestra import config_paths

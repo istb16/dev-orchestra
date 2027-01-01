@@ -45,13 +45,12 @@ installed activity sink, ``|``-separated; ``<marker>=>line`` reports a line
 only from a run whose prompt contains the marker.
 
 A writing role's built-in reply ends with ``## Conflicts`` / ``None.``, as a
-writing report must (T4); ``$DEV_ORCHESTRA2_MOCK_NO_CONFLICTS`` leaves it out,
+writing report must; ``$DEV_ORCHESTRA2_MOCK_NO_CONFLICTS`` leaves it out,
 and ``<role>.reminder.txt`` is the reply to the one reminder run, which applies
 no ``<role>.edits.json`` (a reminder only prints the report again).
 ``$DEV_ORCHESTRA2_MOCK_HOLD`` names a file a run waits for before it answers.
 
-Failures by class, for the fallback tests (T4 plan, "Expected
-``fallbacks.jsonl`` sequences"): ``$DEV_ORCHESTRA2_MOCK_FAILURES`` names a
+Failures by class, for the fallback tests: ``$DEV_ORCHESTRA2_MOCK_FAILURES`` names a
 JSON file of ``{provider: [class, ...]}``; each run of that provider (the
 mock's ``name``, so a subclass registered as a user adapter has its own
 script) takes the first class off its list, under the file's lock, and fails
@@ -642,7 +641,7 @@ def _canned_response(mode: str, role: Optional[str] = None, prompt: str = "") ->
         return "NO_FINDINGS\n"
     stub = "[mock %s response]\n" % mode
     if role == "architect":
-        # A plan opens with a heading; a reply with none is ``unparsed`` (T4).
+        # A plan opens with a heading; a reply with none is ``unparsed``.
         return "# " + stub
     if _writing(role) and not os.environ.get("DEV_ORCHESTRA2_MOCK_NO_CONFLICTS"):
         return stub.rstrip("\n") + DEFAULT_CONFLICTS

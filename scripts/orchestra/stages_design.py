@@ -1,30 +1,25 @@
 """The design half of the 2.0 pipeline: ``start``, the questions, the plan and its review.
 
-1.x left the order of these stages to the orchestrator's reading of the skill:
-it wrote the architect's prompt itself, chose ``--output .ai/plan.md``, ran
-``review run --design`` when it judged a round was due, and approved when it
-thought the user had said yes. Each step was a command anyone could run at any
-time with any arguments. 2.0 makes each stage one command whose seat comes
-from ``cast.json`` (``cast.load``), whose order is ``stage_gate.check``'s,
-and whose prompt the CLI builds from what the workflow recorded:
+Each stage is one command whose seat comes from ``cast.json``
+(``cast.load``), whose order is ``stage_gate.check``'s, and whose prompt the
+CLI builds from what the workflow recorded:
 
 - ``start`` resolves the cast once, freezes the global ``tests.commands``
-  and the writing roles' instructions (``instructions.write_frozen``, T4),
+  and the writing roles' instructions (``instructions.write_frozen``),
   records their digests in the 2.0 home, keeps the request, and links the
-  workflow to its task (``task.json``, T3);
+  workflow to its task (``task.json``);
 - ``questions ask`` runs the questioner seat on the request and records the
   blocks it prints (``questions record`` and ``questions answer`` are the
-  conductor's and the human's side, ported from 1.x ``cli_questions``);
+  conductor's and the human's side);
 - ``design`` runs the architect seat on the request, the decisions, the
   recent history and -- for a revision -- the reviewed plan with its triaged
   findings, and saves what the architect prints as ``plan.md``. The
   architect is never asked to write a file: its preamble says it may not;
 - ``design review`` fans the plan out over the cast's design-review seats,
-  as 1.x ``review run --design`` did, without the panel planning (no
-  ``when``, no trimming: exactly the cast's seats);
+  exactly those: no ``when``, no trimming;
 - ``triage --design`` records the conductor's decision on each finding;
 - ``design approve`` records the human's yes with their words verbatim,
-  attributed and checked against live runs (T2 plan, 4c);
+  attributed and checked against live runs;
 - ``design delegate`` approves in the human's place, at ``gates.level: C``
   only: the rules of the bar decide (``delegation``), and one run of the
   approver (``approver``) can still leave it to the human. These two are the
@@ -167,7 +162,7 @@ unrelated code alone. Where the request is vague, or the code contradicts it, sa
 plan instead of papering over it.
 """
 
-#: The output rules an ``unparsed`` retry repeats after ``fallback.FORMAT_REMINDER`` (T4).
+#: The output rules an ``unparsed`` retry repeats after ``fallback.FORMAT_REMINDER``.
 QUESTIONER_RULE = QUESTIONER_TEMPLATE.split("## Your answer\n\n", 1)[1]
 ARCHITECT_RULE = ARCHITECT_TEMPLATE.split("## The plan\n\n", 1)[1]
 
@@ -260,10 +255,10 @@ def start(
     ``project`` is the Project's task ``project_start.prepare`` found; its
     claim is released when this fails, or raises.
 
-    ``task.json`` links the workflow to its task (T3 plan, section 6): the
-    ``--task`` given, or the workflow's own ``workflow:<id>``, with the
-    commit HEAD names as ``base_sha`` -- where ``report metrics`` starts
-    looking for the commit that carried the accepted change.
+    ``task.json`` links the workflow to its task: the ``--task`` given, or the
+    workflow's own ``workflow:<id>``, with the commit HEAD names as
+    ``base_sha`` -- where ``report metrics`` starts looking for the commit that
+    carried the accepted change.
     """
     code: Optional[int] = None
     try:
@@ -296,8 +291,8 @@ def _start(
     refusal = stage_gate.start_refusal(workspace, loaded, store, text)
     if refusal:
         return _refuse(refusal)
-    # Preflight (T4 plan, 2.5): a provider whose credential is refused is
-    # unavailable before any seat is chosen, so diversity is the final seats'.
+    # Preflight: a provider whose credential is refused is unavailable before
+    # any seat is chosen, so diversity is the final seats'.
     probe = cast_mod.preflight_probe(loaded) if cast_mod.preflight_enabled(loaded) else cast_mod.Probe()
     for line in probe.warnings:
         err("warning: %s" % line)
@@ -311,8 +306,8 @@ def _start(
         if project is not None:
             project_start.claim(project)
         digests = cast_mod.write(workspace, cast, commands, store)
-        # The writing roles' instructions, read once now (T4 plan, 1.7); the
-        # tree is kept for audit only.
+        # The writing roles' instructions, read once now; the tree is kept for
+        # audit only.
         start_tree = ws.write_tree_or_error(workspace.root, worktrees.excludes(workspace, [])).tree
         frozen_sha, notes = instructions.write_frozen(workspace, loaded, start_tree)
         home_state.record_instructions(store, workspace.workflow, frozen_sha)
@@ -392,7 +387,7 @@ def _start(
 
 
 def _deadlines(ctx: Context, mode: str) -> "tuple[int, int]":
-    """The total and the no-output deadline of a planning run (the architect's, as 1.x read them)."""
+    """The total and the no-output deadline of a planning run (the architect's)."""
     return (
         config_mod.run_timeout(ctx.loaded, "architect").seconds,
         config_mod.idle_timeout(ctx.loaded, mode).seconds,
@@ -889,16 +884,14 @@ def _consolidate(
     round_id: Optional[str],
     reviewed: bool,
 ) -> Tuple[Dict[str, Any], List[str]]:
-    """The round's report, from the seats' reports, saved under its lock (1.x ``_consolidate_round``).
+    """The round's report, from the seats' reports, saved under its lock.
 
-    Every seat of the cast runs every round (no ``--only``, no panel
-    planning), so the round's own runs are the whole reviewer table: 1.x's
-    merge with the previous table has nothing to keep. A round no seat
-    reviewed publishes its id as ``unreviewed_round``, never as a completed
-    one: approving over it would look clean. The lineage recorded is "",
-    the one ``stage_gate.design_round`` counts the iteration with: the
-    report lives in the workflow's own directory, so a branch switch does not
-    start the count again.
+    Every seat of the cast runs every round, so the round's own runs are the
+    whole reviewer table. A round no seat reviewed publishes its id as
+    ``unreviewed_round``, never as a completed one: approving over it would
+    look clean. The lineage recorded is "", the one ``stage_gate.design_round``
+    counts the iteration with: the report lives in the workflow's own
+    directory, so a branch switch does not start the count again.
     """
     ids = [str(r.get("id")) for r in reviewers]
     findings, stale = review.read_reports(scope, ids, review.current_snapshot_stamp(scope))
@@ -1381,7 +1374,7 @@ def design_approve(ctx: Context, note: Any, env: Optional[Mapping[str, str]] = N
     of_plan = approval_mod.findings_of_current_plan(workspace, plan_text)
     reviewed_this = of_plan is True
     of_current_plan = of_plan if open_findings else None
-    # Resolved once, now, against the files as they are: the run it checks never widens it (T4, 1.6).
+    # Resolved once, now, against the files as they are: the run it checks never widens it.
     approved, marks = plan_checks(ctx, plan_text)
     try:
         entry = approval_mod.record(
@@ -1482,7 +1475,7 @@ def approval_notes(
     of_current_plan: Optional[bool],
     skipped: str = "",
 ) -> List[str]:
-    """What ``design approve`` prints on stderr after recording, in this order (1.x ``_approval_notes``).
+    """What ``design approve`` prints on stderr after recording, in this order.
 
     ``skipped`` is the line of a design review the settings skipped, "" when there was none to skip."""
     notes: List[str] = []
@@ -1692,7 +1685,7 @@ def _approver_of(seat: Mapping[str, Any], run: stage_runner.JudgeRun) -> Dict[st
 
 
 def design_delegate(ctx: Context, detach: bool = False) -> int:
-    """``design delegate``: approve the plan in the human's place, or say why the human must (T8 plan, 3).
+    """``design delegate``: approve the plan in the human's place, or say why the human must.
 
     Exit 0 when it is approved. Exit 5 whenever the human is to approve: a
     condition of the bar failed, the approver failed, was cut short or left
@@ -1862,7 +1855,7 @@ DETACHABLE: Dict[str, "tuple[str, Callable[[Context, bool], int]]"] = {
 def stage_run_record(
     ctx: Context, stage: str, args: Dict[str, Any], cast: Optional[Mapping[str, Any]] = None
 ) -> Dict[str, Any]:
-    """The ``stage_run`` a detached stage's job carries (T2 plan, 4b).
+    """The ``stage_run`` a detached stage's job carries.
 
     ``cast`` is the one the command loaded; read now when it is not given.
     One that no longer loads is recorded as None, which the worker refuses.
@@ -1987,7 +1980,7 @@ def detach_stage(ctx: Context, stage: str, args: Dict[str, Any]) -> int:
     ]
     prompt = json.dumps({"stage": stage, "args": dict(args)}, sort_keys=True)
     # The job id is made first, so the foreground's ``next.json`` can name it
-    # once the job has started -- and only then (T3 plan, section 1).
+    # once the job has started -- and only then.
     interventions.note_detached(ctx, "")
     try:
         job_stage = pipeline.by_command(stage).job

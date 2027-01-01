@@ -1,9 +1,6 @@
 """The host 2.0 runs under, and the reply-language hooks it is given: Claude Code only.
 
-1.x's ``hosts`` also described what Antigravity loads from a plugin root, for
-the installers and ``doctor``; 2.0 has neither yet (T10 and T3), so only the
-Claude Code half is rewritten here. Three things the commands need from the
-host:
+Three things the commands need from the host:
 
 - whether a command runs inside a Claude Code session (:func:`in_claude_code`),
   which decides whether the hook relay is repointed at this checkout;

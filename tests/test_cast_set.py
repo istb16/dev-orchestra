@@ -1,4 +1,4 @@
-"""``cast set``: what it refuses, what it records first, and that later points keep the host's choice (T6)."""
+"""``cast set``: what it refuses, what it records first, and that later points keep the host's choice."""
 
 from __future__ import annotations
 

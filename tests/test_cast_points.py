@@ -1,4 +1,4 @@
-"""``cast_points``: when a task's cast changes after ``start``, run through the 2.0 commands (T6).
+"""``cast_points``: when a task's cast changes after ``start``, run through the 2.0 commands.
 
 Every seat is on the mock, so its price is the claude opus one of the built-in
 table: a default cast is $13.85, $0.20 of it the casting judge's two runs. The
@@ -825,7 +825,7 @@ class BuildPointsCase(PointsCase, ReviewCase):
 
 class TestAnOldCast(BuildPointsCase):
     def test_an_old_cast_is_never_touched(self):
-        """Started before T6: over its ceiling and with a high-risk diff, it finishes as it was."""
+        """With no bench: over its ceiling and with a high-risk diff, it finishes as it was."""
         path = cast_mod.cast_path(self.workspace())
         data = ws.read_json(path, {})
         del data["bench"]

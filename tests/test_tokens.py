@@ -259,8 +259,7 @@ class TestLedgerAccount(IsolatedCase):
         """`load` hands back a blank ledger once one has been idle past
         `session_idle_reset_seconds`, which is right for a budget and wrong for
         the account: the account refuses nothing, so resetting it only hides
-        what was spent. Reported from real use as "tokens show says no runs
-        while state.json holds 446,430"."""
+        what was spent."""
         self.book.record_usage("review", self.measured(input_tokens=446430))
         state = self.cli_workspace().read_state()
         idle = float(state["ledger"]["last_activity_monotonic"])

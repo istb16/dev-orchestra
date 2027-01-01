@@ -1,4 +1,4 @@
-"""``casting``: the rules that add seats, the price of a cast, and the cuts that fit it to the ceiling (T6).
+"""``casting``: the rules that add seats, the price of a cast, and the cuts that fit it to the ceiling.
 
 Pure: each case takes the cast the default configuration resolves to, with
 claude and codex installed as the probe says, and no run logs -- so every

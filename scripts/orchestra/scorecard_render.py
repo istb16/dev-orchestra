@@ -1,14 +1,7 @@
 """The reviewer scorecard in words: the lines ``report metrics`` prints under its figures.
 
-Why a module of its own. 1.x worded the scorecard in ``optimization_render``,
-which imports ``optimization_report`` -- a module 2.0 does not move (T3 plan,
-section 7). The scorecard's lines are copied here from
-``optimization_render.py`` at ``v1.6.0`` with their bodies byte-identical:
-the column width (``_OPT_LABEL_WIDTH``, ``_OPT_ROW``), ``_usd`` and the
-scorecard block (``_SCORECARD_OUTCOMES`` to ``_scorecard_rows``). Only the
-import differs: the figures come from ``scorecard``, under the name the
-copied bodies use for them. This module reads nothing; it words what it is
-given.
+The figures come from ``scorecard``. This module reads nothing; it words what
+it is given.
 """
 
 from __future__ import annotations
@@ -23,8 +16,8 @@ _OPT_ROW = "  %%-%ds %%s" % _OPT_LABEL_WIDTH
 
 
 def _usd(value: Optional[float]) -> str:
-    # Two places where `tokens show` prints four: a per-accepted figure is read
-    # as a price, and a fraction of a cent on it is noise to the reader.
+    # Two places, not the four of ``workspace.fmt_usd``: a per-accepted figure is
+    # read as a price, and a fraction of a cent on it is noise to the reader.
     return "-" if value is None else "$%.2f" % value
 
 
@@ -207,7 +200,7 @@ def _scorecard_model_rows(figures: Dict[str, Any], indent: str) -> List[str]:
 
 
 def _scorecard_rows(scorecard: Dict[str, Any]) -> List[str]:
-    """``optimization report``'s scorecard: one block per stage, then both together.
+    """The scorecard: one block per stage, then both together.
 
     A stage with no report to read is left out rather than printed as zeroes,
     which would read as a panel that found nothing.

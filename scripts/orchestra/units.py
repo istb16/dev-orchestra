@@ -9,13 +9,13 @@ A plan opts in with a ``## Units`` heading holding a fenced ``yaml`` block::
         depends_on: []
 
 and a ``### Unit: <name>`` section per unit with its steps. A plan without the
-heading is a single run, exactly as before units existed. The serial parts of
-a long plan are written the same way, as units chained by ``depends_on``.
+heading is a single run. The serial parts of a long plan are written the same
+way, as units chained by ``depends_on``.
 
 Units that may run at the same time -- neither depends on the other, however
 indirectly -- must not list overlapping files, so their results can be merged
-back without one undoing the other. ``units check`` holds a plan to that, and
-to the rest of ``validate``, before anything runs.
+back without one undoing the other. ``validate`` holds a plan to that, and to
+the rest of its rules, before anything runs.
 
 The state of each unit is kept in ``execution/units.json``. Every
 read-modify-write of it holds ``locked(workspace)``.
@@ -57,7 +57,7 @@ FAILED = "failed"
 CANCELLED = "cancelled"
 CONFLICTED = "conflicted"
 
-#: ``units merge`` left conflicts for an agent to resolve. The next free code
+#: A merge left conflicts for an agent to resolve. The next free code
 #: after ``questions.EXIT_QUESTIONS_PENDING``.
 EXIT_CONFLICTS = 7
 

@@ -1,4 +1,4 @@
-"""`progress.wait_seconds`, a wait ending early on a job turning stuck (#394), the job's deadline (T4)."""
+"""`progress.wait_seconds`, a wait ending early on a job turning stuck (#394), the job's deadline."""
 
 from __future__ import annotations
 
@@ -145,7 +145,7 @@ class TestUntil(IsolatedCase):
 
 
 class TestJobDeadline(IsolatedCase):
-    """T4 2.7: with no ``--timeout``, ``jobs wait`` waits to the job's own deadline, not ``wait_seconds``."""
+    """With no ``--timeout``, ``jobs wait`` waits to the job's own deadline, not ``wait_seconds``."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -160,7 +160,7 @@ class TestJobDeadline(IsolatedCase):
         return run * runs + jobs_mod.DEADLINE_SLACK_SECONDS
 
     def test_the_deadline_is_the_stage_runs_and_the_slack(self):
-        """A job that records no bound (before T4) takes its stage's, from ``pipeline.run_seconds``."""
+        """A job that records no bound takes its stage's, from ``pipeline.run_seconds``."""
         for stage, role in (
             ("implement", "implementer"),
             ("unit", "implementer"),
@@ -195,7 +195,7 @@ class TestJobDeadline(IsolatedCase):
         )
 
     def test_a_recorded_bound_and_a_run_timeout_are_kept_apart(self):
-        """F10: ``deadline_seconds`` is the whole job's bound; ``timeout_seconds`` the run's, which the
+        """``deadline_seconds`` is the whole job's bound; ``timeout_seconds`` the run's, which the
         wait outlasts by the slack; a recorded bound wins over both."""
         review = config_mod.review_timeout(self.loaded).seconds
         self.assertEqual(jobs_mod.job_deadline(self.loaded, {jobs_mod.DEADLINE_KEY: 42}), 42.0)

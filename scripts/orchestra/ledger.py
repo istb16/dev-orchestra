@@ -48,11 +48,11 @@ _FREE_PIECES: Dict[str, int] = {"architect": MAX_PARALLEL_UNITS}
 
 #: Stages that consume an attempt budget. ``review`` is governed by
 #: ``review.code.max_iterations`` instead, since it already counts rounds.
-#: ``architect_questions`` is ``run architect --questions``: the same seat, kept
-#: on a budget of its own so asking cannot spend the attempts the plan needs.
-#: ``fix_check`` is the check of what a ``fix`` applied (``fix_check``), and
-#: ``cast_judge`` the judge the casting points of ``design`` ask (``cast_judge``).
-#: ``approver`` is the one run ``design delegate`` makes on a plan (``approver``).
+#: ``architect_questions`` is ``questions ask``, kept on a budget of its own so
+#: asking cannot spend the attempts the plan needs. ``fix_check`` is the check
+#: of what a ``fix`` applied (``fix_check``), and ``cast_judge`` the judge the
+#: casting points of ``design`` ask (``cast_judge``). ``approver`` is the one
+#: run ``design delegate`` makes on a plan (``approver``).
 BUDGETED_STAGES = (
     "architect",
     "architect_questions",
@@ -390,9 +390,9 @@ class Ledger:
         as a ledger carried between directories, when it was only the other
         namespace.
 
-        Which is what ``budget reset`` and the idle reset both do. Anything
-        counting *per workflow* has to be keyed on this, or the reset says it
-        happened without having happened.
+        Which is what the idle reset does. Anything counting *per workflow* has
+        to be keyed on this, or the reset says it happened without having
+        happened.
 
         An id rather than the start time: ``utcnow`` has second granularity,
         so resetting within a second of the last reset produced the same
@@ -682,8 +682,7 @@ class Ledger:
         back a blank ledger once one has been idle past
         ``session_idle_reset_seconds``, which is right for a budget -- the next
         request should start with a full one -- and wrong for the account,
-        which refuses nothing. It only hid yesterday's numbers: reported from
-        real use as "tokens show says no runs while state.json holds 446,430".
+        which refuses nothing: it would only hide yesterday's numbers.
         """
         return token_report_of(self._read())
 
@@ -745,7 +744,7 @@ class Ledger:
         * No entry means either a reset threw it away while the run was still
           going, or this is the second ``end()`` for the same token. Either way
           there is no claim on these budgets, so the run is recorded and not
-          billed. That is what stops a worker outliving a ``budget reset`` from
+          billed. That is what stops a worker outliving a reset from
           spending a budget minted after it started, and what stops a double
           ``end()`` billing twice.
         * A stamp from another epoch means the entry survived a writer that did

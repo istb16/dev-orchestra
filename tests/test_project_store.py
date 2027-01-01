@@ -1,4 +1,4 @@
-"""``project_store``: where a Project is, its decisions and advisory records, and the states (T7)."""
+"""``project_store``: where a Project is, its decisions and advisory records, and the states."""
 
 from __future__ import annotations
 

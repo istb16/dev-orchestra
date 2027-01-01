@@ -1,4 +1,4 @@
-"""What the CLI proposes after each command, and whether a command follows a proposal (T3 plan, section 3).
+"""What the CLI proposes after each command, and whether a command follows a proposal.
 
 Why its own module. ``next.json`` says which commands the pipeline expects
 next (``allowed[]``), and ``interventions.conclude`` counts a mutating
@@ -13,9 +13,9 @@ reads as empty):
 
 * ``questions.open``: the ids of the open questions;
 * ``design_review.final_pass``, ``.unsettled``, ``.accepted`` (the accepted
-  design findings still open; added to the view by T3 PR 1, part B), and
-  ``.skip`` (``state``, ``reason``): ``stage_gate.design_review_skip``. While no
-  review is owed the ``design approve`` entry carries the reason (``skipped``);
+  design findings still open), and ``.skip`` (``state``, ``reason``):
+  ``stage_gate.design_review_skip``. While no review is owed the ``design
+  approve`` entry carries the reason (``skipped``);
 * ``code_review.final_pass``, ``.unsettled``, ``.accepted``;
 * ``delegation.offer``: whether ``design delegate`` may still approve the plan
   (``stage_gate.delegation_open``), and ``.failed``: after its exit 5, the
@@ -55,7 +55,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence
 
-#: The exits the table reads (T2's command table).
+#: The exits the table reads.
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 2
@@ -110,7 +110,7 @@ def _ids(section: Mapping[str, Any], key: str) -> List[str]:
 
 
 def propose(view: Mapping[str, Any], issued_by: Mapping[str, Any]) -> List[Dict[str, Any]]:
-    """``allowed[]`` after ``issued_by`` ran, per the table of section 3.
+    """``allowed[]`` after ``issued_by`` ran.
 
     A crash or a detached foreground (``exit`` null) proposes nothing; so do
     exit 1 and a budget's exit 3. A refusal (exit 2) proposes the refused

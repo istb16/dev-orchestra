@@ -1,7 +1,6 @@
-"""The fix check (T5 PR 1, 1.6): what it is given, what each outcome records and stops, and what follows.
+"""The fix check: what it is given, what each outcome records and stops, and what follows.
 
-Done criterion 7 is ``Budget.test_exhausted_stops_unreviewed_fix``. Every run
-is a ``fix`` or a ``test`` as a user types it, with the seats on ``mock``.
+Every run is a ``fix`` or a ``test`` as a user types it, with the seats on ``mock``.
 """
 
 from __future__ import annotations
@@ -90,7 +89,7 @@ class CheckCase(HandoffCase):
 
 class Budget(CheckCase):
     def test_exhausted_stops_unreviewed_fix(self):
-        """Criterion 7: the fourth fix has no check left; it is applied, and the human is asked."""
+        """The fourth fix has no check left; it is applied, and the human is asked."""
         for number in (1, 2, 3):
             self.another_round(number)
             self.retries(10 + number)
@@ -216,7 +215,7 @@ class View(CheckCase):
 
 
 class OldBlock(CheckCase):
-    """The fix checker seated by the 1.x ``orchestrator`` block of the global file."""
+    """The fix checker seated by the older ``orchestrator`` block of the global file."""
 
     OPTIONS: ClassVar[Dict[str, Any]] = {"args": ["--add-dir", "../docs"]}
 

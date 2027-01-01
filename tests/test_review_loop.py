@@ -1,12 +1,9 @@
 """The code review loop's next step, with and without ``review.whole_change_recheck``.
 
-Off, the decision must be today's rule exactly: another round while blocking
-findings remain and the budget lasts. On, a clean fix-only round is followed
-by one whole-change round -- the spare one past the cap if need be -- and a
-clean whole-change round finishes the review.
-
-Ported from 1.6.0 with ``review_loop`` (T2 PR 1). ``TestScopeRecorded`` stays
-where it moved, in ``test_review.py``.
+Off, the decision is another round while blocking findings remain and the
+budget lasts. On, a clean fix-only round is followed by one whole-change round
+-- the spare one past the cap if need be -- and a clean whole-change round
+finishes the review.
 """
 
 from __future__ import annotations
@@ -43,7 +40,7 @@ class TestAboveLowSeverities(unittest.TestCase):
 
 
 class TestOffParity(unittest.TestCase):
-    """Off gives what ``review status`` computed before the option existed."""
+    """Off: another round while blocking findings remain and the budget lasts."""
 
     def test_the_grid(self):
         reports: List[Dict[str, Any]] = [
@@ -126,7 +123,7 @@ class TestAboveLowLoops(unittest.TestCase):
                 self.assertEqual([f["severity"] for f in decision.wanted], ["medium"])
 
     def test_nothing_accepted_is_whole_again_whatever_the_scope(self):
-        """``next_review`` names what ``review snapshot`` will take, and it
+        """``next_review`` names what the next snapshot will take, and it
         narrows to the fix only when the report has accepted findings."""
         for scope in ("fix", "whole"):
             with self.subTest(scope=scope):

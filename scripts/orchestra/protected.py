@@ -1,4 +1,4 @@
-"""The protected paths: the one list the guard's baseline and every change-set check read (T4 plan, 1.1).
+"""The protected paths: the one list the guard's baseline and every change-set check read.
 
 A path is protected when a role writing it could change what the CLI, the
 host or git does on the user's behalf, or what the next role is told:
@@ -22,8 +22,7 @@ macOS) ``.CLAUDE/x`` written in a worktree lands in the main tree's
 before any test: ``conftest.py`` and ``Makefile`` anywhere, the build and test
 runner configs, ``**/fixtures/**`` and the repository files ``tests.commands``
 names. They are **not** protected -- they are ordinary code a role is asked to
-change (T2's decision) -- and the list is read only for ``drive``'s
-``test-infra`` stop.
+change -- and the list is read only for ``drive``'s ``test-infra`` stop.
 
 :data:`SECRET_GLOBS` is apart from both: a path that looks like it holds a
 secret may be changed, but its content is never put in a prompt

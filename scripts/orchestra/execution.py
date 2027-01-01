@@ -17,7 +17,7 @@ diff is far larger than a pipe buffer.
 It also tracks *when output last arrived*, which is what makes an idle deadline
 possible: a wedged agent stops producing anything, while a slow one keeps
 ticking. Whether that signal exists at all depends on the CLI and the output
-format it was asked for -- see ``references/providers.md``.
+format it was asked for.
 """
 
 from __future__ import annotations
@@ -45,8 +45,7 @@ _ON_LINE_GRACE_SECONDS = 2.0
 
 #: Set by ``Provider._child_env`` for every process this tool starts, so a
 #: delegated Claude run that loads the user's settings keeps dev-orchestra's
-#: own hooks silent (``reply_language``, ``claude_hooks.refresh``). 2.0's own
-#: name, apart from 1.x's ``DEV_ORCHESTRA_DELEGATED``.
+#: own hooks silent (``reply_language``, ``claude_hooks.refresh``).
 DELEGATED_ENV = "DEV_ORCHESTRA2_DELEGATED"
 
 

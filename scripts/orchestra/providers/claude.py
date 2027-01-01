@@ -44,18 +44,17 @@ prompt: ``--permission-mode plan --disallowed-tools Edit,Write,NotebookEdit
 A CLI whose ``--help`` does not list all three flags, or whose ``--help``
 cannot be read, gets its read-only runs refused rather than run with less.
 
-Writing roles (2.0's implementer and fixer, T1 plan section 6) are held to
-layer 2 of the push guard: ``--permission-mode acceptEdits``, the 1.x write
-tools through ``--tools`` and ``--strict-mcp-config``, ``--restricted`` (no
-user, project or local settings, so no repository hooks), and a settings file
-of the adapter's own through ``--settings``, written per launch in a
-temporary directory and removed afterwards: Bash sandboxed, no network
-allowance, no unsandboxed fallback. The first four are used by 1.x;
+Writing roles (the implementer and the fixer) are held to layer 2 of the push
+guard: ``--permission-mode acceptEdits``, the write tools through ``--tools``
+and ``--strict-mcp-config``, ``--restricted`` (no user, project or local
+settings, so no repository hooks), and a settings file of the adapter's own
+through ``--settings``, written per launch in a temporary directory and removed
+afterwards: Bash sandboxed, no network allowance, no unsandboxed fallback.
 ``--settings`` is **unconfirmed** -- it is used only when ``claude --help``
 lists it, a writing role is refused otherwise, and the live probe decides
 whether it still takes effect under ``--restricted``. Only ``output_format``,
-``idle_timeout``, ``permission_mode: acceptEdits`` and a ``tools`` list
-within the default write tools may be set; raw arguments are refused.
+``idle_timeout``, ``permission_mode: acceptEdits`` and a ``tools`` list within
+the default write tools may be set; raw arguments are refused.
 """
 
 from __future__ import annotations
@@ -128,9 +127,9 @@ _AUTH_ENV = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOK
 
 #: The permission mode a writing role runs under; nothing else is accepted.
 _WRITING_PERMISSION_MODE = "acceptEdits"
-#: Flags ``claude --help`` must list before a writing role runs. Used by 1.x.
+#: Flags ``claude --help`` must list before a writing role runs.
 _WRITING_FLAGS = ("--permission-mode", "--tools", "--strict-mcp-config", "--restricted")
-#: The same, for the flags no 1.x run used: listed in ``--help`` or refused,
+#: The same, for an unconfirmed flag: listed in ``--help`` or refused,
 #: and proved by the live probe.
 _UNCONFIRMED_WRITING_FLAGS = ("--settings",)
 #: The option keys a writing role may set.
@@ -166,7 +165,7 @@ _AUTH_REJECTIONS = (
     r"\b(api error|error|status(\s+code)?|http(/\d(\.\d)?)?)\W{0,3}401\b",
     r"\b401\W+unauthori[sz]ed\b",
 )
-#: How the CLI says a usage or rate limit stopped the run (T4: the failure
+#: How the CLI says a usage or rate limit stopped the run (the failure
 #: class ``quota``; best known wording, a miss is a ``crash``). Read on stderr
 #: only (``Provider.failure_lines``); a 429 only as a status, as a 401 is above.
 _QUOTA_PATTERNS = (

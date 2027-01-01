@@ -165,8 +165,6 @@ class TestPlural(IsolatedCase):
 
 
 class ParseStampTest(unittest.TestCase):
-    """Moved from test_review_decisions.py, which left with 1.x (#461)."""
-
     def test_parse_stamp(self):
         utc = timezone.utc
         for value, expected in (
@@ -197,8 +195,7 @@ class ParseStampTest(unittest.TestCase):
 
 class TestDurableWrites(IsolatedCase):
     """A record is flushed before its move on POSIX, and its directory after:
-    a new file a stopped VM left unflushed came back empty (the T2 live run
-    under WSL)."""
+    a new file a stopped VM left unflushed came back empty."""
 
     def events(self, windows: bool) -> List[str]:
         """What two writes flush and move, in order."""

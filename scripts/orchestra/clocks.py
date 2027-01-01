@@ -10,8 +10,7 @@ never does.
 The runtime budget should be charged only for time the machine was awake. On
 Windows that needs a second clock, one that stops during sleep, and the sleep a
 run spanned is its duration less the delta on that clock. Elsewhere there is no
-second clock and nothing to subtract. See "What the runtime budget counts" in
-``references/limits.md``.
+second clock and nothing to subtract.
 """
 
 from __future__ import annotations

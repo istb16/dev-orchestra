@@ -1,8 +1,8 @@
-"""``release sweep|check|defer|fix-check`` (T5 PR 2, 2.5 to 2.7).
+"""``release sweep|check|defer|fix-check``.
 
-Done criteria 5 (``RealBugs``) and 6 (``Check``). A sweep here is a real one,
-its ten seats on ``mock`` and ``othermock``; the class tables put the findings
-into a chunk's report themselves, since ``refresh`` reads them from there.
+A sweep here is a real one, its ten seats on ``mock`` and ``othermock``; the
+class tables put the findings into a chunk's report themselves, since
+``refresh`` reads them from there.
 """
 
 from __future__ import annotations
@@ -381,8 +381,6 @@ class Sweep(ReleaseCase):
 
 
 class RealBugs(ReleaseCase):
-    """Criterion 5."""
-
     def counted(
         self, findings: Sequence[Dict[str, Any]], pre_existing: Sequence[Dict[str, Any]] = ()
     ) -> Tuple[Dict[str, int], int]:
@@ -525,7 +523,7 @@ class Triage(ReleaseCase):
 
 
 class Check(ReleaseCase):
-    """Criterion 6, and each precondition of the five steps."""
+    """Each precondition of the five steps."""
 
     def test_a_scope_stop_refuses_it_before_git(self):
         home_state.record_stop(self.store(), "ref", "w", ["HEAD moved"])

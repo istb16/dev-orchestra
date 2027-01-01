@@ -1,4 +1,4 @@
-"""The deadline of a ``fix``, and of a ``test``, holds the fix check it runs (T5 PR 1, 1.6)."""
+"""The deadline of a ``fix``, and of a ``test``, holds the fix check it runs."""
 
 from __future__ import annotations
 

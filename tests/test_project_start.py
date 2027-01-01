@@ -1,4 +1,4 @@
-"""``start --task <project>.<task>``, and which workflow a command in a task's worktree finds (T7).
+"""``start --task <project>.<task>``, and which workflow a command in a task's worktree finds.
 
 :class:`StartCase` also takes a task to its end, for the tests of what comes
 after: :meth:`StartCase.reviewed` leaves one ready for its acceptance.

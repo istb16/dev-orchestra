@@ -14,13 +14,13 @@ through that script, and how they fared: a CLI update is when its output or
 flags can drift, and ``doctor`` notes a version never checked here. It holds
 check names only, never a check's detail.
 
-The other (``<provider>-roles.json``) is the clearance of 2.0's writing roles
-(T1 plan section 6): which roles passed the live push probe, bound to the
-executable that was probed, its version, the OS, and each role's
-``push_guard.LaunchSpec`` hash. :func:`roles_clearance` refuses a writing
-role for anything that differs; only the smoke harness writes it, inside
-:func:`probing`. The spec is taken as anything with a ``sha256()`` (or as
-the hash itself), so this module keeps its imports.
+The other (``<provider>-roles.json``) is the clearance of 2.0's writing roles:
+which roles passed the live push probe, bound to the executable that was
+probed, its version, the OS, and each role's ``push_guard.LaunchSpec`` hash.
+:func:`roles_clearance` refuses a writing role for anything that differs; only
+the smoke harness writes it, inside :func:`probing`. The spec is taken as
+anything with a ``sha256()`` (or as the hash itself), so this module keeps its
+imports.
 """
 
 from __future__ import annotations
@@ -156,7 +156,7 @@ def record_smoke(
     return path
 
 
-# -- clearance of the writing roles (T1 plan section 6) -----------------------
+# -- clearance of the writing roles -----------------------
 
 ROLES_RECORD = "role clearance record"
 ROLES_INSIDE = (

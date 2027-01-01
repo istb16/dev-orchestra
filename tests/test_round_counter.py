@@ -2,11 +2,8 @@
 
 The round counter lives in the consolidated report, which is per project and
 outlives any one change. On its own that made it count *snapshots ever taken
-here*. Reported from real use: a second branch with an unrelated change opened
-at round 3 and was refused -- and `budget reset`, which says in so many words
-that this is now a fresh workflow, did not help, because the one counter that
-stopped the work was not in the ledger it resets. There was no supported way
-to clear it.
+here*: a second branch with an unrelated change would open at round 3 and be
+refused.
 
 The guard still has to work, which is the other half of every test here. A
 review -> fix -> re-review loop on one change must still run out, or this
@@ -68,7 +65,7 @@ class TestTheLineageKey(IsolatedCase):
 
 
 class TestTheWorkflowId(IsolatedCase):
-    """What `budget reset` has to change for the reset to mean anything."""
+    """What a reset has to change for the reset to mean anything."""
 
     def book(self):
         from orchestra import config as config_mod

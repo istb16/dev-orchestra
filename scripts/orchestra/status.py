@@ -10,16 +10,14 @@ acceptance, the live runs, the scope stop and the ``fix-r<N>`` worktrees
 it can be asked at any time, by the conductor or the human, without changing
 what the next stage is let to do.
 
-``jobs`` is 1.x ``cli_state``'s, with one change (T2 plan, 4b): a job a stage
-worker ran carries ``stage_exit``, the exit code its stage gave, and ``jobs
+A job a stage worker ran carries ``stage_exit``, the exit code its stage gave, and ``jobs
 wait`` exits with it. A detached ``design review`` at its cap therefore exits
 3 from ``jobs wait`` as it would in the foreground, a detached ``questions
 ask`` that asked something exits 6, a detached ``implement`` exits 5 when the
 plan is no longer approved and 7 on merge conflicts, and any stage exits 10
 on a scope stop. A job without one (a single run's) exits 0 or 1 by its
 status. A wait that ran out exits 4 (``jobs.EXIT_STILL_RUNNING``) whatever
-else is true; with no ``--timeout`` that is only past the job's own deadline
-(T4).
+else is true; with no ``--timeout`` that is only past the job's own deadline.
 """
 
 from __future__ import annotations
@@ -147,7 +145,7 @@ def report(ctx: Context) -> Dict[str, Any]:
             for stage in cast_mod.stages_of(cast)
         },
         "cast_problem": cast_problem or None,
-        # The estimate against the ceiling, the cuts and the review gaps (T6); None for a cast without them.
+        # The estimate against the ceiling, the cuts and the review gaps; None for a cast without them.
         "casting": casting.cost_section(cast) if cast is not None else None,
         "diversity_notes": cast_mod.diversity_notes(cast, workspace) if cast is not None else [],
         "fallback_allow": cast_mod.fallback_allow(
@@ -175,7 +173,7 @@ def report(ctx: Context) -> Dict[str, Any]:
             "state": design.approval.get("state"),
             "plan_sha256": design.digest or None,
             "overrides_instruction": [marker.to_dict() for marker in _markers(ctx)],
-            # Under ``gates.level: A`` alone, where the yes to the plan covers the cast too (T8).
+            # Under ``gates.level: A`` alone, where the yes to the plan covers the cast too.
             **(
                 {"covers_cast": True, "stale_reason": design.approval.get("stale_reason")}
                 if loaded.gate_level() == approval_mod.CAST_LEVEL
@@ -197,9 +195,9 @@ def report(ctx: Context) -> Dict[str, Any]:
             ],
             "accepted": [str(f.get("id")) for f in stage_gate.accepted_findings(code)],
         },
-        # What the last fix changed outside its allowed set and was not applied (T4, 1.5).
+        # What the last fix changed outside its allowed set and was not applied.
         "fix": {"scope_exceeded": handoffs.scope_exceeded(state)},
-        # The last fix check, the stop it set for this workflow, and the last round's callers scope (T5).
+        # The last fix check, the stop it set for this workflow, and the last round's callers scope.
         "fix_check": fix_check.view(workspace),
         "fix_stop": state.get("fix_stop"),
         "scope": scope_section(workspace, state),
@@ -256,7 +254,7 @@ def _markers(ctx: Context) -> List[instructions.Marker]:
 
 
 def coverage_of(data: Any) -> Optional[Dict[str, Any]]:
-    """The ``coverage`` of a consolidated report, as 1.x's ``review status`` reported it.
+    """The ``coverage`` of a consolidated report.
 
     No report at all is the only real "none": nothing has been reviewed. A
     report with no ``coverage`` block is a round from before coverage was
@@ -764,14 +762,14 @@ def jobs_show(ctx: Context, job_id: str, since: int = 0, latest: int = 10, outpu
     return EXIT_OK
 
 
-#: How often the early return of ``jobs wait`` reads a job's activity (1.x ``STUCK_CHECK_SECONDS``).
+#: How often the early return of ``jobs wait`` reads a job's activity.
 STUCK_CHECK_SECONDS = jobs_mod.UNTIL_POLL_SECONDS
 
 
 def _turns_stuck(
     workspace: ws.Workspace, job_ids: Sequence[str], quiet_notice_seconds: int
 ) -> Optional[Callable[[Dict[str, Any]], bool]]:
-    """The ``until`` of ``jobs wait``: true once a job becomes ``may_be_stuck`` (1.x, as it was)."""
+    """The ``until`` of ``jobs wait``: true once a job becomes ``may_be_stuck``."""
     if quiet_notice_seconds <= 0:
         return None
     seen: Dict[str, Tuple[float, bool]] = {}
@@ -803,7 +801,7 @@ def _turns_stuck(
 def cursors_of(
     job_ids: Sequence[str], since: Sequence[Tuple[Optional[str], int]]
 ) -> Optional[Dict[str, int]]:
-    """Each job's ``--since``; None, said, when they cannot be told apart (1.x ``_cursors``)."""
+    """Each job's ``--since``; None, said, when they cannot be told apart."""
     cursors: Dict[str, int] = {}
     for job_id, count in since:
         if job_id is None:
@@ -831,9 +829,9 @@ def jobs_wait(
 
     Without ``--timeout`` it waits until the jobs end or the latest of their
     own deadlines (``jobs.job_deadline``), saying every
-    ``progress.wait_seconds`` that they still run (T4 plan, 2.7): exit 4,
-    still recorded as a ``wait-loop``, comes only past that deadline. An
-    explicit ``--timeout`` waits that long, as before.
+    ``progress.wait_seconds`` that they still run: exit 4, still recorded as a
+    ``wait-loop``, comes only past that deadline. An explicit ``--timeout``
+    waits that long, as before.
     """
     workspace = ctx.workspace
     for job_id in job_ids:
@@ -942,7 +940,7 @@ def _wait_to_deadline(
 
 
 def _note_wait_out(ctx: Context, job_ids: Sequence[str], timeout: float) -> None:
-    """One ``wait-loop`` record for this exit 4 (T3 plan, section 4); the job is left running."""
+    """One ``wait-loop`` record for this exit 4; the job is left running."""
     try:
         interventions.note_wait_out(ctx, ", ".join(job_ids), timeout)
     except records.RecordsError as exc:
@@ -972,14 +970,14 @@ def cancelled_issued_by(job: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def jobs_cancel(ctx: Context, job_id: str) -> int:
-    """Stop a running job. No unit runs in PR 1, so there is no worktree to clean up.
+    """Stop a running job; a unit's worktree is left as it is.
 
     A job that was running and is now cancelled writes ``next.json`` with
     the cancelled job's ``issued_by`` (exit 1, ``cancelled_by``) and nothing
-    allowed; the cancel itself is counted when it was not proposed (T3 plan,
-    section 1). A job already finished -- cancelled before this call
-    included -- is left as it was, and nothing is recorded; so is an
-    unknown job id (exit 2).
+    allowed; the cancel itself is counted when it was not proposed. A job
+    already finished -- cancelled before this call included -- is left as it
+    was, and nothing is recorded; nor is anything for an unknown job id
+    (exit 2).
     """
     busy = observe_records(ctx)
     if busy is not None:

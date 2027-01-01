@@ -387,12 +387,12 @@ class TestCoverageCarriesAcrossRounds(IsolatedCase):
         self.assertIsNone(coverage["unverified_since"])
 
     def test_the_mark_outlives_a_lineage_change_and_its_number_does_not(self):
-        """`review status` prints `iteration N/M` from `next_iteration` and the
-        mark from here, in one breath. The count restarts on a lineage change,
-        so a round number carried across one names a round that count does not
-        have: `iteration 1/2` beside "change unverified since round 3". The
-        safety property is the mark, not the number, so the mark is stated
-        without a round rather than with one that is not there."""
+        """A reader sees `iteration N/M` from `next_iteration` beside the mark
+        from here. The count restarts on a lineage change, so a round number
+        carried across one names a round that count does not have: `iteration
+        1/2` beside "change unverified since round 3". The safety property is
+        the mark, not the number, so the mark is stated without a round rather
+        than with one that is not there."""
         self.round("file", status="partial", lineage="wf|feature-a|", iteration=3)
         lineage = "wf|feature-a|HEAD~1"
         iteration = review_mod.next_iteration(self.workspace, lineage, "snapshot-two")
@@ -428,15 +428,14 @@ class TestCoverageCarriesAcrossRounds(IsolatedCase):
         self.assertIsNone(coverage["unverified_since"])
 
     def test_an_unkeyed_round_still_continues_the_last_one(self):
-        """`review consolidate` and the older commands pass no lineage, and
-        must not silently start a new review -- the same condition
+        """A report with no lineage must not silently start a new review -- the same condition
         `next_iteration` applies."""
         self.round("file", status="partial", lineage="wf|feature-a|")
         coverage = self.round("inline", iteration=2, incremental=True, chars=400)
         self.assertEqual(coverage["unverified_since"], 1)
 
     def test_a_snapshot_nobody_has_reviewed_clears_nothing(self):
-        """`review snapshot --full` then `review consolidate`. The reviewer
+        """A new whole snapshot, consolidated before a run. The reviewer
         table handed to the consolidation still holds the previous round's
         entries -- that is what keeps the table complete -- and reading them as
         this round's would report a snapshot nobody has opened as reviewed in
@@ -450,7 +449,7 @@ class TestCoverageCarriesAcrossRounds(IsolatedCase):
         self.assertIsNone(data["coverage"]["change_chars"])
 
     def test_one_reviewer_re_run_is_measured_against_this_snapshot(self):
-        """`--only` puts a fresh entry in a table that still holds older ones.
+        """A fresh entry in a table that still holds older ones.
         Both the round's answer and its size come from the entries stamped
         with the snapshot being reported on, wherever in the table they sit."""
         self.round("file", status="partial")
@@ -465,7 +464,7 @@ class TestCoverageCarriesAcrossRounds(IsolatedCase):
         self.assertEqual(data["coverage"]["change"], "complete")
 
     def test_the_pair_comes_off_the_entry_that_handed_the_body_over(self):
-        """The limit is no longer one number per round: `--only` re-runs a
+        """The limit is not one number per round: a second run re-runs a
         reviewer after the setting has changed, and the fresh entry sits ahead
         of the retained one carrying the old limit. Both numbers have to come
         off the entry whose delivery made the round unverified -- 4,001 chars
@@ -509,7 +508,7 @@ class TestCoverageCarriesAcrossRounds(IsolatedCase):
         self.assertEqual(data["coverage"]["round"], "unverified")
 
     def test_consolidating_the_same_round_twice_gives_the_same_answer(self):
-        """`review consolidate` re-runs the derivation over its own output."""
+        """The derivation run again over its own output."""
         first = self.round("file", status="partial")
         again = self.round("file", status="partial")
         self.assertEqual(first, again)
@@ -615,7 +614,7 @@ class TestTheReportNamesWhatIsMissing(IsolatedCase):
         return review_mod.build_consolidation(self.workspace, runs, [], 2)
 
     def test_a_snapshot_nobody_ran_against_names_the_missing_reviewer(self):
-        """`review snapshot --full` then `review consolidate`: sending the
+        """A new whole snapshot nobody reviewed: sending the
         reader to re-snapshot with --full tells them to redo what they just
         did, and the reviewer they lack goes unmentioned."""
         text = review_mod.render_consolidation(self.round_two([run("ok", "inline", 400)]))

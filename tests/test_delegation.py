@@ -1,4 +1,4 @@
-"""The never-delegable paths and the bar (T8 plan, sections 1 and 2): what fails, and what cannot be told."""
+"""The never-delegable paths and the bar: what fails, and what cannot be told."""
 
 from __future__ import annotations
 

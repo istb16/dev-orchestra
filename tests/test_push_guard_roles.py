@@ -1,5 +1,5 @@
 """Roles through ``Provider.run``: the run guards, layer 2 per adapter, and
-the auth probe (T1 plan sections 5, 6 and 8; N7, N8, N8b, N16, N17).
+the auth probe.
 
 No CLI is started: ``execution.execute`` is replaced by a recorder, and
 ``--help``/``--version`` answer from constants. A writing role reaches the
@@ -131,12 +131,12 @@ class RoleCase(IsolatedCase):
         return tree
 
 
-# -- N7: claude, layer 2 -----------------------------------------------------
+# -- claude, layer 2 -----------------------------------------------------
 
 
 class TestClaudeWritingRole(RoleCase):
     def test_help_without_settings_or_restricted_refuses_the_writing_role(self):
-        """N7a: ``--settings`` is unconfirmed, so it must be listed."""
+        """``--settings`` is unconfirmed, so it must be listed."""
         executed = _Execute(self)
         for help_text, missing in (
             (CLAUDE_HELP, "--settings (unconfirmed)"),
@@ -150,7 +150,6 @@ class TestClaudeWritingRole(RoleCase):
         self.assertEqual(executed.calls, [])
 
     def test_options_and_raw_arguments_that_loosen_it_are_refused(self):
-        """N7b."""
         executed = _Execute(self)
         cases: List[Dict[str, Any]] = [
             {"options": {"permission_mode": "bypassPermissions"}},
@@ -174,7 +173,7 @@ class TestClaudeWritingRole(RoleCase):
         self.assertEqual(executed.calls, [])
 
     def test_a_reading_role_with_raw_settings_is_refused(self):
-        """N7c: the read-only gate takes only --add-dir."""
+        """The read-only gate takes only --add-dir."""
         executed = _Execute(self)
         result = claude().run(
             "prompt", base.MODE_REVIEW, self.project, role="code_reviewer", extra_args=["--settings", "x"]
@@ -183,7 +182,6 @@ class TestClaudeWritingRole(RoleCase):
         self.assertEqual(executed.calls, [])
 
     def test_the_command_has_one_settings_file_and_restricted(self):
-        """N7d."""
         executed = _Execute(self, stdout="done")
         result = self.probing_run(
             claude(), "implementer", base.MODE_IMPLEMENT, options={"permission_mode": "acceptEdits"}
@@ -201,7 +199,7 @@ class TestClaudeWritingRole(RoleCase):
         self.assertTrue({"Read", "Edit", "Write", "Bash"} <= set(tools))
 
     def test_the_settings_file_exists_only_during_its_launch(self):
-        """N7e, and the file holds the adapter's sandbox settings."""
+        """And the file holds the adapter's sandbox settings."""
         executed = _Execute(self, stdout="done")
 
         def during(command: List[str]) -> Dict[str, Any]:
@@ -234,7 +232,7 @@ class TestClaudeWritingRole(RoleCase):
         self.assertFalse(os.path.exists(os.path.dirname(seen["path"])))
 
     def test_two_parallel_launches_get_different_files(self):
-        """N7e: one adapter instance, two runs at once."""
+        """One adapter instance, two runs at once."""
         executed = _Execute(self, stdout="done")
         barrier = threading.Barrier(2, timeout=30)
 
@@ -291,7 +289,7 @@ class TestClaudeWritingRole(RoleCase):
                 self.addCleanup(os.environ.__setitem__, name, saved)
 
 
-# -- N8: codex, layer 2 ------------------------------------------------------
+# -- codex, layer 2 ------------------------------------------------------
 
 
 class TestCodexWritingRole(RoleCase):
@@ -378,7 +376,7 @@ class TestCodexWritingRole(RoleCase):
         self.assertNotEqual(empty.sha256(), planted.sha256())
 
 
-# -- N8b: agy and user adapters --------------------------------------------------
+# -- agy and user adapters --------------------------------------------------
 
 
 class _UserAdapter(base.Provider):
@@ -460,7 +458,7 @@ class TestAdaptersWithoutASandbox(RoleCase):
         self.assertTrue(base.Provider._passes_role(_UserAdapter()))
 
     def test_a_writing_role_on_an_adapter_that_cannot_carry_it_is_refused(self):
-        """F4: fail closed. The gate passed the launch as the writing role, so
+        """Fail closed. The gate passed the launch as the writing role, so
         one that would drop it is refused; a reading role still falls back."""
 
         class Sandboxed(_ForwardingLaunch):
@@ -525,7 +523,7 @@ class _OldLaunch(_ForwardingLaunch):
         return base.RunResult(True, 0, "ok", "", self.command_line(mode, _MODEL, cwd), 0.0)
 
 
-# -- N16: the run guards -----------------------------------------------------
+# -- the run guards -----------------------------------------------------
 
 
 class TestThePlatform(IsolatedCase):
@@ -664,7 +662,7 @@ class TestRunGuards(RoleCase):
                 self.assertEqual(command[at : at + 2], passed)
 
 
-# -- N17: the auth probe -----------------------------------------------------
+# -- the auth probe -----------------------------------------------------
 
 
 class TestAuthProbe(RoleCase):
@@ -754,7 +752,7 @@ class TestClassifyAuth(unittest.TestCase):
         self.assertEqual(found.status, base.AUTH_REJECTED)
 
     def test_each_401_wording_on_its_own(self):
-        """F7/F15: every alternative of claude's 401 pattern, one at a time."""
+        """Every alternative of claude's 401 pattern, one at a time."""
         rejected = (
             "status: 401",
             "error 401",
@@ -785,7 +783,7 @@ class TestClassifyAuth(unittest.TestCase):
                 self.assertEqual(codex().classify_auth(self.result(stderr=line)).status, status)
 
     def test_a_key_across_the_clip_is_redacted_before_it_is_cut(self):
-        """F12: a key that straddles character 200 is not left half visible."""
+        """A key that straddles character 200 is not left half visible."""
         # The clip keeps 200 characters: the key's first 8 fall inside it.
         for result in (
             self.result(stderr="Error: " + "x" * 184 + " " + self.KEY),
@@ -797,7 +795,7 @@ class TestClassifyAuth(unittest.TestCase):
                 self.assertIn("[redact", detail)
 
     def test_an_exception_in_the_probe_is_redacted(self):
-        """F7: ``auth_probe``'s exception path redacts its detail."""
+        """``auth_probe``'s exception path redacts its detail."""
         provider = claude()
         setattr(provider, "auth_status", lambda: ("present", "store"))
 

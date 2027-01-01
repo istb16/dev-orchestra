@@ -1,4 +1,4 @@
-"""``design delegate`` and its approver (T8 plan, sections 2, 3, 5 and 10): what it records, what it refuses.
+"""``design delegate`` and its approver: what it records, what it refuses.
 
 Every seat is on the mock: ``approver.txt`` is what the approver answers.
 The rules' own conditions are in ``test_delegation``.

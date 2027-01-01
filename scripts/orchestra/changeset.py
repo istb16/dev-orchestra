@@ -1,4 +1,4 @@
-"""What a guarded run changed, sorted into the kinds a scope stop names (T4 plan, 1.2).
+"""What a guarded run changed, sorted into the kinds a scope stop names.
 
 :func:`classify` reads the run's result tree against its base tree twice --
 ``git diff --raw -z --no-abbrev -M`` for renames, and the ``--no-renames``
@@ -32,7 +32,7 @@ What each run kind stops on:
   and ``mode`` only outside the approved set, where they are
   ``outside-plan``; any other change outside it is ``outside-plan`` too;
 - ``test``: the first five; the tree having changed at all is the test's
-  ``failed`` (T2).
+  ``failed``.
 
 This module records no stop: the caller does (``stage_runner``). The kinds
 are ``stop_kinds``', the leaf that owns the whole stop vocabulary.

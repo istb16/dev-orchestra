@@ -1,8 +1,7 @@
 """The approval of a plan, as the approval module records and judges it.
 
-The 1.x gate on ``run implementer`` and the ``design approve`` command stay on
-1.x; what is kept here is the module they delegate to: the plan's digest, the
-record and its event, and the state the gate is decided on (#461).
+The plan's digest, the record and its event, and the state the gate is decided
+on.
 """
 
 from __future__ import annotations
@@ -77,7 +76,6 @@ class TestTheModule(IsolatedCase):
         self.assertIs(info["reviewed_since_approval"], False)
 
     def test_pending_then_approved_then_stale_when_the_plan_changes(self):
-        """What 1.x's TestTheGate checked through `design approve` and `run implementer`."""
         ws.write_text(self.workspace.plan_path, PLAN)
         info = approval.current(self.workspace, True, level="C")
         self.assertEqual((info["state"], info["pending"]), ("pending", True))
@@ -118,7 +116,7 @@ class TestTheModule(IsolatedCase):
 
 
 class TestTheHumanRecord(IsolatedCase):
-    """The 6.0 fields (T2 1.6): attribution, the note verbatim, the session and the basis."""
+    """The 6.0 fields: attribution, the note verbatim, the session and the basis."""
 
     def setUp(self):
         super().setUp()
@@ -146,12 +144,12 @@ class TestTheHumanRecord(IsolatedCase):
         entry = self.record(note=NOTE)
         self.assertEqual(entry["session_id"], "")
         self.assertIs(entry["last_revision_reviewed"], True)
-        # F5, F7: no round went unreviewed, in the entry and its event alike.
+        # No round went unreviewed, in the entry and its event alike.
         self.assertIsNone(entry["unreviewed_round"])
         self.assertIsNone(self.workspace.read_state()["events"][-1]["unreviewed_round"])
 
     def test_an_unreviewed_round_is_recorded_by_its_id(self):
-        """F7: the same key as the report's ``snapshot["unreviewed_round"]``, with the same meaning."""
+        """The same key as the report's ``snapshot["unreviewed_round"]``, with the same meaning."""
         entry = self.record(note=NOTE, last_revision_reviewed=False, unreviewed_round="round-7")
         self.assertEqual(entry["unreviewed_round"], "round-7")
         self.assertEqual(self.workspace.read_state()["events"][-1]["unreviewed_round"], "round-7")

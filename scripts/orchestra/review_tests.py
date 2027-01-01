@@ -22,12 +22,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from . import review_snapshot
 from . import workspace as ws
 
-#: The stages ``state record`` treats as a test result.
+#: The event stages that are a test result.
 TEST_STAGES = ("test", "re-test")
 
 
 def tree_detail(root: str) -> Dict[str, Any]:
-    """What ``state record test`` adds to its event: the tree the tests ran on."""
+    """What ``test`` adds to its event: the tree the tests ran on."""
     tree = ws.write_tree(root)
     return {"tree": tree} if tree else {}
 

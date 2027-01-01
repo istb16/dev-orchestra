@@ -1,4 +1,4 @@
-"""The re-check of a delegated approval on what the writers really changed (T8 plan, section 6).
+"""The re-check of a delegated approval on what the writers really changed.
 
 :meth:`RecheckCase.delegate` writes a delegated approval through
 ``approval.record``, of plans the bar of ``design delegate`` would refuse too;

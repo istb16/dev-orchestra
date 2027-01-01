@@ -1,4 +1,4 @@
-"""What one run of a seat is expected to cost (T6 plan, 5). Pure over run dicts.
+"""What one run of a seat is expected to cost. Pure over run dicts.
 
 A price is the median of what the seat's own runs cost (:func:`medians`),
 and the built-in table until there are :data:`MIN_SAMPLES` of them. A

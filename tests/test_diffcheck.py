@@ -1,4 +1,4 @@
-"""The implementer's approved set and the 4.7 check (T4 plan, 1.6; criteria 5 and 7, T-I1 to T-I10)."""
+"""The implementer's approved set and the check of a change against it."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def plan_with(*tokens: str, extra: str = "") -> str:
 
 class TestApprovedSet(unittest.TestCase):
     def test_glob_dir_and_suffix_entries_pass(self):
-        """T-I1: a glob, a ``dir/``, and ``base.py`` resolved to the one known ``providers/base.py``."""
+        """A glob, a ``dir/``, and ``base.py`` resolved to the one known ``providers/base.py``."""
         found = diffcheck.approved_set(plan_with("src/*.py", "docs/", "base.py"), KNOWN)
         self.assertEqual(found.problems, [])
         self.assertEqual(found.paths.literal, ("providers/base.py",))
@@ -48,14 +48,14 @@ class TestApprovedSet(unittest.TestCase):
             self.assertEqual(full, found)
 
     def test_fenced_tokens_ignored(self):
-        """T-I6: a backticked path inside a code fence under the heading is not approved."""
+        """A backticked path inside a code fence under the heading is not approved."""
         plan = plan_with("src/a.py") + "```\n- `secret/thing.py`\n```\n"
         found = diffcheck.approved_set(plan, KNOWN)
         self.assertFalse(found.paths.covers("secret/thing.py"))
         self.assertTrue(found.paths.covers("src/a.py"))
 
     def test_problems(self):
-        """T-I7's problems, at library level: an ambiguous suffix, a glob with no prefix, a bad path."""
+        """Problems, at library level: an ambiguous suffix, a glob with no prefix, a bad path."""
         found = diffcheck.approved_set(plan_with("util.py", "*.py", "../x.py"), KNOWN)
         self.assertEqual(len(found.problems), 3, found.problems)
         self.assertIn("names 2 files", found.problems[0])
@@ -69,7 +69,7 @@ class TestApprovedSet(unittest.TestCase):
         self.assertEqual(diffcheck.broad_problem("src/f1.py", known), "")
 
     def test_new_file_by_suffix_not_approved(self):
-        """T-I9, at library level: ``config.py`` names no file, so ``x/config.py`` is not covered."""
+        """At library level: ``config.py`` names no file, so ``x/config.py`` is not covered."""
         found = diffcheck.approved_set(plan_with("config.py"), KNOWN)
         self.assertFalse(found.paths.covers("x/config.py"))
         self.assertTrue(found.problems)
@@ -84,7 +84,7 @@ class TestApprovedSet(unittest.TestCase):
         self.assertIsNone(diffcheck.from_dict(None))
 
     def test_one_token_reader_for_both(self):
-        """F2: ``units.listed_files`` and the approved set read the same tokens; fenced ones are neither's."""
+        """``units.listed_files`` and the approved set read the same tokens; fenced ones are neither's."""
         plan = plan_with("src/a.py") + "```\n- `secret/thing.py`\n```\n"
         self.assertEqual(units_mod.file_tokens(plan), ["src/a.py"])
         self.assertEqual(units_mod.listed_files(plan), ["src/a.py"])
@@ -133,7 +133,7 @@ class ImplementChecks(ImplementCase):
         return out + err, repr(stop.get("detail"))
 
     def test_outside_approved_set_stops(self):
-        """Criterion 7: a change outside the plan's files is an ``outside-plan`` stop."""
+        """A change outside the plan's files is an ``outside-plan`` stop."""
         self.approve_with_set(PLAN)
         self.edits("implementer", files={"src/app.py": "x\n", "other.py": "y\n"})
         _, detail = self.stopped("outside-plan")
@@ -145,7 +145,7 @@ class ImplementChecks(ImplementCase):
         self.stopped("ref")
 
     def test_protected_path_stops(self):
-        """Criterion 5 for ``implement``: six protected paths listed in the plan still stop."""
+        """Six protected paths listed in the plan still stop."""
         paths = [
             ".github/workflows/ci.yml",
             "CLAUDE.md",
@@ -159,7 +159,7 @@ class ImplementChecks(ImplementCase):
         self.stopped("protected")
 
     def test_glob_dir_and_suffix_entries_pass(self):
-        """T-I1 through ``implement``: a glob, a directory and a suffix entry all pass."""
+        """Through ``implement``: a glob, a directory and a suffix entry all pass."""
         self.write("providers/base.py", "x = 1\n")
         self.commit_all("providers")
         self.approve_with_set(plan_with("src/*.py", "docs/", "base.py"))
@@ -170,14 +170,14 @@ class ImplementChecks(ImplementCase):
         self.assertEqual(code, 0, out + err)
 
     def test_plan_without_files_refused(self):
-        """T-I2: exit 2 before any run."""
+        """Exit 2 before any run."""
         self.approve_with_set("# Plan\n\n## Proposed Change\nSomething.\n")
         with mock_writing():
             err = self.refused_untouched(2, "implement")
         self.assertIn(diffcheck.NO_TOKENS, err)
 
     def test_plan_whose_every_file_is_refused_is_refused(self):
-        """F27: tokens, but none usable: exit 2 before any run, each problem printed."""
+        """Tokens, but none usable: exit 2 before any run, each problem printed."""
         self.write("a/util.py", "a = 1\n")
         self.write("b/util.py", "b = 1\n")
         self.commit_all("two util.py")
@@ -189,7 +189,7 @@ class ImplementChecks(ImplementCase):
         self.assertEqual(self.traced(), [])
 
     def test_rename_one_side_outside_stops(self):
-        """T-I3: a rename whose target is outside the set; in place, and in a two-unit batch (tagged)."""
+        """A rename whose target is outside the set; in place, and in a two-unit batch (tagged)."""
         with self.subTest(place="in place"):
             self.approve_with_set(plan_with("src/b.py"))
             self.edits("implementer", rename={"src/b.py": "src/c.py"})
@@ -207,7 +207,7 @@ class ImplementChecks(ImplementCase):
             self.assertIn("src/c.py", detail)
 
     def test_delete_and_mode_outside_set_stop(self):
-        """T-I4: a delete outside the set stops; inside it passes."""
+        """A delete outside the set stops; inside it passes."""
         self.approve_with_set(PLAN)
         self.edits("implementer", delete=["src/b.py"])
         self.stopped("outside-plan")
@@ -225,7 +225,7 @@ class ImplementChecks(ImplementCase):
         self.stopped("outside-plan")
 
     def test_single_capture_per_run(self):
-        """T-I5: the refs are captured twice in an in-place run: before, and after."""
+        """The refs are captured twice in an in-place run: before, and after."""
         self.approve_with_set(PLAN)
         self.edits("implementer", files={"src/app.py": "x\n"})
         real = push_guard.RefState.capture
@@ -235,14 +235,14 @@ class ImplementChecks(ImplementCase):
         self.assertEqual(captured.call_count, 2)
 
     def test_new_file_by_suffix_not_approved(self):
-        """T-I9: ``config.py`` names no file at approval; ``x/config.py`` is ``outside-plan``."""
+        """``config.py`` names no file at approval; ``x/config.py`` is ``outside-plan``."""
         self.approve_with_set(plan_with("config.py"))
         self.edits("implementer", files={"x/config.py": "c\n"})
         _, detail = self.stopped("outside-plan")
         self.assertIn("x/config.py", detail)
 
     def test_set_frozen_at_approval(self):
-        """T-I10: a file added after approval does not widen a suffix entry; the stored set is read."""
+        """A file added after approval does not widen a suffix entry; the stored set is read."""
         self.write("lib/util.py", "u\n")
         self.commit_all("util")
         stored = self.approve_with_set(plan_with("util.py"))
@@ -277,7 +277,7 @@ Name things.
 
 class TestDesignApprove(DesignCase):
     def test_problems_reported_at_design_approve(self):
-        """T-I7: printed by ``design approve`` and stored in ``approved_set.problems``."""
+        """Printed by ``design approve`` and stored in ``approved_set.problems``."""
         self.write("a/util.py", "a\n")
         self.write("b/util.py", "b\n")
         self.reply("architect", AMBIGUOUS_PLAN)

@@ -1,9 +1,7 @@
 """Deadlines and poll intervals are numbers of seconds above zero (#272).
 
-Every one of them used to pass whatever it was given: ``0`` or a negative
-stalled a run at once, ``true`` was one second, and a word ended a run on a
-traceback with its in-flight entry left open. How the 1.x command line read
-them stayed with it (#461); the check it read them with is here.
+Unchecked, ``0`` or a negative stalls a run at once, ``true`` is one second, and
+a word ends a run on a traceback with its in-flight entry left open.
 """
 
 from __future__ import annotations

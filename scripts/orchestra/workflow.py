@@ -27,13 +27,13 @@ resolves to the same workflow without two sessions having to agree on a file.
 
 Workflow directories are never pruned.
 
-A workflow belongs to one *task* (T3 plan, section 6): what the Epic measures
-is per task -- an issue -- and a task can take several workflows, one after
-another. `start --task ID` writes the link as `task.json` (`write_task`); a
-workflow started without one is its own task, `workflow:<id>`. The id is the
-issue's (`#463` is read as `463`), checked against `config_common`'s id
-pattern, so it can never name a path; `read_task` refuses a link edited to
-anything else and falls back to the workflow's own task.
+A workflow belongs to one *task*: what the Epic measures is per task -- an
+issue -- and a task can take several workflows, one after another. `start
+--task ID` writes the link as `task.json` (`write_task`); a workflow started
+without one is its own task, `workflow:<id>`. The id is the issue's (`#463` is
+read as `463`), checked against `config_common`'s id pattern, so it can never
+name a path; `read_task` refuses a link edited to anything else and falls back
+to the workflow's own task.
 """
 
 from __future__ import annotations
@@ -47,14 +47,13 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from . import workspace as ws
 from .config_common import is_valid_id
 
-#: Environment variable a caller sets to name the workflow itself. 2.0's own
-#: name: 1.x's ``DEV_ORCHESTRA_WORKFLOW``, set for 1.x, must not steer 2.0.
+#: Environment variable a caller sets to name the workflow itself.
 WORKFLOW_ENV = "DEV_ORCHESTRA2_WORKFLOW"
 
 #: Session identifiers the known hosts export. First one set wins. These are
 #: other tools' internals, not an interface they promise us, so a missing one
 #: is ordinary: resolution simply falls through to the pointer file. The first
-#: is 2.0's own; 1.x's ``DEV_ORCHESTRA_SESSION`` is not read.
+#: is this tool's own.
 SESSION_ENV = (
     "DEV_ORCHESTRA2_SESSION",
     "CLAUDE_CODE_SESSION_ID",

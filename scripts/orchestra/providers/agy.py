@@ -357,7 +357,7 @@ class AgyProvider(Provider):
     ) -> List[str]:
         """The base command, naming the prompt file one run wrote.
 
-        ``role`` changes nothing: a reading role builds the 1.x command, and
+        ``role`` changes nothing: a reading role builds the same command as none, and
         a writing role never gets here -- agy has no sandbox, declares no
         ``push_guard_sandbox``, and ``run`` refuses it (``skip_permissions``
         with it)."""

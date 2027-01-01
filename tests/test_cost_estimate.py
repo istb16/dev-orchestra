@@ -1,4 +1,4 @@
-"""``cost_estimate``: what one run of a seat is expected to cost, from run logs or the built-in table (T6)."""
+"""``cost_estimate``: what one run of a seat is expected to cost, from run logs or the built-in table."""
 
 from __future__ import annotations
 

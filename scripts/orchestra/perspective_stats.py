@@ -1,4 +1,4 @@
-"""How often each perspective's findings were kept, for the casting judge and ``report metrics`` (T6 plan, 9).
+"""How often each perspective's findings were kept, for the casting judge and ``report metrics``.
 
 The counts are the reviewer scorecard's (``scorecard.reviewer_scorecard``)
 over the design and the code reviews together. ``design`` rebuilds

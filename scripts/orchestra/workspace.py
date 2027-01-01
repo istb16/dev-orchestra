@@ -159,7 +159,7 @@ def fmt_size(chars: Any) -> str:
 
 
 def fmt_usd(value: float) -> str:
-    """Dollars to four decimals, as ``tokens show`` prints a run's cost."""
+    """Dollars to four decimals."""
     return "$%.4f" % value
 
 
@@ -180,8 +180,7 @@ def _hardened_args(args: Sequence[str]) -> List[str]:
     """``args`` with the options of :data:`_DIFFING` right after a ``diff``,
     ``show``, ``log`` or ``blame`` subcommand: a repository an agent wrote to
     may name an external diff or a textconv driver, and the CLI's own git
-    calls must not run it (T1 plan section 6, with
-    ``push_guard.harden_cli_git_env``)."""
+    calls must not run it."""
     found = [str(arg) for arg in args]
     index = 0
     while index < len(found) and found[index].startswith("-"):
@@ -511,14 +510,14 @@ WORKFLOWS = "workflows"
 #: must never advance, or be refused by, the code review's count.
 DESIGN_REVIEW = "design"
 
-#: The file 2.0 writes into every workflow directory it makes or uses. 1.x
-#: puts its workflows at the same path for the same session, so the directory
-#: alone does not say which version ran; the reply-language hook of 2.0 is
-#: scoped by this file, and 1.x never writes it.
+#: The file written into every workflow directory 2.0 makes or uses. A
+#: repository may still hold directories 1.x made at the same path, so the
+#: directory alone does not say which version ran: the reply-language hook and
+#: the tasks read only directories holding this file.
 WORKFLOW_MARKER = ".dev-orchestra2"
 
 
-#: The record files of a workflow directory (T3 plan, section 2), by name.
+#: The record files of a workflow directory, by name.
 NEXT_FILE = "next.json"
 ARTIFACTS_FILE = "artifacts.json"
 CHAIN_FILE = "chain.jsonl"
@@ -537,7 +536,7 @@ RECORD_FILES = (
 )
 
 #: The writing roles' instructions as ``start`` froze them, relative to the workflow
-#: directory (T4 plan, 1.7): ``instructions`` writes it, ``records`` digests it.
+#: directory: ``instructions`` writes it, ``records`` digests it.
 FROZEN_INSTRUCTIONS_FILE = "execution/instructions.json"
 
 
@@ -677,8 +676,8 @@ class Workspace:
     def state_path(self) -> str:
         return os.path.join(self.dir, "state.json")
 
-    # The record files of design 7 (T3 plan, section 2): ``records`` owns
-    # what is in them; they are named here with the workflow's other files.
+    # The record files of design 7: ``records`` owns what is in them; they are
+    # named here with the workflow's other files.
 
     @property
     def next_path(self) -> str:

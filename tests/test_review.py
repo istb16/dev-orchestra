@@ -570,7 +570,7 @@ class TestSnapshot(IsolatedCase):
         self.assertIn("new_module.py", meta["untracked_included"])
 
     def test_orchestrator_config_is_not_part_of_the_snapshot(self):
-        # The setup wizard writes this file; it is not the change under review.
+        # The tool's own file; it is not the change under review.
         self.write(".dev-orchestra.yaml", "version: 1\n")
         self.write("app.py", "def add(a, b):\n    return a * b\n")
         meta = review_mod.create_snapshot(self.workspace)
@@ -1054,9 +1054,9 @@ class TestCoverageOfTheChangeBody(IsolatedCase):
         self.assertIsNone(data["coverage"]["inline_chars"])
 
     def test_the_run_dict_is_stamped_with_the_snapshot_it_answers_for(self):
-        """The same stamp the report carries. The reviewer table outlives the
-        round -- `--only` merges into it -- so coverage can only be derived
-        from entries that say which snapshot they were handed."""
+        """The same stamp the report carries. The reviewer table may hold
+        entries of another round, so coverage can only be derived from entries
+        that say which snapshot they were handed."""
         entry = self.run_one().to_dict()
         stamp = review_mod.current_snapshot_stamp(self.workspace)
         self.assertEqual(entry["snapshot"], stamp)
@@ -1593,7 +1593,7 @@ class TestRoundArchive(IsolatedCase):
         self.assertEqual(review_mod.round_key(consolidation(round_id="")), ("a" * 12, ""))
 
     def test_the_measured_side_is_not_part_of_the_key(self):
-        """A --surrounding pair reads one freeze twice and is one round."""
+        """Two runs over one freeze are one round."""
         self.assertEqual(
             review_mod.round_key(consolidation(surrounding="none")),
             review_mod.round_key(consolidation(surrounding="enclosing")),
@@ -1737,7 +1737,7 @@ class TestCarriedFindings(IsolatedCase):
 
 
 class TestTriageIsAllOrNothing(IsolatedCase):
-    """``review triage`` sets each id on the report in memory before it saves;
+    """``triage`` sets each id on the report in memory before it saves;
     an unknown id further along must leave the saved report as it was."""
 
     def setUp(self):
@@ -1779,8 +1779,6 @@ class TestTriageIsAllOrNothing(IsolatedCase):
         with open(path, "rb") as handle:
             self.assertEqual(handle.read(), before)
 
-
-# Moved from test_review_decisions.py, which left with 1.x (#461).
 
 DECISIONS_PLAN = """# Plan
 
@@ -1918,9 +1916,6 @@ class FanoutWiringTest(IsolatedCase):
         options = review_mod.FanoutOptions(parallel=False, decisions=self.SECTION, prompt_for=built)
         review_mod.run_reviews([self.seat("r1")], self.workspace, options)
         self.assertEqual(self.prompts, ["OWN PROMPT for r1"])
-
-
-# Moved from test_review_loop.py, which left with 1.x (#461).
 
 
 class TestScopeRecorded(IsolatedCase):

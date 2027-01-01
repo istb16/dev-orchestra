@@ -276,7 +276,7 @@ class TestRefusalsPerPanel(ExtrasCase):
 
 
 class TestDesignRisk(unittest.TestCase):
-    """What a plan's risk is read from; deciding the round itself stays on 1.x."""
+    """What a plan's risk is read from."""
 
     def test_the_risky_plan_hits_and_the_plain_one_does_not(self):
         settings = config_mod.default_config()["optimization"]

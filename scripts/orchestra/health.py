@@ -1,13 +1,12 @@
-"""``doctor``: whether this checkout's 2.0 setup and records are sound (T3 plan, section 7).
+"""``doctor``: whether this checkout's 2.0 setup and records are sound.
 
-Why a module of its own, and why not 1.x's ``doctor``. 1.x's checked the
-providers and the reviewer panel, which 2.0 does in ``start`` (the cast);
-it stays deleted. What 2.0 needs checked between workflows is what no stage
-looks at by itself: that the configuration loads clean, that the 2.0 home
-can be used, that the reply-language hooks are not stale, that each
-workflow's records verify (the chain, an edit not yet recorded, a gate in
-``state.json`` with no line in ``approvals.jsonl``), that no range review
-left its worktree behind, and that a task cached as merged is still on main.
+The providers and the seats are checked by ``start`` (the cast). What is
+checked here, between workflows, is what no stage looks at by itself: that the
+configuration loads clean, that the 2.0 home can be used, that the
+reply-language hooks are not stale, that each workflow's records verify (the
+chain, an edit not yet recorded, a gate in ``state.json`` with no line in
+``approvals.jsonl``), that no range review left its worktree behind, and that a
+task cached as merged is still on main.
 
 It reads, and writes nothing but the home's ``merged`` cache (as ``report
 metrics`` does). Under a scope stop it makes no git call: the merged check

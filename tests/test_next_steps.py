@@ -1,7 +1,6 @@
-"""``next_steps.propose`` row by row, and ``matches`` (T3 plan, section 3; P10 table rows, P10b).
+"""``next_steps.propose`` row by row, and ``matches``.
 
-The property test over the e2e paths and the parser walk are T3 PR 1,
-part B's: they need the commands.
+That the gate lets every proposed command run is ``test_pipeline_e2e``'s.
 """
 
 from __future__ import annotations
@@ -39,7 +38,7 @@ def names(allowed: List[Dict[str, Any]]) -> List[str]:
 
 
 class TestTheTable(unittest.TestCase):
-    """P10: one test per row of section 3's table."""
+    """One test per row of the table."""
 
     def test_after_start(self):
         self.assertEqual(
@@ -198,7 +197,7 @@ class TestTheTable(unittest.TestCase):
         self.assertEqual(propose(view(), issued("implement", 2, unit="A")), [entry("implement", unit="A")])
 
     def test_every_gate_entry_names_a_gate_command(self):
-        """Part of P10's property: every entry marked ``gate`` is a gate-class command."""
+        """Every entry marked ``gate`` is a gate-class command."""
         views = [
             view(),
             view(questions={"open": ["Q1"]}),
@@ -216,8 +215,6 @@ class TestTheTable(unittest.TestCase):
 
 
 class TestMatches(unittest.TestCase):
-    """P10b."""
-
     def test_an_id_subset_matches(self):
         allowed = [entry("triage", ids=["F1", "F2"])]
         self.assertTrue(matches(allowed, interventions.Invocation("triage", {"ids": ["F2"]})))

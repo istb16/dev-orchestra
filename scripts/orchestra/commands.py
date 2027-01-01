@@ -5,21 +5,18 @@ The design half: ``start``, ``status``, ``questions ask|record|answer|show``,
 ``triage --design``.
 The code half: ``implement``, ``test``, ``review``, ``triage``, ``triage
 --confirm``, ``fix``, ``accept`` and ``stop clear``; ``cast set`` (``cast_cmd``) changes who runs
-them. What is merged already: ``review range``
-(``range_review``) and ``release sweep|check|defer|fix-check`` (``release``),
-which make and conclude workflows of their own. The Projects: ``project save|show``
-and ``task confirm`` (``project_commands``), ``task update|reject``
-(``project_accept``), which touch no workflow; ``start --task PROJECT.TASK``
-starts one of their tasks (``project_start``) and ``task accept``
-(``project_accept``) accepts it with its workflow.
-Beside them ``drive`` and ``drive status``
-(``drive.py``), ``jobs wait|list|show|cancel``,
-``intervene``, ``hooks install|uninstall|status``, ``report metrics``
-(``metrics``), ``doctor`` (``health``; not 1.x's), ``config show|set``
-(``config_cmd``; not 1.x's either), ``--version`` and the
-``__worker`` a detached job -- or one unit of ``implement`` -- is started
-with. A 1.x command (``run``, ``units``, ``config setup``...) is no command here
-and exits 2 as argparse refuses any unknown choice.
+them. What is merged already: ``review range`` (``range_review``) and ``release
+sweep|check|defer|fix-check`` (``release``), which make and conclude workflows
+of their own. The Projects: ``project save|show`` and ``task confirm``
+(``project_commands``), ``task update|reject`` (``project_accept``), which
+touch no workflow; ``start --task PROJECT.TASK`` starts one of their tasks
+(``project_start``) and ``task accept`` (``project_accept``) accepts it with
+its workflow. Beside them ``drive`` and ``drive status`` (``drive.py``), ``jobs
+wait|list|show|cancel``, ``intervene``, ``hooks install|uninstall|status``,
+``report metrics`` (``metrics``), ``doctor`` (``health``), ``config show|set``
+(``config_cmd``), ``--version`` and the ``__worker`` a detached job -- or one
+unit of ``implement`` -- is started with. An unknown command exits 2, refused
+by argparse.
 
 While a scope stop is recorded, every command but ``status``, ``jobs``,
 ``hooks``, ``intervene``, ``doctor``, ``drive status``, ``config show`` and ``stop clear``
@@ -27,7 +24,7 @@ exits 10 before it asks git anything (``stage_context.stop_before_git``); those 
 context with no git call (``stage_context.open_context_without_git``).
 ``doctor`` exits 0 or 1, a configuration that does not load included.
 
-The records (T3): each command is named for them (``interventions.begin``),
+The records: each command is named for them (``interventions.begin``),
 observed before its cast is loaded -- the records verified, what was edited
 by hand recorded, the command classified against ``next.json`` -- and
 concluded after its handler returns, or raises: its kinds
@@ -116,7 +113,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _cursor(text: str) -> Tuple[Optional[str], int]:
-    """``N``, or ``ID=N`` naming the job the cursor is for (1.x ``_job_cursor``)."""
+    """``N``, or ``ID=N`` naming the job the cursor is for."""
     job_id, sep, count = text.rpartition("=")
     if sep and not job_id:
         raise argparse.ArgumentTypeError("%r names no job before its =" % text)
@@ -462,9 +459,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from . import records
     from . import workspace as ws
 
-    # Every tracked write of this command is journaled (T3 plan, section 2);
-    # taken off again after it, so a process that runs several commands (a
-    # test) journals only theirs.
+    # Every tracked write of this command is journaled; taken off again after
+    # it, so a process that runs several commands (a test) journals only
+    # theirs.
     previous = ws.write_hook()
     records.install()
     try:
@@ -529,7 +526,7 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
     Around the handler: the command is named for the records
     (``interventions.begin``), observed before its cast is loaded
     (``stage_context.cast_and_checked``), and concluded once it returns --
-    or raises, from ``finally`` (T3 plan, section 3).
+    or raises, from ``finally``.
     """
     command = args.command
     cwd = os.getcwd()
@@ -545,8 +542,8 @@ def dispatch(args: argparse.Namespace, argv: Optional[Sequence[str]] = None) -> 
     from . import interventions, stage_context
 
     # Asked of every command, before open_context, which asks git for the
-    # repository's top: after a scope stop no git call is made (T2 plan, 4a).
-    # A command the stop does not refuse opens its context without git.
+    # repository's top: after a scope stop no git call is made. A command the
+    # stop does not refuse opens its context without git.
     stopped = stage_context.stop_before_git(cwd, _workflow(args))
     drive_status = command == "drive" and args.drive_command == "status"
     if stopped and command not in STOP_EXEMPT and command_name(args) not in STOP_EXEMPT_ACTIONS:

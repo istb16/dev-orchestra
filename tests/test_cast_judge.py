@@ -1,4 +1,4 @@
-"""``cast_judge``: the casting judge may add to the rules' cast, and whatever it does stops nothing (T6).
+"""``cast_judge``: the casting judge may add to the rules' cast, and whatever it does stops nothing.
 
 Every seat is on the mock, the judge's too: ``judge_cast.txt`` is what it
 answers, and at ``post`` -- the prompt with a plan in it -- what

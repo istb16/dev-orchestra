@@ -1,10 +1,10 @@
-"""The T1 worker: one read-only provider run for a job :func:`jobs.start` recorded.
+"""The worker of a single run: one read-only provider run for a job :func:`jobs.start` recorded.
 
 Started as ``dev_orchestra2.py __worker --mode plan|review --provider P --model F
 [--role R] --prompt-file <PROMPT_FILE> --job-file <JOB_FILE>`` in the workspace
 root, the argv the caller handed to :func:`jobs.start`. It runs reading modes
-and reading roles only: writing roles stay refused until the stage runner of
-T2. A role must be a launched one whose mode is ``--mode``; the provider run
+and reading roles only: a writing role runs in a stage worker (``stage_worker``),
+never here. A role must be a launched one whose mode is ``--mode``; the provider run
 is launched as it (``Provider.run(role=)``).
 
 What it checks before it runs anything:
@@ -27,9 +27,9 @@ cancel``), records the tool lines beside the job, runs the provider in the
 job's ``cwd`` and records the outcome with the run's warnings. It makes no git
 call.
 
-The checks of step 2 are two functions (T2 plan, 4b): :func:`check_job`,
-what binds the argv to its job record, and :func:`check_single_run`, what a
-single provider run may be. A worker started as ``__worker --stage <name>
+The checks of step 2 are two functions: :func:`check_job`, what binds the argv
+to its job record, and :func:`check_single_run`, what a single provider run may
+be. A worker started as ``__worker --stage <name>
 --prompt-file P --job-file J`` is a detached stage command: it goes to
 ``stage_worker``, which makes :func:`check_job` and then the stage's own
 checks, and never reaches the single run's parser or its ``--model``.
@@ -86,7 +86,7 @@ def _same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
-#: The flag that routes a worker to ``stage_worker`` (T2 plan, 4b).
+#: The flag that routes a worker to ``stage_worker``.
 STAGE_FLAG = "--stage"
 
 
@@ -216,11 +216,11 @@ def _timeout(job: Dict[str, Any]) -> int:
 def main(argv: Sequence[str], root: Optional[str] = None) -> int:
     """Run the job ``argv`` names; ``argv`` starts with :data:`COMMAND`.
 
-    Every tracked write the job makes is journaled (``records.install``, T3
-    plan section 2), and taken off again when it returns, so a process that
-    runs a worker in-process (a test) journals only the worker's writes.
+    Every tracked write the job makes is journaled (``records.install``), and
+    taken off again when it returns, so a process that runs a worker in-process
+    (a test) journals only the worker's writes.
     """
-    from . import records  # lazy: the T1 entry's import closure stays as it was
+    from . import records  # lazy: only a worker that runs loads the records
 
     previous = ws.write_hook()  # a worker run in-process (a test's) puts back the caller's
     records.install()

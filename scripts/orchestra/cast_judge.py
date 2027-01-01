@@ -1,4 +1,4 @@
-"""The casting judge: one light run per casting point that may add to the cast, never take away (T6 plan, 3).
+"""The casting judge: one light run per casting point that may add to the cast, never take away.
 
 ``cast_points.apply_point`` asks it at ``pre`` (before the architect) and at
 ``post`` (on the plan the architect wrote), beside the rules. It reads the
