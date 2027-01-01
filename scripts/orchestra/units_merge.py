@@ -105,7 +105,9 @@ def raw_changes(
     index = 0
     while index + 1 < len(fields) and fields[index].startswith(b":"):
         old_mode, new_mode, old_blob, new_blob, _ = fields[index][1:].decode("ascii").split(" ")
-        path = os.fsdecode(fields[index + 1])
+        path = ws.decode_name(fields[index + 1])
+        if ws.misnamed(fields[index + 1]):
+            raise MergeError("the unit's trees name a file whose name is not UTF-8: %r" % path)
         if not _plain_path(path):
             raise MergeError("the unit's trees name a path that is not a plain relative one: %r" % path)
         changes.append((path, old_mode, new_mode, old_blob, new_blob))

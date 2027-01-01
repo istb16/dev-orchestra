@@ -24,7 +24,6 @@ read-modify-write of it holds ``locked(workspace)``.
 from __future__ import annotations
 
 import fnmatch
-import os
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set
 
@@ -321,7 +320,7 @@ def known_files(root: str) -> Optional[List[str]]:
     code, out, _ = ws.git_bytes(["ls-files", "--cached", "--others", "--exclude-standard", "-z"], root)
     if code != 0:
         return None
-    return sorted({os.fsdecode(raw) for raw in out.split(b"\0") if raw and not raw.endswith(b"/")})
+    return sorted({ws.decode_name(raw) for raw in out.split(b"\0") if raw and not raw.endswith(b"/")})
 
 
 def named_files(entry: str, files: Sequence[str]) -> Set[str]:

@@ -545,6 +545,17 @@ class TestFileKinds(MergeCase):
         self.assertTrue(os.stat(script).st_mode & 0o100)
 
 
+class TestNames(MergeCase):
+    def test_a_name_that_names_no_file_here_stops_the_merge(self):
+        raw = b":100644 100644 " + b"a" * 40 + b" " + b"b" * 40 + b" M\0caf\xe9.py\0"
+        with (
+            mock.patch.object(ws, "git_bytes", return_value=(0, raw, "")),
+            mock.patch.object(ws, "misnamed", return_value=True),
+            self.assertRaisesRegex(units_merge.MergeError, "not UTF-8"),
+        ):
+            units_merge.raw_changes(self.project, "a" * 40, "b" * 40, ())
+
+
 class TestDirectories(MergeCase):
     """Directories ``apply`` makes or empties: none is left behind that git would not keep."""
 
