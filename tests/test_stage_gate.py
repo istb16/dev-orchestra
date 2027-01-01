@@ -1,4 +1,4 @@
-"""``stage_gate``: the design half of T2-N13, one row at a time.
+"""``stage_gate``: its rows, one at a time.
 
 Every refusal is checked to leave ``state.json`` byte-identical and to start
 no process at all -- no provider, no git -- since the gate only reads.
@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 from unittest import mock
 
-from helpers import IsolatedCase, blocker_bootstrap
+from helpers import IsolatedCase, scripts_bootstrap
 
 from orchestra import approval as approval_mod
 from orchestra import cast as cast_mod
@@ -101,7 +101,7 @@ class GateCase(IsolatedCase):
         sha: str = SHA,
         unreviewed: bool = False,
     ) -> None:
-        """A finished design round over ``reviewed``, as ``review run --design`` leaves it.
+        """A finished design round over ``reviewed``, as ``design review`` leaves it.
 
         ``unreviewed``: the round ran to the end with no reviewer's review, so
         its report names it as ``unreviewed_round`` and keeps no round id.
@@ -214,7 +214,7 @@ class TestSharedRows(GateCase):
         self.assertIsNone(self.check("stop_clear", note=NOTE))
 
     def test_a_fix_stop_holds_the_stages_that_build_on_the_fix(self):
-        """T5: exit 10 with the check's report for those stages of this workflow, and for no other."""
+        """Exit 10 with the check's report for those stages of this workflow, and for no other."""
         self.fix_stop({"kind": "fix-check", "report": "x/fix-check.md"})
         self.assertEqual(stage_gate.FIX_STOPPED, ("implement", "test", "review", "fix", "accept"))
         for stage in stage_gate.FIX_STOPPED:
@@ -296,7 +296,7 @@ class TestSharedRows(GateCase):
                 self.assertIsNone(self.check(stage))
 
     def test_an_approval_write_cut_short_refuses_every_stage_but_design_approve(self):
-        """F8: a record with no pin, or a pin with no record, is what ``design approve`` repairs."""
+        """A record with no pin, or a pin with no record, is what ``design approve`` repairs."""
         self.plan()
         self.design_round()
         # A record with no pin (a hand edit, or a write by something else).
@@ -316,7 +316,7 @@ class TestSharedRows(GateCase):
 
 
 class TestTheBuildRows(GateCase):
-    """The code-half rows of PR 2 part A: ``test`` and ``stop clear``, and the pinned test events."""
+    """The code-half rows ``test`` and ``stop clear``, and the pinned test events."""
 
     def writer(self, stage: str = "implementer", status: str = "ok") -> None:
         self.add_event(ws.new_event(stage, status, {}))
@@ -354,7 +354,7 @@ class TestTheBuildRows(GateCase):
         )
 
     def test_an_edited_test_event_refuses_every_later_stage_but_test(self):
-        """T2-N12j: a test event edited in ``state.json`` between stages."""
+        """A test event edited in ``state.json`` between stages."""
         self.writer()
         self.add_event(ws.new_event("test", "failed", {"tree": "a" * 40}))
         self.pin_tests()
@@ -376,7 +376,7 @@ class TestTheBuildRows(GateCase):
         self.assertRefused(self.check("design"), stage_gate.EXIT_REFUSED, "not in the 2.0 home")
 
     def test_an_edited_approval_refuses_test(self):
-        """T2-N12j: ``design_approval`` edited between stages refuses ``test`` too."""
+        """``design_approval`` edited between stages refuses ``test`` too."""
         self.plan()
         self.design_round()
         self.approve()
@@ -388,7 +388,7 @@ class TestTheBuildRows(GateCase):
 
 
 class TestTheStageTable(unittest.TestCase):
-    """F22: every name of a stage is read off ``pipeline.TABLE``, and they agree."""
+    """Every name of a stage is read off ``pipeline.TABLE``, and they agree."""
 
     def test_each_module_reads_the_one_table(self):
         self.assertEqual(stage_gate.STAGES, pipeline.GATES)
@@ -403,14 +403,14 @@ class TestTheStageTable(unittest.TestCase):
                 self.assertIn(gate, stage_gate.STAGES)
 
     def test_every_detached_row_has_exactly_one_handler(self):
-        """F7: each stage module registers its own rows; a row no module handles, or two do, is caught."""
+        """Each stage module registers its own rows; a row no module handles, or two do, is caught."""
         for command in pipeline.DETACHED:
             owners = [m.__name__ for m in stage_worker.STAGE_MODULES if command in m.DETACHABLE]
             with self.subTest(command=command):
                 self.assertEqual(len(owners), 1, owners)
         # A row the design module does not handle (another stage made detachable) is left to its own module.
         # In a child, so this process keeps its own stages_design.
-        code = blocker_bootstrap() + (
+        code = scripts_bootstrap() + (
             "from orchestra import pipeline\n"
             "row = pipeline.Stage('deploy', 'deploy', 'deploy', 'code_reviewer', 'deploy', True)\n"
             "pipeline.DETACHED = dict(pipeline.DETACHED, deploy=row)\n"
@@ -430,7 +430,7 @@ class TestTheStageTable(unittest.TestCase):
                 stage_worker.detachable()
 
     def test_a_detached_row_with_no_handler_is_an_error_not_an_omission(self):
-        """F11: the registry must cover ``pipeline.DETACHED`` exactly, and ``--detach`` asks it first."""
+        """The registry must cover ``pipeline.DETACHED`` exactly, and ``--detach`` asks it first."""
         row = pipeline.Stage("deploy", "deploy", "deploy", "code_reviewer", "deploy", True)
         with mock.patch.object(pipeline, "DETACHED", dict(pipeline.DETACHED, deploy=row)):
             with self.assertRaisesRegex(RuntimeError, "no handler: deploy"):
@@ -519,7 +519,7 @@ class TestDesign(GateCase):
         self.assertRefused(self.check("design"), 3, "budget spent", "architect")
 
     def test_a_malformed_event_is_skipped(self):
-        """F20: a run log entry that is not an object does not crash the gate."""
+        """A run log entry that is not an object does not crash the gate."""
         self.plan()
         self.design_round()
         self.approve()
@@ -550,7 +550,7 @@ class TestDesignReview(GateCase):
         self.assertRefused(self.check("design_review"), 3, "round cap reached: round 3 of 2")
 
     def test_a_round_no_seat_reviewed_may_run_again_on_the_same_plan(self):
-        """F1: every seat failed (or was partial): a retry, in the same iteration, even at the cap."""
+        """Every seat failed (or was partial): a retry, in the same iteration, even at the cap."""
         self.plan()
         rounds: List[Tuple[tuple, bool]] = [(("failed",), True), (("partial", "failed"), False)]
         for statuses, unreviewed in rounds:
@@ -587,7 +587,7 @@ class TestDesignReview(GateCase):
         return job
 
     def test_a_retry_still_running_refuses_a_second_one(self):
-        """F3: a retry is only of the latest round; the report of an earlier one does not allow another."""
+        """A retry is only of the latest round; the report of an earlier one does not allow another."""
         self.plan()
         for unreviewed in (True, False):
             with self.subTest(unreviewed=unreviewed):
@@ -607,7 +607,7 @@ class TestDesignReview(GateCase):
                 self.assertEqual((planned.retry, planned.reported, planned.running), (False, False, True))
 
     def test_a_retry_running_in_a_detached_worker_refuses_a_second_one(self):
-        """F2: between its meta and its reviewers' marker, a claimed job is what says the round runs."""
+        """Between its meta and its reviewers' marker, a claimed job is what says the round runs."""
         self.plan()
         self.design_round(sha=self.plan_sha(), statuses=("failed",))
         self.start_a_retry()
@@ -627,7 +627,7 @@ class TestDesignReview(GateCase):
         self.assertIsNone(self.check("design_review"))
 
     def test_a_retry_that_died_may_run_again(self):
-        """F2: no report, and nothing running for it: its reviewers raised, or its worker was killed."""
+        """No report, and nothing running for it: its reviewers raised, or its worker was killed."""
         self.plan()
         cases: List[Tuple[str, Dict[str, Any]]] = [
             ("a failed round, then a retry that died", {"statuses": ("failed",)}),
@@ -660,7 +660,7 @@ class TestDesignReview(GateCase):
         self.assertRefused(refusal, stage_gate.EXIT_REFUSED, "did not finish", "Run `design review` again")
 
     def test_the_round_is_read_once_with_the_texts_it_was_counted_on(self):
-        """F5: the gate's view is handed in, and the texts come with the digest they were hashed into."""
+        """The gate's view is handed in, and the texts come with the digest they were hashed into."""
         self.plan()
         with mock.patch.object(
             approval_mod, "findings_of_current_plan", wraps=approval_mod.findings_of_current_plan
@@ -673,7 +673,7 @@ class TestDesignReview(GateCase):
         self.assertEqual(planned.iteration, 1)
 
     def test_a_spent_runtime_budget_refuses_with_3(self):
-        """F9: the runtime row is the gate's, not the handler's alone."""
+        """The runtime row is the gate's, not the handler's alone."""
         self.plan()
         with mock.patch.object(stage_gate.ledger_mod.Ledger, "runtime_refusal", return_value="spent"):
             self.assertRefused(self.check("design_review"), 3, "refusing to run the design review: spent")
@@ -707,7 +707,7 @@ class TestDesignApprove(GateCase):
         self.assertRefused(self.approve_check(env=env), stage_gate.EXIT_REFUSED, "launched role")
 
     def test_any_one_mark_of_a_role_environment_is_enough(self):
-        """F21: clearing GIT_ALLOW_PROTOCOL alone does not get past the check."""
+        """Clearing GIT_ALLOW_PROTOCOL alone does not get past the check."""
         for env in (
             {execution.DELEGATED_ENV: "1"},
             {"GIT_SSH_COMMAND": push_guard.GUARD_SET["GIT_SSH_COMMAND"]},
@@ -718,13 +718,13 @@ class TestDesignApprove(GateCase):
         self.assertIsNone(self.approve_check(env={"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh"}))
 
     def test_what_marks_a_role_environment_is_the_hosts_to_say(self):
-        """F14: the gate formats the refusal; ``host.role_marks`` decides what a mark is."""
+        """The gate formats the refusal; ``host.role_marks`` decides what a mark is."""
         self.assertEqual(
             host.role_marks({execution.DELEGATED_ENV: "1", "GIT_ALLOW_PROTOCOL": push_guard.NO_PROTOCOL}),
             ["%s=1" % execution.DELEGATED_ENV, "GIT_ALLOW_PROTOCOL=%s" % push_guard.NO_PROTOCOL],
         )
         self.assertEqual(host.role_marks({"GIT_SSH_COMMAND": "ssh"}), [])
-        # F13: each mark on its own is one, named with the guard's value.
+        # Each mark on its own is one, named with the guard's value.
         guarded = push_guard.GUARD_SET["GIT_SSH_COMMAND"]
         self.assertEqual(host.role_marks({"GIT_SSH_COMMAND": guarded}), ["GIT_SSH_COMMAND=%s" % guarded])
         # Clearing GIT_ALLOW_PROTOCOL leaves the guard-set GIT_SSH_COMMAND to say it.
@@ -742,7 +742,7 @@ class TestDesignApprove(GateCase):
         marks.assert_called_once_with({})
 
     def test_a_dead_marker_is_left_where_it_is(self):
-        """F23: the gate reads the markers; it removes none."""
+        """The gate reads the markers; it removes none."""
         path = os.path.join(self.store.live_dir, "4242.json")
         os.makedirs(self.store.live_dir, exist_ok=True)
         ws.write_json(path, {"pid": 4242, "started": "t0", "stage": "design", "workflow": "w"})
@@ -751,7 +751,7 @@ class TestDesignApprove(GateCase):
         self.assertTrue(os.path.exists(path))
 
     def test_a_round_no_seat_reviewed_is_approved_over(self):
-        """F1: a round that ran to the end unreviewed leaves something to approve, as the handler says."""
+        """A round that ran to the end unreviewed leaves something to approve, as the handler says."""
         self.design_round(iteration=2, statuses=("failed",), unreviewed=True)
         self.assertIsNone(self.approve_check())
         bound = stage_gate.approval_round(self.workspace, self.consolidated())
@@ -764,13 +764,13 @@ class TestDesignApprove(GateCase):
         )
 
     def test_a_round_with_no_report_yet_refuses(self):
-        """F9: the "no report yet" row is the gate's."""
+        """The "no report yet" row is the gate's."""
         review = self.workspace.design_review()
         ws.write_json(review.snapshot_meta_path, {"round_id": "round-running", "sha256": SHA})
         self.assertRefused(self.approve_check(), stage_gate.EXIT_REFUSED, "has no report yet")
 
     def test_the_revision_after_a_capped_round_without_blocking_findings(self):
-        """F7: only an accepted low finding at the cap: its one revision is approved without re-review."""
+        """Only an accepted low finding at the cap: its one revision is approved without re-review."""
         self.design_round(findings=[finding("F1", severity="low")], iteration=2)
         self.plan(REVISED_PLAN)
         self.assertIsNone(self.approve_check())
@@ -808,14 +808,14 @@ class TestDesignApprove(GateCase):
         self.add_event({"stage": "implementer", "status": "ok", "at": ws.utcnow()})
 
     def test_each_exit_of_the_capped_revision(self):
-        """F12: approved, built on, and no findings view at all."""
+        """Approved, built on, and no findings view at all."""
         self.design_round(iteration=2)
         self.plan(REVISED_PLAN)
         self.assertEqual(self.final_pass(), {"state": "done", "pending": False, "plan_changed": True})
         # Already approved: no final pass to offer it again.
         self.approve()
         self.assertIsNone(self.final_pass()["state"])
-        # F10: but for design approve rewriting that approval, which skips that exit alone.
+        # But for design approve rewriting that approval, which skips that exit alone.
         state = self.workspace.read_state()
         design = self.design_view()
         rewriting = stage_gate.design_final_pass(self.workspace, self.loaded, state, design, rewriting=True)
@@ -832,7 +832,7 @@ class TestDesignApprove(GateCase):
         self.assertEqual(self.final_pass(), {"state": "done", "pending": False, "plan_changed": None})
 
     def test_an_approved_capped_revision_may_be_approved_again_to_repair_its_pin(self):
-        """F2: with or without blocking findings in the capped round, the approval it has is no refusal."""
+        """With or without blocking findings in the capped round, the approval it has is no refusal."""
         for findings in ([finding("F1", severity="low")], [finding("F1")]):
             with self.subTest(severity=findings[0]["severity"]):
                 self.plan()
@@ -841,7 +841,7 @@ class TestDesignApprove(GateCase):
                 # A record with no pin: the write that pinned it was not this record's.
                 self.approve(pin=False)
                 self.assertIsNone(self.approve_check())
-                # F10: the exception is design approve's own argument, not a blanked record:
+                # The exception is design approve's own argument, not a blanked record:
                 # every other reader still sees the plan as approved.
                 state = self.workspace.read_state()
                 design = self.design_view()
@@ -1008,7 +1008,7 @@ class TestStart(GateCase):
         )
 
     def test_require_approval_refused(self):
-        """T8: the removed key is refused in the global file, and only warned about in a project's."""
+        """The removed key is refused in the global file, and only warned about in a project's."""
         text = (
             "design.require_approval was removed: set gates.level to B (you approve every design) "
             "or C (an approver may, when the bar clears)"
@@ -1033,7 +1033,7 @@ class TestStart(GateCase):
                 self.assertIsNone(self.start())
 
     def test_default_config_starts(self):
-        """T8: the default configuration holds no removed key: it validates, and ``start`` runs with it."""
+        """The default configuration holds no removed key: it validates, and ``start`` runs with it."""
         self.assertEqual(config_mod.validate(config_mod.default_config()), [])
         self.assertNotIn("require_approval", config_mod.default_config()["design"])
         # Only what `start` cannot do without: the test commands.

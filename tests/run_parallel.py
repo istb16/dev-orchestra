@@ -96,7 +96,6 @@ SPLIT_CLASSES: Tuple[str, ...] = ()
 #: covers the push guard, an acceptance or the user's files being kept; and a
 #: quick class gains nothing by being here.
 PORTABLE_CLASSES: Tuple[str, ...] = (
-    "test_baseline_scope.BaselineCallers",
     "test_cast_points.TestALockedCast",
     "test_cast_points.TestAnOldCast",
     "test_cast_points.TestDesignPoints",
@@ -167,6 +166,7 @@ PORTABLE_CLASSES: Tuple[str, ...] = (
     "test_review_pipeline2.TestWhatTheDesignSeatsAreRunWith",
     "test_review_rounds.TestStaleReports",
     "test_review_scope.ScopeInARound",
+    "test_scope_ranking.RankedCallers",
     "test_stages_review.TestCodeRefusalTable",
     "test_stages_review.TestDocsOnly",
     "test_stages_review.TestReview",

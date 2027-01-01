@@ -1,4 +1,4 @@
-"""``home_state``: the records 2.0 keeps outside the repository (T2 plan 4a, 4c; T2-N22).
+"""``home_state``: the records 2.0 keeps outside the repository.
 
 Temp paths are never assumed resolved (macOS ``/private/var``, Windows 8.3
 names): every comparison goes through ``os.path.realpath``.
@@ -31,7 +31,7 @@ class HomeCase(IsolatedCase):
 
 
 class TestTheRepoId(HomeCase):
-    """T2-N22: one id per repository, the same from every worktree of it."""
+    """One id per repository, the same from every worktree of it."""
 
     def test_the_common_dir_of_the_main_tree(self):
         self.assertEqual(real(home_state.common_dir(self.project)), real(os.path.join(self.project, ".git")))
@@ -181,7 +181,7 @@ class TestTheMainCheckout(HomeCase):
 
 
 class TestTheHomeIsOutsideTheRepository(HomeCase):
-    """T2-N22: a home a role could write is refused."""
+    """A home a role could write is refused."""
 
     def test_the_default_test_home_is_accepted(self):
         store = home_state.open_store(self.project)
@@ -222,7 +222,7 @@ class TestTheHomeIsOutsideTheRepository(HomeCase):
             home_state.open_store(self.project, link)
 
     def test_the_check_is_verified_public_one(self):
-        """F19: the refusal is ``verified.record_outside``'s, a public name, and nothing else's."""
+        """The refusal is ``verified.record_outside``'s, a public name, and nothing else's."""
         outside = os.path.join(self.tmp, "elsewhere")
         self.assertEqual(home_state.inside_refusal(outside, self.project), "")
         with mock.patch.object(verified, "record_outside", return_value=False) as asked:
@@ -297,8 +297,8 @@ class TestTheRecords(HomeCase):
         with self.assertRaises(ValueError):
             home_state.record_stop(self.store, "other", "w1", {})
 
-    def test_t_p6_the_stop_kinds(self):
-        """T-P6: every change-set kind is recorded; ``denied`` (T2's) is refused, and still read back."""
+    def test_the_stop_kinds(self):
+        """Every change-set kind is recorded; ``denied``, an earlier version's, is refused but read back."""
         self.assertEqual(
             home_state.STOP_KINDS, ("ref", "workflow", "survivor", *changeset.KINDS, home_state.PARTIAL_APPLY)
         )
@@ -311,7 +311,7 @@ class TestTheRecords(HomeCase):
         home_state.clear_stop(self.store)
         with self.assertRaises(ValueError):
             home_state.record_stop(self.store, "denied", "w1", ["x"])
-        # A stop recorded before T4 is read as it was written.
+        # A stop an earlier version recorded is read as it was written.
         os.makedirs(self.store.base, exist_ok=True)
         ws.write_json(self.store.stop_path, {"kind": "denied", "workflow": "w1", "detail": ["x"]})
         self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "denied")
@@ -323,7 +323,7 @@ class TestTheRecords(HomeCase):
         self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "unreadable")
 
     def test_a_batch_stop_flags_epoch_is_no_earlier_than_the_flag_was_visible(self):
-        """F15: ``at_epoch`` is taken once the flag is on disk, so no git call before that is "after" it."""
+        """``at_epoch`` is taken once the flag is on disk, so no git call before that is "after" it."""
         real_write = home_state.ws.write_json
         visible: List[float] = []
 
@@ -400,7 +400,7 @@ class TestLiveMarkers(HomeCase):
         self.assertEqual(home_state.live_markers(self.store), [])
 
     def test_a_dead_pid_is_skipped_by_a_reader_and_pruned_by_a_hold(self):
-        """F23: ``live_markers`` reads only; a hold prunes the dead ones before it writes its own."""
+        """``live_markers`` reads only; a hold prunes the dead ones before it writes its own."""
         path = os.path.join(self.store.live_dir, "4242.json")
         self.write_marker(4242, "t0")
         with mock.patch.object(execution_tree, "pid_alive", side_effect=lambda pid: pid != 4242):
@@ -414,7 +414,7 @@ class TestLiveMarkers(HomeCase):
         self.assertFalse(os.path.exists(path))
 
     def test_a_garbled_marker_is_judged_by_its_file_name(self):
-        """F20: a marker that cannot be read is the pid in its name: pruned once that pid is dead."""
+        """A marker that cannot be read is the pid in its name: pruned once that pid is dead."""
         os.makedirs(self.store.live_dir, exist_ok=True)
         path = os.path.join(self.store.live_dir, "4243.json")
         with open(path, "w", encoding="utf-8") as handle:
@@ -425,7 +425,7 @@ class TestLiveMarkers(HomeCase):
         self.assertFalse(os.path.exists(path))
 
     def test_a_marker_that_cannot_be_removed_is_not_reported_removed(self):
-        """F20: only the pids whose files are gone are returned."""
+        """Only the pids whose files are gone are returned."""
         path = os.path.join(self.store.live_dir, "4242.json")
         self.write_marker(4242, "t0")
         with (
@@ -471,7 +471,7 @@ class TestLiveMarkers(HomeCase):
 
 
 class TestProjects(HomeCase):
-    """T7: what the home keeps of a Project, and which worktree runs which task."""
+    """What the home keeps of a Project, and which worktree runs which task."""
 
     def setUp(self):
         super().setUp()
@@ -518,7 +518,7 @@ class TestProjects(HomeCase):
 
 
 class TestRangeMarkers(HomeCase):
-    """T5: the markers of the inert worktrees range reviews make."""
+    """The markers of the inert worktrees range reviews make."""
 
     HEAD = "a" * 40
 

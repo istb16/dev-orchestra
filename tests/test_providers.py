@@ -386,14 +386,6 @@ class TestUserProviders(IsolatedCase):
         self.assertEqual(report["loaded"], [])
         self.assertNotIn("mycli", providers.available_providers())
 
-    def test_the_1x_switch_does_not_disable_loading(self):
-        self.write_user_provider("mycli")
-        os.environ.pop(providers.USER_PROVIDERS_DISABLED_ENV, None)
-        os.environ["DEV_ORCHESTRA_NO_USER_PROVIDERS"] = "1"
-        report = self.load_user_providers()
-        self.assertTrue(report["enabled"])
-        self.assertEqual([item["name"] for item in report["loaded"]], ["mycli"])
-
     def test_loading_again_forgets_a_deleted_module(self):
         path = self.write_user_provider("mycli")
         self.load_user_providers()

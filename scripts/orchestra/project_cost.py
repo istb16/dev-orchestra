@@ -1,4 +1,4 @@
-"""What a Project's tasks cost, against the budget each was confirmed with (T7).
+"""What a Project's tasks cost, against the budget each was confirmed with.
 
 Two figures per task, both ``metrics.cost_window``'s over every workflow of
 the task, its follow-ups included:
@@ -98,7 +98,7 @@ def describe(cost: Optional[Dict[str, Any]], budget: Optional[float]) -> str:
     parts = []
     if cost["through_merge_usd"] is not None:
         shown = amount(cost["through_merge_usd"], cost["through_merge_floor"])
-        parts.append("%s through merge (target %s)" % (shown, ws.fmt_usd(metrics.TARGET_USD)))
+        parts.append("%s through merge" % shown)
     against = " (budget %s)" % ws.fmt_usd(budget) if budget is not None else ""
     parts.append("%s in all%s" % (amount(cost["total_usd"], cost["total_floor"]), against))
     return "cost: " + ", ".join(parts)

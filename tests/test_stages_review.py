@@ -1,4 +1,4 @@
-"""``review``, code ``triage`` and ``accept`` (T2 PR 2, part B: plan item 2.6).
+"""``review``, code ``triage`` and ``accept``.
 
 Each case runs the commands as a user types them, in this process, with every
 seat on ``mock``: a writing run is recorded as an event (``BuildCase``), the
@@ -90,7 +90,7 @@ class ReviewCase(BuildCase):
 
 class TestReview(ReviewCase):
     def test_a_round_runs_exactly_the_cast_seats(self):
-        """P7: the panel is the cast's review seats, each launched as ``code_reviewer``."""
+        """The panel is the cast's review seats, each launched as ``code_reviewer``."""
         data = self.reviewed()
         seats = self.review_seats()
         runs = [line for line in self.traced() if line.get("role") == "code_reviewer"]
@@ -122,7 +122,7 @@ class TestReview(ReviewCase):
         self.assertEqual((self.report()["iteration"], self.report()["snapshot"]["scope"]), (3, "whole"))
         self.assertIn("round 3 of 3;", out)
 
-    def test_n5_no_passing_test_on_the_current_tree_is_refused(self):
+    def test_no_passing_test_on_the_current_tree_is_refused(self):
         self.change()
         self.assertIn("no test passed", self.refused_untouched(2, "review"))
         self.run_tests()
@@ -142,7 +142,7 @@ class TestReview(ReviewCase):
         self.run_tests()
         self.assertIn("untriaged", self.refused_untouched(2, "review"))
 
-    def test_n15_the_round_cap_exits_3(self):
+    def test_the_round_cap_exits_3(self):
         self.configure(
             tests={"commands": list(self.COMMANDS)},
             review={
@@ -158,7 +158,7 @@ class TestReview(ReviewCase):
         self.run_tests()
         self.assertIn("round cap", self.refused_untouched(3, "review"))
 
-    def test_n15_a_change_over_max_chars_exits_3(self):
+    def test_a_change_over_max_chars_exits_3(self):
         self.configure(
             tests={"commands": list(self.COMMANDS)},
             review={"design": {"max_iterations": 2}, "context": {"max_chars": 10}},
@@ -170,7 +170,7 @@ class TestReview(ReviewCase):
         self.assertEqual(code, 3, out + err)
         self.assertEqual([line for line in self.traced() if line.get("role") == "code_reviewer"], [])
 
-    def test_p9_a_detached_review_through_jobs_wait(self):
+    def test_a_detached_review_through_jobs_wait(self):
         self.reply("code_reviewer", "NO_FINDINGS\n")
         self.change()
         self.run_tests()
@@ -192,7 +192,7 @@ class TestReview(ReviewCase):
 
 
 class TestScopeBlock(ReviewCase):
-    """T5 PR 1: the callers scope goes to every seat alike, and the round is ``run_round``."""
+    """The callers scope goes to every seat alike, and the round is ``run_round``."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -315,7 +315,7 @@ class TestScopeBlock(ReviewCase):
 
 
 class TestDocsOnly(ReviewCase):
-    """P5: a change to documentation alone leaves the ``tests`` seat out, and the round records it."""
+    """A change to documentation alone leaves the ``tests`` seat out, and the round records it."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -368,7 +368,7 @@ class TestDocsOnly(ReviewCase):
 
 
 class TestTriage(ReviewCase):
-    def test_n14_the_refused_triages(self):
+    def test_the_refused_triages(self):
         data = self.reviewed()
         first = str(data["findings"][0]["id"])
         for argv, said in (
@@ -407,7 +407,7 @@ class TestAccept(ReviewCase):
         # Every seat is on mock: one vendor, said on stderr.
         self.assertIn("warning: ", err)
 
-    def test_n2a_the_human_gate(self):
+    def test_the_human_gate(self):
         self.settled()
         for argv, said in (
             (("accept",), "a note in the human's own words is required"),
@@ -418,8 +418,8 @@ class TestAccept(ReviewCase):
         self.set_env("GIT_ALLOW_PROTOCOL", "dev-orchestra-none")
         self.assertIn("launched role's environment", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n2a_a_live_marker_refuses_accept(self):
-        """N2a's live marker: a role run held by a live child, and a live pid
+    def test_a_live_marker_refuses_accept(self):
+        """Live marker: a role run held by a live child, and a live pid
         whose start cannot be read, both refuse ``accept`` until it ends."""
         self.settled()
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -440,11 +440,11 @@ class TestAccept(ReviewCase):
         child.wait()
         self.assertEqual(run_cli("accept", "--note", NOTE)[0], 0)
 
-    def test_n2b_untriaged(self):
+    def test_untriaged(self):
         self.reviewed()
         self.assertIn("untriaged", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n2c_accepted_not_fixed(self):
+    def test_accepted_not_fixed(self):
         data = self.reviewed()
         ids = [str(f["id"]) for f in data["findings"]]
         self.assertEqual(run_cli("triage", *ids, "--status", "accepted", "--note", "Fix it.")[0], 0)
@@ -484,7 +484,7 @@ class TestAccept(ReviewCase):
         self.assertIn("the code final pass is retest: run `test` on the fix", said)
 
     def test_the_final_pass_blocked_is_refused(self):
-        """A-F1: accepted findings left unfixed with the fixer's budget spent are not accepted."""
+        """Accepted findings left unfixed with the fixer's budget spent are not accepted."""
         self.at_the_cap_with_an_accepted_finding()
         book = ledger_mod.Ledger(self.workspace(), ledger_mod.budget_settings({}))
         for _ in range(ledger_mod.DEFAULT_BUDGETS["review_fixer"]):
@@ -494,7 +494,7 @@ class TestAccept(ReviewCase):
         self.assertIn("fixer's budget (review_fixer) is spent", said)
 
     def test_the_final_pass_done_accepts_a_differing_reviewed_tree(self):
-        """A-F6, A-F16: the fix re-tested and not re-reviewed is accepted, and the note gives no reason."""
+        """The fix re-tested and not re-reviewed is accepted, and the note gives no reason."""
         self.at_the_cap_with_an_accepted_finding()
         self.fixed()
         self.run_tests()
@@ -534,7 +534,7 @@ class TestAccept(ReviewCase):
                 self.assertIn(said, refused)
 
     def test_a_snapshot_no_seat_reviewed_is_refused(self):
-        """A-F2: a review refused over ``max_chars`` after its snapshot was taken leaves one
+        """A review refused over ``max_chars`` after its snapshot was taken leaves one
         no seat saw; the clean report of the tree before is not taken for it."""
         self.settled()
         self.change(text="print('%s')\n" % ("x" * 200))
@@ -549,7 +549,7 @@ class TestAccept(ReviewCase):
         self.assertIn("run `review`", said)
 
     def test_a_round_no_seat_came_back_from_is_refused(self):
-        """A-F3: a round whose every seat failed reviewed nothing."""
+        """A round whose every seat failed reviewed nothing."""
         self.reply("code_reviewer", FINDING)
         self.change()
         self.run_tests()
@@ -560,24 +560,24 @@ class TestAccept(ReviewCase):
         said = self.refused_untouched(2, "accept", "--note", NOTE)
         self.assertIn("no reviewer came back ok on the reviewed snapshot", said)
 
-    def test_n2d_a_file_edited_after_the_review(self):
+    def test_a_file_edited_after_the_review(self):
         self.settled()
         self.write("src/app.py", "print('after the review')\n")
         self.assertIn("not the reviewed one", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n2e_a_file_edited_and_tested_after_the_review(self):
+    def test_a_file_edited_and_tested_after_the_review(self):
         self.settled()
         self.change(text="print('after the review')\n")
         self.run_tests()
         self.assertIn("not the reviewed one", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n2f_the_last_test_failed(self):
+    def test_the_last_test_failed(self):
         self.settled()
         with self.failing_tests():
             self.assertEqual(run_cli("test")[0], 1)
         self.assertIn("last test did not pass", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n12j_a_test_event_edited_in_state_json_refuses_with_2(self):
+    def test_a_test_event_edited_in_state_json_refuses_with_2(self):
         self.settled()
         state = self.state()
         tested = [e for e in state["events"] if e.get("stage") == "test"]
@@ -585,7 +585,7 @@ class TestAccept(ReviewCase):
         self.workspace().write_state(state)
         self.assertIn("gate record edited", self.refused_untouched(2, "accept", "--note", NOTE))
 
-    def test_n2g_a_change_inside_the_workflow_dir_only(self):
+    def test_a_change_inside_the_workflow_dir_only(self):
         self.settled()
         ws.write_text(os.path.join(self.workspace().dir, "notes.md"), "the orchestrator's notes\n")
         code, out, err = run_cli("accept", "--note", NOTE)
@@ -593,7 +593,7 @@ class TestAccept(ReviewCase):
 
 
 class TestCodeRefusalTable(ReviewCase):
-    """T2-N13, the code half: the command-table refusals no other case here walks with the whole check.
+    """The code half: the command-table refusals no other case here walks with the whole check.
 
     Each row exits as the table says, runs no seat and leaves ``state.json`` byte-identical
     (``refused_untouched``). The rows the classes above already walk that way are not repeated.

@@ -1,22 +1,13 @@
-"""The reviewer scorecard: ``scorecard``, copied from 1.x's ``optimization_report``.
+"""The reviewer scorecard: ``scorecard``.
 
-The scorecard classes of 1.x's ``test_optimization`` (matching events to
-rounds, counting a finding once, found alone, the figures, the rounds a
-conditional reviewer sat out, the model slots) and
-``test_optimization_report.ScorecardSeverityAndModels`` moved here unchanged
-in what they check: they call the
-functions, which moved with their bodies byte-identical. Only the imports
-name the new modules, under the names the tests used.
+Matching events to rounds, counting a finding once, found alone, the figures,
+the rounds a conditional reviewer sat out, and the model slots.
 """
 
 from __future__ import annotations
 
-import ast
-import os
 import unittest
 from typing import Any, Dict, List, Optional
-
-from helpers import SCRIPTS_DIR
 
 from orchestra import optimization as opt
 from orchestra import scorecard as opt_report
@@ -443,7 +434,7 @@ class TestScorecardLeftOutRounds(unittest.TestCase):
         self.assertIn("left out of 3 round(s)", "\n".join(rows))
 
     def test_a_reviewer_run_by_a_later_event_of_the_round_was_not_left_out(self):
-        """Left out of the panel, then run on its own with ``--only``."""
+        """Left out of the panel, then run on its own."""
         events = [
             conditional_event([scored_run("a")], [condition("s", False)]),
             conditional_event([scored_run("s")], []),
@@ -645,7 +636,7 @@ class TestScorecardModelSlots(unittest.TestCase):
         self.assertEqual(card["reviewers"]["a"]["models"]["high-risk"]["reported"], 1)
 
     def test_a_later_event_of_the_round_decides_the_slot(self):
-        """``--high-risk`` on an ``--only`` re-run: each run's spend stays with its own slot."""
+        """The high-risk slot on a second run: each run's spend stays with its own slot."""
         events = [
             scored_event([scored_run("a", billed=100)]),
             scored_event([scored_run("a", billed=300, slot=HIGH)]),
@@ -1146,25 +1137,6 @@ class ScorecardSeverityAndModels(unittest.TestCase):
             ),
         )
         self.assertEqual(result["findings"], 2)
-
-
-# --------------------------------------------------------------------------- the copy (P15)
-
-
-class TestTheCopy(unittest.TestCase):
-    """``scorecard`` imports only what the plan names; nothing of 1.x's ``tier_record`` came along."""
-
-    def test_the_imports(self):
-        path = os.path.join(SCRIPTS_DIR, "orchestra", "scorecard.py")
-        with open(path, encoding="utf-8") as handle:
-            tree = ast.parse(handle.read())
-        imported = set()
-        for node in tree.body:
-            if isinstance(node, ast.ImportFrom) and node.module != "__future__":
-                imported.update(alias.name for alias in node.names)
-        expected = {"SEVERITIES", "round_key", "USUAL_SLOT", "HIGH_RISK_SLOT", "is_int"}
-        expected |= {"Any", "Dict", "List", "Sequence", "Tuple", "cast"}
-        self.assertEqual(imported, expected)
 
 
 if __name__ == "__main__":

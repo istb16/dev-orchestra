@@ -1,12 +1,10 @@
-"""``report metrics``: tasks, ``merged``, the cost window, interventions and the scorecard (T3 PR 2).
+"""``report metrics``: tasks, ``merged``, the cost window, interventions and the scorecard.
 
-P12a-P12j build a real git repository in a temporary directory and the
+Most cases build a real git repository in a temporary directory and the
 workflows' records by hand, with the dates of commits and of the reflog set
-through ``GIT_COMMITTER_DATE``, so ``merged_at`` and the cost window are
-exact. P13 runs the command; N12 refuses a task id that could name a path.
-``TestPerspectiveStats`` holds the 1.x ``TestTheScorecardThroughTheCli``
-tests, over 2.0's records: the
-reviewer ids ``<provider>-<perspective>`` are scored by perspective.
+through ``GIT_COMMITTER_DATE``, so ``merged_at`` and the cost window are exact.
+In ``TestPerspectiveStats`` the reviewer ids ``<provider>-<perspective>`` are
+scored by perspective.
 """
 
 from __future__ import annotations
@@ -139,9 +137,9 @@ class MetricsCase(IsolatedCase):
 
 
 class TestMerged(MetricsCase):
-    """P12a-P12f, P12h, P12i: ``merged`` is found from the accepted content."""
+    """``merged`` is found from the accepted content."""
 
-    def test_p12a_a_no_ff_merge_dates_the_task_and_bounds_its_cost(self):
+    def test_a_no_ff_merge_dates_the_task_and_bounds_its_cost(self):
         a = self.workflow(
             "wf-a",
             events=[
@@ -173,7 +171,7 @@ class TestMerged(MetricsCase):
         kinds = {entry["workflow"]: entry["kind"] for entry in task["workflows"]}
         self.assertEqual(kinds, {"wf-a": "initial", "wf-b": "post-acceptance"})
 
-    def test_p12b_a_direct_commit_to_main_is_dated_by_the_reflog(self):
+    def test_a_direct_commit_to_main_is_dated_by_the_reflog(self):
         a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
         self.write("app.py", "two\n")
         self.accept(a)
@@ -182,7 +180,7 @@ class TestMerged(MetricsCase):
         self.assertEqual((task["state"], task["merged_sha"]), (metrics.MERGED, carrier))
         self.assertEqual((task["merged_at"], task["merged_at_source"]), (stamp(4), metrics.SOURCE_REFLOG))
 
-    def test_p12c_an_unrelated_commit_to_the_same_path_is_not_the_task(self):
+    def test_an_unrelated_commit_to_the_same_path_is_not_the_task(self):
         a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
         self.write("app.py", "two\n")
         self.accept(a)
@@ -193,14 +191,14 @@ class TestMerged(MetricsCase):
         self.assertIsNone(task["merged_sha"])
         self.assertFalse(task["in_comparison"])
 
-    def test_p12d_nothing_committed_is_unmerged(self):
+    def test_nothing_committed_is_unmerged(self):
         a = self.workflow("wf-a")
         self.write("app.py", "two\n")
         self.accept(a)
         task = self.task()
         self.assertEqual((task["state"], task["merged_at"]), (metrics.ACCEPTED, None))
 
-    def test_p12e_a_fast_forward_counts_a_run_made_before_it(self):
+    def test_a_fast_forward_counts_a_run_made_before_it(self):
         a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
         self.git("checkout", "-q", "-b", "feature")
         self.write("app.py", "two\n")
@@ -217,7 +215,7 @@ class TestMerged(MetricsCase):
         self.assertAlmostEqual(task["cost_usd"], 3.0)
         self.assertEqual(task["after_merge"], [])
 
-    def test_p12f_a_fast_forward_with_no_reflog_is_a_lower_bound(self):
+    def test_a_fast_forward_with_no_reflog_is_a_lower_bound(self):
         a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
         self.git("checkout", "-q", "-b", "feature")
         self.write("app.py", "two\n")
@@ -232,7 +230,7 @@ class TestMerged(MetricsCase):
         self.assertEqual(task["merged_at"], stamp(4))
         self.assertEqual(task["merged_at_source"], metrics.SOURCE_COMMIT_DATE)
 
-    def test_p12h_a_commit_that_leaves_out_an_accepted_path_is_unmerged(self):
+    def test_a_commit_that_leaves_out_an_accepted_path_is_unmerged(self):
         a = self.workflow("wf-a")
         self.write("app.py", "two\n")
         self.write("lib.py", "two\n")
@@ -242,7 +240,7 @@ class TestMerged(MetricsCase):
             self.git("commit", "-qm", "half of it")
         self.assertEqual(self.task()["state"], metrics.ACCEPTED)
 
-    def test_p12i_no_tree_or_an_unreadable_one_is_said(self):
+    def test_no_tree_or_an_unreadable_one_is_said(self):
         for tree in (None, "f" * 40):
             with self.subTest(tree=tree):
                 a = self.workflow("wf-a")
@@ -268,9 +266,9 @@ class TestMerged(MetricsCase):
 
 
 class TestTheWindowAndMain(MetricsCase):
-    """P12g, P12j: what the cost counts, and which ref is main."""
+    """What the cost counts, and which ref is main."""
 
-    def test_p12g_pre_design_after_merge_and_the_merge_instant(self):
+    def test_pre_design_after_merge_and_the_merge_instant(self):
         a = self.workflow(
             "wf-a",
             events=[
@@ -291,7 +289,7 @@ class TestTheWindowAndMain(MetricsCase):
         self.assertEqual([run["stage"] for run in task["after_merge"]], ["review_fixer"])
 
     def test_a_judge_run_before_the_plan_is_in_the_cost(self):
-        """T6: the ``pre`` run opens the window, so it is the issue's cost and not the questions'."""
+        """The ``pre`` run opens the window, so it is the issue's cost and not the questions'."""
         self.workflow(
             "wf-a",
             events=[
@@ -305,7 +303,7 @@ class TestTheWindowAndMain(MetricsCase):
         self.assertAlmostEqual(task["cost_usd"], 1.1)
         self.assertEqual(task["runs"], 2)
 
-    def test_p12j_main_falls_back_in_order(self):
+    def test_main_falls_back_in_order(self):
         root = self.project
         self.assertEqual(metrics.resolve_main(root, None), ("main", self.base))
         self.git("update-ref", "refs/remotes/origin/main", self.base)
@@ -322,7 +320,7 @@ class TestTheWindowAndMain(MetricsCase):
             with self.subTest(ref=bad), self.assertRaises(metrics.MetricsError):
                 metrics.resolve_main(root, bad)
 
-    def test_p12j_an_accepted_unmerged_task_is_out_of_the_comparison(self):
+    def test_an_accepted_unmerged_task_is_out_of_the_comparison(self):
         a = self.workflow("wf-a", events=[run_event("architect", stamp(1), 1.0)])
         self.write("app.py", "two\n")
         self.accept(a)
@@ -331,7 +329,7 @@ class TestTheWindowAndMain(MetricsCase):
         self.assertEqual(report["cost_per_issue"]["merged_tasks"], 0)
         self.assertIn("excluded from the cost comparison", "\n".join(metrics.render(report)))
 
-    def test_p12j_an_unpriced_run_is_a_floor_and_the_ledger_gap_is_unattributed(self):
+    def test_an_unpriced_run_is_a_floor_and_the_ledger_gap_is_unattributed(self):
         ledger = {"tokens": {"by_stage": {"architect": {"runs": 2, "cost_usd": 10.0}}}}
         self.workflow(
             "wf-a",
@@ -353,9 +351,9 @@ class TestTheWindowAndMain(MetricsCase):
 
 
 class TestTheTaskLink(MetricsCase):
-    """N12: a ``task.json`` edited to a task that could name a path is refused."""
+    """A ``task.json`` edited to a task that could name a path is refused."""
 
-    def test_n12_a_task_edited_to_a_path_is_refused(self):
+    def test_a_task_edited_to_a_path_is_refused(self):
         for edited in ("a:b", "../x", "A", ""):
             with self.subTest(task=edited):
                 workspace = self.workflow("wf-a")
@@ -367,7 +365,7 @@ class TestTheTaskLink(MetricsCase):
                 names = [entry["task"] for entry in self.report()["tasks"]]
                 self.assertEqual(names, ["workflow:wf-a"])
 
-    def test_n12_the_cache_file_name_is_hashed(self):
+    def test_the_cache_file_name_is_hashed(self):
         store = home_state.open_store(self.project)
         for task in ("../x", "a:b", "workflow:wf-a", "463"):
             with self.subTest(task=task):
@@ -377,7 +375,7 @@ class TestTheTaskLink(MetricsCase):
                 name = os.path.basename(path)
                 self.assertRegex(name, r"^[0-9a-f]{16}\.json$")
 
-    def test_n12_parse_task(self):
+    def test_parse_task(self):
         self.assertEqual(workflow_mod.parse_task("#463"), "463")
         self.assertEqual(workflow_mod.parse_task(" 463 "), "463")
         for bad in ("a:b", "../x", "#", "", "-1", "A"):
@@ -1043,12 +1041,11 @@ class TestFixChecks(MetricsCase):
         self.assertFalse([line for line in metrics.render(self.report()) if "fix checks" in line])
 
 
-#: ``report metrics --json``'s keys (T3 plan, section 7).
+#: ``report metrics --json``'s keys.
 TOP_KEYS = [
     "schema",
     "advisory",
     "main",
-    "targets",
     "tasks",
     "interventions",
     "cost_per_issue",
@@ -1082,14 +1079,14 @@ TASK_KEYS = [
 
 
 class TestTheCommand(CliCase):
-    """P13: ``report metrics`` as typed, its text and its ``--json``."""
+    """``report metrics`` as typed, its text and its ``--json``."""
 
     def metrics_json(self, *argv: str) -> Dict[str, Any]:
         code, out, err = run_cli("report", "metrics", "--json", *argv)
         self.assertEqual(code, 0, err)
         return json.loads(out)
 
-    def test_p13_the_text_and_the_json(self):
+    def test_the_text_and_the_json(self):
         code, out, err = run_cli("start", "--request", self.request_file, "--task", "#1")
         self.assertEqual(code, 0, err)
         link = ws.read_json(workflow_mod.task_path(self.workspace().dir), {})
@@ -1099,16 +1096,11 @@ class TestTheCommand(CliCase):
         self.assertTrue(out.startswith("report metrics -- advisory: %s\n" % metrics.ADVISORY))
         self.assertIn("\nTasks\n  1 ", out)
         self.assertIn("running", out)
-        self.assertIn(
-            "Real bugs in the release sweep: not measured -- no .ai/releases/*/sweep.json (T5); "
-            "target <= 11 (docs/v2/baseline-1.6.0.md)",
-            out,
-        )
+        self.assertIn("Real bugs in the release sweep: not measured -- no .ai/releases/*/sweep.json\n", out)
         self.assertIn("Chain: 1 of 1 workflow verified", out)
         data = self.metrics_json()
         self.assertEqual(list(data), TOP_KEYS)
         self.assertEqual(list(data["tasks"][0]), TASK_KEYS)
-        self.assertEqual(data["targets"]["cost_per_issue_usd"], 6.45)
         self.assertEqual(data["overrides"], {"cast_set": {"total": 0, "forced": 0, "by_action": {}}})
         self.assertEqual(data["real_bugs"]["status"], "not-measured")
         self.assertEqual(data["tasks"][0]["interventions"]["total"], 0)
@@ -1159,7 +1151,7 @@ class TestTheCommand(CliCase):
         out = run_cli("report", "metrics")[1]
         self.assertIn("Casts changed by the host: 3 (add 2, remove 1); 1 forced", out)
 
-    def test_p13_real_bugs_are_read_from_a_sweep(self):
+    def test_real_bugs_are_read_from_a_sweep(self):
         self.start()
         path = os.path.join(self.project, ".ai", "releases", "v2.0.0", "sweep.json")
         os.makedirs(os.path.dirname(path))
@@ -1168,7 +1160,7 @@ class TestTheCommand(CliCase):
         releases = [{"release": "v2.0.0", "real_bugs": 3, "cost_usd": 18.42}]
         self.assertEqual(bugs, {"status": "measured", "reason": None, "releases": releases})
         out = run_cli("report", "metrics")[1]
-        self.assertIn("Real bugs in the release sweep: 3 in v2.0.0 (sweep $18.42); target <= 11", out)
+        self.assertIn("Real bugs in the release sweep: 3 in v2.0.0 (sweep $18.42)\n", out)
 
     def test_a_range_and_a_sweep_workflow_are_no_task(self):
         self.start()
@@ -1179,7 +1171,7 @@ class TestTheCommand(CliCase):
             other.record_event("start", "ok", {})
         self.assertEqual(self.metrics_json()["tasks"], tasks)
 
-    def test_p13_the_perspective_rekey_matches_the_scorecard(self):
+    def test_the_perspective_rekey_matches_the_scorecard(self):
         workspace = self.workspace().ensure()
         sha = "e" * 64
         usage = {"cost_usd": 1.0}
@@ -1211,7 +1203,7 @@ class TestTheCommand(CliCase):
         ]
         self.assertEqual(card, json.loads(json.dumps(expected)))
 
-    def test_p13_refusals_and_the_stop(self):
+    def test_refusals_and_the_stop(self):
         self.start()
         self.assertEqual(run_cli("report", "metrics", "--main=-x")[0], 2)
         self.assertEqual(run_cli("report", "metrics", "--main", "nope")[0], 2)
@@ -1221,7 +1213,7 @@ class TestTheCommand(CliCase):
         home_state.record_stop(store, home_state.STOP_KINDS[0], TEST_WORKFLOW, "x")
         self.assertEqual(run_cli("report", "metrics")[0], 10)
 
-    def test_n12_start_refuses_a_task_that_could_name_a_path(self):
+    def test_start_refuses_a_task_that_could_name_a_path(self):
         for bad in ("a:b", "../x"):
             with self.subTest(task=bad):
                 code, _out, err = run_cli("start", "--request", self.request_file, "--task", bad)

@@ -504,7 +504,7 @@ Metric: interventions per accepted task, by kind. `report metrics` prints it. Th
 
 `project show` gives two costs per task: **through merge**, which is the metric above, and the **total**, which adds the follow-ups after it. The budget warnings go by the total. A run nobody priced makes a figure a floor, worded "at least".
 
-The 1.6.0 baseline list is fixed in T3 under this definition, in `docs/v2/baseline-1.6.0.md`. It lists the 22 bugs, each with its location, fix PR and **introducing range**. The Epic's 19 come from the #426–#449 review and its 3 from the November review.
+The 1.6.0 baseline list was fixed in T3 under this definition; `main` no longer holds it (#470). It lists the 22 bugs, each with its location, fix PR and **introducing range**. The Epic's 19 come from the #426–#449 review and its 3 from the November review.
 
 ## 8. Robustness
 

@@ -548,13 +548,6 @@ class TestTranscript(IsolatedCase):
         path = self.write_transcript(entries * 50 + [dict(CLI_RUN, cwd=cwd)])
         self.assertTrue(rl.transcript_marks_session(path))
 
-    def test_the_1x_skill_and_typed_command_are_not_2_0_markers(self):
-        """Those are 1.x's hook's to answer; both answering reminds a 1.x session twice (N14)."""
-        for content in ("  /dev-orchestra go", "\n/dev-orchestra:dev-orchestra go", [text("/dev-orchestra")]):
-            self.assertFalse(rl.transcript_marks_session(self.write_transcript([user(content)])), content)
-        skill = assistant(tool_use("Skill", skill="dev-orchestra:dev-orchestra"))
-        self.assertFalse(rl.transcript_marks_session(self.write_transcript([user("go"), skill])))
-
 
 class HookCase(IsolatedCase):
     """A project with a config file and a transcript, and the hook run in-process."""
@@ -621,7 +614,7 @@ class TestScope(HookCase):
             ("Bash", "cd /r && bin/dev-orchestra2 status"),
             ("Bash", "sh /p/bin/dev-orchestra2 status"),
             ("Bash", "DEV_ORCHESTRA2_WORKFLOW=x dev-orchestra2 doctor"),
-            ("Bash", "git status; /p/bin/dev-orchestra2 review run"),
+            ("Bash", "git status; /p/bin/dev-orchestra2 design review"),
             ("Bash", "dev-orchestra2 doctor 2>&1 | tail -5"),
             ("PowerShell", '& "C:\\Program Files\\p\\bin\\dev-orchestra2.ps1" doctor'),
             ("PowerShell", "& C:\\p\\bin\\dev-orchestra2.ps1 status"),
@@ -653,28 +646,13 @@ class TestScope(HookCase):
             self.set_transcript([user("go"), assistant(tool_use(tool, command=command))])
             self.assertIsNone(self.hook("prompt", prompt="next"), command)
 
-    def test_the_1x_skill_and_cli_do_not_mark_the_session(self):
-        """With both hooks installed, a 1.x session is 1.x's hook's (N14)."""
-        for entries in (
-            [user("<command-name>/dev-orchestra:dev-orchestra</command-name>")],
-            [user("/dev-orchestra implement #254")],
-            [user("go"), assistant(tool_use("Skill", skill="dev-orchestra:dev-orchestra"))],
-            [user("go"), assistant(tool_use("Bash", command='python "/p/scripts/dev_orchestra.py" doctor'))],
-            [user("go"), assistant(tool_use("Bash", command="bin/dev-orchestra doctor"))],
-            [user("go"), assistant(tool_use("PowerShell", command="& C:\\p\\bin\\dev-orchestra.ps1 status"))],
-        ):
-            self.set_transcript(entries)
-            self.assertIsNone(self.hook("prompt", prompt="next"), entries)
-        self.set_transcript([])
-        self.assertIsNone(self.hook("prompt", prompt="/dev-orchestra:dev-orchestra fix the bug"))
-
     def test_workflow_dir_for_session_hash_marks_session(self):
         self.mark_workflow()
         self.assertIsNotNone(self.hook("prompt", prompt="next"))
         self.assertIsNone(self.hook("prompt", prompt="next", session_id="another-session"))
 
-    def test_a_workflow_dir_1x_made_does_not_mark_the_session(self):
-        """1.x makes the same directory for the same session; only 2.0's marker counts (N14)."""
+    def test_a_workflow_dir_without_the_marker_does_not_mark_the_session(self):
+        """A repository may still hold directories 1.x made at the same path."""
         os.makedirs(self.workflow_dir())
         self.write(os.path.join(os.path.relpath(self.workflow_dir(), self.project), "state.json"), "{}")
         self.assertIsNone(self.hook("prompt", prompt="next"))

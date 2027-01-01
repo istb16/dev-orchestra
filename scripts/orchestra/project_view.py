@@ -1,4 +1,4 @@
-"""What ``project show`` says of a Project (T7).
+"""What ``project show`` says of a Project.
 
 :func:`overview` gathers it, :func:`render` words it. The state of a task that
 is running is read from its worktree while that exists; its Project's record
@@ -53,7 +53,6 @@ def overview(project: project_store.Project, store: home_state.Store) -> Dict[st
         "tasks": tasks,
         "cost": total,
         "warnings": warnings,
-        "target_usd": metrics.TARGET_USD,
     }
 
 
@@ -127,17 +126,17 @@ def render(data: Dict[str, Any]) -> List[str]:
     ]
     for task in data["tasks"]:
         lines += _task_lines(task)
-    lines += ["", _total_line(data["cost"], data["target_usd"])]
+    lines += ["", _total_line(data["cost"])]
     lines += ["warning: %s" % line for line in data["warnings"]]
     return lines
 
 
-def _total_line(cost: Optional[Dict[str, Any]], target: float) -> str:
+def _total_line(cost: Optional[Dict[str, Any]]) -> str:
     if cost is None:
-        return "cost: nothing measured yet; the target is %s a task" % ws.fmt_usd(target)
+        return "cost: nothing measured yet"
     spent = project_cost.amount(cost["total_usd"], cost["floor"])
     missing = " (not measured: %s)" % ", ".join(cost["unmeasured"]) if cost["unmeasured"] else ""
-    return "cost: %s in all%s; the target is %s a task through merge" % (spent, missing, ws.fmt_usd(target))
+    return "cost: %s in all%s" % (spent, missing)
 
 
 def _task_lines(task: Dict[str, Any]) -> List[str]:
