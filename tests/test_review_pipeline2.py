@@ -833,9 +833,17 @@ class TestWhatTheDesignSeatsAreRunWith(DesignReviewCase):
         self.assertEqual(
             list(json.loads(out))[:5], ["ok", "failed", "partial", "iteration", "max_iterations"]
         )
+        payload = json.loads(out)
+        self.assertEqual((payload["skipped"], payload["workflow"]), ([], self.workspace().workflow))
         event = self.round_events()[-1]
         for key in ("reviewers", "iteration", "round_id", "findings", "identical_rounds"):
             self.assertIn(key, event)
+
+    def test_the_next_step_shows_the_note_an_accepted_finding_needs(self):
+        self.ready()
+        code, out, err = run_cli("design", "review")
+        self.assertEqual(code, 0, out + err)
+        self.assertRegex(out, r"next: triage --design <ID> --status accepted\|.*\[--note T\]")
 
 
 # --------------------------------------------------------------------------- instructions

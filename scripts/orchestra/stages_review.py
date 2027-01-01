@@ -52,6 +52,7 @@ from . import (
     review,
     review_base,
     review_scope,
+    round_output,
     stage_gate,
     stage_runner,
 )
@@ -119,44 +120,6 @@ def panel(cast: Dict[str, Any], meta: Dict[str, Any]) -> "tuple[List[Dict[str, A
             continue
         running.append(reviewer)
     return running, skipped
-
-
-def _consolidate(
-    workspace: ws.Workspace,
-    runs: Sequence[review.ReviewerRun],
-    reviewers: Sequence[Dict[str, Any]],
-    iteration: int,
-    lineage: str,
-    round_id: Optional[str],
-    blocking: Sequence[str],
-) -> "tuple[Dict[str, Any], List[str]]":
-    """The round's report from the seats that ran, saved under its lock.
-
-    Every seat that runs runs every round on a fresh snapshot, so the round's
-    own runs are the whole reviewer table: there is nothing of an earlier one
-    to keep. A seat left out reads no report, so an old one is not rebuilt in.
-    """
-    ids = [str(r.get("id")) for r in reviewers]
-    findings, stale = review.read_reports(workspace, ids, review.current_snapshot_stamp(workspace))
-    run_dicts = [run.to_dict() for run in runs]
-
-    def rebuilt(_previous: Dict[str, Any]) -> Dict[str, Any]:
-        return review.build_consolidation(
-            workspace, run_dicts, findings, iteration, lineage, completed_round=round_id, blocking=blocking
-        )
-
-    return review.update_consolidation(workspace, rebuilt) or {}, stale
-
-
-def _reviewer_line(run: review.ReviewerRun) -> str:
-    mark = "ok" if run.status == "ok" else ("PARTIAL" if run.status == "partial" else "FAILED")
-    return "%-7s %-24s %-8s %-18s %s" % (
-        mark,
-        run.reviewer.get("id"),
-        run.reviewer.get("provider"),
-        run.model_display or "?",
-        run.error or "%d finding(s)" % run.findings,
-    )
 
 
 class RoundInfo(NamedTuple):
@@ -349,7 +312,9 @@ def review_round(ctx: Context, detach: bool = False) -> int:
     result = run_round(ctx, cast, meta, RoundInfo(planned.iteration, planned.lineage), high_risk=risky)
     if result.refused is not None:
         return result.refused
-    return _print_round(ctx, result.runs, result.data, planned.iteration, planned.cap, result.skipped)
+    return round_output.print_round(
+        ctx, workspace, result.runs, result.data, planned.iteration, planned.cap, "triage", result.skipped
+    )
 
 
 def run_round(
@@ -464,8 +429,14 @@ def run_round(
         err(str(exc))
         return RoundResult(EXIT_REFUSED, (), {}, ())
     round_id = meta.get("round_id")
-    data, stale = _consolidate(
-        workspace, runs, reviewers, iteration, lineage, round_id, loaded.blocking_severities()
+    data, stale = round_output.consolidate(
+        workspace,
+        reviewers,
+        runs,
+        iteration,
+        lineage,
+        completed_round=round_id,
+        blocking=loaded.blocking_severities(),
     )
     signature = review.findings_signature(data)
     # With review.whole_change_recheck on, a clean whole-change round after a
@@ -501,65 +472,12 @@ def run_round(
         token=token,
         cast=cast,
     )
-    for run in runs:
-        for warning in run.warnings:
-            err("warning: reviewer %s: %s" % (run.reviewer.get("id"), warning))
-    for entry in skipped:
-        err("note: %s sat this round out (%s): %s" % (entry["id"], entry["skipped"], entry["reason"]))
-    for reviewer_id in stale:
-        err("note: %s has no report for this snapshot; its earlier report was ignored" % reviewer_id)
-    if repeats > 1:
-        err(
-            "note: round %d produced the same findings as the previous round -- the last fix changed "
-            "nothing that the reviewers can see." % iteration
-        )
+    repeated = (
+        "round %d produced the same findings as the previous round -- the last fix changed "
+        "nothing that the reviewers can see." % iteration
+    )
+    round_output.say_notes(runs, skipped, stale, "snapshot", repeated if repeats > 1 else "")
     return RoundResult(None, runs, data, skipped)
-
-
-def _print_round(
-    ctx: Context,
-    runs: Sequence[review.ReviewerRun],
-    data: Dict[str, Any],
-    iteration: int,
-    cap: int,
-    skipped: Sequence[Dict[str, Any]],
-) -> int:
-    ok, failed, partial = review.summarise_runs(runs)
-    findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
-    workspace = ctx.workspace
-    if ctx.as_json:
-        emit_json(
-            {
-                "ok": ok,
-                "failed": failed,
-                "partial": partial,
-                "iteration": iteration,
-                "max_iterations": cap,
-                "reviewers": [run.to_dict() for run in runs],
-                "skipped": list(skipped),
-                "findings": [f.get("id") for f in findings],
-                "counts": data.get("counts"),
-                "workflow": workspace.workflow,
-            }
-        )
-    else:
-        for run in runs:
-            out(_reviewer_line(run))
-        out("")
-        line = "%d successful, %d failed" % (ok, failed)
-        if partial:
-            line += ", %d partial (change handed over as a file)" % partial
-        out(line)
-        out(
-            "round %d of %d; findings: %s"
-            % (iteration, cap, ", ".join(str(f.get("id")) for f in findings) or "none")
-        )
-        out("Consolidated: %s" % workspace.relative(workspace.consolidated_md_path))
-        if findings:
-            out("next: triage <ID> --status accepted|rejected|duplicate|needs-investigation [--note T]")
-    if ok == 0 and (failed or partial):
-        return EXIT_FAILED
-    return EXIT_OK
 
 
 def triage(

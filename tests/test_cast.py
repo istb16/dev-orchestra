@@ -1563,6 +1563,7 @@ STAGE_MODULES = (
     "stage_detach.py",
     "stages_build.py",
     "stages_review.py",
+    "round_output.py",
     "status.py",
     "jobs_cmd.py",
     "casting.py",

@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from . import approval as approval_mod
 from . import cast as cast_mod
@@ -50,6 +50,7 @@ from . import (
     project_start,
     review,
     review_base,
+    round_output,
     stage_gate,
     stage_runner,
     worktrees,
@@ -877,53 +878,6 @@ def _print_design(ctx: Context, cast: Mapping[str, Any]) -> None:
             out("next: show the human the plan, then design approve")
 
 
-def _consolidate(
-    scope: ws.Workspace,
-    reviewers: Sequence[Dict[str, Any]],
-    runs: Sequence[review.ReviewerRun],
-    iteration: int,
-    round_id: Optional[str],
-    reviewed: bool,
-) -> Tuple[Dict[str, Any], List[str]]:
-    """The round's report, from the seats' reports, saved under its lock.
-
-    Every seat of the cast runs every round, so the round's own runs are the
-    whole reviewer table. A round no seat reviewed publishes its id as
-    ``unreviewed_round``, never as a completed one: approving over it would
-    look clean. The lineage recorded is "", the one ``stage_gate.design_round``
-    counts the iteration with: the report lives in the workflow's own
-    directory, so a branch switch does not start the count again.
-    """
-    ids = [str(r.get("id")) for r in reviewers]
-    findings, stale = review.read_reports(scope, ids, review.current_snapshot_stamp(scope))
-    run_dicts = [run.to_dict() for run in runs]
-
-    def rebuilt(_previous: Dict[str, Any]) -> Dict[str, Any]:
-        return review.build_consolidation(
-            scope,
-            run_dicts,
-            findings,
-            iteration,
-            "",
-            completed_round=round_id if reviewed else None,
-            unreviewed_round=None if reviewed else round_id,
-        )
-
-    data = review.update_consolidation(scope, rebuilt) or {}
-    return data, stale
-
-
-def _reviewer_line(run: review.ReviewerRun) -> str:
-    mark = "ok" if run.status == "ok" else ("PARTIAL" if run.status == "partial" else "FAILED")
-    return "%-7s %-24s %-8s %-18s %s" % (
-        mark,
-        run.reviewer.get("id"),
-        run.reviewer.get("provider"),
-        run.model_display or "?",
-        run.error or "%d finding(s)" % run.findings,
-    )
-
-
 def design_review(ctx: Context, detach: bool = False) -> int:
     """``design review``: one design round over the plan, run by the cast's design-review seats.
 
@@ -1018,7 +972,18 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         return EXIT_REFUSED
     reviewed = any(run.status in ("ok", "partial") for run in runs)
     round_id = meta.get("round_id")
-    data, stale = _consolidate(scope, reviewers, runs, iteration, round_id, reviewed)
+    # A round no seat reviewed is never a completed one: approving over it would look clean.
+    # The lineage is "", the one ``stage_gate.design_round`` counts the iteration with: the report
+    # lives in the workflow's own directory, so a branch switch does not start the count again.
+    data, stale = round_output.consolidate(
+        scope,
+        reviewers,
+        runs,
+        iteration,
+        "",
+        completed_round=round_id if reviewed else None,
+        unreviewed_round=None if reviewed else round_id,
+    )
     repeats = book.register_signature("design_review", review.findings_signature(data))
     counts = data.get("counts") if isinstance(data.get("counts"), dict) else {}
     stage_runner.finish_reviews(
@@ -1038,49 +1003,12 @@ def design_review(ctx: Context, detach: bool = False) -> int:
         token=token,
         cast=cast,
     )
-    for run in runs:
-        for warning in run.warnings:
-            err("warning: reviewer %s: %s" % (run.reviewer.get("id"), warning))
-    for reviewer_id in stale:
-        err("note: %s has no report for this plan; its earlier report was ignored" % reviewer_id)
-    if repeats > 1:
-        err(
-            "note: design round %d produced the same findings as the previous round -- the last revision "
-            "changed nothing the reviewers can see." % iteration
-        )
-    ok, failed, partial = review.summarise_runs(runs)
-    findings = [f for f in data.get("findings") or [] if isinstance(f, dict)]
-    if ctx.as_json:
-        emit_json(
-            {
-                "ok": ok,
-                "failed": failed,
-                "partial": partial,
-                "iteration": iteration,
-                "max_iterations": cap,
-                "reviewers": [run.to_dict() for run in runs],
-                "findings": [f.get("id") for f in findings],
-                "counts": counts,
-            }
-        )
-    else:
-        for run in runs:
-            out(_reviewer_line(run))
-        out("")
-        line = "%d successful, %d failed" % (ok, failed)
-        if partial:
-            line += ", %d partial (change handed over as a file)" % partial
-        out(line)
-        out(
-            "round %d of %d; findings: %s"
-            % (iteration, cap, ", ".join(str(f.get("id")) for f in findings) or "none")
-        )
-        out("Consolidated: %s" % scope.relative(scope.consolidated_md_path))
-        if findings:
-            out("next: triage --design <ID> --status accepted|rejected|duplicate|needs-investigation")
-    if ok == 0 and (failed or partial):
-        return EXIT_FAILED
-    return EXIT_OK
+    repeated = (
+        "design round %d produced the same findings as the previous round -- the last revision "
+        "changed nothing the reviewers can see." % iteration
+    )
+    round_output.say_notes(runs, (), stale, "plan", repeated if repeats > 1 else "")
+    return round_output.print_round(ctx, scope, runs, data, iteration, cap, "triage --design")
 
 
 def triage_design(ctx: Context, ids: Sequence[str], status: str, note: Optional[str]) -> int:

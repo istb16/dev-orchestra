@@ -84,6 +84,7 @@ class TestNoPush(unittest.TestCase):
             "stage_detach",
             "stages_build",
             "stages_review",
+            "round_output",
             "status",
             "jobs_cmd",
             "review_tests",
