@@ -129,27 +129,18 @@ def _worked_out(loaded: config_mod.LoadedConfig) -> Dict[str, Setting]:
         layers = ["global"] if lists(loaded.global_layer, extra) else []
         layers += ["project"] if lists(loaded.project_layer, name, extra) else []
         found.append(Setting("optimization." + extra, patterns[extra], ", ".join(layers) or "default"))
-    if _own_tests(loaded):
+    if _own_tests_keys(loaded):
         tests = loaded.tests_settings()
         found.append(Setting(config_trust.TESTS_COMMANDS, [list(c) for c in tests.commands], "global"))
         found.append(Setting(config_trust.TESTS_GUARD, tests.guard, "global"))
     return {setting.key: setting for setting in found}
 
 
-def _own_tests(loaded: config_mod.LoadedConfig) -> bool:
-    """Whether a ``tests.repositories`` entry changes what ``test`` runs in this repository."""
-    return loaded.tests_settings() != tests_settings_of(loaded.data)
-
-
-def _warnings(loaded: config_mod.LoadedConfig) -> List[str]:
-    return [*config_policy.project_loosening_notices(loaded), *config_policy.read_only_arg_warnings(loaded)]
-
-
 def show(ctx: Context) -> int:
     """``config show``: each value in force with its origin, then what is ignored, wrong or doubtful."""
     loaded = ctx.loaded
     notes = list(loaded.preset_notes)
-    if _own_tests(loaded):
+    if _own_tests_keys(loaded):
         notes.append("tests.commands and tests.guard are what tests.repositories gives this repository")
     rows = [
         {
@@ -166,7 +157,10 @@ def show(ctx: Context) -> int:
     said = {
         "ignored": [entry.line for entry in config_policy.project_ignored(loaded)],
         "problems": config_mod.validate_loaded(loaded),
-        "warnings": _warnings(loaded),
+        "warnings": [
+            *config_policy.project_loosening_notices(loaded),
+            *config_policy.read_only_arg_warnings(loaded),
+        ],
         "notes": notes,
     }
     said = {name: [_line(line) for line in lines] for name, lines in said.items()}

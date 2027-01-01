@@ -1,7 +1,7 @@
 """What every part of the configuration reads: its constants, the built-in
 defaults, ``ConfigError`` and the readers of a few values.
 
-The lowest of the ``config_*`` modules; ``config`` re-exports its public names.
+The lowest of the ``config_*`` modules; ``config`` re-exports the names other modules read through it.
 """
 
 from __future__ import annotations
@@ -44,15 +44,6 @@ PROGRESS_WAIT_MAX = 570
 #: charges measured to be safe.
 MAX_PARALLEL_UNITS = 8
 
-#: What ``run.timeout_seconds`` and ``instructions`` call the roles that plan, build and fix.
-RUN_ROLES = ("architect", "implementer", "review_fixer")
-
-#: The ones of :data:`RUN_ROLES` that write.
-WRITE_RUN_ROLES = ("implementer", "review_fixer")
-
-#: The keys of ``instructions``: the run roles, then the two review panels.
-INSTRUCTION_ROLES = (*RUN_ROLES, "reviewers", "design_reviewers")
-
 #: The total deadline of one ``run`` of each role, in seconds. The implementer
 #: gets an hour: measured implementer runs went past half an hour, and one was
 #: killed at 1800. Reviewers are bounded by ``review.timeout_seconds`` instead.
@@ -61,6 +52,15 @@ RUN_TIMEOUT_DEFAULTS = {
     "implementer": 3600,
     "review_fixer": 1800,
 }
+
+#: What ``run.timeout_seconds`` and ``instructions`` call the roles that plan, build and fix.
+RUN_ROLES = tuple(RUN_TIMEOUT_DEFAULTS)
+
+#: The ones of :data:`RUN_ROLES` that write.
+WRITE_RUN_ROLES = ("implementer", "review_fixer")
+
+#: The keys of ``instructions``: the run roles, then the two review panels.
+INSTRUCTION_ROLES = (*RUN_ROLES, "reviewers", "design_reviewers")
 
 #: The no-output deadline of a ``run`` that may change files, unless
 #: ``review.idle_timeout_seconds`` is larger. Such a run runs the tests or a

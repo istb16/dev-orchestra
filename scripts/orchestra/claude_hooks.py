@@ -100,9 +100,6 @@ STATUS_STALE = "stale"
 STATUS_NOT_INSTALLED = "not-installed"
 STATUS_UNREADABLE = "unreadable"
 
-# No message names a ``hooks`` command (install, uninstall, --dry-run) until
-# the command exists: the entry refuses it today and exits 2.
-
 
 class HooksError(Exception):
     """The settings file was not changed, and why."""

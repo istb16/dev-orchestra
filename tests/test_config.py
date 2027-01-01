@@ -14,6 +14,7 @@ from helpers import IsolatedCase, make_dir_link, present, remove_link
 
 from orchestra import config as config_mod
 from orchestra import (
+    config_common,
     config_keys,
     config_paths,
     config_reviewers,
@@ -1602,16 +1603,16 @@ class TestPaths(IsolatedCase):
 
     def test_user_providers_live_in_the_config_directory(self):
         expected = os.path.join(config_mod.global_config_dir(), "providers")
-        self.assertEqual(config_mod.user_providers_dir(), expected)
+        self.assertEqual(config_paths.user_providers_dir(), expected)
         # A config file named explicitly may sit in a project checkout; the
         # code beside it is not imported.
         os.environ["DEV_ORCHESTRA2_CONFIG"] = os.path.join(self.tmp, "elsewhere", "explicit.yaml")
-        self.assertEqual(config_mod.user_providers_dir(), expected)
+        self.assertEqual(config_paths.user_providers_dir(), expected)
 
     def test_global_dir_is_platform_appropriate(self):
         os.environ.pop("DEV_ORCHESTRA2_HOME")
         directory = config_mod.global_config_dir()
-        self.assertTrue(directory.endswith(config_mod.APP_DIR_NAME))
+        self.assertTrue(directory.endswith(config_paths.APP_DIR_NAME))
         self.assertTrue(os.path.isabs(directory))
 
     def test_round_trip_through_disk(self):
@@ -1640,14 +1641,13 @@ class TestTheConfigModulesHoldTheirNames(unittest.TestCase):
 
     def test_the_seat_walk_lives_in_config_seats(self):
         for name, value in (
-            ("SeatRun", config_seats.SeatRun),
             ("role_seats", config_seats.role_seats),
             ("reviewer_seats", config_seats.reviewer_seats),
             ("read_only_seats", config_seats.read_only_seats),
         ):
             self.assertEqual(value.__module__, "orchestra.config_seats", name)
             self.assertIs(getattr(config_mod, name), value, name)
-        self.assertEqual(config_mod.WRITE_RUN_ROLES, ("implementer", "review_fixer"))
+        self.assertEqual(config_common.WRITE_RUN_ROLES, ("implementer", "review_fixer"))
 
     def test_the_reviewer_helpers_live_in_config_reviewers(self):
         self.assertEqual(config_reviewers.make_reviewer.__module__, "orchestra.config_reviewers")
@@ -1697,10 +1697,10 @@ class TestStoredElsewhere(IsolatedCase):
     def test_user_adapter_hint_names_the_real_folder(self):
         real = self.redirect_config_home()
         expected = "user adapters load from %s (stored at %s)" % (
-            config_mod.user_providers_dir(),
+            config_paths.user_providers_dir(),
             os.path.join(real, "providers"),
         )
-        self.assertTrue(config_mod.user_providers_hint().startswith(expected))
+        self.assertTrue(config_paths.user_providers_hint().startswith(expected))
 
     def test_a_redirected_anchor_is_caught_by_the_packages_folder(self):
         """DEV_ORCHESTRA2_HOME outside the profile, under a folder that is

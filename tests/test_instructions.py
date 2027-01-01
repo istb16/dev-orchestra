@@ -15,8 +15,8 @@ from unittest import mock
 from helpers import IsolatedCase, make_dir_link, remove_link
 
 from orchestra import config as config_mod
+from orchestra import config_common, instructions
 from orchestra import config_policy as policy_mod
-from orchestra import instructions
 from orchestra import optimization as opt
 from orchestra import workspace as ws
 
@@ -475,7 +475,7 @@ class PolicyTest(_Case):
         for role in instructions.ROLES:
             with self.subTest(role=role):
                 what = instructions._notice_what(role)
-                self.assertEqual("write access" in what, role in config_mod.WRITE_RUN_ROLES)
+                self.assertEqual("write access" in what, role in config_common.WRITE_RUN_ROLES)
 
     def test_design_panel_seat_noticed(self):
         self.write_project(

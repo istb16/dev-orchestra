@@ -28,15 +28,12 @@ from . import workspace as ws
 from .config_common import (  # noqa: F401 - re-exported
     ASK_QUESTIONS_MODES,
     CONFIG_VERSION,
-    PROGRESS_WAIT_MAX,
-    PROGRESS_WAIT_MIN,
     ROLES_KEY,
     ROUND_REQUIRED_MODES,
     RUN_ROLES,
     RUN_TIMEOUT_DEFAULTS,
     SEATED_ROLES,
     WRITE_RUN_IDLE_TIMEOUT_SECONDS,
-    WRITE_RUN_ROLES,
     ConfigError,
     Implementation,
     Progress,
@@ -51,11 +48,9 @@ from .config_common import (  # noqa: F401 - re-exported
     issue_usd_of,
     join_workspace_dir,
     language_settings_of,
-    normalise_language_tag,
     progress_settings_of,
     repository_entry,
     role_key,
-    test_command_problem,
     tests_settings_of,
     whole_seconds,
     workspace_dir_in,
@@ -72,12 +67,9 @@ from .config_keys import (  # noqa: F401 - re-exported
     split_path,
 )
 from .config_paths import (  # noqa: F401 - re-exported
-    APP_DIR_NAME,
-    CONFIG_ENV,
     HOME_ENV,
     KEPT_CONFIG_NAMES,
     PROJECT_CONFIG_NAMES,
-    describe_location,
     find_project_config,
     global_config_dir,
     global_config_path,
@@ -85,8 +77,6 @@ from .config_paths import (  # noqa: F401 - re-exported
     project_config_path,
     repository_root,
     shown_location,
-    user_providers_dir,
-    user_providers_hint,
 )
 from .config_reviewers import (  # noqa: F401 - re-exported
     CODE_PANEL,
@@ -97,11 +87,9 @@ from .config_reviewers import (  # noqa: F401 - re-exported
     suggest_reviewer_id,
 )
 from .config_seats import (  # noqa: F401 - re-exported
-    SeatRun,
     read_only_seats,
     reviewer_seats,
     role_seats,
-    same_run,
 )
 from .config_trust import TESTS_REPOSITORIES
 from .config_validation import (  # noqa: F401 - re-exported

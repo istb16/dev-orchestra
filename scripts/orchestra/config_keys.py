@@ -1,6 +1,6 @@
 """Reading and writing a configuration by dotted path, such as ``reviewers[0].role``.
 
-``config`` re-exports its public names.
+``config`` re-exports the names other modules read through it.
 """
 
 from __future__ import annotations

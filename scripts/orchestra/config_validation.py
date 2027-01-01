@@ -1,6 +1,6 @@
 """Checking a configuration: ``validate``, and the keys a file holds that nothing reads.
 
-``config`` re-exports its public names.
+``config`` re-exports the names other modules read through it.
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 """The shape of a reviewer panel, and the edits a command makes to one.
 
-``config`` re-exports its public names.
+``config`` re-exports the names other modules read through it.
 """
 
 from __future__ import annotations
