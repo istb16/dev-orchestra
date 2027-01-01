@@ -512,6 +512,69 @@ class TestTriage(IsolatedCase):
         self.assertNotIn("triage_set_at", self._data()["findings"][0])
 
 
+class TestCarriedDuplicate(unittest.TestCase):
+    """A ``duplicate`` reported again: it stands beside its primary only."""
+
+    def setUp(self):
+        texts = ("the retry loses data", "a second writer clobbers the row", "the cache is never emptied")
+        self.found = [
+            {"reviewer": "r%d" % n, "severity": "high", "file": "a.py", "line": str(n * 100), "problem": text}
+            for n, text in enumerate(texts, 1)
+        ]
+
+    def round(self, number, found, last=None):
+        meta = {"sha256": str(number) * 64, "round_id": "r%d" % number, "strategy": "x"}
+        return review_consolidation.consolidation_from(meta, last or {}, [], found, number)
+
+    def triaged(self, *decisions):
+        data = self.round(1, self.found)
+        for finding_id, status, note in decisions:
+            review_mod.set_triage(data, finding_id, status, note)
+        return data
+
+    def outcome(self, data):
+        return [(f["problem"], f["triage"]) for f in data["findings"]]
+
+    def test_it_stands_beside_its_primary_round_after_round(self):
+        last = self.triaged(
+            ("F1", "accepted", "fix it"), ("F2", "duplicate", "of F1"), ("F3", "rejected", "no")
+        )
+        first, second, third = self.found
+        # The ids move: F1 is another finding now.
+        data = self.round(2, [third, first, second], last)
+        self.assertEqual(
+            {f["problem"]: f["triage"] for f in data["findings"]}[second["problem"]], "duplicate"
+        )
+        data = self.round(3, [third, first, second], data)
+        self.assertEqual(
+            {f["problem"]: f["triage"] for f in data["findings"]}[second["problem"]], "duplicate"
+        )
+        data = self.round(4, [third, second], data)
+        self.assertEqual(
+            self.outcome(data), [(third["problem"], "rejected"), (second["problem"], "accepted")]
+        )
+
+    def test_without_its_primary_it_takes_the_primarys_decision(self):
+        for status, blocks in (("accepted", 1), ("rejected", 0), ("needs-investigation", 1)):
+            with self.subTest(status=status):
+                last = self.triaged(("F1", status, "why"), ("F2", "duplicate", "of F1"))
+                data = self.round(2, self.found[1:2], last)
+                self.assertEqual(self.outcome(data), [(self.found[1]["problem"], status)])
+                self.assertEqual(data["findings"][0]["triage_note"], "why")
+                self.assertEqual(len(review_mod.unresolved_blocking(data)), blocks)
+
+    def test_with_no_primary_to_be_found_it_is_triaged_anew(self):
+        for name, decisions in (
+            ("no note", [("F2", "duplicate", "")]),
+            ("itself", [("F2", "duplicate", "of F2")]),
+            ("each other", [("F1", "duplicate", "of F2"), ("F2", "duplicate", "of F1")]),
+        ):
+            with self.subTest(name=name):
+                data = self.round(2, self.found[1:2], self.triaged(*decisions))
+                self.assertEqual(self.outcome(data), [(self.found[1]["problem"], "needs-triage")])
+                self.assertEqual(len(review_mod.unresolved_blocking(data)), 1)
+
+
 class TestDuplicateCandidates(IsolatedCase):
     """Cross-model duplicates are suggested, never silently merged.
 
