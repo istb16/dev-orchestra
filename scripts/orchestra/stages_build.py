@@ -1383,8 +1383,11 @@ class _UnitsRun:
             stage_runner.cancel_batch(workspace, store, batch)
             # A worker that was ended checked nothing. The refs and git's files first, then the trees.
             stop = stage_runner.check_refs(workspace, store, batch, refs, beside)
+            results: Dict[str, "tuple[Tuple[str, ...], str]"] = {}
             if stop is None:
-                stop, _ = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)
+                stop, results = stage_runner.check_units(
+                    workspace, store, batch, places, hooks, self.approved
+                )
             if stop is not None:
                 self.ended_after_moves(moved, batch, "stopped")
                 return _say_stop(stop)
@@ -1394,6 +1397,12 @@ class _UnitsRun:
                 "units did not end in time (jobs %s): they were cancelled, and nothing was merged"
                 % ", ".join(late)
             )
+            for claimed in claims:
+                # A unit that ended before the cancel is run again all the same; what it cost is not lost.
+                outcome = home_state.read_unit_outcome(store, batch, claimed.name)
+                if outcome and claimed.name in results:
+                    outcome = {"error": "its batch did not end in time", **outcome, "status": "cancelled"}
+                    self.charge(claimed, batch, outcome, units_mod.CANCELLED, *results[claimed.name])
             self.ended_after_moves(moved, batch, "units did not end in time")
             return EXIT_FAILED
         stop, results = stage_runner.check_units(workspace, store, batch, places, hooks, self.approved)

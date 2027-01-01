@@ -28,7 +28,8 @@ from .review_snapshot import ReviewError, snapshot_stamp
 #: (``triage --scope/--not``): carried and dropped with them.
 TRIAGE_EXTRA = ("triage_note_sha256", "triage_scope", "triage_not")
 
-_WORD_RE = re.compile(r"[a-z0-9]+")
+#: A word in any language: a finding written in Japanese has no ASCII letter to tell it by.
+_WORD_RE = re.compile(r"[^\W_]+")
 
 
 def _fingerprint(text: str) -> str:
@@ -36,8 +37,14 @@ def _fingerprint(text: str) -> str:
 
 
 def finding_key(finding: Dict[str, Any]) -> str:
-    """A stable identity for one finding, independent of its position."""
-    return "%s|%s" % (finding.get("file", ""), _fingerprint(finding.get("problem", ""))[:200])
+    """A stable identity for one finding, independent of its position.
+
+    Never the file alone: a problem of no word at all is told by its text, or
+    one finding's triage would be carried over to another of the same file.
+    """
+    problem = str(finding.get("problem") or "")
+    words = _fingerprint(problem) or hashlib.sha256(problem.encode("utf-8", "replace")).hexdigest()
+    return "%s|%s" % (finding.get("file", ""), words[:200])
 
 
 def _line_number(value: str) -> Optional[int]:

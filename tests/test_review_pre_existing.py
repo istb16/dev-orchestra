@@ -343,6 +343,21 @@ class TestSeverityForms(unittest.TestCase):
         self.assertEqual(review_consolidation.unresolved_blocking(data, BLOCKING), [])
 
 
+class TestFindingKey(unittest.TestCase):
+    def test_two_findings_of_one_file_in_japanese_are_not_one(self):
+        """The triage of one must not be carried over to the other."""
+        key = review_consolidation.finding_key
+        for left, right in (("表示する語が違う", "認証を確かめずに権限を渡す"), ("!!", "??")):
+            with self.subTest(left=left):
+                found = [key({"file": "src/app.py", "problem": text}) for text in (left, right)]
+                self.assertNotEqual(*found)
+                self.assertNotIn("src/app.py|", found)
+
+    def test_the_key_of_ascii_text_keeps_its_form(self):
+        found = review_consolidation.finding_key({"file": "a.py", "problem": "The `foo_bar` call fails."})
+        self.assertEqual(found, "a.py|the foo bar call fails")
+
+
 class TestMixedAtOneLocation(unittest.TestCase):
     """One reviewer's pre-existing and another's correctness at one place stay two entries."""
 

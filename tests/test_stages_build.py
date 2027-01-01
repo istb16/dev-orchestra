@@ -1262,6 +1262,18 @@ class TestImplementUnits(ImplementCase):
         self.assertEqual(code, 10, err)
         self.assertEqual((home_state.read_stop(self.store) or {}).get("kind"), "protected")
 
+    def test_a_unit_that_ended_before_a_late_batch_was_cancelled_is_charged(self):
+        found = {"status": "ok", "run": {"provider": "mock", "invoked": True, "exit_code": 0}}
+        with (
+            mock.patch.object(stages_build._UnitsRun, "charge", autospec=True) as charge,
+            mock.patch.object(home_state, "read_unit_outcome", return_value=found),
+        ):
+            code, err, _ = self.late_batch("src/app.py", "print('half')\n")
+        self.assertEqual((code, charge.call_count), (1, 1), err)
+        _run, claimed, _batch, outcome, status, changed, _tree = charge.call_args.args
+        self.assertEqual((claimed.name, outcome["status"], status), ("alpha", "cancelled", "cancelled"))
+        self.assertEqual(list(changed), ["src/app.py"])
+
     def test_a_late_batch_is_waited_for_over_a_run_and_its_reminder(self):
         code, err, wait = self.late_batch("src/app.py", "print('half')\n")
         self.assertEqual(code, 1, err)

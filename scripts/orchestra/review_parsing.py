@@ -273,18 +273,23 @@ def _join_lines(values: Optional[List[str]]) -> str:
     return "\n".join(value.rstrip() for value in values).strip("\n")
 
 
+#: What reviewers write in place of the four names.
+_OTHER_SEVERITIES = {
+    **dict.fromkeys(("blocker", "blocking", "p0", "severe"), "critical"),
+    **dict.fromkeys(("major", "p1"), "high"),
+    **dict.fromkeys(("", "moderate", "p2"), "medium"),
+    **dict.fromkeys(("minor", "nit", "nitpick", "info", "informational", "style", "trivial", "p3"), "low"),
+}
+
+
 def _normalise_severity(value: str) -> str:
-    lowered = (value or "").strip().lower()
+    """One of ``SEVERITIES``. A value that names none of them is ``high``: taken as less, a finding
+    the reviewer may have meant to block would pass the gates unread."""
+    lowered = re.sub(r"^[\W_]+|[\W_]+$", "", (value or "").lower())
     for severity in SEVERITIES:
         if lowered.startswith(severity):
             return severity
-    if lowered in ("blocker", "critical/high"):
-        return "critical"
-    if lowered in ("major",):
-        return "high"
-    if lowered in ("minor", "nit", "nitpick", "info", "style"):
-        return "low"
-    return "medium"
+    return _OTHER_SEVERITIES.get(lowered, "high")
 
 
 def normalise_path(value: str) -> str:

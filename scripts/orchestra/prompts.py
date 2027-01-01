@@ -232,17 +232,8 @@ def conflicts_section(report: str) -> Optional[str]:
     """
     lines = (report or "").splitlines()
     last: Optional[int] = None
-    fence = ""
-    for index, line in enumerate(lines):
-        marker = plan_text.FENCE_RE.match(line)
-        if fence:
-            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
-                fence = ""
-            continue
-        if marker:
-            fence = marker.group(1)
-            continue
-        if line.startswith("## "):
+    for index, line, place, _info in plan_text.fenced_lines(lines):
+        if place == plan_text.OUTSIDE and line.startswith("## "):
             last = index
     if last is None or lines[last].rstrip().rstrip("#").rstrip() != CONFLICTS_HEADING:
         return None

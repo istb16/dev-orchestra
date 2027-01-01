@@ -13,7 +13,7 @@ from helpers import IsolatedCase, has_git, present
 
 from orchestra import config as config_mod
 from orchestra import context as context_mod
-from orchestra import plan_text, review_consolidation, review_fanout, review_snapshot
+from orchestra import plan_text, review_consolidation, review_fanout, review_parsing, review_snapshot
 from orchestra import review as review_mod
 from orchestra import workspace as ws
 from orchestra.providers.mock import MockProvider
@@ -84,9 +84,9 @@ class TestParsing(IsolatedCase):
         self.assertEqual(findings[0]["severity"], "low")
         self.assertEqual(findings[0]["recommended_fix"], "rename it")
 
-    def test_unknown_severity_defaults_to_medium(self):
+    def test_unknown_severity_is_high(self):
         text = FINDING_A.replace("- Severity: high", "- Severity: spicy")
-        self.assertEqual(review_mod.parse_findings(text, "r1")[0]["severity"], "medium")
+        self.assertEqual(review_mod.parse_findings(text, "r1")[0]["severity"], "high")
 
     def test_nit_maps_to_low(self):
         text = FINDING_A.replace("- Severity: high", "- Severity: nit")
@@ -125,6 +125,22 @@ FENCED_FINDING = """## Finding
       total += **row
   ~~~~
 """
+
+
+class TestSeverity(unittest.TestCase):
+    def test_a_decorated_or_unknown_severity_is_not_taken_as_medium(self):
+        for text, expected in (
+            ("`critical`", "critical"),
+            ("**High**", "high"),
+            ("[high]", "high"),
+            ("P0", "critical"),
+            ("must-fix", "high"),
+            ("Moderate", "medium"),
+            ("(nit)", "low"),
+            ("", "medium"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(review_parsing._normalise_severity(text), expected)
 
 
 class TestFencedEvidence(IsolatedCase):
@@ -202,8 +218,6 @@ class TestFencedEvidence(IsolatedCase):
         """Reviewer output can be steered by the diff under review; a report of
         unclosed openers looked ahead to its end from every one of them."""
         from unittest import mock
-
-        from orchestra import review_parsing
 
         text = "## Finding\n- Severity: high\n- File: a.py\n- Problem: one\n- Evidence:\n" + "```a\n" * 2000
         scans = []
@@ -1821,6 +1835,18 @@ def capture_prompts(case):
 
     case.enterContext(mock.patch.object(MockProvider, "run", recording))
     return prompts
+
+
+class TestPlanFences(unittest.TestCase):
+    def test_inline_code_in_three_backticks_opens_no_fence(self):
+        lines = ["```npm test``` runs the tests.", "## Units"]
+        self.assertEqual([each.part for each in plan_text.fenced_lines(lines)], [plan_text.OUTSIDE] * 2)
+
+    def test_a_line_with_more_than_the_marker_closes_no_fence(self):
+        lines = ["```yaml", "```python", "## Units", "```", "after"]
+        parts = [plan_text.OPEN, plan_text.INSIDE, plan_text.INSIDE, plan_text.CLOSE, plan_text.OUTSIDE]
+        self.assertEqual([each.part for each in plan_text.fenced_lines(lines)], parts)
+        self.assertEqual({each.info for each in list(plan_text.fenced_lines(lines))[:4]}, {"yaml"})
 
 
 class PlanSectionTest(unittest.TestCase):
