@@ -98,13 +98,13 @@ _ALLOWED = {
     ("commands.py", "dispatch", ".interventions"),
     ("commands.py", "_conclude", ".interventions"),
     ("commands.py", "_conclude", ".records"),
-    ("commands.py", "_conclude", ".status"),
+    ("commands.py", "_conclude", ".proposal_view"),
     ("commands.py", "_intervene", ".interventions"),
     ("commands.py", "_intervene", ".records"),
     ("commands.py", "_intervene", ".console"),
     ("stage_gate.py", "human_gate_refusal", ".peers"),
-    # Only a worker that concludes reads the status view.
-    ("stage_worker.py", "_view", ".status"),
+    # Only a worker that concludes reads the proposal's view.
+    ("stage_worker.py", "_view", ".proposal_view"),
     ("worker.py", "main", ".records"),
     # Only ``implement``, ``test``, ``fix`` and ``stop clear`` load the build stages,
     # and only ``review``, code ``triage`` and ``accept`` the review stages.

@@ -34,13 +34,13 @@ from orchestra import (
     execution_tree,
     home_state,
     next_steps,
+    proposal_view,
     questions,
     stage_context,
     stage_gate,
     stage_runner,
     stages_delegate,
     stages_design,
-    status,
     tasks,
 )
 from orchestra import cast as cast_mod
@@ -705,7 +705,7 @@ class TestNextAndDrive(DelegateCase):
         for level, expected in (("A", "design approve"), ("B", "design approve"), ("C", "design delegate")):
             with self.subTest(level=level):
                 self.configure(gates={"level": level})
-                view = status.proposal_view(self.context(), "design review", 0)
+                view = proposal_view.proposal_view(self.context(), "design review", 0)
                 allowed = next_steps.propose(view, {"command": "design review", "args": {}, "exit": 0})
                 self.assertEqual(allowed[0]["command"], expected)
                 self.assertIs(allowed[0].get("gate", False), level != "C")

@@ -687,7 +687,7 @@ def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
     """
     # lazy: ``hooks`` and ``--version`` load no records
     from . import interventions, records
-    from . import status as status_mod  # lazy: only a concluding command reads the view
+    from . import proposal_view as view_mod  # lazy: only a concluding command reads the view
 
     try:
         if interventions.observed(ctx) is None and invocation.command != "start":
@@ -705,7 +705,7 @@ def _conclude(ctx: Any, invocation: Any, code: Optional[int]) -> None:
         writes_next = interventions.command_class(invocation.command) in interventions.WRITES_NEXT
         if code is not None and (writes_next or interventions.step_moved(ctx)):
             try:
-                view = status_mod.proposal_view(ctx, invocation.command, code)
+                view = view_mod.proposal_view(ctx, invocation.command, code)
             except Exception as exc:  # a view that cannot be built proposes nothing
                 err("warning: the next step could not be worked out: %s" % exc)
                 no_view = True
@@ -934,7 +934,7 @@ def _range_or_release(ctx: Any, args: argparse.Namespace) -> int:
 
 
 def _intervene(ctx: Any, args: argparse.Namespace) -> int:
-    """``intervene --kind K --reason TEXT``: one ``outside-cli`` record of a hand action (rule j).
+    """``intervene --kind K --reason TEXT``: one ``outside-cli`` record of a hand action.
 
     The conductor's own report of what it, or the human, did outside the CLI:
     a git command, a worktree, code edited by hand. Refused (2) with no reason,

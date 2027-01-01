@@ -29,12 +29,12 @@ from orchestra import (
     execution_tree,
     handoffs,
     home_state,
+    proposal_view,
     push_guard,
     review,
     stage_gate,
 )
 from orchestra import ledger as ledger_mod
-from orchestra import status as status_mod
 from orchestra import workspace as ws
 
 YES = "Yes to the plan, and to that cast."
@@ -208,7 +208,7 @@ class TestTheCast(LevelCase):
 
         self.cast_set("--ceiling", "700")
         self.stale("fix")
-        self.assertEqual(status_mod.proposal_view(self.context(), "fix", 5), {})
+        self.assertEqual(proposal_view.proposal_view(self.context(), "fix", 5), {})
         code, said = self.driven(step=5)
         self.assertEqual(code, 5, said)
         self.assertIn(seats, said)
@@ -627,7 +627,7 @@ class TestTheTriage(LevelCase):
         code, said = self.driven(step=5)
         self.assertEqual(code, 11, said)
         self.assertIn("triage --confirm", said)
-        self.assertEqual(status_mod.proposal_view(self.context(), "fix", 5), {"triage_unconfirmed": True})
+        self.assertEqual(proposal_view.proposal_view(self.context(), "fix", 5), {"triage_unconfirmed": True})
 
     def kept(self) -> List[Optional[bytes]]:
         """``state.json``, the pins and ``approvals.jsonl`` as they are on disk."""
@@ -741,7 +741,7 @@ class TestTheOtherLevels(LevelCase):
         self.triaged(ids)
         self.assertEqual(ws.read_json(self.workspace().next_path)["allowed"], [{"command": "fix"}])
         self.cast_set("--ceiling", "700")
-        self.assertNotIn("triage_unconfirmed", status_mod.proposal_view(self.context(), "triage", 0))
+        self.assertNotIn("triage_unconfirmed", proposal_view.proposal_view(self.context(), "triage", 0))
         self.refused_untouched(2, "triage", "--confirm", "--note", FIX_THEM)
         code, said = self.fix()
         self.assertEqual(code, 0, said)

@@ -27,7 +27,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from . import changeset, pipeline
 from . import units as units_mod
@@ -441,6 +441,17 @@ def scope_exceeded(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def exceeded_line(exceeded: Mapping[str, Any], lead: str) -> str:
+    """:func:`scope_exceeded` on one line, after ``lead``; the paths through ``console.plain``."""
+    paths = [plain(str(path)) for path in exceeded.get("paths") or []]
+    return "%s %d file(s) outside its allowed set, not applied: %s (see %s)" % (
+        lead,
+        len(paths),
+        ", ".join(paths),
+        plain(str(exceeded.get("file"))),
+    )
+
+
 def event_notes(state: Dict[str, Any]) -> List[str]:
     """What ``accept`` prints about the writing runs: each ``## Conflicts`` that named one, and what a fix
     left out.
@@ -461,9 +472,5 @@ def event_notes(state: Dict[str, Any]) -> List[str]:
             lines += ["  %s" % plain(line) for line in conflicts.strip().splitlines()]
     exceeded = scope_exceeded(state)
     if exceeded:
-        paths = [plain(str(path)) for path in exceeded.get("paths") or []]
-        lines.append(
-            "the last fix changed %d file(s) outside its allowed set, not applied: %s (see %s)"
-            % (len(paths), ", ".join(paths), plain(str(exceeded.get("file"))))
-        )
+        lines.append(exceeded_line(exceeded, "the last fix changed"))
     return lines
