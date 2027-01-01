@@ -299,7 +299,11 @@ def _watch(
             if idle_for >= idle_timeout:
                 stalled = True
                 break
-        time.sleep(_POLL_SECONDS)
+        try:
+            # Returns as soon as the child exits, where a sleep would run its time.
+            proc.wait(_POLL_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
     return _Watched(timed_out, stalled, idle_for)
 
 

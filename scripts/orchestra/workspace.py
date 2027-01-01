@@ -408,12 +408,11 @@ def _seed_index(root: str, index: str, env: Dict[str, str]) -> bool:
     in ``HEAD`` whatever is on disk, where an index that started empty had no
     such bits, so they are cleared (:func:`_clear_index_bits`).
     """
-    code, out, _ = git(["rev-parse", "--git-path", "index"], root)
-    source = out.strip()
-    if code != 0 or not source:
+    source = _index_path(root)
+    if not source:
         return False
     try:
-        shutil.copy2(os.path.join(root, source), index)
+        shutil.copy2(source, index)
     except OSError:
         _remove_quietly(index)
         return False
@@ -422,6 +421,18 @@ def _seed_index(root: str, index: str, env: Dict[str, str]) -> bool:
         return True
     _remove_quietly(index)
     return False
+
+
+@functools.lru_cache(maxsize=None)
+def _index_path(root: str) -> str:
+    """Where the index of the checkout at ``root`` is; "" when git cannot say.
+
+    Asked once per process. A path that went stale costs only the stat data
+    it would have given: ``read-tree --reset`` decides what the tree holds.
+    """
+    code, out, _ = git(["rev-parse", "--git-path", "index"], root)
+    source = out.strip()
+    return os.path.join(root, source) if code == 0 and source else ""
 
 
 def _clear_index_bits(root: str, env: Dict[str, str]) -> bool:

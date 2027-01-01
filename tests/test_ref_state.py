@@ -301,6 +301,28 @@ def _can_symlink() -> bool:
 _SYMLINKS = _can_symlink()
 
 
+class TestTheHeadCaptured(RepoCase):
+    """``head`` is what ``rev-parse HEAD`` gives, whether it was read off the ref list or asked for."""
+
+    def head(self, cwd: str = "") -> Tuple[str, str]:
+        state = push_guard.RefState.capture(cwd or self.repo)
+        self.assertEqual(state.error, "")
+        return state.head, state.head_ref
+
+    def test_on_a_branch_detached_and_through_a_symbolic_branch(self):
+        sha = self.run_git("rev-parse", "HEAD").strip()
+        self.assertEqual(self.head(), (sha, "refs/heads/" + self.branch))
+        self.run_git("symbolic-ref", "refs/heads/alias", "refs/heads/" + self.branch)
+        self.run_git("symbolic-ref", "HEAD", "refs/heads/alias")
+        self.assertEqual(self.head()[0], sha)
+        linked = self.worktree()
+        self.assertEqual(self.head(linked), (self.run_git("rev-parse", "HEAD", cwd=linked).strip(), ""))
+
+    def test_an_unborn_branch(self):
+        self.run_git("symbolic-ref", "HEAD", "refs/heads/none-yet")
+        self.assertEqual(self.head(), ("unborn", "refs/heads/none-yet"))
+
+
 @unittest.skipUnless(_SYMLINKS, "symbolic links cannot be made here")
 class TestHookLinks(RepoCase):
     """F8: a hook that is a link is reported when it is retargeted, broken,
