@@ -52,7 +52,12 @@ ROLE_BLOCKS: Tuple[Tuple[str, str], ...] = (
 RENAMED_KEYS: Tuple[Tuple[str, str], ...] = (("review.max_review_iterations", "review.code.max_iterations"),)
 
 #: Keys whose value is worked out into another one's (:func:`_move`).
-MOVED_KEYS = ("optimization.level", "progress.updates", "progress.interval_seconds")
+MOVED_KEYS = (
+    "optimization.level",
+    "progress.updates",
+    "progress.interval_seconds",
+    "design.require_approval",
+)
 
 #: What each level stood for in 1.x. Not ``optimization``'s table, which 2.0 may change.
 MAX_FINDINGS_BY_LEVEL = {"aggressive": 4, "balanced": 6, "quality": 10}
@@ -61,6 +66,11 @@ MAX_FINDINGS_BY_LEVEL = {"aggressive": 4, "balanced": 6, "quality": 10}
 _INTERVAL_MAX = 3600
 #: The wait ``progress.updates: false`` stands for: within a host's 600 s command limit, with a margin.
 _UPDATES_OFF_WAIT = 540
+
+_APPROVAL_LEVELS = (
+    "gates.level is C unless set (an approver may approve a design when the bar clears); "
+    "set it to B to approve every design yourself"
+)
 
 #: Every list of reviewer entries a file may hold.
 REVIEWER_LISTS = (
@@ -91,10 +101,6 @@ REMOVED_KEYS: Tuple[Tuple[str, str], ...] = (
     ("optimization.skip_unneeded_roles", "the rules already decide which seats are added"),
     ("optimization.narrow_re_reviews", "a later review round already reads only the fix"),
     ("optimization.risk_judge", _RISK_JUDGED),
-    (
-        "design.require_approval",
-        "set gates.level to B (you approve every design) or C (an approver may, when the bar clears)",
-    ),
     ("design.resume", "each design run is a new session, given the plan and the findings"),
     ("workspace.stale_notice_days", "nothing reports quiet workflows any more"),
     ("review.start_before_tests", "a review always needs a passing test of the tree it reads"),
@@ -273,6 +279,11 @@ def _move(
         why = "progress.updates is false in the global file, and wins"
     wait = min(seconds, PROGRESS_WAIT_MAX) if usable else None
     settle("progress.interval_seconds", "progress.wait_seconds", wait, why)
+
+    why = "" if get_path(found, "design.require_approval") is True else _APPROVAL_LEVELS
+    if below is not None:
+        why = "only the global file sets it, as gates.level: " + _APPROVAL_LEVELS
+    settle("design.require_approval", "gates.level", "B", why)
 
 
 def _design_auto(data: Dict[str, Any]) -> bool:
